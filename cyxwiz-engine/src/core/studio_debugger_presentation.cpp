@@ -399,10 +399,20 @@ std::string WorstTraceStatus(const std::vector<std::string>& statuses) {
     return worst;
 }
 
+size_t CountStudioDebuggerFixes(const StudioDebuggerSnapshot& snapshot) {
+    // A clean run includes a global informational Summary, including in
+    // older recordings. Keep its guidance visible without counting a fix.
+    return std::count_if(snapshot.recommendations.begin(), snapshot.recommendations.end(),
+                         [](const DebugRecommendation& rec) {
+                             return rec.node_id >= 0 || rec.severity != DebugRecommendationSeverity::Info ||
+                                    rec.category != "Summary";
+                         });
+}
+
 StudioDebuggerCounts CountStudioDebuggerFindings(const StudioDebuggerSnapshot& snapshot) {
     StudioDebuggerCounts counts;
     counts.traces = snapshot.traces.size();
-    counts.fixes = snapshot.recommendations.size();
+    counts.fixes = CountStudioDebuggerFixes(snapshot);
     for (const auto& issue : snapshot.issues) {
         if (issue.level == IssueLevel::Error) ++counts.errors;
         else if (issue.level == IssueLevel::Warning) ++counts.warnings;
@@ -768,7 +778,7 @@ int DebuggerMapColumns(float width, size_t channels) {
     // Keep the channel and its mean legible, including side-by-side comparisons.
     const int fit = std::max(1, static_cast<int>((width + 10.f) / 158.f));
     int columns = 1;
-    while (columns < 8 && columns * 2 <= fit && columns * 2 <= channels) columns *= 2;
+    while (columns < 8 && columns * 2 <= fit && static_cast<size_t>(columns) * 2 <= channels) columns *= 2;
     return columns;
 }
 

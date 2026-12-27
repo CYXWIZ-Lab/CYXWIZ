@@ -12,14 +12,9 @@ namespace cyxwiz::servernode {
 
 using json = nlohmann::json;
 
-OpenAIAPIServer::OpenAIAPIServer(int port)
-    : port_(port)
-    , deployment_manager_(nullptr)
-    , server_(std::make_unique<httplib::Server>()) {
-}
-
-OpenAIAPIServer::OpenAIAPIServer(int port, DeploymentManager* deployment_manager)
-    : port_(port)
+OpenAIAPIServer::OpenAIAPIServer(std::string address, int port, DeploymentManager* deployment_manager)
+    : address_(std::move(address))
+    , port_(port)
     , deployment_manager_(deployment_manager)
     , server_(std::make_unique<httplib::Server>()) {
 }
@@ -47,10 +42,10 @@ bool OpenAIAPIServer::Start() {
 
     // Start server in a separate thread
     server_thread_ = std::thread([this]() {
-        spdlog::info("Starting HTTP REST API server on port {}", port_);
+        spdlog::info("Starting HTTP REST API server on {}:{}", address_, port_);
         running_ = true;
 
-        if (!server_->listen("0.0.0.0", port_)) {
+        if (!server_->listen(address_, port_)) {
             spdlog::error("Failed to start HTTP server on port {}", port_);
             running_ = false;
         }
@@ -68,6 +63,8 @@ bool OpenAIAPIServer::Start() {
 
 void OpenAIAPIServer::Stop() {
     if (!running_) {
+        // It could not listen: its thread has ended and is still to be joined
+        if (server_thread_.joinable()) server_thread_.join();
         return;
     }
 

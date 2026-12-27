@@ -21,7 +21,6 @@
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_job_memory_probe.h"
 #include "../src/core/graph_training_job.h"
-#include "../src/core/model_builder.h"
 #include "../src/core/model_memory_estimate.h"
 #include "../src/core/training_trace_collector.h"
 #include "oracle/training_oracle_test.h"
@@ -118,14 +117,16 @@ int main(int argc, char** argv) {
         std::string parse_error;
         if (cyxwiz::ParseGraphDocument(buffer.str(), document, parse_error)) {
             const auto config = cyxwiz::GraphCompiler{}.Compile(document.nodes, document.links, true);
-            auto built = cyxwiz::BuildExecutableFromConfig(config);
-            const auto estimate = cyxwiz::EstimateTrainingMemory(built, config.input_shape, config.batch_size);
+            const auto estimate = cyxwiz::EstimateTrainingMemory(config);
             if (estimate.available) {
                 const uint64_t growth = estimate.total_bytes - estimate.parameter_bytes - estimate.state_bytes;
                 report["estimate"] = {{"total_mb", static_cast<double>(estimate.total_bytes) / (1024.0 * 1024.0)},
                                       {"weights_mb", static_cast<double>(estimate.parameter_bytes) / (1024.0 * 1024.0)},
                                       {"optimizer_mb", static_cast<double>(estimate.optimizer_bytes) / (1024.0 * 1024.0)},
                                       {"activations_mb", static_cast<double>(estimate.activation_bytes) / (1024.0 * 1024.0)},
+                                      {"backward_mb", static_cast<double>(estimate.backward_bytes) / (1024.0 * 1024.0)},
+                                      {"optimizer_step_mb", static_cast<double>(estimate.optimizer_step_bytes) / (1024.0 * 1024.0)},
+                                      {"not_counted", estimate.not_counted},
                                       {"step_growth_mb", static_cast<double>(growth) / (1024.0 * 1024.0)},
                                       {"batch_size", estimate.batch_size}};
             }

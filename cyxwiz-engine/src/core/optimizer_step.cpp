@@ -18,6 +18,31 @@ void TurnOff(AdamRoute& route, std::string why, const char* who) {
     spdlog::info("{}: the optimizers step per tensor ({})", who, route.why);
 }
 
+// "layer3.weight" -> "layer3"
+std::string LayerOf(const std::string& name) { return name.substr(0, name.find('.')); }
+
+// Steps every parameter and stores each layer's new values once its last
+// parameter is stepped, whole layers only: the old and the new weights exist
+// together for one layer, not for the model. A step that throws midway leaves
+// the layers before it stepped, as it leaves the optimizer's state.
+void StepLayerByLayer(IExecutableModel& model, Optimizer& optimizer, std::map<std::string, Tensor>& params,
+                      const std::map<std::string, Tensor>& gradients) {
+    std::map<std::string, size_t> left;  // of each layer, still to be stepped
+    for (const auto& [name, param] : params)
+        if (gradients.count(name)) ++left[LayerOf(name)];
+    std::map<std::string, std::map<std::string, Tensor>> stepped;
+    optimizer.StepEach(params, gradients, [&](const std::string& name, Tensor& param) {
+        const std::string layer = LayerOf(name);
+        stepped[layer].emplace(name, param);
+        if (--left.at(layer) > 0) return;
+        model.SetParameters(stepped.at(layer));
+        stepped.erase(layer);
+        left.erase(layer);
+    });
+    // An optimizer that does not say when a parameter is stepped
+    if (!left.empty()) model.SetParameters(params);
+}
+
 }  // namespace
 
 bool StepAdamTogether(AdamRoute& route, const std::vector<AdamOptimizer::Group>& groups, float max_grad_norm,
@@ -70,6 +95,14 @@ GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
     const bool clip = settings.grad_clip_norm > 0.0f;
     // A clip limit that is not finite is refused by the per-tensor clip, as before
     AdamRoute* joint = clip && !std::isfinite(settings.grad_clip_norm) ? nullptr : settings.joint_adam;
+    if (joint && joint->together) {
+        // It holds every new weight and moment beside the old ones, for fewer
+        // launches: they are the time of a small model's step only.
+        size_t bytes = 0;
+        for (const auto& [name, param] : params) bytes += param.NumBytes();
+        if (bytes >= kJointAdamLimitBytes)
+            TurnOff(*joint, "a model of this size steps layer by layer, which holds less memory", "Training");
+    }
     if (joint && joint->together && clip) {
         // The per-tensor clip takes its norm over every gradient; the joint
         // step over those of the parameters it steps. They are the same set
@@ -91,8 +124,7 @@ GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
 
     if (clip) norm.host = ClipGradientsByGlobalNorm(gradients, settings.grad_clip_norm);
 
-    optimizer.Step(params, gradients);
-    model.SetParameters(params);
+    StepLayerByLayer(model, optimizer, params, gradients);
     return norm;
 }
 

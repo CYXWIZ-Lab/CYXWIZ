@@ -26,6 +26,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <tuple>
 
 namespace cyxwiz {
 
@@ -49,6 +50,7 @@ ImU32 Colour(const ImVec4& c) { return ImGui::GetColorU32(c); }
 
 bool PolicyPlaybackPanel::Play(std::shared_ptr<rl::TrainedPolicy> policy, std::string file_name, std::string& error) {
     const auto& config = core::EngineConfig::Instance();
+    TakeBackOwnGhost();
     ArmGhost(policy, file_name);
     if (!playback_.Start(std::move(policy), static_cast<rl::PlaybackSpeed>(config.PolicyPlaybackSpeed()),
                          config.PolicyPlaybackBestActions(), error))
@@ -57,6 +59,26 @@ bool PolicyPlaybackPanel::Play(std::shared_ptr<rl::TrainedPolicy> policy, std::s
     file_name_ = std::move(file_name);
     view_opened_ = false;
     visible_ = true;
+    ImGui::SetWindowFocus("Policy Playback");
+    return true;
+}
+
+bool PolicyPlaybackPanel::WatchStart(std::shared_ptr<rl::TrainedPolicy> policy, std::string file_name,
+                                     std::shared_ptr<rl::TrainedPolicy> ghost, std::string ghost_file,
+                                     rl::PolicyPlayback::EvaluatedStart start, std::string& error) {
+    if (!own_ghost_) own_ghost_.emplace(std::move(ghost_policy_), std::move(ghost_file_));
+    ghost_policy_ = std::move(ghost);
+    ghost_file_ = std::move(ghost_file);
+    ArmGhost(policy, file_name);
+    playback_.SetEvaluatedStart(std::move(start));
+    // The best actions, as the evaluation took them
+    if (!playback_.Start(std::move(policy), playback_.Speed(), true, error)) return false;
+    if (on_play_) on_play_();
+    start_error_.clear();
+    file_name_ = std::move(file_name);
+    view_opened_ = false;
+    visible_ = true;
+    select_play_ = true;
     ImGui::SetWindowFocus("Policy Playback");
     return true;
 }
@@ -318,12 +340,19 @@ void PolicyPlaybackPanel::RenderPlay(const std::shared_ptr<rl::TrainedPolicy>& p
 
 void PolicyPlaybackPanel::StartAgain(const std::shared_ptr<rl::TrainedPolicy>& policy) {
     start_error_.clear();
+    TakeBackOwnGhost();
     ArmGhost(policy, file_name_);
     if (!playback_.Start(policy, playback_.Speed(), playback_.Best(), start_error_))
         spdlog::error("Policy playback: {}", start_error_);
     else if (on_play_)
         on_play_();
     view_opened_ = false;
+}
+
+void PolicyPlaybackPanel::TakeBackOwnGhost() {
+    if (!own_ghost_) return;
+    std::tie(ghost_policy_, ghost_file_) = std::move(*own_ghost_);
+    own_ghost_.reset();
 }
 
 void PolicyPlaybackPanel::ArmGhost(const std::shared_ptr<rl::TrainedPolicy>& policy, const std::string& file_name) {
@@ -344,6 +373,7 @@ void PolicyPlaybackPanel::RenderGhost(const std::shared_ptr<rl::TrainedPolicy>& 
     if (ghost_on) {
         if (ui::SecondaryButton("Remove the ghost", true, nullptr, ui::ButtonSize::Regular)) {
             ghost_policy_.reset();
+            own_ghost_.reset();
             playback_.RemoveGhost();
         }
     } else if (ui::SecondaryButton(
@@ -352,6 +382,7 @@ void PolicyPlaybackPanel::RenderGhost(const std::shared_ptr<rl::TrainedPolicy>& 
                    compare_policy_ ? "The policy in Compare with plays another environment than this one."
                                    : "Load a saved policy of the same environment in Compare with first.",
                    ui::ButtonSize::Regular)) {
+        own_ghost_.reset();
         ghost_policy_ = compare_policy_;
         ghost_file_ = compare_name_;
         StartAgain(policy);  // both start on one seed

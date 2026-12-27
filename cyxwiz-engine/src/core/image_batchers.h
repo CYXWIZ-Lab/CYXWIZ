@@ -6,6 +6,7 @@
 // per-batch steps, Normalize and the label form on the device.
 
 #include "data_registry.h"
+#include "graph_compiler.h"
 #include "image_dataset_batcher.h"
 #include "sample_split.h"
 #include "training_recipe.h"
@@ -14,8 +15,6 @@
 #include <memory>
 
 namespace cyxwiz {
-
-struct TrainingConfiguration;
 
 // `stop`: polled while the images are decoded (true stops). `run_labels`:
 // null: no label policy; pointing at null: the run's policy is made from
@@ -31,9 +30,9 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
                                                       std::function<bool()> stop = {},
                                                       std::shared_ptr<const LabelPolicy>* run_labels = nullptr);
 
-// The graph's Data Split settings for the training images (a wired role's
-// share is already 0: the compiler gave it to train).
-SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run);
+// The graph's Data Split settings for the training images, the same as for its
+// recordings (a wired role's share is already 0: the compiler gave it to train).
+inline SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run) { return AudioTrainingSplit(run); }
 // The files left out before the split, as the compile counted: a Quality
 // node's rejects and the images the index found unreadable.
 std::vector<std::string> LeftOutImages(const TrainingConfiguration& run);

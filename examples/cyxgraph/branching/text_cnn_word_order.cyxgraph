@@ -1,0 +1,443 @@
+{
+  "id": "text_cnn_word_order",
+  "name": "Text CNN with kernels 3, 4 and 5",
+  "description": "Three Conv1D layers read the same sentence side by side, with kernels of 3, 4 and 5 words. Each branch ends in a Global Max Pool, one Concatenate joins the three, and a Dense head picks the class. Data: examples/datasets/word_order.csv, 1,800 made-up sentences whose class only the order of the words tells. Open it, then Compile (F7) and Train (F5).",
+  "category": "Classification",
+  "tags": [
+    "branching",
+    "text",
+    "conv1d",
+    "text-cnn",
+    "concatenate",
+    "classification"
+  ],
+  "parameters": [
+    {
+      "name": "filters",
+      "type": "int",
+      "default_value": "16",
+      "description": "Filters of each Conv1D; the Concatenate gives three times as many values",
+      "min_value": "1",
+      "max_value": "512"
+    },
+    {
+      "name": "embedding_dim",
+      "type": "int",
+      "default_value": "16",
+      "description": "Size of a word's vector (the channels each Conv1D reads)",
+      "min_value": "2",
+      "max_value": "512"
+    },
+    {
+      "name": "learning_rate",
+      "type": "float",
+      "default_value": "0.002",
+      "description": "Adam learning rate",
+      "min_value": "0.00001",
+      "max_value": "0.01"
+    },
+    {
+      "name": "epochs",
+      "type": "int",
+      "default_value": "15",
+      "description": "Number of training epochs",
+      "min_value": "1",
+      "max_value": "200"
+    }
+  ],
+  "template": {
+    "nodes": [
+      {
+        "id": "data_input",
+        "type": "DataInput",
+        "name": "Word order sentences",
+        "pos": [
+          0,
+          300
+        ],
+        "params": {
+          "source_type": "file",
+          "file_category": "text",
+          "file_path": "examples/datasets/word_order.csv",
+          "text_column": "sentence",
+          "text_label_column": "opinion"
+        }
+      },
+      {
+        "id": "text_tokenizer",
+        "type": "TextTokenizer",
+        "name": "Tokenizer (word)",
+        "pos": [
+          250,
+          300
+        ],
+        "params": {
+          "tokenizer_type": "1",
+          "max_length": "24",
+          "lowercase": "true",
+          "max_vocab_size": "64",
+          "text_col": "sentence",
+          "label_col": "opinion",
+          "min_word_freq": "1",
+          "pad_value": "0"
+        }
+      },
+      {
+        "id": "data_split",
+        "type": "DataSplit",
+        "name": "Split 70 / 15 / 15",
+        "pos": [
+          500,
+          300
+        ],
+        "params": {
+          "train_ratio": "0.7",
+          "val_ratio": "0.15",
+          "test_ratio": "0.15",
+          "stratified": "true",
+          "seed": "42"
+        }
+      },
+      {
+        "id": "data_loader",
+        "type": "DataLoader",
+        "name": "DataLoader",
+        "pos": [
+          750,
+          300
+        ],
+        "params": {
+          "batch_size": "32",
+          "epochs": "$epochs",
+          "shuffle": "true",
+          "seed": "42",
+          "validation_freq": "1",
+          "early_stopping_patience": "0"
+        }
+      },
+      {
+        "id": "embedding",
+        "type": "Embedding",
+        "name": "Embedding 64 x 16",
+        "pos": [
+          1000,
+          300
+        ],
+        "params": {
+          "num_embeddings": "64",
+          "embedding_dim": "$embedding_dim",
+          "padding_idx": "0"
+        }
+      },
+      {
+        "id": "conv3",
+        "type": "Conv1D",
+        "name": "Kernel 3: Conv1D",
+        "pos": [
+          1250,
+          100
+        ],
+        "params": {
+          "filters": "$filters",
+          "kernel_size": "3",
+          "stride": "1",
+          "padding": "valid"
+        }
+      },
+      {
+        "id": "relu3",
+        "type": "ReLU",
+        "name": "Kernel 3: ReLU",
+        "pos": [
+          1500,
+          100
+        ],
+        "params": {}
+      },
+      {
+        "id": "pool3",
+        "type": "GlobalMaxPool",
+        "name": "Kernel 3: Global Max Pool",
+        "pos": [
+          1750,
+          100
+        ],
+        "params": {}
+      },
+      {
+        "id": "conv4",
+        "type": "Conv1D",
+        "name": "Kernel 4: Conv1D",
+        "pos": [
+          1250,
+          300
+        ],
+        "params": {
+          "filters": "$filters",
+          "kernel_size": "4",
+          "stride": "1",
+          "padding": "valid"
+        }
+      },
+      {
+        "id": "relu4",
+        "type": "ReLU",
+        "name": "Kernel 4: ReLU",
+        "pos": [
+          1500,
+          300
+        ],
+        "params": {}
+      },
+      {
+        "id": "pool4",
+        "type": "GlobalMaxPool",
+        "name": "Kernel 4: Global Max Pool",
+        "pos": [
+          1750,
+          300
+        ],
+        "params": {}
+      },
+      {
+        "id": "conv5",
+        "type": "Conv1D",
+        "name": "Kernel 5: Conv1D",
+        "pos": [
+          1250,
+          500
+        ],
+        "params": {
+          "filters": "$filters",
+          "kernel_size": "5",
+          "stride": "1",
+          "padding": "valid"
+        }
+      },
+      {
+        "id": "relu5",
+        "type": "ReLU",
+        "name": "Kernel 5: ReLU",
+        "pos": [
+          1500,
+          500
+        ],
+        "params": {}
+      },
+      {
+        "id": "pool5",
+        "type": "GlobalMaxPool",
+        "name": "Kernel 5: Global Max Pool",
+        "pos": [
+          1750,
+          500
+        ],
+        "params": {}
+      },
+      {
+        "id": "join",
+        "type": "Concatenate",
+        "name": "Concatenate",
+        "pos": [
+          2000,
+          300
+        ],
+        "params": {
+          "dim": "1"
+        }
+      },
+      {
+        "id": "dropout",
+        "type": "Dropout",
+        "name": "Dropout",
+        "pos": [
+          2250,
+          300
+        ],
+        "params": {
+          "rate": "0.2"
+        }
+      },
+      {
+        "id": "classes",
+        "type": "Dense",
+        "name": "Dense 2",
+        "pos": [
+          2500,
+          300
+        ],
+        "params": {
+          "units": "2"
+        }
+      },
+      {
+        "id": "loss",
+        "type": "CrossEntropyLoss",
+        "name": "CrossEntropy",
+        "pos": [
+          2750,
+          300
+        ],
+        "params": {}
+      },
+      {
+        "id": "optimizer",
+        "type": "Adam",
+        "name": "Adam",
+        "pos": [
+          3000,
+          300
+        ],
+        "params": {
+          "learning_rate": "$learning_rate"
+        }
+      },
+      {
+        "id": "output",
+        "type": "Output",
+        "name": "Output",
+        "pos": [
+          3250,
+          300
+        ],
+        "params": {
+          "num_classes": "2"
+        }
+      }
+    ],
+    "links": [
+      {
+        "from": "data_input",
+        "to": "text_tokenizer",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "text_tokenizer",
+        "to": "data_split",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "data_split",
+        "to": "data_loader",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "data_loader",
+        "to": "embedding",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "embedding",
+        "to": "conv3",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "conv3",
+        "to": "relu3",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "relu3",
+        "to": "pool3",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "pool3",
+        "to": "join",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "embedding",
+        "to": "conv4",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "conv4",
+        "to": "relu4",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "relu4",
+        "to": "pool4",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "pool4",
+        "to": "join",
+        "from_pin": 0,
+        "to_pin": 1
+      },
+      {
+        "from": "embedding",
+        "to": "conv5",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "conv5",
+        "to": "relu5",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "relu5",
+        "to": "pool5",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "pool5",
+        "to": "join",
+        "from_pin": 0,
+        "to_pin": 2
+      },
+      {
+        "from": "join",
+        "to": "dropout",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "dropout",
+        "to": "classes",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "classes",
+        "to": "loss",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "data_loader",
+        "to": "loss",
+        "from_pin": 1,
+        "to_pin": 1
+      },
+      {
+        "from": "loss",
+        "to": "optimizer",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "optimizer",
+        "to": "output",
+        "from_pin": 0,
+        "to_pin": 0
+      }
+    ]
+  }
+}

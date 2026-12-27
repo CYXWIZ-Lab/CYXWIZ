@@ -13,7 +13,9 @@
 #include "../core/studio_toolbar_presentation.h"
 #include "../core/menu_presentation.h"
 #include "../core/graph_compiler.h"  // for cyxwiz::ValidationIssue
+#include "../core/clip_preview.h"
 #include "../core/compile_report_presentation.h"
+#include "../core/cross_validation_presentation.h"
 #include "../core/cross_validation_runner.h"
 #include "../core/model_format.h"
 #include "graph_training_launcher.h"
@@ -79,6 +81,10 @@ class LinearAlgebraPanel;
 class OptimizationPanel;
 // Text: Language Model Generation (the data tools are Explore > Text)
 class LanguageModelGenerationPanel;
+class SpeakPanel;
+class CleanPanel;
+class ComparePanel;
+class AudioPlayer;
 // Utilities panels (Phase 12)
 class UtilitiesPanel;
 // Plugin Manager panel
@@ -116,7 +122,12 @@ public:
     Console* GetConsole() { return console_.get(); }
     cyxwiz::ScriptEditorPanel* GetScriptEditor() { return script_editor_.get(); }
     NodeEditor* GetNodeEditor() { return node_editor_.get(); }
-    bool OpenGraphInNodeEditor(const std::string& path);
+    // Opens a .cyxgraph on the canvas and brings CyxWiz Studio to the front;
+    // `then` runs once it is open. A graph with unsaved changes asks first
+    // (NodeEditor::ConfirmReplaceUnsaved) and the answer opens it later. False
+    // only when it could not be opened (LoadGraph said why); true when it
+    // opened or waits for that answer.
+    bool OpenGraphInNodeEditor(const std::string& path, std::function<void()> then = {});
 
     // Set network components (called by Application after construction)
     void SetNetworkComponents(network::GRPCClient* client, network::JobManager* job_manager);
@@ -152,6 +163,9 @@ public:
     // Prepare for shutdown - stops all background threads before destruction
     // Call this before destroying MainWindow for faster, cleaner shutdown
     void PrepareForShutdown();
+
+    // A sound is playing: its playhead needs the full frame rate.
+    bool SoundPlaying() const;
 
     // Exit request callback (set by Application to trigger window close)
     using ExitRequestCallback = std::function<void()>;
@@ -200,11 +214,15 @@ private:
     void TrainCanvasGraph();
 
     // Testing from node graph
-    void StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // batch_limit: the first batches of the test part only (Run Quick Test);
+    // 0 = the whole test part.
+    void StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                               int batch_limit = 0);
     void StartTestingWithConfig(const std::vector<MLNode>& nodes,
-        const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config);
+        const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config, int batch_limit);
     std::shared_ptr<cyxwiz::AsyncTask> test_preparation_task_;
     uint64_t test_model_serial_ = 0;  // the tested model (ActiveModelInfo::serial), kept with its rows
+    std::string test_checkpoint_;     // its checkpoint; empty: the model was not saved
     std::shared_ptr<int> test_callback_lifetime_ = std::make_shared<int>(0);
     // A launch marked for another runner: Results > Cross-validation / Learning
     // curve (TOFIX129 D4), Hyperparameter Search and Neural Architecture
@@ -218,8 +236,44 @@ private:
         // The graph launched is the canvas's (its recipes count in the model
         // fingerprint); false: an architecture search's graph.
         bool editor_graph = true;
+        // A graph that trains nothing (a cross-validation of the Cox Model
+        // before its Data Split, TOFIX272 272.3): after Train's data loads,
+        // this runs instead of the compile gate and the dispatch, with the
+        // canvas graph as it is then (a load names its dataset anew).
+        std::function<void(const std::vector<MLNode>&, const std::vector<NodeLink>&)> without_training{};
+        // Train on all rows (TOFIX272 272.4): Train's own run (the Training
+        // Dashboard, the pins, the trained model in use) on the rows a
+        // cross-validation used. Its data steps run again with those rows
+        // as the Train rows (PrepareAllRowsSteps), never from the canvas's
+        // prepared table or the prepared-data cache, and nothing it
+        // prepares is kept there. With `without_training`: the fit of a
+        // graph that trains nothing on those rows (its Test input loads too).
+        bool all_rows = false;
+        std::string all_rows_table{};  // the table this launch trains from (AllRowsTableName)
+        // Once the queued launch ended (the launcher's on_launch_end): the
+        // run started, or why not. Empty: the launch hears only the refusals
+        // before its dispatch (not_started).
+        std::function<void(bool started, const std::string& why)> launch_ended{};
+        // The card's Cancel was pressed while the launch's data steps ran:
+        // their task may have ended already, with its completion to come.
+        bool cancelled = false;
     };
     std::optional<MarkedLaunch> marked_launch_;
+    // A Train press (toolbar, canvas, report, debugger, Resume) while a
+    // marked launch waits for its loads, its data steps or the memory
+    // question would be taken for that launch's own continuation: refused
+    // (and logged) until it started or stopped.
+    bool TrainPressRefused() const;
+    // The launch under way is Train's own run (a plain Train, or Train on
+    // all rows): the Training Dashboard shows it. A launch marked for another
+    // runner (a cross-validation, a learning curve, a search) and a fit that
+    // trains nothing leave the Dashboard as it is, the last run's figures:
+    // their own view says the data loads or the data steps run.
+    bool LaunchShowsOnDashboard() const;
+    // The fingerprint "the graph changed since this run" compares: the
+    // model's, of the part of the graph the folds read
+    // (FoldsGraphWithoutTestInput).
+    std::string FoldsFingerprintOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const;
     // Train's launch ends here and does not come back: the picked resume
     // checkpoint is dropped (pending_resume_from_), and a marked launch
     // still waiting hears why it did not start.
@@ -235,6 +289,9 @@ private:
         std::shared_ptr<cyxwiz::FoldsView> view;
         cyxwiz::CrossValidationSettings settings;
         std::string results_table;  // where the finished run's table is published
+        // The graph launched, captured on the UI thread: each fold runs its
+        // data steps before the Data Split from it.
+        cyxwiz::CrossValidationGraph graph;
     };
     // The graph's Cross-Validation / Learning Curves node (the first one), read.
     struct FoldsNode {
@@ -247,9 +304,76 @@ private:
     std::optional<FoldsNode> FindFoldsNode(bool learning_curve) const;
     // Results' Add to the graph: the node after the graph's Data Input.
     std::string AddFoldsNode(bool learning_curve, const cyxwiz::CrossValidationSettings& settings);
+    // What Results' fold views set before a run: the graph's target kind and
+    // split shares, and (time to event) the strata choices and the events
+    // the folds would use, counted once per table.
+    cyxwiz::folds_view::GraphTarget FoldsGraphTarget();
+    // Keyed by the dataset's name, the table itself (weakly: a table freed and
+    // another made at its address is not the same one) and the event column.
+    struct FoldsEventCount {
+        std::string dataset;
+        std::weak_ptr<const arrow::Table> table;
+        std::string event_column;
+        int64_t events = -1;
+        std::vector<std::string> columns;
+    };
+    FoldsEventCount folds_event_count_;
+    // The results tables cross-validation registered, with the graph each
+    // ran on (folds_view::GraphIdentity): released when another graph or
+    // project opens, as the canvas runs' tables are, unless the name now
+    // holds another table.
+    struct FoldsResultsTable {
+        std::string name;
+        std::weak_ptr<arrow::Table> table;
+        std::string graph;
+    };
+    std::vector<FoldsResultsTable> folds_results_tables_;
+    std::string OpenGraphIdentity() const;
+    void ReleaseOtherGraphsFoldsTables();
     uint64_t folds_task_ = 0;  // the running cross-validation / learning curve task
     void StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, const cyxwiz::CrossValidationSettings& settings);
     ::gui::GraphTrainingDispatch MakeFoldsDispatch(const FoldsLaunch& launch);
+    // The run on a task that reports into the view and publishes the
+    // finished run's table: `run` is RunCrossValidation or
+    // RunFittedModelCrossValidation with the launch's settings.
+    using FoldsRun = std::function<cyxwiz::CrossValidationOutcome(const cyxwiz::CrossValidationCallbacks&)>;
+    void StartFoldsTask(const FoldsLaunch& launch, FoldsRun run);
+    // The graph as the folds and the all-rows runs read it, with the
+    // project's folders.
+    cyxwiz::CrossValidationGraph FoldsGraphOf(std::vector<MLNode> nodes, std::vector<NodeLink> links) const;
+    // Results > Cross-validation's Train on all rows (TOFIX272 272.4), after a
+    // finished run of the open graph: a marked launch that trains through
+    // Train on the rows the folds used for `request.epochs` (no validation
+    // part, the graph's test rows kept for Test), or, for a graph that trains
+    // nothing, one fit of its Cox Model on them. "" when it was taken; the
+    // view hears later how it ended.
+    std::string StartTrainOnAllRows(std::shared_ptr<cyxwiz::FoldsView> view,
+                                    const cyxwiz::folds_view::AllRowsRequest& request);
+    // The all-rows launch's data steps (then Train goes on with their table),
+    // or the fit on all rows, on a task.
+    void StartAllRowsSteps(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                           const cyxwiz::TrainingConfiguration& config, const std::string& table);
+    void StartAllRowsFit(std::weak_ptr<cyxwiz::FoldsView> view, std::vector<MLNode> nodes, std::vector<NodeLink> links,
+                         std::string strata_column);
+    uint64_t all_rows_task_ = 0;
+    bool all_rows_fitting_ = false;  // the task is a fit, not the steps of a launch
+    uint64_t all_rows_launches_ = 0;  // numbers each launch's table
+    // A started launch's table is kept with the graph (folds_results_tables_);
+    // an earlier launch's goes then unless its model is the one in use. A
+    // launch that stopped takes its table out of the registry.
+    void KeepAllRowsTable(const std::string& table, const std::string& run_graph);
+    void ReleaseAllRowsTable(const std::string& table);
+    // The card's Cancel: the steps or the fit task, a launch still waiting,
+    // or its preparation.
+    void CancelAllRows();
+    void ShowTrainingDashboard();
+    // The open graph's model fingerprint (NodeEditor::ModelFingerprint), worked
+    // out again only after a change (EditorGraphHash moves with every edit, in
+    // every mode, inside a collapsed recipe too): the folds view compares it
+    // with the run's every frame.
+    std::string FoldsGraphFingerprint();
+    uint64_t folds_fingerprint_hash_ = 0, folds_fingerprint_generation_ = 0, folds_fingerprint_revision_ = 0;
+    std::string folds_fingerprint_;
     // Hyperparameter Search's trials and Architecture Search's versions: the
     // prepared data becomes a TrialSetup for the runner's panel.
     void StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> nodes, std::vector<NodeLink> links);
@@ -306,6 +430,10 @@ private:
                                                 const cyxwiz::StudioDebuggerRunInputs* inputs = nullptr);
     void RecordArtifactConsistencyTrace(
         const cyxwiz::DebugArtifactConsistencyInput& input);
+    // File > Open Model File's graph on the canvas (weights not loaded), and
+    // the artifact check of what was read. False when Studio could not load it.
+    bool OpenModelFileGraph(const cyxwiz::ProbeResult& probe, const std::string& graph_json,
+                            const std::string& input_path);
 
     // Run Local Debug (F6) as a background Studio Debugger run: compile
     // gate, preflight, then one synthetic forward/backward pass.
@@ -408,8 +536,10 @@ private:
     bool data_items_after_loads_ = false;  // a debugger view waits for the loads
     std::optional<DebugRunAfterLoads> debug_run_after_loads_;
     // The names of the Data Inputs loading for the graph (started here when
-    // none are), empty when its data is loaded.
-    std::string StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // none are), empty when its data is loaded. `readers`: the nodes whose
+    // inputs the run reads (empty: the Data Loaders).
+    std::string StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                    const std::vector<int>& readers = {});
     // Train on a graph whose Training Dataset path has pipeline-run steps
     // (SQL, Text Clean ...): run them first, then train on the result.
     bool StartTrainingPipelineRun(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
@@ -443,6 +573,10 @@ private:
     // COMPILED card, link colours and tooltips follow it.
     std::unique_ptr<cyxwiz::LiveGraphCompile> live_compile_;
     uint64_t live_compile_serial_seen_ = 0;
+    // The open graph's Mel Spectrogram for a recording's preview, worked out
+    // when the graph changes.
+    std::string clip_graph_seen_;
+    std::optional<cyxwiz::clip::GraphMel> clip_graph_mel_;
     uint64_t live_compile_clears_seen_ = 0;  // the node editor's ValidationClears when its pins were last coloured
     // Scopes the dataset catalog subscription that recompiles the graph when a
     // dataset is added, replaced or removed (declared after live_compile_, so
@@ -466,6 +600,7 @@ private:
 
     // New panel system
     std::unique_ptr<cyxwiz::ToolbarPanel> toolbar_;
+    std::unique_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time, whatever window plays it
     std::unique_ptr<cyxwiz::AssetBrowserPanel> asset_browser_;
     std::shared_ptr<cyxwiz::TrainingPlotPanel> training_plot_panel_;
     std::unique_ptr<cyxwiz::ScriptEditorPanel> script_editor_;
@@ -521,6 +656,9 @@ private:
 
     // Text: Language Model Generation
     std::unique_ptr<cyxwiz::LanguageModelGenerationPanel> language_model_generation_panel_;
+    std::unique_ptr<cyxwiz::SpeakPanel> speak_panel_;
+    std::unique_ptr<cyxwiz::CleanPanel> clean_panel_;
+    std::unique_ptr<cyxwiz::ComparePanel> compare_panel_;
 
     // Utilities panels (Phase 12)
     std::unique_ptr<cyxwiz::UtilitiesPanel> utilities_panel_;

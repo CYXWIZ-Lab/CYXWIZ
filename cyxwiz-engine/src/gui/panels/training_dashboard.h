@@ -9,7 +9,9 @@
 // TD3 / DQN report by environment step, progress, speed, Pause / Stop, the
 // learner's own cards (SAC: critic and actor loss, entropy weight, replay
 // buffer) and the Stable-Baselines3 reference of the same settings. The words
-// come from core/rl_dashboard_presentation. UI thread only.
+// come from core/rl_dashboard_presentation. That is the Train tab; the Task
+// rules tab says what the task is (core/rl_rules_presentation), and the
+// Evaluate tab plays trained policies on chosen conditions (rl_evaluate_tab). UI thread only.
 
 #include "../panel.h"
 #include "../plot/plot_view.h"
@@ -17,6 +19,8 @@
 #include "../../core/rl/ppo_trainer.h"
 #include "../../core/rl/rl_reference.h"
 #include "../../core/rl_dashboard_presentation.h"
+#include "../../core/rl_python_presentation.h"
+#include "../../core/rl_rules_presentation.h"
 
 #include <imgui.h>
 
@@ -28,12 +32,17 @@
 #include <string>
 #include <vector>
 
+namespace gui {
+class RLCheckCard;
+class RLEvaluateTab;
+}
+
 namespace cyxwiz {
 
 class TrainingDashboardPanel : public Panel {
 public:
     TrainingDashboardPanel();
-    ~TrainingDashboardPanel() override = default;
+    ~TrainingDashboardPanel() override;
 
     void Render() override;
 
@@ -45,6 +54,7 @@ public:
     struct RunInfo {
         std::string learner = "PPO";  // "PPO", "SAC", "TD3", "DQN"
         std::string environment;      // "CartPole-v1"
+        rl_rules::Page rules;         // that environment's, for the Task rules tab
         int copies = 1;
         long long total_timesteps = 0;
         float target_return = 0.0f;  // NaN: no target
@@ -102,6 +112,23 @@ public:
         std::function<void(const rl::FailedTerm& term)> view_code;
     };
     void BeginRun(RunInfo info, RunControls controls);
+    // The rules of the graph's Environment node, which the Task rules tab shows
+    // unless a run trains: asked every frame the tab is drawn, with true when
+    // it was just opened
+    using GraphRules = std::function<const rl_rules::Page&(bool opened)>;
+    void SetGraphRules(GraphRules rules) { graph_rules_ = std::move(rules); }
+    // The scripts for the graph's environment and file, which the Python SDK
+    // tab shows: asked every frame the tab is drawn
+    using PythonPage = std::function<rl_python::Page()>;
+    void SetPythonPage(PythonPage page) { python_page_ = std::move(page); }
+    // The Evaluate tab, for its host to connect it to the policies and the playback
+    ::gui::RLEvaluateTab& Evaluate() { return *evaluate_; }
+    // Shows the window at its Task rules tab, with the graph's rules even while
+    // a run trains (the user asked for a node's)
+    void ShowRules();
+    // Stops a Check task and an evaluation of an environment `uses` owns, and waits for them (its
+    // plugin is stopping)
+    void StopIfUses(const std::function<bool(const std::string& environment_key)>& uses);
     // The device the run trains on, once its preflight is done, and the note
     // under the header (core/rl_device_presentation DashboardNote)
     void SetRunDevice(const rl_device::RunDevice& device, std::string note);
@@ -132,6 +159,8 @@ private:
     };
 
     rl_dashboard::RunFacts Facts() const;
+    void RenderTrain();  // the Train tab
+    void RenderRulesTab();
     bool Running() const { return run_.has_value() && end_ == rl_dashboard::End::None; }
     void RenderHeader(const rl_dashboard::RunFacts& facts, const rl_dashboard::Header& header);
     void RenderCards(const std::vector<rl_dashboard::Card>& cards);
@@ -182,6 +211,15 @@ private:
     // Watch progress: from Preferences > Simulation at each run's start
     int watch_ = 0;
     int watch_every_ = 20;
+
+    enum class Tab { Rules, Train, Python, Evaluate };
+    std::optional<Tab> select_tab_ = Tab::Train;  // to select in the next frame
+    GraphRules graph_rules_;
+    PythonPage python_page_;
+    std::unique_ptr<::gui::RLCheckCard> check_card_;  // the Task rules tab's Check task
+    std::unique_ptr<::gui::RLEvaluateTab> evaluate_;
+    bool rules_of_graph_ = false;  // asked for by ShowRules, until the next run
+    int rules_frame_ = -1;  // the last frame the Task rules tab was drawn in
 
     int chart_tab_ = 0;  // Episodes, Policy diagnostics, Reward terms (an environment that names them)
     bool run_details_open_ = false;

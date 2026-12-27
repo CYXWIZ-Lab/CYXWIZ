@@ -120,8 +120,7 @@ LSTMModule::LSTMModule(size_t input_size, size_t hidden_size,
     , return_sequences_(return_sequences) {}
 
 Tensor LSTMModule::Forward(const Tensor& input) {
-    forward_lengths_ = std::move(lengths_);
-    lengths_.reset();
+    forward_lengths_ = TakeSequenceLengths();
     layer_->SetSequenceLengths(forward_lengths_);
     return ReduceSequence(layer_->Forward(input), return_sequences_, bidirectional_ ? hidden_size_ : 0,
                           forward_lengths_.get(), last_full_output_shape_);
@@ -169,8 +168,7 @@ GRUModule::GRUModule(size_t input_size, size_t hidden_size,
     , return_sequences_(return_sequences) {}
 
 Tensor GRUModule::Forward(const Tensor& input) {
-    forward_lengths_ = std::move(lengths_);
-    lengths_.reset();
+    forward_lengths_ = TakeSequenceLengths();
     layer_->SetSequenceLengths(forward_lengths_);
     return ReduceSequence(layer_->Forward(input), return_sequences_, bidirectional_ ? hidden_size_ : 0,
                           forward_lengths_.get(), last_full_output_shape_);
@@ -223,8 +221,7 @@ RNNModule::RNNModule(size_t input_size, size_t hidden_size,
     , bidirectional_(bidirectional) {}
 
 Tensor RNNModule::Forward(const Tensor& input) {
-    forward_lengths_ = std::move(lengths_);
-    lengths_.reset();
+    forward_lengths_ = TakeSequenceLengths();
     layer_->SetSequenceLengths(forward_lengths_);
     return ReduceSequence(layer_->Forward(input), return_sequences_, bidirectional_ ? hidden_size_ : 0,
                           forward_lengths_.get(), last_full_output_shape_);

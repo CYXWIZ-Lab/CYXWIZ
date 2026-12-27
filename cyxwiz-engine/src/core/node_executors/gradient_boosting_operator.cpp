@@ -114,8 +114,12 @@ GradientBoostingClassifierOperator::Apply(
     ARROW_RETURN_NOT_OK(ResolveFeatureColumns(
         input, feature_cols_, target_col_, GetName(), resolved_features));
 
+    // Besides the labels, scores and predictions: the tree learner keeps each feature's row order for
+    // the whole fit and a working copy per tree (32-bit row indexes, so the two together are one
+    // 8-byte column per feature), and its gradients and second derivatives.
     const uint64_t model_workspace_columns =
-        static_cast<uint64_t>(options_.n_estimators) + 3ULL;
+        static_cast<uint64_t>(options_.n_estimators) + 3ULL +
+        static_cast<uint64_t>(resolved_features.size()) + 2ULL;
     ARROW_ASSIGN_OR_RAISE(auto preflight_estimate,
         EmitDenseFeatureMemoryPreflight(
             input,

@@ -14,7 +14,10 @@
 //
 // Engine against itself: a padded token's gradient is exactly 0; Durations
 // and Predicted get no gradient; Durations win over Predicted when both have
-// a value; the lengths serve one forward; wrong inputs are refused.
+// a value; the lengths serve one forward; wrong inputs are refused; Speak's
+// durations that are not finite numbers on a real token, or add up to more
+// frames than allowed, are refused by kind, and on a padded token are not read;
+// the duration scale and the most frames can be set on a built module.
 #include "../oracle/oracle_test.h"
 
 #include <nlohmann/json.hpp>
@@ -31,6 +34,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -238,6 +242,74 @@ void CheckEngineRules() {
     Check(Refused([&] { LengthRegulatorModule m; m.Forward(x); }), "one input is refused");
 }
 
+// The words of the std::domain_error or std::length_error `run` throws, after
+// its kind; empty when it throws neither.
+std::string SpeakRefusal(const std::function<void()>& run) {
+    try {
+        run();
+    } catch (const std::domain_error& e) {
+        return std::string("domain: ") + e.what();
+    } catch (const std::length_error& e) {
+        return std::string("length: ") + e.what();
+    }
+    return {};
+}
+
+void CheckSpeakLimits() {
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    const auto predicted = [](const std::vector<float>& values) {
+        return cyxwiz::Tensor({kBatch, kTokens}, values.data());
+    };
+    const auto lengths = Lengths({3, 2}, kTokens);  // the last token of row 1 is padded
+    for (const Form form : {Form::Log1p, Form::Frames}) {
+        const std::string which = form == Form::Log1p ? "log1p" : "frames";
+        for (const float bad : {nan, inf, -inf}) {
+            Check(SpeakRefusal([&] {
+                      LengthRegulatorModule::SpeakDurations(predicted({1, bad, 1, 1, 1, 1}), lengths.get(), form, 1.0f);
+                  }).find("domain: The Length Regulator's Predicted durations hold values that are not finite") == 0,
+                  which + ": " + std::to_string(bad) + " on a real token is refused");
+            int32_t padded = -1;
+            const std::string refused = SpeakRefusal([&] {
+                padded = HostInts(LengthRegulatorModule::SpeakDurations(predicted({1, 1, 1, 1, 1, bad}), lengths.get(),
+                                                                        form, 1.0f))[5];
+            });
+            Check(refused.empty() && padded == 0,
+                  which + ": " + std::to_string(bad) + " on a padded token is not read " + refused);
+        }
+    }
+    // Row sums 6 and 9: the longest row counts, and the limit itself is allowed.
+    const auto nine = predicted({1, 2, 3, 4, 5, 0});
+    const auto speak = [&](size_t most) {
+        return LengthRegulatorModule::SpeakDurations(nine, lengths.get(), Form::Frames, 1.0f, most);
+    };
+    Check(HostInts(speak(9)) == std::vector<int32_t>{1, 2, 3, 4, 5, 0}, "a row of exactly the most frames is made");
+    const std::string past = SpeakRefusal([&] { speak(8); });
+    Check(past.find("length: ") == 0 && past.find("9 frames; at most 8") != std::string::npos,
+          "one frame more is refused with both numbers: " + past);
+    // e^90 is no float, and 3e9 no int32: too long, never a wrapped number.
+    for (const auto& [value, form] : {std::pair{90.0f, Form::Log1p}, std::pair{3e9f, Form::Frames}})
+        Check(SpeakRefusal([&, v = value, f = form] {
+                  LengthRegulatorModule::SpeakDurations(predicted({v, 1, 1, 1, 1, 1}), nullptr, f, 1.0f);
+              }).find("length: ") == 0,
+              "a prediction of " + std::to_string(value) + " is too long");
+
+    LengthRegulatorModule module(Form::Frames, 1.0f);
+    Check(module.LastDurations().Shape().empty(), "no durations before a forward");
+    module.SetDurationScale(2.0f);
+    const auto spoken = module.ForwardInputs({Encodings(), cyxwiz::Tensor(), nine});
+    Check(module.DurationScale() == 2.0f && HostInts(module.LastDurations()) == std::vector<int32_t>{2, 4, 6, 8, 10, 1} &&
+              spoken.Shape() == std::vector<size_t>{kBatch, 19, kFeatures},
+          "a scale set later is used, and the durations made are kept");
+    module.SetMaxSpeakFrames(18);
+    Check(SpeakRefusal([&] { module.ForwardInputs({Encodings(), cyxwiz::Tensor(), nine}); }).find("at most 18") !=
+              std::string::npos,
+          "the most frames set later is kept to");
+    Check(module.ForwardInputs({Encodings(), Durations({9, 9, 9, 1, 1, 1}), cyxwiz::Tensor()}).Shape()[1] == 27,
+          "durations that are given are not held to it");
+    Check(Refused([&] { module.SetDurationScale(4.5f); }) && module.DurationScale() == 2.0f,
+          "a scale set above 4 is refused");
+}
+
 }  // namespace
 
 int main(int, char** argv) {
@@ -251,6 +323,7 @@ int main(int, char** argv) {
         CheckSpeakCases(fixture);
     }
     CheckEngineRules();
+    CheckSpeakLimits();
     char worst[32];
     std::snprintf(worst, sizeof(worst), "%.3g", g_worst);
     std::cout << "worst difference from PyTorch's repeat_interleave: " << worst << std::endl;

@@ -210,7 +210,7 @@ cyxwiz::TrainingMetrics RunRange(const cyxwiz::LearningRateRangeSettings& settin
     *validations = 0;
     executor.Train(settings.steps, 8, nullptr,
                    [validations](int, float, float, float val_loss, float, float) {
-                       if (val_loss >= 0.0f) ++*validations;  // -1 when no validation ran
+                       if (cyxwiz::EpochValidated(val_loss)) ++*validations;
                    },
                    nullptr);
     return executor.GetMetrics();

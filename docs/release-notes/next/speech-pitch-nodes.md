@@ -1,0 +1,5 @@
+kind: added
+area: engine
+page: user-guide/training/speech-data.md
+
+A text-to-speech graph can read the recordings' pitch. A **Pitch** node on the Data Loader's audio pin measures it, one value per Mel frame, once and on the training device, into the project's prepared audio set; its settings are the lowest and highest pitch, the voicing threshold and whether each speaker is normalized on their own. A **Duration Average** node gives each character the average of its voiced frames, as FastPitch does: added to the encodings before the decoder's Length Regulator, it tells the model what the text does not. Its output is also the **Targets** of a pitch head's MSE Loss. Compile refuses by name what a run or Speak could not use: the pitch read frame by frame, a second Pitch node, a range the recordings' sample rate cannot hold, values that would need a gradient, a pitch head nothing trains or that reads its own target. Such a graph trains, evaluates and resumes. Graphs without these nodes prepare, train and speak as before.

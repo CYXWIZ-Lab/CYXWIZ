@@ -32,6 +32,12 @@
 // the closing max without lengths is af::max's, bit for bit, and the closing
 // mean's difference from af::mean (the close before) is measured; lengths
 // serve one forward; bad settings and a mismatched lengths batch are refused.
+//
+// Batch first ([N, L, C], SequenceTimeAxis::BatchFirst): every case and section
+// above again on the turned data gives PyTorch's values and the time-first bits
+// (output, input and parameter gradients), with and without lengths and
+// whatever the padding holds. Every built-in lengths reader (recurrent and
+// attention too) reads its lengths through its windows, for one forward.
 #include "../oracle/oracle_test.h"
 
 #include <nlohmann/json.hpp>
@@ -50,6 +56,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -104,6 +111,30 @@ Tensor ReadTensor(const json& j) {
     return Tensor(shape, values.data(), cyxwiz::DataType::Float32);
 }
 
+// [L, C, N] -> [N, L, C] on the host, so the checks do not rest on Tensor::Permute.
+Tensor TurnToBatchFirst(const Tensor& time_first) {
+    const size_t steps = time_first.Shape()[0], channels = time_first.Shape()[1], batch = time_first.Shape()[2];
+    const auto in = Host(time_first);
+    std::vector<float> out(in.size());
+    for (size_t t = 0; t < steps; ++t)
+        for (size_t ch = 0; ch < channels; ++ch)
+            for (size_t b = 0; b < batch; ++b)
+                out[(b * steps + t) * channels + ch] = in[(t * channels + ch) * batch + b];
+    return Tensor({batch, steps, channels}, out.data());
+}
+
+// [N, L, C] -> [L, C, N], on the host.
+Tensor TurnToTimeFirst(const Tensor& batch_first) {
+    const size_t batch = batch_first.Shape().at(0), steps = batch_first.Shape().at(1), channels = batch_first.Shape().at(2);
+    const auto in = Host(batch_first);
+    std::vector<float> out(in.size());
+    for (size_t t = 0; t < steps; ++t)
+        for (size_t ch = 0; ch < channels; ++ch)
+            for (size_t b = 0; b < batch; ++b)
+                out[(t * channels + ch) * batch + b] = in[(b * steps + t) * channels + ch];
+    return Tensor({steps, channels, batch}, out.data());
+}
+
 // Within 1e-5 + 1e-5 |torch|, and NaN exactly where torch has NaN.
 void CheckAgainstTorch(const Tensor& actual, const json& expected, const std::string& what) {
     const auto shape = expected.at("shape").get<std::vector<size_t>>();
@@ -122,14 +153,15 @@ void CheckAgainstTorch(const Tensor& actual, const json& expected, const std::st
     Check(same, what + " is PyTorch's");
 }
 
-std::unique_ptr<cyxwiz::Module> MakeWindow(const std::string& layer, const json& g, int channels_in) {
+std::unique_ptr<cyxwiz::Module> MakeWindow(const std::string& layer, const json& g, int channels_in,
+                                           SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst) {
     const int k = g.at("kernel_size").get<int>(), s = g.at("stride").get<int>(), p = g.at("padding").get<int>();
     if (layer == "Conv1D")
         return std::make_unique<cyxwiz::Conv1DModule>(channels_in, g.at("filters").get<int>(), k, s, p,
                                                       g.at("dilation").get<int>(), g.at("use_bias").get<bool>(),
-                                                      g.at("groups").get<int>());
-    if (layer == "MaxPool1D") return std::make_unique<cyxwiz::MaxPool1DModule>(k, s, p);
-    return std::make_unique<cyxwiz::AvgPool1DModule>(k, s, p);
+                                                      g.at("groups").get<int>(), axis);
+    if (layer == "MaxPool1D") return std::make_unique<cyxwiz::MaxPool1DModule>(k, s, p, axis);
+    return std::make_unique<cyxwiz::AvgPool1DModule>(k, s, p, axis);
 }
 
 SequenceWindow WindowOf(const json& g) {
@@ -139,19 +171,20 @@ SequenceWindow WindowOf(const json& g) {
 
 void GiveLengths(cyxwiz::Module& module, std::shared_ptr<const cyxwiz::SequenceLengths> lengths,
                  std::vector<SequenceWindow> windows) {
-    if (auto* conv = dynamic_cast<cyxwiz::Conv1DModule*>(&module)) {
-        conv->SetLengthWindows(std::move(windows));
-        conv->SetSequenceLengths(std::move(lengths));
-    } else if (auto* max = dynamic_cast<cyxwiz::MaxPool1DModule*>(&module)) {
-        max->SetLengthWindows(std::move(windows));
-        max->SetSequenceLengths(std::move(lengths));
-    } else if (auto* avg = dynamic_cast<cyxwiz::AvgPool1DModule*>(&module)) {
-        avg->SetLengthWindows(std::move(windows));
-        avg->SetSequenceLengths(std::move(lengths));
-    } else if (auto* close = dynamic_cast<cyxwiz::SequencePoolModule*>(&module)) {
-        close->SetLengthWindows(std::move(windows));
-        close->SetSequenceLengths(std::move(lengths));
+    if (auto* reader = dynamic_cast<cyxwiz::WindowedSequenceLengthReader*>(&module)) {
+        reader->SetLengthWindows(std::move(windows));
+        reader->SetSequenceLengths(std::move(lengths));
     }
+}
+
+bool SameGradients(cyxwiz::Module& a, cyxwiz::Module& b) {
+    const auto of_a = a.GetGradients(), of_b = b.GetGradients();
+    bool same = of_a.size() == of_b.size();
+    for (const auto& [key, value] : of_a) {
+        const auto found = of_b.find(key);
+        same = same && found != of_b.end() && SameBits(Host(value), Host(found->second));
+    }
+    return same;
 }
 
 // One Conv1D / pool case of the fixture through its module.
@@ -178,18 +211,33 @@ void CheckWindowCase(const json& c) {
             if (it != gradients.end()) CheckAgainstTorch(it->second, expected, name + ": dL/d" + key);
         }
     }
+
+    auto turned = MakeWindow(layer, c.at("geometry"), static_cast<int>(x.Shape()[1]), SequenceTimeAxis::BatchFirst);
+    if (!parameters.empty()) turned->SetParameters(parameters);
+    if (c.contains("lengths"))
+        GiveLengths(*turned, Lengths(c.at("lengths").get<std::vector<int32_t>>(), x.Shape()[0]), {});
+    const Tensor turned_y = TurnToTimeFirst(turned->Forward(TurnToBatchFirst(x)));
+    const Tensor turned_dx = TurnToTimeFirst(turned->Backward(TurnToBatchFirst(ReadTensor(c.at("grad_output")))));
+    CheckAgainstTorch(turned_y, c.at("output"), name + ", batch first: the output");
+    CheckAgainstTorch(turned_dx, c.at("grad_input"), name + ", batch first: the input gradient");
+    Check(SameBits(Host(turned_y), Host(y)), name + ", batch first: the time-first output's bits");
+    Check(SameBits(Host(turned_dx), Host(dx)), name + ", batch first: the time-first input gradient's bits");
+    Check(SameGradients(*turned, *module), name + ", batch first: the time-first parameter gradients' bits");
 }
 
 // The fixture's section: its modules, the windows before each, and the
 // closing pool. Conv1D parameters by "conv1." / "conv2." prefix.
 struct Section {
+    SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst;
     std::vector<std::unique_ptr<cyxwiz::Module>> modules;
     std::vector<std::vector<SequenceWindow>> windows;
     std::vector<int> conv_at;  // module index -> conv number (-1: none)
 };
 
-Section MakeSection(const json& layers, SequencePoolStatistic statistic, int channels_in) {
+Section MakeSection(const json& layers, SequencePoolStatistic statistic, int channels_in,
+                    SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst) {
     Section section;
+    section.axis = axis;
     std::vector<SequenceWindow> before;
     int channels = channels_in, convs = 0;
     for (const auto& layer : layers) {
@@ -201,13 +249,13 @@ Section MakeSection(const json& layers, SequencePoolStatistic statistic, int cha
             section.modules.push_back(std::make_unique<cyxwiz::ReLUModule>());
             continue;
         }
-        section.modules.push_back(MakeWindow(type, g, channels));
+        section.modules.push_back(MakeWindow(type, g, channels, axis));
         if (type == "Conv1D") channels = g.at("filters").get<int>();
         before.push_back(WindowOf(g));
     }
     section.windows.push_back(before);
     section.conv_at.push_back(-1);
-    section.modules.push_back(std::make_unique<cyxwiz::SequencePoolModule>(statistic, SequenceTimeAxis::TimeFirst));
+    section.modules.push_back(std::make_unique<cyxwiz::SequencePoolModule>(statistic, axis));
     return section;
 }
 
@@ -226,9 +274,11 @@ struct Run {
     Tensor y_tensor, dx_tensor;
 };
 
+// x and the input gradient time first, whatever the section's axis.
 Run RunSection(Section& section, const Tensor& x, const Tensor& upstream,
                const std::vector<int32_t>* lengths) {
-    Tensor h = x;
+    const bool batch_first = section.axis == SequenceTimeAxis::BatchFirst;
+    Tensor h = batch_first ? TurnToBatchFirst(x) : x;
     for (size_t i = 0; i < section.modules.size(); ++i) {
         if (lengths) GiveLengths(*section.modules[i], Lengths(*lengths, x.Shape()[0]), section.windows[i]);
         h = section.modules[i]->Forward(h);
@@ -238,8 +288,8 @@ Run RunSection(Section& section, const Tensor& x, const Tensor& upstream,
     run.y = Host(h);
     Tensor grad = upstream;
     for (size_t i = section.modules.size(); i-- > 0;) grad = section.modules[i]->Backward(grad);
-    run.dx_tensor = grad;
-    run.dx = Host(grad);
+    run.dx_tensor = batch_first ? TurnToTimeFirst(grad) : grad;
+    run.dx = Host(run.dx_tensor);
     for (size_t i = 0; i < section.modules.size(); ++i) {
         if (section.conv_at[i] < 0) continue;
         auto gradients = section.modules[i]->GetGradients();
@@ -247,6 +297,14 @@ Run RunSection(Section& section, const Tensor& x, const Tensor& upstream,
         run.parameter_gradients.push_back(Host(gradients.at("bias")));
     }
     return run;
+}
+
+bool SameRun(const Run& a, const Run& b) {
+    bool same = SameBits(a.y, b.y) && SameBits(a.dx, b.dx) &&
+                a.parameter_gradients.size() == b.parameter_gradients.size();
+    for (size_t p = 0; same && p < a.parameter_gradients.size(); ++p)
+        same = SameBits(a.parameter_gradients[p], b.parameter_gradients[p]);
+    return same;
 }
 
 SequencePoolStatistic StatisticOf(const std::string& word) {
@@ -288,14 +346,17 @@ void CheckSectionCase(const json& layers, const json& c) {
         return Tensor({steps, channels, batch}, padded.data());
     };
     const Run zero = RunSection(section, filled(0.0f), upstream, &lengths);
+    Section turned = MakeSection(layers, statistic, static_cast<int>(channels), SequenceTimeAxis::BatchFirst);
+    SetSectionParameters(turned, c.at("parameters"));
+    Check(SameRun(run, RunSection(turned, x, upstream, &lengths)),
+          name + ", batch first: the time-first bits (output, input and weight gradients)");
     for (const float value : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
                               -std::numeric_limits<float>::infinity(), 1e30f, -1e30f, 1000.0f}) {
         const Run other = RunSection(section, filled(value), upstream, &lengths);
-        bool same = SameBits(zero.y, other.y) && SameBits(zero.dx, other.dx);
-        for (size_t p = 0; p < zero.parameter_gradients.size(); ++p)
-            same = same && SameBits(zero.parameter_gradients[p], other.parameter_gradients[p]);
-        Check(same, name + ": padding holding " + std::to_string(value) +
-                        " gives the bits padding 0 gives (output, input and weight gradients)");
+        Check(SameRun(zero, other), name + ": padding holding " + std::to_string(value) +
+                                        " gives the bits padding 0 gives (output, input and weight gradients)");
+        Check(SameRun(zero, RunSection(turned, filled(value), upstream, &lengths)),
+              name + ", batch first: padding holding " + std::to_string(value) + " gives the bits padding 0 gives");
     }
     bool zero_at_pads = true;
     for (size_t t = 0; t < steps; ++t)
@@ -420,13 +481,16 @@ void CheckFullLengthsAreNoLengths(const json& layers) {
         const Tensor upstream({batch, width}, up.data());
         const Run with = RunSection(a, x, upstream, &full);
         const Run without = RunSection(b, x, upstream, nullptr);
-        bool same = SameBits(with.y, without.y) && SameBits(with.dx, without.dx);
-        for (size_t p = 0; p < with.parameter_gradients.size(); ++p)
-            same = same && SameBits(with.parameter_gradients[p], without.parameter_gradients[p]);
-        Check(same, std::string("the section closing with ") +
-                        (statistic == SequencePoolStatistic::Max ? "max" : statistic == SequencePoolStatistic::Mean
-                                                                              ? "mean" : "mean and std") +
-                        ": lengths that are all L give the bits of no lengths");
+        const std::string closing = std::string("the section closing with ") +
+                                    (statistic == SequencePoolStatistic::Max    ? "max"
+                                     : statistic == SequencePoolStatistic::Mean ? "mean"
+                                                                                : "mean and std");
+        Check(SameRun(with, without), closing + ": lengths that are all L give the bits of no lengths");
+        Section turned = MakeSection(layers, statistic, static_cast<int>(channels), SequenceTimeAxis::BatchFirst);
+        for (size_t i = 0; i < a.modules.size(); ++i)
+            if (a.conv_at[i] >= 0) turned.modules[i]->SetParameters(a.modules[i]->GetParameters());
+        Check(SameRun(without, RunSection(turned, x, upstream, nullptr)),
+              closing + ", batch first, without lengths: the time-first bits");
     }
 }
 
@@ -550,6 +614,89 @@ void CheckOneShotAndRefusals() {
           "a pool larger than the sequence is refused");
 }
 
+// A Forward that fails leaves no earlier Forward for Backward to use.
+void CheckBatchFirstRefusals() {
+    const auto values = Values(3 * 9 * 4, 91);
+    const Tensor x({3, 9, 4}, values.data());
+    const Tensor rows({3, 36}, values.data());
+    const json conv = {{"filters", 4}, {"kernel_size", 3}, {"stride", 1}, {"padding", 1},
+                       {"dilation", 1}, {"groups", 1},     {"use_bias", true}};
+    const json pool = {{"kernel_size", 3}, {"stride", 1}, {"padding", 1}};
+    for (const std::string layer : {"Conv1D", "MaxPool1D", "AvgPool1D"}) {
+        auto module = MakeWindow(layer, layer == "Conv1D" ? conv : pool, 4, SequenceTimeAxis::BatchFirst);
+        const Tensor y = module->Forward(x);
+        Check(y.Shape() == x.Shape(), layer + ", batch first: [N, L, C] in, [N, L, C] out");
+        bool refused = false;
+        try {
+            (void)module->Forward(rows);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        Check(refused, layer + ", batch first: an input that is not [N, L, C] is refused");
+        refused = false;
+        try {
+            (void)module->Backward(y);
+        } catch (const std::logic_error&) {
+            refused = true;
+        }
+        Check(refused, layer + ", batch first: a Backward after a failed Forward is refused");
+        Check(module->GetName().find("batch first") != std::string::npos &&
+                  MakeWindow(layer, layer == "Conv1D" ? conv : pool, 4)->GetName().find("batch") == std::string::npos,
+              layer + ": only the batch-first module names its axis");
+    }
+}
+
+// The built-in readers share one base: any of them reads the model's lengths
+// through the windows before it, and lengths serve one forward, also one that
+// throws.
+void CheckReadersThroughWindows() {
+    const size_t batch = 3, steps = 5, width = 4;  // 11 steps after the window: 5
+    const std::vector<SequenceWindow> windows = {{3, 2, 0, 1}};
+    const std::vector<int32_t> lengths = {11, 7, 3}, after = {5, 3, 1};
+    const auto values = Values(batch * steps * width, 92);
+    const Tensor x({batch, steps, width}, values.data());
+    std::vector<std::unique_ptr<cyxwiz::Module>> with, plain;
+    for (auto* modules : {&with, &plain}) {
+        modules->push_back(std::make_unique<cyxwiz::LSTMModule>(width, 3));
+        modules->push_back(std::make_unique<cyxwiz::GRUModule>(width, 3));
+        modules->push_back(std::make_unique<cyxwiz::RNNModule>(width, 3));
+        modules->push_back(std::make_unique<cyxwiz::TransformerEncoderModule>(width, 2, 8, 0.0f));
+        modules->push_back(std::make_unique<cyxwiz::MultiHeadAttentionModule>(width, 2));
+        modules->push_back(std::make_unique<cyxwiz::LinearAttentionModule>(width, 2));
+        modules->push_back(std::make_unique<cyxwiz::SequencePoolModule>(SequencePoolStatistic::Max));
+        modules->push_back(std::make_unique<cyxwiz::SequenceBatchNormModule>(static_cast<int>(width), 1e-5f, 0.1f,
+                                                                             SequenceTimeAxis::BatchFirst));
+    }
+    for (size_t m = 0; m < with.size(); ++m) {
+        cyxwiz::Module& module = *with[m];
+        cyxwiz::Module& expected = *plain[m];
+        const std::string name = module.GetName();
+        expected.SetParameters(module.GetParameters());
+        const auto whole = Host(expected.Forward(x));
+        GiveLengths(expected, Lengths(after, steps), {});
+        const Tensor own = expected.Forward(x);
+        GiveLengths(module, Lengths(lengths, 11), windows);
+        const Tensor y = module.Forward(x);
+        Check(SameBits(Host(y), Host(own)) && !SameBits(Host(y), whole),
+              name + ": reads the lengths through its windows");
+        const auto up = Values(y.NumElements(), 93);
+        const Tensor upstream(y.Shape(), up.data());
+        Check(SameBits(Host(module.Backward(upstream)), Host(expected.Backward(upstream))) &&
+                  SameGradients(module, expected),
+              name + ": and gives the gradients of those lengths");
+        Check(SameBits(Host(module.Forward(x)), whole), name + ": lengths serve one forward only");
+        GiveLengths(module, Lengths({2, 2, 1}, 2), windows);  // the window does not fit any row
+        bool refused = false;
+        try {
+            (void)module.Forward(x);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        Check(refused && SameBits(Host(module.Forward(x)), whole),
+              name + ": lengths a window empties are refused, and are spent");
+    }
+}
+
 std::filesystem::path FixturePath(const char* argv0) {
     const auto beside = std::filesystem::path(argv0).parent_path() / "computation_truth_fixtures" /
                         "sequence_window_pytorch.json";
@@ -592,6 +739,8 @@ int main(int, char** argv) {
         CheckLengthsAfterWindows();
         CheckCloseWithoutLengths();
         CheckOneShotAndRefusals();
+        CheckBatchFirstRefusals();
+        CheckReadersThroughWindows();
     } catch (const std::exception& error) {
         Check(false, std::string("engine checks: ") + error.what());
     }

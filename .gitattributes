@@ -5,3 +5,5 @@ cyxwiz-engine/tests/computation_truth/fixtures/word_embeddings/** -text
 **/*.cyxnode/** -text
 # A plugin manifest Python packaged and signed, verified byte for byte by the C++ verifier test.
 redist/tests/fixtures/plugin-manifest-non-ascii/** -text
+# The text to speech example's corpus: its generator writes the same bytes on every machine.
+examples/datasets/tiny_speech/** -text

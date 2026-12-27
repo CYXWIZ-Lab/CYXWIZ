@@ -119,9 +119,9 @@ struct NodeConfig {
     std::string node_name;
     std::string central_server_address;
     std::vector<std::string> model_directories;
-    int max_concurrent_jobs = 4;
-    int default_gpu_layers = 35;
-    int default_context_size = 4096;
+    std::string region;
+    bool training_enabled = true;
+    int max_concurrent_jobs = 2;
     std::string log_level = "info";
 };
 
@@ -260,6 +260,8 @@ public:
     bool Restart(std::string& error);
 
     // Resource Allocation & Central Server Connection
+    // Hand the owner's new sign-in to the node, so a running node goes on under it.
+    bool SignIn(const std::string& jwt_token);
     SetAllocationsResult SetAllocations(const std::vector<DeviceAllocationInfo>& allocations,
                                          const std::string& jwt_token,
                                          bool connect_to_central);

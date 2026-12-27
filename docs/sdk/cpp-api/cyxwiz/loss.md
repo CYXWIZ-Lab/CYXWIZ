@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -21,6 +21,7 @@ Backend header of the plugin SDK; [every header](../index.md).
 
 This header declares nothing of its own. It includes:
 
+- [`cyxwiz/losses/audio.h`](losses/audio.md)
 - [`cyxwiz/losses/classification.h`](losses/classification.md)
 - [`cyxwiz/losses/loss_base.h`](losses/loss_base.md)
 - [`cyxwiz/losses/metric_learning.h`](losses/metric_learning.md)

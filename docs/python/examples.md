@@ -36,7 +36,7 @@ python examples/python/pycyxwiz_basic.py build/windows-release/lib/Release build
 
 With an installed Engine, both folders are the Engine's base folder
 ([Run in the Engine or standalone](engine-and-standalone.md#outside-the-engine)).
-`model_tools.py`, `system_memory.py` and `utilities.py` import the helper
+`model_tools.py`, `system_memory.py`, `train_rl_graph.py` and `utilities.py` import the helper
 `cyxwiz-backend/python/tests/pycyxwiz_test_env.py`, so they run from the
 source repository.
 
@@ -51,6 +51,7 @@ source repository.
 | `optimization_calculus.py` | A production plan with shadow prices, a portfolio from `examples/cyxgraph/portfolio/returns.csv`, integrals, derivatives and optimizer paths, checked against SciPy | numpy, scipy |
 | `text_words_and_sentiment.py` | `pycyxwiz.text` on short reviews: words, stop words, word pairs, stems and VADER scores | nothing else |
 | `utilities.py` | `pycyxwiz.utilities`: a formula, units, hashes, a JSON mistake found, regex, seeded random values, UUIDs | nothing else |
+| `train_rl_graph.py` | `pycyxwiz.rl`: trains the CartPole graph with the Engine's PPO, saves the policy and plays one episode with it | numpy, gymnasium |
 | `system_memory.py` | `pycyxwiz.system`: device memory before and after a tensor, releasing it, the device's free memory, host tensors | nothing else |
 
 The other scripts in the folder do not use pycyxwiz:

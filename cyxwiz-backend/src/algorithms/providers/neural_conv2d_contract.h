@@ -94,4 +94,10 @@ inline int Chunk(const Geometry& g) {
     return static_cast<int>(std::max<size_t>(1, std::min<size_t>(g.N, kMaxColumnFloats / per_sample)));
 }
 
+// One column matrix of a pass: k*k*C by OH*OW for each of its samples.
+inline size_t ColumnFloats(const Geometry& g) { return g.K * g.P * static_cast<size_t>(Chunk(g)); }
+// The column matrices a tenant that makes them holds at once: the input's, and
+// backward its gradient's too.
+inline size_t ColumnWorkspaceFloats(const Geometry& g, bool backward) { return (backward ? 2 : 1) * ColumnFloats(g); }
+
 }  // namespace cyxwiz::conv2d_contract

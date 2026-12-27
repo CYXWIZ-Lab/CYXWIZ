@@ -55,6 +55,7 @@ service DaemonService {
     rpc Restart(RestartRequest) returns (RestartResponse);
 
     // Resource Allocation & Central Server Connection
+    rpc SignIn(SignInRequest) returns (SignInResponse);
     rpc SetAllocations(SetAllocationsRequest) returns (SetAllocationsResponse);
     rpc DisconnectFromCentral(DisconnectFromCentralRequest) returns (DisconnectFromCentralResponse);
 }
@@ -178,7 +179,7 @@ message APIKeyInfo {
 
 message LogEntry {
     int64 timestamp = 1;
-    string level = 2;              // "DEBUG", "INFO", "WARN", "ERROR"
+    string level = 2;              // trace, debug, info, warning, error, critical
     string message = 3;
     string source = 4;
 }
@@ -368,21 +369,24 @@ message GetConfigResponse {
     string central_server_address = 2;
     repeated string model_directories = 3;
     int32 max_concurrent_jobs = 4;
-    int32 default_gpu_layers = 5;
-    int32 default_context_size = 6;
-    bool auto_start_deployments = 7;
+    reserved 5, 6, 7;
     string log_level = 8;
+    string region = 9;
+    bool training_enabled = 10;
 }
 
+// The daemon saves these to its settings file. Jobs and the log follow at once;
+// restart_required says when a changed one waits for the daemon's next start.
 message SetConfigRequest {
     string node_name = 1;
     string central_server_address = 2;
     repeated string model_directories = 3;
     int32 max_concurrent_jobs = 4;
-    int32 default_gpu_layers = 5;
-    int32 default_context_size = 6;
-    bool auto_start_deployments = 7;
+    reserved 5, 6, 7;
     string log_level = 8;
+    // Unset: kept as it is (a client from before these settings)
+    optional string region = 9;
+    optional bool training_enabled = 10;
 }
 
 message SetConfigResponse {
@@ -468,6 +472,16 @@ message DeviceAllocation {
     // Common settings
     AllocationPriority priority = 11;
     int32 max_power_percent = 12;     // 0-100
+}
+
+// The owner signed in. A node that is registered goes on under this sign-in.
+message SignInRequest {
+    string jwt_token = 1;
+}
+
+message SignInResponse {
+    bool success = 1;                 // False: the node kept the account it has
+    string error_message = 2;
 }
 
 message SetAllocationsRequest {

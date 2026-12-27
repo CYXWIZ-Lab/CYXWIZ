@@ -59,14 +59,14 @@ is still pending. A late reply cannot change a newer sign-in.
 | `node.proto` | `cyxwiz.protocol` | `JobStatusService` | CyxWiz server | Server node (`node_client.cpp`) |
 | `reservation.proto` | `cyxwiz.protocol` | `JobReservationService` | CyxWiz server | Engine (`network/reservation_client.cpp`), server node (`node_client.cpp`) |
 | `execution.proto` | `cyxwiz.protocol` | `JobExecutionService` | Server node (`job_execution_service.h`) | Engine (`network/p2p_client.cpp`) |
-| `deployment.proto` | `cyxwiz.protocol` | `DeploymentService`, `TerminalService` | Server node (`deployment_handler.h`, `terminal_handler.h`) | Engine (`network/deployment_client.cpp`) |
+| `deployment.proto` | `cyxwiz.protocol` | `DeploymentService` | Server node (`deployment_handler.h`) | Engine (`network/deployment_client.cpp`) |
 | `inference.proto` | `cyxwiz.protocol` | `InferenceService` | Server node (`inference_handler.h`) | Clients of a deployed model |
 | `daemon.proto` | `cyxwiz.daemon` | `DaemonService` | Server node daemon (`ipc/daemon_service.h`) | Server node GUI and TUI (`ipc/daemon_client.cpp`) |
 | `datastream.proto` | `cyxcloud.datastream` | `DataStreamService` | CyxCloud gateway | Engine (`network/datastream_client.cpp`) |
 | `cyxcloud_data.proto` | `cyxcloud.data` | `DataService` | CyxCloud gateway | Server node (`cloud_dataset_fetcher.cpp`) |
 | `compute.proto` | `cyxwiz.protocol` | `ComputeService` | none in this repository | none |
 | `reservation.proto` | `cyxwiz.protocol` | `P2PTrainingService` | none in this repository | none; the same calls are on `JobExecutionService` |
-| `deployment.proto` | `cyxwiz.protocol` | `ModelService` | none in this repository | none |
+| `deployment.proto` | `cyxwiz.protocol` | `ModelService`, `TerminalService` | none in this repository | none |
 
 `datastream.proto` and `cyxcloud_data.proto` are copies of the gateway's own
 files. gRPC routes by package and service name, so their package and service
@@ -81,7 +81,7 @@ names must stay identical to the gateway's.
 | `ConnectToNode`, `DisconnectFromNode` | Open and close a session with the token the reservation gave |
 | `SendJob` | Send the job (`JobConfig` from `job.proto`: the graph and its settings) |
 | `StreamTrainingMetrics` | One two-way stream for the whole job. The Engine sends `TrainingCommand` (pause, resume, stop, checkpoint request, new hyperparameters, a new job in the same reservation, the reservation's end or extension, dataset file chunks). The node sends `TrainingUpdate` (progress, checkpoint, completion, error, log lines, and requests for dataset files) |
-| `PauseTraining`, `ResumeTraining`, `CancelTraining`, `StartNewJob` | The same controls as explicit calls |
+| `PauseTraining`, `ResumeTraining`, `CancelTraining` | The same controls as explicit calls. A reservation's next job goes over the stream |
 | `DownloadWeights` | Stream the trained weights back |
 
 For raw weights, start at byte zero. The current node reads from the beginning
@@ -127,8 +127,8 @@ calls the node's `AssignJob`. The Engine finds nodes with `FindNodes`,
 
 **Deployment and inference** (`deployment.proto`, `inference.proto`): create,
 list, stop and delete deployments and read their metrics; run predictions
-with `Infer` and read a model's inputs with `GetModelInfo`. `TerminalService`
-opens a terminal session on the node.
+with `Infer` and read a model's inputs with `GetModelInfo`. No node serves
+`TerminalService`.
 
 **Operator IPC** (`daemon.proto`): status, metrics and log streams, jobs,
 deployments, local models, API keys, configuration, resource allocation,
@@ -147,12 +147,11 @@ the node's configuration file:
 | Port | Service |
 | --- | --- |
 | 50052 | `JobExecutionService` (Engine connections) |
-| 50053 | `TerminalService` |
 | 50054 | `DaemonService` (IPC; on `localhost` by default) |
 | 50055 | `NodeService` (job assignment) |
-| 50056 | `DeploymentService` |
-| 50057 | `InferenceService` |
-| 8082 | HTTP REST API for deployed models |
+| 50056 | `DeploymentService` (this machine only by default) |
+| 50057 | `InferenceService` (this machine only by default) |
+| 8082 | HTTP REST API for deployed models (this machine only by default) |
 
 The CyxWiz server's gRPC interface listens on 50051 and its sign-in API on
 3002 by default.

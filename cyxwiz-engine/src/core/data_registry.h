@@ -409,7 +409,10 @@ public:
     // Spectrogram / MelSpectrogram / MFCC node.
     struct AudioDatasetEntry {
         std::filesystem::path folder_path;
-        bool labeled_subdirs = true;     // false = flat directory, no labels
+        bool labeled_subdirs = true;     // false = labels from csv_path, or none (Unlabeled)
+        // Not empty: these recordings alone, wherever they are, in this order,
+        // without labels (a model that hears a few files); nothing is listed.
+        std::vector<std::filesystem::path> files;
 
         // FlatWithCSV mode: when csv_path is non-empty, the dataset reads
         // labels from this CSV file instead of folder structure. The two
@@ -452,6 +455,9 @@ public:
         size_t num_samples = 0;  // usable recordings
         size_t num_classes = 0;
         std::vector<std::string> class_names;
+
+        // Loaded with no labels: one class, 'audio', that says nothing.
+        bool Unlabeled() const { return !paired && !labeled_subdirs && csv_path.empty(); }
     };
     void RegisterAudioDataset(const std::string& name, const AudioDatasetEntry& entry);
     bool IsAudioDataset(const std::string& name) const;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <grpcpp/grpcpp.h>
 #include <map>
 #include <memory>
@@ -7,7 +8,6 @@
 #include <string>
 #include <chrono>
 #include "node.grpc.pb.h"
-#include "job_executor.h"
 
 namespace cyxwiz {
 namespace servernode {
@@ -26,10 +26,11 @@ public:
     /**
      * @brief Construct a new Node Service Impl object
      *
-     * @param job_executor Pointer to JobExecutor for executing assigned jobs
+     * @param start_job Starts an assigned job, or says why this node does not take it
      * @param node_id This node's unique identifier
      */
-    explicit NodeServiceImpl(JobExecutor* job_executor, const std::string& node_id);
+    using StartJob = std::function<std::string(const protocol::JobConfig&)>;
+    NodeServiceImpl(StartJob start_job, const std::string& node_id);
 
     /**
      * @brief Handle job assignment from Central Server
@@ -101,7 +102,7 @@ private:
     /// Clean up pending jobs that have exceeded the timeout
     void CleanupExpiredPendingJobs();
 
-    JobExecutor* job_executor_;  ///< Non-owning pointer to JobExecutor
+    StartJob start_job_;
     std::string node_id_;         ///< This node's unique ID
 
     /// Pending job with timestamp for timeout tracking

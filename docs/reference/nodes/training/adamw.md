@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -93,3 +93,4 @@ Weight decay applied directly to weights, not to gradient.
 Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/Sentiment analysis/sentiment_analysis_tfidf_mlp_classifier.cyxgraph`: text_sentiment_tfidf_mlp
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice

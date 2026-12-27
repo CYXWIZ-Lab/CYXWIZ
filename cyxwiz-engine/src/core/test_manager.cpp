@@ -7,14 +7,17 @@ namespace cyxwiz {
 namespace {
 
 std::string TestingTaskMetricSummary(const TestingMetrics& metrics) {
-    if (metrics.time_to_event_mode) return " - C-index: " + metrics.test_c_index_text;
+    const std::string measured =
+        metrics.measure ? " - " + metrics.measure->name + ": " + MeasureTestWords(*metrics.measure, metrics.test_measure)
+                        : std::string();
+    if (MeasuredInsteadOfAccuracy(metrics.measure)) return measured;
     if (metrics.regression_mode) {
         return " - MAE: " + std::to_string(metrics.test_mae) +
-               " - RMSE: " + std::to_string(metrics.test_rmse);
+               " - RMSE: " + std::to_string(metrics.test_rmse) + measured;
     }
     return " - Acc: " +
            std::to_string(static_cast<int>(metrics.test_accuracy * 100)) +
-           "%";
+           "%" + measured;
 }
 
 void FinishTestingTrackingTask(LambdaTask& task) {
@@ -247,8 +250,11 @@ void TestManager::TestingThreadFunc(
     }
 
     if (success) {
-        if (final_metrics.time_to_event_mode) {
-            spdlog::info("TestManager: Testing completed! C-index: {}", final_metrics.test_c_index_text);
+        if (final_metrics.measure)
+            spdlog::info("TestManager: Testing completed! {}: {}", final_metrics.measure->name,
+                         MeasureTestWords(*final_metrics.measure, final_metrics.test_measure));
+        if (MeasuredInsteadOfAccuracy(final_metrics.measure)) {
+            // No accuracy, MAE or RMSE.
         } else if (final_metrics.regression_mode) {
             spdlog::info(
                 "TestManager: Regression testing completed! "

@@ -257,6 +257,8 @@ std::string TraceSourceLabel(const DebugTraceRecord& trace) {
     const std::string producer = JsonString(payload, "trace_producer");
     const std::string diagnostic_phase = JsonString(payload, "diagnostic_phase");
 
+    if (trace.phase == "SQLQuery") return "prepared SQL result";
+    if (trace.phase == "DataSplit") return "observed row partition";
     if (producer == "DebugOperatorTraceProducer" ||
         JsonBool(payload, "operator_backed", false)) {
         return "operator-backed preprocessing trace";
@@ -1634,8 +1636,10 @@ void StudioDebuggerPanel::RenderLiveTrainingStatus() {
 
 void StudioDebuggerPanel::RenderOverview() {
     if (!has_session_) {
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(DebuggerMuted(),
                            "Choose a mode and press Run to check this graph before training.");
+        ImGui::PopTextWrapPos();
         RenderLiveTrainingStatus();
         return;
     }
@@ -4548,7 +4552,8 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
         }
         const bool semantic_text_trace = trace.dtype == "text" &&
             JsonString(trace.payload, "backend") == "TextPreprocessing";
-        if (trace.phase == "DataSplit" && JsonHas(trace.payload, "selected_part")) {
+        if ((trace.phase == "DataSplit" && JsonHas(trace.payload, "selected_part")) ||
+            (trace.phase == "SQLQuery" && JsonHas(trace.payload, "output_rows"))) {
             ImGui::TextWrapped("%s", JsonString(trace.payload, "message").c_str());
         } else if (semantic_text_trace && trace.phase == "TextTokenizer") {
             ImGui::Text("Input: raw text (tensor shape not applicable)");

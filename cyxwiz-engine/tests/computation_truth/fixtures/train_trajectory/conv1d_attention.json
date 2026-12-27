@@ -1,0 +1,41 @@
+{
+  "batch_size": 8,
+  "classes": 3,
+  "held_rows": true,
+  "image_rows": false,
+  "input_shape": [
+    12
+  ],
+  "model": "conv1d_attention",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Tokens"
+    },
+    {
+      "module": "layer1",
+      "node": "Conv"
+    },
+    {
+      "module": "layer2",
+      "node": "Encoder"
+    },
+    {
+      "module": "layer3",
+      "node": "Attention"
+    },
+    {
+      "module": "layer4",
+      "node": "Norm"
+    },
+    {
+      "module": "layer5",
+      "node": "Head"
+    }
+  ],
+  "rows": 40,
+  "summary": "padded token rows (pad 0, lengths 1-12, one row of pads), Embedding 20 x 6, Conv1D 8 (k5 s2, valid), a transformer encoder (d 8, 2 heads, ff 16) beside multi-head attention (8, 2 heads), Add, Layer Norm, Global Avg Pool mean + std, Dense 3; cross-entropy; SGD momentum",
+  "task": "classification",
+  "token_ids": 20,
+  "token_padding": true
+}

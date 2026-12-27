@@ -25,6 +25,8 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <tuple>
 
@@ -259,6 +261,50 @@ TEST_CASE("Device kind and identity names preserve unknown values",
     CHECK(std::string(cyxwiz::DeviceIdentityConfidenceName(
               static_cast<cyxwiz::DeviceIdentityConfidence>(999))) ==
           "unknown");
+}
+
+TEST_CASE("An OpenCL device carries the name of the device that computes",
+          "[device][identity]") {
+    if (cyxwiz::test::ProcessTestDevice().type != cyxwiz::DeviceType::OPENCL) {
+        SKIP("runs on an OpenCL test device");
+    }
+    // ArrayFire marks the active device "[N] <platform>: <name>, <memory> MB"
+    std::istringstream lines(af::infoString());
+    std::string active;
+    while (std::getline(lines, active) && (active.empty() || active[0] != '[')) {}
+    const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+    REQUIRE(device != nullptr);
+    const cyxwiz::DeviceInfo info = device->GetInfo();
+    INFO("ArrayFire computes on: " << active << "; the Engine names: " << info.name);
+    CHECK(active.find(": " + info.name + ",") != std::string::npos);
+    if (info.name.find("CPU") != std::string::npos) {
+        CHECK(info.kind == cyxwiz::DeviceKind::CPU);
+    }
+}
+
+TEST_CASE("A device says whether it computes in the computer's RAM",
+          "[device][identity]") {
+    const cyxwiz::DeviceInfo unknown{};
+    CHECK_FALSE(unknown.shares_host_memory);
+    CHECK_FALSE(unknown.shares_host_memory_known);
+
+    const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+    REQUIRE(device != nullptr);
+    const cyxwiz::DeviceInfo info = device->GetInfo();
+    INFO(info.name << ": shared " << info.shares_host_memory << ", known "
+                   << info.shares_host_memory_known);
+    if (info.shares_host_memory) CHECK(info.shares_host_memory_known);
+    if (info.kind == cyxwiz::DeviceKind::CPU) CHECK(info.shares_host_memory);
+    if (info.type == cyxwiz::DeviceType::CUDA ||
+        info.type == cyxwiz::DeviceType::OPENCL) {
+        CHECK(info.shares_host_memory_known);
+    }
+    // Graphics cards with memory of their own.
+    for (const char* card : {"GeForce", "Quadro", "RTX", "Radeon RX"}) {
+        if (info.name.find(card) != std::string::npos) {
+            CHECK_FALSE(info.shares_host_memory);
+        }
+    }
 }
 
 TEST_CASE("Physical identity uses stable provider fields and never names",
@@ -1068,6 +1114,33 @@ TEST_CASE("Verify all benchmarks certified routes and recommends the fastest",
     CHECK(persisted_fastest->type == cyxwiz::DeviceType::CUDA);
     CHECK(persisted_fastest->median_iteration_ms == Catch::Approx(2.5));
     std::filesystem::remove_all(root, cleanup_error);
+}
+
+TEST_CASE("The fastest verified route is never oneAPI",
+          "[device][selection][qualification][benchmark]") {
+    cyxwiz::RouteQualificationSnapshot snapshot;
+    const auto add = [&](cyxwiz::DeviceType type, double median_ms) {
+        cyxwiz::RouteQualificationRecord route;
+        route.type = type;
+        route.certified = true;
+        route.benchmark_id = cyxwiz::kRoutePerformanceBenchmarkId;
+        route.benchmark_sample_count = 5;
+        route.benchmark_iterations_per_sample = 3;
+        route.benchmark_median_iteration_ms = median_ms;
+        snapshot.routes.push_back(route);
+    };
+    add(cyxwiz::DeviceType::ONEAPI, 2.0);
+    CHECK_FALSE(cyxwiz::RecommendFastestVerifiedRoute(snapshot).has_value());
+
+    add(cyxwiz::DeviceType::CPU, 6.0);
+    add(cyxwiz::DeviceType::OPENCL, 3.0);
+    const auto fastest = cyxwiz::RecommendFastestVerifiedRoute(snapshot);
+    REQUIRE(fastest.has_value());
+    CHECK(fastest->type == cyxwiz::DeviceType::OPENCL);
+    CHECK(fastest->oneapi_left_out);
+
+    snapshot.routes.erase(snapshot.routes.begin());
+    CHECK_FALSE(cyxwiz::RecommendFastestVerifiedRoute(snapshot)->oneapi_left_out);
 }
 
 TEST_CASE("Qualification service attributes the first exact operation failure",
@@ -2529,9 +2602,15 @@ TEST_CASE("Route recommendation ordering covers Intel GPU and CPU paths",
     cpu_snapshot.routes = {certified(af_cpu), certified(oneapi_cpu)};
     const auto cpu = cyxwiz::RecommendExecutionRoutes(
         opencl_cpu, {oneapi_cpu, af_cpu}, cpu_snapshot);
-    REQUIRE(cpu.recommendations.size() == 2);
-    CHECK(cpu.recommendations[0].route.type == cyxwiz::DeviceType::ONEAPI);
-    CHECK(cpu.recommendations[1].route.type == cyxwiz::DeviceType::CPU);
+    REQUIRE(cpu.recommendations.size() == 1);
+    CHECK(cpu.recommendations[0].route.type == cyxwiz::DeviceType::CPU);
+
+    gpu_snapshot.routes.push_back(certified(oneapi_gpu));
+    const auto opencl_failed = cyxwiz::RecommendExecutionRoutes(
+        opencl_gpu, {af_cpu, oneapi_gpu}, gpu_snapshot);
+    REQUIRE(opencl_failed.recommendations.size() == 1);
+    CHECK(opencl_failed.recommendations[0].route.type ==
+          cyxwiz::DeviceType::CPU);
 
     oneapi_cpu.kind = cyxwiz::DeviceKind::Unknown;
     oneapi_cpu.identity_confidence =

@@ -5,6 +5,8 @@
 // agrees with a finite difference of the loss; and the run's refusals. Also
 // the epoch's margin and reward accuracy summed over batches, the reference
 // Run Test builds, and the metrics a resume checkpoint keeps.
+#include "preference_model_test_util.h"
+
 #include "core/preference_step.h"
 #include "core/model_builder.h"
 #include "core/optimizer_step.h"
@@ -37,30 +39,9 @@ void Require(bool ok, const std::string& what) {
     }
 }
 
-constexpr size_t kVocabulary = 6;
-constexpr size_t kTokens = 4;
+constexpr size_t kVocabulary = cyxwiz::test::kPreferenceVocabulary;
+constexpr size_t kTokens = cyxwiz::test::kPreferenceTokens;
 constexpr float kBeta = 0.5f;
-
-TrainingConfiguration LanguageModelConfig() {
-    TrainingConfiguration cfg;
-    cfg.sequence_batch.enabled = true;
-    cfg.sequence_batch.create_causal_lm_targets = true;
-    cfg.input_size = kTokens;
-    cfg.output_size = kVocabulary;
-    cfg.loss_type = gui::NodeType::PreferencePairLoss;
-    cfg.optimizer_type = gui::NodeType::SGD;
-    cfg.learning_rate = 0.02f;
-    CompiledLayer embedding;
-    embedding.type = gui::NodeType::Embedding;
-    embedding.parameters["num_embeddings"] = std::to_string(kVocabulary);
-    embedding.parameters["embedding_dim"] = "5";
-    CompiledLayer head;
-    head.type = gui::NodeType::TimeDistributed;
-    head.units = static_cast<int>(kVocabulary);
-    head.parameters["units"] = std::to_string(kVocabulary);
-    cfg.layers = {embedding, head};
-    return cfg;
-}
 
 Tensor Ids(const std::vector<int64_t>& values) {
     return Tensor({values.size() / kTokens, kTokens}, values.data(), DataType::Int64);
@@ -104,7 +85,7 @@ void SetEntry(IExecutableModel& model, const std::string& name, size_t index, fl
 
 int main() {
     try {
-        const TrainingConfiguration cfg = LanguageModelConfig();
+        const TrainingConfiguration cfg = cyxwiz::test::PreferenceModelConfig();
         const Batch batch = PairBatch();
         auto policy = BuildPolicy(cfg);
         std::string error;

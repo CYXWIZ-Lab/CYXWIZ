@@ -45,6 +45,8 @@ SDK installs, with the types it declares, is listed in
 | `plugin/interfaces/i_preferences_provider.h` | `IPreferencesProvider`, `PluginPreferencesSection` (settings in Preferences, API 1.4) |
 | `plugin/interfaces/i_simulation_provider.h` | `ISimulationProvider`, `PluginSimulationNodeInfo`, `PluginSimulationGraphNode`, `PluginSimulationBeginResult` (graph simulation runs, API 1.4) |
 | `plugin/interfaces/i_environment_provider.h` | `IEnvironmentProvider`, `IEnvironmentBatch`, `PluginEnvironmentInfo`, `PluginEnvironmentQuantity`, `PluginEnvironmentSetting`, `PluginSettingKind`, `PluginSettingOption`, `PluginEnvironmentStat`, `PluginEnvironmentStepBuffers`, `PluginEnvironmentCreateResult` (environments for reinforcement learning, API 1.4) |
+| `plugin/interfaces/i_environment_evaluation_provider.h` | `IEnvironmentEvaluationProvider`, `PluginEnvironmentEvaluation`, `PluginEvaluationCondition`, `PluginTrainingCoverage` (how to test a policy fairly, optional) |
+| `plugin/interfaces/i_environment_rules_provider.h` | `IEnvironmentRulesProvider`, `PluginEnvironmentRules`, `PluginEnvironmentRule`, `PluginRuleKind` (an environment's rules in words, optional) |
 | `plugin/interfaces/i_task_provider.h` | `ITaskProvider`, `PluginTaskDescription`, `PluginTaskTermKind`, `PluginTaskParameter`, `PluginTaskParameterKind`, `PluginTaskGroup`, `PluginTaskModel`, `PluginTaskCheck`, `PluginTaskTermSummary`, `PluginTaskParts` (tasks built in the graph, API 1.7) |
 | `plugin/interfaces/i_program_service.h` | `IProgramService`, `PluginProgramStatus`, `PluginProgramState`, `PluginProgramStart` (programs a plugin brings, API 1.8) |
 | `plugin/interfaces/i_training_hook.h` | `ITrainingHook`, `TrainingContext` |
@@ -133,7 +135,7 @@ Plugin Manager card and in the log. A `signature` field left in an older
 
 | Permission | Granted | Checked by |
 |---|---|---|
-| `Training` | Without asking | `ITensorNodeProvider` (trainable nodes), `IEnvironmentProvider`, `ITaskProvider`, `ITrainingHook`, `RegisterTrainingHook` |
+| `Training` | Without asking | `ITensorNodeProvider` (trainable nodes), `IEnvironmentProvider`, `IEnvironmentRulesProvider`, `IEnvironmentEvaluationProvider`, `ITaskProvider`, `ITrainingHook`, `RegisterTrainingHook` |
 | `UIModify` | Without asking | `INodeProvider`, `IPanelProvider`, `ICommandProvider`, `IPreferencesProvider`, `ISimulationProvider`, `RegisterNodeProvider`, `RegisterPanelProvider` |
 | `DataRegistry` | Without asking | `IDataProvider`, `IAnalyticsProvider`, `RegisterDataProvider`, `RegisterAnalyticsProvider` |
 | `GPU` | Without asking | Nothing |
@@ -214,6 +216,8 @@ return, inside the crash guard. Unloading removes all of it.
 | `"IPreferencesProvider"` | `IPreferencesProvider` | Draws your settings at the end of the Preferences tab they name (plugin API 1.4, section 9) |
 | `"ISimulationProvider"` | `ISimulationProvider` | Names your nodes that run in a graph simulation and starts and ends each run (plugin API 1.4, section 9) |
 | `"IEnvironmentProvider"` | `IEnvironmentProvider` | Lists your environments; creates copies of one for reinforcement learning, resets and steps them (plugin API 1.4, section 9) |
+| `"IEnvironmentRulesProvider"` | `IEnvironmentRulesProvider` | Asked only of a plugin that offers `IEnvironmentProvider`: what your environments' rules are, in words, for the **Task rules** tab (optional, section 9) |
+| `"IEnvironmentEvaluationProvider"` | `IEnvironmentEvaluationProvider` | Asked only of a plugin that offers `IEnvironmentProvider`: conditions worth testing a policy on, what its training covered, and which endings are the goal (optional, section 9) |
 | `"ITaskProvider"` | `ITaskProvider` | Lists the kinds of term your tasks are made of; checks a task the user builds from task nodes, and reads and writes your task files (plugin API 1.7, section 9) |
 | `"ITrainingHook"` | `ITrainingHook` | Calls it at training start and end, each epoch's and each training batch's start and end, and asks `ShouldStopEarly` (section 8) |
 | `"IDataProvider"` | `IDataProvider` | Registers the dataset formats (plugin API 1.3 or newer): Data Input lists and opens them |
@@ -307,7 +311,7 @@ Plugin Manager's **Install...** and `cyxwiz-plugin-check` show them.
 | `bool HasParameters() const` | The module has weights (return `true`) |
 | `std::vector<std::string> GetStateNames() const` | `GetParameters` also returns state the module keeps but does not train, such as BatchNorm's running statistics: name those keys. They need no gradient; the optimizer leaves them, the gradient check skips them, and saved models keep them |
 | `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const` | Your forward keeps more than its output for the backward pass (attention weights, gate values, a mask): return how many elements, per sample of that shape (no batch axis). The Engine's training-memory estimate (Compile, F7) adds it |
-| `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const` | Your backward allocates large temporaries while it runs (unfolded input columns): return their elements per sample. Only the largest over the model counts |
+| `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const` | Your backward allocates large temporaries while it runs (unfolded input columns): return their elements per sample, without the gradients of its output and input. When your forward needs more, return that instead, less one output and one input. Only the largest over the model counts |
 | `IncrementalDecoding GetIncrementalDecoding() const` | Return `PositionWise` when each output position depends only on the same input position (activations, per-position layers) |
 | `void SetTraining(bool)` | Behaviour differs between training and evaluation; keep `is_training_` set |
 
@@ -325,7 +329,9 @@ tensor's type). The operations are listed in
 All members have empty defaults; override what you need. The
 `TrainingContext` holds `current_epoch`, `total_epochs`, `current_batch`,
 `total_batches`, `train_loss`, `train_accuracy`, `val_loss`,
-`val_accuracy`, `learning_rate` and `custom_metrics`.
+`val_accuracy`, `learning_rate` and `custom_metrics`. In `OnEpochEnd` and
+`ShouldStopEarly`, `val_loss` is NaN when the epoch did not validate (test it
+with `std::isnan`): a loss may be below 0, so no number stands for "none".
 
 | Member | Called today |
 |---|---|
@@ -581,8 +587,8 @@ your plugin object, because it may outlive your `OnShutdown` (the Engine keeps
 your library loaded until the last batch is released). One thread at a time
 calls a batch; step the copies on your own threads if you like. Every call
 is crash-isolated: a crash comes back as an error instead of ending the Engine.
-`cyxwiz-plugin-check` creates two copies of each environment, resets them and
-steps them 20 times with the middle of each action range.
+`cyxwiz-plugin-check` steps each environment and holds what it does against
+these rules ([What the check asks of an environment](#what-the-check-asks-of-an-environment)).
 
 <!-- not compiled: a sketch; the full provider is plugins/simulation/mujoco -->
 ```cpp
@@ -725,6 +731,122 @@ you cut at the step limit in the same step is not in `which`, since it started
 again already. `cyxwiz-plugin-check` restarts one copy of each environment that
 says it can, in two batches of the same seed; an environment that takes its task
 from the graph is not stepped there.
+
+### `IEnvironmentRulesProvider` (an environment's rules in words, optional)
+
+An environment's description says how many numbers a policy sees and gives.
+This interface says what they are: how an episode starts, each observation and
+action with its unit, what is rewarded and what ends an episode. The Engine
+shows it on the **Task rules** tab of the
+[RL Training Dashboard](../usage/rl_training.md#the-task-rules-tab), before
+and during training.
+
+It is separate from `IEnvironmentProvider` and changes none of its types, so
+the plugin API version is still 1.8. A plugin without it works as before: the
+tab then shows the description's reward terms, endings, action bounds and step
+limit, and "Not described by the plugin" for the rest. An Engine that does not
+know the interface never asks for it.
+
+| Function or field | What you write |
+| --- | --- |
+| `bool DescribeRules(const std::string& id, const std::map<std::string, std::string>& settings, PluginEnvironmentRules& rules, std::string& error)` | The rules of environment `id` as these settings make it, the task of a task-from-graph environment included (the settings `DescribeEnvironment` gets). Return false, with the reason in `error`, when you cannot tell |
+| `PluginEnvironmentRules::physics` | What simulates it, with its version. Empty: not told |
+| `PluginEnvironmentRules::source` | Where the rules are written, for a reader who wants to change them. Empty: not told |
+| `PluginEnvironmentRules::rules` | One `PluginEnvironmentRule` per rule, in the order to show them |
+| `PluginEnvironmentRule::kind` | `Start` (how an episode starts), `Observation`, `Action`, `Reward`, `Ending` (a terminal state), or `During` (what else happens while an episode runs: pushes, sensor noise, a delayed action) |
+| `PluginEnvironmentRule::name` | Its name for people. Never empty |
+| `PluginEnvironmentRule::text` | One sentence. May be empty |
+| `PluginEnvironmentRule::unit` | The unit of an `Observation`'s or an `Action`'s numbers, as SI text (`m`, `rad/s`). Empty: they have none, or you do not know it. The other kinds say their units in the text |
+| `PluginEnvironmentRule::size` | How many numbers it covers, 1 or more ("Joint positions": 6) |
+
+- **Sizes.** The `Observation` rules together cover the observation, in its
+  order: their sizes add up to the `observation_size` your
+  `DescribeEnvironment` gives for the same settings. The `Action` rules add up
+  to `action_size` (1 for a choice); the Engine shows each one's bounds from
+  `action_low` and `action_high`. Leave a kind out when you do not describe it.
+- **Endings.** The step limit is not an ending: the Engine shows it from
+  `max_episode_steps`. For an environment that never ends early, say so in an
+  `Ending` rule.
+- **Python terms.** The Engine lists a task's Python terms itself. Your sizes
+  are your own part, as in `DescribeEnvironment`.
+- **What is refused.** Rules with an empty name, an unknown kind, a size below 1
+  or sizes that do not add up are left out as a whole. The tab says which
+  plugin gave them and what is wrong, and shows the description instead. The
+  environment still trains.
+- **Threads.** Called from the Engine's main thread, one call at a time,
+  possibly while a run steps your environments on other threads. The Engine asks
+  when the environment, its settings or the loaded plugins change, when the tab
+  is opened and when a run starts, not every frame. It copies the words during
+  the call.
+
+<!-- not compiled: a sketch; a whole provider is ClassicControl in cyxwiz-engine/src/plugin/builtin/classic_control_environments.cpp -->
+```cpp
+bool DescribeRules(const std::string& id, const std::map<std::string, std::string>& settings,
+                   PluginEnvironmentRules& rules, std::string& error) override {
+    rules.physics = "Cart-pole equations, Euler steps";
+    rules.source = "cartpole.cpp";
+    rules.rules = {
+        {PluginRuleKind::Start, "Near rest", "Every value is drawn from -0.05 to 0.05"},
+        {PluginRuleKind::Observation, "Cart", "Its position, then its speed", "", 2},
+        {PluginRuleKind::Observation, "Pole angle", "How far the pole leans from upright", "rad"},
+        {PluginRuleKind::Observation, "Pole speed", "How fast the pole turns", "rad/s"},
+        {PluginRuleKind::Action, "Push", "0 pushes the cart left, 1 pushes it right"},
+        {PluginRuleKind::Reward, "Each step", "+1"},
+        {PluginRuleKind::Ending, "Pole down", "The pole leans more than 12 degrees"}};
+    return true;
+}
+```
+
+### `IEnvironmentEvaluationProvider` (testing a policy fairly, optional)
+
+A policy is tested on conditions: settings of your environment that differ
+from the ones it was trained with. The Engine plays the episodes, from the same
+starts for every policy, and keeps the results. Only your plugin knows what the
+settings mean, so this interface answers three questions: which conditions are
+worth playing, whether training already covered one, and which endings are the
+goal.
+
+It is separate from `IEnvironmentProvider` and changes none of its types, so
+the plugin API version stays the same. A plugin without it works as before:
+people write their own conditions, the Engine refuses as held out only settings
+equal to the training's, and no ending is called the goal.
+
+| Function or field | What you write |
+| --- | --- |
+| `bool DescribeEvaluation(const std::string& id, const std::map<std::string, std::string>& settings, PluginEnvironmentEvaluation& evaluation, std::string& error)` | Conditions and goals for a policy trained on environment `id` with these settings. Return false, with the reason in `error`, when you cannot tell |
+| `PluginEnvironmentEvaluation::conditions` | One `PluginEvaluationCondition` per condition, in the order to show them. May be empty |
+| `PluginEvaluationCondition::name` | Its name for people. Never empty, and no two the same |
+| `PluginEvaluationCondition::text` | One sentence on what it tests. May be empty |
+| `PluginEvaluationCondition::settings` | The settings that differ from `settings`, by key |
+| `PluginEnvironmentEvaluation::goals` | The names, from `PluginEnvironmentInfo::endings`, of the endings that mean success. Empty when none does. The step limit is no ending, so an environment whose policy should last names none |
+| `bool CompareWithTraining(const std::string& id, const std::map<std::string, std::string>& trained, const std::map<std::string, std::string>& played, PluginTrainingCoverage& coverage, std::string& error)` | Whether a policy trained with `trained` could have met the condition `played`. Both are whole settings; a missing one is at its default. Return false when you cannot tell |
+| `PluginTrainingCoverage::covered` | True when training could have met any part of the condition. Settings that draw from a range cover everything in it, and an overlap is enough. An episode longer than the training's is not covered: training met none of the steps past its limit |
+| `PluginTrainingCoverage::trained_on` | What training met, to read after "trained on": "episodes of up to 500 steps". May be empty |
+
+- **Held out.** A condition a person calls held out is refused, before anything
+  is played, when you say training covered it. Your `trained_on` is part of the
+  message. The Engine checks the seeds itself.
+- **What is refused.** An answer with a nameless condition, two of one name, a
+  setting the environment does not have, or a goal that is not one of its
+  endings is left out as a whole, with the plugin's name and the reason.
+- **Python terms.** The Engine does not pass a task's Python terms to you, and
+  their endings cannot be goals.
+- **Threads.** Called from the Engine's main thread and from the thread an
+  evaluation runs on, possibly both at once and while a run steps your
+  environments. Answer from what you already know.
+
+<!-- not compiled: a sketch; a whole provider is ClassicControl in cyxwiz-engine/src/plugin/builtin/classic_control_environments.cpp -->
+```cpp
+bool CompareWithTraining(const std::string& id, const std::map<std::string, std::string>& trained,
+                         const std::map<std::string, std::string>& played, PluginTrainingCoverage& coverage,
+                         std::string& error) override {
+    PluginEnvironmentInfo before, now;
+    if (!DescribeEnvironment(id, trained, before, error) || !DescribeEnvironment(id, played, now, error)) return false;
+    coverage.covered = now.max_episode_steps <= before.max_episode_steps;
+    coverage.trained_on = "episodes of up to " + std::to_string(before.max_episode_steps) + " steps";
+    return true;
+}
+```
 
 ### `ITaskProvider` (tasks built in the graph, API 1.7)
 
@@ -1049,9 +1171,10 @@ For each folder it:
    prints *ok node ...* or *FAIL node ...* (*refuses every input shape the
    check uses* when it accepts neither);
 6. lists the plugin's dataset formats and analytics (*ok dataset format
-   ...*, *ok analytic ...*); creates two copies of each environment, resets
-   them and steps them with mid-range actions, every value finite (*ok
-   environment ...*); lists its panels (*ok panel &lt;id&gt; (&lt;title&gt;), not
+   ...*, *ok analytic ...*); steps each environment and holds it against its
+   contract ([below](#what-the-check-asks-of-an-environment); *ok environment
+   ...*, *FAIL environment ...*, or *note environment ...* for a part it could
+   not check); lists its panels (*ok panel &lt;id&gt; (&lt;title&gt;), not
    drawn here*: the check has no window) and the programs it brings (*ok
    program &lt;id&gt; (&lt;name&gt;), not started here*, or *FAIL program ...* when its
    file is missing); prints *FAIL not added:
@@ -1071,3 +1194,26 @@ For each folder it:
 The last line is *cyxwiz-plugin-check: all plugins pass* or
 *cyxwiz-plugin-check: FAILED*. Exit code 0 when every folder and file
 passes, 1 otherwise, 2 for no folder or an unknown option. The Engine's log lines are printed too.
+
+### What the check asks of an environment
+
+The check makes two batches of two copies with the default settings, resets
+both with one seed and gives them the same actions. Each action is held for 8
+steps: the middle, the low bound and the high bound of every action in turn, or
+each choice of a discrete one. Where an action has no finite bound, a value near
+0, or near its one bound, stands in. The check takes 100 steps, and more, up to
+1,100, until every action was tried and an episode ended. After 2 minutes it
+stops with what it has.
+
+| Checked | It fails when |
+| --- | --- |
+| Starts | The copies cannot be made or reset |
+| Steps | `Step` returns false, throws or crashes |
+| Finite numbers | An observation, a reward or a final observation is NaN or infinite, or was not written |
+| Same seed, same run | The two batches differ by more than 1e-6 (of the number, for numbers above 1), or an episode ends in one of them only |
+| Range of actions | An action's low bound is above its high bound |
+| Episode ends | A copy goes on past `max_episode_steps` or is cut before it; `terminated`, `truncated` or `ended_by` is not written; an ended copy has no final observation; `ended_by` is out of range or names an ending for a copy that did not terminate |
+| Reward terms | A copy's terms do not add up to its reward |
+
+An environment whose episodes are longer than the trace gets a *note*, not a
+failure. One that takes its task from the graph is not stepped.

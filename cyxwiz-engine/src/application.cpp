@@ -297,20 +297,25 @@ void CyxWizApp::OpenStartupGraphIfRequested() {
         return;
     }
 
-    if (main_window_->OpenGraphInNodeEditor(startup_graph_path_)) {
+    // The window is new, so its canvas holds nothing to save; `opened` runs
+    // once the graph is open all the same (OpenGraphInNodeEditor).
+    const auto opened = [window = main_window_.get(), path = startup_graph_path_,
+                         from_command_line = startup_graph_from_command_line_,
+                         last_project = reopening_last_project_]() {
         // A starter is a copy to work on: Save asks for a name instead of
         // overwriting the example next to the Engine, and its data paths keep
         // working wherever it is saved. A graph named on the command line is
         // the user's own file, and so is the last project's graph.
-        if (!startup_graph_from_command_line_ && !reopening_last_project_) {
-            if (auto* editor = main_window_->GetNodeEditor()) editor->DetachFromExample();
+        if (!from_command_line && !last_project) {
+            if (auto* editor = window->GetNodeEditor()) editor->DetachFromExample();
         }
         spdlog::info("Opened {} graph: {}",
-                     startup_graph_from_command_line_ ? "command-line"
-                     : reopening_last_project_        ? "the last project's"
-                                                      : "starter",
-                     startup_graph_path_);
-    } else {
+                     from_command_line ? "command-line"
+                     : last_project    ? "the last project's"
+                                       : "starter",
+                     path);
+    };
+    if (!main_window_->OpenGraphInNodeEditor(startup_graph_path_, opened)) {
         spdlog::error("Failed to open graph: {}", startup_graph_path_);
     }
 }
@@ -808,10 +813,11 @@ void CyxWizApp::HandleInput() {
 
     bool has_activity = mouse_moved || mouse_clicked || mouse_scrolled || key_pressed;
 
-    // Training, and a plugin with something moving (a running simulation),
-    // need the full frame rate without input.
+    // Training, a plugin with something moving (a running simulation) and a
+    // sound's playhead need the full frame rate without input.
     const bool keep_full_rate = cyxwiz::TrainingManager::Instance().IsTrainingActive() ||
-                                cyxwiz::plugin::EnginePluginContext::FullFrameRateRequested();
+                                cyxwiz::plugin::EnginePluginContext::FullFrameRateRequested() ||
+                                (main_window_ && main_window_->SoundPlaying());
 
     if (has_activity || keep_full_rate) {
         last_activity_time_ = current_time;
@@ -914,6 +920,11 @@ void CyxWizApp::Render() {
     // Start ImGui frame
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+    // As the window minimises or comes back it can have no size while it no
+    // longer counts as minimised. A frame drawn then would fit the docked
+    // panels to nothing, and that layout would be saved.
+    const ImVec2 window_size = ImGui::GetIO().DisplaySize;
+    if (window_size.x <= 0.0f || window_size.y <= 0.0f) return;
     ImGui::NewFrame();
     // The keyboard cursor (the outline Alt, Tab or an arrow key turns on) hides
     // on any mouse click: ImGui hides it on a left click only, so a menu opened

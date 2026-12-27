@@ -600,17 +600,17 @@ void TestDurationsSum() {
     const int64_t frames = cyxwiz::audio::FrameCount(spec, 8000);  // 1 s at 8 kHz
     manifest.rows[0].durations = {60, static_cast<double>(frames - 61)};  // 1 frame short: fitted
     manifest.rows[1].durations = {60, static_cast<double>(frames - 57)};  // 3 too many
-    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(manifest, {0, 2}, {frames, frames}, {}, spec, 8000).empty(),
+    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(manifest, {0, 2}, {frames, frames}, {}, spec.HopLength(), 8000).empty(),
           "1 frame off and a row without durations: read");
-    const std::string refused = cyxwiz::SpeechDurationsRefusal(manifest, {0, 1, 2}, {frames, frames, frames}, {}, spec, 8000);
+    const std::string refused = cyxwiz::SpeechDurationsRefusal(manifest, {0, 1, 2}, {frames, frames, frames}, {}, spec.HopLength(), 8000);
     Check(Has(refused, "1 recording has durations more than 2 frames from their Mel frames (hop 64 samples at 8000 Hz)") &&
               Has(refused, "line 3 ('wavs/1.wav'): 129 frames of durations for 126"),
           "3 off: refused naming the line, both numbers and the hop: " + refused);
     // The frames are the caller's (a batcher's prepared set), not worked out
     // again from the recording.
-    Check(cyxwiz::SpeechDurationsRefusal(manifest, {1}, {frames + 3}, {}, spec, 8000).empty(),
+    Check(cyxwiz::SpeechDurationsRefusal(manifest, {1}, {frames + 3}, {}, spec.HopLength(), 8000).empty(),
           "the frames given are the ones the durations are held against");
-    Check(Has(ThrownBy([&] { (void)cyxwiz::SpeechDurationsRefusal(manifest, {0, 1}, {frames}, {}, spec, 8000); }),
+    Check(Has(ThrownBy([&] { (void)cyxwiz::SpeechDurationsRefusal(manifest, {0, 1}, {frames}, {}, spec.HopLength(), 8000); }),
               "1 frame counts for 2 rows"),
           "a frame count missing for a row is an error");
 }
@@ -665,29 +665,29 @@ void TestDurationsCount() {
     const std::vector<size_t> rows = {0, 1, 2};
     const std::vector<int64_t> frames = {63, 64, 63};
     const cyxwiz::AudioDurationsCount source{Unit::Frames, 256, 22050};
-    const auto check = cyxwiz::CheckSpeechDurations(manifest, rows, frames, source, spec, 8000);
+    const auto check = cyxwiz::CheckSpeechDurations(manifest, rows, frames, source, spec.HopLength(), 8000);
     Check(check.checked == 3 && check.off.empty() && check.moved == 1 && check.emptied == 1,
           "read as they were made: 3 add up, 1 moved, 1 character left with 0 frames (" + std::to_string(check.moved) + ", " +
               std::to_string(check.emptied) + ")");
-    const auto wrong = cyxwiz::CheckSpeechDurations(manifest, rows, frames, {}, spec, 8000);
+    const auto wrong = cyxwiz::CheckSpeechDurations(manifest, rows, frames, {}, spec.HopLength(), 8000);
     Check(wrong.off.size() == 3 && wrong.off[0].sum == 87 && wrong.off[0].frames == 63 && wrong.moved == 0,
           "read as Mel frames: all three are off");
-    const std::string as_mel = cyxwiz::SpeechDurationsRefusal(manifest, rows, frames, {}, spec, 8000);
+    const std::string as_mel = cyxwiz::SpeechDurationsRefusal(manifest, rows, frames, {}, spec.HopLength(), 8000);
     Check(Has(as_mel, "3 recordings have durations more than 2 frames") && Has(as_mel, "87 frames of durations for 63") &&
               Has(as_mel, "say what they are counted in"),
           "refused, and where to say it: " + as_mel);
-    const std::string as_ms = cyxwiz::SpeechDurationsRefusal(manifest, rows, frames, {Unit::Milliseconds}, spec, 8000);
+    const std::string as_ms = cyxwiz::SpeechDurationsRefusal(manifest, rows, frames, {Unit::Milliseconds}, spec.HopLength(), 8000);
     Check(Has(as_ms, "durations, read as milliseconds, more than 2 frames"), "the unit they were read in: " + as_ms);
-    Check(Has(cyxwiz::SpeechDurationsRefusal(manifest, rows, frames, {Unit::Frames, 64, 16000}, spec, 8000),
+    Check(Has(cyxwiz::SpeechDurationsRefusal(manifest, rows, frames, {Unit::Frames, 64, 16000}, spec.HopLength(), 8000),
               "read as 64-sample frames at 16000 Hz,"),
           "the hop and rate they were read at");
-    const auto suggested = cyxwiz::SuggestSpeechDurationsCount(manifest, rows, frames, spec, 8000);
+    const auto suggested = cyxwiz::SuggestSpeechDurationsCount(manifest, rows, frames, spec.HopLength(), 8000);
     Check(suggested && *suggested == source, "the common hop and rate at which every row adds up is found: " +
                                                  (suggested ? cyxwiz::AudioDurationsCountText(*suggested) : "none"));
     manifest.rows[1].durations = {500, 37};
-    Check(!cyxwiz::SuggestSpeechDurationsCount(manifest, rows, frames, spec, 8000), "one row that fits none: no hint");
+    Check(!cyxwiz::SuggestSpeechDurationsCount(manifest, rows, frames, spec.HopLength(), 8000), "one row that fits none: no hint");
     manifest.rows[1].durations = {50.5, 36.5};
-    Check(!cyxwiz::SuggestSpeechDurationsCount(manifest, rows, frames, spec, 8000), "numbers that are not whole: no hint");
+    Check(!cyxwiz::SuggestSpeechDurationsCount(manifest, rows, frames, spec.HopLength(), 8000), "numbers that are not whole: no hint");
 }
 
 // The start of a file as the Data Input's pickers read it, and the columns

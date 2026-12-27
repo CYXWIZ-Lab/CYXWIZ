@@ -70,7 +70,8 @@ std::string ResumeRunBlockedReason(const ResumeRunList& list, const ResumeRunRow
 // draws it (-1: not measured that epoch).
 struct ResumedEpoch {
     int epoch = 0;
-    double train_loss = -1.0, val_loss = -1.0;
+    double train_loss = -1.0;
+    std::optional<double> val_loss;  // none: the epoch did not validate (a loss in dB is below 0)
     double train_accuracy = -1.0, val_accuracy = -1.0;  // fractions
     double train_mae = -1.0, train_rmse = -1.0, val_mae = -1.0, val_rmse = -1.0;
     // A graph with several losses (TOFIX251 251.15): each loss's own, in the
@@ -81,6 +82,8 @@ struct ResumedEpoch {
     double train_margin = -1.0, val_margin = -1.0;
     double train_reward_accuracy = -1.0, val_reward_accuracy = -1.0;
     bool has_margin = false, has_val_margin = false;  // a margin may be below 0
+    // The run's own measure (run_measure.h), when the epoch had a value
+    std::optional<double> train_measure, val_measure;
 };
 // The epochs 1 .. completed_epoch of a resumed run's restored histories
 // (`restored`: the histories, completed_epoch and plan.validation_freq). The

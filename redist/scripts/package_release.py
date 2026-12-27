@@ -640,7 +640,10 @@ def copy_build_payload(
             continue  # its GPU pack carries it (stage_provider_modules)
         copy_file(library, stage / library.name)
 
-    for pattern in ("*.pyd", "pycyxwiz*.so", "*.dylib"):
+    # Required: pycyxwiz.rl cannot run without it, and a build that left it out would ship that way
+    if not any(path.suffix in (".pyd", ".so") for path in paths.build.glob("_cyxwiz_envs*")):
+        raise PackageError(f"plugin environments for Python (_cyxwiz_envs) not found in {paths.build}")
+    for pattern in ("*.pyd", "pycyxwiz*.so", "_cyxwiz_envs*.so", "*.dylib"):
         for binding in sorted(paths.build.glob(pattern)):
             if binding.is_file():
                 copy_file(binding, stage / binding.name)

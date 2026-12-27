@@ -116,7 +116,10 @@ void Properties::RenderSubgraph(MLNode& node, const cyxwiz::NodeMetadata* metada
         std::string result;
         ImVec4 result_colour = t.text_dim;
         if (const auto it = facts.find(step.id); it != facts.end()) {
-            if (!it->second.error.empty()) {
+            if (it->second.stale) {
+                result = "Rerun";
+                result_colour = t.caution;
+            } else if (!it->second.error.empty()) {
                 result = "failed";
                 result_colour = t.caution;
             } else if (it->second.rows >= 0) {

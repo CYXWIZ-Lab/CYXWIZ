@@ -600,8 +600,8 @@ void TestWiredShortestClip(const fs::path& root) {
     const Entry short_set = wired_set("wired_short", 320), long_set = wired_set("wired_long", 1200);
 
     // Data Input -> Data Split (the wired set on its Validation Dataset) ->
-    // Data Loader -> Conv1D section -> Global Avg Pool -> Dense. (A graph
-    // that branches cannot hold a Conv1D in this version: test_conv1d_branches.)
+    // Data Loader -> Conv1D section -> Global Avg Pool -> Dense. (Graphs
+    // that branch: test_conv1d_branches.)
     const auto graph = [] {
         Graph g;
         const Params loaded = {{"file_category", "audio"}, {"data_loaded", "true"}, {"configured", "true"}};

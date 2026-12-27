@@ -4,6 +4,7 @@
 #include "oracle/training_oracle_test.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/data_budget.h"
+#include "../src/core/debug_run_paths.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_job_memory_probe.h"
 #include "../src/core/graph_training_job.h"
@@ -151,6 +152,8 @@ int main() {
     std::error_code ec;
     fs::remove_all(work, ec);
     fs::create_directories(work);
+    // Its own run files: another test that trains at the same time writes the shared ones
+    const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_root(work / "debug_runs");
     const fs::path parquet = work / "tokens.parquet";
     const fs::path validation = work / "validation.parquet";
     if (!WriteTokenWindows(root, parquet, 0, 8) || !WriteTokenWindows(root, validation, 8, 2)) {
@@ -675,8 +678,13 @@ int main() {
         const auto saved = cyxwiz::TrainingTraceCollector::LoadLastTrace();
         Check(before.available && before.run_id == after.run_id && before.status == after.status &&
               before.recent_events.size() == after.recent_events.size(), "estimate preserves the live trace");
-        Check(last && recorded && last->run_id == recorded->run_id, "estimate preserves current_run.json");
-        Check(persisted && saved && persisted->run_id == saved->run_id, "estimate preserves the persisted trace");
+        const auto ids = [](const auto& was, const auto& is) {
+            return " (" + (was ? was->run_id : "unreadable") + " before, " + (is ? is->run_id : "unreadable") + " after)";
+        };
+        Check(last && recorded && last->run_id == recorded->run_id,
+              "estimate preserves current_run.json" + ids(last, recorded));
+        Check(persisted && saved && persisted->run_id == saved->run_id,
+              "estimate preserves the persisted trace" + ids(persisted, saved));
         Check(!fs::exists(request.resume_checkpoint_root), "probe does not touch the job's resume folder");
         Check(probe.ok, "probe measured the job" + (probe.error.empty() ? "" : " (" + probe.error + ")"));
         Check(probe.training_bytes > 0, "one step allocates device memory (" + std::to_string(probe.training_bytes) +

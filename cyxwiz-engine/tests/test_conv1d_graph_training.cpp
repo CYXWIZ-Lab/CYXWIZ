@@ -7,7 +7,13 @@
 // Also: compiled shapes, the time-series row layout, the compiler's refusals,
 // a section Batch Norm in a built model (the padding changes no bit; evaluation
 // uses the running estimates), and a Conv1D graph training with the
-// TrainingExecutor.
+// TrainingExecutor. The section's Flatten on a batch-first [N,L,C] input gives
+// the same rows (CheckFlattenAxes).
+//
+// The chains' modules and parameter names are pinned (CheckChains). Their
+// numbers are bit-exact on one device and build only, so no file of them is
+// committed: --save-chains <folder> writes them before a change to the
+// Conv1D layers, --match-chains <folder> compares after it (same device).
 #include "oracle/training_oracle_test.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/compiled_node_presentation.h"
@@ -18,6 +24,7 @@
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/sequence_conv_section.h"
+#include "../src/core/spatial_head_module.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/weight_match.h"
 #include "../src/core/weight_start.h"
@@ -38,8 +45,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -217,12 +228,12 @@ void CheckShapesAndRefusals() {
 
     CheckRefused(Chain(10, {Layer(2, gui::NodeType::Dense, "Dense first", {{"units", "6"}}), Conv(3, "Conv", 4, 3, "same"),
                             Layer(5, gui::NodeType::Flatten, "Flatten"), Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
-                 "Conv", "make it the first model layer", "Conv1D after Dense");
+                 "Conv", "needs a sequence [steps, features] and gets [6]", "Conv1D after Dense");
     CheckRefused(Chain(10, {Conv(3, "Conv", 4, 3, "same"), Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
-                 "Dense", "needs Flatten or a global pool before", "Dense straight after Conv1D");
+                 "Dense", "a Conv1D's or a pool's steps reach it: use Time Distributed", "Dense straight after Conv1D");
     CheckRefused(Chain(10, {Conv(3, "Conv", 4, 3, "same"), Layer(5, gui::NodeType::Flatten, "Flatten"),
                             Conv(4, "Conv 2", 4, 3, "same"), Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
-                 "Conv 2", "needs an [L, C] sequence and gets [40]", "Conv1D after Flatten");
+                 "Conv 2", "needs a sequence [steps, features] and gets [40]", "Conv1D after Flatten");
     CheckRefused(Chain(4, {Conv(3, "Conv", 4, 7, "valid"), Layer(5, gui::NodeType::Flatten, "Flatten"),
                            Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
                  "Conv", "does not fit", "a kernel longer than the sequence");
@@ -283,12 +294,9 @@ void CheckDilationGroupsAndPools() {
         Check(LayerNamed(same, "Same").output_shape == std::vector<size_t>{20, 2}, "k5 d3 'same' keeps 20 steps");
 
     const auto dense = [](int id) { return Layer(id, gui::NodeType::Dense, "Dense", {{"units", "1"}}); };
-    CheckRefused(Chain(20, {Layer(2, gui::NodeType::MaxPool1D, "Early", {{"pool_size", "2"}}),
-                            conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
-                 "Early", "put it after a Conv1D", "Max Pool 1D before the first Conv1D");
     CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
                             Layer(6, gui::NodeType::AvgPool1D, "Late", {{"pool_size", "2"}}), dense(7)}),
-                 "Late", "put it after a Conv1D", "Avg Pool 1D after the section's Flatten");
+                 "Late", "needs a sequence [steps, features] and gets [72]", "Avg Pool 1D after the section's Flatten");
     CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "6"}, {"groups", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
                             dense(6)}),
                  "Conv", "groups 4 must divide the 6 filters", "groups that do not divide the filters");
@@ -301,12 +309,19 @@ void CheckDilationGroupsAndPools() {
     CheckRefused(Chain(6, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::MaxPool1D, "Big", {{"pool_size", "9"}}),
                            Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
                  "Big", "does not fit", "a pool longer than the sequence");
-    // A Layer Norm inside the section is refused by name; a Batch Norm reads
-    // each row's real steps there (TOFIX251 251.10d; test_branch_graph_training).
-    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::LayerNorm, "Norm"),
-                            Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
-                 "Norm", "only Conv1D, Max / Avg Pool 1D, Batch Norm, activations and Dropout run on [L, C] sequences",
-                 "a Layer Norm inside the section");
+    // Chains that form no section run batch-first (TOFIX251 251.20a;
+    // test_conv1d_branches has their numbers).
+    for (const auto& [chain, what] :
+         {std::pair{Chain(20, {Layer(2, gui::NodeType::MaxPool1D, "Early", {{"pool_size", "2"}}),
+                               conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                    "Max Pool 1D before the first Conv1D"},
+          std::pair{Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::LayerNorm, "Norm"),
+                               Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                    "a Layer Norm between a Conv1D and its Flatten"}}) {
+        const auto on_paths = CompileValid(chain, what);
+        Check(on_paths.is_valid && !cyxwiz::ResolveSequenceConvSection(on_paths) && cyxwiz::RunsOnSequencePaths(on_paths),
+              std::string(what) + " runs on sequence paths");
+    }
 }
 
 cyxwiz::Tensor ReadFloat(const json& fixture) {
@@ -667,6 +682,210 @@ void CheckSectionBatchNorm() {
           "every real step, and the batch's own statistics would give another output");
 }
 
+// The section's Flatten puts step t of channel c at c * L + t of its row
+// (torch.flatten of [N,C,L]), a graph's Flatten on [N,L,C] gives the same rows,
+// and each Backward undoes it. With lengths the graph's writes 0 after a row's
+// own steps, whatever the padding holds, and gives those steps no gradient.
+void CheckFlattenAxes() {
+    constexpr size_t kSteps = 5, kChannels = 3, kRows = 2;
+    std::vector<float> time_first(kSteps * kChannels * kRows), batch_first(time_first.size()), rows(time_first.size());
+    for (size_t b = 0; b < kRows; ++b)
+        for (size_t t = 0; t < kSteps; ++t)
+            for (size_t c = 0; c < kChannels; ++c) {
+                const float value = static_cast<float>(100 * b + 10 * c + t);
+                time_first[(t * kChannels + c) * kRows + b] = value;
+                batch_first[(b * kSteps + t) * kChannels + c] = value;
+                rows[b * kChannels * kSteps + c * kSteps + t] = value;
+            }
+    const cyxwiz::Tensor flat({kRows, kChannels * kSteps}, rows.data());
+    const auto check = [&](cyxwiz::Module& flatten, const std::vector<size_t>& shape,
+                           const std::vector<float>& values, const std::string& layout) {
+        const auto output = flatten.Forward(cyxwiz::Tensor(shape, values.data()));
+        Check(output.Shape() == flat.Shape() && Host(output) == rows, "Flatten of " + layout + ": channel by channel");
+        const auto gradient = flatten.Backward(flat);
+        Check(gradient.Shape() == shape && Host(gradient) == values, "Flatten of " + layout + ": its Backward undoes it");
+    };
+    cyxwiz::SequenceFlattenModule in_chain;
+    cyxwiz::SequenceStepsFlattenModule in_graph;
+    check(in_chain, {kSteps, kChannels, kRows}, time_first, "[L,C,N]");
+    check(in_graph, {kRows, kSteps, kChannels}, batch_first, "[N,L,C]");
+
+    const int32_t own[kRows] = {5, 2};
+    std::vector<float> padded = batch_first, padded_rows = rows, own_steps = batch_first;
+    for (size_t t = 2; t < kSteps; ++t)
+        for (size_t c = 0; c < kChannels; ++c) {
+            padded[(kSteps + t) * kChannels + c] = std::numeric_limits<float>::quiet_NaN();
+            own_steps[(kSteps + t) * kChannels + c] = 0.0f;
+            padded_rows[kChannels * kSteps + c * kSteps + t] = 0.0f;
+        }
+    in_graph.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+        cyxwiz::Tensor({kRows}, own, cyxwiz::DataType::Int32), kSteps));
+    const auto output = in_graph.Forward(cyxwiz::Tensor({kRows, kSteps, kChannels}, padded.data()));
+    Check(Host(output) == padded_rows, "Flatten of [N,L,C] with lengths: 0 after a row's own steps");
+    Check(Host(in_graph.Backward(flat)) == own_steps, "Flatten of [N,L,C] with lengths: no gradient to the padding");
+}
+
+// A Conv1D chain as users have saved it: its layers, the modules it builds
+// (by the start of their names) and its parameter names.
+struct SavedChain {
+    std::string name;
+    size_t width = 0;  // the input row: values, or token ids
+    std::vector<int32_t> lengths;  // token rows' real steps; empty: rows of values
+    std::vector<gui::MLNode> layers;
+    std::vector<std::string> modules;
+    std::set<std::string> parameters;
+};
+
+std::vector<SavedChain> SavedChains() {
+    using Type = gui::NodeType;
+    const auto embedding = [] {
+        return Layer(2, Type::Embedding, "Embedding", {{"num_embeddings", "20"}, {"embedding_dim", "4"}});
+    };
+    const auto pool = [](int id, Type type, const char* size, const char* stride, const char* padding) {
+        return Layer(id, type, "Pool", {{"pool_size", size}, {"stride", stride}, {"padding", padding}});
+    };
+    const auto dense = [] { return Layer(20, Type::Dense, "Dense", {{"units", "3"}}); };
+    const auto conv = [](int id, std::map<std::string, std::string> params) {
+        return Layer(id, Type::Conv1D, "Conv " + std::to_string(id), std::move(params));
+    };
+    return {
+        {"rows_norm_max_flatten", 20, {},
+         {Conv(3, "Conv", 4, 3, "same"), Layer(4, Type::BatchNorm, "Norm"), Layer(5, Type::ReLU, "ReLU"),
+          pool(6, Type::MaxPool1D, "2", "2", "0"), Layer(7, Type::Flatten, "Flatten"), dense()},
+         {"SequenceRows", "Conv1D(", "SequenceBatchNorm(", "ReLU", "MaxPool1D(", "SequenceFlatten", "Linear("},
+         {"layer1.bias", "layer1.weights", "layer2.beta", "layer2.gamma", "layer2.running_mean", "layer2.running_var",
+          "layer6.bias", "layer6.weight"}},
+        {"rows_dilated_grouped_global_max", 20, {},
+         {conv(3, {{"filters", "6"}, {"kernel_size", "3"}, {"dilation", "2"}, {"padding", "valid"}}),
+          Layer(4, Type::ReLU, "ReLU"), pool(5, Type::MaxPool1D, "2", "2", "0"),
+          conv(6, {{"filters", "4"}, {"kernel_size", "3"}, {"groups", "2"}, {"padding", "same"}}),
+          pool(7, Type::AvgPool1D, "3", "1", "1"), Layer(8, Type::GlobalMaxPool, "Close"), dense()},
+         {"SequenceRows", "Conv1D(", "ReLU", "MaxPool1D(", "Conv1D(", "AvgPool1D(", "SequencePool(max", "Linear("},
+         {"layer1.bias", "layer1.weights", "layer4.bias", "layer4.weights", "layer7.bias", "layer7.weight"}},
+        {"tokens_padded_norm_global_mean", 9, {9, 6, 4, 2},
+         {embedding(), Conv(3, "Conv", 6, 3, "same"), Layer(4, Type::BatchNorm, "Norm"), Layer(5, Type::ReLU, "ReLU"),
+          pool(6, Type::MaxPool1D, "2", "2", "0"), Conv(7, "Conv 2", 5, 3, "same"),
+          Layer(8, Type::BatchNorm, "Norm 2", {{"momentum", "0.3"}}), Layer(9, Type::ReLU, "ReLU 2"),
+          Layer(10, Type::GlobalAvgPool, "Close", {{"statistics", "mean"}}), dense()},
+         {"Embedding(", "SequenceChannelsLast", "Conv1D(", "SequenceBatchNorm(", "ReLU", "MaxPool1D(", "Conv1D(",
+          "SequenceBatchNorm(", "ReLU", "SequencePool(mean", "Linear("},
+         {"layer0.weight", "layer2.bias", "layer2.weights", "layer3.beta", "layer3.gamma", "layer3.running_mean",
+          "layer3.running_var", "layer6.bias", "layer6.weights", "layer7.beta", "layer7.gamma", "layer7.running_mean",
+          "layer7.running_var", "layer10.bias", "layer10.weight"}},
+        {"tokens_padded_strided_avg_flatten", 9, {9, 6, 4, 2},
+         {embedding(), conv(3, {{"filters", "5"}, {"kernel_size", "3"}, {"stride", "2"}, {"padding", "valid"}}),
+          pool(4, Type::AvgPool1D, "2", "1", "1"), Layer(5, Type::Flatten, "Flatten"), dense()},
+         {"Embedding(", "SequenceChannelsLast", "Conv1D(", "AvgPool1D(", "SequenceFlatten", "Linear("},
+         {"layer0.weight", "layer2.bias", "layer2.weights", "layer5.bias", "layer5.weight"}},
+    };
+}
+
+// Fixed values from the element's place: no random draw, no file.
+cyxwiz::Tensor WaveLike(const std::vector<size_t>& shape, double scale, double phase) {
+    size_t count = 1;
+    for (const size_t d : shape) count *= d;
+    std::vector<float> values(count);
+    for (size_t i = 0; i < count; ++i)
+        values[i] = static_cast<float>(scale * std::sin(0.7 * static_cast<double>(i + 1) + phase));
+    return cyxwiz::Tensor(shape, values.data());
+}
+
+// Each chain keeps its modules and parameter names (a saved model's keys).
+// With `save` its numbers and a checkpoint are written there; with `match`
+// they are compared bit for bit and the checkpoint is loaded and run.
+void CheckChains(const std::filesystem::path& save, const std::filesystem::path& match) {
+    constexpr size_t kBatch = 4;
+    const std::string device = cyxwiz::test::TrainingTestDevice().name;
+    for (const SavedChain& chain : SavedChains()) {
+        auto config = CompileValid(Chain(chain.width, chain.layers), chain.name);
+        if (!chain.lengths.empty()) config.token_padding = cyxwiz::TokenPadding{0};
+        auto built = cyxwiz::BuildExecutableFromConfig(config);
+        Check(built.ok(), chain.name + " builds: " + built.error_message);
+        cyxwiz::IExecutableModel& model = *built.model;
+        cyxwiz::SequentialModel* chain_model = model.AsSequentialModel();
+        Check(chain_model != nullptr && chain_model->Size() == chain.modules.size(),
+              chain.name + ": a sequential model of " + std::to_string(chain.modules.size()) + " modules");
+        for (size_t m = 0; m < chain.modules.size(); ++m) {
+            const std::string module = chain_model->GetModule(m)->GetName();
+            Check(module.rfind(chain.modules[m], 0) == 0,
+                  chain.name + ": module " + std::to_string(m) + " is " + chain.modules[m] + "...), got " + module);
+        }
+        auto parameters = model.GetParameters();
+        std::set<std::string> names;
+        for (const auto& [key, value] : parameters) names.insert(key);
+        Check(names == chain.parameters, chain.name + ": the parameter names a saved model holds");
+        if (save.empty() && match.empty()) continue;
+
+        const auto statistics = model.GetStateParameterNames();
+        double phase = 0.0;
+        for (auto& [key, value] : parameters)
+            if (statistics.count(key) == 0) value = WaveLike(value.Shape(), 0.4, phase += 1.0);
+        model.SetParameters(parameters);
+        const auto input = [&](size_t step) {
+            if (chain.lengths.empty()) return WaveLike({kBatch, chain.width}, 1.5, static_cast<double>(step));
+            std::vector<float> ids(kBatch * chain.width, 0.0f);
+            for (size_t b = 0; b < kBatch; ++b)
+                for (size_t t = 0; t < static_cast<size_t>(chain.lengths[b]); ++t)
+                    ids[b * chain.width + t] = static_cast<float>(1 + (step * 7 + b * 5 + t * 3) % 19);
+            return cyxwiz::Tensor({kBatch, chain.width}, ids.data());
+        };
+        const auto forward = [&](cyxwiz::IExecutableModel& of, size_t step) {
+            if (!chain.lengths.empty())
+                of.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+                    cyxwiz::Tensor({kBatch}, chain.lengths.data(), cyxwiz::DataType::Int32), chain.width));
+            return of.Forward(input(step));
+        };
+        std::map<std::string, std::vector<uint32_t>> results;  // the floats' bits
+        const auto keep = [&](const std::string& key, const cyxwiz::Tensor& value) {
+            const auto host = Host(value);
+            std::vector<uint32_t> bits(host.size());
+            if (!host.empty()) std::memcpy(bits.data(), host.data(), host.size() * sizeof(float));
+            results[key] = std::move(bits);
+        };
+        model.SetTraining(true);
+        for (size_t step = 0; step < 3; ++step) {
+            const std::string at = "batch" + std::to_string(step) + ".";
+            keep(at + "output", forward(model, step));
+            const auto input_gradient = model.Backward(WaveLike({kBatch, 3}, 0.5, 2.0 + static_cast<double>(step)));
+            if (chain.lengths.empty()) keep(at + "input_gradient", input_gradient);
+            for (const auto& [key, value] : model.GetGradients()) keep(at + "gradient." + key, value);
+            for (const auto& [key, value] : model.GetParameters())
+                if (statistics.count(key) != 0) keep(at + key, value);
+        }
+        model.SetTraining(false);
+        keep("evaluation.output", forward(model, 3));
+
+        const std::string file = chain.name + ".json";
+        if (!save.empty()) {
+            std::filesystem::create_directories(save);
+            std::ofstream out(save / file);
+            out << json{{"device", device}, {"results", results}}.dump();
+            out.close();
+            Check(out.good() && chain_model->Save((save / chain.name).string()), chain.name + " is saved");
+            std::cout << "  saved " << chain.name << " (" << results.size() << " results, " << device << ")\n";
+            continue;
+        }
+        std::ifstream in(match / file);
+        Check(in.good(), "saved chain results: " + (match / file).string());
+        const json saved = json::parse(in);
+        Check(saved.at("device").get<std::string>() == device, chain.name + " was saved on another device");
+        const auto before = saved.at("results").get<std::map<std::string, std::vector<uint32_t>>>();
+        Check(before.size() == results.size(), chain.name + ": the same results are kept");
+        for (const auto& [key, bits] : before) {
+            const auto found = results.find(key);
+            Check(found != results.end() && found->second == bits, chain.name + ": " + key + " keeps its bits");
+        }
+        auto fresh = cyxwiz::BuildExecutableFromConfig(config);
+        Check(fresh.ok() && fresh.model->AsSequentialModel()->Load((match / chain.name).string()),
+              chain.name + ": the saved checkpoint loads");
+        fresh.model->SetTraining(false);
+        keep("evaluation.output", forward(*fresh.model, 3));
+        Check(results.at("evaluation.output") == before.at("evaluation.output"),
+              chain.name + ": the loaded checkpoint gives the saved output's bits");
+        std::cout << "  ok " << chain.name << " matches bit for bit (" << before.size() << " results)\n";
+    }
+}
+
 std::shared_ptr<arrow::Array> Floats(const std::vector<float>& values) {
     arrow::FloatBuilder builder;
     for (float value : values) Check(builder.Append(value).ok(), "append");
@@ -753,7 +972,7 @@ void CheckTraining(const std::filesystem::path& work_dir) {
 
 }  // namespace
 
-int main(int, char** argv) {
+int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_conv1d_graph_training")) return 1;
     namespace fs = std::filesystem;
     cyxwiz::GraphCompilerDatasetHooks hooks;
@@ -765,6 +984,14 @@ int main(int, char** argv) {
     fs::create_directories(work_dir);
     const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_root(work_dir / "debug_runs");
 
+    if (argc == 3) {
+        const std::string mode = argv[1];
+        Check(mode == "--save-chains" || mode == "--match-chains", "unknown argument " + mode);
+        CheckChains(mode == "--save-chains" ? argv[2] : "", mode == "--match-chains" ? argv[2] : "");
+        fs::remove_all(work_dir);
+        return 0;
+    }
+
     std::ifstream in(FixturePath(argv[0]));
     Check(in.good(), "conv1d_graph_pytorch.json is readable");
     const json fixture = json::parse(in);
@@ -774,6 +1001,8 @@ int main(int, char** argv) {
     cyxwiz::test::PinTrainingDevice();
     CheckPyTorch(fixture);
     CheckSectionBatchNorm();
+    CheckChains({}, {});
+    CheckFlattenAxes();
     CheckTraining(work_dir);
 
     fs::remove_all(work_dir);

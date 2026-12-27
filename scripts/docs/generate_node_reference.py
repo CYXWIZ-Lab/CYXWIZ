@@ -46,7 +46,7 @@ import json
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from generate_extension_reference import drop_tickets  # noqa: E402  (one ticket filter for every generator)
+from generate_extension_reference import drop_tickets, yaml_value  # noqa: E402  (one ticket filter and quoting rule for every generator)
 
 REPO = os.path.dirname(os.path.dirname(HERE))
 DOCS = os.path.join(REPO, "docs")
@@ -136,12 +136,6 @@ def first_sentence(text, limit=158):
     if len(first) > limit:
         first = first[:limit - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
     return sentence(first)
-
-
-def yaml_value(value):
-    if re.search(r":\s|\s#|^[\[\]{}&*!|>'\"%@`-]|^\s|\s$", value) or value == "":
-        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return value
 
 
 # ---------------------------------------------------------- front matter --

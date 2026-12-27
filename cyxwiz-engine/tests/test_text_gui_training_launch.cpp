@@ -23,6 +23,7 @@
 #include "../src/core/sparse_feature_dataset_batcher.h"
 #include "../src/core/training_trace_collector.h"
 #include "../src/core/training_run_comparison.h"
+#include "../src/core/run_measure.h"
 #include "../src/gui/graph_training_launcher.h"
 #include "../src/gui/panels/training_plot_panel.h"
 
@@ -915,12 +916,41 @@ void TestTrainingRunComparisonRecord() {
     ended.device_name = "GeForce GTX 1050 Ti";
     ended.device_fallback = true;
     const std::string ended_csv = cyxwiz::TrainingRunComparisonTableSummary({ended});
-    const std::string ended_tail = ",11:06,3,arrayfire_cuda,GeForce GTX 1050 Ti,true";
-    Check(ended_csv.find("elapsed_seconds,finished_at,epochs_run,device_backend,device_name,device_fallback\n") !=
+    const std::string ended_tail = ",11:06,3,arrayfire_cuda,GeForce GTX 1050 Ti,true,,";
+    Check(ended_csv.find("elapsed_seconds,finished_at,epochs_run,device_backend,device_name,device_fallback,"
+                         "val_measure,test_measure\n") !=
                   std::string::npos &&
               ended_csv.size() > ended_tail.size() &&
               ended_csv.compare(ended_csv.size() - ended_tail.size(), ended_tail.size(), ended_tail) == 0,
-          "run comparison CSV ends with the finish time, epochs run and device");
+          "run comparison CSV ends with the finish time, epochs run, device and no measure of its own");
+
+    // A run judged by its measure, whose Validation and Test classes are not in
+    // Train: no loss and no accuracy, the measure instead.
+    auto held_out_config = config;
+    held_out_config.pair_metrics = true;
+    held_out_config.pair_every_pair = true;
+    held_out_config.dataset_roles.policy.whole_classes = true;
+    auto held_out_metrics = metrics;
+    held_out_metrics.val_loss_history.clear();
+    held_out_metrics.val_accuracy_history.clear();
+    held_out_metrics.test_loss = std::nanf("");
+    held_out_metrics.measure = cyxwiz::RunMeasureOf(held_out_config);
+    held_out_metrics.best_val_measure = 0.098f;
+    held_out_metrics.best_measure_epoch = 2;
+    held_out_metrics.test_measure.value = 0.125;
+    const auto held_out = cyxwiz::MakeTrainingRunComparisonRecord(
+        "run-held-out", held_out_config, held_out_metrics, 12.5f, metrics.checkpoint_used, "complete");
+    Check(!held_out.has_test_metrics && held_out.val_measure == "equal error rate 9.8 % at epoch 2" &&
+              held_out.test_measure == "equal error rate 12.5 %",
+          "a run judged by its measure keeps it for the table of runs: " + held_out.val_measure + "; " +
+              held_out.test_measure);
+    const std::string held_out_csv = cyxwiz::TrainingRunComparisonTableSummary({held_out});
+    const std::string held_out_tail = ",equal error rate 9.8 % at epoch 2,equal error rate 12.5 %";
+    Check(held_out_csv.size() > held_out_tail.size() &&
+              held_out_csv.compare(held_out_csv.size() - held_out_tail.size(), held_out_tail.size(), held_out_tail) == 0,
+          "and the CSV ends with it");
+    Check(held_out.partition_manifest_fingerprint != record.partition_manifest_fingerprint,
+          "parts of whole classes are other parts than parts of rows");
     const std::string csv = cyxwiz::TrainingRunComparisonTableSummary({record});
     Check(csv.find("run_id,run_status,dataset_name,preprocessing_domain,"
                    "sequence_batch_enabled") == 0,

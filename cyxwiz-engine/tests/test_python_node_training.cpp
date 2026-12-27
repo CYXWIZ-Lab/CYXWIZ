@@ -19,6 +19,7 @@
 #include "causal_lm_token_window_fixture.h"
 #include "route_qualification_test_fixture.h"
 #include "support/test_python_home.h"
+#include "python_test_import_util.h"
 
 #include <cyxwiz/sequential.h>
 #include <nlohmann/json.hpp>
@@ -197,19 +198,7 @@ int main() {
     std::optional<py::scoped_interpreter> interpreter;
     cyxwiz::test::StartBuildPython(interpreter, CYXWIZ_TEST_PYTHONHOME, g_failures);
     {
-        py::module_ sys = py::module_::import("sys");
-        py::module_ os = py::module_::import("os");
-        // pycyxwiz as just built, and the runtime folder holding its DLLs.
-        const std::string exe_dir = fs::path(CYXWIZ_TEST_EXE_DIR).string();
-        sys.attr("path").attr("insert")(0, exe_dir);
-        sys.attr("path").attr("insert")(0, fs::path(CYXWIZ_TEST_PYCYXWIZ_DIR).string());
-        for (const std::string& dir : {exe_dir, std::string(R"(C:\Program Files\ArrayFire\v3\lib)")}) {
-            if (fs::is_directory(dir)) os.attr("add_dll_directory")(dir);
-        }
-        if (const char* cuda = std::getenv("CUDA_PATH")) {
-            const std::string bin = (fs::path(cuda) / "bin").string();
-            if (fs::is_directory(bin)) os.attr("add_dll_directory")(bin);
-        }
+        cyxwiz::test::AddBuiltPycyxwiz(CYXWIZ_TEST_EXE_DIR, CYXWIZ_TEST_PYCYXWIZ_DIR);
         py::module_::import("pycyxwiz.nodes");
     }
     py::gil_scoped_release release;  // as the Engine: other threads take the lock per call

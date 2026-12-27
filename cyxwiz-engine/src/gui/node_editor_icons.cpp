@@ -183,6 +183,14 @@ constexpr NodeType IconFamily(NodeType type) {
         case NodeType::IFFTNode:
         case NodeType::WaveletTransform:
         case NodeType::SpectrogramPlot: return NodeType::SineWave;
+        case NodeType::Pitch:
+        case NodeType::VoiceActivity: return NodeType::SineWave;
+        case NodeType::KaldiFilterbank: return NodeType::MelSpectrogram;
+        case NodeType::Chroma: return NodeType::Spectrogram;
+        case NodeType::DurationAverage: return NodeType::Average;
+        case NodeType::ApplyMask: return NodeType::Conv2D;  // a grid: the mask over time and frequency
+        case NodeType::AttentivePool: return NodeType::Normalize;
+        case NodeType::CosineDense: return NodeType::Dense;
         case NodeType::FilterDesigner: return NodeType::FilterRows;
         case NodeType::Convolution1D: return NodeType::Conv1D;
         case NodeType::TFIDFVectorizer:
@@ -232,6 +240,7 @@ constexpr NodeType IconFamily(NodeType type) {
         case NodeType::ContrastiveLoss:
         case NodeType::CosineEmbeddingLoss:
         case NodeType::TripletLoss:
+        case NodeType::AngularMarginLoss:
         case NodeType::FocalLoss: return NodeType::CrossEntropyLoss;
         case NodeType::PairMetrics:
         case NodeType::RetrievalMetrics: return NodeType::ClassificationMetricsNode;
@@ -308,6 +317,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_TI_ARROW_AUTOFIT_WIDTH;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_TI_ROUTE;
+            case NodeType::MelToAudio:
+                return ICON_TI_VOLUME;
             case NodeType::Embedding:
                 return ICON_TI_TYPOGRAPHY;
 
@@ -381,6 +392,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -768,6 +781,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_RI_EXPAND_WIDTH;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_RI_ROUTE;
+            case NodeType::MelToAudio:
+                return ICON_RI_VOLUME_UP;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -881,6 +896,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1155,6 +1172,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_LU_STRETCH_HORIZONTAL;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_LU_ROUTE;
+            case NodeType::MelToAudio:
+                return ICON_LU_VOLUME_2;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1259,6 +1278,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1493,6 +1514,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_IO_ARROW_SEPARATE;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_IO_PATH_ARROW;
+            case NodeType::MelToAudio:
+                return ICON_IO_SOUND_HIGH;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1597,6 +1620,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1831,6 +1856,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_PH_ARROWS_HORIZONTAL;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_PH_PATH;
+            case NodeType::MelToAudio:
+                return ICON_PH_SPEAKER_HIGH;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1935,6 +1962,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -2086,6 +2115,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         // Core Layers
         case NodeType::Dense:
             return ICON_FA_BRAIN;
+        case NodeType::CosineDense:
+            return ICON_FA_COMPASS_DRAFTING;
         case NodeType::Flatten:
             return ICON_FA_LAYER_GROUP;
 
@@ -2105,6 +2136,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::GlobalAvgPool:
         case NodeType::AdaptiveAvgPool:
             return ICON_FA_COMPRESS;
+        case NodeType::AttentivePool:
+            return ICON_FA_CHART_SIMPLE;
 
         // Normalization Layers
         case NodeType::BatchNorm:
@@ -2201,6 +2234,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::NLLLoss:
         case NodeType::PreferencePairLoss:
         case NodeType::CoxLoss:
+        case NodeType::SISDRLoss:
+        case NodeType::MultiResolutionStftLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -2300,8 +2335,10 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::ContrastiveLoss:
         case NodeType::CosineEmbeddingLoss:
         case NodeType::TripletLoss:
+        case NodeType::AngularMarginLoss:
             return ICON_FA_SCALE_BALANCED;
         case NodeType::PairMetrics:
+            return ICON_FA_USER_GROUP;
         case NodeType::RetrievalMetrics:
         case NodeType::PairScoreOutput:
             return ICON_FA_CHART_LINE;
@@ -2329,6 +2366,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::MelSpectrogram:
         case NodeType::MFCC:
             return ICON_FA_WAVE_SQUARE;
+        case NodeType::MelToAudio:
+            return ICON_FA_VOLUME_HIGH;
 
         // RL
         case NodeType::RLEnvironment:

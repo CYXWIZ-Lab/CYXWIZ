@@ -186,6 +186,27 @@ How a build says which providers it made, the registry of record, the
 placement record, the provider checks of Verify and the test switches are in
 [The compute path standard](compute-path-standard.md).
 
+## Memory kept for reuse
+
+ArrayFire keeps the buffers of arrays that are gone and gives them to later
+arrays of the same size. It bounds how many buffers it holds, in use or not,
+and past that count it frees every unused one at each allocation. It does not
+bound their bytes.
+
+- **The count.** `cyxwiz-backend` sets `AF_MAX_BUFFERS` to 20000 when it is
+  loaded, unless the variable is set. ArrayFire's own 1000 is less than a model
+  of 200 parameter arrays holds with Adam.
+- **The bytes.** `BoundKeptDeviceMemory()` (`cyxwiz/device_memory.h`) frees the
+  unused buffers when all that is held passes 60 % of the device's memory and
+  the unused part 10 %. Where the device's memory is not known, it frees them
+  when they pass 1 GB and what is in use. `SequentialModel` and the graph model
+  call it after each layer, forward and backward. Without it, arrays of ever new
+  sizes outgrow a graphics card, and on Windows the driver then moves them to the
+  computer's memory and back.
+
+A loop of your own that makes arrays of ever new sizes outside a model needs the
+same call.
+
 ## Decision: LibTorch is not an Engine back end
 
 LibTorch is the numerical oracle of the parity tests, nothing more. No Engine

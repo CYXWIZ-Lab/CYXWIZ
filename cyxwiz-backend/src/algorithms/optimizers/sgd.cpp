@@ -109,10 +109,10 @@ void SGDOptimizer::Step(std::map<std::string, Tensor>& parameters,
             }
 
             param.SetFromSemanticArray(param_gpu, parameter_shape);
-            continue;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(kOperation, e);
         }
+        ParameterStepped(name, param);
     }
 
     step_count_++;

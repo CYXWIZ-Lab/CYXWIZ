@@ -7,7 +7,7 @@ import "job.proto";
 // ============================================================================
 // Group training: a worker (Server Node) and its group's coordinator
 // ============================================================================
-// Several nodes train one model in rounds (docs/distributed-training/training-in-rounds.md).
+// Several nodes train one model in rounds (tested by CyxWiz; not offered to users).
 // Each round the coordinator sends the group's state, every worker trains on
 // the rows it is leased until the round's budget ends and sends back the
 // change it made; the coordinator combines the changes.

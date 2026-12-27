@@ -151,13 +151,16 @@ message. The reason is written only to the log:
 | `Source must be an output pin` / `Target must be an input pin` | Drag between an output and an input. |
 | `Collapse the subgraph before changing external connections.` | Collapse the subgraph, then link. |
 
-### Linking a 4-D output to a flat layer
+### Linking a convolution to a flat layer
 
-When you link the 4-D output of a convolution or pooling layer to a layer
+When you link the output of a convolution or pooling layer to a layer
 that takes a flat input (such as Dense), the Engine asks
 **&lt;layer&gt; needs a flat input** and offers **Insert Flatten**. Click it to
 add a Flatten node between the two with both links; **Cancel** adds
-nothing. **Ctrl+Z** removes the Flatten again. A node with a shape problem
+nothing. **Ctrl+Z** removes the Flatten again. After a **Conv1D** or a 1-D
+pool the message also names the other choices: a **Global Avg Pool** or
+**Global Max Pool** for rows of different lengths, **Time Distributed** for a
+Dense on every step. A node with a shape problem
 shows a warning triangle; hover it for the suggestion.
 
 ## Remove a link

@@ -39,6 +39,8 @@ public:
     // Reads a step's guided_ops ("": an SQL step). False, with `error`, when
     // the text cannot be read; the step then counts as an SQL step.
     bool Load(const std::string& guided_ops, std::string* error = nullptr);
+    // Restore edits after Load without making them the saved baseline.
+    bool RestoreDraft(const std::string& operations, std::string* error = nullptr);
     // A new guided step with no operations (it replaces an SQL step on save).
     void Start();
     // Edit as SQL: the step stops being a guided step.
@@ -47,12 +49,14 @@ public:
 
     // The step's inputs in pin order. Writes the SQL again when their
     // columns change (they load after the step opens); true when it did.
-    bool SetInputs(std::vector<Input> inputs);
+    // columns_changed also reports schema changes for plain SQL completion.
+    bool SetInputs(std::vector<Input> inputs, bool* columns_changed = nullptr);
     const std::vector<Input>& Inputs() const { return inputs_; }
 
     const cyxwiz::guided::GuidedStep& Step() const { return step_; }
     const cyxwiz::guided::Generated& Generated() const { return generated_; }
-    std::string Json() const { return cyxwiz::guided::ToJson(step_); }
+    // Valid until the next change. Regenerate serializes once per edit.
+    const std::string& Json() const { return current_json_; }
     // The operations differ from the ones loaded or last saved.
     bool Edited() const;
     void MarkSaved() { saved_json_ = active_ ? Json() : std::string(); }
@@ -84,7 +88,7 @@ public:
 private:
     cyxwiz::guided::Context MakeContext() const;
     void Regenerate();
-    void Changed(const std::string& before_json);  // undo point, regenerate, on_changed
+    void Changed(bool record_undo = false);  // undo point, regenerate, on_changed
     bool RenderFields(cyxwiz::guided::Operation& op, const cyxwiz::guided::Columns& in);
     void AddOp(const cyxwiz::guided::OpInfo& op);  // after the picked operation
     bool Matches(const cyxwiz::guided::OpInfo& op) const;  // the search finds it
@@ -94,6 +98,7 @@ private:
     cyxwiz::guided::Generated generated_;
     std::vector<cyxwiz::guided::Columns> columns_;
     std::string saved_json_;  // guided_ops as last loaded or saved
+    std::string current_json_;
     std::vector<std::string> undo_;
     std::vector<std::string> redo_;
     int picked_ = -1;

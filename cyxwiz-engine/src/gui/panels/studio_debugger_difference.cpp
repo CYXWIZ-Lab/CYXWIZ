@@ -8,7 +8,9 @@
 
 #include <cmath>
 #include <cstdio>
-#include <charconv>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
 
 namespace cyxwiz {
 namespace td = training_difference;
@@ -54,9 +56,13 @@ std::string Number(double value) {
     return buf;
 }
 bool Parse(const char* text, double& value) {
-    const auto end = text + std::char_traits<char>::length(text);
-    auto parsed = std::from_chars(text, end, value);
-    return parsed.ec == std::errc{} && parsed.ptr == end && std::isfinite(value) && value >= 0;
+    // strtod, not from_chars: Apple's libc++ only has floating from_chars from macOS 26.
+    // It also takes leading spaces, '+' and hex, which from_chars refuses.
+    if (!*text || std::isspace(static_cast<unsigned char>(*text)) || *text == '+' || std::strpbrk(text, "xX"))
+        return false;
+    char* end = nullptr;
+    value = std::strtod(text, &end);
+    return *end == '\0' && std::isfinite(value) && value >= 0;
 }
 void CompareRuns(const std::shared_ptr<View>& view) {
     if (view->report && view->selected.row >= 0) {

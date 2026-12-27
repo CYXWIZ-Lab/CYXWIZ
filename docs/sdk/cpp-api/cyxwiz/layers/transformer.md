@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -34,6 +34,8 @@ Encoder/decoder constructors reject invalid dimensions or dropout before weight 
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `const MultiHeadAttentionLayer& GetSelfAttention() const`
+- `float GetFeedForwardDropout() const`
 - `void SetTraining(bool training) override`: Training mode (affects BatchNorm, Dropout, etc.)
 
 ## TransformerNormType
@@ -121,6 +123,8 @@ What tells a repeated block (repeat > 1) which pass it is on: None: x_{k+1} = bl
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `const MultiHeadAttentionLayer& GetSelfAttention() const`
+- `float GetFeedForwardDropout() const`
 - `void SetTraining(bool training) override`: Training mode (affects BatchNorm, Dropout, etc.)
 - `Tensor ForwardIncremental(const Tensor& input, size_t position_offset)`: KV-cached decoding of positions [position_offset, +seq_len) through the self-attention cache (decoder-only path, inference).
 - `void ResetIncrementalState()`

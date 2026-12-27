@@ -5,9 +5,9 @@ type: reference
 area: server-and-cloud
 audience: operator
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-26
 related:
   - run-a-server-node.md
   - sign-in.md
@@ -27,7 +27,7 @@ The sidebar on the left of `cyxwiz-server-gui`:
 | --- | --- |
 | **Dashboard** | The system overview: devices, load, jobs, connection |
 | **Hardware** | The detected CPU, GPUs, memory and disks |
-| **Allocation** | What to lend: devices, memory and cores. **Apply** registers the node and starts its heartbeat; **Retry** sends Apply again after a failure. |
+| **Allocation** | What to lend; see [What you lend](#what-you-lend). **Apply** registers the node and starts its heartbeat, and later sends each change; **Retry** sends Apply again after a failure. |
 | **Analytics** | Metrics over time |
 | **Jobs** | Training jobs on this node |
 | **Models** | Model files in the models folder |
@@ -38,12 +38,40 @@ The sidebar on the left of `cyxwiz-server-gui`:
 | **Logs** | The daemon's log |
 | **Account** | Who is signed in; sign in or out |
 
+## What you lend
+
+**Allocation** lists this machine's graphics cards and its processor. Jobs
+train only on a device that you lend, from the moment you press **Apply**:
+
+- **Which path.** A job takes the path you prefer for this machine
+  (**Preferences > Devices** in the Engine) when you lend that device.
+  Otherwise it takes the path the Engine would recommend on what you lend: a
+  graphics card before the processor, the fastest verified path first.
+- **Only checked devices.** A device that has not passed this machine's
+  device check cannot be lent; **Apply** names it. Run
+  `cyxwiz-server-daemon --verify-devices`, or switch it off. The same goes
+  for a path that fails the training test of `--benchmark`: the check can
+  pass on a driver that then crashes in training.
+- **Memory.** A job that needs more of the card's memory than you lend is
+  refused before it starts, and the Engine shows why. Jobs share the amount
+  from the moment the node takes them, also while their data still arrives. It
+  is a check before the start: a job that turns out to need more than it said
+  is not stopped.
+- **Cores.** The Engine shows the number to whoever chooses a node. A job is
+  not held to it.
+
+Press **Apply** again after a change: the central server then shows the new
+devices. A job that is running goes on where it is; one that has not started
+yet, and the next ones, follow the change. To stop lending, press **Disconnect**. The daemon forgets the choice
+when it stops: press **Apply** after a restart.
+
 ## Settings tabs
 
-**General**: **Node Name** and **Region**, kept in the settings file. The
-node does not send them yet: the Engine's node list shows every node as
-"CyxWiz-Node-" and the first 8 characters of its id, with the region
-"unknown". Tell nodes apart by their device and memory.
+**General**: **Node Name** and **Region**, which the Engine's node list
+shows. Everyone who can list nodes sees them, so leave out anything private.
+Left empty, a node is listed as "CyxWiz-Node-" and the first 8 characters of
+its id, with the region "unknown". The node list shows a new name or region
+once you restart the daemon and press **Apply** on **Allocation**.
 
 **Network**:
 
@@ -64,16 +92,18 @@ node does not send them yet: the Engine's node list shows every node as
 (**Daemon Address**, **TLS Security Settings**). Prefer an ssh tunnel to the daemon's IPC
 port; leave **Skip Certificate Verification** off.
 
-**Training**: **Enable Training**, **Max Concurrent Jobs**, **GPU
-Allocation**. **API**: **Require Authentication**, **Default Rate Limit**.
-These five are saved to the file, but this build of the daemon does not act
-on them: what a node lends is set on **Allocation**, and the HTTP API does
-not check keys (see [Security notes](../security.md)).
+**Training**: **Take training jobs**, and **Jobs at once**. The daemon on
+this machine follows both as soon as you save. A job that runs goes on when
+you turn jobs off; only new ones are refused, and the Engine shows why. Jobs
+that run together share the device, so one job at a time is the safe choice
+for a single graphics card. A reservation keeps its place between two of its
+jobs. What a node lends is set on **Allocation**.
 
 **Save changes** writes the config file the node loaded and names it
 ("Saved to ..."); **Discard** drops the edits. Saving a new server address
 signs the node out, because a sign-in belongs to the server that issued it.
-The daemon uses new server settings after it restarts.
+The note beside the button says whether the daemon uses the new settings now
+or after it restarts.
 
 ## server_config.yaml
 
@@ -84,8 +114,8 @@ on Windows (`~/.config/cyxwiz/server_config.yaml` elsewhere).
 
 ```yaml
 node:
-  name: CyxWiz Server Node
-  region: us-west-2
+  name: ""                                    # empty: CyxWiz-Node- and the start of its id
+  region: ""                                  # empty: unknown
 network:
   cyxwiz_server: https://cloud.example.com   # the one server address; empty: the two keys below
   server_ca_file: ""                          # private CA (PEM) for an https:// server
@@ -94,22 +124,24 @@ network:
   p2p_secret_file: p2p.secret                 # relative to this file's folder
   ipc_address: localhost:50054
   p2p_address: 0.0.0.0:50052
-  terminal_address: 0.0.0.0:50053
-  node_service_address: 0.0.0.0:50055
-  deployment_address: 0.0.0.0:50056
-  inference_address: 0.0.0.0:50057
+  node_service_address: 0.0.0.0:50055         # keep its port 3 above p2p_address's: jobs are sent there
+  deployment_address: 127.0.0.1:50056
+  inference_address: 127.0.0.1:50057
+  http_api_address: 127.0.0.1
   http_api_port: 8082
   enable_tls: false
   cert_path: ""
   key_path: ""
   ca_path: ""
+training:
+  enabled: true
+  max_concurrent_jobs: 2
 deployment:
   enabled: true
   models_directory: ./models
-  max_loaded_models: 3
 logging:
   level: info
-  file: ./logs/server-node.log
+  file: ""                                    # empty: the "Log" row below
 ```
 
 | Key | Default | Meaning |
@@ -118,17 +150,27 @@ logging:
 | `network.server_ca_file` | empty | A private CA's certificate; empty trusts the system's roots |
 | `network.central_server`, `network.auth_api_url` | `localhost:50051`, `http://127.0.0.1:3002/api` | Used only while `cyxwiz_server` is empty |
 | `network.p2p_secret_file` | empty (required) | The file holding the P2P secret. A secret written into the config as `network.p2p_secret` is not read; the daemon logs an error. |
-| `network.*_address`, `network.http_api_port` | as above | The services the daemon opens; see [Ports](../ports.md) |
+| `network.*_address`, `network.http_api_port` | as above | The services the daemon opens. `127.0.0.1` answers this machine only, `0.0.0.0` every network; see [Ports](../ports.md) before you open one |
 | `network.enable_tls`, `cert_path`, `key_path`, `ca_path` | off | TLS for the node service (port 50055) |
+| `node.name`, `node.region` | empty | What the Engine's node list shows |
+| `training.enabled` | `true` | `false`: the node refuses every new training job and says so |
+| `training.max_concurrent_jobs` | `2` | How many training jobs the node takes at once; at least 1 |
+| `deployment.enabled` | `true` | `false`: model deployment, inference and the HTTP API are not opened (ports 50056, 50057 and 8082) |
 | `deployment.models_directory` | `./models` | Where the **Models** page looks for model files |
-| `logging.level`, `logging.file` | `info`, `./logs/server-node.log` | The log level and file |
+| `logging.level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `off` |
+| `logging.file` | empty | The daemon's log file, relative to this file's folder. At 10 MB a new one is started; the last five are kept |
 
-The file also holds `training` and `api` sections for the tabs above.
+A key that is not in this list does nothing, and the daemon's log names it at
+start: "... is not a setting of this node; it does nothing". Files written by
+earlier versions can hold `node.id`, `training.gpu_allocation`,
+`deployment.max_loaded_models` and an `api` section, which never had an
+effect.
 
 ## Where else the node keeps things
 
 | What | Where |
 | --- | --- |
 | Session and node registration | `%APPDATA%\CyxWiz\server-node\auth.json` on Windows |
+| Log, when `logging.file` is empty | `%APPDATA%\CyxWiz\server-node\logs\server-node.log` on Windows, `~/Library/Application Support/CyxWiz/server-node/logs` on macOS, `~/.config/cyxwiz/server-node/logs` on Linux |
 | Dataset files and resume checkpoints of remote jobs | `CYXWIZ_NODE_DATA_DIR`, else `<temp>/cyxwiz-node` |
 | Device verification results | Shared with the Engine on the same machine |

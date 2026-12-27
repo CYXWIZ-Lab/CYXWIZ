@@ -1,0 +1,117 @@
+{
+  "batch_size": 4,
+  "losses": [
+    {
+      "name": "audio",
+      "weight": 1.0
+    },
+    {
+      "name": "prior",
+      "weight": 1.0
+    },
+    {
+      "name": "aligned_durations",
+      "weight": 0.1
+    }
+  ],
+  "model": "speech_conv_voice",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Text embedding"
+    },
+    {
+      "module": "layer1",
+      "node": "Speaker embedding"
+    },
+    {
+      "module": "layer2",
+      "node": "Text encoder"
+    },
+    {
+      "module": "layer3",
+      "node": "Text conv 1"
+    },
+    {
+      "module": "layer4",
+      "node": "Text conv 2"
+    },
+    {
+      "module": "layer5",
+      "node": "Text norm"
+    },
+    {
+      "module": "layer6",
+      "node": "Means head"
+    },
+    {
+      "module": "layer7",
+      "node": "Duration conv"
+    },
+    {
+      "module": "layer8",
+      "node": "Aligner"
+    },
+    {
+      "module": "layer9",
+      "node": "Prior"
+    },
+    {
+      "module": "layer10",
+      "node": "Duration norm"
+    },
+    {
+      "module": "layer11",
+      "node": "Duration head"
+    },
+    {
+      "module": "layer12",
+      "node": "Decoder"
+    },
+    {
+      "module": "layer13",
+      "node": "Frame encoder"
+    },
+    {
+      "module": "layer14",
+      "node": "Frame conv 1"
+    },
+    {
+      "module": "layer15",
+      "node": "Frame conv 2"
+    },
+    {
+      "module": "layer16",
+      "node": "Frame norm"
+    },
+    {
+      "module": "layer17",
+      "node": "Frames head"
+    }
+  ],
+  "rows": 24,
+  "speech_parts": {
+    "aligner": true,
+    "audio": {
+      "bins": 12,
+      "noise": 0.3,
+      "scale": 1.0
+    },
+    "data_seed": 0,
+    "durations_top": 3,
+    "held_rows": true,
+    "score_bound": 0.1,
+    "speakers": 3,
+    "text": {
+      "ids": 12,
+      "steps": 5
+    }
+  },
+  "steps": 6,
+  "summary": "a voice model with Conv1D blocks on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> Embedding 64 x 8 plus the speaker's Embedding 3 x 8; a transformer encoder (d 8, 2 heads, ff 16) and a block (Conv1D 8 k3 same, ReLU, Conv1D 8 k3 same, Add, Layer Norm) on the characters; the aligner on a means head (12 units) and the audio's 12 Mel bands finds each character's frames; the means repeated by them, MSE on the audio; the characters repeated by them, a second encoder and a block of kernel 5, a per-frame head (12 units), L1 on the audio; Conv1D 6 k3 same, ReLU, Layer Norm and a per-token duration head, MSE on the found durations (log(1 + target)), weight 0.1; every loss the mean over its real elements; SGD momentum; 6 steps",
+  "task": "several_losses",
+  "tolerance": {
+    "atol": 0.0001,
+    "rtol": 0.0001
+  }
+}

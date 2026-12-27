@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -117,6 +117,8 @@ Backend header of the plugin SDK; [every header](../index.md).
 - `bool compute_units_known = false`
 - `bool supports_fp64_known = false`
 - `bool supports_fp16_known = false`
+- `bool shares_host_memory = false`: The device computes in the computer's own RAM (a processor, a graphics chip without memory of its own) instead of a graphics card's memory, so memory_total is not on top of the RAM. The driver's own answer (OpenCL, CUDA); not known for a oneAPI GPU, whose answer ArrayFire does not give.
+- `bool shares_host_memory_known = false`
 
 ## DeviceRouteResolutionStatus
 

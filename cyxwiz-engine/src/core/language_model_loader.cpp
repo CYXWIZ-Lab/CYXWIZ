@@ -1,5 +1,6 @@
 #include "language_model_loader.h"
 
+#include "device_label.h"
 #include "executable_model.h"
 #include "graph_document.h"
 #include "graph_training_job.h"
@@ -46,16 +47,6 @@ std::string Fixed(double value, int decimals) {
 
 std::string Percent(double fraction) { return Fixed(fraction * 100.0, 1) + "%"; }
 
-const char* DeviceTypeLabel(DeviceType type) {
-    switch (type) {
-        case DeviceType::CPU: return "CPU";
-        case DeviceType::CUDA: return "CUDA";
-        case DeviceType::OPENCL: return "OpenCL";
-        default: return "Device";
-    }
-}
-
-
 // Activates the process device on this worker (task threads start on
 // ArrayFire's default backend) and records it as the model's.
 void UseSelectedDevice(LoadedLanguageModel& loaded) {
@@ -66,11 +57,9 @@ void UseSelectedDevice(LoadedLanguageModel& loaded) {
                                      ". Choose an available device in Preferences > Devices.");
         loaded.device = *selected;
     }
-    if (const auto* current = Device::GetCurrentDevice()) {
-        if (!loaded.device) loaded.device = ProcessDeviceSelection{current->GetType(), current->GetDeviceId()};
-        const auto info = current->GetInfo();
-        loaded.device_label = std::string(DeviceTypeLabel(info.type)) + (info.name.empty() ? "" : " \xC2\xB7 " + info.name);
-    }
+    if (const auto* current = Device::GetCurrentDevice(); current && !loaded.device)
+        loaded.device = ProcessDeviceSelection{current->GetType(), current->GetDeviceId()};
+    loaded.device_label = CurrentDeviceLabel();
 }
 
 void RequireNotCancelled(const std::function<bool()>& cancel) {
@@ -267,11 +256,7 @@ LoadedLanguageModel LoadFromSession() {
         const auto activation = Device(loaded.device->type, loaded.device->device_id).ActivateExact(false);
         if (!activation.success) throw std::runtime_error("Cannot use the model's device: " + activation.message);
     }
-    if (const auto* current = Device::GetCurrentDevice()) {
-        const auto device_info = current->GetInfo();
-        loaded.device_label = std::string(DeviceTypeLabel(device_info.type)) +
-                              (device_info.name.empty() ? "" : " \xC2\xB7 " + device_info.name);
-    }
+    loaded.device_label = CurrentDeviceLabel();
     FromTrainingConfiguration(loaded, *info.evaluation_config);
     CheckNextTokenScores(loaded);
     const auto& meta = info.checkpoint_metadata;

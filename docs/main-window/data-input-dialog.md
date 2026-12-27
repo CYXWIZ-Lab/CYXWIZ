@@ -1,6 +1,6 @@
 ---
 title: Data Input dialog
-description: The Data Input node's dialog, tab by tab: the source and how its rows are used, the data strip, Preview, Profile, Memory and Audit.
+description: "The Data Input node's dialog, tab by tab: the source and how its rows are used, the data strip, Preview, Profile, Memory and Audit."
 type: reference
 area: graph-editor
 audience: user

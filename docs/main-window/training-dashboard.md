@@ -1,6 +1,6 @@
 ---
 title: Training Dashboard
-description: The panel that follows a training run: its state, the cards and charts, how it ended, the active model and the runs of the session.
+description: "The panel that follows a training run: its state, the cards and charts, how it ended, the active model and the runs of the session."
 type: reference
 area: training
 audience: user
@@ -180,7 +180,8 @@ shows the dashboard as above.
   hover), then a card per loss with that loss's own value (not times its
   weight) and what it averages over: "over real frames only" (a padded audio
   target), "over real tokens only" (a padded text target such as the
-  durations) or "over every row". The validation card is the total's.
+  durations), "over each clip's own samples" (the clean clips of a model that
+  takes noise out) or "over every row". The validation card is the total's.
 - **Loss chart**: the total in the training-loss colour and each loss in a
   colour of its own; training lines are solid and validation lines dashed.
   The card's line reads "training and validation, each loss and the total".

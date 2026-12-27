@@ -42,7 +42,8 @@ bool IsFoldedTextConfigNode(gui::NodeType type) {
 }
 
 bool IsSupportedTraceOperator(gui::NodeType type) {
-    return type == gui::NodeType::TextTokenizer || type == gui::NodeType::DataSplit;
+    return type == gui::NodeType::TextTokenizer || type == gui::NodeType::DataSplit ||
+           type == gui::NodeType::SQLQuery;
 }
 
 std::string NodeTypeName(gui::NodeType type) {
@@ -53,6 +54,8 @@ std::string NodeTypeName(gui::NodeType type) {
             return "DataInput";
         case gui::NodeType::DataSplit:
             return "DataSplit";
+        case gui::NodeType::SQLQuery:
+            return "SQLQuery";
         case gui::NodeType::TextTokenizer:
             return "TextTokenizer";
         case gui::NodeType::TextVocabulary:
@@ -302,23 +305,13 @@ struct DebugTableWindow {
     bool selected_sample_available = false;
 };
 
-DebugTableWindow BuildDebugTableWindow(
-    const std::shared_ptr<arrow::Table>& source_table,
-    size_t selected_sample_index,
-    size_t max_debug_rows) {
+DebugTableWindow DescribeWindow(size_t rows, size_t columns, size_t selected_sample_index,
+                                size_t max_debug_rows) {
     DebugTableWindow window;
-    window.table = source_table;
     window.selected_sample_index = selected_sample_index;
     window.row_limit = max_debug_rows;
-
-    if (!source_table) {
-        return window;
-    }
-
-    window.source_rows = static_cast<size_t>(std::max<int64_t>(
-        0, source_table->num_rows()));
-    window.source_columns = static_cast<size_t>(std::max<int>(
-        0, source_table->num_columns()));
+    window.source_rows = rows;
+    window.source_columns = columns;
     if (window.source_rows == 0) {
         return window;
     }
@@ -331,13 +324,15 @@ DebugTableWindow BuildDebugTableWindow(
         ? remaining_rows
         : std::min(max_debug_rows, remaining_rows);
     window.bounded = window.row_offset != 0 || window.row_count != window.source_rows;
-    if (window.bounded) {
-        window.table = source_table->Slice(
-            static_cast<int64_t>(window.row_offset),
-            static_cast<int64_t>(window.row_count));
-    } else {
-        window.row_count = window.source_rows;
-    }
+    return window;
+}
+
+DebugTableWindow BuildDebugTableWindow(const std::shared_ptr<arrow::Table>& table,
+                                       size_t selected_sample_index, size_t max_debug_rows) {
+    auto window = DescribeWindow(table ? table->num_rows() : 0, table ? table->num_columns() : 0,
+                                 selected_sample_index, max_debug_rows);
+    window.table = window.bounded ? table->Slice(static_cast<int64_t>(window.row_offset),
+                                                 static_cast<int64_t>(window.row_count)) : table;
     return window;
 }
 
@@ -510,7 +505,8 @@ DebugOperatorTraceProducer::TracePreprocessingGraph(
     const std::string& source_dataset_name,
     size_t selected_sample_index,
     size_t max_debug_rows,
-    const DebugTableSplit* split) const {
+    const DebugTableSplit* split,
+    const DebugPreparedTable* prepared) const {
     std::vector<DebugTraceRecord> traces;
     const DebugTableWindow debug_window = BuildDebugTableWindow(
         source_table, selected_sample_index, max_debug_rows);
@@ -568,6 +564,8 @@ DebugOperatorTraceProducer::TracePreprocessingGraph(
     const bool has_downstream_nodes = !DownstreamNodes(
         data_input->id, nodes, links).empty();
 
+    int sql_node = -1;
+    DebugTableWindow sql_window;
     while (!queue.empty()) {
         const int node_id = queue.front();
         queue.pop();
@@ -577,7 +575,51 @@ DebugOperatorTraceProducer::TracePreprocessingGraph(
             : table_it->second;
 
         for (const gui::MLNode* child : DownstreamNodes(node_id, nodes, links)) {
+            if (node_id == sql_node && child->type != gui::NodeType::DataSplit) continue;
             if (!visited.insert(child->id).second) {
+                continue;
+            }
+
+            if (child->type == gui::NodeType::SQLQuery) {
+                // A filter, ORDER BY or aggregate changes what row N means. The
+                // selected index belongs to the prepared output, never a source slice.
+                const auto inputs = std::count_if(links.begin(), links.end(),
+                    [&](const auto& link) { return link.to_node == child->id; });
+                if (inputs != 1 || !prepared || prepared->node_id != child->id || node_id != data_input->id ||
+                    prepared->source_node_id != data_input->id ||
+                    prepared->selected_index != selected_sample_index || selected_sample_index >= prepared->rows) {
+                    auto warning = BuildWarningTrace(run_id, *child, input_table,
+                        inputs != 1 ? "SQL input dimensions require a single input table for this trace." :
+                        "No matching SQL result for this row. Run Local Debug with the prepared table.");
+                    warning.payload["diagnostic_phase"] = "sql_result";
+                    AnnotateTraceWindow(warning, debug_window, source_dataset_name, data_input);
+                    traces.push_back(std::move(warning));
+                    continue;
+                }
+                auto trace = DebugNodeTraceContract::Make(
+                    run_id, child->id, child->name, "SQLQuery", "SQLQuery",
+                    DebugTraceRole::PreprocessingOutput, TableShape(source_table),
+                    {prepared->rows, prepared->columns}, "arrow::Table", "CPU", "ok");
+                trace.payload["trace_producer"] = "DebugOperatorTraceProducer";
+                trace.payload["operator_backed"] = false;
+                trace.payload["success"] = true;
+                trace.payload["input_rows"] = debug_window.source_rows;
+                trace.payload["input_columns"] = debug_window.source_columns;
+                trace.payload["output_rows"] = prepared->rows;
+                trace.payload["output_columns"] = prepared->columns;
+                trace.payload["message"] = "SQL result   " + std::to_string(debug_window.source_rows) + " input rows, " +
+                    std::to_string(prepared->rows) + " output rows, " + std::to_string(prepared->columns) +
+                    " columns\nSelected output row " + std::to_string(selected_sample_index);
+                DebugNodeTraceContract::AttachDiagnosticContext(
+                    trace, "sql_result", "DebugOperatorTraceProducer",
+                    "cyxwiz-engine/src/core/debug_sample_source.cpp", "cyxwiz::MakeDebugSample");
+                sql_node = child->id;
+                sql_window = DescribeWindow(prepared->rows, prepared->columns, selected_sample_index, max_debug_rows);
+                AnnotateTraceWindow(trace, sql_window, source_dataset_name, data_input);
+                traces.push_back(std::move(trace));
+                // Only partition observations can follow a prepared feeder. No
+                // input preview is forwarded as though it were the query result.
+                queue.push(child->id);
                 continue;
             }
 
@@ -609,7 +651,8 @@ DebugOperatorTraceProducer::TracePreprocessingGraph(
                         "No matching partition evidence for this row. Run Local Debug with the loaded table.");
                     trace.payload["diagnostic_phase"] = "data_split";
                 }
-                AnnotateTraceWindow(trace, debug_window, source_dataset_name, data_input);
+                const auto& window = node_id == sql_node ? sql_window : debug_window;
+                AnnotateTraceWindow(trace, window, source_dataset_name, data_input);
                 traces.push_back(std::move(trace));
                 // The loader consumes separate roles, not a transformed preview table.
                 continue;

@@ -27,9 +27,10 @@ special characters in plain comments are escaped, so the text comes out as
 written. Line numbers are kept.
 
 Each page starts with the docs front matter (generated: true). Its
-last_reviewed date is kept from the committed page. Internal ticket numbers
-are left out of the text. A page under docs/sdk/cpp-api that no header gives
-any more is removed.
+last_reviewed date and since version are kept from the committed page (a new
+page gets the since of META; set it by hand when the header ships in another
+version). Internal ticket numbers are left out of the text. A page under
+docs/sdk/cpp-api that no header gives any more is removed.
 
 With --check nothing is written: the script exits 1 and names each page whose
 committed text differs from what the headers give. It exits 77 (a skip) when
@@ -48,7 +49,7 @@ import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from generate_extension_reference import (  # noqa: E402  (one header list, front matter and ticket filter)
-    committed_last_reviewed, declared_types, drop_tickets, front_matter, header_summary, sdk_headers, strip_comments)
+    declared_types, drop_tickets, front_matter, header_summary, sdk_headers, strip_comments)
 
 REPO = os.path.dirname(os.path.dirname(HERE))
 DOCS = os.path.join(REPO, "docs")
@@ -1036,7 +1037,7 @@ def main():
     for rel, meta, body in pages:
         path = os.path.join(OUT, *rel.split("/"))
         written.add(os.path.normcase(path))
-        text = front_matter(meta, committed_last_reviewed(path)) + drop_tickets(body)
+        text = front_matter(meta, path) + drop_tickets(body)
         current = None
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:

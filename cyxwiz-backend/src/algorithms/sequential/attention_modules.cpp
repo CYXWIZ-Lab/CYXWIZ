@@ -79,8 +79,7 @@ Tensor MultiHeadAttentionModule::Forward(const Tensor& input) {
     // the real keys only (PyTorch's is_causal with key_padding_mask). Not
     // with a sliding window: a padded query a window past the row's end
     // would see no key at all (its real queries see no pad either way).
-    std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
-    lengths_.reset();
+    std::shared_ptr<const SequenceLengths> lengths = TakeSequenceLengths();
     if (options_.sliding_window == 0) layer_->SetSequenceLengths(std::move(lengths));
     return layer_->Forward(input);
 }
@@ -252,8 +251,7 @@ Tensor LinearAttentionModule::JoinHeads(const Tensor& heads) const {
 Tensor LinearAttentionModule::Forward(const Tensor& input) {
     // For this Forward only: taken first, so a Forward that throws does not
     // leave them for the next one.
-    const std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
-    lengths_.reset();
+    const std::shared_ptr<const SequenceLengths> lengths = TakeSequenceLengths();
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Float32 || shape.size() != 3 || shape[2] != embed_dim_ || shape[0] == 0 ||
         shape[1] == 0) {

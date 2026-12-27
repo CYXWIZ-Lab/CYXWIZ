@@ -122,8 +122,9 @@ gui::MLNode Penalty(gui::NodeType type, int id, const std::map<std::string, std:
 
 // Loss -> penalties[0] -> ... -> SGD; with no penalty, Loss -> SGD. With
 // `bypass`, the loss also feeds the optimizer directly and the penalty output
-// is left hanging.
-Graph BuildGraph(const std::vector<gui::MLNode>& penalties, double learning_rate, bool bypass = false) {
+// is left hanging. With `batch_norm`, a BatchNorm follows the Dense.
+Graph BuildGraph(const std::vector<gui::MLNode>& penalties, double learning_rate, bool bypass = false,
+                 bool batch_norm = false) {
     Graph g;
     gui::MLNode data;
     data.id = 1;
@@ -154,6 +155,17 @@ Graph BuildGraph(const std::vector<gui::MLNode>& penalties, double learning_rate
     sgd.parameters = {{"learning_rate", std::to_string(learning_rate)}, {"momentum", "0"}};
     g.nodes = {data, dense, loss, sgd};
     g.links = {Link(1, 1, 111, 3, 301), Link(2, 3, 311, 9, 901), Link(3, 1, 112, 9, 902)};
+    if (batch_norm) {
+        int next_node_id = 4, next_pin_id = 0;
+        auto norm = gui::CreateGraphNode(gui::NodeType::BatchNorm, "BatchNorm", next_node_id, next_pin_id);
+        Check(!norm.inputs.empty() && !norm.outputs.empty(), "BatchNorm node: an input and an output");
+        norm.id = 4;
+        norm.inputs[0].id = 401;
+        norm.outputs[0].id = 411;
+        g.nodes.push_back(norm);
+        g.links[1] = Link(2, 3, 311, 4, 401);
+        g.links.push_back(Link(5, 4, 411, 9, 901));
+    }
     int from_node = 9, from_pin = 911;
     for (const auto& penalty : penalties) {
         g.nodes.push_back(penalty);
@@ -504,7 +516,7 @@ int main(int, char** argv) {
             penalties.push_back(
                 Penalty(NodeTypeNamed(c.at("node")), 11, c.at("parameters").get<std::map<std::string, std::string>>()));
         }
-        Graph graph = BuildGraph(penalties, learning_rate);
+        Graph graph = BuildGraph(penalties, learning_rate, false, c.value("batch_norm", false));
         if (c.contains("optimizer"))  // the SGD node's own settings: momentum, Nesterov, weight decay
             for (auto& node : graph.nodes)
                 if (node.type == gui::NodeType::SGD)

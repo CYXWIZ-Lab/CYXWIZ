@@ -1,5 +1,6 @@
 #include "debug_sample_source.h"
 
+#include "arrow_dataset.h"
 #include "audio_dataset_batcher.h"
 #include "data_registry.h"
 #include "debug_executor.h"
@@ -88,6 +89,7 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
     DebugSample sample;
     auto& registry = DataRegistry::Instance();
     std::string dataset = config.dataset_name;
+    int prepared_node = -1;
     if (config.training_data_needs_pipeline_run && request.nodes && request.links) {
         const int feeder = TrainingInputFeeder(*request.nodes, *request.links);
         if (feeder >= 0) {
@@ -102,6 +104,8 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
                 return sample;
             }
             dataset = prepared.dataset;
+            // PrepareStepResult may pass the source through unchanged.
+            if (prepared.ran || prepared.from_disk) prepared_node = feeder;
         }
     }
     // In memory, on disk (Parquet) or sparse features, as Train picks them.
@@ -152,6 +156,14 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         }
         sample = Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()}, request,
                       "row", dataset, std::move(split));
+        if (sample.ok() && prepared_node >= 0) {
+            const auto output = table->GetArrowTable();
+            if (output) {
+                sample.prepared_table = DebugPreparedTable{
+                    prepared_node, config.data_source_node_id, request.index,
+                    static_cast<size_t>(output->num_rows()), static_cast<size_t>(output->num_columns())};
+            }
+        }
     } else if (set.parquet_val)
         sample = Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
                       request, "row", dataset);
@@ -170,12 +182,12 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
     DebugSample sample;
     try {
         auto& registry = DataRegistry::Instance();
-        if (config.HasFields()) {
-            const auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
-            if (!entry || !entry->paired || RunLosses(config).at(0).target_part.empty()) {
-                sample.unavailable = kMissingDebugFields;
-                return sample;
-            }
+        const auto named = config.HasFields() ? registry.CopyAudioDatasetEntry(config.dataset_name) : std::nullopt;
+        if (config.HasFields() && (!named || RunLosses(config).at(0).target_part.empty())) {
+            sample.unavailable = kMissingDebugFields;
+            return sample;
+        }
+        if (const auto& entry = named; entry && entry->paired) {
             auto source = MakeSpeechTrainingBatcher(*entry, config, 1, AudioTrainingSplit(config));
             ApplyAudioInputShape(source->FeatureShape(), config);
             source->PrepareData(request.stop);
@@ -208,6 +220,8 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
                 return sample;
             }
             ApplyAudioInputShape(batcher->FeatureShape(), config);
+            // The noises and rooms a Validation clip gets, when it gets any.
+            if (config.audio_preprocessing.AugmentsHeldOut()) (void)ReadAugmentationRecordings(*batcher, config);
             // The prepared audio set training reads (made once, or opened).
             batcher->PrepareData(request.stop);
             // Per-bin statistics as a run fits them on the Train clips.

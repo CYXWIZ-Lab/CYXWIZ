@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-25
 related:
   - time-to-event.md
   - ../data-studio/time-to-event.md
@@ -38,7 +38,15 @@ For a network that learns its own features, see
 1. Add a **Cox Model** node (Analytics) after the **Data Input**, as any data
    step. With a **Data Split** after it, the node fits on the Split's Train
    rows and scores the Validation and Test rows too; without one, it fits on
-   every row.
+   every row. With the Split's **Stratified** on, each part keeps the
+   table's share of events by the Cox Model's **Event column** (the Data
+   Input's own Event column when a data step makes the Cox Model's): by the
+   Split's own Event column when it names one, and by the classes of the
+   Split's own **Label Column** when it names one instead (a classifier
+   after the Split reads that label). Rows with no event value are a
+   group of their own in that split, so a **Row Filter** (*event IS NOT
+   EMPTY*) or a **Missing Value** step after the Data Input can drop or fill
+   them; the Cox Model refuses Train rows with no event.
 2. In **Properties**, set **Time column** (`duration`) and **Event column**
    (`event`).
 3. Optional: set **Feature columns** (`x1,x2,x3`). Empty uses every number
@@ -77,6 +85,11 @@ ordered right (0.5 is chance). With a Data Split in the graph, the Train rows
 are the fitted rows; a graph without one fits every row and gives one
 C-index.
 
+To see how far one split's C-index can be trusted, cross-validate the graph:
+each fold fits the Cox Model on its own training rows and is scored on the
+rows it holds out. See
+[A Cox Model graph](../evaluation/cross-validation-and-learning-curves.md#a-cox-model-graph).
+
 **Predictions** keeps every input column, the ID column included, so the
 risks can be written out with the rows' IDs: see
 [Publish a dataset](../data-studio/publish-a-dataset.md). A trained network's
@@ -90,8 +103,20 @@ or one that is not a number**, **holds no event (1)**: the same checks as for
 the Cox Loss; see [Train a time-to-event model](time-to-event.md#if-something-goes-wrong).
 With a Data Split, they name the Train rows.
 
-**has the same value in every row; leave it out**: a constant feature carries
-nothing. Remove it from **Feature columns**.
+**left out of the fit, one value in every row: 'flag' (coefficient 0)** (on
+the outcome line and in the log): a feature with the same value in every
+fitted row (the Train rows with a Data Split) carries nothing, so it is left
+out: its coefficient is 0 (hazard ratio 1, no standard error, z or p-value in
+**Coefficients**) and the others are the fit without it. It adds nothing to
+any row's risk, not even where a scored row has no value in it, and the
+saved model keeps it left out, so a **Classic Model Predictor** ignores its
+values too. Remove it from **Feature columns** when it is constant
+everywhere. In a cross-validation the note names the folds whose training
+rows held one value of it.
+
+**every feature (...) has the same value in every row, so nothing is left to
+fit**: every feature is constant in the fitted rows. Give the model a feature
+whose values differ.
 
 **some features are collinear (one is a mix of others) or a feature separates
 the events**: leave such features out, or raise **Penalizer (L2)**.

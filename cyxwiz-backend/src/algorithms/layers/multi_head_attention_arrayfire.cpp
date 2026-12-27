@@ -498,8 +498,9 @@ Tensor MultiHeadAttentionLayer::BackwardArrayFire(const Tensor& grad_output) {
         grad_q_norm_gamma_ = Tensor::FromSemanticArray(grad_q_gamma, gamma_shape);
         grad_k_norm_gamma_ = Tensor::FromSemanticArray(grad_k_gamma, gamma_shape);
     }
-    cached_grad_key_ = std::move(dk);
-    cached_grad_value_ = std::move(dv);
+    // Self-attention's are in the result already
+    cached_grad_key_ = cached_self_attention_ ? Tensor() : std::move(dk);
+    cached_grad_value_ = cached_self_attention_ ? Tensor() : std::move(dv);
     return result;
 }
 

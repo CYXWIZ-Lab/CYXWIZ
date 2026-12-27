@@ -7,11 +7,12 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-25
 related:
   - quality-analyzer.md
   - validate.md
   - ../evaluation/test-a-trained-model.md
+  - ../training/tell-people-apart-by-voice.md
 redirect_from:
   - ../../usage/image_split.md
 ---
@@ -95,6 +96,36 @@ the compile refuses it, since the model's outputs would not line up.
   off is named. The counts follow the Data Split's settings as you change
   them. More in [Check a dataset before training](validate.md).
 
+## Keep whole classes apart
+
+For a model that compares things it never saw (is this the same person, the
+same product?), a test on the classes it learned says little. Set the Data
+Split's **Parts are made of** to **Whole classes**: every class is then in one
+part only, with all its rows. It works for audio, for images and for tables
+with a class label, in memory and on disk.
+
+1. Each part's number of rows is worked out from the ratios.
+2. The classes are taken in an order drawn from the **Seed** (with **Shuffle**
+   off, in the order they first appear), and each goes, with all its rows, to
+   the part furthest below its number. So with few classes the parts' shares can
+   differ from the ratios. **Stratified** has no say.
+3. The model's outputs are the Train classes, numbered from 0. The others have no
+   output, so Validation and Test have no loss and no accuracy: a **Pair
+   Metrics** node over every pair of the part gives the equal error rate, which
+   judges the run.
+
+Properties and Compile show how many classes and rows each part got: "Whole
+classes: 22 / 3 / 3 people and 1,320 / 180 / 180 recordings in Train / Validation
+/ Test (seed 42)." When a step before the Data Split changes the rows of a table,
+they are known only when the run starts.
+
+Compile refuses, saying what to change: a part with fewer than two classes, a
+part with one row of each class, datasets wired to the Validation or Test input,
+a loss that does not read classes, mixup and cutmix, a group column whose values
+hold rows of two classes, and a graph with no Pair Metrics over every pair. How to
+build such a model: [Tell people apart by
+voice](../training/tell-people-apart-by-voice.md).
+
 ## Audio
 
 An audio dataset (a folder of class folders) splits the same way, with the
@@ -129,7 +160,9 @@ says so. Whole groups cannot be cut finer, so with few of them the parts'
 shares can differ from the ratios: four speakers at 0.8 / 0.1 / 0.1 give
 50 / 25 / 25 %, and the compile warns when a part is more than 5 points off.
 Fewer values than parts with a ratio above 0 is refused, naming the column.
-How to set it up: [Train on audio](../training/audio.md#keep-each-speaker-in-one-part).
+How to set it up: [Train on audio](../training/audio.md#keep-each-speaker-in-one-part). When the
+speaker is the class itself, no group column is needed: [keep whole classes
+apart](#keep-whole-classes-apart).
 
 ## Related
 

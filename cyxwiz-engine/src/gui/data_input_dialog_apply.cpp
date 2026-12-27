@@ -3,6 +3,7 @@
 #include "node_config_dialog.h"
 #include "node_editor.h"
 #include "loaders/data_loader.h"
+#include "../core/data_input_parameters.h"
 #include "../core/data_input_presentation.h"
 #include "../core/graph_node_factory.h"
 #include "../core/data_registry.h"
@@ -616,6 +617,7 @@ void DataInputDialog::ApplyToNode() {
         ctx.audio_label_col        = audio_label_col_;
         ctx.audio_group_col        = audio_group_col_;
         ctx.audio_labeled_subdirs  = (audio_layout_ == AudioLayout::ClassSubdirs);
+        ctx.audio_unlabeled        = (audio_layout_ == AudioLayout::NoLabels);
         ctx.audio_target_sr        = sample_rate_;
         ctx.audio_max_duration     = duration_sec_;
         ctx.audio_clip_mode        = clip_mode_;
@@ -814,7 +816,7 @@ void DataInputDialog::PollAsyncLoadResult() {
         loaded_cols_ = state->cols;
         // Image, audio and text loads count their classes; a table's label
         // column is counted in Profile.
-        loaded_classes_ = state->backend >= 3 ? static_cast<int64_t>(state->num_classes) : -1;
+        loaded_classes_ = state->backend >= 3 && !state->unlabeled ? static_cast<int64_t>(state->num_classes) : -1;
         loaded_memory_bytes_ = state->bytes;
         loaded_backend_ = state->backend;
         loaded_dataset_name_ = state->dataset_name;
@@ -838,7 +840,7 @@ void DataInputDialog::PollAsyncLoadResult() {
         if (loader) {
             auto desc = loader->DescribeCompletedLoad(*state);
             loaded_memory_is_estimate_ = desc.memory_is_estimate;
-            node_->description = p.filename().string() + "\n" + desc.node_description_suffix;
+            node_->description = cyxwiz::DataInputLoadDescription(p.filename().string(), desc.node_description_suffix);
             apply_status_message_ = state->message.empty()
                 ? desc.default_status_message
                 : state->message;

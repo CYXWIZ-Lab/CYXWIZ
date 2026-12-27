@@ -3,6 +3,9 @@
 // recipe tier1_paragraphs [SQL step + 4 Check nodes] -> Export Parquet).
 
 #include "../src/core/data_studio_presentation.h"
+#include "../src/core/preparation_recipe.h"
+#include "../src/core/prepare_drafts.h"
+#include "../src/core/subgraph_order.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -40,9 +43,210 @@ GraphNode Ran(GraphNode n, int64_t rows, int64_t cols, double seconds, std::stri
 }
 
 const JobView& JobOfView(const View& v, Job job) { return v.jobs[static_cast<size_t>(job)]; }
+
+void CheckPrepareDrafts() {
+    GraphNode wrapper = Node(2, NodeType::Subgraph, "A");
+    wrapper.recipe = true;
+    wrapper.recipe_steps = {12};
+    GraphSnapshot graph({wrapper, Node(12, NodeType::SQLQuery, "Alpha"), Node(4, NodeType::SQLQuery, "Loose")});
+    gui::MLNode alpha{};
+    alpha.id = 12;
+    alpha.type = NodeType::SQLQuery;
+    alpha.parameters["query"] = "SELECT * FROM input WHERE f0 >= 32";
+    const auto original = StepSource::Read(alpha);
+    PrepareDrafts drafts;
+    drafts.Put(12, {original, {"SELECT * FROM input WHERE f0 >= 3", ""}, 1});
+    drafts.Put(4, {{"SELECT 1", ""}, {"SELECT 2", ""}, 1});
+    drafts.Refresh(graph, false);
+    Check(drafts.HasAny(wrapper.recipe_steps) && drafts.HasAny({4}) && !drafts.HasAny({13}),
+          "recipe and loose drafts are separate across refreshes");
+    Check(!drafts.Take(13), "a new selection cannot inherit a draft from another step");
+    auto draft = drafts.Take(12);
+    Check(draft && draft->original.Matches(&alpha) && draft->edited.query.ends_with(">= 3") && draft->mode == 1 &&
+              !drafts.Has(12) && drafts.Has(4), "switch back restores only Alpha and consumes its parked draft");
+    alpha.parameters["guided_ops"] = "external";
+    Check(!draft->original.Matches(&alpha), "same SQL with changed operations conflicts");
+    alpha.parameters.erase("guided_ops");
+    alpha.parameters["query"] = "SELECT 3";
+    Check(!draft->original.Matches(&alpha) && !draft->original.Matches(nullptr), "edited and deleted steps conflict");
+    drafts.Put(12, std::move(*draft));
+    drafts.Refresh(GraphSnapshot({Node(4, NodeType::FilterRows, "Reused")}), false);
+    Check(!drafts.Has(4) && !drafts.Has(12), "type changes and deleted steps drop drafts");
+    drafts.Put(4, {{"SELECT 1", ""}, {"SELECT 2", ""}, 1});
+    drafts.Refresh(graph, true);
+    Check(!drafts.Has(4), "a graph replacement never inherits drafts for reused IDs");
+}
+
+void CheckRecipeSnapshot() {
+    auto step = [](int id, NodeType type) {
+        gui::MLNode node{};
+        node.id = id;
+        node.type = type;
+        node.inputs.resize(1);
+        node.inputs.front().id = id * 10;
+        node.outputs.resize(1);
+        node.outputs.front().id = id * 10 + 1;
+        return node;
+    };
+    auto wrapper = step(6, NodeType::Subgraph);
+    wrapper.parameters["recipe_role"] = "preparation_recipe";
+    wrapper.parameters["recipe_contract_version"] = "2";
+    gui::SubgraphData data{};
+    data.subgraph_node_id = wrapper.id;
+    data.internal_nodes = {step(3, NodeType::RowCountCheck), step(2, NodeType::SQLQuery)};
+    data.internal_links = {{1, 2, 21, 3, 30}};
+    data.input_pin_mappings = {20};
+    data.output_pin_mappings = {31};
+    std::vector<gui::MLNode> live;
+    std::vector<gui::NodeLink> links;
+    const auto output = [&] {
+        return cyxwiz::PreparationRecipeOutput(wrapper, data, cyxwiz::SubgraphIndex(live, links).Order(data));
+    };
+    const auto order = cyxwiz::SubgraphIndex(live, links).Order(data);
+    Check(order.steps.size() == 2 && order.steps[0] == &data.internal_nodes[1] &&
+              order.steps[1] == &data.internal_nodes[0] && output() == 3, "collapsed steps follow links and bound output");
+
+    Input graph;
+    auto recipe = Node(6, NodeType::Subgraph, "Recipe");
+    recipe.recipe = true;
+    recipe.recipe_steps = {2, 3};
+    recipe.recipe_output = output();
+    graph.nodes = {recipe, Node(2, NodeType::SQLQuery, "SQL"),
+                   Ran(Node(3, NodeType::RowCountCheck, "Check"), 7, 2, 0.1, "now", "checked"),
+                   Node(7, NodeType::DataSplit, "Split"), Node(8, NodeType::DataLoader, "Loader")};
+    graph.datasets = {{"checked", "Check", 7, 2}};
+    auto split = step(7, NodeType::DataSplit);
+    split.inputs.resize(3);
+    split.inputs[1].id = 71;
+    split.inputs[2].id = 72;
+    const auto connect = [&] {
+        ConnectInputs(graph.nodes, {wrapper, split, step(8, NodeType::DataLoader)},
+                      {{2, 6, 61, 7, 70}, {3, 6, 61, 7, 71}, {4, 6, 61, 7, 72}, {5, 6, 61, 8, 80}});
+    };
+    connect();
+    Check(graph.nodes[3].input_from == std::vector<int>({3, 3, 3}) && graph.nodes[4].input_from[0] == 3 &&
+              Build(graph).training.dataset == "checked", "all training pins read the bound recipe step");
+    GraphSnapshot snapshot(graph.nodes);
+    const auto retained = snapshot;
+    Check(snapshot.RecipeOf(2) == 6 && snapshot.RecipeOf(3) == 6 && snapshot.RecipeOf(7) < 0 &&
+              snapshot.Find(2) == &retained.Nodes()[1], "views share indexed recipe steps without copying rows");
+    wrapper.parameters.erase("recipe_role");
+    graph.nodes[0].recipe = false;
+    connect();
+    Check(output() < 0 && Build(graph).training.node_id < 0 && graph.nodes[3].input_from[2] < 0,
+          "visual groups never expose the last step as training data");
+    graph.nodes.erase(graph.nodes.begin());
+    snapshot = GraphSnapshot(std::move(graph.nodes));
+    Check(snapshot.RecipeOf(2) < 0 && !snapshot.Find(6) && snapshot.Find(2) == &snapshot.Nodes().front() &&
+              retained.RecipeOf(2) == 6 && retained.Find(6)->recipe,
+          "a new graph drops stale membership while previous views retain a consistent snapshot");
+
+    wrapper.parameters["recipe_role"] = "preparation_recipe";
+    wrapper.parameters["recipe_contract_version"] = "3";
+    Check(output() < 0, "unknown contract cannot supply training evidence");
+    wrapper.parameters["recipe_contract_version"] = "1";
+    Check(output() == 3, "legacy single-input recipe");
+    auto& sql = data.internal_nodes[1];
+    sql.parameters["input_aliases"] = "items, labels";
+    Check(output() < 0, "missing alias input cannot supply a result");
+    sql.inputs.resize(2);
+    sql.inputs.back().id = 22;
+    data.input_pin_mappings.push_back(22);
+    wrapper.inputs.resize(2);
+    wrapper.inputs.back().id = 62;
+    Check(output() < 0, "version one rejects a second input");
+    wrapper.parameters["recipe_contract_version"] = "2";
+    Check(output() == 3, "version two accepts both SQL inputs");
+    sql.parameters.clear();
+    sql.inputs.resize(1);
+    data.input_pin_mappings.pop_back();
+    wrapper.inputs.resize(1);
+    data.internal_nodes.front().outputs.resize(2);
+    data.internal_nodes.front().outputs.back().id = 32;
+    data.output_pin_mappings = {32};
+    Check(output() < 0, "the secondary result is not the step's primary training table");
+    data.output_pin_mappings = {21};
+    Check(output() < 0, "binding an upstream step does not make the sink an output");
+    data.output_pin_mappings = {31};
+    data.internal_links.push_back(data.internal_links.front());
+    Check(output() < 0, "double-bound input is not a training source");
+    data.internal_links.pop_back();
+    data.expanded = true;
+    live = data.internal_nodes;
+    links = data.internal_links;
+    live[0].name = "edited";
+    const auto expanded = cyxwiz::SubgraphIndex(live, links).Order(data);
+    Check(expanded.steps.back() == &live.front() && expanded.steps.back()->name == "edited" && output() == 3,
+          "expanded recipe borrows edited canvas nodes");
+    links.clear();
+    Check(output() < 0, "disconnected live steps override stored links");
+    live.pop_back();
+    Check(cyxwiz::SubgraphIndex(live, links).Order(data).steps.size() == 1 && output() < 0,
+          "do not resurrect deleted expanded steps");
+
+    data.expanded = false;
+    data.internal_nodes.push_back(step(4, NodeType::FilterRows));
+    auto tied = cyxwiz::SubgraphIndex(live, links).Order(data);
+    Check(tied.steps.size() == 3 && tied.steps[0]->id == 2 && tied.steps[1]->id == 3 &&
+              tied.steps[2]->id == 4 && tied.primary_sink < 0, "newly ready earlier slot wins, multiple sinks rejected");
+    data.internal_links.push_back({2, 3, 31, 2, 20});
+    auto cyclic = cyxwiz::SubgraphIndex(live, links).Order(data);
+    Check(cyclic.steps.size() == 3 && cyclic.steps[0]->id == 4 && cyclic.steps[1]->id == 3 &&
+              cyclic.steps[2]->id == 2 && cyclic.primary_sink < 0, "cycle remains inspectable in stable order");
+}
 }  // namespace
 
 int main() {
+    CheckPrepareDrafts();
+    CheckRecipeSnapshot();
+    {
+        Input graph;
+        auto input = Node(10, NodeType::DataInput, "Shared");
+        input.dataset_name = "loaded";
+        auto split = Node(20, NodeType::DataSplit, "Partitions");
+        split.input_from = {10};
+        graph.nodes = {input, split};
+        graph.datasets = {{"loaded", "Shared", 100, 3}};
+        graph.nodes[0].error = "file no longer available";
+        const auto failed = Build(graph);
+        Check(failed.sources[0].state == "failed" && failed.rail[0].items[0].tone == Tone::Error &&
+                  failed.rail[0].items[0].dataset.empty() && failed.training.dataset.empty() &&
+                  failed.split_sets[0].parts.empty() && failed.split_sets[0].note.find("failed") != std::string::npos,
+              "a failed input cannot promote an old catalog table to training or readiness");
+        graph.nodes[0].error.clear();
+        graph.nodes[0].dataset_name = "unloaded";
+        Check(Build(graph).training.dataset.empty(), "a label cannot replace an absent registry entry");
+        graph.nodes[0].dataset_name.clear();
+        Check(Build(graph).training.dataset == "loaded", "unique label fallback still works");
+        graph.nodes[0].dataset_name = "loaded";
+        graph.nodes.push_back(Node(11, NodeType::DataInput, "Shared"));
+        graph.nodes[1].input_from = {11};
+        const auto shared = Build(graph);
+        Check(shared.sources[0].dataset == "loaded" && shared.sources[1].dataset.empty() &&
+                  shared.training.dataset.empty() && shared.split_sets[0].parts.empty(),
+              "a second input cannot borrow the only loaded table by a shared label");
+        graph.nodes[2].dataset_name = "loaded";
+        Check(Build(graph).training.dataset == "loaded", "explicit registry identity wins over label ambiguity");
+        graph.nodes[2] = Ran(Node(11, NodeType::SQLQuery, "Query"), 1, 1, 0.1, "12:00", "loaded");
+        graph.nodes[2].stale = true;
+        graph.nodes[2].pin_tables.emplace_back("extra", "older");
+        graph.datasets.push_back({"older", "Previous", 8, 2});
+        const auto stale = Build(graph);
+        const auto& item = stale.rail[1].items.at(0);
+        Check(item.tone == Tone::Warn && item.meta == "Rerun" && !item.training && item.dataset.empty() &&
+                  stale.training.dataset.empty() && stale.last_run.empty() && stale.split_sets[0].parts.empty(),
+              "stale output is not the training table or a current result");
+        Check(StepRowOf(graph.nodes[2]).meta == "Rerun" && stale.rail[1].items.size() == 1,
+              "stale step and its extra output do not expose old previews");
+        for (const auto& section : stale.rail)
+            for (const auto& row : section.items)
+                Check(row.dataset != "older", "a stale pin stays out of Other datasets");
+        graph.nodes[2].stale = false;
+        graph.nodes[2].error = "query failed";
+        const auto broken = Build(graph);
+        Check(broken.rail[1].items[0].dataset.empty() && broken.training.dataset.empty() &&
+                  broken.rail[1].items[0].tip == "query failed", "failed step has no clickable stale output");
+    }
     {
         Input history;
         auto earlier = Ran(Node(1, NodeType::SQLQuery, "Old"), 1, 1, 0.1, "23:59:59", "rows");
@@ -58,6 +262,36 @@ int main() {
         history.nodes[1].completion_id = 19;
         Check(Build(history).last_run_tone == Tone::Error, "a new error is still shown");
     }
+    {
+        // Pin IDs are local, sparse and independent of the presentation order.
+        std::vector<gui::MLNode> nodes(3);
+        nodes[0].id = 7;
+        nodes[0].outputs.resize(2);
+        nodes[0].outputs[0].id = 31;
+        nodes[0].outputs[1].id = 43;
+        nodes[1].id = 42;
+        nodes[1].inputs.resize(3);
+        nodes[1].inputs[0].id = 5;
+        nodes[1].inputs[1].id = 9;
+        nodes[1].inputs[2].id = 20;
+        nodes[2].id = 88;
+        nodes[2].inputs = nodes[1].inputs;
+        Input graph;
+        graph.nodes = {Node(42, NodeType::DataSplit, "Split"), Node(66, NodeType::SQLQuery, "Stored"),
+                       Node(7, NodeType::DataInput, "Source"), Node(88, NodeType::DataLoader, "Loader")};
+        graph.datasets = {{"raw", "Source", 12, 2}};
+        ConnectInputs(graph.nodes, nodes, {{1, 7, 31, 42, 20}, {2, 7, 43, 42, 5}, {3, 7, 31, 88, 5},
+                                           {4, 7, 31, 42, 404}, {5, 7, 31, 123, 5}});
+        Check(graph.nodes[0].input_from == std::vector<int>({-1, -1, 7}) &&
+                  graph.nodes[1].input_from.empty() && graph.nodes[3].input_from[0] == 7,
+              "connect by node and pin ID, excluding secondary tables from primary training evidence");
+        const auto linked = Build(graph);
+        Check(!linked.training.split && linked.training.dataset == "raw" &&
+                  linked.split_sets[0].parts.size() == 1 && linked.split_sets[0].parts.front().split == "test",
+              "only the wired primary output is used for training and split evidence");
+        ConnectInputs(graph.nodes, nodes, {});
+        Check(Build(graph).training.node_id == -1, "removing links clears the training source");
+    }
     Input in;
     in.graph_name = "berean_v3_tier1_paragraphs";
 
@@ -65,7 +299,7 @@ int main() {
     input.file_path = "datasets/staging/base_expansion_v3/archives/tier1_books.zip";
     GraphNode recipe = Node(119, NodeType::Subgraph, "tier1_paragraphs");
     recipe.recipe = true;
-    recipe.recipe_steps = 5;
+    recipe.recipe_steps = {162, 347, 348, 349, 350};
     GraphNode out = Node(198, NodeType::ExportParquet, "Export tier1_paragraphs.parquet");
     out.file_path = "datasets/staging/base_expansion_v3/tier1_paragraphs.parquet";
 
@@ -221,6 +455,49 @@ int main() {
     Check(v.last_run == "tier1_paragraphs \xC2\xB7 15,349 rows \xC2\xB7 4/4 checks \xC2\xB7 3.1 s \xC2\xB7 at 12:39:04",
           "last run: " + v.last_run);
     Check(v.last_run_tone == Tone::Ok, "last run fine");
+    {
+        // A cross-validation finished in Data Studio: the Results stage names
+        // it and, finished after the last node run, it is the last run; one
+        // finished before stays in the stage only. Ordered by when they
+        // finished, not by the clock text: the node runs finished at 12:39:04
+        // or before (1,000,000 s plus their second of the day).
+        Input cv = in;
+        const auto at = [](int h, int m, int s) { return (1000000LL + h * 3600 + m * 60 + s) * 1000; };
+        for (auto& n : cv.nodes)
+            if (!n.finished_at.empty())
+                n.finished_unix_ms = at(std::stoi(n.finished_at.substr(0, 2)), std::stoi(n.finished_at.substr(3, 2)),
+                                        std::stoi(n.finished_at.substr(6, 2)));
+        cv.evaluations.push_back({"cross-validation: 5 folds \xC3\x97 3 repeats",
+                                  "Cross-validation \xC2\xB7 C-index 0.725 over 5 folds \xC2\xB7 2 min 41 s", "12:40:10", false,
+                                  false, at(12, 40, 10)});
+        const View later = Build(cv);
+        Check(JobOfView(later, Job::Results).state == "cross-validation: 5 folds \xC3\x97 3 repeats",
+              "Results after a cross-validation: " + JobOfView(later, Job::Results).state);
+        Check(later.last_run == "Cross-validation \xC2\xB7 C-index 0.725 over 5 folds \xC2\xB7 2 min 41 s \xC2\xB7 at 12:40:10" &&
+                  later.last_run_tone == Tone::Ok,
+              "the cross-validation is the last run: " + later.last_run);
+        cv.evaluations[0].finished_at = "12:30:00";
+        cv.evaluations[0].finished_unix_ms = at(12, 30, 0);
+        Check(Build(cv).last_run.starts_with("tier1_paragraphs"), "an earlier cross-validation does not hide a later node run");
+        // Across midnight: a run at 00:05 the next day is later than the
+        // nodes' 12:39, though "00:05:00" sorts first as text.
+        cv.evaluations[0].finished_at = "00:05:00";
+        cv.evaluations[0].finished_unix_ms = at(24, 5, 0);
+        Check(Build(cv).last_run.starts_with("Cross-validation") && Build(cv).last_run.ends_with("at 00:05:00"),
+              "a cross-validation after midnight is the last run: " + Build(cv).last_run);
+        // And one from late yesterday stays behind today's node runs.
+        Input night = cv;
+        for (auto& n : night.nodes)
+            if (n.finished_unix_ms) n.finished_unix_ms += 24LL * 3600 * 1000;
+        night.evaluations[0].finished_at = "23:59:00";
+        night.evaluations[0].finished_unix_ms = at(23, 59, 0);
+        Check(Build(night).last_run.starts_with("tier1_paragraphs"),
+              "yesterday's cross-validation does not hide today's node run: " + Build(night).last_run);
+        cv.evaluations[0] = {"", "Cross-validation failed: no graph", "12:41:00", true, false, at(12, 41, 0)};
+        const View failed = Build(cv);
+        Check(failed.last_run_tone == Tone::Error && JobOfView(failed, Job::Results).state == "nothing yet",
+              "a failed cross-validation is a failed last run, not a result");
+    }
 
     {
         // A fitting node's summary on hover, and its other output tables

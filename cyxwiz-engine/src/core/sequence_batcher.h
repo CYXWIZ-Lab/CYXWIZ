@@ -354,9 +354,7 @@ private:
         if (!config_.pad_to_longest_row) return sequence_length_;
         size_t steps = 1;
         for (size_t row = 0; row < rows; ++row) steps = std::max(steps, row_steps_[order[first + row]]);
-        const size_t multiple =
-            sequence_length_ > config_.pad_step_above ? std::max<size_t>(1, config_.pad_step_multiple) : 1;
-        return std::min(sequence_length_, (steps + multiple - 1) / multiple * multiple);
+        return PaddedBatchSteps(steps, sequence_length_, config_.pad_step_multiple, config_.pad_step_above);
     }
 
     // A sample's real tokens in its row (TOFIX242 2.5d): a tagged sentence's

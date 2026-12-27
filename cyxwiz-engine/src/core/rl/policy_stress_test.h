@@ -7,15 +7,15 @@
 // grounds, the same pushes and the same throws. The disturbance reaches the environment as its
 // robustness settings (the MuJoCo plugin's "Robustness (training)" section);
 // each policy keeps its own other settings (Look ahead among them). Runs on a
-// worker; the UI thread reads the progress. Engine side: it links the plugin
-// host.
+// worker; the UI thread reads the progress. The levels are conditions of a
+// policy evaluation (policy_evaluation.h), which plays them.
 
-#include "trained_policy.h"
+#include "policy_evaluation.h"
 
-#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -81,7 +81,7 @@ public:
     PolicyStressTest& operator=(const PolicyStressTest&) = delete;
 
     // Tests each policy in turn (one or two). False with the reason.
-    bool Start(std::vector<std::pair<std::string, std::shared_ptr<TrainedPolicy>>> policies, StressTestSpec spec,
+    bool Start(const std::vector<std::pair<std::string, std::shared_ptr<TrainedPolicy>>>& policies, StressTestSpec spec,
                std::string& error);
     void Stop();  // waits for the worker
     Snapshot Get() const;
@@ -90,10 +90,10 @@ public:
 private:
     void Run();
 
-    std::vector<std::pair<std::string, std::shared_ptr<TrainedPolicy>>> policies_;
     StressTestSpec spec_;
+    EvaluationSpec evaluation_;
     std::thread worker_;
-    std::atomic<bool> stop_{false};
+    std::stop_source stop_;
     mutable std::mutex mutex_;
     Snapshot snapshot_;
 };

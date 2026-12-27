@@ -29,6 +29,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override { return {}; }
     void SetParameters(const std::map<std::string, Tensor>&) override {}
     std::string GetName() const override { return "Dropout"; }
+    float GetProbability() const { return p_; }
 
 private:
     float p_;

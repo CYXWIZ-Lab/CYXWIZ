@@ -29,31 +29,6 @@ public:
         bool numeric_labels) const;
 
 private:
-    struct SplitCandidate {
-        bool valid = false;
-        int feature_index = -1;
-        double threshold = 0.0;
-        double gain = 0.0;
-    };
-
-    GradientBoostingRegressionTree FitRegressionTree(
-        const std::vector<std::vector<double>>& features,
-        const std::vector<double>& residuals) const;
-    int BuildRegressionNode(
-        const std::vector<size_t>& indices,
-        int depth,
-        const std::vector<std::vector<double>>& features,
-        const std::vector<double>& residuals,
-        std::vector<GradientBoostingRegressionNode>& nodes) const;
-    SplitCandidate FindBestSplit(
-        const std::vector<size_t>& indices,
-        const std::vector<std::vector<double>>& features,
-        const std::vector<double>& residuals) const;
-    double MeanValue(const std::vector<size_t>& indices,
-                     const std::vector<double>& residuals) const;
-    double SquaredError(const std::vector<size_t>& indices,
-                        const std::vector<double>& residuals) const;
-
     GradientBoostingTrainingOptions options_;
 };
 

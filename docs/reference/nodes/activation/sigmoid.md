@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -78,3 +78,9 @@ Suffers from vanishing gradients in deep networks.
 - Right before BCE Loss (which takes probabilities)
 - Right before BCE with Logits it is left out of the trained model: the loss applies it.
 - ReLU/GELU better for hidden layers.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/noise_removal/noise_removal.cyxgraph`: audio_noise_removal

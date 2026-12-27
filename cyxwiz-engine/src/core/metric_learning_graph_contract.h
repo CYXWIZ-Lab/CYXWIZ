@@ -12,8 +12,6 @@ enum class MetricLearningGraphKind {
     None,
     PairTraining,
     TripletTraining,
-    EmbeddingExport,
-    PairScoring,
 };
 
 struct MetricLearningGraphContract {
@@ -42,11 +40,6 @@ struct MetricLearningGraphContract {
     bool HasTripletLoss() const {
         return !triplet_loss_node_ids.empty();
     }
-
-    bool HasInferenceOutput() const {
-        return !embedding_output_node_ids.empty() ||
-               !pair_score_output_node_ids.empty();
-    }
 };
 
 inline const char* MetricLearningGraphKindName(
@@ -56,10 +49,6 @@ inline const char* MetricLearningGraphKindName(
             return "PairTraining";
         case MetricLearningGraphKind::TripletTraining:
             return "TripletTraining";
-        case MetricLearningGraphKind::EmbeddingExport:
-            return "EmbeddingExport";
-        case MetricLearningGraphKind::PairScoring:
-            return "PairScoring";
         case MetricLearningGraphKind::None:
         default:
             return "None";
@@ -85,6 +74,9 @@ inline void AddNodeId(std::vector<int>& node_ids, int node_id) {
     node_ids.push_back(node_id);
 }
 
+// The builder and the loss make a model a metric-learning one. Pair /
+// Retrieval Metrics, Embedding Output and Pair Score Output read a layer of any
+// model that trains on classes (TOFIX251 251.21e): alone they give no kind.
 inline MetricLearningGraphKind InferMetricLearningGraphKind(
     const MetricLearningGraphContract& contract) {
     if (!contract.triplet_dataset_builder_node_ids.empty() ||
@@ -93,16 +85,6 @@ inline MetricLearningGraphKind InferMetricLearningGraphKind(
     }
     if (!contract.pair_dataset_builder_node_ids.empty() ||
         !contract.pair_loss_node_ids.empty()) {
-        return MetricLearningGraphKind::PairTraining;
-    }
-    if (!contract.pair_score_output_node_ids.empty()) {
-        return MetricLearningGraphKind::PairScoring;
-    }
-    if (!contract.embedding_output_node_ids.empty() ||
-        !contract.retrieval_metric_node_ids.empty()) {
-        return MetricLearningGraphKind::EmbeddingExport;
-    }
-    if (!contract.pair_metric_node_ids.empty()) {
         return MetricLearningGraphKind::PairTraining;
     }
     return MetricLearningGraphKind::None;
@@ -233,10 +215,6 @@ inline MetricLearningGraphContract AnalyzeMetricLearningGraphContract(
         }
     }
 
-    if (contract.HasInferenceOutput()) {
-        AddBlocker(contract,
-                   "metric-learning outputs need a model trained by a Pair or Triplet Dataset Builder and its loss");
-    }
     AddBlocker(contract,
                "visual metric-learning graph execution is not implemented");
 

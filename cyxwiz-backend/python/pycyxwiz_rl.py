@@ -1,11 +1,12 @@
-"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
+"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. load_graph(file) trains a graph with the Engine's own learners, load_policy(file) plays what one learned, and evaluate(policies, conditions) compares policies on the same starts. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
 
 # Compiled into pycyxwiz and installed as the submodule pycyxwiz.rl when
 # pycyxwiz is imported.
 
 import importlib as _importlib
 
-__all__ = ["load_plugin", "environments", "Env", "VectorEnv"]
+__all__ = ["load_plugin", "environments", "Env", "VectorEnv", "load_graph", "load_policy",
+           "suggested_conditions", "evaluate"]
 
 _classes = {}
 
@@ -14,14 +15,35 @@ def _native():
     try:
         return _importlib.import_module("_cyxwiz_envs")
     except ImportError as error:
-        raise ImportError(
-            "pycyxwiz.rl needs the _cyxwiz_envs module, which is built with the Engine and sits next to "
-            "pycyxwiz. Add that folder to sys.path.") from error
+        raise ImportError(_why_no_host(error)) from error
+
+
+def _why_no_host(error):
+    """Why _cyxwiz_envs did not import: not there, built for another Python, or a library it needs is missing."""
+    import glob
+    import os
+    import sys
+    found = [path for folder in sys.path
+             for path in sorted(glob.glob(os.path.join(glob.escape(folder or "."), "_cyxwiz_envs*")))
+             if path.endswith((".pyd", ".so"))]
+    if not found:
+        return ("pycyxwiz.rl needs the _cyxwiz_envs module, which is built with the Engine and sits next to "
+                "pycyxwiz. Add that folder to sys.path.")
+    if isinstance(error, ModuleNotFoundError) and error.name == "_cyxwiz_envs":
+        return "%s is built for another Python; this is Python %d.%d." % (found[0], *sys.version_info[:2])
+    return ("%s did not load (%s). A library it needs may be missing: keep it in the Engine's folder, and make "
+            "ArrayFire's folder known with os.add_dll_directory when it is installed elsewhere." % (found[0], error))
 
 
 def load_plugin(folder):
     """Loads and starts the plugin in `folder` (the one holding plugin.json); returns its id."""
-    return _native().load_plugin(str(folder))
+    native = _native()
+    try:
+        return native.load_plugin(str(folder))
+    except RuntimeError as error:
+        # Two builds on one path: say which module spoke, and its plugin API
+        raise RuntimeError("%s (loaded with %s, plugin API %s)" % (
+            error, native.__file__, getattr(native, "plugin_api", "unknown"))) from None
 
 
 def environments():
@@ -35,6 +57,86 @@ def environments():
     empty.
     """
     return _native().environments()
+
+
+def load_graph(file, changes=None):
+    """Reads a reinforcement learning graph (.cyxgraph) and compiles it as the Engine does.
+
+    changes: {node name: {parameter: value}}, used for this graph object and
+    kept in the policy it trains; the file is not changed. The result has
+    valid, problems, learner, environment, settings and observation_size.
+    train() starts the run on the device chosen in the Engine's Preferences >
+    Devices: iterate it for each update's numbers, or wait() for its end;
+    pause(), resume(), stop(), state, message, device and, after its end,
+    policy(). Load the plugin of the graph's environment first. Not for a
+    script inside the Engine, which trains with Train.
+    """
+    return _native().Graph(file, changes or {})
+
+
+def load_policy(file):
+    """Loads a saved policy (.cyxmodel): act(observations), save(file), environment, settings, steps, mean_return.
+
+    The plugin of its environment must be loaded.
+    """
+    return _native().load_policy(file)
+
+
+def suggested_conditions(policy):
+    """The conditions the policy's environment suggests for testing it: a list for evaluate().
+
+    Each is a dict with name, text (what it tests), settings (those that differ
+    from the policy's own) and held_out: True only when the environment's plugin
+    says training could not have met it.
+    """
+    return _native().suggested_conditions(policy)
+
+
+def evaluate(policies, conditions, episodes=10, seed=2000000, baselines=()):
+    """Plays trained policies on conditions, each on the same starts; returns the record as a dict.
+
+    policies: a policy or a .cyxmodel's path, a list of them, or {name: policy
+    or path}, all of one environment. conditions: dicts with name, settings
+    (those that differ from each policy's own) and, optional, held_out: True or
+    False, which says whether training met it. One called held out that the
+    training of any of the policies covered is an error; so is, where held_out
+    is given, a seed a policy was trained with. Every name is used once.
+    episodes is for each condition; seed gives the first one's starts.
+    baselines: "no_action" and "random_actions".
+
+    The record is what the Engine's Evaluate tab exports: players, conditions,
+    goals and results, one for each player and condition, with mean_return and
+    every episode's return, steps and how it ended. Ctrl+C stops it. Not for a
+    script inside the Engine.
+    """
+    import json
+    import os
+    native = _native()
+    if isinstance(policies, (str, os.PathLike)) or hasattr(policies, "act"):
+        policies = [policies]
+    named = hasattr(policies, "items")
+    players, names = [], set()
+    for name, policy in policies.items() if named else ((None, policy) for policy in policies):
+        path = "" if hasattr(policy, "act") else os.fspath(policy)
+        if name is None:
+            name = base = os.path.splitext(os.path.basename(path))[0] or "policy"
+            count = 2
+            while name in names:
+                name, count = "%s (%d)" % (base, count), count + 1
+        names.add(name)
+        players.append((str(name), "", native.load_policy(path) if path else policy, path))
+    if isinstance(baselines, str):
+        baselines = [baselines]
+    players += [({"no_action": "No action", "random_actions": "Random actions"}.get(kind, kind), kind, None, "")
+                for kind in baselines]
+    listed = []
+    for condition in conditions:
+        unknown = set(condition) - {"name", "text", "settings", "held_out"}
+        if "name" not in condition or unknown:
+            raise ValueError("A condition is a dict with name, settings and held_out%s." % (
+                ", not " + ", ".join(sorted(map(str, unknown))) if unknown else ": this one has no name"))
+        listed.append((str(condition["name"]), _settings(condition.get("settings"), {}), condition.get("held_out")))
+    return json.loads(native.evaluate(players, listed, int(episodes), int(seed)))
 
 
 def _settings(settings, extra):

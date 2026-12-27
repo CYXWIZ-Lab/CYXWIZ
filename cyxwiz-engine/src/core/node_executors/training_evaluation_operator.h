@@ -37,8 +37,12 @@ public:
     arrow::Status BeginStream(const std::shared_ptr<arrow::Schema>&) override { return arrow::Status::OK(); }
 
     // The node's parameters as the runner's settings, and back. Cross-
-    // validation: folds (2 .. 20), stratified (true / false), seed; learning
-    // curve: folds, seed, train_sizes ("10%, 25%, 50%, 100%"). Both:
+    // validation: folds (2 .. 20), repeats (1 .. 10), stratified (true /
+    // false: class shares, or event shares for time to event),
+    // validation_part (auto: on for time to event only; on; off),
+    // by_strata (false: no strata) and strata_column ("" the Cox Loss's, else
+    // a column), seed;
+    // learning curve: folds, seed, train_sizes ("10%, 25%, 50%, 100%"). Both:
     // results_table, the name the last run's table is published under.
     static bool SettingsFromParameters(bool learning_curve, const std::map<std::string, std::string>& params,
                                        CrossValidationSettings& settings, std::string& results_table, std::string& error);

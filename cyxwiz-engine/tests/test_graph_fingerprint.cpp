@@ -108,6 +108,18 @@ int main() {
     with_plots[4].parameters["plot_spec"] = "{\"kind\":\"scatter\"}";
     Check(ModelGraphFingerprint(with_plots, plot_links) == model, "editing a plot keeps it");
 
+    // A Mel to Audio node only runs in Speak: adding it, its settings and its
+    // place leave the model as it was.
+    auto with_sound = nodes;
+    with_sound.push_back(Node(7, NodeType::MelToAudio, "Speech", {{"griffin_lim_steps", "32"}}));
+    auto sound_links = links;
+    sound_links.push_back(Link(15, 3, 301, 7, 700));
+    Check(ModelGraphFingerprint(with_sound, sound_links) == model, "adding a Mel to Audio node keeps it");
+    with_sound.back().parameters["griffin_lim_steps"] = "64";
+    with_sound.back().initial_pos_x = 400.0f;
+    with_sound.back().has_initial_position = true;
+    Check(ModelGraphFingerprint(with_sound, sound_links) == model, "editing a Mel to Audio node keeps it");
+
     // Moving a model node: the same (positions are not part of it).
     auto moved = nodes;
     moved[1].initial_pos_x = 900.0f;
@@ -143,9 +155,9 @@ int main() {
     std::vector<NodeLink> reversed_links(links.rbegin(), links.rend());
     Check(ModelGraphFingerprint(reversed, reversed_links) == model, "node and link order do not change it");
 
-    Check(IsVisualizationNode(NodeType::Plot) && IsVisualizationNode(NodeType::Dashboard) &&
-              !IsVisualizationNode(NodeType::Dense),
-          "Plot and Dashboard are the visualization nodes");
+    Check(IsOutsideTheModel(NodeType::Plot) && IsOutsideTheModel(NodeType::Dashboard) &&
+              IsOutsideTheModel(NodeType::MelToAudio) && !IsOutsideTheModel(NodeType::Dense),
+          "Plot, Dashboard and Mel to Audio are the nodes a trained model does not depend on");
     {
         // A step's run settings: its own and upstream settings, links and the
         // Data Split; not a node downstream or beside it.
@@ -208,6 +220,26 @@ int main() {
         Check(NodeRunSettingsHash(g, supplied, 2) != previous, "supplied validation and test roles matter");
         supplied.resize(2);
         Check(NodeRunSettingsHash(g, supplied, 2) != previous, "disconnecting supplied rows invalidates the run");
+    }
+
+    {
+        // An editor's graph: a collapsed recipe keeps its steps apart from
+        // the canvas's nodes, and an edit of one must still be seen.
+        gui::SubgraphData recipe{};
+        recipe.subgraph_node_id = 7;
+        recipe.internal_nodes = {Node(20, NodeType::StandardScaler, "Scale", {{"columns", "a"}})};
+        const uint64_t canvas = ModelGraphHash(nodes, links);
+        const uint64_t whole = EditorGraphHash(nodes, links, {recipe});
+        Check(EditorGraphHash(nodes, links, {}) == canvas, "an editor graph without subgraphs hashes as its canvas");
+        Check(whole != canvas, "a subgraph's steps are part of the editor graph's hash");
+        gui::SubgraphData edited = recipe;
+        edited.internal_nodes[0].parameters["columns"] = "b";
+        Check(ModelGraphHash(nodes, links) == canvas && EditorGraphHash(nodes, links, {edited}) != whole,
+              "an edit of a step inside a subgraph changes it, and not the canvas's hash");
+        Check(EditorGraphHash(nodes, links, {recipe}) == whole, "and the same graph hashes the same");
+        gui::SubgraphData opened = recipe;
+        opened.expanded = true;
+        Check(EditorGraphHash(nodes, links, {opened}) != whole, "a subgraph opened on the canvas changes it");
     }
 
     std::cout << "test_graph_fingerprint: all checks passed\n";

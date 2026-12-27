@@ -1021,10 +1021,32 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
     // Check if streaming is active - if not, we need to reconnect and use SendJob + StartTrainingStream
     // This happens when user stopped previous training and wants to start a new one
     bool send_success = false;
+    // Called before the node can answer: its refusal belongs to the new job
+    const auto show_new_job = [&] {
+        if (!p2p_training_panel_) return;
+        // Store training config for .cyxmodel export
+        p2p_training_panel_->SetTrainingConfig(
+            graph_json,
+            loop.epochs,
+            loop.batch_size,
+            0.001f  // Default learning rate
+        );
+
+        p2p_training_panel_->StartMonitoring(
+            new_job_id,
+            active_reservation_.node_endpoint
+        );
+        p2p_training_panel_->Show();
+        spdlog::info("P2P Training Panel: Started monitoring for new job {}", new_job_id);
+    };
     if (p2p_client_->IsStreaming()) {
         // Stream is active, use SendNewJobConfig to send via existing stream
         spdlog::info("Stream active - sending new job config via existing stream");
+        show_new_job();
         send_success = p2p_client_->SendNewJobConfig(config);
+        if (!send_success && p2p_training_panel_) {
+            p2p_training_panel_->OnErrorUpdate("The job could not be sent to the node.", true);
+        }
     } else {
         // Stream is not active (was stopped/closed), need to reconnect and use SendJob + StartTrainingStream
         spdlog::info("Stream not active - need to reconnect to node first");
@@ -1082,9 +1104,11 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
             });
 
             // Start the training stream
+            show_new_job();
             if (!p2p_client_->StartTrainingStream(new_job_id)) {
                 reservation_error_ = "Failed to start training stream: " + p2p_client_->GetLastError();
                 spdlog::error("{}", reservation_error_);
+                if (p2p_training_panel_) p2p_training_panel_->OnErrorUpdate(reservation_error_, true);
                 return;
             }
             spdlog::info("Training stream restarted successfully");
@@ -1101,27 +1125,6 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
     }
 
     spdlog::info("New job config sent to Server Node successfully!");
-
-    // Reset waiting state
-    p2p_client_->SetWaitingForNewJob(false);
-
-    // Update P2P training panel with new job ID
-    if (p2p_training_panel_) {
-        // Store training config for .cyxmodel export
-        p2p_training_panel_->SetTrainingConfig(
-            graph_json,
-            loop.epochs,
-            loop.batch_size,
-            0.001f  // Default learning rate
-        );
-
-        p2p_training_panel_->StartMonitoring(
-            new_job_id,
-            active_reservation_.node_endpoint
-        );
-        p2p_training_panel_->Show();
-        spdlog::info("P2P Training Panel: Started monitoring for new job {}", new_job_id);
-    }
 
     job_tokens.running = true;
     ++jobs_started_;

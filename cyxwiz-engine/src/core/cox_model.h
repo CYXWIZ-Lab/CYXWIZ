@@ -22,6 +22,12 @@
 //   - a row's risk is its log partial hazard (x - mean) . coefficients, the
 //     fitted rows' means: higher = the event is expected sooner (lifelines'
 //     predict_log_partial_hazard).
+//   - a feature with one value in every fitted row cannot move the partial
+//     likelihood (it adds the same to every row's log risk): it is left out of
+//     the fit with coefficient 0, and the others are the fit without it (a
+//     fold of a cross-validation can hold one value of a column that varies
+//     over the table). Only a fit whose features all hold one value is
+//     refused (TOFIX272 272.3, owner).
 //
 // Ties: Efron (lifelines' and R's default) or Breslow (the Cox Loss's). With
 // no tied event times the two are the same.
@@ -66,12 +72,18 @@ struct CoxFit {
     // raised the objective; `not_converged` says which, in words.
     bool converged = false;
     std::string not_converged;
+
+    // The features (indices) with one value in every fitted row: left out of
+    // the fit, coefficient 0, hazard ratio 1, no standard error, z or p-value
+    // (NaN).
+    std::vector<size_t> left_out;
 };
 
 // `x` is [rows][features]; one time (> 0) and one event (0 / 1) per row,
 // already checked by the caller (TimeToEventCheck). Refuses, in words: no
-// rows, no feature, no event, a value that is not a finite number, a feature
-// with one value in every row (named by `feature_names` when given), and a
+// rows, no feature, no event, a value that is not a finite number, features
+// that all hold one value in every row (named by `feature_names` when
+// given; one of several is left out instead, see CoxFit::left_out), and a
 // fit whose Hessian cannot be inverted (collinear features, or a feature that
 // separates the events: a penalizer helps).
 CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<double>& times,
@@ -79,13 +91,21 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
                    const std::vector<std::string>& feature_names = {});
 
 // Each row's log partial hazard (x - mean) . coef; NaN for a row with a value
-// that is not a finite number.
+// that is not a finite number. The features in `left_out` (CoxFit::left_out)
+// add nothing: a row with no value in one keeps its risk.
 std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& x, const std::vector<double>& coef,
-                                        const std::vector<double>& mean);
+                                        const std::vector<double>& mean, const std::vector<size_t>& left_out = {});
 
 // "efron" / "breslow"; false for anything else.
 // "1 iteration", "5 iterations".
 std::string CoxIterations(int n);
+
+// The words for the features a fit left out, as a part of the Cox Model's
+// outcome line: "left out of the fit, one value in every row: 'flag'
+// (coefficient 0)"; "" when it left none out. CoxLeftOutPart finds that part
+// in an outcome line (a cross-validation fold's), "" when there is none.
+std::string CoxLeftOutNote(const CoxFit& fit, const std::vector<std::string>& feature_names);
+std::string CoxLeftOutPart(const std::string& outcome);
 
 bool ParseCoxTies(const std::string& text, CoxTies& out);
 const char* CoxTiesName(CoxTies ties);

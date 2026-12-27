@@ -568,6 +568,28 @@ void TestApply(const fs::path& root) {
     const auto entry = registry.CopyAudioDatasetEntry("manifest_apply");
     Check(entry && entry->manifest && Batcher(*entry)->GetNumSamples() == 4, "and the registered dataset trains");
 
+    // A folder of noises: recordings beside each other and in folders, no labels.
+    for (const char* name : {"rain.wav", "street/far.wav", "street/near.wav"})
+        WriteAudio(root / "noises" / name, kWav, 8000, Tone(800, 300.0, 8000));
+    ctx.dataset_name = "manifest_unlabeled";
+    ctx.source_path = cyxwiz::PathText(root / "noises");
+    ctx.audio_labeled_subdirs = false;
+    std::string error;
+    Check(!loader.ValidateApplyContext(ctx, error) && Has(error, "set it to No labels"), "a flat folder: " + error);
+    ctx.audio_unlabeled = true;
+    ctx.audio_labels_csv = "left_from_before.csv";  // not read
+    error.clear();
+    Check(loader.ValidateApplyContext(ctx, error), "and without labels it loads: " + error);
+    const auto noises = std::make_shared<cyxwiz::loaders::AsyncLoadState>();
+    loader.LaunchAsyncLoad(ctx, noises);
+    for (int i = 0; i < 600 && !noises->done.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto unlabeled = registry.CopyAudioDatasetEntry("manifest_unlabeled");
+    Check(noises->done.load() && noises->success && noises->message == "Loaded noises (3 audio files, no labels)" &&
+              noises->audit_errors == 0 && unlabeled && unlabeled->Unlabeled(),
+          "every recording under the folder: " + noises->message + " " + noises->audit_message);
+    Check(entry && !entry->Unlabeled(), "class folders are labels");
+    registry.UnregisterAudioDataset("manifest_unlabeled");
+
     // The same name again (the node's settings changed) with a source that
     // cannot be read: the set that was read before stays registered, for the
     // dialog to keep.

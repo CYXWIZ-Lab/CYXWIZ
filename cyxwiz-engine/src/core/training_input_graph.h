@@ -5,6 +5,7 @@
 
 #include "graph_fingerprint.h"
 #include "graph_topology_utils.h"
+#include "loss_node_types.h"
 
 #include <set>
 #include <string>
@@ -50,7 +51,7 @@ public:
                 error = "Pipeline link " + std::to_string(link.id) + " references a missing node";
                 return false;
             }
-            if (IsVisualizationNode(from->type) || IsVisualizationNode(to->type)) continue;
+            if (IsOutsideTheModel(from->type) || IsOutsideTheModel(to->type)) continue;
             const int output = PinIndex(from->outputs, link.from_pin);
             const int input = PinIndex(to->inputs, link.to_pin);
             if (output < 0 || input < 0) {
@@ -100,6 +101,48 @@ inline int FindTrainingFeeder(const std::vector<gui::MLNode>& nodes, const std::
 inline std::string DatasetName(const gui::MLNode& node) {
     const auto it = node.parameters.find("dataset_name");
     return it == node.parameters.end() ? std::string() : it->second;
+}
+
+// A time-to-event graph's event column (TOFIX269 269.1): the Data Split's
+// Event column when it names one, else the Data Input's, spaces trimmed.
+// The one rule for the compiler, the pipeline run's split policy and the
+// views (TOFIX272).
+inline std::string EventColumnOf(const gui::MLNode& data_input, const gui::MLNode* split) {
+    const auto trimmed = [](const gui::MLNode& node) {
+        const auto it = node.parameters.find("event_column");
+        if (it == node.parameters.end()) return std::string();
+        const std::string& value = it->second;
+        const auto first = value.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string();
+        return value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+    };
+    if (split) {
+        std::string event = trimmed(*split);
+        if (!event.empty()) return event;
+    }
+    return trimmed(data_input);
+}
+
+// The Cox Models the Data Split's training rows come through in a graph
+// that trains nothing (no built-in loss, no node with a Loss output): the
+// data steps fit them, the split keeps their event's shares and the folds
+// score their risk (TOFIX272 272.3). Empty for a graph that trains: its loss
+// decides. In graph order.
+inline std::vector<const gui::MLNode*> FittedCoxModels(const std::vector<gui::MLNode>& nodes,
+                                                       const std::vector<gui::NodeLink>& links) {
+    if (!FindTrainingSplit(nodes)) return {};
+    for (const auto& node : nodes) {
+        if (IsBuiltInLossNodeType(node.type)) return {};
+        for (const auto& pin : node.outputs)
+            if (pin.type == gui::PinType::Loss) return {};
+    }
+    const int feeder = TrainingInputFeeder(nodes, links);
+    if (feeder < 0) return {};
+    const auto before = CollectAncestorNodeIds(feeder, links);  // the feeder too
+    std::vector<const gui::MLNode*> models;
+    for (const auto& node : nodes)
+        if (node.type == gui::NodeType::CoxModel && before.count(node.id)) models.push_back(&node);
+    return models;
 }
 
 // `node` and every node before it.

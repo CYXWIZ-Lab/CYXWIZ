@@ -16,17 +16,30 @@ sends it to the position holding the maximum (the first one, as torch).
 After a [Conv1D](../ml-layers/conv1d.md) the global pools work over the
 sequence length instead.
 
+## Attentive pooling
+
+**Attentive Pool** ends a sequence as a global pool does, but the model learns
+how much each step counts, for each channel on its own. It gives each channel's
+weighted mean, then each channel's weighted spread (standard deviation), so
+`[L, C]` becomes `2 x C` values. A small layer of **Attention size** units weighs
+the steps; with **Know the whole clip** it also sees the row's plain mean and
+spread. Padded steps get no weight. It is the usual end of a speaker recognition
+model; see [Tell people apart by
+voice](../../../user-guide/training/tell-people-apart-by-voice.md).
+
 ## Pooling along a sequence
 
 [Max Pool 1D](../pooling/max-pool-1d.md) and
-[Avg Pool 1D](../pooling/avg-pool-1d.md) run inside a Conv1D section on `[L, C]`
+[Avg Pool 1D](../pooling/avg-pool-1d.md) run on `[L, C]`
 samples, as `torch.nn.MaxPool1d` and `torch.nn.AvgPool1d`: `pool_size`,
 `stride` (the pool size when not set) and `padding`, giving
 `floor((L + 2 x padding - pool_size) / stride) + 1` steps. Max Pool 1D's
 gradient goes to the first step holding the window's maximum; a NaN in the
 window gives NaN, with the gradient at its last NaN, as torch. Avg Pool 1D divides by `pool_size`, the padding
-counted (torch's `count_include_pad=True`). They follow a Conv1D, before the
-Flatten or global pool that ends the section. With padded rows they read
+counted (torch's `count_include_pad=True`). They run on a Conv1D's steps or any
+other sequence, such as the data, an Embedding or a Transformer Encoder, and an
+LSTM, an attention or any other layer that reads steps can follow them. A Dense
+needs a Flatten or global pool first. With padded rows they read
 each row's own steps only, as [Conv1D](../ml-layers/conv1d.md#padded-rows)
 does.
 

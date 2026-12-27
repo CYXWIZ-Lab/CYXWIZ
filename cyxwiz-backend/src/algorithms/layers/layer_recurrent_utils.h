@@ -56,6 +56,18 @@ Tensor ReverseWithinLength(const Tensor& sequence, const SequenceLengths& length
 // Throws unless `lengths` fit a batch-first [batch, seq, ...] input.
 void RequireLengthsFit(const SequenceLengths& lengths, bool batch_first, size_t batch, size_t seq,
                        const char* layer);
+// What a level of a one-direction stack reads, for its backward pass: `At(t)`
+// is step t's input, [batch, width]. Above the first level, without dropout
+// between them, that is the state the level below left after step t, taken
+// from its [seq + 1, batch, hidden] states: the cached input is a view of
+// them, and indexing a view copies all of it.
+struct LevelInput {
+    af::array steps;
+    int first = 0;
+    af::array At(int t) const;
+};
+LevelInput ReadLevelInput(const std::vector<Tensor>& inputs, const std::vector<Tensor>& hidden_states,
+                          const std::vector<Tensor>& dropout_masks, int level);
 // Inverted-dropout keep mask (0 or 1 / (1 - p)) of the given shape.
 Tensor MakeDropoutMask(const std::vector<size_t>& shape, float dropout);
 // State `index` of a stacked [count, batch, hidden] state as [1, batch, hidden].

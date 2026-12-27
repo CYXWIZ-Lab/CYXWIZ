@@ -295,6 +295,19 @@ void TestStatusLine() {
     Check(line.counts.traces == 7 && line.counts.warnings == 1 && line.counts.errors == 0 &&
               line.counts.fixes == 1,
           "status counts");
+
+    StudioDebuggerSnapshot clean;
+    clean.outcome = StudioDebuggerOutcome::Passed;
+    DebugRecommendation summary;
+    summary.category = "Summary";
+    summary.title = "No immediate debugger recommendations";
+    clean.recommendations.push_back(summary);
+    Check(BuildStudioDebuggerStatusLine(clean, true, false, "", 0.0f).counts.fixes == 0 &&
+              clean.recommendations.size() == 1, "clean-run guidance is retained without a false fix");
+    clean.recommendations.push_back(snapshot.recommendations.front());
+    Check(CountStudioDebuggerFixes(clean) == 1, "node advice still counts alongside a summary");
+    clean.recommendations.front().severity = DebugRecommendationSeverity::Warning;
+    Check(CountStudioDebuggerFixes(clean) == 2, "global warnings still count");
     Check(line.backend == "CUDA · NVIDIA GeForce GTX 1050 Ti", "backend: " + line.backend);
     Check(line.provenance == "device resident", "provenance: " + line.provenance);
 

@@ -15,6 +15,28 @@
 
 namespace cyxwiz {
 
+void Optimizer::StepEach(std::map<std::string, Tensor>& parameters, const std::map<std::string, Tensor>& gradients,
+                         const ParameterObserver& on_stepped) {
+    struct Reset {
+        const ParameterObserver*& observer;
+        ~Reset() { observer = nullptr; }
+    } reset{on_stepped_};
+    on_stepped_ = &on_stepped;
+    unwaited_bytes_ = 0;
+    Step(parameters, gradients);
+}
+
+void Optimizer::ParameterStepped(const std::string& name, Tensor& parameter) {
+    if (!on_stepped_) return;
+    unwaited_bytes_ += parameter.NumBytes();
+    (*on_stepped_)(name, parameter);
+    // Work that has not run yet keeps the old values it reads
+    if (unwaited_bytes_ >= kStepInTurnBytes) {
+        af::sync();
+        unwaited_bytes_ = 0;
+    }
+}
+
 // ============================================================================
 // Factory
 // ============================================================================
@@ -44,9 +66,3 @@ std::unique_ptr<Optimizer> CreateOptimizer(OptimizerType type, double learning_r
 }
 
 } // namespace cyxwiz
-
-
-
-
-
-

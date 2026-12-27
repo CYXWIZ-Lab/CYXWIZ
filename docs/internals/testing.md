@@ -89,10 +89,11 @@ default). ctest runs them under these names:
 | ctest name | Program | What it checks |
 | --- | --- | --- |
 | `P2PServiceTests` | `test_job_execution_service` | The node's job service: remote jobs, their progress stream, and a reservation that ends on the node's own deadline when the Engine disconnects |
+| `test_node_settings` | `test_node_settings` | Every setting of a node's file is read, saved and used; one that the node does not know is named in the log. |
 | `SecurityTests` | `test_security` | API keys, rate limits, audit logging and TLS settings |
 | `test_cloud_dataset_fetcher` | same | Fetching a dataset file from CyxCloud through a fake gateway: only a whole, verified file is accepted |
 | `test_sign_in_presentation` | same | The sign-in screen's words and states |
-| `test_allocation_device_type` | same | A lent GPU registers with the runtime that drives it, not as CUDA for every GPU |
+| `test_lent_devices` | same | What the owner lends decides which path a job trains on and how much memory it may need |
 | `test_grpc_listen` | same | A second daemon cannot listen on a gRPC port another daemon owns |
 | `test_secret_file` | same | The P2P secret comes from a file; a missing, empty or other-readable file is refused |
 | `test_daemon_client_reconnect` | same | The GUI finds its daemon again after the daemon restarts, or when the daemon starts after the GUI |
@@ -100,7 +101,7 @@ default). ctest runs them under these names:
 | `ONNXLoaderTests` | `test_onnx_loader` | ONNX models load and their inputs and outputs are read; registered only when ONNX support is found |
 
 ```powershell
-ctest --test-dir build -C Debug --output-on-failure -R "P2PServiceTests|SecurityTests|ONNXLoaderTests|test_cloud_dataset_fetcher|test_sign_in_presentation|test_allocation_device_type|test_grpc_listen|test_secret_file|test_daemon_client_reconnect|test_node_job_route"
+ctest --test-dir build -C Debug --output-on-failure -R "P2PServiceTests|SecurityTests|ONNXLoaderTests|test_cloud_dataset_fetcher|test_sign_in_presentation|test_lent_devices|test_node_settings|test_grpc_listen|test_secret_file|test_daemon_client_reconnect|test_node_job_route"
 ```
 
 `test_cyxwiz_loader_extension` (a model package that uses extension nodes

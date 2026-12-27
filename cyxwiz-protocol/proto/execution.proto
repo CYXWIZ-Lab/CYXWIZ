@@ -34,9 +34,6 @@ service JobExecutionService {
 
   // Cancel training and optionally save partial model
   rpc CancelTraining(CancelTrainingRequest) returns (CancelTrainingResponse);
-
-  // Start a new training job within the same reservation
-  rpc StartNewJob(StartNewJobRequest) returns (StartNewJobResponse);
 }
 
 // ============================================================================
@@ -79,17 +76,6 @@ message CancelTrainingResponse {
   bool partial_model_saved = 3;
   string partial_model_path = 4;   // Path if saved
   string message = 5;
-}
-
-message StartNewJobRequest {
-  string reservation_id = 1;       // The active reservation
-  string job_id = 2;               // New job ID
-  JobConfig job_config = 3;        // New model/hyperparameters
-}
-
-message StartNewJobResponse {
-  bool accepted = 1;
-  string message = 2;
 }
 
 // Connection establishment

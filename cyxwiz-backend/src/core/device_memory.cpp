@@ -1,6 +1,7 @@
 #include "cyxwiz/device_memory.h"
 
 #include "cyxwiz/cyxwiz.h"
+#include "cyxwiz/device.h"
 #include "dynamic_library.h"
 
 #include <arrayfire.h>
@@ -8,10 +9,44 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cstdlib>
+#include <map>
 #include <mutex>
+#include <utility>
 
 namespace cyxwiz {
 namespace {
+
+// ArrayFire frees every unused buffer at each allocation while it holds more
+// than AF_MAX_BUFFERS of them, 1000 by default. A model of 200 parameter arrays
+// with Adam holds 1100 all the time: nothing is ever reused, and a training step
+// takes about twice as long. The bytes are what matters, and
+// BoundKeptDeviceMemory bounds those. ArrayFire reads the variable when a
+// backend is first used, after this library is loaded; one set by the user stays.
+const bool g_buffer_count_raised = [] {
+    if (std::getenv("AF_MAX_BUFFERS")) return false;
+#ifdef _WIN32
+    return _putenv_s("AF_MAX_BUFFERS", "20000") == 0;
+#else
+    return setenv("AF_MAX_BUFFERS", "20000", 0) == 0;
+#endif
+}();
+
+// The memory of the calling thread's device, 0 when not known; asked once per device.
+std::uint64_t DeviceBytes() {
+    static std::mutex mutex;
+    static std::map<std::pair<int, int>, std::uint64_t> known;
+    const af::Backend backend = af::getActiveBackend();
+    const int device = af::getDevice();
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto [entry, asked] = known.try_emplace({static_cast<int>(backend), device}, 0);
+    if (asked && (backend == AF_BACKEND_CUDA || backend == AF_BACKEND_OPENCL)) {
+        const DeviceInfo info =
+            Device(backend == AF_BACKEND_CUDA ? DeviceType::CUDA : DeviceType::OPENCL, device).GetInfo();
+        if (info.memory_total_known) entry->second = info.memory_total;
+    }
+    return entry->second;
+}
 
 // The last reading and when it was taken, for watcher threads. Readers and
 // writers are a few a second, so a mutex is enough.
@@ -121,19 +156,25 @@ std::string LowerHex(const std::string& value) {
     return hex;
 }
 
+DeviceMemoryHeld HeldNow() {
+    size_t allocated = 0, buffers = 0, in_use = 0, buffers_in_use = 0;
+    af::deviceMemInfo(&allocated, &buffers, &in_use, &buffers_in_use);
+    DeviceMemoryHeld held;
+    held.known = true;
+    held.allocated_bytes = allocated;
+    held.in_use_bytes = in_use;
+    held.buffers = buffers;
+    held.buffers_in_use = buffers_in_use;
+    return held;
+}
+
 }  // namespace
 
 DeviceMemoryHeld ReadDeviceMemoryHeld() {
     DeviceMemoryHeld held;
     if (!IsInitialized()) return held;
     try {
-        size_t allocated = 0, buffers = 0, in_use = 0, buffers_in_use = 0;
-        af::deviceMemInfo(&allocated, &buffers, &in_use, &buffers_in_use);
-        held.known = true;
-        held.allocated_bytes = allocated;
-        held.in_use_bytes = in_use;
-        held.buffers = buffers;
-        held.buffers_in_use = buffers_in_use;
+        held = HeldNow();
     } catch (...) {
         // A reading must never disturb the computation it watches.
         return held;
@@ -168,6 +209,25 @@ DeviceMemoryFree ReadDeviceMemoryFree(const std::string& hardware_uuid) {
     answer.free_bytes = std::min(memory.free, memory.total);
     answer.source = "NVIDIA management library";
     return answer;
+}
+
+bool KeptDeviceMemoryIsTooMuch(const DeviceMemoryHeld& held, std::uint64_t device_bytes) {
+    if (!held.known || held.allocated_bytes <= held.in_use_bytes) return false;
+    const std::uint64_t unused = held.allocated_bytes - held.in_use_bytes;
+    if (device_bytes == 0) return unused > (std::uint64_t{1} << 30) && unused > held.in_use_bytes;
+    return held.allocated_bytes > device_bytes / 10 * 6 && unused > device_bytes / 10;
+}
+
+bool BoundKeptDeviceMemory() {
+    // Without IsInitialized: the caller computes on the device already, also in a
+    // program that chose it through ArrayFire.
+    try {
+        if (!KeptDeviceMemoryIsTooMuch(HeldNow(), DeviceBytes())) return false;
+        af::deviceGC();
+        return true;
+    } catch (...) {
+        return false;  // as a reading: it never disturbs the computation
+    }
 }
 
 void ReleaseUnusedDeviceMemory() { FreeUnusedDeviceMemory(); }

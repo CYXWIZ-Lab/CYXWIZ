@@ -719,6 +719,26 @@ enum class NodeType {
     // ===== Appended classic time-to-event model (TOFIX269 269.2) =====
     CoxModel,           // penalised Cox proportional hazards fit (Newton-Raphson): risk, coefficients, Model
 
+    // ===== Appended speech output (TOFIX251 251.18) =====
+    MelToAudio,         // the model's Mel frames into sound (Griffin-Lim), in Speak only
+
+    // ===== Appended speech pitch (TOFIX251 251.20b) =====
+    Pitch,              // the recordings' pitch per Mel frame, normalized, and which frames are voiced
+    DurationAverage,    // a value per frame averaged over each character's frames (FastPitch)
+    KaldiFilterbank,    // audio features: log mel energies as Kaldi computes them
+    Chroma,             // audio features: how much of each note of the octave a frame holds
+    VoiceActivity,      // the recordings without their silence, before a clip is cut from them
+
+    // ===== Appended noise removal (TOFIX251 251.21d) =====
+    ApplyMask,               // the noisy sound's spectrum times the model's mask, back to sound
+    SISDRLoss,               // minus the scale-invariant signal to distortion ratio, in dB
+    MultiResolutionStftLoss, // how far two sounds' spectrograms are apart, at three window lengths
+
+    // ===== Appended speaker layers (TOFIX251 251.21e) =====
+    AttentivePool,        // each channel's mean and spread over time, weighed by a learned attention
+    CosineDense,          // scale x how well the input's direction fits each class; the scale's one place
+    AngularMarginLoss,    // cross entropy where the right class must win by an angle (ArcFace, AAM-softmax)
+
     // Special sentinel value
     Unknown
 };

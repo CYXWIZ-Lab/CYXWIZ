@@ -15,6 +15,7 @@ enum class ImageLayout {
 enum class AudioLayout {
     ClassSubdirs = 0,
     FlatWithCSV = 1,
+    NoLabels = 2,  // every recording under the folder: an Audio Augmentation's noises or rooms
 };
 
 enum class TextLayout {

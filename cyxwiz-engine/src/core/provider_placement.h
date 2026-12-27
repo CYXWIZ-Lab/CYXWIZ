@@ -247,6 +247,23 @@ inline bool LayerProviderShapesKnown(const TrainingConfiguration& config, size_t
     }
 }
 
+// The joint Adam step (optimizer_step.h) of `tensors` parameter tensors, as
+// the run asks a provider for it.
+inline NeuralOpRequest JointAdamRequest(const TrainingConfiguration& config, const NeuralDeviceTarget& target,
+                                        size_t tensors) {
+    NeuralOpRequest adam;
+    adam.op = NeuralOp::AdamStep;
+    adam.target = target;
+    adam.device_resident = true;
+    adam.dtype = DataType::Float32;
+    adam.adam_tensors = tensors;
+    adam.adam_learning_rate = config.learning_rate;
+    adam.adam_bias_correction1 = 1.0f - adam.adam_beta1;
+    adam.adam_bias_correction2 = 1.0f - adam.adam_beta2;
+    adam.adam_max_norm = config.grad_clip_norm > 0.0f ? config.grad_clip_norm : 0.0f;
+    return adam;
+}
+
 inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequest>& requests) {
     LayerProviderSelection selection;
     if (requests.empty()) return selection;

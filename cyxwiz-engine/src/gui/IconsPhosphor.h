@@ -63,3 +63,4 @@
 #define ICON_PH_LIGHTNING        "\xef\x92\x8b"  // U+F48B lightning
 #define ICON_PH_ARROWS_HORIZONTAL "\xef\x8a\xa4"  // U+F2A4 arrows-horizontal
 #define ICON_PH_PATH "\xef\x94\x88"  // U+F508 path
+#define ICON_PH_SPEAKER_HIGH "\xef\x96\x9d"  // U+F59D speaker-high

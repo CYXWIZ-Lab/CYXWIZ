@@ -11,6 +11,7 @@
 #include <imgui.h>
 #include "../../core/data_preview_service.h"
 #include "../../core/async_task_manager.h"
+#include "../clip_view.h"
 #include "../preview/preview_renderer.h"
 #include <string>
 #include <vector>
@@ -66,6 +67,12 @@ public:
     using DatasetNameCallback = std::function<void(const std::string& dataset_name)>;
     void SetOnOpenInDataStudio(DatasetNameCallback callback) { on_open_in_data_studio_ = std::move(callback); }
 
+    // What plays a recording (it outlives the panel), and the open graph's Mel.
+    void SetClipPreview(AudioPlayer* player, const ClipView::GraphMelSource& graph_mel) {
+        clip_view_.Connect(player, graph_mel);
+        quick_clip_view_.Connect(player, graph_mel);
+    }
+
 private:
     enum class AssetActionStatus { None, Success, Error };
 
@@ -90,6 +97,7 @@ private:
     bool IsDatasetFile(const AssetItem& item) const;
     bool OpensInTableViewer(const AssetItem& item) const;  // a table file the Table Viewer reads
     void CreateDataInputFromItem(const AssetItem& item);
+    void RefreshQuickPreview();
 
     // Dialogs
     void RenderNewFileDialog();
@@ -117,6 +125,7 @@ private:
     void DeleteSelectedAsset();
     void RenameSelectedAsset();
     void OpenInExplorer();
+    void ShowInFileBrowser(const AssetItem& item);
     void OpenInTerminal();
 
     // Clipboard operations
@@ -174,6 +183,7 @@ private:
     std::string preview_dataset_name_;
     std::string preview_registry_name_;  // the registry's name for the file when last read
     assets::FilePeek file_peek_;
+    ClipView clip_view_;  // a recording's preview
     std::vector<std::string> preview_column_types_;
     float preview_side_width_ = 400.0f;
     float preview_below_height_ = 320.0f;
@@ -218,6 +228,7 @@ private:
     bool show_quick_preview_ = false;
     assets::PreviewKey quick_preview_key_;
     gui::PreviewRenderer quick_preview_renderer_;
+    ClipView quick_clip_view_;  // shows quick_preview_key_'s file when it is a recording
     // The pane and popup can both queue images for the same ImGui frame.
     std::unique_ptr<gui::PreviewRenderer> embedded_image_renderer_;
 

@@ -1475,6 +1475,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                     fastest->median_iteration_ms,
                                     fastest->sample_count,
                                     fastest->iterations_per_sample);
+                                if (fastest->oneapi_left_out) ImGui::BulletText("%s", cyxwiz::kOneApiLeftOut);
                                 ImGui::TextDisabled(
                                     "Fixed 512x512 dense forward/backward compute; actual model performance may differ.");
                                 if (fastest_index >= 0) {

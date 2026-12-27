@@ -5,9 +5,9 @@ type: reference
 area: install
 audience: user
 status: stable
-since: 1.0.8
+since: 1.0.7
 owner: install
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-26
 related:
   - gpu-packs.md
   - ../concepts/compute-back-ends.md
@@ -28,7 +28,7 @@ tested. To install a pack, see [Add a GPU pack and verify it](gpu-packs.md).
 | --- | --- | --- | --- |
 | NVIDIA, compute capability 7.5 and newer (GeForce GTX 16 and RTX 20 series and newer) | CUDA, OpenCL | CUDA | Supported |
 | NVIDIA, compute capability below 7.5 (for example GeForce GTX 10 and 900 series) | CUDA, OpenCL | The faster verified route | Verified (GTX 1050 Ti), deprecated by CUDA |
-| Intel Iris Xe | OpenCL, oneAPI | OpenCL | Verified |
+| Intel Iris Xe | OpenCL, oneAPI | OpenCL | Verified (OpenCL); oneAPI passes Verify but can train wrongly |
 | Intel UHD 630 and older Intel graphics | OpenCL | OpenCL | Verified (OpenCL only) |
 | AMD | OpenCL | OpenCL | Untested |
 | Apple Silicon and Intel Macs | None | CPU | CPU only |
@@ -44,8 +44,9 @@ tested. To install a pack, see [Add a GPU pack and verify it](gpu-packs.md).
 
 Whatever the table says, training uses only routes that passed
 **Verify all** in **File > Preferences... > Devices** on your own computer.
-The **Recommended** route there is the fastest verified one, except on
-Intel GPUs, where OpenCL is recommended over oneAPI.
+The **Recommended** route there is the fastest verified one. oneAPI is never
+recommended, because [longer training runs on it can give wrong
+results](../known-issues.md).
 
 ## NVIDIA
 
@@ -74,14 +75,16 @@ Intel GPUs, where OpenCL is recommended over oneAPI.
 
 - **OpenCL** is the recommended route on Intel GPUs. The OpenCL pack is
   small (about 7 MB) and uses the driver's own OpenCL.
-- **oneAPI** is verified on Iris Xe. It fails while the device activates
-  on UHD 630 and other older Intel graphics.
+- **oneAPI** passes Verify on Iris Xe, but longer training runs on it can
+  give wrong results or stop: train on OpenCL. See the
+  [known issues](../known-issues.md). It fails while the device activates on
+  UHD 630 and other older Intel graphics.
 - **No float64.** Iris Xe and other Intel integrated GPUs compute in
   float32 only. Neural networks train in float32 everywhere; analysis that
   uses float64 on other devices runs in float32 there. See
   [Compute back ends](../concepts/compute-back-ends.md).
-- ArrayFire's oneAPI runtime has two known wrong-result bugs on Iris Xe that
-  the Engine works around; see the [known issues](../known-issues.md).
+- ArrayFire's oneAPI runtime also has wrong-result bugs on Iris Xe that the
+  Engine works around; the known issues list them.
 
 ## AMD
 

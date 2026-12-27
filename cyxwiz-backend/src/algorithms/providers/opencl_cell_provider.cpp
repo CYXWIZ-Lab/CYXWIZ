@@ -1487,6 +1487,33 @@ constexpr size_t kConvPartialGroup = 256;     // the partial sums' work-groups, 
 constexpr size_t kConvPartialRowLanes = 64;   // rows a partial work-group sums at once, at most
 constexpr size_t kConvPartialGroups = 256;    // the partial launch's work-groups the chunks aim for
 constexpr size_t kConvPartialPixels = 8;      // pixels per lane in a chunk, at least
+// How the weight gradient's sum over P*N pixels is cut, from the shape and the
+// device's work-group alone: a shape always sums in the same order.
+struct ConvPartials {
+    size_t rows = 0;  // the weight gradient's, the bias one more
+    size_t row_lanes = 1, pixel_lanes = 0, row_blocks = 0;
+    size_t chunk = 0, chunks = 0;  // pixels in one, and how many
+};
+
+// Rows by row_lanes and pixel lanes a group, and chunks of the pixels: about
+// kConvPartialGroups groups in all, each lane given at least
+// kConvPartialPixels pixels.
+inline ConvPartials ConvPartialsOf(const conv2d_contract::Geometry& g, bool bias, size_t partial_group) {
+    ConvPartials p;
+    p.rows = g.K + (bias ? 1 : 0);
+    while (p.row_lanes < p.rows && p.row_lanes < std::min(kConvPartialRowLanes, partial_group)) p.row_lanes *= 2;
+    p.pixel_lanes = partial_group / p.row_lanes;
+    p.row_blocks = (p.rows + p.row_lanes - 1) / p.row_lanes;
+    const size_t pixels = g.P * static_cast<size_t>(g.N);
+    const size_t per_chunk = p.row_blocks * ((static_cast<size_t>(g.Cout) + kConvTile - 1) / kConvTile);
+    const size_t chunks = std::max<size_t>(1, std::min((kConvPartialGroups + per_chunk - 1) / per_chunk,
+                                                       pixels / (p.pixel_lanes * kConvPartialPixels)));
+    const size_t even = (pixels + chunks - 1) / chunks;
+    p.chunk = (even + p.pixel_lanes - 1) / p.pixel_lanes * p.pixel_lanes;
+    p.chunks = (pixels + p.chunk - 1) / p.chunk;
+    return p;
+}
+
 // The largest kernel side the provider takes stages one channel within the budget
 static_assert(opencl_conv2d_limits::kLargestKernelSide * opencl_conv2d_limits::kLargestKernelSide * kConvTile <=
               kConvWeightFloats);
@@ -2412,6 +2439,14 @@ public:
         // Same buffer plan as the CUDA provider (contract 0.6.0).
         NeuralResourceEstimate estimate;
         const size_t f = sizeof(float);
+        if (request.op == NeuralOp::Conv2dForward) return estimate;  // straight into the output
+        if (request.op == NeuralOp::Conv2dBackward) {
+            // The partial sums, for the largest work-group a device can have
+            const conv2d_contract::Geometry g = conv2d_contract::GeometryOf(request);
+            const ConvPartials partials = ConvPartialsOf(g, request.conv_bias, kConvPartialGroup);
+            estimate.workspace_bytes = partials.chunks * partials.rows * g.Cout * f;
+            return estimate;
+        }
         const bool is_lstm = request.op == NeuralOp::LstmForward ||
                              request.op == NeuralOp::LstmBackward;
         const bool is_gru = request.op == NeuralOp::GruForward ||
@@ -3561,22 +3596,8 @@ private:
         }
 
         if (!block_of(g.Cout, kernels->input_local, "conv2d_backward", block, status)) return status;
-        // The weight gradient's rows (the bias one more), KL rows by PL pixel
-        // lanes a group, and chunks of the P*N pixels: about
-        // kConvPartialGroups groups in all, each lane given at least
-        // kConvPartialPixels pixels. From the shape alone: a shape always sums
-        // in the same order.
-        const size_t rows = g.K + (r.conv_bias ? 1 : 0);
-        size_t row_lanes = 1;
-        while (row_lanes < rows && row_lanes < std::min(kConvPartialRowLanes, kernels->partial_group)) row_lanes *= 2;
-        const size_t pixel_lanes = kernels->partial_group / row_lanes;
-        const size_t row_blocks = (rows + row_lanes - 1) / row_lanes;
-        const size_t pixels = g.P * static_cast<size_t>(g.N);
-        const size_t per_chunk = row_blocks * tiles_out;
-        size_t chunks = std::max<size_t>(1, std::min((kConvPartialGroups + per_chunk - 1) / per_chunk,
-                                                     pixels / (pixel_lanes * kConvPartialPixels)));
-        const size_t chunk = RoundUp((pixels + chunks - 1) / chunks, pixel_lanes);
-        chunks = (pixels + chunk - 1) / chunk;
+        const ConvPartials partials = ConvPartialsOf(g, r.conv_bias, kernels->partial_group);
+        const auto [rows, row_lanes, pixel_lanes, row_blocks, chunk, chunks] = partials;
         cl_mem partial = device_program_.ConvWorkspace(chunks * rows * g.Cout * sizeof(float));
         if (!partial)
             return Fail(BackendFallbackReason::OpenclProviderWorkspaceExhausted, "conv2d weight-gradient workspace");

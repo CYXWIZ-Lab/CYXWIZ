@@ -67,4 +67,18 @@ struct CYXWIZ_API DeviceMemoryReleased {
 // is the same call without the answer.)
 CYXWIZ_API DeviceMemoryReleased FreeUnusedDeviceMemory();
 
+// Whether what is kept for reuse should go back to the driver: with the
+// device's memory known, when all that is held passes 60 % of it and the unused
+// part 10 %; not known (0), when the unused part passes 1 GB and what is in use.
+CYXWIZ_API bool KeptDeviceMemoryIsTooMuch(const DeviceMemoryHeld& held, std::uint64_t device_bytes);
+
+// Frees the unused buffers of the calling thread's device when they are too
+// much (KeptDeviceMemoryIsTooMuch). ArrayFire bounds how many buffers it holds,
+// not their bytes: with a new array size every batch they outgrow a graphics
+// card, and the driver then moves arrays to the computer's memory and back. The
+// models call it between layers; a loop of your own that makes arrays of ever
+// new sizes can too. Costs a reading (microseconds) when there is nothing to do.
+// True when it freed.
+CYXWIZ_API bool BoundKeptDeviceMemory();
+
 }  // namespace cyxwiz

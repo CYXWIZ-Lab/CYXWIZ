@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <exception>
+#include <functional>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -173,20 +175,25 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                 // Build where training would: the worker otherwise starts on
                 // ArrayFire's default backend, not the selected route.
                 Device::ActivateProcessDeviceOnThisThread();
-                auto built = BuildExecutableFromConfig(buildable);
-                if (built.ok()) {
+                ModelLayers layers;
+                std::string error;
+                if (ReadModelLayers(buildable, layers, error)) {
                     // Learnable parameters: state such as BatchNorm's running
                     // statistics is not trained.
-                    const auto state = built.model->GetStateParameterNames();
                     std::vector<std::pair<std::string, long long>> named;
-                    for (const auto& [name, tensor] : built.model->GetParameters()) {
-                        if (state.count(name)) continue;
-                        named.emplace_back(name, static_cast<long long>(tensor.NumElements()));
+                    ModuleParameterShapes shapes;
+                    for (const CutState& tensor : layers.state) {
+                        // "layer<module>.<name>"
+                        const size_t dot = tensor.name.find('.');
+                        shapes[std::stoul(tensor.name.substr(5, dot - 5))].emplace_back(tensor.name.substr(dot + 1),
+                                                                                       *tensor.shape);
+                        if (tensor.role == ModelStateRole::Statistic) continue;
+                        named.emplace_back(tensor.name, std::accumulate(tensor.shape->begin(), tensor.shape->end(), 1LL,
+                                                                        std::multiplies<>()));
                     }
-                    result->layer_parameters = CountParametersPerLayer(named, CompiledLayerOfModule(built.module_provenance));
-                    result->weight_slots = ::cyxwiz::WeightSlots(*built.model, built.module_provenance);
-                    result->memory = EstimateTrainingMemory(built, result->config.input_shape,
-                                                            result->config.batch_size);
+                    result->layer_parameters = CountParametersPerLayer(named, CompiledLayerOfModule(layers.provenance));
+                    result->weight_slots = ::cyxwiz::WeightSlots(shapes, layers.provenance);
+                    result->memory = EstimateTrainingMemory(buildable, layers);
                     if (const auto selected = Device::GetProcessDevice()) {
                         const DeviceInfo device = Device(selected->type, selected->device_id).GetInfo();
                         if (device.memory_total_known) {
@@ -195,6 +202,8 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                         }
                     }
                     result->parameters_counted = true;
+                } else {
+                    spdlog::debug("Live graph compile: parameter count skipped: {}", error);
                 }
             } catch (const std::exception& error) {
                 spdlog::debug("Live graph compile: parameter count skipped: {}", error.what());

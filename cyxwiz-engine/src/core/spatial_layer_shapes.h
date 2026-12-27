@@ -134,6 +134,19 @@ inline bool IsSpatialLayer(gui::NodeType type) {
     }
 }
 
+// A Squeeze-Excitation on a sequence's steps, [steps, channels] per sample
+// (TOFIX251 251.21e): each channel's mean is over the row's own steps
+// (SequenceSqueezeExcitationModule), not over a feature map's height and width.
+inline bool SqueezesSequenceSteps(gui::NodeType type, const std::vector<size_t>& sample) {
+    return type == gui::NodeType::SqueezeExcitation && sample.size() == 2;
+}
+
+// IsSpatialLayer of a layer whose input sample is known: a Squeeze-Excitation
+// on steps is none.
+inline bool IsSpatialLayer(gui::NodeType type, const std::vector<size_t>& sample) {
+    return IsSpatialLayer(type) && !SqueezesSequenceSteps(type, sample);
+}
+
 // Adaptive Avg Pool's square output size (torch AdaptiveAvgPool2d(output_size)).
 inline int AdaptiveOutputSize(const Params& params) {
     const int size = ParseIntParam(params, "output_size", 1);

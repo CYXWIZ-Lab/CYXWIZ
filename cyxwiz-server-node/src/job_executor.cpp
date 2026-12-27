@@ -26,64 +26,32 @@
 namespace cyxwiz {
 namespace servernode {
 
-JobExecutor::JobExecutor(const std::string& node_id, cyxwiz::Device* device)
+JobExecutor::JobExecutor(const std::string& node_id)
     : node_id_(node_id)
-    , device_(device)
     , node_client_(nullptr)
 {
     spdlog::info("JobExecutor initialized for node: {}", node_id_);
-
-    // Initialize device pool for multi-GPU support
-    core::DevicePoolConfig pool_config;
-    pool_config.include_cpu = false;  // GPU-only for training
-    pool_config.include_cuda = true;
-    pool_config.include_opencl = true;
-    pool_config.strategy = core::DeviceSelectionStrategy::LeastUtilized;
-
-    device_pool_ = std::make_unique<core::DevicePool>(pool_config);
-    if (device_pool_->Initialize()) {
-        use_device_pool_ = true;
-        spdlog::info("DevicePool initialized with {} devices", device_pool_->GetDeviceCount());
-
-        // Log device info
-        for (const auto& dev : device_pool_->GetAllDeviceStates()) {
-            spdlog::info("  Device {}: {} ({} MB)",
-                         dev.device_id, dev.name,
-                         dev.total_memory / (1024 * 1024));
-        }
-    } else {
-        spdlog::warn("DevicePool initialization failed, falling back to single device mode");
-        use_device_pool_ = false;
-    }
 }
 
 JobExecutor::~JobExecutor() {
-    spdlog::info("JobExecutor shutting down...");
+    StopAllWithCheckpoint();
+}
 
-    // Cancel all active jobs
-    std::vector<std::string> job_ids;
+void JobExecutor::StopAllWithCheckpoint() {
+    // Joined outside the lock: a job takes it to end
+    std::vector<std::thread> workers;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        for (const auto& pair : active_jobs_) {
-            job_ids.push_back(pair.first);
+        for (auto& [id, state] : active_jobs_) {
+            spdlog::info("Stopping job {} with a checkpoint...", id);
+            state->stop_with_checkpoint = true;
+            state->is_paused = false;
+            workers.push_back(std::move(state->worker_thread));
         }
     }
-
-    for (const auto& job_id : job_ids) {
-        CancelJob(job_id);
+    for (auto& worker : workers) {
+        if (worker.joinable()) worker.join();
     }
-
-    // Wait for all threads to finish
-    {
-        std::lock_guard<std::mutex> lock(jobs_mutex_);
-        for (auto& pair : active_jobs_) {
-            if (pair.second->worker_thread.joinable()) {
-                pair.second->worker_thread.join();
-            }
-        }
-    }
-
-    spdlog::info("JobExecutor shutdown complete");
 }
 
 bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
@@ -100,34 +68,12 @@ bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
         }
     }
 
-    // Try to acquire a device from the pool
-    int device_id = -1;
-    if (use_device_pool_ && device_pool_) {
-        // TODO: Parse memory requirement from job config
-        size_t required_memory_mb = 0;  // 0 = use pool's minimum threshold
-
-        device_id = device_pool_->AcquireDevice(job_id, required_memory_mb);
-
-        if (device_id < 0) {
-            // No device available, queue the job
-            spdlog::info("No device available for job {}, adding to pending queue", job_id);
-            {
-                std::lock_guard<std::mutex> lock(pending_mutex_);
-                pending_jobs_.push(job_config);
-            }
-            return true;  // Job accepted but queued
-        }
-
-        spdlog::info("Acquired device {} for job {}", device_id, job_id);
-    }
-
     // Create job state
     auto job_state = std::make_unique<JobState>();
     job_state->config = job_config;
     job_state->is_running = true;
     job_state->should_cancel = false;
     job_state->start_time = std::chrono::steady_clock::now();
-    job_state->assigned_device_id = device_id;
 
     // Store job state
     {
@@ -142,7 +88,7 @@ bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
         state->worker_thread = std::thread(&JobExecutor::ExecuteJob, this, job_id);
     }
 
-    spdlog::info("Job {} started on device {}", job_id, device_id);
+    spdlog::info("Job {} started", job_id);
     return true;
 }
 
@@ -411,14 +357,13 @@ size_t JobExecutor::GetActiveJobCount() const {
     return active_jobs_.size();
 }
 
-std::vector<std::string> JobExecutor::GetActiveJobIds() const {
+std::vector<std::pair<std::string, std::uint64_t>> JobExecutor::ActiveJobMemory() const {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
-    std::vector<std::string> ids;
-    ids.reserve(active_jobs_.size());
-    for (const auto& pair : active_jobs_) {
-        ids.push_back(pair.first);
+    std::vector<std::pair<std::string, std::uint64_t>> jobs;
+    for (const auto& [id, state] : active_jobs_) {
+        jobs.emplace_back(id, static_cast<std::uint64_t>(std::max<std::int64_t>(0, state->config.estimated_memory())));
     }
-    return ids;
+    return jobs;
 }
 
 void JobExecutor::SetProgressCallback(ProgressCallback callback) {
@@ -431,6 +376,60 @@ void JobExecutor::SetCompletionCallback(CompletionCallback callback) {
     completion_callback_ = std::move(callback);
 }
 
+struct JobExecutor::JobCallbackSlot {
+    std::mutex mutex;  // held during a call
+    JobCallbacks callbacks;
+};
+
+std::shared_ptr<JobExecutor::JobCallbackSlot> JobExecutor::SetJobCallbacks(const std::string& job_id,
+                                                                           JobCallbacks callbacks) {
+    auto slot = std::make_shared<JobCallbackSlot>();
+    slot->callbacks = std::move(callbacks);
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    job_callbacks_[job_id] = slot;
+    return slot;
+}
+
+void JobExecutor::ClearJobCallbacks(const std::string& job_id, const std::shared_ptr<JobCallbackSlot>& slot) {
+    if (!slot) return;
+    {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        const auto it = job_callbacks_.find(job_id);
+        if (it != job_callbacks_.end() && it->second == slot) job_callbacks_.erase(it);
+    }
+    std::lock_guard<std::mutex> call(slot->mutex);
+    slot->callbacks = {};
+}
+
+template <class Callback, class... Args>
+void JobExecutor::Call(Callback JobCallbacks::*member, const Callback& common, const std::string& job_id,
+                       const Args&... args) {
+    std::shared_ptr<JobCallbackSlot> slot;
+    {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        const auto it = job_callbacks_.find(job_id);
+        if (it == job_callbacks_.end()) {
+            if (common) common(job_id, args...);
+            return;
+        }
+        slot = it->second;
+    }
+    std::lock_guard<std::mutex> call(slot->mutex);
+    if (const auto& callback = slot->callbacks.*member) callback(job_id, args...);
+}
+
+bool JobExecutor::WaitUntilEnded(const std::string& job_id, std::chrono::milliseconds limit) const {
+    const auto until = std::chrono::steady_clock::now() + limit;
+    while (true) {
+        {
+            std::lock_guard<std::mutex> lock(jobs_mutex_);
+            if (!active_jobs_.count(job_id)) return true;
+        }
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
 void JobExecutor::SetNodeClient(NodeClient* client) {
     node_client_ = client;
 }
@@ -439,7 +438,6 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
     spdlog::info("Worker thread started for job: {}", job_id);
 
     JobState* state = nullptr;
-    int device_id = -1;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         auto it = active_jobs_.find(job_id);
@@ -448,36 +446,19 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
             return;
         }
         state = it->second.get();
-        device_id = state->assigned_device_id;
     }
 
     bool success = false;
     std::string error_msg;
 
     try {
-        // Set up device context if using device pool
-        std::unique_ptr<core::ScopedDeviceContext> device_context;
-        if (use_device_pool_ && device_id >= 0) {
-            device_context = std::make_unique<core::ScopedDeviceContext>(device_id);
-            if (!device_context->IsValid()) {
-                spdlog::error("Failed to set device context for device {}", device_id);
-                error_msg = "Failed to set device context";
-                success = false;
-            }
+        success = RunTraining(job_id, state);
+        if (state->should_cancel) {
+            error_msg = "Job cancelled by user";
+            success = false;
+        } else if (!success) {
+            error_msg = "Training failed";
         }
-
-        if (error_msg.empty()) {
-            // Run the training
-            success = RunTraining(job_id, state);
-
-            if (!success && !state->should_cancel) {
-                error_msg = "Training failed";
-            } else if (state->should_cancel) {
-                error_msg = "Job cancelled by user";
-                success = false;
-            }
-        }
-
     } catch (const std::exception& e) {
         spdlog::error("Exception during job execution: {}", e.what());
         error_msg = std::string("Exception: ") + e.what();
@@ -486,15 +467,6 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
 
     // Mark as not running
     state->is_running = false;
-
-    // Release the device back to the pool
-    if (use_device_pool_ && device_pool_ && device_id >= 0) {
-        device_pool_->ReleaseDevice(device_id, success);
-        spdlog::info("Released device {} for job {} (success: {})", device_id, job_id, success);
-
-        // Try to process any pending jobs
-        ProcessPendingJobs();
-    }
 
     // Report final result to Central Server
     if (node_client_ && node_client_->IsRegistered()) {
@@ -535,13 +507,7 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
         );
     }
 
-    // Call completion callback
-    {
-        std::lock_guard<std::mutex> lock(callback_mutex_);
-        if (completion_callback_) {
-            completion_callback_(job_id, success, error_msg);
-        }
-    }
+    Call(&JobCallbacks::completion, completion_callback_, job_id, success, error_msg);
 
     spdlog::info("Job {} finished. Success: {}", job_id, success);
 
@@ -728,7 +694,7 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         metrics.current_epoch = epoch;
         metrics.loss = train_loss;
         metrics.accuracy = train_acc;
-        if (val_loss >= 0.0f) metrics.custom_metrics["val_loss"] = val_loss;
+        if (cyxwiz::EpochValidated(val_loss)) metrics.custom_metrics["val_loss"] = val_loss;
         if (val_acc >= 0.0f) metrics.custom_metrics["val_accuracy"] = val_acc;
         metrics.time_elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now() - state->start_time)
@@ -740,8 +706,7 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
     callbacks.should_cancel = [state] { return state->should_cancel.load(); };
     callbacks.should_stop_with_checkpoint = [state] { return state->stop_with_checkpoint.load(); };
     callbacks.on_checkpoint = [this, &job_id](const std::string& checkpoint, int epoch, int next_batch) {
-        std::lock_guard<std::mutex> lock(callback_mutex_);
-        if (checkpoint_callback_) checkpoint_callback_(job_id, checkpoint, epoch, next_batch);
+        Call(&JobCallbacks::checkpoint, checkpoint_callback_, job_id, checkpoint, epoch, next_batch);
     };
     callbacks.should_pause = [state] { return state->is_paused.load(); };
 
@@ -815,13 +780,7 @@ void JobExecutor::ReportProgress(const std::string& job_id, JobState* state) {
                       : live.total_epochs > 0 ? static_cast<double>(live.current_epoch) / live.total_epochs
                                               : 0.0;
 
-    // Call progress callback
-    {
-        std::lock_guard<std::mutex> lock(callback_mutex_);
-        if (progress_callback_) {
-            progress_callback_(job_id, progress, state->current_metrics);
-        }
-    }
+    Call(&JobCallbacks::progress, progress_callback_, job_id, progress, state->current_metrics);
 
     // Report to Central Server via NodeClient if available
     if (node_client_ && node_client_->IsRegistered()) {
@@ -845,67 +804,6 @@ void JobExecutor::ReportProgress(const std::string& job_id, JobState* state) {
             state->current_metrics.current_epoch,
             ""  // log_message - empty for now
         );
-    }
-}
-
-void JobExecutor::ProcessPendingJobs() {
-    // Try to start any pending jobs when a device becomes available
-    if (!use_device_pool_ || !device_pool_) {
-        return;
-    }
-
-    while (true) {
-        protocol::JobConfig next_job;
-
-        // Get next pending job
-        {
-            std::lock_guard<std::mutex> lock(pending_mutex_);
-            if (pending_jobs_.empty()) {
-                return;  // No more pending jobs
-            }
-
-            // Check if a device is available before dequeuing
-            if (device_pool_->GetAvailableDeviceCount() == 0) {
-                return;  // No device available
-            }
-
-            next_job = pending_jobs_.front();
-            pending_jobs_.pop();
-        }
-
-        std::string job_id = next_job.job_id();
-        spdlog::info("Processing pending job: {}", job_id);
-
-        // Try to acquire device and start the job
-        size_t required_memory_mb = 0;  // TODO: Parse from job config
-        int device_id = device_pool_->AcquireDevice(job_id, required_memory_mb);
-
-        if (device_id < 0) {
-            // Device became unavailable, put job back in queue
-            spdlog::warn("Device became unavailable for pending job {}, re-queueing", job_id);
-            std::lock_guard<std::mutex> lock(pending_mutex_);
-            pending_jobs_.push(next_job);
-            return;
-        }
-
-        spdlog::info("Acquired device {} for pending job {}", device_id, job_id);
-
-        // Create job state
-        auto job_state = std::make_unique<JobState>();
-        job_state->config = next_job;
-        job_state->is_running = true;
-        job_state->should_cancel = false;
-        job_state->start_time = std::chrono::steady_clock::now();
-        job_state->assigned_device_id = device_id;
-
-        // Store and launch
-        {
-            std::lock_guard<std::mutex> lock(jobs_mutex_);
-            active_jobs_[job_id] = std::move(job_state);
-            active_jobs_[job_id]->worker_thread = std::thread(&JobExecutor::ExecuteJob, this, job_id);
-        }
-
-        spdlog::info("Pending job {} started on device {}", job_id, device_id);
     }
 }
 

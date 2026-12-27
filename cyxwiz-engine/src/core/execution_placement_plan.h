@@ -5,6 +5,7 @@
 #include "dense_chain_plan.h"
 #include "execution_device_context.h"
 #include "graph_compiler.h"
+#include "loss_node_types.h"
 #include "provider_placement.h"
 #include "rl_device_presentation.h"
 
@@ -459,9 +460,12 @@ inline bool IsArrayFireTrainingLoss(gui::NodeType type) {
         case gui::NodeType::NLLLoss:
         case gui::NodeType::PreferencePairLoss:
         case gui::NodeType::CoxLoss:
+        case gui::NodeType::SISDRLoss:
+        case gui::NodeType::MultiResolutionStftLoss:
         case gui::NodeType::TripletLoss:
         case gui::NodeType::ContrastiveLoss:
         case gui::NodeType::CosineEmbeddingLoss:
+        case gui::NodeType::AngularMarginLoss:
         case gui::NodeType::SoftDiceLoss:
         case gui::NodeType::TverskyLoss:
         case gui::NodeType::JaccardLoss:
@@ -519,6 +523,11 @@ inline bool IsSupportedTrainingMetricContract(
     // A time and an event column: the time-to-event losses (Cox).
     if (config.target.value_kind == TargetValueKind::TimeToEvent) {
         return config.loss_type == gui::NodeType::CoxLoss;
+    }
+    // The clean clips: the sound losses, and the regression ones sample by
+    // sample.
+    if (config.target.value_kind == TargetValueKind::Sound) {
+        return IsSoundLossType(config.loss_type) || IsRegressionTrainingLoss(config.loss_type);
     }
     return false;
 }
@@ -783,6 +792,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
                    : (UsesContinuousTargetMetrics(config)
                           ? "Metrics.Regression"
                           : (UsesTimeToEventTargets(config) ? "Metrics.ConcordanceIndex"
+                             : UsesSoundTargets(config)     ? "Metrics.SiSdrGain"
                                                             : "Metrics.Classification"))),
         context,
         supported_metrics ? ExecutionPlacementStatus::ArrayFire
@@ -859,19 +869,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
     // so (GraphAdamPart). Every other optimizer steps per tensor.
     const bool joint_adam = config.optimizer_type == gui::NodeType::Adam;
     LayerProviderSelection adam_provider;
-    if (joint_adam) {
-        NeuralOpRequest adam;
-        adam.op = NeuralOp::AdamStep;
-        adam.target = bound_target;
-        adam.device_resident = true;
-        adam.dtype = DataType::Float32;
-        adam.adam_tensors = 1;
-        adam.adam_learning_rate = config.learning_rate;
-        adam.adam_bias_correction1 = 1.0f - adam.adam_beta1;
-        adam.adam_bias_correction2 = 1.0f - adam.adam_beta2;
-        adam.adam_max_norm = config.grad_clip_norm > 0.0f ? config.grad_clip_norm : 0.0f;
-        adam_provider = SelectLayerProvider({adam});
-    }
+    if (joint_adam) adam_provider = SelectLayerProvider({JointAdamRequest(config, bound_target, 1)});
     const std::string adam_provider_id =
         adam_provider.provider ? std::string(adam_provider.provider->ProviderId()) : std::string();
     const bool adam_on_provider = !adam_provider_id.empty();

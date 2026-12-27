@@ -1,10 +1,8 @@
 #include "model_importer.h"
-#include "graph_document.h"
 #include "formats/cyxmodel_archive.h"
 #include "node_metadata_registry.h"
-#include "../gui/node_import_guardrails.h"
 #include "error_codes.h"
-#include "graph_compiler.h"
+#include "model_graph_compile.h"
 #include "model_builder.h"
 #include "weight_file.h"
 #include <cyxwiz/sequential.h>
@@ -117,83 +115,6 @@ static bool IsLegacyDecoderCrossAttentionParameter(const std::string& name) {
         if (at != std::string::npos && (at == 0 || name[at - 1] == '.')) return true;
     }
     return false;
-}
-
-// Helper: compile a saved model graph (the editor's graph JSON).
-static bool CompileModelGraph(
-    const std::string& graph_json,
-    TrainingConfiguration& config,
-    std::string& error_message
-) {
-    if (graph_json.empty()) {
-        error_message = "No graph data available to rebuild model architecture";
-        return false;
-    }
-
-    try {
-        using json = nlohmann::json;
-        const json j = json::parse(graph_json);
-        // Graphs saved by the editor carry pin indices: load them with the
-        // shared saved-graph loader (factory pins, parameter migrations, links
-        // by pin index). Older exports without indices keep the pinless
-        // reading they were written for.
-        const bool has_port_indices = std::any_of(j["links"].begin(), j["links"].end(),
-            [](const json& link) { return link.contains("from_pin_index") ||
-                                        link.contains("to_pin_index"); });
-        GraphDocument document;
-        if (has_port_indices) {
-            // A link that does not resolve fails the import (the editor skips it).
-            GraphDocumentLoadOptions options;
-            options.strict_links = true;
-            std::string load_error;
-            if (!BuildGraphDocument(j, j, options, document, load_error)) {
-                error_message = (load_error.rfind("invalid link", 0) == 0 ? "Invalid serialized model graph link: "
-                                                                            : "Could not load the model graph: ") +
-                                load_error;
-                return false;
-            }
-        } else {
-            for (const auto& node_json : j["nodes"]) {
-                gui::MLNode node;
-                node.id = node_json["id"];
-                std::string type_error;
-                if (!ReadLoadableNodeType(node_json, node.type, type_error)) {
-                    error_message = "Could not load the model graph: " + type_error;
-                    return false;
-                }
-                node.name = node_json["name"];
-                if (node_json.contains("parameters")) {
-                    node.parameters = node_json["parameters"].get<std::map<std::string, std::string>>();
-                }
-                document.nodes.push_back(node);
-            }
-            for (const auto& link_json : j["links"]) {
-                gui::NodeLink link;
-                link.id = link_json["id"];
-                link.from_node = link_json["from_node"];
-                link.to_node = link_json["to_node"];
-                link.from_pin = link_json.value("from_pin", 0);
-                link.to_pin = link_json.value("to_pin", 0);
-                document.links.push_back(link);
-            }
-        }
-        const auto& nodes = document.nodes;
-        const auto& links = document.links;
-
-        // Compile graph to get layer configuration
-        GraphCompiler compiler;
-        config = compiler.Compile(nodes, links, true, GraphCompiler::Purpose::ModelImport);
-
-        if (!config.is_valid) {
-            error_message = "Graph compilation failed: " + config.error_message;
-            return false;
-        }
-        return true;
-
-    } catch (const std::exception& e) {
-        error_message = std::string("Failed to parse graph: ") + e.what();
-        return false;
-    }
 }
 
 // The compile's warnings about extension nodes (TOFIX125 P6): an installed

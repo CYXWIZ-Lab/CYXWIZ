@@ -335,26 +335,28 @@ TEST_CASE("Tensor elementwise finite extremes and invalid domains follow PyTorch
     const cyxwiz::Tensor sine = input.Sin();
     const cyxwiz::Tensor cosine = input.Cos();
     // PyTorch: sin/cos of +-inf and NaN are NaN; sin keeps the sign of -0; clip
-    // keeps NaN. On an Intel GPU (Iris Xe, OpenCL and oneAPI, ArrayFire 3.10;
-    // scripts/arrayfire_probes/oneapi_signed_zero) sin(-0) gives +0: it warns
-    // there instead of failing (so does abs(INT32_MIN), which saturates). The
-    // same probe found af::max / af::min dropping a NaN there; Clip keeps it
-    // through arrayfire_nan_bounds.h, so clip(NaN) is checked on every device.
+    // keeps NaN. On any GPU abs(INT32_MIN) saturates, and on an Intel one
+    // (Iris Xe, OpenCL and oneAPI, ArrayFire 3.10;
+    // scripts/arrayfire_probes/oneapi_signed_zero) sin(-0) gives +0: these warn
+    // there instead of failing. af::max / af::min drop a NaN on a GPU; Clip
+    // keeps it through arrayfire_nan_bounds.h, so clip(NaN) is checked on every
+    // device.
     const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
     const cyxwiz::DeviceInfo info = device ? device->GetInfo() : cyxwiz::DeviceInfo{};
-    const bool intel_gpu = info.type != cyxwiz::DeviceType::CPU && info.name.find("Intel") != std::string::npos;
-    const auto expect_or_warn_on_intel_gpu = [&](bool holds, const std::string& what) {
-        if (!intel_gpu) {
+    const bool gpu = info.type != cyxwiz::DeviceType::CPU;
+    const bool intel_gpu = gpu && info.name.find("Intel") != std::string::npos;
+    const auto expect_or_warn = [&](bool known_not_to, bool holds, const std::string& what) {
+        if (!known_not_to) {
             INFO(what);
             REQUIRE(holds);
         } else if (!holds) {
-            WARN("Intel GPU (" + info.name + "): ArrayFire does not give PyTorch's " + what);
+            WARN(info.name + ": ArrayFire does not give PyTorch's " + what);
         }
     };
     REQUIRE(std::isnan(sine.ReadData<float>()[0]));
     REQUIRE(std::isnan(sine.ReadData<float>()[5]));
     REQUIRE(std::isnan(sine.ReadData<float>()[6]));
-    expect_or_warn_on_intel_gpu(std::signbit(sine.ReadData<float>()[2]), "sin(-0) = -0");
+    expect_or_warn(intel_gpu, std::signbit(sine.ReadData<float>()[2]), "sin(-0) = -0");
     REQUIRE(sine.ReadData<float>()[2] == 0.0f);
     REQUIRE(std::isnan(cosine.ReadData<float>()[0]));
     REQUIRE(cosine.ReadData<float>()[3] == 1.0f);
@@ -393,10 +395,9 @@ TEST_CASE("Tensor elementwise finite extremes and invalid domains follow PyTorch
     REQUIRE((integers * integer_multiplier).ReadData<int32_t>()[1] == -2);
     REQUIRE((-integers).ReadData<int32_t>()[0] ==
             (std::numeric_limits<int32_t>::min)());
-    // abs(INT32_MIN) wraps to INT32_MIN in PyTorch; the Intel GPU saturates to INT32_MAX.
-    expect_or_warn_on_intel_gpu(integers.Abs().ReadData<int32_t>()[0] ==
-                                    (std::numeric_limits<int32_t>::min)(),
-                                "abs(INT32_MIN) = INT32_MIN");
+    // abs(INT32_MIN) wraps to INT32_MIN in PyTorch; GPUs saturate to INT32_MAX.
+    expect_or_warn(gpu, integers.Abs().ReadData<int32_t>()[0] == (std::numeric_limits<int32_t>::min)(),
+                   "abs(INT32_MIN) = INT32_MIN");
     REQUIRE(integers.Pow(exponents).ReadData<int32_t>()[2] ==
             (std::numeric_limits<int32_t>::min)());
     REQUIRE(integers.Clip(2.0f, 1.0f).GetDataType() ==

@@ -137,8 +137,8 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
     CoxFit fit;
     const size_t n = x.size();
     if (n == 0) return fit.error = "there are no rows to fit", fit;
-    const size_t d = x.front().size();
-    if (d == 0) return fit.error = "there is no feature column", fit;
+    const size_t width = x.front().size();
+    if (width == 0) return fit.error = "there is no feature column", fit;
     if (times.size() != n || events.size() != n)
         return fit.error = "the time and event columns do not have one value per row", fit;
     if (!(options.penalizer >= 0.0) || !std::isfinite(options.penalizer))
@@ -146,13 +146,13 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
     if (n < 2) return fit.error = "a Cox model needs at least two rows", fit;
 
     for (size_t i = 0; i < n; ++i) {
-        if (x[i].size() != d) return fit.error = "the rows do not all have the same number of features", fit;
+        if (x[i].size() != width) return fit.error = "the rows do not all have the same number of features", fit;
         if (!(times[i] > 0.0) || !std::isfinite(times[i])) return fit.error = "a time is not a number above 0", fit;
         if (events[i] != 0.0 && events[i] != 1.0) return fit.error = "an event is not 0 or 1", fit;
         fit.events += events[i] != 0.0 ? 1 : 0;
     }
     if (fit.events == 0) return fit.error = "the rows hold no event (1): a Cox model needs at least one", fit;
-    for (size_t k = 0; k < d; ++k) {
+    for (size_t k = 0; k < width; ++k) {
         size_t bad = 0;
         for (size_t i = 0; i < n; ++i) bad += std::isfinite(x[i][k]) ? 0 : 1;
         if (bad > 0)
@@ -161,11 +161,15 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
                    fit;
     }
 
-    // Standardise (lifelines: pandas mean and std with n - 1).
+    // Standardise (lifelines: pandas mean and std with n - 1). A feature with
+    // one value in every row adds the same to every row's log risk, so it
+    // cannot move the partial likelihood: it is left out of the fit
+    // (coefficient 0), and the others come out as a fit without it.
     fit.rows = n;
-    fit.mean.assign(d, 0.0);
-    fit.sd.assign(d, 0.0);
-    for (size_t k = 0; k < d; ++k) {
+    fit.mean.assign(width, 0.0);
+    fit.sd.assign(width, 0.0);
+    std::vector<size_t> kept;
+    for (size_t k = 0; k < width; ++k) {
         double sum = 0.0;
         for (size_t i = 0; i < n; ++i) sum += x[i][k];
         const double mean = sum / static_cast<double>(n);
@@ -173,13 +177,19 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
         for (size_t i = 0; i < n; ++i) squares += (x[i][k] - mean) * (x[i][k] - mean);
         fit.mean[k] = mean;
         fit.sd[k] = std::sqrt(squares / static_cast<double>(n - 1));
-        if (!(fit.sd[k] > 0.0))
-            return fit.error = "the feature " + FeatureName(feature_names, k) +
-                               " has the same value in every row; leave it out",
-                   fit;
+        (fit.sd[k] > 0.0 ? kept : fit.left_out).push_back(k);
+    }
+    if (kept.empty()) {
+        std::string names;
+        for (size_t k = 0; k < width; ++k) names += (k ? ", " : "") + FeatureName(feature_names, k);
+        return fit.error = (width == 1 ? "the feature " + names + " has" : "every feature (" + names + ") has") +
+                           " the same value in every row, so nothing is left to fit; give the model a feature "
+                           "whose values differ",
+               fit;
     }
 
-    // Rows sorted by time (stable), standardised.
+    // Rows sorted by time (stable), standardised: the d features fitted.
+    const size_t d = kept.size();
     std::vector<size_t> order(n);
     std::iota(order.begin(), order.end(), size_t{0});
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return times[a] < times[b]; });
@@ -188,7 +198,7 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
         const size_t i = order[r];
         t[r] = times[i];
         e[r] = events[i];
-        for (size_t k = 0; k < d; ++k) z[r * d + k] = (x[i][k] - fit.mean[k]) / fit.sd[k];
+        for (size_t c = 0; c < d; ++c) z[r * d + c] = (x[i][kept[c]] - fit.mean[kept[c]]) / fit.sd[kept[c]];
     }
 
     const double ridge = static_cast<double>(n) * options.penalizer;  // n * penalizer
@@ -260,16 +270,19 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
         negative[a * d + a] += ridge;
     }
     if (!Cholesky(negative, d, l)) return fit.error = not_invertible, fit;
-    fit.coef.resize(d);
-    fit.hazard_ratio.resize(d);
-    fit.standard_error.resize(d);
-    fit.z.resize(d);
-    fit.p_value.resize(d);
-    for (size_t k = 0; k < d; ++k) {
+    // Each feature's figures, per unit of it; one left out has coefficient 0
+    // (hazard ratio 1) and no standard error, z or p-value.
+    fit.coef.assign(width, 0.0);
+    fit.hazard_ratio.assign(width, 1.0);
+    fit.standard_error.assign(width, NAN);
+    fit.z.assign(width, NAN);
+    fit.p_value.assign(width, NAN);
+    for (size_t c = 0; c < d; ++c) {
+        const size_t k = kept[c];
         std::vector<double> unit(d, 0.0);
-        unit[k] = 1.0;
-        const double variance = CholeskySolve(l, d, unit)[k] / (fit.sd[k] * fit.sd[k]);
-        fit.coef[k] = b[k] / fit.sd[k];
+        unit[c] = 1.0;
+        const double variance = CholeskySolve(l, d, unit)[c] / (fit.sd[k] * fit.sd[k]);
+        fit.coef[k] = b[c] / fit.sd[k];
         fit.hazard_ratio[k] = std::exp(fit.coef[k]);
         fit.standard_error[k] = std::sqrt(variance);
         fit.z[k] = fit.coef[k] / fit.standard_error[k];
@@ -282,18 +295,41 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
 }
 
 std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& x, const std::vector<double>& coef,
-                                        const std::vector<double>& mean) {
+                                        const std::vector<double>& mean, const std::vector<size_t>& left_out) {
+    std::vector<char> used(coef.size(), 1);
+    for (const size_t k : left_out)
+        if (k < used.size()) used[k] = 0;
     std::vector<double> risk(x.size(), NAN);
     for (size_t i = 0; i < x.size(); ++i) {
         if (x[i].size() != coef.size() || mean.size() != coef.size()) continue;
         double v = 0.0;
-        for (size_t k = 0; k < coef.size(); ++k) v += (x[i][k] - mean[k]) * coef[k];
+        for (size_t k = 0; k < coef.size(); ++k)
+            if (used[k]) v += (x[i][k] - mean[k]) * coef[k];
         risk[i] = v;  // NaN when a value is not finite
     }
     return risk;
 }
 
 std::string CoxIterations(int n) { return std::to_string(n) + (n == 1 ? " iteration" : " iterations"); }
+
+namespace {
+constexpr const char* kLeftOutLead = "left out of the fit, one value in every row: ";
+constexpr const char* kLeftOutTail = " (coefficient 0)";
+}  // namespace
+
+std::string CoxLeftOutNote(const CoxFit& fit, const std::vector<std::string>& feature_names) {
+    if (fit.left_out.empty()) return {};
+    std::string names;
+    for (const size_t k : fit.left_out) names += (names.empty() ? "" : ", ") + FeatureName(feature_names, k);
+    return kLeftOutLead + names + kLeftOutTail;
+}
+
+std::string CoxLeftOutPart(const std::string& outcome) {
+    const size_t at = outcome.find(kLeftOutLead);
+    if (at == std::string::npos) return {};
+    const size_t end = outcome.find(kLeftOutTail, at);
+    return end == std::string::npos ? std::string() : outcome.substr(at, end + std::string(kLeftOutTail).size() - at);
+}
 
 bool ParseCoxTies(const std::string& text, CoxTies& out) {
     if (text == "efron") return out = CoxTies::Efron, true;

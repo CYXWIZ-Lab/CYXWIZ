@@ -739,12 +739,15 @@ void CheckStrataThroughPrefetch() {
 struct Example {
     cyxwiz::TrainingConfiguration config;
     std::shared_ptr<cyxwiz::ArrowDataset> dataset;
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
 };
 
-// The committed example (examples/cyxgraph/time_to_event) compiled.
-std::optional<Example> LoadExample() {
+// The committed example (examples/cyxgraph/time_to_event) compiled: the plain
+// graph, or another graph of the folder on the same rows.
+std::optional<Example> LoadExample(const char* graph = "time_to_event.cyxgraph") {
     const std::filesystem::path folder = std::filesystem::path(CYXWIZ_EXAMPLES_DIR) / "cyxgraph" / "time_to_event";
-    std::ifstream in(folder / "time_to_event.cyxgraph");
+    std::ifstream in(folder / graph);
     std::stringstream text;
     text << in.rdbuf();
     cyxwiz::GraphDocument document;
@@ -767,7 +770,52 @@ std::optional<Example> LoadExample() {
     example.config = cyxwiz::GraphCompiler{}.Compile(document.nodes, document.links, true);
     Check(example.config.is_valid, "the example compiles" + IssuesText(example.config));
     if (!example.config.is_valid) return std::nullopt;
+    example.nodes = document.nodes;
+    example.links = document.links;
     return example;
+}
+
+// The committed example that keeps its cross-validation settings in the graph
+// (time_to_event_cross_validation.cyxgraph): the Cross-Validation node sits
+// between the rows and the Data Split and passes the rows on, so the graph
+// trains as the plain example does, and its settings are the README's.
+void CheckCrossValidationExample() {
+    const auto plain = LoadExample();
+    const auto kept = LoadExample("time_to_event_cross_validation.cyxgraph");
+    if (!plain || !kept) return;
+    Check(kept->config.epochs == plain->config.epochs && kept->config.batch_size == plain->config.batch_size &&
+              kept->config.input_size == plain->config.input_size &&
+              kept->config.target.event_column == plain->config.target.event_column &&
+              kept->config.train_ratio == plain->config.train_ratio && kept->config.val_ratio == plain->config.val_ratio,
+          "the example with a Cross-Validation node compiles to the plain example's training");
+    const gui::MLNode* node = nullptr;
+    int rows = -1, split = -1, count = 0;
+    for (const auto& n : kept->nodes) {
+        if (n.type == gui::NodeType::CrossValidationNode) {
+            node = &n;
+            ++count;
+        }
+        if (n.type == gui::NodeType::DataInput) rows = n.id;
+        if (n.type == gui::NodeType::DataSplit) split = n.id;
+    }
+    Check(node && count == 1, "it has one Cross-Validation node");
+    if (!node) return;
+    bool fed = false, feeds = false;
+    for (const auto& link : kept->links) {
+        fed = fed || (link.from_node == rows && link.to_node == node->id);
+        feeds = feeds || (link.from_node == node->id && link.to_node == split);
+    }
+    Check(fed && feeds, "the node sits between the rows and the Data Split");
+    const auto setting = [node](const char* key) {
+        const auto it = node->parameters.find(key);
+        return it == node->parameters.end() ? std::string("(unset)") : it->second;
+    };
+    Check(setting("folds") == "5" && setting("repeats") == "1" && setting("stratified") == "true" &&
+              setting("validation_part") == "auto" && setting("by_strata") == "true" && setting("strata_column").empty() &&
+              setting("seed") == "42" && setting("results_table") == "cross_validation_results",
+          "its settings are the README's: 5 folds that keep the event shares, the validation part of a time-to-event "
+          "graph, the Cox Loss's strata, seed 42 (folds " +
+              setting("folds") + ", seed " + setting("seed") + ", validation_part " + setting("validation_part") + ")");
 }
 
 // The committed example trained end to end: its README's figures.
@@ -787,19 +835,25 @@ void CheckExample() {
     executor.Train(config.epochs, config.batch_size, nullptr, nullptr,
                    [&m](const cyxwiz::TrainingMetrics& done) { m = done; });
     Check(m.is_complete, "the example trains: " + m.status_message);
-    std::cout << "example: validation C-index " << m.val_c_index_text << ", best " << m.best_val_c_index
-              << " at epoch " << m.best_c_index_epoch << ", train C-index " << m.train_c_index_text << ", test "
-              << m.test_c_index_text << ", batches without an event " << m.train_batches_without_event << " of "
-              << m.train_batches << "\n";
-    Check(m.time_to_event_metrics, "the run reports time-to-event metrics");
-    Check(m.val_c_index > 0.65f && m.val_c_index < 0.85f, "the validation C-index is near the true risk's 0.73");
-    Check(m.test_c_index > 0.65f && m.test_c_index < 0.85f, "the test C-index likewise");
-    Check(m.val_strata == 2 && m.val_c_index_text.find("(A ") != std::string::npos,
-          "the C-index is the mean of the two variants: " + m.val_c_index_text);
-    Check(m.best_c_index_epoch > 0 && m.best_val_c_index >= m.val_c_index - 1e-6f,
+    std::cout << "example: validation C-index " << m.val_measure.text << ", best " << m.best_val_measure.value_or(-1.0f)
+              << " at epoch " << m.best_measure_epoch << ", train C-index " << m.train_measure.text << ", test "
+              << m.test_measure.text << ", batches without an event "
+              << m.train_measure.Count("batches_without_event") << " of " << m.train_measure.Count("batches") << "\n";
+    Check(m.measure && m.measure->key == cyxwiz::kCIndexKey && m.measure->judges_run && m.measure->higher_is_better,
+          "the run is measured and judged by its C-index");
+    const double val_c = m.val_measure.value.value_or(-1.0), test_c = m.test_measure.value.value_or(-1.0);
+    Check(val_c > 0.65 && val_c < 0.85, "the validation C-index is near the true risk's 0.73");
+    Check(test_c > 0.65 && test_c < 0.85, "the test C-index likewise");
+    Check(m.val_measure.Count("strata") == 2 && m.val_measure.qualifier == "mean of 2 strata" &&
+              m.val_measure.text.find("(A ") != std::string::npos,
+          "the C-index is the mean of the two variants: " + m.val_measure.text);
+    Check(m.best_measure_epoch > 0 && m.best_val_measure && *m.best_val_measure >= val_c - 1e-6,
           "the best epoch is the highest validation C-index");
-    Check(m.train_batches == 1 && m.train_batches_without_event == 0, "one batch an epoch, with events");
-    Check(m.c_index_history.size() == m.loss_history.size() && m.val_c_index_history.size() == m.val_loss_history.size(),
+    Check(m.train_measure.Count("batches") == 1 && m.train_measure.Count("batches_without_event") == 0,
+          "one batch an epoch, with events");
+    Check(m.train_measure.log_extra == ", batches without an event=0 of 1",
+          "the epoch's log line ends with the batches without an event: " + m.train_measure.log_extra);
+    Check(m.measure_history.size() == m.loss_history.size() && m.val_measure_history.size() == m.val_loss_history.size(),
           "a C-index an epoch");
     Check(m.accuracy_history.empty(), "no accuracy for a time-to-event run");
 
@@ -814,7 +868,9 @@ void CheckExample() {
     tester.SetTrainedRun(trained);
     tester.Test(64);
     const cyxwiz::TestingMetrics t = tester.GetMetrics();
-    Check(t.is_complete && t.time_to_event_mode, "Run Test of the example completes: " + t.status_message);
+    Check(t.is_complete && t.time_to_event_mode && t.measure && t.test_measure.value,
+          "Run Test of the example completes: " + t.status_message);
+    const double t_c = t.test_measure.value.value_or(-1.0);
     Check(t.risks.size() == 225 && t.row_ids.size() == t.risks.size(),
           "a risk and a table row for each of the 225 test rows: " + std::to_string(t.risks.size()) + " risks, " +
               std::to_string(t.row_ids.size()) + " rows");
@@ -837,14 +893,14 @@ void CheckExample() {
             strata.push_back((*variants->GetScalar(row))->ToString());
         }
         const auto again = cyxwiz::ConcordanceIndex(times, outcomes, t.risks, strata);
-        Check(again.index && std::abs(*again.index - t.test_c_index) < 1e-5,
+        Check(again.index && std::abs(*again.index - t_c) < 1e-5,
               "the C-index read again at the reported rows is the test's: " + cyxwiz::DescribeConcordance(again) +
-                  " vs " + t.test_c_index_text);
+                  " vs " + t.test_measure.text);
         std::vector<double> reversed(t.risks.rbegin(), t.risks.rend());
         const auto shifted = cyxwiz::ConcordanceIndex(times, outcomes, reversed, strata);
-        Check(shifted.index && std::abs(*shifted.index - t.test_c_index) > 0.05,
+        Check(shifted.index && std::abs(*shifted.index - t_c) > 0.05,
               "misaligned risks give another C-index (the check can fail)");
-        std::cout << "Run Test of the example: " << t.test_c_index_text << ", read again at its rows "
+        std::cout << "Run Test of the example: " << t.test_measure.text << ", read again at its rows "
                   << cyxwiz::DescribeConcordance(again) << "\n";
     }
 }
@@ -1022,8 +1078,8 @@ void CheckBestAcrossResume() {
         failed_save.SetRunFolder(blocked);
         failed_save.Train(1, config.batch_size, nullptr, nullptr, nullptr);
         const auto m = failed_save.GetMetrics();
-        Check(m.is_complete && m.val_c_index >= 0 && m.best_c_index_epoch == 0 &&
-                  m.best_val_c_index < 0 && m.restored_checkpoint_epoch == 0,
+        Check(m.is_complete && m.val_measure.value && m.best_measure_epoch == 0 &&
+                  !m.best_val_measure && m.restored_checkpoint_epoch == 0,
               "an unwritten best checkpoint is never reported as kept");
     }
     cyxwiz::TrainingExecutor straight(config, cyxwiz::RunBatchers::Table(example->dataset, "duration"));
@@ -1033,12 +1089,12 @@ void CheckBestAcrossResume() {
     straight.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { c = m; });
     const int best = c.restored_checkpoint_epoch;
     size_t argmax = 0;
-    for (size_t i = 1; i < c.val_c_index_history.size(); ++i)
-        if (c.val_c_index_history[i] > c.val_c_index_history[argmax]) argmax = i;
-    Check(best >= 1 && best == c.best_c_index_epoch && best == static_cast<int>(argmax) + 1 &&
-              c.best_val_c_index == c.val_c_index_history[argmax],
+    for (size_t i = 1; i < c.val_measure_history.size(); ++i)
+        if (c.val_measure_history[i] > c.val_measure_history[argmax]) argmax = i;
+    Check(best >= 1 && best == c.best_measure_epoch && best == static_cast<int>(argmax) + 1 &&
+              c.best_val_measure == c.val_measure_history[argmax],
           "the straight run restores its highest validation C-index (restored " + std::to_string(best) + ", best " +
-              std::to_string(c.best_c_index_epoch) + ", " + c.terminal_status + ")");
+              std::to_string(c.best_measure_epoch) + ", " + c.terminal_status + ")");
     // Stopped after the epoch past the best (or before the last epoch when
     // the best is the last): the resumed epochs are judged against the best
     // the resume state carries.
@@ -1059,13 +1115,14 @@ void CheckBestAcrossResume() {
     resumed.SetResumeFrom(resume_point);
     cyxwiz::TrainingMetrics b;
     resumed.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { b = m; });
-    Check(b.restored_checkpoint_epoch == best && b.best_c_index_epoch == best &&
-              b.best_val_c_index == c.best_val_c_index && b.terminal_status == c.terminal_status,
+    Check(b.restored_checkpoint_epoch == best && b.best_measure_epoch == best &&
+              b.best_val_measure == c.best_val_measure && b.terminal_status == c.terminal_status,
           "the resumed run keeps the first part's best C-index and restores it (restored " +
               std::to_string(b.restored_checkpoint_epoch) + ", " + b.terminal_status + ": " + b.terminal_reason + ")");
     Check(Weights(resumed.GetModel()) == straight_weights, "the resumed run ends on the straight run's weights");
 
-    // The resume checkpoint as an older Engine wrote it: no best_val_c_index.
+    // The resume checkpoint as an older Engine wrote it: no best_val_c_index,
+    // and no name of the measure (its C-index histories say it).
     const auto runtime_path = resume_point / "runtime.json";
     std::ifstream in(runtime_path, std::ios::binary);
     std::stringstream text;
@@ -1075,7 +1132,12 @@ void CheckBestAcrossResume() {
     Check(runtime.is_object() && runtime["early_stopping"].contains("best_val_c_index"),
           "the resume state holds best_val_c_index");
     if (!runtime.is_object()) return;
+    Check(runtime.value("measure", "") == "c_index" &&
+              runtime["histories"]["c_index"].size() == static_cast<size_t>(split_after) &&
+              runtime["histories"]["val_c_index"].size() == static_cast<size_t>(split_after),
+          "the resume state holds the C-index an epoch under its own keys");
     runtime["early_stopping"].erase("best_val_c_index");
+    runtime.erase("measure");
     std::ofstream(runtime_path, std::ios::binary | std::ios::trunc) << runtime.dump(2);
     std::string error;
     auto manifest = cyxwiz::LoadCheckpointManifestV2(resume_point, error);
@@ -1094,9 +1156,13 @@ void CheckBestAcrossResume() {
     cyxwiz::TrainingMetrics o;
     older.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { o = m; });
     o = older.GetMetrics();
-    Check(o.terminal_status != "failed" && o.best_c_index_epoch >= split_after + 1,
+    Check(o.terminal_status != "failed" && o.best_measure_epoch >= split_after + 1,
           "a resume state without best_val_c_index resumes, judging from its next validation (" + o.terminal_status +
               ": " + o.terminal_reason + ")");
+    Check(o.val_measure_history.size() == o.val_loss_history.size() &&
+              o.val_measure_history.size() > static_cast<size_t>(split_after) &&
+              o.val_measure_history.front() == c.val_measure_history.front(),
+          "an older state's C-index epochs come back");
     std::filesystem::remove_all(work, ec);
 }
 
@@ -1186,13 +1252,13 @@ void CheckMidEpochResume() {
     resumed.Train(config.epochs, config.batch_size, nullptr, nullptr, nullptr);
     const auto r = resumed.GetMetrics();
     Check(r.terminal_status == s.terminal_status && r.last_executed_epoch == 3 &&
-              r.val_c_index_history.size() == s.val_c_index_history.size() && !r.val_c_index_history.empty() &&
-              r.val_c_index_history.back() == s.val_c_index_history.back() &&
-              r.c_index_history.size() == s.c_index_history.size(),
+              r.val_measure_history.size() == s.val_measure_history.size() && !r.val_measure_history.empty() &&
+              r.val_measure_history.back() == s.val_measure_history.back() &&
+              r.measure_history.size() == s.measure_history.size(),
           "the resumed run's last batches of epoch 2 hold no event and are scored, not refused (" + r.terminal_status +
-              ": " + r.terminal_reason + "; validations " + std::to_string(r.val_c_index_history.size()) + " vs " +
-              std::to_string(s.val_c_index_history.size()) + ", train C-index epochs " +
-              std::to_string(r.c_index_history.size()) + " vs " + std::to_string(s.c_index_history.size()) + ")");
+              ": " + r.terminal_reason + "; validations " + std::to_string(r.val_measure_history.size()) + " vs " +
+              std::to_string(s.val_measure_history.size()) + ", train C-index epochs " +
+              std::to_string(r.measure_history.size()) + " vs " + std::to_string(s.measure_history.size()) + ")");
     Check(Weights(resumed.GetModel()) == Weights(straight.GetModel()), "the resumed run ends on the straight run's weights");
     std::filesystem::remove_all(work, ec);
 }
@@ -1238,8 +1304,8 @@ void CheckOtherRunsUnchanged() {
         size_t argmin = 0;
         for (size_t i = 1; i < m.val_loss_history.size(); ++i)
             if (m.val_loss_history[i] < m.val_loss_history[argmin]) argmin = i;
-        Check(m.is_complete && !m.time_to_event_metrics && m.best_c_index_epoch == 0 && m.c_index_history.empty() &&
-                  m.val_c_index_history.empty() && m.val_loss_history.size() == 8 &&
+        Check(m.is_complete && !m.measure && m.best_measure_epoch == 0 && m.measure_history.empty() &&
+                  m.val_measure_history.empty() && m.val_loss_history.size() == 8 &&
                   m.restored_checkpoint_epoch == static_cast<int>(argmin) + 1,
               std::string(run.name) + ": the best is the lowest validation loss, epoch " + std::to_string(argmin + 1) +
                   " (restored " + std::to_string(m.restored_checkpoint_epoch) + ", " + m.status_message + ")");
@@ -1322,6 +1388,7 @@ int main() {
     CheckParquetParts();
     CheckStrataThroughPrefetch();
     CheckExample();
+    CheckCrossValidationExample();
     CheckCoxModelExample();
     CheckBestAcrossResume();
     CheckFloat64Times();

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-24
 related:
   - connect-nodes.md
   - compile-and-run.md
@@ -153,6 +153,27 @@ them.
 It usually stops early, before its 30 epochs, at a validation accuracy near
 98 %. Your numbers vary with the device.
 
+### Several kernels over one text
+
+`examples/cyxgraph/branching/text_cnn_word_order.cyxgraph` is a text CNN: three
+**Conv1D** layers read the same sentence side by side, with kernels of 3, 4 and
+5 words.
+
+```text
+Embedding -+-> Conv1D, kernel 3 -> ReLU -> Global Max Pool -+
+           +-> Conv1D, kernel 4 -> ReLU -> Global Max Pool -+-> Concatenate -> Dropout -> Dense 2
+           +-> Conv1D, kernel 5 -> ReLU -> Global Max Pool -+
+```
+
+Each branch ends in one row of 16 values, so **Concatenate** with **Dimension**
+1 gives 48. An even kernel, such as 4, needs **Padding** `valid`. The third
+branch goes into the merge node's **Input 3+** pin.
+
+The data is `examples/datasets/word_order.csv`: 1,800 made-up sentences whose
+class only the order of the words tells. The example's
+[README](../../../examples/cyxgraph/branching/README.md#the-text-cnn) has the
+steps, the expected results and their limits.
+
 ## How a branched graph trains
 
 Every layer runs once, tensors are kept per output pin, and gradients flow
@@ -178,13 +199,31 @@ The compiler reports each problem on the node, with the shapes involved:
   `[H, W, C]` and Split cuts rows. Fan-out and **Add** do work on images:
   that is a residual block (see
   [Convolutional layers](../../reference/nodes/categories/ml-layers.md#residual-blocks)).
-- A graph that branches cannot hold a **Conv1D** in this version. Compile
-  refuses it on the first Conv1D, wherever the branch is: before the Conv1D
-  layers, between them (a residual Add, Conv1D layers side by side such as
-  kernels 3, 4 and 5 over the same text) or after the pool that ends them.
-  Keep a graph with a Conv1D one chain.
-- The same holds for an **LSTM**, **GRU** or **RNN** that reads a **Time
-  Series Window**'s rows: in a graph that branches, Compile refuses it.
+- **Conv1D** and the 1-D pools run on every branch, each with its own kernel
+  and stride: kernels 3, 4 and 5 over the same text, or a residual **Add**
+  around a Conv1D. Before an **Add**, or a **Concatenate** with `dim` 2, the
+  branches must keep the same steps. When the rows have their own lengths,
+  they must do so for every length: a Conv1D with kernel 3 and stride 2 and a
+  Max Pool 1D of 2 both make 20 steps of 40, and 20 and 19 steps of 39.
+  Compile then names both layers and both counts. Give the branches the same
+  stride, and padding that keeps as many steps (`same` with odd kernels), or end
+  each one with a global pool first.
+- A **Dense** reads one row of values: after a Conv1D or a pool, use **Time
+  Distributed** (a Dense on every step), or end the steps with a **Flatten** or
+  a global pool.
+- A layer that needs every step of a row (a Length Regulator, a Monotonic
+  Alignment, or a loss with one target per character, frame or token) needs
+  padding `same` and stride 1 in the Conv1D and pool layers before it. Compile
+  says which layer changes the steps. An LSTM, GRU, RNN, attention or
+  Transformer Encoder reads the steps any stride leaves.
+- A **Flatten** after a Conv1D needs rows of one length. On Whole clip audio,
+  end the branch with a global pool.
+- **Code** writes the graph for PyTorch only, each layer with its own branch's
+  steps of every row.
+- An **LSTM**, **GRU** or **RNN** that reads a **Time Series Window**'s rows
+  gets them as steps: input width steps, with one feature per column. Several
+  layers can read the same windows side by side, and a **Dense** beside them
+  still reads the plain row. **Code** writes such a graph for PyTorch only.
 
 ## Export a branched graph
 
@@ -195,7 +234,9 @@ The compiler reports each problem on the node, with the shapes involved:
   each output to the layer it is linked to. It does so for a graph with one
   Data Input and no word + part-of-speech fusion, and refuses a Split
   elsewhere. It also refuses a Split of image data (a feature map, flattened
-  or not): torch keeps channels first, so the parts would differ.
+  or not): torch keeps channels first, so the parts would differ. PyCyxWiz
+  refuses a **Conv1D**, a 1-D pool and a recurrent layer on a **Time Series
+  Window**'s rows.
 - TensorFlow and Keras write a straight chain of layers only. They refuse a
   branched graph and name the node where it branches; a Plot or a statistics
   node beside the model does not count. Export such a graph to PyTorch. See

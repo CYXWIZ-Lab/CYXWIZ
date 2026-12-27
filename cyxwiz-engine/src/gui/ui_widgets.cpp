@@ -54,7 +54,7 @@ void SectionHeader(const char* title, const char* subtitle) {
     ImGui::Spacing();
 }
 
-void BeginCard(const char* id, bool raised) {
+void BeginCard(const char* id, bool raised, float width) {
     const Tokens& t = CurrentTokens();
     ImGui::PushID(id);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, t.rounding_card);
@@ -68,7 +68,7 @@ void BeginCard(const char* id, bool raised) {
     // A card grows with its content and never scrolls: while it grows (a
     // fold opened, rows added) it neither flashes a scrollbar nor takes the
     // wheel from the window it sits in.
-    ImGui::BeginChild("##card", ImVec2(0.0f, 0.0f),
+    ImGui::BeginChild("##card", ImVec2(std::max(0.0f, width), 0.0f),
                       ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 }
@@ -170,8 +170,14 @@ void KeyValueTable(const char* id, const std::vector<KeyValue>& rows, int pairs_
         if (!row.value.empty()) shown.push_back(&row);
     if (shown.empty()) return;
 
-    const int pairs = std::clamp(pairs_per_line, 1, 2);
-    const ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersOuter |
+    // A key column is a third of its pair. A key it would cut gives each pair a
+    // line of its own, and wraps when that is still too narrow.
+    float widest_key = 0.0f;
+    for (const auto* row : shown) widest_key = std::max(widest_key, ImGui::CalcTextSize(row->key.c_str()).x);
+    const float pair_width = ImGui::GetContentRegionAvail().x / 2.0f;
+    const bool cut = widest_key > pair_width / 3.0f - 2.0f * ImGui::GetStyle().CellPadding.x;
+    const int pairs = cut ? 1 : std::clamp(pairs_per_line, 1, 2);
+    const ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchProp |
                                   ImGuiTableFlags_PadOuterX | ImGuiTableFlags_NoSavedSettings;
     if (!ImGui::BeginTable(id, pairs * 2, flags)) return;
     for (int p = 0; p < pairs; ++p) {
@@ -181,7 +187,9 @@ void KeyValueTable(const char* id, const std::vector<KeyValue>& rows, int pairs_
     for (size_t i = 0; i < shown.size(); ++i) {
         if (i % pairs == 0) ImGui::TableNextRow();
         ImGui::TableNextColumn();
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.text_dim, "%s", shown[i]->key.c_str());
+        ImGui::PopTextWrapPos();
         ImGui::TableNextColumn();
         TextWrapAnywhere(shown[i]->value, ImGui::GetStyleColorVec4(ImGuiCol_Text));  // a path or key breaks inside the cell
         if (copy_on_click) {
@@ -193,6 +201,28 @@ void KeyValueTable(const char* id, const std::vector<KeyValue>& rows, int pairs_
         }
     }
     ImGui::EndTable();
+}
+
+std::string FitInMiddle(const std::string& text, float width) {
+    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
+    // Whole characters only: a byte 10xxxxxx goes on with the character before it.
+    const auto inside = [&text](size_t at) { return at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80; };
+    size_t head = text.size() / 2;
+    size_t tail = head;
+    std::string cut;
+    do {
+        // The longer side loses its character next to the gap.
+        if (head >= text.size() - tail) {
+            if (head == 0) break;
+            do --head; while (head > 0 && inside(head));
+        } else {
+            do ++tail; while (inside(tail));
+        }
+        while (inside(tail)) ++tail;
+        while (head > 0 && inside(head)) --head;
+        cut = text.substr(0, head) + "\xE2\x80\xA6" + text.substr(tail);
+    } while (ImGui::CalcTextSize(cut.c_str()).x > width);
+    return cut;
 }
 
 void TextWrapAnywhere(const std::string& text, const ImVec4& colour) {
@@ -526,9 +556,13 @@ bool NumberField(const char* id, double* value, const NumberFieldOptions& o) {
     bool changed = false;
     ImGui::PushID(id);
     auto it = drafts.find(key);
-    double shown = it != drafts.end() ? it->second : *value;
+    const double now = std::isnan(*value) ? 0.0 : *value;
+    const bool empty = it == drafts.end() && std::isnan(*value);
+    // An empty field holds -0: drawn as nothing, and a 0 typed into it differs.
+    double shown = empty ? -0.0 : it != drafts.end() ? it->second : now;
     ImGui::SetNextItemWidth(o.width);
-    if (ImGui::InputDouble("##number", &shown, 0.0, 0.0, o.format)) drafts[key] = shown;
+    if (ImGui::InputDouble("##number", &shown, 0.0, 0.0, o.format, empty ? ImGuiInputTextFlags_DisplayEmptyRefVal : 0))
+        drafts[key] = shown;
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         if (auto d = drafts.find(key); d != drafts.end()) {
             const double v = clamp(d->second);
@@ -559,7 +593,7 @@ bool NumberField(const char* id, double* value, const NumberFieldOptions& o) {
             ImGui::SameLine(0.0f, 4.0f);
             if (SecondaryButton(label)) {
                 // Whole steps from the value, so 1.5 + 0.1 is 1.6, not 1.6000000000000001.
-                const double v = clamp(std::round((*value + sign * o.step) / o.step) * o.step);
+                const double v = clamp(std::round((now + sign * o.step) / o.step) * o.step);
                 if (v != *value) {
                     *value = v;
                     changed = true;
@@ -798,6 +832,43 @@ DialogResult ConfirmDialog(const char* title, const char* message, const char* c
     if (confirmed) result = DialogResult::Primary;
     ImGui::SameLine(0.0f, t.space_md);
     if (SecondaryButton("Cancel", true, nullptr, ButtonSize::Regular)) result = DialogResult::Secondary;
+    if (result == DialogResult::None && ImGui::IsKeyPressed(ImGuiKey_Escape)) result = DialogResult::Secondary;
+    if (result != DialogResult::None) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return result;
+}
+
+DialogResult ChoiceDialog(const char* title, const char* message, const char* primary_label,
+                          const char* danger_label, const char* secondary_label, const std::string& error) {
+    const Tokens& t = CurrentTokens();
+    ImGui::SetNextWindowPos(WorkCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(480.0f, 0.0f), ImVec2(640.0f, WorkSize().y * 0.9f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, t.rounding_card);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(t.space_xl, t.space_lg));
+    const bool open = ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleVar(2);
+    if (!open) return DialogResult::None;
+
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 600.0f);
+    ImGui::TextUnformatted(message);
+    if (!error.empty()) {
+        ImGui::Spacing();
+        StatusText(Status::Failed, error.c_str());
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    DialogResult result = DialogResult::None;
+    if (PrimaryButton(primary_label)) result = DialogResult::Primary;
+    ImGui::SameLine(0.0f, t.space_md);
+    if (DangerButton(danger_label, true, nullptr, ButtonSize::Regular)) result = DialogResult::Danger;
+    // The way back at the right edge, never over the two answers.
+    const float after_answers = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + t.space_md;
+    const float back_w = ButtonWidth(secondary_label, ButtonSize::Regular);
+    ImGui::SameLine(std::max(after_answers, ImGui::GetWindowContentRegionMax().x - back_w));
+    if (SecondaryButton(secondary_label, true, nullptr, ButtonSize::Regular)) result = DialogResult::Secondary;
     if (result == DialogResult::None && ImGui::IsKeyPressed(ImGuiKey_Escape)) result = DialogResult::Secondary;
     if (result != DialogResult::None) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();

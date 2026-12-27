@@ -1896,6 +1896,11 @@ public:
         // backward ops are self-contained recompute-forward + BPTT calls,
         // so nothing is retained between forward and backward.
         NeuralResourceEstimate estimate;
+        if (request.op == NeuralOp::Conv2dForward || request.op == NeuralOp::Conv2dBackward) {
+            estimate.workspace_bytes = conv2d_contract::ColumnWorkspaceFloats(
+                conv2d_contract::GeometryOf(request), request.op == NeuralOp::Conv2dBackward) * sizeof(float);
+            return estimate;
+        }
         const size_t f = sizeof(float);
         const bool is_lstm = request.op == NeuralOp::LstmForward ||
                              request.op == NeuralOp::LstmBackward;
@@ -2698,7 +2703,7 @@ private:
         const size_t y_elems = g.OutputElements();
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         const int chunk = conv2d_contract::Chunk(g);
-        float* cols = device_state_.Workspace(g.K * g.P * static_cast<size_t>(chunk), stream);
+        float* cols = device_state_.Workspace(conv2d_contract::ColumnWorkspaceFloats(g, false), stream);
         if (!cols) return Fail(BackendFallbackReason::NvidiaProviderWorkspaceExhausted, "conv2d column workspace");
         const float* x = static_cast<const float*>(buffers.inputs[0].handle);
         const float* wt = static_cast<const float*>(buffers.inputs[1].handle);
@@ -2745,9 +2750,9 @@ private:
         const auto& out = buffers.outputs;
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         const int chunk = conv2d_contract::Chunk(g);
-        const size_t cols_floats = g.K * g.P * static_cast<size_t>(chunk);
+        const size_t cols_floats = conv2d_contract::ColumnFloats(g);
         // Two column matrices: the recomputed im2col and its gradient.
-        float* work = device_state_.Workspace(2 * cols_floats, stream);
+        float* work = device_state_.Workspace(conv2d_contract::ColumnWorkspaceFloats(g, true), stream);
         if (!work) return Fail(BackendFallbackReason::NvidiaProviderWorkspaceExhausted, "conv2d column workspace");
         float* cols = work;
         float* dcols = work + cols_floats;

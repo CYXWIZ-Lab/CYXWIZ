@@ -341,6 +341,17 @@ int main() {
     gui::BringToFront("Never drawn");  // let go after a while, no harm
     for (int i = 0; i < 40; ++i) Frame();
     Check(Window(kDashboard)->DockTabIsVisible, "a request for a missing window changes nothing");
+    ImGui::DockBuilderDockWindow(kProperties, 0);  // folded to its title bar: a floating window only
+    for (int i = 0; i < 2; ++i) Frame();
+    ImGui::SetWindowCollapsed(Window(kProperties), true);
+    for (int i = 0; i < 2; ++i) Frame();
+    Check(Window(kProperties)->Collapsed, "a floating window folds");
+    gui::BringToFront(kProperties);
+    for (int i = 0; i < 2; ++i) Frame();
+    Check(!Window(kProperties)->Collapsed, "and unfolds when it is asked for");
+    Check(gui::FocusedWindowName() == kProperties, "with the focus: " + gui::FocusedWindowName());
+    ImGui::DockBuilderDockWindow(kProperties, kDockSpace);
+    for (int i = 0; i < 2; ++i) Frame();
 
     // Between sessions: outside at the end of one, outside at the start of
     // the next (also when its window overlaps the main window).
