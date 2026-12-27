@@ -264,7 +264,9 @@ graph** in the view puts one after the Data Input the training rows come
 from (a Test input on the Data Split is not it; when the training rows read
 several Data Inputs, add the node from the palette). Data passes through them
 unchanged, so Train trains as usual. When the graph has one, **Run** (and
-**Train > Evaluate**) uses its settings, and the view says so.
+**Train > Evaluate**) uses its settings, and the view says so. The example
+graph `examples/cyxgraph/time_to_event/time_to_event_cross_validation.cyxgraph`
+keeps its settings this way; its README gives the figures of a run.
 
 | Node | Settings (defaults) |
 | --- | --- |
