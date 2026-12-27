@@ -1,7 +1,9 @@
 // Checks the gradient tree learner (TOFIX274 slice 1) against slow reference searches written here:
 // the classic boosting tree (every threshold tried by partitioning the rows, squared error on residuals),
-// the second-order formulas, row subsets and column sampling; that rounding never picks a split; and it
-// prints the time of one large tree.
+// the second-order formulas, row subsets and column sampling; that splits equal up to rounding go to the
+// first one; that the classes trainer's trees are those trees on its residuals; and it prints the time
+// of one large tree.
+#include "../src/core/node_executors/gradient_boosting_trainer.h"
 #include "../src/core/node_executors/gradient_tree_learner.h"
 
 #include "cyxwiz/portable_random.h"
@@ -38,11 +40,6 @@ std::string Num(double value) {
     std::ostringstream out;
     out << std::setprecision(17) << value;
     return out.str();
-}
-
-bool Near(double found, double expected, double relative) {
-    return std::fabs(found - expected) <=
-           relative * std::max(std::fabs(found), std::fabs(expected));
 }
 
 // SplitMix64: a small generator whose numbers are the same with every compiler.
@@ -288,14 +285,15 @@ struct WalkState {
 };
 
 // Walks the learner's tree in depth-first order and checks every node against the reference applied to
-// the rows that reach it: its value, whether it splits, and its split. The learner counts gains within a
-// billionth of the rows' most possible gain as equal (the first split in feature, threshold order wins)
-// and a gain that small as none (a leaf); the reference compares exactly, as the old search did. So a
-// different split, or a leaf where the reference splits, is accepted only when the reference's own gains
-// say it is such a case (within twice that tolerance, which covers the rounding between the two ways of
-// summing), and it is printed and counted. Following the learner's own splits keeps the rest of the
-// tree checked below such a node. With none the walk proves the tree is node for node the reference
-// tree, numbering included.
+// the rows that reach it: its value (the same double: the sums run in the same order), whether it
+// splits, and its split. The learner counts gains within a billionth of the rows' most possible gain as
+// equal (the first split in feature, threshold order wins) and a gain that small as none (a leaf); the
+// reference compares exactly, as the old search did. So a different split, or a leaf where the
+// reference splits, is accepted only when the reference's own gains say it is such a case (within that
+// tolerance plus a hundredth of it for the rounding between the two ways of summing) and, for a split,
+// when the learner's is the earlier one; it is printed and counted. Following the learner's own splits
+// keeps the rest of the tree checked below such a node. With none the walk proves the tree is node for
+// node the reference tree, numbering included.
 void Walk(const Problem& p, const std::vector<Node>& nodes, int index,
           const std::vector<size_t>& rows, int depth, WalkState& state) {
     const std::string where = state.name + ": node " + std::to_string(index);
@@ -309,12 +307,12 @@ void Walk(const Problem& p, const std::vector<Node>& nodes, int index,
     const Node& node = nodes[static_cast<size_t>(index)];
 
     const double expected_value = ReferenceValue(p, rows);
-    Check(Near(node.value, expected_value, 1e-12),
+    Check(node.value == expected_value,
           where + ": expected value " + Num(expected_value) + ", found " + Num(node.value));
 
     Split best;
     if (!ReferenceStops(p, rows.size(), depth)) best = ReferenceBestSplit(p, rows);
-    const double tolerance = 2e-9 * ReferenceMostGain(p, rows);
+    const double tolerance = 1.01e-9 * ReferenceMostGain(p, rows);
     const bool reference_splits = best.valid && best.gain > 0.0;
     if (!reference_splits) {
         Check(node.is_leaf, where + " (" + std::to_string(rows.size()) +
@@ -353,6 +351,12 @@ void Walk(const Problem& p, const std::vector<Node>& nodes, int index,
                               Num(node.threshold) + " (gain " + Num(chosen.gain) +
                               "), further apart than the tolerance " + Num(tolerance));
         if (!equal_gain) return;
+        const bool earlier = feature < best.feature ||
+                             (feature == best.feature && node.threshold < best.threshold);
+        Check(earlier, where + ": expected the first of the equal splits in (feature, threshold) "
+                               "order, found feature " + std::to_string(feature) + " at " +
+                               Num(node.threshold) + ", which comes after feature " +
+                               std::to_string(best.feature) + " at " + Num(best.threshold));
         ++state.equal_gain_choices;
         std::cout << "  " << where << ": equal-gain choice, feature " << feature << " at "
                   << Num(node.threshold) << " instead of feature " << best.feature << " at "
@@ -605,7 +609,7 @@ void TestColumnSampling() {
           "column sampling: expected the seed to be unused at colsample 1, found different trees");
 }
 
-// 5. Rounding never picks a split.
+// 5. Splits that are equal up to rounding go to the first one, and rounding alone makes no split.
 void TestRoundingPicksNothing() {
     // Feature 1 is minus feature 0: it cuts every node into the same two groups, found from the other
     // end, so its sums are added in another order and its gains differ in the last places. Feature 0,
@@ -685,7 +689,84 @@ void TestRoundingPicksNothing() {
     }
 }
 
-// 6. Speed of one depth-3 tree on 100,000 rows x 20 features. Printed; only a far slower run fails.
+// 6. The classes trainer: each tree of a fitted model is the classic boosting tree on the residuals of
+// the model so far (g = p - y, h = 1), stored round by round and class by class.
+void TestTrainerTrees() {
+    const Table table = MakeTable(500, "ccr", 71);
+    const size_t class_count = 3;
+    std::vector<int> labels(table.size(), 0);
+    TestRandom random(171);
+    for (size_t row = 0; row < table.size(); ++row) {
+        const double score = table[row][0] - 0.5 * table[row][1] + 3.0 * (random.Unit() - 0.5);
+        labels[row] = score < -1.5 ? 0 : (score < 1.5 ? 1 : 2);
+    }
+    cyxwiz::GradientBoostingTrainingOptions options;
+    options.n_estimators = 4;
+    options.learning_rate = 0.3;
+    options.max_depth = 3;
+    options.min_samples_split = 4;
+    options.min_samples_leaf = 2;
+    const cyxwiz::GradientBoostingTrainer trainer(options);
+    const cyxwiz::GradientBoostingModel model =
+        trainer.Fit(table, labels, class_count, {"a", "b", "c"}, {"0", "1", "2"}, true);
+
+    Rules rules;
+    rules.max_depth = options.max_depth;
+    rules.min_samples_split = options.min_samples_split;
+    rules.min_samples_leaf = options.min_samples_leaf;
+    rules.allowed = AllFeatures(table);
+    const std::vector<double> h(table.size(), 1.0);
+    const auto& rounds = model.Trees();
+    Check(rounds.size() == 4 && model.InitialScores().size() == class_count,
+          "trainer: expected 4 rounds and 3 initial scores, found " + std::to_string(rounds.size()) +
+              " rounds and " + std::to_string(model.InitialScores().size()) + " scores");
+    if (model.InitialScores().size() != class_count) return;
+
+    std::vector<std::vector<double>> scores(table.size(), model.InitialScores());
+    std::vector<double> g(table.size(), 0.0);
+    size_t splits = 0;
+    for (size_t round = 0; round < rounds.size(); ++round) {
+        Check(rounds[round].size() == class_count,
+              "trainer: expected one tree per class in round " + std::to_string(round + 1) +
+                  ", found " + std::to_string(rounds[round].size()));
+        if (rounds[round].size() != class_count) return;
+        for (size_t cls = 0; cls < class_count; ++cls) {
+            for (size_t row = 0; row < table.size(); ++row) {
+                const double y = labels[row] == static_cast<int>(cls) ? 1.0 : 0.0;
+                g[row] = 1.0 / (1.0 + std::exp(-scores[row][cls])) - y;
+            }
+            const auto& tree = rounds[round][cls];
+            const std::string name = "trainer, round " + std::to_string(round + 1) + " class " +
+                                     std::to_string(cls);
+            total_tolerance_choices +=
+                CheckTree(name, Problem{table, g, h, rules}, tree, AllRows(table));
+            if (!UsedFeatures(tree).empty()) ++splits;
+            for (size_t row = 0; row < table.size(); ++row) {
+                scores[row][cls] += model.LearningRate() * tree.PredictValue(table[row]);
+            }
+        }
+    }
+    Check(splits == rounds.size() * class_count,
+          "trainer: expected every tree to split, found " + std::to_string(splits) + " of " +
+              std::to_string(rounds.size() * class_count));
+
+    // A sum of exactly 0 gives the value +0, as the old mean of the residuals did (not -0, which a
+    // saved model would write differently).
+    const Table four = {{0.0}, {1.0}, {2.0}, {3.0}};
+    const std::vector<double> balanced = {0.5, -0.5, 0.5, -0.5};
+    const std::vector<double> ones(four.size(), 1.0);
+    cyxwiz::GradientTreeOptions root_only;
+    root_only.max_depth = 0;
+    const auto leaf = cyxwiz::GradientTreeLearner(four).Fit(balanced, ones, root_only);
+    Check(leaf.Nodes().size() == 1 && leaf.Nodes().front().value == 0.0 &&
+              !std::signbit(leaf.Nodes().front().value),
+          "zero sum: expected one leaf of value +0, found " + std::to_string(leaf.Nodes().size()) +
+              " node(s), the first " + Num(leaf.Nodes().empty() ? 0.0 : leaf.Nodes().front().value) +
+              (!leaf.Nodes().empty() && std::signbit(leaf.Nodes().front().value) ? " (negative zero)"
+                                                                                   : ""));
+}
+
+// 7. Speed of one depth-3 tree on 100,000 rows x 20 features. Printed; only a far slower run fails.
 void TestSpeed() {
     const Table table = MakeTable(100000, std::string(20, 'c'), 51);
     const std::vector<double> g = MakeGradients(table, 151);
@@ -719,6 +800,7 @@ int main() {
     TestRowsSubset();
     TestColumnSampling();
     TestRoundingPicksNothing();
+    TestTrainerTrees();
     TestSpeed();
     std::cout << "nodes the gain tolerance settled in all reference comparisons: "
               << total_tolerance_choices

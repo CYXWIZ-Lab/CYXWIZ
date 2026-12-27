@@ -14,22 +14,26 @@ namespace cyxwiz {
 
 namespace {
 
-// A gain counts only above this share of the most the node's rows could gain at all (each row in a leaf
-// of its own: the sum of g^2 / (h + l2)). Below it a gain is rounding, not signal: a node whose rows all
-// carry the same g "gains" a few units in the last place however it is cut, and two features that cut a
-// node into the same two groups differ only in the order their sums were added. So a node splits only on
-// a gain above this floor, and a later candidate replaces the best so far only when it is better by more
-// than the floor: equal splits go to the first in (feature, threshold) order with every compiler.
+// A gain counts only above this share of the node's sum of g^2 / (h + l2), the most its rows could gain
+// if each had a leaf of its own. Two features that cut a node into the same two groups give gains that
+// differ only in the order their sums were added, and a node whose rows all carry the same g "gains" a
+// few units in the last place however it is cut. So a later candidate replaces the best so far only
+// when it is better by more than this floor, and a node splits only on a gain above it: splits that are
+// equal up to rounding go to the first in (feature, threshold) order with every compiler, and a gain
+// this small is no split. The floor is far above the rounding of these sums (at worst about rows x
+// 1e-16 of the same scale) and far below a gain that moves a prediction. It is measured against g as it
+// is, not g about its mean, so a node whose g differ by less than about 3e-5 of their size is a leaf.
 constexpr double kGainTolerance = 1e-9;
 
 // Grows one tree depth first, numbering nodes as the model stores them: a node, its whole left subtree,
 // then its right subtree.
 //
-// Invariant: a node owns the same slot range [begin, end) in every row list. In `order_` that range holds
-// the node's rows in the node's row order (the caller's order at the root, kept by stable partitions), and
-// in `by_feature_[slot]` the same rows sorted by that feature's value with NaN last. Splitting a node
-// stably partitions the range of every list, so each child again owns one contiguous range and nothing is
-// sorted again: a node costs its rows x the tree's features.
+// Invariant: a node that may split owns the same slot range [begin, end) in every row list. In `order_`
+// that range holds the node's rows in the node's row order (the caller's order at the root, kept by
+// stable partitions), and in `by_feature_[slot]` the same rows sorted by that feature's value with NaN
+// last. Splitting a node stably partitions the range of every list, so each child again owns one
+// contiguous range and nothing is sorted again: a node costs its rows x the tree's features. (A node at
+// the depth limit owns its range of `order_` only.)
 class TreeGrower {
 public:
     TreeGrower(const std::vector<std::vector<double>>& features,
@@ -82,7 +86,8 @@ int TreeGrower::GrowNode(size_t begin, size_t end, int depth) {
     const size_t count = end - begin;
 
     // G and H in the node's row order: with h = 1 the value is then the very double the old mean of the
-    // residuals gave, since g = -residual and the sums run in the same order.
+    // residuals gave, since g = -residual and the sums run in the same order (0 - G, not -G: a sum of
+    // exactly 0 stays +0, as the old sum of the residuals was).
     double sum_g = 0.0;
     double sum_h = 0.0;
     double most_gain = 0.0;  // every row in a leaf of its own (see kGainTolerance)
@@ -98,7 +103,7 @@ int TreeGrower::GrowNode(size_t begin, size_t end, int depth) {
     const double denominator = sum_h + options_.l2;
 
     GradientBoostingRegressionNode node;
-    node.value = denominator > 0.0 ? -sum_g / denominator : 0.0;
+    node.value = denominator > 0.0 ? (0.0 - sum_g) / denominator : 0.0;
     const int node_index = static_cast<int>(nodes_.size());
     nodes_.push_back(node);
 
@@ -117,15 +122,18 @@ int TreeGrower::GrowNode(size_t begin, size_t end, int depth) {
         return node_index;
     }
 
-    // The split feature's list holds the left rows first, so mark them there, then partition every list.
+    // The split feature's list holds the left rows first, so mark them there, then partition the lists.
+    // Children at the depth limit are leaves: they read their rows for their value and no sorted list.
     const size_t middle = begin + split.left_count;
     const auto& split_rows = by_feature_[split.slot];
     for (size_t i = begin; i < end; ++i) {
         goes_left_[split_rows[i]] = static_cast<uint8_t>(i < middle);
     }
     Partition(order_, begin, end);
-    for (auto& list : by_feature_) {
-        Partition(list, begin, end);
+    if (depth + 1 < options_.max_depth) {
+        for (auto& list : by_feature_) {
+            Partition(list, begin, end);
+        }
     }
 
     const int left_child = GrowNode(begin, middle, depth + 1);
