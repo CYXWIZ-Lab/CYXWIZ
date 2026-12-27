@@ -2,6 +2,8 @@
 #include "gradient_tree_learner.h"
 #include "seed_mix.h"
 
+#include "../cox_model.h"
+
 #include "cyxwiz/portable_random.h"
 
 #include <algorithm>
@@ -10,6 +12,7 @@
 #include <numeric>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace cyxwiz {
@@ -63,14 +66,33 @@ void CheckFitInput(const std::vector<std::vector<double>>& features,
     }
 }
 
+// What an objective gives the round loop besides its gradients.
+struct RoundRules {
+    double min_child_weight;  // the least sum of h in a leaf; 0 = no limit (min_samples_leaf is it when h = 1)
+    const char* advice;       // the settings to change when the scores run away, in the words of the node's fields
+};
+
+// Classes and numbers: h is 1 for each row.
+constexpr RoundRules kEveryRowWeighsOne{0.0, "raise L2 on leaves or lower Learning rate"};
+
+// Ends the fit when a value of the round is no longer a finite number.
+void CheckFinite(double value, int round_index, const RoundRules& rules) {
+    if (!std::isfinite(value)) {
+        throw std::runtime_error(
+            "GradientBoosting: the scores ran away in round " + std::to_string(round_index + 1) +
+            " (a value is no longer a finite number); " + rules.advice);
+    }
+}
+
 // The round loop of every objective. `initial_scores` holds each score column's start (its size is the
-// trees per round); gradient_of(column, scores, g) writes every row's g for one column at the current
-// scores. h = 1 with l2 = 0, both shares 1 gives the classic boosting trees (mean residual leaves,
-// squared-error splits) that saved models hold.
+// trees per round); gradient_of(column, scores, g, h) writes every row's g for one column at the current
+// scores, and every row's h unless it stays the 1 it holds at the start. h = 1 with l2 = 0, both shares 1
+// gives the classic boosting trees (mean residual leaves, squared-error splits) that saved models hold.
 template <typename GradientOf>
 Rounds BoostRounds(const std::vector<std::vector<double>>& features,
                    const std::vector<double>& initial_scores,
                    const GradientBoostingTrainingOptions& options,
+                   const RoundRules& rules,
                    GradientOf&& gradient_of) {
     const size_t row_count = features.size();
     const size_t width = initial_scores.size();
@@ -82,10 +104,11 @@ Rounds BoostRounds(const std::vector<std::vector<double>>& features,
     tree_options.max_depth = options.max_depth;
     tree_options.min_samples_split = options.min_samples_split;
     tree_options.min_samples_leaf = options.min_samples_leaf;
+    tree_options.min_child_weight = rules.min_child_weight;
     tree_options.l2 = options.l2;
     tree_options.colsample = options.colsample;
     std::vector<double> gradients(row_count, 0.0);
-    const std::vector<double> hessians(row_count, 1.0);
+    std::vector<double> hessians(row_count, 1.0);
 
     // Below 1 each round learns from a draw of the rows; at 1 the learner takes every row (no list).
     const bool draw_rows = options.subsample < 1.0;
@@ -110,7 +133,11 @@ Rounds BoostRounds(const std::vector<std::vector<double>>& features,
         std::vector<GradientBoostingRegressionTree> round_trees;
         round_trees.reserve(width);
         for (size_t column = 0; column < width; ++column) {
-            gradient_of(column, scores, gradients);
+            gradient_of(column, scores, gradients, hessians);
+            for (size_t row = 0; row < row_count; ++row) {
+                CheckFinite(gradients[row], round_index, rules);
+                CheckFinite(hessians[row], round_index, rules);
+            }
             // Each tree's columns: from the round's seed and its column (a class), so the trees of
             // one round draw different features.
             const uint64_t column_seed =
@@ -119,6 +146,7 @@ Rounds BoostRounds(const std::vector<std::vector<double>>& features,
             for (size_t row = 0; row < row_count; ++row) {
                 scores[row][column] +=
                     options.learning_rate * tree.PredictValue(features[row]);
+                CheckFinite(scores[row][column], round_index, rules);
             }
             round_trees.push_back(std::move(tree));
         }
@@ -165,8 +193,8 @@ GradientBoostingModel GradientBoostingTrainer::Fit(
 
     // Log loss on a sigmoid, one against the rest: g = p - y.
     Rounds trees = BoostRounds(
-        features, initial_scores, options_,
-        [&labels](size_t cls, const Scores& scores, std::vector<double>& g) {
+        features, initial_scores, options_, kEveryRowWeighsOne,
+        [&labels](size_t cls, const Scores& scores, std::vector<double>& g, std::vector<double>&) {
             for (size_t row = 0; row < g.size(); ++row) {
                 const double y =
                     labels[row] == static_cast<int>(cls) ? 1.0 : 0.0;
@@ -201,8 +229,8 @@ GradientBoostingModel GradientBoostingTrainer::FitNumbers(
 
     // Squared error: g = score - y, so -G / H is the mean residual of a leaf's rows.
     Rounds trees = BoostRounds(
-        features, initial_scores, options_,
-        [&targets](size_t, const Scores& scores, std::vector<double>& g) {
+        features, initial_scores, options_, kEveryRowWeighsOne,
+        [&targets](size_t, const Scores& scores, std::vector<double>& g, std::vector<double>&) {
             for (size_t row = 0; row < g.size(); ++row) {
                 g[row] = scores[row][0] - targets[row];
             }
@@ -210,6 +238,57 @@ GradientBoostingModel GradientBoostingTrainer::FitNumbers(
 
     GradientBoostingModel model;
     model.SetObjective(GradientBoostingObjective::Numbers);
+    model.SetInitialScores(std::move(initial_scores));
+    model.SetTrees(std::move(trees));
+    model.SetLearningRate(options_.learning_rate);
+    model.SetFeatureNames(feature_names);
+    return model;
+}
+
+GradientBoostingModel GradientBoostingTrainer::FitTimeToEvent(
+    const std::vector<std::vector<double>>& features,
+    const std::vector<double>& times,
+    const std::vector<double>& events,
+    const std::vector<std::string>& feature_names) const {
+    CheckFitInput(features, times.size(), options_);
+    if (events.size() != times.size()) {
+        throw std::runtime_error("GradientBoosting: one time and one event a row are needed");
+    }
+    if (!(options_.min_child_weight >= 0.0)) {
+        throw std::runtime_error("GradientBoosting: min_child_weight must be >= 0");
+    }
+    bool any_event = false;
+    for (size_t row = 0; row < times.size(); ++row) {
+        if (!(times[row] > 0.0) || !std::isfinite(times[row])) {
+            throw std::runtime_error("GradientBoosting: every time must be a number above 0");
+        }
+        if (events[row] != 0.0 && events[row] != 1.0) {
+            throw std::runtime_error("GradientBoosting: every event must be 0 or 1");
+        }
+        any_event = any_event || events[row] == 1.0;
+    }
+    if (!any_event) {
+        throw std::runtime_error("GradientBoosting: the rows hold no event (1)");
+    }
+
+    // A constant added to every risk changes no gradient, so the risks start at 0. The rows are sorted by
+    // time once, for every round.
+    std::vector<double> initial_scores = {0.0};
+    const CoxRowGradients cox(times, events);
+    std::vector<double> margins(times.size());
+    Rounds trees = BoostRounds(
+        features, initial_scores, options_,
+        RoundRules{options_.min_child_weight,
+                   "raise Min leaf weight or L2 on leaves, or lower Learning rate"},
+        [&cox, &margins](size_t, const Scores& scores, std::vector<double>& g, std::vector<double>& h) {
+            for (size_t row = 0; row < margins.size(); ++row) {
+                margins[row] = scores[row][0];
+            }
+            cox.At(margins, g, h);
+        });
+
+    GradientBoostingModel model;
+    model.SetObjective(GradientBoostingObjective::TimeToEvent);
     model.SetInitialScores(std::move(initial_scores));
     model.SetTrees(std::move(trees));
     model.SetLearningRate(options_.learning_rate);

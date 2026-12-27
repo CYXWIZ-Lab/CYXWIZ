@@ -187,7 +187,7 @@ default with *(default)*.
 | Message | What to do |
 | --- | --- |
 | A decision boundary needs a fitted classifier | Link the Plot to a classifier's **Model** output, not its **Predictions**. |
-| ... predicts numbers, not classes | An **SVM Regressor**, or **Gradient Boosting** with **Objective** Numbers, has no classes to draw. |
+| ... predicts numbers, not classes | An **SVM Regressor**, or **Gradient Boosting** with **Objective** Numbers or Time to event, has no classes to draw. |
 | Decision boundary not available for this model | The reason follows. Images: two pixels say nothing about how a model tells images apart; link a layer into a **Projector**. A network that is a regressor, reads sequences, has several inputs, learns a metric or reads sparse rows has no grid of two columns to draw. |
 | No test rows: link the Model output into a Classic Model Predictor | Add one with its **Data** input on other rows, then **Refresh**. |
 | Not trained yet | A network: click **Train** in the banner (or the canvas toolbar). |

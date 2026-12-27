@@ -4,6 +4,7 @@
 #include "../core/image_cv_steps.h"
 #include "properties_parameter_rules.h"
 #include "../core/normalize_statistics.h"
+#include "../core/parameter_visibility.h"
 #include "../core/speaker_layers.h"
 #include <algorithm>
 #include <cmath>
@@ -105,6 +106,11 @@ bool ShouldHideGenericParameter(
     const MLNode& node,
     const cyxwiz::ParameterDefinition& param) {
     const NodeType type = node.type;
+    // A field that follows another (parameter_visibility.h).
+    if (!cyxwiz::ParameterShownFor(type, param.name, node.parameters)) {
+        return true;
+    }
+
     if (IsInternalParameterName(param.name)) {
         return true;
     }

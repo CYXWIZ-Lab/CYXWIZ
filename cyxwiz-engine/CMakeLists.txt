@@ -447,6 +447,7 @@ set(ENGINE_SOURCES
     src/core/node_executors/gradient_tree_learner.cpp        # TOFIX274 gradient trees on (g, h)
     src/core/node_executors/tree_model_predictor_operator.cpp # Tool-to-Node Band 1
     src/core/node_executors/part_scores.cpp                  # TOFIX274 score of each part, outcome line
+    src/core/node_executors/time_to_event_step.cpp           # TOFIX274 what the Cox Model and boosting on times share
     src/core/node_executors/signal_processing_operators.cpp  # Tool-to-Node Band 1
     src/core/node_executors/regression_operators.cpp         # Tool-to-Node Band 1
     src/core/node_executors/hypothesis_test_operator.cpp
@@ -2887,6 +2888,34 @@ set_target_properties(test_gradient_tree_learner PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME gradient_tree_learner COMMAND test_gradient_tree_learner)
+
+# ===== Oracle: Gradient Boosting's time-to-event objective (TOFIX274 274.2b2) =====
+# CoxRowGradients against PyTorch and GradientBoostingTrainer::FitTimeToEvent
+# against xgboost's survival:cox (fixtures/gradient_boosting_time_to_event.json,
+# reference/generate_gradient_boosting_time_to_event_fixtures.py). Plain C++ on
+# the host: no Engine or backend library is linked. Registered with the oracle
+# tests below.
+add_executable(test_gradient_boosting_time_to_event
+    tests/test_gradient_boosting_time_to_event.cpp
+    src/core/cox_model.cpp
+    src/core/concordance_index.cpp
+    src/core/node_executors/gradient_boosting_model.cpp
+    src/core/node_executors/gradient_boosting_trainer.cpp
+    src/core/node_executors/gradient_tree_learner.cpp
+)
+target_include_directories(test_gradient_boosting_time_to_event PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(test_gradient_boosting_time_to_event PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(test_gradient_boosting_time_to_event PRIVATE
+    CYXWIZ_GRADIENT_BOOSTING_TIME_TO_EVENT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/gradient_boosting_time_to_event.json")
+if(WIN32)
+    target_compile_definitions(test_gradient_boosting_time_to_event PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_gradient_boosting_time_to_event PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
 
 # ===== Test: Decision boundary of the classic models (TOFIX134 decision boundary S1) =====
 add_executable(test_decision_boundary_source
@@ -7962,6 +7991,7 @@ add_executable(test_computation_truth_classic_ml
     src/core/node_executors/gradient_boosting_trainer.cpp
     src/core/node_executors/gradient_tree_learner.cpp
     src/core/node_executors/gradient_boosting_model.cpp
+    src/core/cox_model.cpp    # the trainer's time-to-event gradients
 )
 target_include_directories(test_computation_truth_classic_ml PRIVATE
     ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
@@ -10646,6 +10676,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_cross_validation_cox_model
     test_cross_validation_all_rows
     test_combine_predictions
+    test_gradient_boosting_time_to_event
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping
@@ -10751,6 +10782,7 @@ set(CYXWIZ_ORACLE_TESTS
 # entry, labelled cpu and host.
 set(CYXWIZ_ORACLE_HOST_TESTS
     test_computation_truth_text
+    test_gradient_boosting_time_to_event
     test_grouped_split
     test_computation_truth_utilities
     test_computation_truth_vec_normalize

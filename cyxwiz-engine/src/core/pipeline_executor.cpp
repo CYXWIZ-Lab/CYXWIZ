@@ -46,6 +46,7 @@
 #include "node_executors/pipeline_operator_factory.h"
 #include "node_executors/word_embeddings_operator.h"
 #include "preprocessing_state.h"
+#include "parameter_visibility.h"
 #include "pipeline_runtime_capabilities.h"
 #include "sequence_vocabulary.h"
 #include "token_lengths.h"
@@ -2152,6 +2153,7 @@ std::string NormalizeBinningMethod(const std::string& value) {
 
 const char* MissingRequiredParameter(
     const std::string& node_type,
+    const std::optional<gui::NodeType>& type,
     const std::map<std::string, std::string>& parameters,
     const std::vector<const char*>& required_parameters) {
     if (node_type == "DataInput") {
@@ -2186,6 +2188,10 @@ const char* MissingRequiredParameter(
     }
 
     for (const char* parameter : required_parameters) {
+        // One Properties does not show for these settings is not read.
+        if (type && !ParameterShownFor(*type, parameter, parameters)) {
+            continue;
+        }
         if (!HasNonEmptyParameter(parameters, parameter)) {
             return parameter;
         }
@@ -3888,7 +3894,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
         }
 
         if (const char* missing_parameter =
-                MissingRequiredParameter(node.type, node.parameters,
+                MissingRequiredParameter(node.type, node.runtime_type, node.parameters,
                                          runtime_support.required_parameters);
             missing_parameter != nullptr) {
             Error() = errors::FormatError(

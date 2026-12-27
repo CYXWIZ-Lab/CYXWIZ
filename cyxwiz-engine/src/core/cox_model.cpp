@@ -427,6 +427,54 @@ std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& 
     return risk;
 }
 
+CoxRowGradients::CoxRowGradients(const std::vector<double>& times, const std::vector<double>& events)
+    : order_(times.size()), events_(events) {
+    std::iota(order_.begin(), order_.end(), size_t{0});
+    std::stable_sort(order_.begin(), order_.end(), [&](size_t a, size_t b) { return times[a] < times[b]; });
+    for (size_t i = 0; i < order_.size(); ++i) {
+        if (i == 0 || times[order_[i]] != times[order_[i - 1]]) times_.push_back({i, i, 0.0});
+        times_.back().end = i + 1;
+        if (events_[order_[i]] != 0.0) times_.back().events += 1.0;
+    }
+}
+
+void CoxRowGradients::At(const std::vector<double>& margins, std::vector<double>& g, std::vector<double>& h) const {
+    const size_t n = order_.size();
+    g.assign(n, 0.0);
+    h.assign(n, 0.0);
+    double shift = -INFINITY;
+    for (const double margin : margins) shift = (std::max)(shift, margin);
+    std::vector<double> w(n);
+    for (size_t row = 0; row < n; ++row) w[row] = std::exp(margins[row] - shift);
+
+    // Each time's risk set: its own rows and every later one, summed from the
+    // latest time back.
+    std::vector<double> at_risk(times_.size());
+    double sum = 0.0;
+    for (size_t k = times_.size(); k-- > 0;) {
+        for (size_t i = times_[k].begin; i < times_[k].end; ++i) sum += w[order_[i]];
+        at_risk[k] = sum;
+    }
+
+    // R and Q grow with each event time; a row reads them at its own time.
+    double r = 0.0, q = 0.0;
+    for (size_t k = 0; k < times_.size(); ++k) {
+        if (times_[k].events > 0.0) {
+            r += times_[k].events / at_risk[k];
+            q += times_[k].events / (at_risk[k] * at_risk[k]);
+        }
+        for (size_t i = times_[k].begin; i < times_[k].end; ++i) {
+            const size_t row = order_[i];
+            const double first = w[row] * r;
+            const double second = first - w[row] * w[row] * q;
+            g[row] = first - events_[row];
+            // Rounding can leave a hair below 0; a value that is not a number
+            // stays one, for the caller to see.
+            h[row] = second < 0.0 ? 0.0 : second;
+        }
+    }
+}
+
 std::string CoxIterations(int n) { return std::to_string(n) + (n == 1 ? " iteration" : " iterations"); }
 
 namespace {

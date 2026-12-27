@@ -2,9 +2,9 @@
 // the node contract inventory (every node's pins, settings, status and
 // support, the same document test_node_contract_gates writes) with, on each
 // node, the facts the inventory leaves out: the palette placement, the words
-// shown for each choice, the keywords, how a node that is not in the palette
-// is made, and the Node Documentation tooltip text (usage, setting notes and
-// tips).
+// shown for each choice, the settings that follow another one, the keywords,
+// how a node that is not in the palette is made, and the Node Documentation
+// tooltip text (usage, setting notes and tips).
 //
 //   tool_node_reference_dump --out <file.json>
 //
@@ -16,6 +16,7 @@
 
 #include "../src/core/node_metadata_registry.h"
 #include "../src/core/node_palette.h"
+#include "../src/core/parameter_visibility.h"
 #include "../src/core/user_folders.h"
 #include "../src/gui/node_documentation.h"
 
@@ -61,6 +62,16 @@ Json ReferenceJson(const cyxwiz::NodeMetadata& metadata) {
             choice_labels[parameter.name] = parameter.enum_labels;
         }
     }
+    // A rule without a label says when the setting is shown, one with a label
+    // what it is then called.
+    Json follow_rules = Json::array();
+    for (const auto& rule : cyxwiz::ParameterFollowRules()) {
+        if (rule.type != metadata.type) continue;
+        follow_rules.push_back({{"parameter", rule.parameter},
+                                {"follows", rule.follows},
+                                {"values", rule.values},
+                                {"label", rule.label ? rule.label : ""}});
+    }
     Json legacy = nullptr;
     if (const auto* doc =
             gui::NodeDocumentationManager::Instance().GetDocumentation(metadata.type)) {
@@ -83,6 +94,7 @@ Json ReferenceJson(const cyxwiz::NodeMetadata& metadata) {
                          {"group", placement.advanced_group},
                          {"why", placement.why}}},
             {"choice_labels", choice_labels},
+            {"follow_rules", follow_rules},
             {"node_documentation", legacy}};
 }
 

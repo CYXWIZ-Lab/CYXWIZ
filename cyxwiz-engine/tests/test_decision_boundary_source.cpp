@@ -434,6 +434,16 @@ int main() {
         boosted_numbers.fit_rows = moons_train;
         Check(Has(PrepareDecisionBoundary(spec, boosted_numbers, settings).problem, "predicts numbers, not classes"),
               "a numbers boosting model");
+        // And with time to event: its risk is a number too.
+        boosted.SetObjective(GradientBoostingObjective::TimeToEvent);
+        const fs::path timed_path = tmp / "boosted_time_to_event.json";
+        Check(SaveGradientBoostingModelArtifact(boosted, timed_path.string(), &error), "save boosted time to event: " + error);
+        BoundarySource boosted_timed;
+        boosted_timed.model_path = timed_path.string();
+        boosted_timed.model_node = "Gradient Boosting";
+        boosted_timed.fit_rows = moons_train;
+        Check(Has(PrepareDecisionBoundary(spec, boosted_timed, settings).problem, "predicts numbers, not classes"),
+              "a time-to-event boosting model");
         BoundarySource wrong_rows;
         wrong_rows.model_path = (tmp / "nb.json").string();
         wrong_rows.model_node = "Naive Bayes";

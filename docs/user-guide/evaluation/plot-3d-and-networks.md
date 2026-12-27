@@ -97,8 +97,8 @@ under the name) and **Label** (colours the boxes).
    model** steps through them (`<` and `>`, or type a number). It sets the
    `tree = N` row filter, so **Rows** shows it, and it is saved with the
    plot. Gradient Boosting has one tree per class each round ("Round 2 ·
-   single"); with **Objective** Numbers it has one tree each round and no
-   class ("Round 2").
+   single"); with **Objective** Numbers or Time to event it has one tree
+   each round and no class ("Round 2").
 
 The trainer saves the model in the project's `artifacts/tree_model/`
 folder unless the node's **Save model path** names a file.

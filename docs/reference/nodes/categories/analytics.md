@@ -38,7 +38,7 @@ The **Analytics** group of the node palette has 62 nodes: 60 run, 2 cannot run y
 | [Distribution Fitter](../analytics/distribution-fitter.md) | Can't run yet | Fit Probability Distribution. |
 | [Feature Importance](../analytics/feature-importance.md) | Can't run yet | Feature importance analysis. |
 | [GMM Clustering](../analytics/gmm-clustering.md) | Runs | Assign rows using a Gaussian mixture model. |
-| [Gradient Boosting](../analytics/gradient-boosting.md) | Runs | Gradient Boosted Trees that learn a class or a number. |
+| [Gradient Boosting](../analytics/gradient-boosting.md) | Runs | Gradient Boosted Trees that learn a class, a number or a time to event. |
 | [Hierarchical Clustering](../analytics/hierarchical-clustering.md) | Runs | Assign rows using agglomerative clustering. |
 | [Hypothesis Test](../analytics/hypothesis-test.md) | Runs | Statistical hypothesis test. |
 | [K-Means](../analytics/k-means.md) | Runs | Assign rows to K-Means clusters. |

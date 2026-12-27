@@ -214,6 +214,42 @@ void TestGradientBoostingObjective(const std::filesystem::path& root) {
           "the refusal names the objective: " + error);
 }
 
+// The objective time to event (TOFIX274 274.2b2): one tree a round and a risk
+// per row survive save and load, and a file whose rounds hold two trees is
+// refused, as a numbers one is.
+void TestGradientBoostingTimeToEvent(const std::filesystem::path& root) {
+    cyxwiz::GradientBoostingTrainingOptions options;
+    options.n_estimators = 12;
+    options.learning_rate = 0.3;
+    options.max_depth = 2;
+    const auto features = Features();
+    const std::vector<double> times = {9.0, 8.0, 7.0, 6.0, 4.0, 3.0, 2.0, 1.0};
+    const std::vector<double> events = {0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0};
+    const auto model = cyxwiz::GradientBoostingTrainer(options).FitTimeToEvent(features, times, events, FeatureNames());
+
+    const auto path = root / "gradient_boosting_time_to_event.cyx-tree.json";
+    std::string error;
+    Check(cyxwiz::SaveGradientBoostingModelArtifact(model, path.string(), &error), error);
+    auto document = ReadJson(path);
+    Check(document.at("model").at("objective") == "time_to_event", "a time-to-event model saves its objective");
+    cyxwiz::GradientBoostingModel loaded;
+    Check(cyxwiz::LoadGradientBoostingModelArtifact(path.string(), loaded, &error), error);
+    Check(loaded.Objective() == cyxwiz::GradientBoostingObjective::TimeToEvent && loaded.Trees().size() == 12 &&
+              loaded.ClassLabels().empty(),
+          "the time-to-event objective and its rounds survive the round trip");
+    Check(loaded.PredictNumbers(features) == model.PredictNumbers(features),
+          "a time-to-event model's risks survive the round trip");
+
+    auto& first_round = document["model"]["trees"][0];
+    first_round.push_back(nlohmann::json(first_round[0]));
+    WriteJson(path, document);
+    cyxwiz::GradientBoostingModel two_trees;
+    error.clear();
+    Check(!cyxwiz::LoadGradientBoostingModelArtifact(path.string(), two_trees, &error) &&
+              error.find("time_to_event") != std::string::npos && error.find("one tree a round") != std::string::npos,
+          "a time-to-event file with two trees a round is refused: " + error);
+}
+
 } // namespace
 
 int main() {
@@ -226,6 +262,7 @@ int main() {
     TestRandomForestRoundTrip(root);
     TestGradientBoostingRoundTrip(root);
     TestGradientBoostingObjective(root);
+    TestGradientBoostingTimeToEvent(root);
 
     std::filesystem::remove_all(root);
     std::cout << "Tree model artifact round-trip passed\n";

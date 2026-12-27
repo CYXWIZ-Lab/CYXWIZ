@@ -11,9 +11,11 @@
 #include "pipeline_runtime_capabilities.h"
 #include "training_parameter_contract.h"
 #include "simulation_runtime_capabilities.h"
+#include "node_executors/gradient_boosting_trainer.h"
 #include "../gui/icons.h"
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -25,6 +27,13 @@
 namespace cyxwiz {
 
 namespace {
+
+// A default the code that reads it owns, as Properties writes a number ("1", "0.5").
+std::string DefaultNumber(double value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.6g", value);
+    return text;
+}
 
 NodeCategory ParseTemplateCategory(const std::string& category_name) {
     if (category_name == "I/O" || category_name == "Data Sources") return NodeCategory::DataSources;
@@ -791,7 +800,7 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
     apply_workflow_lane_guidance(
         NodeType::GradientBoostingClassifier,
         "classic_ml",
-        "Table-path boosted classical ML trees for a class or a number from numeric tabular features.");
+        "Table-path boosted classical ML trees for a class, a number or a time to event from numeric tabular features.");
     apply_workflow_lane_guidance(
         NodeType::NaiveBayesClassifier,
         "classic_ml",
@@ -2522,28 +2531,41 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"seed", "int", "42", "Random seed", {}, "0-2147483647"}},
         NodeImplementationStatus::Implemented});
 
-    // Objective classes or numbers, and the Trees options (TOFIX274 274.2b1).
+    // Objective classes, numbers or time to event, and the Trees options
+    // (TOFIX274 274.2b1, 274.2b2). Which settings follow the objective is in
+    // parameter_visibility.cpp.
+    ParameterDefinition boosting_objective{"objective", "enum", "classes",
+        "What the trees learn. Classes: a class label, as before. Numbers: a number. Time to event: a time column and "
+        "an event column (1 = the event happened, 0 = censored); the trees learn each row's risk, higher = the event "
+        "sooner, as the Cox Model's.",
+        {"classes", "numbers", "time_to_event"}, "", "Objective", "Model"};
+    boosting_objective.enum_labels = {"classes", "numbers", "time to event"};
     RegisterNode({NodeType::GradientBoostingClassifier, NodeCategory::Analytics, "Gradient Boosting", ICON_FA_CHART_LINE,
-        {"gradient", "boosting", "classifier", "regression", "trees", "classic ml"}, 0, false,
-        "Gradient Boosted Trees that learn a class or a number",
+        {"gradient", "boosting", "classifier", "regression", "trees", "time to event", "survival", "censored", "risk",
+         "classic ml"}, 0, false,
+        "Gradient Boosted Trees that learn a class, a number or a time to event",
         "Fits boosted regression trees: with the objective Classes one tree per class each round, one against the "
         "rest, and the class with the largest score is the prediction; with Numbers one tree each round on the "
-        "squared error, and the prediction is a number. It learns from the Train rows when a Data Split marked them "
+        "squared error, and the prediction is a number; with Time to event one tree each round on the Cox partial "
+        "likelihood (Breslow ties, as xgboost's survival:cox), and the prediction is the row's risk, higher = the "
+        "event sooner. It learns from the Train rows when a Data Split marked them "
         "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
-        "(Classes) or the RMSE (Numbers) of the Train rows and of the Validation and Test rows, and the number of "
-        "rounds.", "",
-        {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
-        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class (Classes) or a Float64 number (Numbers)"},
+        "(Classes), the RMSE (Numbers) or the C-index (Time to event) of the Train rows and of the Validation and "
+        "Test rows, and the number of rounds.", "",
+        {{"Data", PinType::Dataset, true, "Input table with the features and the target column (Time to event: the time and the event column)"}},
+        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class (Classes), a Float64 number (Numbers) or the Float64 risk (Time to event)"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
-        {{"objective", "enum", "classes", "What the trees learn. Classes: a class label, as before. Numbers: a number.", {"classes", "numbers"}, "", "Objective", "Model"},
-         {"target_col", "string", "", "The column to learn: a class label (classes) or a number (numbers)", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated number columns; empty uses every number column except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
+        {boosting_objective,
+         {"target_col", "string", "", "The column to learn: a class label (classes), a number (numbers) or the time (time to event).", {}, "", "Target column", "Columns", true},
+         {"event_column", "string", "", "1 = the event happened at that time, 0 = censored (no event yet when follow-up ended). Used with the time-to-event objective.", {}, "", "Event column", "Columns", true},
+         {"feature_cols", "string", "", "Comma-separated number columns; empty uses every number column except the target (the time and the event) and the columns earlier model steps added.", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"n_estimators", "int", "100", "Number of boosting rounds", {}, "1-2147483647", "Rounds", "Trees"},
          {"learning_rate", "float", "0.1", "Positive shrinkage applied to each boosting round", {}, "", "Learning rate", "Trees"},
          {"max_depth", "int", "3", "Maximum depth of each regression tree", {}, "1-2147483647", "Max depth", "Trees"},
          {"min_samples_split", "int", "2", "Minimum rows required to split a node", {}, "2-2147483647", "Min rows to split", "Trees"},
          {"min_samples_leaf", "int", "1", "Minimum rows kept in a leaf", {}, "1-2147483647", "Min rows in a leaf", "Trees"},
+         {"min_child_weight", "float", DefaultNumber(kDefaultMinChildWeight), "The least total row weight a leaf may hold (the sum of the loss's second derivatives). 0 = no limit. Time to event only; with classes and numbers each row weighs 1, so Min rows in a leaf is the same limit.", {}, "0-3.402823e38", "Min leaf weight", "Trees"},
          {"l2", "float", "0", "Shrinks each leaf's value towards 0; 0 = none.", {}, "0-3.402823e38", "L2 on leaves", "Trees"},
          {"subsample", "float", "1", "The share of the Train rows each round draws. 1 = all. Below 1 the draw follows Seed.", {}, "0.000001-1", "Row share per round", "Trees"},
          {"colsample", "float", "1", "The share of the features each tree may split on. 1 = all. Below 1 the draw follows Seed.", {}, "0.000001-1", "Column share per tree", "Trees"},
@@ -2553,10 +2575,11 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
 
     RegisterNode({NodeType::TreeModelPredictor, NodeCategory::Analytics, "Tree Model Predictor", ICON_FA_FILE_IMPORT,
         {"tree", "model", "predict", "predictor", "inference", "artifact", "classic ml"}, 0, false, "Saved tree model inference",
-        "Loads a native CyxWiz tree-family model artifact and appends a prediction column: the class, or a Float64 "
-        "number for a Gradient Boosting model saved with the objective Numbers.", "",
+        "Loads a native CyxWiz tree-family model artifact and appends a prediction column: the class, or, for a "
+        "Gradient Boosting model, a Float64 number (saved with the objective Numbers) or each row's Float64 risk, "
+        "higher = the event sooner (Time to event).", "",
         {{"Data", PinType::Dataset, true, "Input table with compatible numeric feature columns"}},
-        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class, or a Float64 number (Gradient Boosting, Numbers)"}},
+        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class, or a Float64 number or risk (Gradient Boosting, Numbers or Time to event)"}},
         {{"model_path", "string", "", "Saved JSON tree-family artifact to load", {}, "", "Model path", "Artifact", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty uses the artifact's saved feature order", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"}},

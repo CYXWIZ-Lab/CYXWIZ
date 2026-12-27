@@ -120,7 +120,41 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
 std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& x, const std::vector<double>& coef,
                                         const std::vector<double>& mean);
 
-// "efron" / "breslow"; false for anything else.
+// The gradient of each row's margin (its log risk) under the Breslow partial
+// likelihood, for a model that learns margins themselves instead of
+// coefficients (Gradient Boosting's time-to-event objective, TOFIX274
+// 274.2b2). The loss is the negative log partial likelihood summed over the
+// events, not their mean. With w = exp(margin), S_k the sum of w over the rows
+// with a time of t_k or later (rows with a tied time share one risk set) and
+// d_k the events at t_k, over the event times t_k <= the row's time:
+//     R = sum d_k / S_k,  Q = sum d_k / S_k^2
+//     g = w R - event,    h = w R - w^2 Q  (the Hessian's diagonal).
+// A constant added to every margin changes neither: the largest margin is
+// taken out of the exponent, as the Cox fit does.
+class CoxRowGradients {
+public:
+    // One time and one event (0 / 1) per row, already checked by the caller.
+    // The rows are sorted by time here, once for every call of At.
+    CoxRowGradients(const std::vector<double>& times, const std::vector<double>& events);
+
+    // Every row's g and h at `margins` (one per row, in the rows' own order),
+    // in time that grows with the rows. h is never below 0. Margins too far
+    // apart for a double (a risk set whose every w rounds to 0) give values
+    // that are not finite: the caller checks them.
+    void At(const std::vector<double>& margins, std::vector<double>& g, std::vector<double>& h) const;
+
+private:
+    // Rows with one time.
+    struct TiedRows {
+        size_t begin = 0;     // into order_
+        size_t end = 0;
+        double events = 0.0;  // how many of them had the event
+    };
+    std::vector<size_t> order_;  // the rows by time, earliest first
+    std::vector<TiedRows> times_;
+    std::vector<double> events_;
+};
+
 // "1 iteration", "5 iterations".
 std::string CoxIterations(int n);
 
@@ -136,6 +170,7 @@ std::string CoxLeftOutPart(const std::string& outcome);
 // 0", out of the features not left out; "" when it set none to 0.
 std::string CoxZeroedNote(const CoxFit& fit);
 
+// "efron" / "breslow"; false for anything else.
 bool ParseCoxTies(const std::string& text, CoxTies& out);
 const char* CoxTiesName(CoxTies ties);
 

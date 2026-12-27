@@ -1,6 +1,7 @@
 #include "gradient_boosting_model.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <stdexcept>
 #include <utility>
 
@@ -10,6 +11,8 @@ const char* GradientBoostingObjectiveName(GradientBoostingObjective objective) {
     switch (objective) {
         case GradientBoostingObjective::Numbers:
             return "numbers";
+        case GradientBoostingObjective::TimeToEvent:
+            return "time_to_event";
         case GradientBoostingObjective::Classes:
             break;
     }
@@ -17,13 +20,12 @@ const char* GradientBoostingObjectiveName(GradientBoostingObjective objective) {
 }
 
 bool ParseGradientBoostingObjective(const std::string& name, GradientBoostingObjective& objective) {
-    if (name == "classes") {
-        objective = GradientBoostingObjective::Classes;
-        return true;
-    }
-    if (name == "numbers") {
-        objective = GradientBoostingObjective::Numbers;
-        return true;
+    for (const auto known : {GradientBoostingObjective::Classes, GradientBoostingObjective::Numbers,
+                             GradientBoostingObjective::TimeToEvent}) {
+        if (name == GradientBoostingObjectiveName(known)) {
+            objective = known;
+            return true;
+        }
     }
     return false;
 }
@@ -78,7 +80,8 @@ int GradientBoostingRegressionTree::MaxDepthFromNode(int node_index) const {
 int GradientBoostingModel::PredictClass(const std::vector<double>& row) const {
     if (objective_ != GradientBoostingObjective::Classes) {
         throw std::logic_error(
-            "GradientBoostingModel: a numbers model predicts numbers, not classes");
+            std::string("GradientBoostingModel: a ") + GradientBoostingObjectiveName(objective_) +
+            " model predicts numbers, not classes");
     }
     if (class_labels_.empty()) {
         return 0;
@@ -116,7 +119,7 @@ std::vector<int> GradientBoostingModel::PredictClasses(
 }
 
 double GradientBoostingModel::PredictNumber(const std::vector<double>& row) const {
-    if (objective_ != GradientBoostingObjective::Numbers) {
+    if (objective_ == GradientBoostingObjective::Classes) {
         throw std::logic_error(
             "GradientBoostingModel: a classes model predicts classes, not numbers");
     }

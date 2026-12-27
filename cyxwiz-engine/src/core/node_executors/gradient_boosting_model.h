@@ -32,24 +32,25 @@ private:
 
 // What a boosted model predicts (TOFIX274 274.2b1). Classes: one tree per class each round, one against
 // the rest, and the class with the largest score wins. Numbers: one tree each round, and the number is the
-// starting score plus the learning rate times each tree's value.
-enum class GradientBoostingObjective { Classes, Numbers };
+// starting score plus the learning rate times each tree's value. TimeToEvent (274.2b2): the same sum, read
+// as a risk (higher = the event is expected sooner).
+enum class GradientBoostingObjective { Classes, Numbers, TimeToEvent };
 
 // The objective's word, as the node's `objective` and a saved model's "objective" write it: "classes",
-// "numbers".
+// "numbers", "time_to_event".
 const char* GradientBoostingObjectiveName(GradientBoostingObjective objective);
 // The objective a word names; false for a word this Engine does not know.
 bool ParseGradientBoostingObjective(const std::string& name, GradientBoostingObjective& objective);
 
 class GradientBoostingModel {
 public:
-    // A classes model's class (an index into ClassLabels) for each row. A numbers model has no classes:
-    // asking it for one throws std::logic_error.
+    // A classes model's class (an index into ClassLabels) for each row. A model of another objective has
+    // no classes: asking it for one throws std::logic_error.
     int PredictClass(const std::vector<double>& row) const;
     std::vector<int> PredictClasses(
         const std::vector<std::vector<double>>& rows) const;
-    // A numbers model's number for each row. A classes model gives classes: asking it for a number
-    // throws std::logic_error.
+    // One number for each row: a numbers model's number, a time-to-event model's risk. A classes model
+    // gives classes: asking it for a number throws std::logic_error.
     double PredictNumber(const std::vector<double>& row) const;
     std::vector<double> PredictNumbers(
         const std::vector<std::vector<double>>& rows) const;
@@ -62,13 +63,14 @@ public:
     void SetClassLabels(std::vector<std::string> labels, bool numeric_labels);
 
     GradientBoostingObjective Objective() const { return objective_; }
-    // trees[round][class]; a numbers model has one tree a round.
+    // trees[round][class]; a numbers or time-to-event model has one tree a round.
     const std::vector<std::vector<GradientBoostingRegressionTree>>& Trees() const {
         return trees_;
     }
-    // One per class; a numbers model's one starting score (the mean of the targets it learned from).
+    // One per class; a numbers model's one starting score (the mean of the targets it learned from), a
+    // time-to-event model's one starting score (0).
     const std::vector<double>& InitialScores() const { return initial_scores_; }
-    // Empty for a numbers model.
+    // Empty for a numbers or time-to-event model.
     const std::vector<std::string>& ClassLabels() const { return class_labels_; }
     const std::vector<std::string>& FeatureNames() const { return feature_names_; }
     double LearningRate() const { return learning_rate_; }

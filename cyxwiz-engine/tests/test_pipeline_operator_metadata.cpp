@@ -3243,13 +3243,16 @@ void CheckClassicalTreeFamilyContract(
               ParameterMatches(forest, "max_features", "enum", "sqrt") &&
               ParameterMatches(forest, "seed", "int", "42"),
           "RandomForest metadata should match every consumed operator field");
-    Check(boosting->parameters.size() == 14 &&
+    Check(boosting->parameters.size() == 16 &&
               ParameterMatches(boosting, "objective", "enum", "classes") &&
+              ParameterMatches(boosting, "event_column", "string", "") &&
+              FindParameter(boosting, "event_column")->required &&
               ParameterMatches(boosting, "n_estimators", "int", "100") &&
               ParameterMatches(boosting, "learning_rate", "float", "0.1") &&
               ParameterMatches(boosting, "max_depth", "int", "3") &&
               ParameterMatches(boosting, "min_samples_split", "int", "2") &&
               ParameterMatches(boosting, "min_samples_leaf", "int", "1") &&
+              ParameterMatches(boosting, "min_child_weight", "float", "1") &&
               ParameterMatches(boosting, "l2", "float", "0") &&
               ParameterMatches(boosting, "subsample", "float", "1") &&
               ParameterMatches(boosting, "colsample", "float", "1") &&
@@ -3261,6 +3264,7 @@ void CheckClassicalTreeFamilyContract(
         const std::vector<std::array<std::string, 3>> expected = {
             {"objective", "Objective", "Model"},
             {"target_col", "Target column", "Columns"},
+            {"event_column", "Event column", "Columns"},
             {"feature_cols", "Feature columns", "Columns"},
             {"prediction_col", "Prediction column", "Output"},
             {"n_estimators", "Rounds", "Trees"},
@@ -3268,6 +3272,7 @@ void CheckClassicalTreeFamilyContract(
             {"max_depth", "Max depth", "Trees"},
             {"min_samples_split", "Min rows to split", "Trees"},
             {"min_samples_leaf", "Min rows in a leaf", "Trees"},
+            {"min_child_weight", "Min leaf weight", "Trees"},
             {"l2", "L2 on leaves", "Trees"},
             {"subsample", "Row share per round", "Trees"},
             {"colsample", "Column share per tree", "Trees"},
@@ -3287,9 +3292,12 @@ void CheckClassicalTreeFamilyContract(
                       parameter.display_name + "' in " + parameter.group);
         }
         const auto* objective = FindParameter(boosting, "objective");
-        Check(objective != nullptr && objective->enum_values ==
-                  std::vector<std::string>{"classes", "numbers"},
-              "GradientBoosting objective offers classes and numbers");
+        Check(objective != nullptr &&
+                  objective->enum_values ==
+                      std::vector<std::string>{"classes", "numbers", "time_to_event"} &&
+                  objective->enum_labels ==
+                      std::vector<std::string>{"classes", "numbers", "time to event"},
+              "GradientBoosting objective offers classes, numbers and time to event");
     }
     Check(predictor != nullptr && predictor->inputs.size() == 1 &&
               predictor->outputs.size() == 1 &&

@@ -1040,11 +1040,8 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
     ImGui::PushID(param.name.c_str());
 
     std::string tip = param.description;
-    if (row.label != cyxwiz::properties_view::ShortLabel(row.label, "") || !param.display_name.empty()) {
-        // The full name first when the row shows a shortened one.
-        const std::string full = param.display_name.empty() ? param.name : param.display_name;
-        if (full != row.label) tip = full + (tip.empty() ? "" : "\n" + tip);
-    }
+    // The full name first when the row shows a shortened one.
+    if (row.full_label != row.label) tip = row.full_label + (tip.empty() ? "" : "\n" + tip);
     if (!param.default_value.empty()) tip += std::string(tip.empty() ? "" : "\n") + "Default: " + param.default_value;
     tip += std::string(tip.empty() ? "" : "\n") + (param.required ? "Required" : "Optional");
     // Widgets work on a copy; the node is written only on a change.
@@ -1151,17 +1148,17 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
             return param.enum_labels.size() == param.enum_values.size() ? param.enum_labels[i].c_str()
                                                                          : param.enum_values[i].c_str();
         };
-        // Two choices side by side as a toggle when both words fit the row
-        // (owner 2026-11-14); more, or too long, stay a dropdown. Decided on
-        // the whole row, so a click that moves off the default (a reset
-        // button beside it) keeps the toggle: it flows onto two lines there.
-        const char* pair[2] = {nullptr, nullptr};
-        if (param.enum_values.size() == 2) {
-            pair[0] = shown(0);
-            pair[1] = shown(1);
-        }
-        if (pair[0] && cyxwiz::ui::SegmentedControlWidth(pair, 2) <= ImGui::GetContentRegionAvail().x) {
-            if (cyxwiz::ui::SegmentedControl("##value", pair, 2, &current, editor_width)) {
+        // Two or three choices side by side as a toggle when all their words
+        // fit the row (owner 2026-11-14 for two); more, or too long, stay a
+        // dropdown. Decided on the whole row, so a click that moves off the
+        // default (a reset button beside it) keeps the toggle: it flows onto
+        // two lines there.
+        const char* words[3] = {nullptr, nullptr, nullptr};
+        const size_t choices = param.enum_values.size();
+        const bool few = choices == 2 || choices == 3;
+        for (size_t i = 0; few && i < choices; ++i) words[i] = shown(i);
+        if (few && cyxwiz::ui::SegmentedControlWidth(words, static_cast<int>(choices)) <= ImGui::GetContentRegionAvail().x) {
+            if (cyxwiz::ui::SegmentedControl("##value", words, static_cast<int>(choices), &current, editor_width)) {
                 value = param.enum_values[static_cast<size_t>(current)];
                 changed = true;
             }

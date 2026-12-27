@@ -7,6 +7,7 @@
 #include "dense_feature_memory_preflight.h"
 #include "feature_matrix_utils.h"
 #include "part_scores.h"
+#include "time_to_event_step.h"
 #include "tree_classification_utils.h"
 #include "tree_model_artifact.h"
 
@@ -107,6 +108,7 @@ bool GradientBoostingClassifierOperator::Configure(
     std::string& error) {
     feature_cols_.clear();
     target_col_.clear();
+    event_col_.clear();
     prediction_col_ = "prediction";
     model_path_.clear();
     objective_ = GradientBoostingObjective::Classes;
@@ -115,10 +117,11 @@ bool GradientBoostingClassifierOperator::Configure(
     auto objective = params.find("objective");
     if (objective != params.end() && !TrimAscii(objective->second).empty() &&
         !ParseGradientBoostingObjective(TrimAscii(objective->second), objective_)) {
-        error = "GradientBoostingClassifier: objective must be classes or numbers, not '" +
+        error = "GradientBoostingClassifier: objective must be classes, numbers or time_to_event, not '" +
                 objective->second + "'";
         return false;
     }
+    const bool time_to_event = objective_ == GradientBoostingObjective::TimeToEvent;
 
     auto fc = params.find("feature_cols");
     if (fc != params.end()) {
@@ -126,11 +129,23 @@ bool GradientBoostingClassifierOperator::Configure(
     }
 
     auto target = params.find("target_col");
-    if (target == params.end() || TrimAscii(target->second).empty()) {
+    if (target != params.end()) {
+        target_col_ = TrimAscii(target->second);
+    }
+    if (time_to_event) {
+        auto event = params.find("event_column");
+        if (event != params.end()) {
+            event_col_ = TrimAscii(event->second);
+        }
+        const std::string problem = TimeToEventColumnsProblem(target_col_, event_col_);
+        if (!problem.empty()) {
+            error = "GradientBoostingClassifier: " + problem;
+            return false;
+        }
+    } else if (target_col_.empty()) {
         error = "GradientBoostingClassifier: 'target_col' parameter is required";
         return false;
     }
-    target_col_ = TrimAscii(target->second);
 
     auto prediction = params.find("prediction_col");
     if (prediction != params.end() && !TrimAscii(prediction->second).empty()) {
@@ -159,6 +174,12 @@ bool GradientBoostingClassifierOperator::Configure(
         !ParseIntParam(params, "seed", options_.seed, GetName(), error)) {
         return false;
     }
+    // Min leaf weight belongs to time to event; the other objectives never read it.
+    if (time_to_event &&
+        !ParseDoubleParam(params, "min_child_weight", options_.min_child_weight,
+                          GetName(), error)) {
+        return false;
+    }
 
     if (options_.n_estimators < 1) {
         error = "GradientBoostingClassifier: n_estimators must be >= 1";
@@ -182,6 +203,10 @@ bool GradientBoostingClassifierOperator::Configure(
     }
     if (!(options_.l2 >= 0.0) || !std::isfinite(options_.l2)) {
         error = "GradientBoostingClassifier: l2 must be a number >= 0";
+        return false;
+    }
+    if (!(options_.min_child_weight >= 0.0) || !std::isfinite(options_.min_child_weight)) {
+        error = "GradientBoostingClassifier: min_child_weight must be a number >= 0";
         return false;
     }
     if (!(options_.subsample > 0.0 && options_.subsample <= 1.0)) {
@@ -232,14 +257,24 @@ GradientBoostingClassifierOperator::Apply(
     report_progress("Resolving features",
                     "Resolving GradientBoosting feature columns",
                     0.05);
+    const bool time_to_event = objective_ == GradientBoostingObjective::TimeToEvent;
     std::vector<std::string> resolved_features;
-    ARROW_RETURN_NOT_OK(ResolveFeatureColumns(
-        input, feature_cols_, target_col_, GetName(), resolved_features));
+    if (time_to_event) {
+        ARROW_RETURN_NOT_OK(ResolveTimeToEventFeatures(
+            input, feature_cols_, target_col_, event_col_, prediction_col_,
+            GetName(), resolved_features));
+    } else {
+        ARROW_RETURN_NOT_OK(ResolveFeatureColumns(
+            input, feature_cols_, target_col_, GetName(), resolved_features));
+    }
 
     // The rows it learns from: the Train rows when a Data Split marked them
     // (every row otherwise), of the columns it reads. It predicts every row.
     std::vector<std::string> fit_columns = resolved_features;
     fit_columns.push_back(target_col_);
+    if (time_to_event) {
+        fit_columns.push_back(event_col_);
+    }
     ARROW_ASSIGN_OR_RAISE(auto train, TrainRowsOf(input, fit_columns));
     const bool split = input->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
     if (split && train->num_rows() == 0) {
@@ -249,10 +284,12 @@ GradientBoostingClassifierOperator::Apply(
 
     // Besides the labels, scores and predictions: the tree learner keeps each feature's row order for
     // the whole fit and a working copy per tree (32-bit row indexes, so the two together are one
-    // 8-byte column per feature), and its gradients and second derivatives.
+    // 8-byte column per feature), and its gradients and second derivatives. Time to event adds the event
+    // column and what its gradients keep and work in (CoxRowGradients): at most eight columns.
     const uint64_t model_workspace_columns =
         static_cast<uint64_t>(options_.n_estimators) + 3ULL +
-        static_cast<uint64_t>(resolved_features.size()) + 2ULL;
+        static_cast<uint64_t>(resolved_features.size()) + 2ULL +
+        (time_to_event ? 9ULL : 0ULL);
     ARROW_ASSIGN_OR_RAISE(auto preflight_estimate,
         EmitDenseFeatureMemoryPreflight(
             train,
@@ -291,30 +328,44 @@ GradientBoostingClassifierOperator::Apply(
                     static_cast<uint64_t>(n_samples),
                     estimated_matrix_bytes);
 
-    const bool numbers = objective_ == GradientBoostingObjective::Numbers;
+    // Classes gives each row a class; numbers and time to event a float64.
+    const bool classes = objective_ == GradientBoostingObjective::Classes;
     const std::string rows_note = split ? " (in the Train rows)" : "";
     report_progress("Reading labels",
-                    numbers ? "Reading GradientBoosting target numbers"
-                            : "Reading GradientBoosting target labels",
+                    time_to_event ? "Reading GradientBoosting times and events"
+                    : classes     ? "Reading GradientBoosting target labels"
+                                  : "Reading GradientBoosting target numbers",
                     0.40,
                     0,
                     static_cast<uint64_t>(n_samples),
                     estimated_matrix_bytes);
     std::vector<int> labels;
     std::vector<double> targets;
+    TimeToEventTargets times_and_events;
     std::vector<std::string> class_labels;
     bool numeric_labels = false;
-    if (numbers) {
-        ARROW_RETURN_NOT_OK(ReadNumberTargets(
-            *train, target_col_, GetName(), rows_note, targets));
-    } else {
-        ARROW_RETURN_NOT_OK(ReadClassificationLabels(
-            train, target_col_, GetName(), labels, class_labels, numeric_labels,
-            rows_note));
+    size_t target_rows = 0;
+    switch (objective_) {
+        case GradientBoostingObjective::Classes:
+            ARROW_RETURN_NOT_OK(ReadClassificationLabels(
+                train, target_col_, GetName(), labels, class_labels, numeric_labels,
+                rows_note));
+            target_rows = labels.size();
+            break;
+        case GradientBoostingObjective::Numbers:
+            ARROW_RETURN_NOT_OK(ReadNumberTargets(
+                *train, target_col_, GetName(), rows_note, targets));
+            target_rows = targets.size();
+            break;
+        case GradientBoostingObjective::TimeToEvent:
+            ARROW_RETURN_NOT_OK(ReadTimeToEventTargets(
+                *train, target_col_, event_col_, split, GetName(), times_and_events));
+            target_rows = times_and_events.times.size();
+            break;
     }
     // The fit holds its matrix and its labels: the copy of the Train rows goes.
     train.reset();
-    if ((numbers ? targets.size() : labels.size()) != static_cast<size_t>(n_samples)) {
+    if (target_rows != static_cast<size_t>(n_samples)) {
         return arrow::Status::Invalid(
             "GradientBoostingClassifier: feature/label row mismatch");
     }
@@ -330,10 +381,19 @@ GradientBoostingClassifierOperator::Apply(
                         0,
                         static_cast<uint64_t>(options_.n_estimators),
                         estimated_matrix_bytes);
-        model = numbers
-            ? trainer.FitNumbers(features, targets, resolved_features)
-            : trainer.Fit(features, labels, class_labels.size(),
-                          resolved_features, class_labels, numeric_labels);
+        switch (objective_) {
+            case GradientBoostingObjective::Classes:
+                model = trainer.Fit(features, labels, class_labels.size(),
+                                    resolved_features, class_labels, numeric_labels);
+                break;
+            case GradientBoostingObjective::Numbers:
+                model = trainer.FitNumbers(features, targets, resolved_features);
+                break;
+            case GradientBoostingObjective::TimeToEvent:
+                model = trainer.FitTimeToEvent(features, times_and_events.times,
+                                               times_and_events.events, resolved_features);
+                break;
+        }
     } catch (const std::exception& ex) {
         return arrow::Status::Invalid(ex.what());
     }
@@ -351,36 +411,47 @@ GradientBoostingClassifierOperator::Apply(
     std::vector<int> predicted_classes;
     std::vector<double> predicted_numbers;
     if (!split) {
-        if (numbers) {
-            predicted_numbers = model.PredictNumbers(features);
-        } else {
+        if (classes) {
             predicted_classes = model.PredictClasses(features);
+        } else {
+            predicted_numbers = model.PredictNumbers(features);
         }
     } else {
         std::vector<std::vector<double>>().swap(features);
-        if (numbers) {
-            ARROW_ASSIGN_OR_RAISE(predicted_numbers, PredictInSlices<double>(
-                input, resolved_features, GetName(), n_samples,
-                [&model](const std::vector<std::vector<double>>& rows) {
-                    return model.PredictNumbers(rows);
-                },
-                GetCancellationQuery()));
-        } else {
+        if (classes) {
             ARROW_ASSIGN_OR_RAISE(predicted_classes, PredictInSlices<int>(
                 input, resolved_features, GetName(), n_samples,
                 [&model](const std::vector<std::vector<double>>& rows) {
                     return model.PredictClasses(rows);
                 },
                 GetCancellationQuery()));
+        } else {
+            ARROW_ASSIGN_OR_RAISE(predicted_numbers, PredictInSlices<double>(
+                input, resolved_features, GetName(), n_samples,
+                [&model](const std::vector<std::vector<double>>& rows) {
+                    return model.PredictNumbers(rows);
+                },
+                GetCancellationQuery()));
         }
     }
     std::string outcome;
-    if (numbers) {
-        ARROW_ASSIGN_OR_RAISE(outcome, DescribeRmseOfEachPart(
-            input, target_col_, predicted_numbers, GetName()));
-    } else {
-        ARROW_ASSIGN_OR_RAISE(outcome, DescribeAccuracyOfEachPart(
-            input, target_col_, model.ClassLabels(), predicted_classes, GetName()));
+    switch (objective_) {
+        case GradientBoostingObjective::Classes: {
+            ARROW_ASSIGN_OR_RAISE(outcome, DescribeAccuracyOfEachPart(
+                input, target_col_, model.ClassLabels(), predicted_classes, GetName()));
+            break;
+        }
+        case GradientBoostingObjective::Numbers: {
+            ARROW_ASSIGN_OR_RAISE(outcome, DescribeRmseOfEachPart(
+                input, target_col_, predicted_numbers, GetName()));
+            break;
+        }
+        case GradientBoostingObjective::TimeToEvent: {
+            ARROW_ASSIGN_OR_RAISE(const PartScores scores, ScoreConcordanceOfEachPart(
+                input, target_col_, event_col_, predicted_numbers));
+            outcome = scores.line;
+            break;
+        }
     }
     AppendOutcomePart(outcome,
                       explore_view::Count(model.Trees().size(), "round", "rounds"));
@@ -418,10 +489,7 @@ GradientBoostingClassifierOperator::Apply(
                     n_rows,
                     estimated_matrix_bytes);
     std::shared_ptr<arrow::Table> out;
-    if (numbers) {
-        ARROW_ASSIGN_OR_RAISE(out, AppendNumericPredictions(
-            input, prediction_col_, predicted_numbers, GetName()));
-    } else {
+    if (classes) {
         ARROW_ASSIGN_OR_RAISE(out, AppendClassificationPredictions(
             input,
             prediction_col_,
@@ -429,6 +497,9 @@ GradientBoostingClassifierOperator::Apply(
             model.HasNumericLabels(),
             predicted_classes,
             GetName()));
+    } else {
+        ARROW_ASSIGN_OR_RAISE(out, AppendNumericPredictions(
+            input, prediction_col_, predicted_numbers, GetName()));
     }
     outcome_ = std::move(outcome);
     report_progress("Complete",
