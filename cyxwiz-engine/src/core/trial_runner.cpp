@@ -2,6 +2,7 @@
 #include "process_id.h"
 
 #include "run_measure.h"
+#include "scratch_folder.h"
 
 #include <spdlog/spdlog.h>
 
@@ -141,13 +142,7 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
     const std::filesystem::path scratch =
         std::filesystem::temp_directory_path() / "cyxwiz_trials" /
         (std::to_string(ThisProcessId()) + "_" + std::to_string(++next));
-    struct RemoveAfter {
-        std::filesystem::path path;
-        ~RemoveAfter() {
-            std::error_code ec;
-            std::filesystem::remove_all(path, ec);
-        }
-    } remove_after{scratch};
+    const RemoveAfter remove_after{scratch};
     config.save_best_checkpoint = false;
     config.checkpoint_dir = scratch.string();
     const int epochs = std::max(1, config.epochs);

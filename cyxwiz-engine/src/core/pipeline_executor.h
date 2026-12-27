@@ -234,6 +234,10 @@ public:
     const std::map<std::pair<int, int>, std::string>& NodePinResults() const { return last_node_pin_results_; }
     // Node ID -> fitted model file of the last run (nodes with a Model output).
     const std::map<int, std::string>& ModelArtifacts() const { return last_model_artifacts_; }
+    // Node `node_id`'s table of the last run as the steps after it read it: a
+    // Data Input's copy with the rows' marks when the run made one, else the
+    // node's result; "" when it has none.
+    std::string ResultAsRead(int node_id);
 
     // The table node `node_id` left in this executor's runs, when the node and
     // everything upstream of it is unchanged in `pipeline_json` and the table is
@@ -308,6 +312,7 @@ private:
         std::map<int, std::string> node_outcomes;   // Node ID -> operator outcome summary
         std::map<int, std::string> node_written;    // Node ID -> file an export node wrote
         std::map<int, std::string> fitted_states;   // Node ID -> fitted values it saved or applied
+        std::map<int, StepSqlRecord> node_sql;      // Node ID -> the query its result came from
         std::string input_dataset;                // Initial dataset name
         std::string output_dataset;               // Final result dataset name
         std::string deployment_dataset;           // Dataset ready for Node Editor deployment
@@ -387,7 +392,8 @@ private:
                             const std::string& error,
                             const std::string& written_path = {},
                             const std::string& fitted_state = {},
-                            const std::map<int, std::string>& pin_outputs = {});
+                            const std::map<int, std::string>& pin_outputs = {},
+                            const std::optional<StepSqlRecord>& sql = std::nullopt);
 
     // SQL steps running now (sibling branches run at once), so RequestCancel
     // can interrupt each DuckDB.
@@ -547,14 +553,18 @@ private:
         // not copy the rest). Empty: every column.
         std::vector<std::string> columns = {};
     };
+    // Notes the query `node`'s result comes from, for its run facts.
+    static void RecordStepSql(const Node& node, ExecutionContext& ctx, const std::vector<StepSqlInput>& inputs,
+                              const std::string& sql);
     // `exact_types`: the SQL step's contract 1; the pipeline's own SQL
     // (FilterRows, GroupBy, ...) takes any type DuckDB reads. Errors are
     // reported as error_prefix + DuckDB's message. `new_model_outputs`: the
     // columns the step adds as a model output; a result in memory carries
-    // their mark (a result kept on disk has no marks).
-    bool RunStepSql(const Node& node, const std::vector<StepSqlInput>& inputs, const std::string& sql,
-                    const std::string& output_name, bool exact_types, const std::string& error_prefix,
-                    const std::vector<std::string>& new_model_outputs = {});
+    // their mark (a result kept on disk has no marks). A query that ran is
+    // recorded in `ctx`.
+    bool RunStepSql(const Node& node, ExecutionContext& ctx, const std::vector<StepSqlInput>& inputs,
+                    const std::string& sql, const std::string& output_name, bool exact_types,
+                    const std::string& error_prefix, const std::vector<std::string>& new_model_outputs = {});
     // A result file a step wrote: read back into memory up to the threshold,
     // else registered on disk (D1); false after ReportError. `mark_sources`:
     // the inputs of a step that ran as SQL; a result read back into memory

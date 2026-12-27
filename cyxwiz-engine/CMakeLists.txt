@@ -6112,6 +6112,14 @@ configure_training_executor_harness(test_cross_validation_model_steps)
 target_compile_definitions(test_cross_validation_model_steps PRIVATE
     CYXWIZ_CROSS_VALIDATION_MODEL_STEPS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_model_steps.json")
 
+# A run of a graph's data steps handed back: each step's query run again gives
+# its table, and its files stay in the run's folder (TOFIX188 188.1a)
+add_executable(test_step_run_capture
+    tests/test_step_run_capture.cpp)
+target_link_libraries(test_step_run_capture PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_step_run_capture)
+add_test(NAME step_run_capture COMMAND test_step_run_capture)
+
 # Train on all rows after a cross-validation: the pool trains, the test rows
 # stay for Test; a Cox Model graph's one fit against lifelines (TOFIX272 272.4)
 add_executable(test_cross_validation_all_rows
