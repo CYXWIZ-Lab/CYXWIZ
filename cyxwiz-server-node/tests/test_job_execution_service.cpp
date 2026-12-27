@@ -52,6 +52,10 @@ static const std::string TEST_SECRET = "test_p2p_secret";
 static const std::string TEST_NODE_ID = "test_node";
 static constexpr int TEST_RPC_DEADLINE_SECONDS = 12;
 
+// A stream with a training on it. On a busy PC the 200 epochs of some tests
+// take minutes; only a training that hangs may run into this.
+constexpr int kTrainingSeconds = 300;
+
 void SetRpcDeadline(grpc::ClientContext& context,
                     int seconds = TEST_RPC_DEADLINE_SECONDS) {
     context.set_deadline(
@@ -184,7 +188,7 @@ void PrepareRemoteGraphJob(RemoteGraphJob& job, JobConfig& config, int epochs, s
 std::vector<TrainingUpdate> RunAsEngine(JobExecutionServiceTest& test, const std::string& job_id,
                                         RemoteGraphJob& job, grpc::Status& status) {
     grpc::ClientContext stream_ctx;
-    SetRpcDeadline(stream_ctx, 60);
+    SetRpcDeadline(stream_ctx, kTrainingSeconds);
     SetStreamJobId(stream_ctx, job_id);
     auto stream = test.stub->StreamTrainingMetrics(&stream_ctx);
     std::vector<TrainingUpdate> updates;
@@ -877,7 +881,7 @@ TEST_CASE("A job sent again takes over from its earlier stream", "[p2p][resume]"
     REQUIRE(SendJobAs(test, config) == "");
 
     grpc::ClientContext first_context;
-    SetRpcDeadline(first_context, 60);
+    SetRpcDeadline(first_context, kTrainingSeconds);
     SetStreamJobId(first_context, "sent_again");
     auto first = test.stub->StreamTrainingMetrics(&first_context);
     TrainingUpdate update;
@@ -936,7 +940,7 @@ struct EngineStream {
     std::unique_ptr<grpc::ClientReaderWriter<TrainingCommand, TrainingUpdate>> stream;
     TrainingUpdate update;
     EngineStream(JobExecutionServiceTest& test, const std::string& job_id) {
-        SetRpcDeadline(context, 60);
+        SetRpcDeadline(context, kTrainingSeconds);
         SetStreamJobId(context, job_id);
         stream = test.stub->StreamTrainingMetrics(&context);
     }
@@ -1361,7 +1365,7 @@ TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][
     next.set_estimated_memory(3ll * 1024 * 1024 * 1024);
 
     grpc::ClientContext context;
-    SetRpcDeadline(context, 60);
+    SetRpcDeadline(context, kTrainingSeconds);
     SetStreamJobId(context, "next_job_1");
     auto stream = test.stub->StreamTrainingMetrics(&context);
     TrainingUpdate update;
