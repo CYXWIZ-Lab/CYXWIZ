@@ -8,6 +8,8 @@
 // Train rows (TargetEncoder). Steps that rebuild the table row for row carry
 // the partition; exports leave it out. A stratified split that cannot be
 // made stops a run whose step learns from the Train rows, with the reason.
+// Select Columns keeps the marks; a step that leaves them out is named in a
+// warning.
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/data_registry.h"
@@ -27,6 +29,8 @@
 #include <arrow/api.h>
 #include <arrow/util/key_value_metadata.h>
 #include <nlohmann/json.hpp>
+#include <spdlog/sinks/base_sink.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +39,8 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -1034,6 +1040,110 @@ void CheckSplitThatCannotBeMade() {
     fs::remove_all(dir, ec);
 }
 
+class WarningLines : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    std::string text;
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override {
+        if (msg.level == spdlog::level::warn) text += std::string(msg.payload.data(), msg.payload.size()) + "\n";
+    }
+    void flush_() override {}
+};
+
+// A step between the Data Input and one that learns from the Train rows:
+// Select Columns keeps the marks, a query that names its columns drops them
+// unless it names them too, and a Group By makes other rows. Whoever drops
+// them is named; the scaler's values show which rows it learned from.
+void CheckMarksThroughColumnSteps() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_test_marks_through_columns";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path csv_path = dir / "rows.csv";
+    {
+        std::ofstream csv(csv_path, std::ios::binary);
+        csv << "a,y,word\n";
+        for (int i = 1; i <= 20; ++i) csv << i * i << ',' << i % 2 << ',' << (i % 3 == 0 ? "low" : "high") << '\n';
+    }
+    const nlohmann::json scale = {{"type", "StandardScaler"}, {"name", "Scale"}, {"parameters", {{"columns", "a"}}}};
+    const auto sql = [](const std::string& query) {
+        return nlohmann::json{{"type", "SQLQuery"}, {"name", "Pick"},
+                              {"parameters", {{"sql_contract_version", "1"}, {"input_alias", "input"}, {"query", query}}}};
+    };
+    const nlohmann::json filter = {{"type", "FilterRows"}, {"name", "Keep"}, {"parameters", {{"condition", "a IS NOT EMPTY"}}}};
+    struct Case {
+        std::string what;
+        std::vector<nlohmann::json> steps;
+        bool split, keeps;
+        std::string named, way_out;
+    };
+    const std::string own_graph = "in a graph of its own";
+    const std::vector<Case> cases = {
+        {"Select Columns", {{{"type", "SelectColumns"}, {"name", "Pick"}, {"parameters", {{"columns", "a,y"}}}}, scale}, true, true, "", ""},
+        {"a query of every column", {sql("SELECT * FROM input"), scale}, true, true, "", ""},
+        {"a query that names the marks", {sql("SELECT a, __partition__ FROM input"), scale}, true, true, "", ""},
+        {"a query that names its columns", {sql("SELECT a, y FROM input"), scale}, true, false, "'Pick'", "Add __partition__"},
+        {"that query and a filter after it", {sql("SELECT a, y FROM input"), filter, scale}, true, false, "'Pick'", "Add __partition__"},
+        {"a Group By", {{{"type", "GroupBy"}, {"name", "Totals"},
+                         {"parameters", {{"group_columns", "y"}, {"aggregations", "SUM(a) AS total"}}}},
+                        {{"type", "StandardScaler"}, {"name", "Scale"}, {"parameters", {{"columns", "total"}}}}},
+         true, false, "'Totals'", own_graph},
+        {"no Data Split", {sql("SELECT a, y FROM input"), scale}, false, false, "", ""},
+        {"no step that learns", {sql("SELECT a, y FROM input"), filter}, true, false, "", ""}};
+    for (const Case& c : cases) {
+        nlohmann::json j;
+        j["nodes"] = nlohmann::json::array(
+            {{{"id", 1}, {"type", "DataInput"}, {"name", "Rows"},
+              {"parameters", {{"source_type", "file"}, {"file_path", csv_path.string()}, {"type", "csv"},
+                              {"has_header", "true"}, {"delimiter", ","}, {"label_column", "y"},
+                              {"force_disk_backed", "false"}}}}});
+        j["links"] = nlohmann::json::array();
+        int id = 1;
+        for (nlohmann::json step : c.steps) {
+            step["id"] = id + 1;
+            j["nodes"].push_back(step);
+            j["links"].push_back({{"start_node", id}, {"end_node", id + 1}});
+            ++id;
+        }
+        if (c.split)
+            j["training_split"] = {{"label_column", "y"}, {"train", 0.6}, {"val", 0.2}, {"test", 0.2},
+                                   {"seed", 42}, {"stratified", false}, {"shuffle", true}};
+        const auto lines = std::make_shared<WarningLines>();
+        spdlog::default_logger()->sinks().push_back(lines);
+        PipelineExecutor run;
+        const bool ran = run.ExecutePipeline(j.dump());
+        spdlog::default_logger()->sinks().pop_back();
+        Check(ran, c.what + ": " + run.GetLastError());
+        const bool said = lines->text.find("learns from every row") != std::string::npos;
+        Check(said == !c.named.empty(), c.what + (said ? ": no warning is due: " : ": a warning is due: ") + lines->text);
+        if (said)
+            Check(lines->text.find("'Scale' learns from every row") != std::string::npos &&
+                      lines->text.find(c.named + " before it left out") != std::string::npos &&
+                      lines->text.find(c.way_out) != std::string::npos,
+                  c.what + ": the warning names both steps and the way out: " + lines->text);
+        const auto result = run.NodeResults().find(id);
+        const auto dataset = result == run.NodeResults().end() ? nullptr : DataRegistry::Instance().GetArrowDataset(result->second);
+        const auto table = dataset ? dataset->GetArrowTable() : nullptr;
+        Check(table && (table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) == c.keeps,
+              c.what + (c.keeps ? ": the rows keep their marks" : ": the rows have no marks"));
+        if (!c.keeps) continue;
+        // Learned from the Train rows: their scaled values have mean 0, all
+        // rows' values do not.
+        const auto scaled = Column(table, "a");
+        const auto parts = PartitionValues(table);
+        double train = 0.0, all = 0.0;
+        for (size_t i = 0; i < scaled.size(); ++i) {
+            all += scaled[i];
+            if (parts[i] == 0) train += scaled[i];
+        }
+        Check(scaled.size() == 20 && std::count(parts.begin(), parts.end(), int8_t{0}) == 12 && std::fabs(train) < 1e-4 &&
+                  std::fabs(all) > 1e-3,
+              c.what + ": the scaler learned from the 12 Train rows (sums " + std::to_string(train) + " and " + std::to_string(all) + ")");
+    }
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     CheckOperators();
     CheckPCA();
@@ -1044,6 +1154,7 @@ int main() {
     CheckPredictInSlices();
     CheckModelOutputMarkCrossesSqlSteps();
     CheckSplitThatCannotBeMade();
+    CheckMarksThroughColumnSteps();
     CheckRemoveDuplicatesAcrossSplit();
     CheckSuppliedInputs();
     std::cout << "fit on Train rows: scaler, target encoder, PCA, Truncated SVD, Whitening, Linear Solve, TF-IDF, count and tokenizer learn from the Train rows "

@@ -29,8 +29,21 @@ Training then reads the same marks, so the rows a step learned from are the
 rows the model trains on.
 
 The marks are not data: steps that pick columns themselves skip them,
-Unpivot keeps them with each row, and exports (Data Output, Save Dataset,
-CSV / Parquet / JSON) leave them out.
+Select Columns and Unpivot keep them with each row, and exports (Data Output,
+Save Dataset, CSV / Parquet / JSON) leave them out.
+
+A step can leave the marks out: a SQL step whose query names its own columns
+(`SELECT a, b FROM input`), or a Group By, whose rows are new ones. A step
+after it that learns then learns from every row, and the run says so in the
+log:
+
+> 'Scale' learns from every row, the Validation and Test rows too: 'Pick'
+> before it left out the rows' Train, Validation and Test marks. Add
+> __partition__ to the columns its query selects
+
+`SELECT *` keeps them. In a SQL step with a column list, add
+`__partition__`. For a Group By, prepare the table in a graph of its own,
+save it, and read it with a Data Input.
 
 Rows are not marked in:
 

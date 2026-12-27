@@ -1497,7 +1497,9 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Transform the input table with one read-only SQL SELECT", "", "",
         {{"Input", PinType::Dataset, false, "Input table, named by input_alias in the query"}},
         {{"Result", PinType::Dataset, true, "Query result"}},
-        {{"query", "string", "SELECT * FROM input", "Read-only SELECT over the input table", {}, ""},
+        {{"query", "string", "SELECT * FROM input", "Read-only SELECT over the input table. In a graph with a Data Split a query that "
+          "lists its columns must list __partition__ too (SELECT * has it): it holds each row's Train, Validation or Test "
+          "mark, and without it the steps after this one learn from every row", {}, ""},
          {"input_alias", "string", "input", "Table name for the input inside the query", {}, ""},
          {"input_aliases", "string", "",
           "Several inputs: comma-separated table names, one input pin each (e.g. chapters, manifest)",
