@@ -62,9 +62,7 @@ struct Selected {
     int width = 0;
 };
 
-// What a question to the plugin says; each question uses some of it. The {}
-// defaults let a call give the first members only (GCC warns of a member
-// without one that such a call leaves out).
+// What a question to the plugin says; each question uses some of it
 struct Question {
     std::string environment;
     std::map<std::string, std::string> settings, trained{}, played{};
