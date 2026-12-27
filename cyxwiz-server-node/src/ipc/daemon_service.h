@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <atomic>
+#include <ctime>
 #include <mutex>
 #include <vector>
 #include <functional>
@@ -72,6 +73,8 @@ public:
 
     // How the node is doing now
     core::NodeStatus Status() const;
+    // This computer slept until now, and nobody could reserve it
+    void WasAsleep() { not_free_until_ = static_cast<std::int64_t>(std::time(nullptr)); }
 
     // The devices this machine has, not chosen yet
     std::vector<core::ChosenDevice> FindDevices() const;
