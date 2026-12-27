@@ -30,7 +30,7 @@ TEST_CASE("ArrayFire opens no window", "[device_memory]") {
     // On the device the tests were asked to use: the CPU never has one
     cyxwiz::Initialize();
     af::constant(1.0f, 4).eval();
-    REQUIRE(std::getenv("AF_DISABLE_GRAPHICS") != nullptr);
+    CHECK(std::getenv("AF_DISABLE_GRAPHICS") != nullptr);
 #ifdef _WIN32
     std::string windows;
     EnumWindows(
