@@ -98,6 +98,19 @@ void CheckCrossValidation() {
               Has(csv, "\n1,5,1,267,66,0.9242,0.9244,0.2452,") && Has(csv, "# kind,classes") && Has(csv, "# rows used,333"),
           "csv: " + csv.substr(0, 140));
 
+    // A fold whose loss is not finite went wrong: said, never a mean of the
+    // others (or 0.000 when no fold has one).
+    CrossValidationOutcome wrong = PenguinsFolds();
+    wrong.runs[1].val.loss = std::numeric_limits<double>::quiet_NaN();
+    const CrossValidationView one = BuildCrossValidationView(wrong);
+    Check(std::find(one.pills.begin(), one.pills.end(), "val loss not finite in 1 of 5 trainings") != one.pills.end() &&
+              one.rows[1].cells.back() == "not finite" && one.rows[0].cells.back() != "not finite",
+          "a fold with no finite loss is said: " + one.rows[1].cells.back());
+    for (auto& run : wrong.runs) run.val.loss = std::numeric_limits<double>::infinity();
+    const CrossValidationView all = BuildCrossValidationView(wrong);
+    Check(std::find(all.pills.begin(), all.pills.end(), "val loss not finite in 5 of 5 trainings") != all.pills.end(),
+          "no fold with a finite loss is not a loss of 0");
+
     // With a validation part: each fold's best epoch and its validation loss.
     CrossValidationOutcome validated = PenguinsFolds();
     validated.validation_part = true;

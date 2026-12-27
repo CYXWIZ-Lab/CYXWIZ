@@ -139,11 +139,14 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
         third.push_back(numbers ? r->val.r2 : r->val.loss);
     }
     // A fold whose numbers do not vary has no R-squared (NaN): it is left out
-    // of the mean, as in the mean row, and its cell is a dash.
+    // of the mean, as in the mean row, and its cell is a dash. A loss that is
+    // not finite is a fold that went wrong, and is said.
     std::vector<double> third_scored;
     std::copy_if(third.begin(), third.end(), std::back_inserter(third_scored), [](double v) { return std::isfinite(v); });
     const Stats a = Of(main), b = Of(second), c = Of(third_scored);
-    const auto third_text = [&third](size_t at) { return std::isfinite(third[at]) ? Fixed(third[at], 3) : std::string("-"); };
+    const auto third_text = [&third, numbers](size_t at) {
+        return std::isfinite(third[at]) ? Fixed(third[at], 3) : std::string(numbers ? "-" : "not finite");
+    };
     const std::string over = " over " + std::to_string(o.folds) + " fold" + (o.folds == 1 ? "" : "s") +
                              (repeats ? " \xC3\x97 " + std::to_string(o.repeats) + " repeats" : std::string());
     v.percent = o.kind == CrossValidationTarget::Classes;
@@ -200,7 +203,11 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
     } else {
         v.headline = "Accuracy " + Percent(a.mean) + " \xC2\xB1 " + Fixed(a.sd * 100.0, 1) + over;
         v.pills = {"macro F1 " + Fixed(b.mean, 3) + " \xC2\xB1 " + Fixed(b.sd, 3)};
-        if (with_loss) v.pills.push_back("val loss " + Fixed(c.mean, 3) + " \xC2\xB1 " + Fixed(c.sd, 3));
+        if (with_loss)
+            v.pills.push_back(third_scored.size() == third.size()
+                                  ? "val loss " + Fixed(c.mean, 3) + " \xC2\xB1 " + Fixed(c.sd, 3)
+                                  : "val loss not finite in " + std::to_string(third.size() - third_scored.size()) + " of " +
+                                        std::to_string(third.size()) + " trainings");
         v.pills.push_back("range " + Percent(a.low) + " .. " + Percent(a.high));
         v.sentence = "Each fold scores " + Percent(a.low) + " to " + Percent(a.high) + ", so expect about " +
                      Percent(std::round(a.mean * 100.0) / 100.0, 0) + " on new rows.";
