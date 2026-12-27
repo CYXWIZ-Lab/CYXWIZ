@@ -185,7 +185,7 @@ void OpensWithoutItsData(const std::string& name, const Graph& graph, const std:
         cyxwiz::SequentialModel stack;
         const auto read = cyxwiz::ModelImporter{}.ImportCyxModel(package.string(), stack, cyxwiz::ImportOptions{});
         Weights read_weights;
-        for (const auto& [name, tensor] : stack.GetParameters()) read_weights[name] = runs::Floats(tensor);
+        for (const auto& [key, tensor] : stack.GetParameters()) read_weights[key] = runs::Floats(tensor);
         Check(read.success && read_weights == weights, "the package opens as a layer stack " + read.error_message);
     }
 
