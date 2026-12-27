@@ -48,7 +48,7 @@ machines and networks you control, for people you trust.
 | Gap | What it means for you |
 | --- | --- |
 | **Job assignments are not authenticated.** The node service (port 50055) accepts a job from any caller, whatever node id it names. | Anyone who can reach port 50055 can queue a training job that names data on the node's disk. Allow 50055 only from the central server. |
-| **Deployment, inference and the HTTP API do not check callers.** Ports 50056, 50057 and 8082 have no TLS, and **Require Authentication** in the GUI is not applied. They answer this machine only, until you set their address to a network. | Leave them on this machine, or open them only to clients you trust. |
+| **Deployment, inference and the HTTP API do not check callers.** Ports 50056, 50057 and 8082 have no TLS and check no key. They answer this machine only, until you set their address to a network. | Leave them on this machine, or turn them off with `deployment.enabled: false`. Open them only to clients you trust. |
 | **No sandbox.** A job runs inside the daemon process, with its user's rights, files and network. The Docker sandbox code is not used. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
 | **TLS only on the node service.** `--tls` and **Serve this node's API over TLS** cover port 50055 only; the P2P, deployment, inference and HTTP ports are plain. | Keep node traffic on a private network or a VPN. |
 | **No limits on what a job asks for** beyond the admission check (memory, verified device). | A large or malformed graph can tie up the node until the reservation ends. |

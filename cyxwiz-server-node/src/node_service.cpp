@@ -1,12 +1,13 @@
 #include "node_service.h"
 #include "node_group_state.h"
+#include "job_limits.h"
 #include <spdlog/spdlog.h>
 
 namespace cyxwiz {
 namespace servernode {
 
-NodeServiceImpl::NodeServiceImpl(JobExecutor* job_executor, const std::string& node_id)
-    : job_executor_(job_executor)
+NodeServiceImpl::NodeServiceImpl(StartJob start_job, const std::string& node_id)
+    : start_job_(std::move(start_job))
     , node_id_(node_id)
 {
     spdlog::info("NodeServiceImpl created for node: {}", node_id_);
@@ -33,6 +34,15 @@ grpc::Status NodeServiceImpl::AssignJob(
         auto* error = response->mutable_error();
         error->set_code(409);  // Conflict
         error->set_message(kNodeInGroupRefusal);
+        return grpc::Status::OK;
+    }
+
+    if (!JobLimits().takes_jobs) {
+        response->set_status(protocol::STATUS_FAILED);
+        response->set_accepted(false);
+        auto* error = response->mutable_error();
+        error->set_code(409);  // Conflict
+        error->set_message(kNodeTakesNoJobsRefusal);
         return grpc::Status::OK;
     }
 
@@ -80,22 +90,21 @@ grpc::Status NodeServiceImpl::AssignJob(
         return grpc::Status::OK;
     }
 
-    // Local dataset jobs start immediately via JobExecutor
-    bool accepted = job_executor_->ExecuteJobAsync(request->job());
-
-    if (accepted) {
-        spdlog::info("Job {} accepted and queued for execution", request->job().job_id());
+    // Local dataset jobs start immediately, if the node has room for them
+    const std::string refusal = start_job_(request->job());
+    if (refusal.empty()) {
+        spdlog::info("Job {} accepted for execution", request->job().job_id());
         response->set_status(protocol::STATUS_SUCCESS);
         response->set_accepted(true);
         response->set_job_id(request->job().job_id());
         response->set_estimated_start_time("immediate");
     } else {
-        spdlog::warn("Job {} rejected by JobExecutor (busy or error)", request->job().job_id());
+        spdlog::warn("Assigned job {} refused: {}", request->job().job_id(), refusal);
         response->set_status(protocol::STATUS_FAILED);
         response->set_accepted(false);
         auto* error = response->mutable_error();
         error->set_code(429);  // Too Many Requests / Resource Exhausted
-        error->set_message("Node is currently busy or cannot accept job");
+        error->set_message(refusal);
     }
 
     return grpc::Status::OK;

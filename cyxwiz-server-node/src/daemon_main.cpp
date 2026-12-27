@@ -52,6 +52,9 @@
 #include "core/metrics_collector.h"
 #include "core/state_manager.h"
 #include "core/config_manager.h"
+#include "core/lent_devices.h"
+#include "core/node_log.h"
+#include "job_limits.h"
 #include "ipc/daemon_service.h"
 #include "security/tls_config.h"
 #include "security/audit_logger.h"
@@ -236,10 +239,10 @@ std::filesystem::path CurrentExecutablePath(const char* argv0) {
 // Verify's provider checks, for the provider modules this process loads: a
 // provider whose check failed on a device is left out there, as the Engine
 // does at start. Call it once the route evidence is installed.
-void ApplyVerifiedProviderChecks() {
+void ApplyVerifiedProviderChecks(const std::vector<cyxwiz::DeviceInfo>& devices) {
     const auto snapshot = cyxwiz::GetRouteQualificationSnapshot();
     if (!snapshot) return;
-    const auto applied = cyxwiz::ApplyComputePathEvidence(*snapshot, cyxwiz::Device::GetAvailableDevices());
+    const auto applied = cyxwiz::ApplyComputePathEvidence(*snapshot, devices);
     if (!applied.entries.empty()) spdlog::info("{}", applied.OutcomeLine());
 }
 
@@ -279,7 +282,7 @@ int RunBenchmarkRouteCommand(const std::string& route, const std::string& out) {
     };
     if (!record) return fail("route " + route + " is not verified on this machine");
     // The benchmark measures the path a job takes on this route
-    ApplyVerifiedProviderChecks();
+    ApplyVerifiedProviderChecks(cyxwiz::Device::GetAvailableDevices());
     cyxwiz::CommitExecutionDeviceSelectionState({record->type, record->device_id, record->physical_fingerprint});
     cyxwiz::TrainingBenchmarkOptions options;
     options.should_cancel = [] { return g_shutdown.load(); };
@@ -468,7 +471,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     config_manager.Load(config_path);
-    const auto& node_config = config_manager.GetConfig();
+    const auto node_config = config_manager.GetConfig();
 
     // Initialize DaemonConfig from loaded config
     DaemonConfig daemon_config;
@@ -538,6 +541,9 @@ int main(int argc, char** argv) {
         cyxwiz::Shutdown();
         return code;
     }
+
+    cyxwiz::servernode::core::StartNodeLog(
+        cyxwiz::servernode::core::NodeLogFile(node_config.log_file, config_path), node_config.log_level);
 
     // Engine jobs are accepted only with a token signed by the central server;
     // without the secret the node could not check them, so it does not start.
@@ -649,9 +655,9 @@ int main(int argc, char** argv) {
 
     try {
         // Initialize BackendManager first - this sets up MetricsCollector, StateManager, etc.
-        cyxwiz::servernode::core::NodeConfig backend_config;
+        // with the settings the daemon runs with (the file, then the command line)
+        cyxwiz::servernode::core::NodeConfig backend_config = node_config;
         backend_config.node_id = node_id;
-        backend_config.deployment_enabled = true;
         backend_config.http_api_address = daemon_config.http_address;
         backend_config.http_api_port = daemon_config.http_port;
 
@@ -672,6 +678,7 @@ int main(int argc, char** argv) {
         if (!daemon_config.config_path.empty() && backend_config_mgr) {
             backend_config_mgr->Load(daemon_config.config_path);
         }
+        cyxwiz::servernode::SetJobLimits(node_config.training_enabled, node_config.max_concurrent_jobs);
 
         // Route qualification evidence for this machine (the file the Engine
         // and installer verify into): training jobs run only on qualified routes.
@@ -700,13 +707,16 @@ int main(int argc, char** argv) {
                              preference.message.empty() ? "no preferred route" : preference.message);
             }
         }
-        ApplyVerifiedProviderChecks();
-
-        // Get current device for job execution
-        cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+        {
+            const auto devices = cyxwiz::Device::GetAvailableDevices();
+            ApplyVerifiedProviderChecks(devices);
+            std::vector<cyxwiz::servernode::core::NodeDeviceMemory> memory;
+            for (const auto& device : devices) memory.push_back({device.type, device.device_id, device.memory_total});
+            cyxwiz::servernode::core::SetNodeDeviceMemory(std::move(memory));
+        }
 
         // Create JobExecutor
-        auto job_executor = std::make_shared<cyxwiz::servernode::JobExecutor>(node_id, device);
+        auto job_executor = std::make_shared<cyxwiz::servernode::JobExecutor>(node_id);
 
         // Set up progress callback
         job_executor->SetProgressCallback([&state_manager](
@@ -747,9 +757,14 @@ int main(int argc, char** argv) {
         // Create deployment manager
         auto deployment_manager = std::make_shared<cyxwiz::servernode::DeploymentManager>(node_id);
 
+        // The P2P service: Engines' jobs, and the one check of every job
+        auto p2p_service = std::make_unique<cyxwiz::server_node::JobExecutionServiceImpl>();
+        p2p_service->Initialize(job_executor, daemon_config.central_server,
+                              node_id, daemon_config.p2p_secret);
+
         // Create NodeServiceImpl
         auto node_service = std::make_unique<cyxwiz::servernode::NodeServiceImpl>(
-            job_executor.get(),
+            [&p2p_service](const cyxwiz::protocol::JobConfig& job) { return p2p_service->StartAssignedJob(job); },
             node_id
         );
 
@@ -770,11 +785,13 @@ int main(int argc, char** argv) {
             return 1;
         }
         spdlog::info("NodeService started on {}", daemon_config.node_service_address);
-
-        // Create P2P JobExecutionService
-        auto p2p_service = std::make_unique<cyxwiz::server_node::JobExecutionServiceImpl>();
-        p2p_service->Initialize(job_executor, daemon_config.central_server,
-                              node_id, daemon_config.p2p_secret);
+        // The central server knows the P2P port only, and sends its jobs 3 above it
+        if (const int expected = cyxwiz::servernode::core::PortOf(daemon_config.p2p_address) + 3;
+            cyxwiz::servernode::core::PortOf(daemon_config.node_service_address) != expected) {
+            spdlog::warn("network.node_service_address: the central server sends jobs to port {}, 3 above "
+                         "network.p2p_address; none it assigns will arrive at {}",
+                         expected, daemon_config.node_service_address);
+        }
 
         if (!p2p_service->StartServer(daemon_config.p2p_address)) {
             spdlog::error("Failed to start P2P JobExecutionService");
@@ -784,50 +801,40 @@ int main(int argc, char** argv) {
         }
         spdlog::info("P2P JobExecutionService started on {}", daemon_config.p2p_address);
 
-        // Create deployment handler
+        // The model services: model deployment, the HTTP API and inference. Off
+        // (deployment.enabled) opens none of them.
         cyxwiz::servernode::DeploymentHandler deployment_handler(
             daemon_config.deployment_address,
             deployment_manager
         );
-
-        if (!deployment_handler.Start()) {
-            spdlog::error("Failed to start deployment handler");
-            p2p_service->StopServer();
-            node_grpc_server->Shutdown();
-            cyxwiz::Shutdown();
-            return 1;
-        }
-
-        // Create and start HTTP REST API server
         auto http_server = std::make_unique<cyxwiz::servernode::OpenAIAPIServer>(
             daemon_config.http_address,
             daemon_config.http_port,
             deployment_manager.get()
         );
-
-        if (!http_server->Start()) {
-            spdlog::error("Failed to start HTTP REST API server");
-            deployment_handler.Stop();
-            p2p_service->StopServer();
-            node_grpc_server->Shutdown();
-            cyxwiz::Shutdown();
-            return 1;
-        }
-
-        // Create and start gRPC InferenceService
         auto inference_server = std::make_unique<cyxwiz::servernode::InferenceServer>(
             daemon_config.inference_address,
             deployment_manager.get()
         );
-
-        if (!inference_server->Start()) {
-            spdlog::error("Failed to start InferenceService");
+        const auto stop_model_services = [&] {
+            inference_server->Stop();
             http_server->Stop();
             deployment_handler.Stop();
-            p2p_service->StopServer();
-            node_grpc_server->Shutdown();
-            cyxwiz::Shutdown();
-            return 1;
+        };
+
+        if (node_config.deployment_enabled) {
+            const char* failed = !deployment_handler.Start()  ? "deployment handler"
+                                 : !http_server->Start()      ? "HTTP REST API server"
+                                 : !inference_server->Start() ? "InferenceService"
+                                                              : nullptr;
+            if (failed) {
+                spdlog::error("Failed to start the {}", failed);
+                stop_model_services();
+                p2p_service->StopServer();
+                node_grpc_server->Shutdown();
+                cyxwiz::Shutdown();
+                return 1;
+            }
         }
 
         // Create NodeClient for Central Server communication (but don't auto-connect)
@@ -873,7 +880,7 @@ int main(int argc, char** argv) {
 
         if (!daemon_service->Start(daemon_config.ipc_address)) {
             spdlog::error("Failed to start IPC daemon service");
-            deployment_handler.Stop();
+            stop_model_services();
             p2p_service->StopServer();
             node_grpc_server->Shutdown();
             cyxwiz::Shutdown();
@@ -885,15 +892,24 @@ int main(int argc, char** argv) {
         spdlog::info("  IPC service (GUI):    {}", daemon_config.ipc_address);
         spdlog::info("  P2P service (Engine): {}", daemon_config.p2p_address);
         spdlog::info("  Node service:         {}", daemon_config.node_service_address);
-        spdlog::info("  Deployment endpoint:  {}", daemon_config.deployment_address);
-        spdlog::info("  HTTP REST API:        http://{}:{}", daemon_config.http_address, daemon_config.http_port);
-        spdlog::info("  Inference gRPC:       {}", daemon_config.inference_address);
+        if (node_config.deployment_enabled) {
+            spdlog::info("  Deployment endpoint:  {}", daemon_config.deployment_address);
+            spdlog::info("  HTTP REST API:        http://{}:{}", daemon_config.http_address, daemon_config.http_port);
+            spdlog::info("  Inference gRPC:       {}", daemon_config.inference_address);
+        } else {
+            spdlog::info("  Model services:       off (deployment.enabled)");
+        }
+        if (node_config.training_enabled) {
+            spdlog::info("  Training jobs:        up to {} at once", cyxwiz::servernode::JobLimits().max_concurrent_jobs.load());
+        } else {
+            spdlog::info("  Training jobs:        off (training.enabled)");
+        }
         const cyxwiz::servernode::core::NodeConfig closed;
         for (const auto& [what, setting, address, closed_address] :
              {std::tuple{"Model deployment", "deployment_address", &daemon_config.deployment_address, &closed.deployment_address},
               std::tuple{"Inference", "inference_address", &daemon_config.inference_address, &closed.inference_address},
               std::tuple{"The HTTP API", "http_api_address", &daemon_config.http_address, &closed.http_api_address}}) {
-            if (!cyxwiz::servernode::core::OnlyThisMachine(*address)) {
+            if (node_config.deployment_enabled && !cyxwiz::servernode::core::OnlyThisMachine(*address)) {
                 spdlog::warn("  {} answers other machines on {} and does not check who calls. Set network.{} to {} "
                              "to close it.", what, *address, setting, *closed_address);
             }
@@ -936,11 +952,8 @@ int main(int argc, char** argv) {
         spdlog::info("Stopping IPC daemon service...");
         daemon_service->Stop();
 
-        spdlog::info("Stopping HTTP REST API server...");
-        http_server->Stop();
-
-        spdlog::info("Stopping InferenceService...");
-        inference_server->Stop();
+        spdlog::info("Stopping the model services...");
+        stop_model_services();
 
         spdlog::info("Stopping P2P JobExecutionService...");
         p2p_service->StopServer();
@@ -948,8 +961,9 @@ int main(int argc, char** argv) {
         spdlog::info("Stopping NodeService gRPC server...");
         node_grpc_server->Shutdown();
 
-        spdlog::info("Stopping the deployment handler...");
-        deployment_handler.Stop();
+        // Before the state they report to is gone
+        spdlog::info("Stopping the jobs that still run...");
+        job_executor->StopAllWithCheckpoint();
 
         spdlog::info("Shutting down BackendManager (stops MetricsCollector)...");
         backend.Shutdown();

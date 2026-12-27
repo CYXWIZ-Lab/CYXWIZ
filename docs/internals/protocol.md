@@ -81,7 +81,7 @@ names must stay identical to the gateway's.
 | `ConnectToNode`, `DisconnectFromNode` | Open and close a session with the token the reservation gave |
 | `SendJob` | Send the job (`JobConfig` from `job.proto`: the graph and its settings) |
 | `StreamTrainingMetrics` | One two-way stream for the whole job. The Engine sends `TrainingCommand` (pause, resume, stop, checkpoint request, new hyperparameters, a new job in the same reservation, the reservation's end or extension, dataset file chunks). The node sends `TrainingUpdate` (progress, checkpoint, completion, error, log lines, and requests for dataset files) |
-| `PauseTraining`, `ResumeTraining`, `CancelTraining`, `StartNewJob` | The same controls as explicit calls |
+| `PauseTraining`, `ResumeTraining`, `CancelTraining` | The same controls as explicit calls. A reservation's next job goes over the stream |
 | `DownloadWeights` | Stream the trained weights back |
 
 For raw weights, start at byte zero. The current node reads from the beginning

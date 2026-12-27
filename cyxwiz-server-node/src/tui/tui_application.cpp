@@ -4,7 +4,6 @@
 #include "core/config_manager.h"
 #include "core/state_manager.h"
 #include "core/metrics_collector.h"
-#include "core/device_pool.h"
 #include "ipc/daemon_client.h"
 
 #include <ftxui/component/component.hpp>
@@ -275,6 +274,14 @@ void TUIApplication::RefreshModels() {
     }
 }
 
+// The daemon's level names as this screen's filter and colours know them.
+static const char* ShownLevel(const std::string& level) {
+    if (level == "error" || level == "critical") return "ERROR";
+    if (level == "warning") return "WARN";
+    if (level == "debug" || level == "trace") return "DEBUG";
+    return "INFO";
+}
+
 void TUIApplication::RefreshLogs() {
     if (daemon_client_ && daemon_client_->IsConnected()) {
         std::vector<ipc::LogEntry> daemon_logs;
@@ -289,7 +296,7 @@ void TUIApplication::RefreshLogs() {
 
                 LogEntry entry;
                 entry.timestamp = ss.str();
-                entry.level = log.level;
+                entry.level = ShownLevel(log.level);
                 entry.message = log.message;
                 logs_.push_back(entry);
 
@@ -469,7 +476,12 @@ void TUIApplication::StopSelectedDeployment() {
 void TUIApplication::SaveSettings() {
     if (daemon_client_ && daemon_client_->IsConnected()) {
         try {
+            // The settings this screen does not show stay as they are
             ipc::NodeConfig config;
+            if (!daemon_client_->GetConfig(config)) {
+                error_message_ = "The daemon did not send its settings; nothing was saved";
+                return;
+            }
             config.node_name = node_name_input_;
             config.central_server_address = central_server_input_;
             config.max_concurrent_jobs = std::stoi(max_jobs_input_);
