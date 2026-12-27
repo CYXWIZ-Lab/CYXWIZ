@@ -41,7 +41,7 @@ bool BuildTestEvaluationTables(const TestingMetrics& m, size_t worst_rows, TestE
 
     arrow::StringBuilder metric;
     arrow::DoubleBuilder value;
-    const auto add = [&](const std::string& name, double v) {
+    const auto add = [&](const char* name, double v) {
         (void)metric.Append(name);
         (void)value.Append(v);
     };
@@ -54,18 +54,13 @@ bool BuildTestEvaluationTables(const TestingMetrics& m, size_t worst_rows, TestE
             for (size_t i = 0; i < n; ++i) bias += static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
             add("bias", bias / static_cast<double>(n));
         }
-    } else if (!MeasuredInsteadOfAccuracy(m.measure)) {
+    } else {
         add("accuracy", m.test_accuracy);
         add("macro_precision", m.macro_precision);
         add("macro_recall", m.macro_recall);
         add("macro_f1", m.macro_f1);
         add("weighted_f1", m.weighted_f1);
         if (m.roc && m.roc->success) add("auc", m.roc->auc);
-    }
-    if (m.measure) {
-        if (m.test_measure.value) add(m.measure->key, *m.test_measure.value);
-        for (const RunMeasureFigure& figure : m.test_measure.figures)
-            if (!figure.name.empty()) add(m.measure->key + "_" + figure.key, figure.value);
     }
     add("loss", m.test_loss);
     add("rows", static_cast<double>(m.total_samples));
