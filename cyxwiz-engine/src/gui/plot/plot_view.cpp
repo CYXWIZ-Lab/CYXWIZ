@@ -1484,7 +1484,7 @@ void PlotView::DrawPlot(ImVec2 size) {
             break;
         }
         // Returned above (Image, PairPlot, 3D, Network, Tree) or drawn by the switch below.
-        case Kind::Image: case Kind::PairPlot: case Kind::Network: case Kind::Tree: case Kind::DecisionBoundary:
+        case Kind::Image: case Kind::PairPlot: case Kind::Network: case Kind::Tree:
         case Kind::Scatter3D: case Kind::Line3D: case Kind::Surface: case Kind::Mesh:
         case Kind::Confusion: case Kind::Roc: case Kind::PrCurve: case Kind::Calibration: case Kind::Residuals:
         case Kind::LearningCurve: case Kind::Importance:
@@ -2435,7 +2435,7 @@ void PlotView::DrawHover() {
             break;
         }
         // Drawn without an ImPlot area, so never hovered here.
-        case Kind::Image: case Kind::PairPlot: case Kind::Network: case Kind::Tree: case Kind::DecisionBoundary:
+        case Kind::Image: case Kind::PairPlot: case Kind::Network: case Kind::Tree:
         case Kind::Scatter3D: case Kind::Line3D: case Kind::Surface: case Kind::Mesh:
             break;
     }
