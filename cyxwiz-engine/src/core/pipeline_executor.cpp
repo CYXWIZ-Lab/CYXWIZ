@@ -1495,6 +1495,7 @@ bool BuildGroupByAggregationExpression(
     }
 
     std::string quoted_argument;
+    bool whole_sum = false;
     if (argument == "*") {
         if (function_name != "COUNT") {
             error = "GroupBy: only COUNT(*) can use '*'";
@@ -1522,9 +1523,13 @@ bool BuildGroupByAggregationExpression(
             return false;
         }
         quoted_argument = QuoteSqlIdentifier(argument);
+        whole_sum = function_name == "SUM" && arrow::is_integer(field->type()->id());
     }
 
     expression = function_name + "(" + quoted_argument + ")";
+    // DuckDB sums whole numbers as HUGEINT, which has no Arrow number type and
+    // came back as text; the sum stays a whole number (as in guided_sql).
+    if (whole_sum) expression = "CAST(" + expression + " AS BIGINT)";
     if (function_name == "STRING_AGG") {
         if (!RequireRoleColumnKind(table, "GroupBy", argument, "text aggregation",
                                    "string/large_string", IsStringArrowType, error)) {
@@ -1577,6 +1582,10 @@ bool BuildGroupByAggregationExpression(
             return false;
         }
         expression += " AS " + QuoteSqlIdentifier(alias);
+    } else if (whole_sum) {
+        // The name DuckDB gives the sum without the cast.
+        expression += " AS " + QuoteSqlIdentifier(
+            "sum(" + (IsSimpleSqlIdentifier(argument) ? argument : quoted_argument) + ")");
     }
     return true;
 }
@@ -4949,7 +4958,13 @@ bool PipelineExecutor::ExecuteSelectColumns(const Node& node, ExecutionContext& 
             ReportError(schema_error);
             return false;
         }
-        const std::string quoted_columns = JoinQuotedColumns(selected_columns);
+        // The rows keep the split's marks, which are no column of the data:
+        // the steps after this one still learn from the Train rows only.
+        std::vector<std::string> read_columns = selected_columns;
+        if (input_table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0 &&
+            std::find(read_columns.begin(), read_columns.end(), kSplitPartitionColumn) == read_columns.end())
+            read_columns.push_back(kSplitPartitionColumn);
+        const std::string quoted_columns = JoinQuotedColumns(read_columns);
 
         // DuckDB reads the input under this name
         std::string temp_table = "temp_" + std::to_string(node.id);
@@ -5959,7 +5974,7 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     const SplitPartitionOptions split =
         SplitOptionsOf(policy, *dataset->GetArrowTable(), "[Pipeline] Train rows of '" + name + "'");
     if (policy.stratified && !split.stratified)
-        spdlog::warn("[Pipeline] the column '{}'{} is not in '{}': its partition is not stratified",
+        spdlog::warn("[Pipeline] the column '{}'{} is not in '{}', or gives no shares there: its partition is not stratified",
                      policy.stratify_column.empty() ? policy.label_column : policy.stratify_column,
                      policy.stratify_fallback_column.empty() ? std::string()
                                                              : " (nor '" + policy.stratify_fallback_column + "')",
@@ -6035,6 +6050,51 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         owned_names_[input_node].insert(partitioned_name);  // released with its Data Input
     }
     return partitioned_name;
+}
+
+void PipelineExecutor::WarnWhenMarksWereLost(const Node& node, const std::vector<Node>& nodes,
+                                             const ExecutionContext& ctx) {
+    if (!split_policy_ || !node.runtime_type || !PipelineStepLearnsFromTrainRows(*node.runtime_type) ||
+        IsTransformOnly(node.parameters))
+        return;
+    // The rows a node hands on are marked: a Data Input by its marked copy, a
+    // step by its table. A result that is no table has no marks to lose.
+    const auto marked = [&](int id) {
+        const auto result = ctx.node_results.find(id);
+        if (result == ctx.node_results.end()) return false;
+        if (source_node_ids_.count(id)) {
+            std::lock_guard<std::mutex> lock(partitioned_mutex_);
+            return partitioned_sources_.count(result->second + "|" + split_policy_key_) > 0;
+        }
+        const auto table = InputSchemaTable(result->second);
+        return !table || table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
+    };
+    std::set<int> seen;
+    std::queue<int> pending;
+    const auto look_at = [&](const Node& reader) {
+        for (const auto& link : reader.input_links)  // an extra output (coefficients) is no table of the rows
+            if (link.source_pin_index.value_or(0) == 0 && !source_node_ids_.count(link.node_id) &&
+                !marked(link.node_id) && seen.insert(link.node_id).second)
+                pending.push(link.node_id);
+    };
+    look_at(node);
+    while (!pending.empty()) {
+        const Node* step = FindNodeById(nodes, pending.front());
+        pending.pop();
+        if (!step) continue;
+        if (std::none_of(step->input_links.begin(), step->input_links.end(),
+                         [&](const InputLink& link) { return marked(link.node_id); })) {
+            look_at(*step);
+            continue;
+        }
+        spdlog::warn("[Pipeline] '{}' learns from every row, the Validation and Test rows too: '{}' before it left out "
+                     "the rows' Train, Validation and Test marks. {}",
+                     node.name, step->name,
+                     step->type == "SQLQuery"
+                         ? std::string("Add ") + kSplitPartitionColumn + " to the columns its query selects"
+                         : std::string("Prepare its table in a graph of its own and read that table with a Data Input"));
+        return;
+    }
 }
 
 std::string PipelineExecutor::GetInputDatasetName(const Node& node, ExecutionContext& ctx) {
@@ -8038,6 +8098,7 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                     if (id >= 0) copy_entry(ctx.node_results, task_ctx.node_results, id);
                 // Export lineage records checks from indirect ancestors too.
                 task_ctx.node_outcomes = ctx.node_outcomes;
+                WarnWhenMarksWereLost(*node, nodes, ctx);
                 running.emplace(node_id, std::async(std::launch::async,
                     [this, node, task_ctx = std::move(task_ctx)]() mutable {
                         NodeExecutionResult result;

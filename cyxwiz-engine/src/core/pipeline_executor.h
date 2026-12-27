@@ -350,6 +350,10 @@ private:
     // the graph has a split, followed by the supplied Validation / Test
     // inputs' rows when it is the training input; `name` otherwise.
     std::string PartitionedSource(int input_node, const std::string& name, const ExecutionContext& ctx);
+    // Says so when `node` learns from the Train rows and a step before it
+    // left the rows' marks out (a SQL step with a column list of its own, a
+    // Group By): it then learns from every row.
+    void WarnWhenMarksWereLost(const Node& node, const std::vector<Node>& nodes, const ExecutionContext& ctx);
     std::string graph_path_;              // the graph file the run came from (lineage)
     // In-memory copies of disk inputs (AdmitInputTable), kept until the next run.
     std::vector<std::string> admitted_inputs_;

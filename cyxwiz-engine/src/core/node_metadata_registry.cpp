@@ -1445,7 +1445,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"val_ratio", "float", "0.1", "Validation fraction", {}, "0-1", "Validation", "Split", false, false},
          {"test_ratio", "float", "0.1", "Held-out test fraction", {}, "0-1", "Test", "Split", false, false},
          parts_of,
-         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class); the Data Input's rows with an empty label are a group of their own, so a Row Filter or Missing Value step after it can drop or fill them. With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk; rows with no event value are a group of their own, so a step after the Data Input can drop or fill them. So does a graph that trains nothing whose Data Split's rows come through a Cox Model, by the Cox Model's Event column (the Data Input's Event column when a data step makes the Cox Model's), unless the Data Split names its own Event column (then by it) or its own Label Column other than the Cox Model's time and event columns (then by that label's classes, for a classifier after the Split). An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
+         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class); the Data Input's rows with an empty label are a group of their own, so a Row Filter or Missing Value step after it can drop or fill them. With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk; rows with no event value are a group of their own, so a step after the Data Input can drop or fill them. So does a graph that trains nothing whose Data Split's rows come through a time-to-event model step (a Cox Model, Gradient Boosting with that objective, or a Combine Predictions of them), by the model's Event column (the Data Input's Event column when a data step makes the model's), unless the Data Split names its own Event column (then by it) or its own Label Column other than the model's time and event columns (then by that label's classes, for a classifier after the Split). When that model step learns classes or numbers and neither the Data Split nor the Data Input names a label: by the model's target column, a number by its quantile bins. A model's column that the Data Input's rows cannot be grouped by (a data step makes it, or turns its text into numbers) leaves the split unstratified, with a warning in the log. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
          {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
          {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false},
@@ -1497,7 +1497,9 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Transform the input table with one read-only SQL SELECT", "", "",
         {{"Input", PinType::Dataset, false, "Input table, named by input_alias in the query"}},
         {{"Result", PinType::Dataset, true, "Query result"}},
-        {{"query", "string", "SELECT * FROM input", "Read-only SELECT over the input table", {}, ""},
+        {{"query", "string", "SELECT * FROM input", "Read-only SELECT over the input table. In a graph with a Data Split a query that "
+          "lists its columns must list __partition__ too (SELECT * has it): it holds each row's Train, Validation or Test "
+          "mark, and without it the steps after this one learn from every row", {}, ""},
          {"input_alias", "string", "input", "Table name for the input inside the query", {}, ""},
          {"input_aliases", "string", "",
           "Several inputs: comma-separated table names, one input pin each (e.g. chapters, manifest)",
@@ -1698,7 +1700,7 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         {{"Table", PinType::Dataset, true, "Input"}},
         {{"Grouped", PinType::Dataset, true, "Aggregated"}},
         {{"group_columns", "string", "", "Comma-separated grouping columns", {}, "", "Group columns", "Grouping", true},
-         {"aggregations", "string", "", "Comma-separated COUNT, SUM, AVG, MIN, MAX, MEDIAN, MODE or STRING_AGG(column) expressions; optional AS alias", {}, "", "Aggregations", "Grouping", true},
+         {"aggregations", "string", "", "Comma-separated COUNT, SUM, AVG, MIN, MAX, MEDIAN, MODE or STRING_AGG(column) expressions; optional AS alias. A SUM of whole numbers is a whole number.", {}, "", "Aggregations", "Grouping", true},
          {"text_order_by", "string", "", "Required for STRING_AGG: comma-separated numeric/text columns, ascending, nulls last. Equal keys use text as tie-break. Null text is skipped; all-null groups return null.", {}, "", "Text order columns", "Text aggregation"},
          {"text_separator", "string", " ", "Literal separator for STRING_AGG; default is one space. Empty joins without a separator.", {}, "", "Text separator", "Text aggregation"}},
         NodeImplementationStatus::Implemented});
@@ -2496,13 +2498,15 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {"decision", "tree", "classifier", "classification", "classic ml"}, 0, false, "Decision Tree classifier",
         "Learns decision rules from tabular features. It learns from the Train rows when a Data Split marked them "
         "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
-        "of the Train rows and of the Validation and Test rows, and the tree's nodes and depth.", "",
+        "of the Train rows and of the Validation and Test rows, and the tree's nodes and depth. Train > "
+        "Cross-validate scores a graph that trains nothing (rows -> Decision Tree -> Data Split): each fold fits the "
+        "tree on its own training rows and is scored by the accuracy and macro F1 of the rows it holds out.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted tree artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"max_depth", "int", "10", "Maximum tree depth", {}, "1-2147483647"},
          {"min_samples_split", "int", "2", "Minimum samples required to split a node", {}, "2-2147483647"},
@@ -2514,13 +2518,15 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {"random", "forest", "ensemble", "classification", "classic ml"}, 0, false, "Random Forest ensemble",
         "Fits a bagged ensemble of decision trees. It learns from the Train rows when a Data Split marked them "
         "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
-        "of the Train rows and of the Validation and Test rows, and the number of trees.", "",
+        "of the Train rows and of the Validation and Test rows, and the number of trees. Train > Cross-validate "
+        "scores a graph that trains nothing (rows -> Random Forest -> Data Split): each fold fits the forest on its "
+        "own training rows and is scored by the accuracy and macro F1 of the rows it holds out.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted forest artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"n_estimators", "int", "100", "Number of trees", {}, "1-2147483647"},
          {"max_depth", "int", "10", "Maximum depth per tree", {}, "1-2147483647"},
@@ -2551,7 +2557,10 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "event sooner. It learns from the Train rows when a Data Split marked them "
         "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
         "(Classes), the RMSE (Numbers) or the C-index (Time to event) of the Train rows and of the Validation and "
-        "Test rows, and the number of rounds.", "",
+        "Test rows, and the number of rounds. Train > Cross-validate scores a graph that trains nothing (rows -> "
+        "Gradient Boosting -> Data Split): each fold fits the trees on its own training rows and is scored by the "
+        "rows it holds out, with their accuracy and macro F1 (Classes), their MAE, RMSE and R-squared (Numbers) or "
+        "their C-index (Time to event).", "",
         {{"Data", PinType::Dataset, true, "Input table with the features and the target column (Time to event: the time and the event column)"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class (Classes), a Float64 number (Numbers) or the Float64 risk (Time to event)"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
@@ -2559,7 +2568,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"target_col", "string", "", "The column to learn: a class label (classes), a number (numbers) or the time (time to event).", {}, "", "Target column", "Columns", true},
          {"event_column", "string", "", "1 = the event happened at that time, 0 = censored (no event yet when follow-up ended). Used with the time-to-event objective.", {}, "", "Event column", "Columns", true},
          {"feature_cols", "string", "", "Comma-separated number columns; empty uses every number column except the target (the time and the event) and the columns earlier model steps added.", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"n_estimators", "int", "100", "Number of boosting rounds", {}, "1-2147483647", "Rounds", "Trees"},
          {"learning_rate", "float", "0.1", "Positive shrinkage applied to each boosting round", {}, "", "Learning rate", "Trees"},
          {"max_depth", "int", "3", "Maximum depth of each regression tree", {}, "1-2147483647", "Max depth", "Trees"},
@@ -2582,7 +2591,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class, or a Float64 number or risk (Gradient Boosting, Numbers or Time to event)"}},
         {{"model_path", "string", "", "Saved JSON tree-family artifact to load", {}, "", "Model path", "Artifact", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty uses the artifact's saved feature order", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"}},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::SVMClassifier, NodeCategory::Analytics, "SVM Classifier", ICON_FA_BORDER_ALL,
@@ -2594,7 +2603,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Model", PinType::Parameters, false, "Fitted SVM (support vectors, coefficients and kernel)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"random_state", "int", "0", "Seed of the 5-fold split that calibrates the probabilities (scikit-learn random_state); used with Probability columns", {}, "0-2147483647", "Random state", "Model"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
@@ -2615,7 +2624,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Model", PinType::Parameters, false, "Fitted KNN model (its training rows and settings)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"n_neighbors", "int", "5", "Training rows that vote for each prediction", {}, "", "Neighbours", "Model"},
@@ -2632,7 +2641,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Model", PinType::Parameters, false, "Fitted naive Bayes model (class means, variances and priors)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"var_smoothing", "float", "1e-9", "Share of the largest feature variance added to every variance (scikit-learn var_smoothing)", {}, "", "Variance smoothing", "Model"}},
@@ -2647,7 +2656,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Model", PinType::Parameters, false, "Fitted logistic model (coefficients and intercepts)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"C", "float", "1.0", "Inverse of the L2 regularisation strength; smaller is stronger", {}, "", "Regularisation (C)", "Model"},
@@ -2687,7 +2696,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Model", PinType::Parameters, false, "Fitted SVR (support vectors, coefficients and kernel)"}},
         {{"target_col", "string", "", "Numeric target column in the input table", {}, "", "Target column", "Columns", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"C", "float", "1.0", "Penalty for errors beyond epsilon; smaller is smoother", {}, "", "Regularisation (C)", "Model"},
          {"epsilon", "float", "0.1", "Errors smaller than this cost nothing (the width of the tube)", {}, "", "Epsilon", "Model"},
@@ -2736,7 +2745,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Data", PinType::Dataset, true, "Input table containing the artifact's predictor columns"},
          {"Model", PinType::Parameters, true, "Fitted regression artifact from a regression node"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus a Float32 prediction column"}},
-        {{"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"}},
+        {{"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::ClassicModelPredictor, NodeCategory::Analytics, "Classic Model Predictor", ICON_FA_FILE_IMPORT,
@@ -2749,14 +2758,15 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Model", PinType::Parameters, false, "Fitted model from a classic ML node; when connected it is used instead of the saved model file"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"}},
         {{"model_path", "file", "", "Saved classic model (.cyxclassic.json) to use when the Model input is not connected", {}, "*.cyxclassic.json;*.json", "Saved model", "Artifact"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"}},
         NodeImplementationStatus::Implemented});
 
     // A blend of several model steps' predictions (TOFIX274 274.4a): an SQL
     // step that learns nothing.
     ParameterDefinition combine_by{"method", "enum", "rank_average",
-        "Rank average: each column's rank inside its group, scaled to 0 .. 1, then the weighted mean of the ranks. "
+        "Rank average: each column's rank inside its group, scaled to 0 .. 1, then the weighted mean of the ranks, "
+        "rounded to 12 decimals so that equal rank sums are ties. "
         "Mean: the weighted mean of the columns as they are, for predictions on one scale; the group column is not used.",
         {"rank_average", "mean"}, "", "Combine by", "Method", false, false};
     combine_by.enum_labels = {"rank average", "mean"};
@@ -2765,13 +2775,18 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Blends several prediction columns into one",
         "Blends the prediction columns earlier model steps added (a risk, a score) into one new column, higher = the "
         "event sooner. Rank average (the default) ranks each column, ties taking their average rank, divides the rank "
-        "by the rows with a value (0 .. 1, as pandas' rank(pct=True)), and writes the weighted mean of the ranks; with "
+        "by the rows with a value (0 .. 1, as pandas' rank(pct=True)), and writes the weighted mean of the ranks, "
+        "rounded to 12 decimals: rows whose rank sums are equal get the same value, a tie. With "
         "Rank inside each set, the ranks are taken inside each value of that column. Mean writes the weighted mean of "
-        "the columns as they are. A column listed in Lower means sooner (a predicted time) is turned round first. "
+        "the columns as they are, not rounded. A column listed in Lower means sooner (a predicted time) is turned round first. "
         "Weights are scaled to sum to 1. A row has no value when one of its prediction columns has none (empty or "
         "NaN), or when its group value is empty. Rows keep their order and every input column passes through. The "
         "step learns nothing: it ranks every row of a group, whatever part of a Data Split it is in. The new column "
-        "is marked as a model output, so a later step that picks its features itself leaves it out.", "",
+        "is marked as a model output, so a later step that picks its features itself leaves it out. Train > "
+        "Cross-validate scores a graph that trains nothing and whose Data Split's rows come through this node by the "
+        "combined column: each fold fits the model steps behind it on its own training rows. They must learn the same "
+        "thing: risks of the same time and event columns (scored by the C-index), or numbers of the same target with "
+        "Combine by set to mean (MAE, RMSE and R-squared).", "",
         {{"Data", PinType::Dataset, true, "Input table with the prediction columns"}},
         {{"Combined", PinType::Dataset, true, "Input table plus the combined column"}},
         {{"columns", "string", "", "The columns to blend, comma-separated: each one a risk or score an earlier model step added.", {}, "", "Prediction columns", "Columns", true, false},
@@ -2840,8 +2855,10 @@ void NodeMetadataRegistry::InitializeEvaluationNodes() {
         "on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its "
         "training rows only, so the fold never shapes them. A time-to-event graph (Cox Loss) is scored by each fold's "
         "C-index, with the best epoch picked on a validation part of its training rows. A graph with no loss whose "
-        "Data Split's rows come through a Cox Model trains nothing: each fold fits the Cox Model on its training rows "
-        "and is scored by the C-index of the rows it holds out (no epochs, no validation part). Repeats draw new folds "
+        "Data Split's rows come through a model step (Cox Model, Gradient Boosting, Random Forest, Decision Tree, or a "
+        "Combine Predictions of such steps) trains nothing: each fold fits the model steps on its training rows and is "
+        "scored by their answer on the rows it holds out: the C-index of a risk, the accuracy and macro F1 of a class, "
+        "the MAE, RMSE and R-squared of a number (no epochs, no validation part, no loss). Repeats draw new folds "
         "and train them all again. Data passes through unchanged, so Train trains as usual; the fold table is the "
         "second output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
@@ -2853,24 +2870,24 @@ void NodeMetadataRegistry::InitializeEvaluationNodes() {
           "Repeats, 1 to 10: each draws new folds (the next seed) and trains every fold again, so the mean leans less on "
           "one draw of the folds. Folds x repeats trainings in all.", {}, ""},
          {"stratified", "bool", "true",
-          "Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column; "
-          "in a Cox Model graph whose data steps make that column, by the Data Input's Event column, and not stratified "
-          "when the Data Input names none).",
+          "Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column). "
+          "In a graph that fits a model step and whose data steps make the class or event column, by the Data Input's "
+          "own Label or Event column, and not stratified when it names none. Numbers have no shares to keep.",
           {}, ""},
          {"validation_part", "enum", "auto",
           "Carve a validation part from each fold's training rows (the Data Split's validation share of its training "
           "and validation rows) that picks the best epoch and drives early stopping; the fold is scored with that "
           "epoch's weights. A time-to-event graph's part keeps the event share even with stratified off. auto: on for "
           "a time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs). "
-          "A Cox Model graph that trains nothing has no epochs and no validation part.",
+          "A graph that trains nothing (it fits a Cox Model, trees or a blend) has no epochs and no validation part.",
           {"auto", "on", "off"}, ""},
          {"by_strata", "bool", "true",
           "Time to event: score each C-index inside the groups of a strata column (Strata column, else the Cox Loss's), "
           "then average them. Off: one C-index over all the rows.", {}, "", "By strata"},
          {"strata_column", "column", "",
           "Time to event, with By strata on: the column whose groups each C-index is scored inside, then averaged, "
-          "with one score per group in the table. Empty: the Cox Loss's strata column (none for a Cox Model graph that "
-          "trains nothing).",
+          "with one score per group in the table. Empty: the Cox Loss's strata column (none for a graph that trains "
+          "nothing). A graph that fits classes or numbers has no C-index, so a column named here is refused.",
           {}, "", "Strata column"},
          {"seed", "int", "42", "Seed for the folds (repeat n uses seed + n - 1).", {}, ""},
          {"results_table", "string", "cross_validation_results", "Name the last run's table is published under", {}, ""}},
