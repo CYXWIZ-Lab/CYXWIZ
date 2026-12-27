@@ -137,12 +137,6 @@ arrow::Result<std::shared_ptr<arrow::Table>> PredictWithLoadedModel(
                     0,
                     static_cast<uint64_t>(n_samples),
                     estimated_matrix_bytes);
-    report_progress("Appending predictions",
-                    "Appending tree model predictions",
-                    0.90,
-                    static_cast<uint64_t>(n_samples),
-                    static_cast<uint64_t>(n_samples),
-                    estimated_matrix_bytes);
     return AppendTreePredictions(input, model, features, prediction_col, op_name);
 }
 
