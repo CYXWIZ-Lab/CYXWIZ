@@ -12,6 +12,7 @@
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/node_executors/count_vectorizer_operator.h"
+#include "../src/core/node_executors/feature_matrix_utils.h"
 #include "../src/core/node_executors/linear_algebra_operators.h"
 #include "../src/core/node_executors/pca_operator.h"
 #include "../src/core/node_executors/preprocessing_operators.h"
@@ -366,6 +367,58 @@ void CheckExecutor() {
     Check(TrainRowMask(rescaled).size() == 30, "the new rows carry their partition");
     fs::remove_all(dir, ec);
 }
+// A model step's columns stay marked across a step that runs as SQL (a Row
+// Filter here): DuckDB hands back plain fields, and the run marks the result
+// again by column name, so a model step after the filter still leaves the
+// first model's prediction out of an empty feature list (TOFIX274 274.2a).
+void CheckModelOutputMarkCrossesSqlSteps() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_test_model_output_mark";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path csv_path = dir / "rows.csv";
+    {
+        std::ofstream csv(csv_path, std::ios::binary);
+        csv << "a,y\n";
+        for (int i = 1; i <= 20; ++i) csv << (i % 2 ? i : 100 + i) << ',' << (i % 2 ? "odd" : "even") << '\n';
+    }
+    nlohmann::json j;
+    j["nodes"] = nlohmann::json::array(
+        {{{"id", 1}, {"type", "DataInput"}, {"name", "Rows"},
+          {"parameters", {{"source_type", "file"}, {"file_path", csv_path.string()}, {"type", "csv"},
+                          {"has_header", "true"}, {"delimiter", ","}, {"label_column", "y"},
+                          {"force_disk_backed", "false"}}}},
+         {{"id", 2}, {"type", "NaiveBayesClassifier"}, {"name", "First model"},
+          {"parameters", {{"target_col", "y"}, {"model_path", (dir / "first.cyxclassic.json").string()}}}},
+         {{"id", 3}, {"type", "FilterRows"}, {"name", "Keep labelled"}, {"parameters", {{"condition", "y IS NOT EMPTY"}}}}});
+    j["links"] = nlohmann::json::array({{{"start_node", 1}, {"end_node", 2}}, {{"start_node", 2}, {"end_node", 3}}});
+    PipelineExecutor run;
+    Check(run.ExecutePipeline(j.dump()), "a model step, then a Row Filter: " + run.GetLastError());
+    const auto table_of = [&run](int node) -> std::shared_ptr<arrow::Table> {
+        const auto it = run.NodeResults().find(node);
+        const auto dataset = it == run.NodeResults().end() ? nullptr : DataRegistry::Instance().GetArrowDataset(it->second);
+        return dataset ? dataset->GetArrowTable() : nullptr;
+    };
+    const auto predicted = table_of(2);
+    const auto filtered = table_of(3);
+    Check(predicted && predicted->schema()->GetFieldByName("prediction") &&
+              IsModelOutputField(*predicted->schema()->GetFieldByName("prediction")),
+          "the model step marks its prediction column");
+    Check(filtered && filtered->num_rows() == 20 && filtered->schema()->GetFieldByName("prediction") &&
+              filtered->schema()->GetFieldByName("a"),
+          "the Row Filter keeps the 20 rows and both columns");
+    if (filtered && filtered->schema()->GetFieldByName("prediction") && filtered->schema()->GetFieldByName("a")) {
+        Check(IsModelOutputField(*filtered->schema()->GetFieldByName("prediction")),
+              "the prediction column is still marked after the Row Filter");
+        Check(!IsModelOutputField(*filtered->schema()->GetFieldByName("a")),
+              "the Row Filter marks no column of the data");
+        std::vector<std::string> features;
+        Check(ResolveFeatureColumns(filtered, {}, "y", "test", features).ok() && features == std::vector<std::string>{"a"},
+              "an empty feature list after the Row Filter leaves the prediction out");
+    }
+    fs::remove_all(dir, ec);
+}
+
 // Remove Duplicates in a training graph compares the data, not the split's
 // partition column (TOFIX223 0.10): 40 distinct rows, each twice, shuffled
 // 80 / 10 / 10. A copy in Train and its twin in Test once both stayed.
@@ -947,6 +1000,7 @@ int main() {
     CheckLinearSteps();
     CheckSolveAndProjection();
     CheckExecutor();
+    CheckModelOutputMarkCrossesSqlSteps();
     CheckSplitThatCannotBeMade();
     CheckRemoveDuplicatesAcrossSplit();
     CheckSuppliedInputs();

@@ -38,6 +38,7 @@
 #include "hdf5_source_load_task.h"
 #endif
 #include "ner_sequence_builder.h"
+#include "node_executors/feature_matrix_utils.h"
 #include "node_executors/pipeline_operator_factory.h"
 #include "node_executors/word_embeddings_operator.h"
 #include "preprocessing_state.h"
@@ -6190,11 +6191,15 @@ bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInp
         if (!result.cancelled) ReportError(error_prefix + result.error);
         return false;
     }
+    // DuckDB hands back plain fields: a result column with the name of an
+    // input column a model step added is that column still (TOFIX274 274.2a).
+    std::vector<std::shared_ptr<arrow::Schema>> input_schemas;
+    for (const auto& file : files) input_schemas.push_back(file.table ? file.table->schema() : file.schema);
     if (!to_file) {
-        DataRegistry::Instance().RegisterArrowTable(result.table, output_name);
+        DataRegistry::Instance().RegisterArrowTable(KeepModelOutputMarks(result.table, input_schemas), output_name);
         return true;
     }
-    return RegisterStepResultFile(node, output_name, result_path, result.rows_written);
+    return RegisterStepResultFile(node, output_name, result_path, result.rows_written, input_schemas);
 }
 
 std::string PipelineExecutor::NewStepResultPath(const std::string& output_name) const {
@@ -6206,7 +6211,8 @@ std::string PipelineExecutor::NewStepResultPath(const std::string& output_name) 
 }
 
 bool PipelineExecutor::RegisterStepResultFile(const Node& node, const std::string& output_name,
-                                              const std::string& path, int64_t rows) {
+                                              const std::string& path, int64_t rows,
+                                              const std::vector<std::shared_ptr<arrow::Schema>>& mark_sources) {
     // A result up to the threshold is read back into memory (as before);
     // a larger one stays a Parquet file.
     auto& registry = DataRegistry::Instance();
@@ -6223,7 +6229,7 @@ bool PipelineExecutor::RegisterStepResultFile(const Node& node, const std::strin
             ReportError(node.name + ": could not read its result '" + path + "'");
             return false;
         }
-        registry.RegisterArrowTable(table, output_name);
+        registry.RegisterArrowTable(KeepModelOutputMarks(table, mark_sources), output_name);
         std::filesystem::remove(path, error);
         return true;
     }

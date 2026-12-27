@@ -543,9 +543,11 @@ private:
     bool RunStepSql(const Node& node, const std::vector<StepSqlInput>& inputs, const std::string& sql,
                     const std::string& output_name, bool exact_types, const std::string& error_prefix);
     // A result file a step wrote: read back into memory up to the threshold,
-    // else registered on disk (D1); false after ReportError.
+    // else registered on disk (D1); false after ReportError. `mark_sources`:
+    // the inputs of a step that ran as SQL; a result read back into memory
+    // keeps their model-output marks by column name (feature_matrix_utils.h).
     bool RegisterStepResultFile(const Node& node, const std::string& output_name, const std::string& path,
-                                int64_t rows);
+                                int64_t rows, const std::vector<std::shared_ptr<arrow::Schema>>& mark_sources = {});
     // A result file's path for this run (cache/pipeline/results).
     std::string NewStepResultPath(const std::string& output_name) const;
     // An operator that streams (TOFIX154 step 4) run over its input one row

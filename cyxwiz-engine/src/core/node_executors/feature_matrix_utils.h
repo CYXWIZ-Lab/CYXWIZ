@@ -15,9 +15,11 @@ namespace cyxwiz {
 // Field metadata key that marks a column a classic model step appended (a
 // prediction, a class probability, a residual, a risk). Auto-detected feature
 // lists leave these columns out, so a second model step does not learn from
-// the first one's output unless the user names the column. A step that
-// rebuilds the table (SQL, new fields) drops field metadata, and the mark with
-// it. Every classic model step marks its columns through ModelOutputField.
+// the first one's output unless the user names the column. Every classic
+// model step marks its columns through ModelOutputField. A step that runs as
+// SQL gets plain fields back and marks its result again by column name
+// (KeepModelOutputMarks); a column it renames or computes is a new, unmarked
+// column, and so is one of a step that builds new fields itself.
 inline constexpr const char* kModelOutputMetadataKey = "cyxwiz.model_output";
 
 inline bool IsModelOutputField(const arrow::Field& field) {
@@ -34,6 +36,31 @@ inline std::shared_ptr<arrow::Field> ModelOutputField(
                           : std::make_shared<arrow::KeyValueMetadata>();
     metadata->Append(kModelOutputMetadataKey, "true");
     return field->WithMetadata(metadata);
+}
+
+// The mark carried over a step that rebuilt the table: a column of `table`
+// with the name of a marked field of one of `sources` (the step's inputs) is
+// marked again.
+inline std::shared_ptr<arrow::Table> KeepModelOutputMarks(
+    std::shared_ptr<arrow::Table> table,
+    const std::vector<std::shared_ptr<arrow::Schema>>& sources) {
+    if (!table) return table;
+    for (int index = 0; index < table->num_columns(); ++index) {
+        const std::shared_ptr<arrow::Field> field = table->schema()->field(index);
+        if (IsModelOutputField(*field)) continue;
+        bool marked = false;
+        for (const auto& source : sources) {
+            const auto original = source ? source->GetFieldByName(field->name()) : nullptr;
+            if (original && IsModelOutputField(*original)) {
+                marked = true;
+                break;
+            }
+        }
+        if (!marked) continue;
+        auto with_mark = table->SetColumn(index, ModelOutputField(field), table->column(index));
+        if (with_mark.ok()) table = *with_mark;
+    }
+    return table;
 }
 
 // Auto-detect rule used by clustering / PCA / any multi-feature operator

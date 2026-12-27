@@ -182,9 +182,13 @@ labels.
 - A table kept on disk is not marked by partition: its fitted steps learn
   from every row, and a warning says so.
 - The mark on a model step's columns lives in the table's column
-  descriptions. A step that rebuilds the table (an SQL query, or a step that
-  makes new fields) can drop it, and the column then counts as a plain
-  number column for the steps after it: name the feature columns there.
+  descriptions. A step that runs as SQL (**SQL Query**, **Row Filter**,
+  **Column Filter**, **Sorter**, **Joiner**, **GroupBy** and the other row
+  and column steps) keeps it on every column that keeps its name; a column
+  it renames or computes is a new column without the mark, and so is every
+  column of a result too large to stay in memory. Such a column counts as a
+  plain number column for the steps after it: name the feature columns
+  there.
 - PCA, Truncated SVD, Whitening, Linear Solve, Linear Projection and Fill
   Missing pick their columns with their own rule, and training picks
   features with its own: an empty column list there still reads a model
