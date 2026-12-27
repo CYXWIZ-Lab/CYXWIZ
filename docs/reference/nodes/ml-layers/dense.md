@@ -92,6 +92,8 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
 - `examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph`: audio_speaker_verification
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid
 - `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
 - `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
 - `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)

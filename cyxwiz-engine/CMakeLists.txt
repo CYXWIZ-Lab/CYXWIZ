@@ -6487,6 +6487,14 @@ target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_noise_removal_example)
 
+# ===== Test: the matching pairs examples: one graph in each form on one set, a short run, what length alone finds; --measure prints their figures (TOFIX222) =====
+add_executable(test_matching_pairs_example
+    tests/test_matching_pairs_example.cpp
+)
+target_link_libraries(test_matching_pairs_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_matching_pairs_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_matching_pairs_example)
+
 # ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
 add_executable(test_speak_session
     tests/test_speak_session.cpp
@@ -10829,6 +10837,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_tiny_tts_example
     test_tiny_tts_pitch_example
     test_noise_removal_example
+    test_matching_pairs_example
     test_sound_presentation
     test_audio_training
     test_speaker_graph_compile

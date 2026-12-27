@@ -87,3 +87,10 @@ score of row i of A with row j of B = scale x cos(A_i, B_j), plus a learned bias
 - Give each side its own part of the row: a part that reaches both gives the answer away.
 - The Matching Pairs Loss after it takes the form from here.
 - Weight decay and a regularization node leave the scale and the bias alone.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid

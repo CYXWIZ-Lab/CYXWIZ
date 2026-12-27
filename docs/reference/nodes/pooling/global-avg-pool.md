@@ -87,6 +87,8 @@ MFCC -> Normalize -> Global Avg Pool (Mean + std) -> Dense
 
 Committed graphs in the Engine repository that use this node:
 
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid
 - `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
 - `examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph`: Audio: Conv1D CNN on mel (whole clips)
 - `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)

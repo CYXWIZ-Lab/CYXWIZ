@@ -94,3 +94,5 @@ Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/Sentiment analysis/sentiment_analysis_tfidf_mlp_classifier.cyxgraph`: text_sentiment_tfidf_mlp
 - `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid

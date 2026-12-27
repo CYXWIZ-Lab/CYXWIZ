@@ -1,0 +1,155 @@
+# Which recording says which text
+
+**Graphs:** `matching_pairs_softmax.cyxgraph` and
+`matching_pairs_sigmoid.cyxgraph`. **Guide:**
+[Read the recall of matching pairs](../../../docs/user-guide/training/recall-of-matching-pairs.md).
+
+Two small encoders learn which recording and which text belong together. The test:
+given a text, find its recording among 36 the model never heard, and given a
+recording, find its text. Nothing says which part of a sound is which character.
+The model only learns from whole pairs.
+
+```
+Data Input -> Data Split -> Data Loader
+  text --+--> Embedding -> Conv1D (3 characters)
+         |      -> mean and spread -> Dense 64 ----------- A --+
+         |                                                     +--> Paired Embeddings --+
+  audio -|--> Mel Spectrogram -> Normalize (per bin)           |                        |
+         |      -> Conv1D (5 frames) -> Conv1D (17 frames)     |                        |
+         |      -> mean and spread -> Dense 64 ----------- B --+                        |
+         |                                                                              |
+         +-- Same item ----------------------------------------> Matching Pairs Loss <--+
+                                                                          -> AdamW
+```
+
+58,176 parameters in the encoders, and the scale of the Paired Embeddings (the
+Sigmoid form also has a bias). The frames and characters in brackets are what one
+number of that layer has seen. Mean and spread are a Global Avg Pool with
+**Statistics** set to mean + std, over each row's own length.
+
+The two graphs differ in their **Paired Embeddings** only:
+
+| Graph | Form | Start scale | Start bias |
+| --- | --- | --- | --- |
+| `matching_pairs_softmax` | Softmax, as in CLIP: each text picks its recording among those of the batch, and the other way round | 14.29 | none |
+| `matching_pairs_sigmoid` | Sigmoid, as in SigLIP: each text and recording match or do not, on their own | 10 | -10 |
+
+The start values are those of the two papers.
+
+## The data
+
+`examples/datasets/tiny_speech`: 360 recordings of 0.15 to 1 second at 8 kHz,
+each with another text of 3 to 11 characters. **It is not speech.** No person was
+recorded, so there is no licence to follow but the repository's. Each character is
+one tone, hiss or silence: [the table](../speech/README.md#the-data-and-what-you-will-hear)
+lists them.
+
+The three speakers make it harder than it looks. Each has another pitch and
+another speed, and the model does not hear who speaks. An `e` of `low` (384 Hz)
+is nearly an `a` of `mid` (400 Hz), so one tone alone does not say its character.
+
+The Data Split keeps 36 recordings for Validation and 36 for Test, and trains on
+288.
+
+## Run it
+
+1. Open one of the graphs (**File > Open**, or the Asset Browser).
+2. Select **Train** (F5). It loads the recordings and runs 60 epochs of 9
+   batches, and does not stop early. It takes @OPEN@ on @OPEN@.
+3. Watch **Validation mean recall** in the Training Dashboard. The best epoch is
+   the one with the highest.
+4. Select **Run Test** for the recalls over the 36 recordings kept for it.
+5. Do the same with the other graph and compare the two mean recalls.
+
+## What to expect
+
+[Read the recall of matching pairs](../../../docs/user-guide/training/recall-of-matching-pairs.md)
+explains the numbers. Read them beside two others.
+
+**Luck.** Among 36 rows it gives a mean recall of 14.8 %.
+
+**Length.** A longer text takes longer to say. A search that knows nothing but the
+number of characters and the seconds already does better than luck, so a model has
+to beat this one before you can say that it heard the characters:
+
+| Over the 36 Test recordings | Recall@1 | Recall@5 | Recall@10 | Mean recall |
+| --- | --- | --- | --- | --- |
+| Luck, either way | 2.8 % | 13.9 % | 27.8 % | 14.8 % |
+| Length alone, text to audio | 9.7 % | 28.0 % | 45.8 % | |
+| Length alone, audio to text | 9.4 % | 43.1 % | 57.3 % | |
+| Length alone, both ways | | | | **32.2 %** |
+
+Counted so: a straight line through the 288 Train rows gives the seconds a text
+should take, the nearest recordings come first, and equally near ones count as
+drawn blindly.
+
+<!-- OPEN: every @OPEN@ on this page comes from
+     test_matching_pairs_example --measure 7 1 2 -->
+
+The trained graphs, each from three seeds of the Data Loader (the model and its
+batches; 7 is the graphs' own). Recalls are of Test, at the best Validation epoch:
+
+| Start | Seed | Mean recall | Text to audio @1 / @5 / @10 | Audio to text @1 / @5 / @10 | Best epoch | Final scale | Final bias |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Softmax | 7 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | |
+| Softmax | 1 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | |
+| Softmax | 2 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | |
+| Sigmoid, bias from -10 | 7 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
+| Sigmoid, bias from -10 | 1 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
+| Sigmoid, bias from -10 | 2 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
+| Sigmoid, bias from -3.43 | 7 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
+| Sigmoid, bias from -3.43 | 1 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
+| Sigmoid, bias from -3.43 | 2 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
+
+The last three rows are the Sigmoid graph with another **Start bias**. The papers
+start at -10 for batches of thousands of pairs, where almost every pair is wrong.
+In a batch of 32, one of 32 is right, and a model that knows nothing should say
+so: that is a bias of -ln(31) = -3.43. An optimizer such as AdamW moves a weight
+by about the learning rate a step, so in the 540 steps of this run a bias can move
+by about 1, and where it starts matters.
+
+Do not read much into a few points. One recording is 2.8 points of a recall@1, and
+another 36 recordings are another test: over a thousand random choices of 36, the
+length search alone moved by 4.4 points (one standard deviation).
+
+## Limits
+
+- 288 pairs are very little. CLIP learned from 400 million.
+- The recordings are made by a rule, without noise. The numbers say that the graph
+  and the loss work, not how well such a model does on people.
+- The encoders were made for sounds of up to a second. Each number of the audio
+  encoder has seen 17 frames, about a quarter of a second, and the mean and the
+  spread forget where in the recording it was. Two long texts with the same pieces
+  in another order look alike.
+- The rows of a batch are each other's wrong answers, so the batch size is part of
+  the task: here a row is told from 31 others at a time.
+
+## Try
+
+- **Batch size** 64 or 16 on the Data Loader: a harder or an easier task a step,
+  with fewer or more steps.
+- The **Start bias** of the Sigmoid graph, or its **Start scale**.
+- Wire the **speaker** into the text side: an Embedding of 3 rows, joined to the
+  text's row with a Concatenate before **Text row**. Its recall then says what
+  knowing the voice is worth.
+- Other pairs: anything with a table of recordings and their texts
+  ([Load recordings with their text](../../../docs/user-guide/training/speech-data.md)).
+
+### A real voice
+
+LJSpeech (public domain) is one woman reading: 5,024 recordings with their text,
+5.9 hours. Its script fetches 2.7 GB and keeps 1 GB:
+
+```bash
+python examples/datasets/make_ljspeech_voice.py
+```
+
+1. Double-click **Tiny speech** and choose
+   `examples/datasets/ljspeech/utterances.csv`. **Sample rate** 8000 can stay: the
+   recordings are brought to it, at telephone quality. Select **Apply**.
+2. Select **Train**. An epoch has 126 batches, and the split keeps about 500
+   recordings for Test, so luck gives about 1 %.
+
+Its lengths say something too, and a sentence needs a larger audio encoder than
+one-second sounds do: more Conv1D layers with a larger **Dilation**, or a GRU.
+Nothing was measured on it yet.

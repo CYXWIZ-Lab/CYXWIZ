@@ -86,3 +86,10 @@ Softmax form: the mean of two cross entropies over scale x cosine, A to B and B 
 - It trains alone: a graph with this loss has no other.
 - The run is judged by its mean recall over the whole Validation part, not by an accuracy; the best epoch and early stopping follow it.
 - Read a recall beside the number of rows and what luck gives: recall@10 of 20 rows is 50 % by luck.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid

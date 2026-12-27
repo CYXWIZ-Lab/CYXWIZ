@@ -1,0 +1,372 @@
+{
+ "version": "2.1",
+ "data_boundary_version": 2,
+ "data_validator_contract_version": 2,
+ "evaluation_table_contract_version": 2,
+ "classical_tree_table_contract_version": 2,
+ "framework": 0,
+ "execution_mode": 1,
+ "workflow_description": "Which recording says which text, on a small made-up corpus (examples/datasets/tiny_speech): each character is one sound. Text -> Embedding, a Conv1D over 3 characters, its mean and spread -> a row of 64 numbers. Recording -> a Mel of 40 bands, two Conv1D layers, their mean and spread -> a row of 64 numbers. Paired Embeddings compares every text of a batch with every recording of it, and the Matching Pairs Loss, form Softmax (as in CLIP), pulls the pairs together. Train, then Run Test: the mean recall of the 36 recordings kept for it. The other graph of this folder has the other form. See README.md beside this graph.",
+ "groups": [],
+ "annotations": [],
+ "nodes": [
+  {
+   "id": 1,
+   "type": 157,
+   "name": "Tiny speech",
+   "pos_x": 0,
+   "pos_y": 240,
+   "parameters": {
+    "dataset_name": "tiny_speech",
+    "source_type": "file",
+    "file_path": "examples/datasets/tiny_speech/utterances.csv",
+    "file_type": "csv",
+    "file_category": "paired_speech",
+    "has_header": "true",
+    "sample_rate": "8000",
+    "audio_lowercase": "true"
+   }
+  },
+  {
+   "id": 2,
+   "type": 106,
+   "name": "Data Split",
+   "pos_x": 280,
+   "pos_y": 240,
+   "parameters": {
+    "train_ratio": "0.8",
+    "val_ratio": "0.1",
+    "test_ratio": "0.1",
+    "shuffle": "true",
+    "stratified": "false",
+    "seed": "7"
+   }
+  },
+  {
+   "id": 3,
+   "type": 104,
+   "name": "Data Loader",
+   "pos_x": 560,
+   "pos_y": 240,
+   "parameters": {
+    "batch_parts": "paired_speech",
+    "batch_size": "32",
+    "epochs": "60",
+    "shuffle": "true",
+    "seed": "7",
+    "model_seed": "7",
+    "early_stopping_patience": "0"
+   }
+  },
+  {
+   "id": 4,
+   "type": 21,
+   "name": "Characters",
+   "pos_x": 840,
+   "pos_y": 0,
+   "parameters": {
+    "num_embeddings": "64",
+    "embedding_dim": "32"
+   }
+  },
+  {
+   "id": 5,
+   "type": 1,
+   "name": "Text conv",
+   "pos_x": 1120,
+   "pos_y": 0,
+   "parameters": {
+    "filters": "64",
+    "kernel_size": "3",
+    "stride": "1",
+    "padding": "same"
+   }
+  },
+  {
+   "id": 6,
+   "type": 29,
+   "name": "Text ReLU",
+   "pos_x": 1400,
+   "pos_y": 0,
+   "parameters": {}
+  },
+  {
+   "id": 7,
+   "type": 8,
+   "name": "Text pool",
+   "pos_x": 2520,
+   "pos_y": 0,
+   "parameters": {
+    "statistics": "mean_std"
+   }
+  },
+  {
+   "id": 8,
+   "type": 0,
+   "name": "Text row",
+   "pos_x": 2800,
+   "pos_y": 0,
+   "parameters": {
+    "units": "64"
+   }
+  },
+  {
+   "id": 9,
+   "type": 149,
+   "name": "Mel Spectrogram",
+   "pos_x": 840,
+   "pos_y": 480,
+   "parameters": {
+    "n_fft": "256",
+    "hop_length": "128",
+    "n_mels": "40"
+   }
+  },
+  {
+   "id": 10,
+   "type": 108,
+   "name": "Normalize",
+   "pos_x": 1120,
+   "pos_y": 480,
+   "parameters": {
+    "statistics": "per_bin"
+   }
+  },
+  {
+   "id": 11,
+   "type": 1,
+   "name": "Audio conv 1",
+   "pos_x": 1400,
+   "pos_y": 480,
+   "parameters": {
+    "filters": "64",
+    "kernel_size": "5",
+    "stride": "1",
+    "padding": "same"
+   }
+  },
+  {
+   "id": 12,
+   "type": 29,
+   "name": "Audio ReLU 1",
+   "pos_x": 1680,
+   "pos_y": 480,
+   "parameters": {}
+  },
+  {
+   "id": 13,
+   "type": 1,
+   "name": "Audio conv 2",
+   "pos_x": 1960,
+   "pos_y": 480,
+   "parameters": {
+    "filters": "64",
+    "kernel_size": "5",
+    "stride": "1",
+    "padding": "same",
+    "dilation": "3"
+   }
+  },
+  {
+   "id": 14,
+   "type": 29,
+   "name": "Audio ReLU 2",
+   "pos_x": 2240,
+   "pos_y": 480,
+   "parameters": {}
+  },
+  {
+   "id": 15,
+   "type": 8,
+   "name": "Audio pool",
+   "pos_x": 2520,
+   "pos_y": 480,
+   "parameters": {
+    "statistics": "mean_std"
+   }
+  },
+  {
+   "id": 16,
+   "type": 0,
+   "name": "Audio row",
+   "pos_x": 2800,
+   "pos_y": 480,
+   "parameters": {
+    "units": "64"
+   }
+  },
+  {
+   "id": 17,
+   "type": 412,
+   "name": "Pairs",
+   "pos_x": 3080,
+   "pos_y": 120,
+   "parameters": {
+    "form": "softmax",
+    "start_scale": "14.285714"
+   }
+  },
+  {
+   "id": 18,
+   "type": 413,
+   "name": "Matching Pairs Loss",
+   "pos_x": 3360,
+   "pos_y": 240,
+   "parameters": {}
+  },
+  {
+   "id": 19,
+   "type": 82,
+   "name": "AdamW",
+   "pos_x": 3640,
+   "pos_y": 240,
+   "parameters": {
+    "learning_rate": "0.002",
+    "weight_decay": "0.01",
+    "grad_clip_norm": "1.0"
+   }
+  }
+ ],
+ "links": [
+  {
+   "id": 1,
+   "from_node": 1,
+   "to_node": 2,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 2,
+   "from_node": 2,
+   "to_node": 3,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 3,
+   "from_node": 3,
+   "to_node": 4,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 4,
+   "from_node": 4,
+   "to_node": 5,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 5,
+   "from_node": 5,
+   "to_node": 6,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 6,
+   "from_node": 6,
+   "to_node": 7,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 7,
+   "from_node": 7,
+   "to_node": 8,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 8,
+   "from_node": 3,
+   "to_node": 9,
+   "from_pin_index": 2,
+   "to_pin_index": 0
+  },
+  {
+   "id": 9,
+   "from_node": 9,
+   "to_node": 10,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 10,
+   "from_node": 10,
+   "to_node": 11,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 11,
+   "from_node": 11,
+   "to_node": 12,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 12,
+   "from_node": 12,
+   "to_node": 13,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 13,
+   "from_node": 13,
+   "to_node": 14,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 14,
+   "from_node": 14,
+   "to_node": 15,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 15,
+   "from_node": 15,
+   "to_node": 16,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 16,
+   "from_node": 8,
+   "to_node": 17,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 17,
+   "from_node": 16,
+   "to_node": 17,
+   "from_pin_index": 0,
+   "to_pin_index": 1
+  },
+  {
+   "id": 18,
+   "from_node": 17,
+   "to_node": 18,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 19,
+   "from_node": 3,
+   "to_node": 18,
+   "from_pin_index": 0,
+   "to_pin_index": 1
+  },
+  {
+   "id": 20,
+   "from_node": 18,
+   "to_node": 19,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  }
+ ]
+}

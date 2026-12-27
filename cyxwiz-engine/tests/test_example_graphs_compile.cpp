@@ -511,6 +511,10 @@ int main(int argc, char** argv) {
         // Taking noise out of recordings; test_noise_removal_example trains it
         // and cleans with it.
         root / "noise_removal" / "noise_removal.cyxgraph",
+        // Which recording says which text, in both forms of the loss;
+        // test_matching_pairs_example trains them.
+        root / "matching_pairs" / "matching_pairs_softmax.cyxgraph",
+        root / "matching_pairs" / "matching_pairs_sigmoid.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
         root / "cats_dogs_classifier.cyxgraph",

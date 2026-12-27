@@ -100,6 +100,20 @@
       "validation_level": "automated_contract"
     },
     {
+      "id": "audio_matching_pairs_softmax",
+      "path": "examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a text encoder and a sound encoder to find each other's half of a pair with the Softmax form, judged by the mean recall.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_matching_pairs_sigmoid",
+      "path": "examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a text encoder and a sound encoder to find each other's half of a pair with the Sigmoid form, judged by the mean recall.",
+      "validation_level": "automated_contract"
+    },
+    {
       "id": "audio_mel_spectrogram_features",
       "path": "examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph",
       "workflow_lane": "audio",
