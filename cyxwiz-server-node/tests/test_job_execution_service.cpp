@@ -168,6 +168,7 @@ void PrepareRemoteGraphJob(RemoteGraphJob& job, JobConfig& config, int epochs, s
     for (auto& node : graph["nodes"]) {
         if (node.value("type", -1) == static_cast<int>(gui::NodeType::DataLoader)) {
             node["parameters"]["checkpoint_dir"] = (job.work / "checkpoints").string();
+            node["parameters"]["early_stopping_patience"] = "0";  // it trains all its epochs, whatever comes of them
         }
     }
     config.set_model_definition(graph.dump());
