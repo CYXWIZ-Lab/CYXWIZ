@@ -43,7 +43,7 @@ arrow::Status ResolveTimeToEventFeatures(const std::shared_ptr<arrow::Table>& in
                                          const std::string& prediction_col,
                                          const std::string& op_name,
                                          std::vector<std::string>& features) {
-    if (input->schema()->GetFieldIndex(prediction_col) >= 0)
+    if (!input->schema()->GetAllFieldIndices(prediction_col).empty())
         return arrow::Status::Invalid(op_name + ": the risk column '" + prediction_col + "' is already in the table");
     ARROW_RETURN_NOT_OK(ResolveFeatureColumns(input, explicit_names, time_col, op_name, features));
     if (explicit_names.empty()) {

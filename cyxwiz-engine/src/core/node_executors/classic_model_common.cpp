@@ -102,7 +102,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassicPredictions(const std:
         return arrow::Status::Invalid(op_name + ": this model gives no class probabilities");
     for (size_t k = 0; k < classes.size(); ++k) {
         const std::string name = prediction_col + "_p_" + classes[k];
-        if (table->schema()->GetFieldIndex(name) >= 0)
+        if (!table->schema()->GetAllFieldIndices(name).empty())
             return arrow::Status::Invalid(op_name + ": probability column '" + name + "' already exists");
         arrow::DoubleBuilder builder;
         ARROW_RETURN_NOT_OK(builder.Reserve(static_cast<int64_t>(prediction.probabilities.size())));

@@ -947,6 +947,13 @@ void CheckTwoStepsNeedTwoNames(const fs::path& dir) {
         const auto early = run("answer", *answer_alone);
         Check(!early.ok() && early.status().message().find(words) != std::string::npos,
               name + " says so before it misses its other columns: " + early.status().ToString());
+        // Two columns of the name already: Arrow's own lookup finds neither.
+        const int at = once->schema()->GetFieldIndex("answer");
+        const auto twice = once->AddColumn(once->num_columns(), once->schema()->field(at), once->column(at));
+        Check(twice.ok(), name + ": the answer's column twice");
+        const auto third = run("answer", *twice);
+        Check(!third.ok() && third.status().message().find("answer") != std::string::npos,
+              name + " refuses a name the table has twice: " + third.status().ToString());
         const auto second = run("answer_2", once);
         Check(second.ok() && (*second)->GetColumnByName("answer") && (*second)->GetColumnByName("answer_2"),
               name + " runs a second time under a name of its own: " + second.status().ToString());

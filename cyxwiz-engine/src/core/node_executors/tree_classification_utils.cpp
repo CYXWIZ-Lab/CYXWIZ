@@ -211,7 +211,8 @@ arrow::Status ReadClassificationLabels(
 arrow::Status CheckPredictionColumn(const arrow::Table& input,
                                     const std::string& prediction_col,
                                     const std::string& op_name) {
-    if (input.schema()->GetFieldIndex(prediction_col) >= 0) {
+    // Every column of that name: GetFieldIndex finds none when there are two.
+    if (!input.schema()->GetAllFieldIndices(prediction_col).empty()) {
         return arrow::Status::Invalid(
             op_name + ": prediction column '" + prediction_col + "' already exists");
     }
