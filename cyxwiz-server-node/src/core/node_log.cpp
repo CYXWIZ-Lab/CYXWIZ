@@ -1,8 +1,6 @@
 #include "core/node_log.h"
 #include "core/log_level.h"
 
-#include "node_data_dir.h"
-
 #include <cyxwiz/engine.h>
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/sinks/rotating_file_sink.h>
@@ -15,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 namespace cyxwiz::servernode::core {
 
@@ -35,6 +34,25 @@ public:
         return found;
     }
 
+    struct Kept {
+        spdlog::level::level_enum level;
+        NodeLogLine line;
+    };
+    void KeepStart() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        start_ = count_ + 1;
+    }
+    // The lines since then, once: no file has them
+    std::vector<Kept> TakeStart() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto first = std::exchange(start_, std::nullopt);
+        std::vector<Kept> found;
+        for (const auto& line : lines_) {
+            if (first && line.line.number >= *first) found.push_back(line);
+        }
+        return found;
+    }
+
 protected:
     void sink_it_(const spdlog::details::log_msg& msg) override {
         const auto level = spdlog::level::to_string_view(msg.level);
@@ -46,12 +64,9 @@ protected:
     void flush_() override {}
 
 private:
-    struct Kept {
-        spdlog::level::level_enum level;
-        NodeLogLine line;
-    };
     std::deque<Kept> lines_;
     std::uint64_t count_ = 0;
+    std::optional<std::uint64_t> start_;
 };
 
 const std::shared_ptr<LastLinesSink>& LastLines() {
@@ -61,10 +76,9 @@ const std::shared_ptr<LastLinesSink>& LastLines() {
 
 }  // namespace
 
-std::filesystem::path NodeLogFile(const std::string& setting, const std::string& config_path) {
-    if (setting.empty()) return NodeUserDir() / "logs" / "server-node.log";
-    const std::filesystem::path file(setting);
-    return file.is_relative() ? std::filesystem::path(config_path).parent_path() / file : file;
+void KeepLogOfStart() {
+    LastLines()->KeepStart();
+    spdlog::default_logger()->sinks().push_back(LastLines());
 }
 
 bool StartNodeLog(const std::filesystem::path& file, const std::string& level) {
@@ -72,7 +86,12 @@ bool StartNodeLog(const std::filesystem::path& file, const std::string& level) {
     std::string problem;
     try {
         if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path());
-        sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(file.string(), 10 * 1024 * 1024, 4));
+        const auto kept = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(file.string(), 10 * 1024 * 1024, 4);
+        for (const auto& [line_level, line] : LastLines()->TakeStart()) {
+            kept->log(spdlog::details::log_msg(spdlog::log_clock::from_time_t(static_cast<std::time_t>(line.time)), {}, "cyxwiz",
+                                               line_level, line.text));
+        }
+        sinks.push_back(kept);
     } catch (const std::exception& e) {
         problem = e.what();
     }

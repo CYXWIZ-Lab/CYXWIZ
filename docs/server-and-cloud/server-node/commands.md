@@ -10,6 +10,7 @@ owner: server-and-cloud
 last_reviewed: 2026-12-27
 related:
   - run-a-server-node.md
+  - start-with-the-computer.md
   - settings.md
   - sign-in.md
 ---
@@ -30,6 +31,7 @@ Online and free
   Server     cloud.example.com, answers
   Lending    NVIDIA GeForce RTX 3060, 10,240 MB
   Last job   Speech commands: Finished (Today 17:05, 31 min)
+  Starts     when you sign in to Windows
 ```
 
 ## From a new machine to the first job
@@ -39,6 +41,7 @@ Online and free
 ./cyxwiz-node sign-in            # shows a code: enter it on the website and allow this machine
 ./cyxwiz-node devices            # what the machine has
 ./cyxwiz-node lend gpu           # the machine is offered to others from here on
+./cyxwiz-node service on         # and it starts with the computer
 ./cyxwiz-node status
 ```
 
@@ -48,7 +51,7 @@ The node remembers all of it: after a restart it goes online by itself.
 
 | Command | What it does |
 | --- | --- |
-| `status` | How the node is doing, with the reason and the next step, its server, what it lends, and the job that runs or ran last. The states are on [Run a server node](run-a-server-node.md#how-the-node-is-doing). |
+| `status` | How the node is doing, with the reason and the next step, its server, what it lends, the job that runs or ran last, and whether it starts with the computer. The states are on [Run a server node](run-a-server-node.md#how-the-node-is-doing). |
 | `devices` | The machine's devices, numbered: whether each passed its check, the way jobs use it, its measured speed, and what you lend of it. |
 | `lend DEVICE` | Lends a device; the others stay as they are. `DEVICE` is its number, `cpu`, `gpu`, or a part of its name. `--memory MB` lends some of a card's memory, `--threads N` some of the processor's threads. Without them the node keeps your last choice, or lends all but a part that it leaves to you. |
 | `lend DEVICE off` | Does not lend it any more. After the last one the node is not offered to others. |
@@ -62,6 +65,9 @@ The node remembers all of it: after a restart it goes online by itself.
 | `sign-in --password` | Asks for the email and password instead. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Only on the node's own machine. |
 | `sign-out` | Signs the node out, and takes the machine out of the central server's list and off your account's **Devices** page. |
 | `stop` | Ends the node, and waits until its jobs have their checkpoints and its ports are free. While a job trains or the machine is reserved it refuses; `--now` ends it all the same, and the job keeps a checkpoint. |
+| `service on` | The node starts with this computer from now on: on Windows and macOS when you sign in, on Linux before that. It starts now too when none runs. See [Start the server node with the computer](start-with-the-computer.md). |
+| `service off` | It does not any more. A node that runs goes on running. |
+| `service` | How it is: what would start, and what is wrong with it. Only on the node's own machine, as `on` and `off`. |
 | `help` | The list of commands. |
 
 ## Options for every command

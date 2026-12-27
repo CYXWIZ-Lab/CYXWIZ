@@ -11,6 +11,7 @@ last_reviewed: 2026-11-25
 related:
   - install.md
   - run-a-server-node.md
+  - start-with-the-computer.md
   - sign-in.md
   - settings.md
   - ../security.md
@@ -33,6 +34,9 @@ deployed models over HTTP.
 | `cyxwiz-server-daemon` | The node itself: runs jobs, talks to the central server and to the Engine, serves deployed models. Runs without a window. |
 | `cyxwiz-server-gui` | The window you use to sign in, choose what to lend, and watch jobs. It controls the daemon over a local connection (`localhost:50054`). |
 | `cyxwiz-node` | The same without a window: commands for a terminal and for scripts. See [Server node commands](commands.md). |
+
+On Windows a fourth file, `cyxwiz-node-starter`, lies beside them: it starts the
+daemon without a window when you sign in. You never start it yourself.
 
 One daemon runs per machine. A second one refuses to start because the
 first already owns the node's ports.
@@ -61,6 +65,7 @@ flowchart LR
 - [Server node quick start](quick-start.md): lend a machine and train a first graph on it
 - [Build and install a server node](install.md)
 - [Run a server node](run-a-server-node.md)
+- [Start the server node with the computer](start-with-the-computer.md)
 - [Server node commands](commands.md)
 - [Sign in to a server node](sign-in.md)
 - [Server node settings](settings.md)

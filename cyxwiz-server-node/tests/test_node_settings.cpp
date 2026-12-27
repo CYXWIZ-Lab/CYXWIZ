@@ -3,6 +3,7 @@
 #include "core/config_manager.h"
 #include "core/grpc_listen.h"
 #include "core/node_log.h"
+#include "node_data_dir.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cyxwiz/engine.h>
@@ -15,6 +16,7 @@
 #include <sstream>
 
 using namespace cyxwiz::servernode::core;
+using cyxwiz::servernode::NodeLogFile;
 namespace fs = std::filesystem;
 
 namespace {
@@ -253,4 +255,21 @@ TEST_CASE("A log file that cannot be written leaves the log running", "[log]") {
     CHECK_FALSE(StartNodeLog(folder.path / "taken" / "node.log", "info"));
     spdlog::info("still here");
     CHECK(Logged("still here"));
+}
+
+TEST_CASE("The log file has what was said before it was there", "[log]") {
+    Folder folder;
+    spdlog::info("too early");
+    KeepLogOfStart();
+    spdlog::error("the settings cannot be read");
+    REQUIRE(StartNodeLog(folder.path / "node.log", "info"));
+    spdlog::info("later");
+    const auto text = Read(folder.path / "node.log");
+    CHECK(text.find("too early") == std::string::npos);
+    CHECK(text.find("[error] the settings cannot be read") < text.find("later"));
+    CHECK(Logged("the settings cannot be read"));
+
+    // Once: another file gets its own lines only
+    REQUIRE(StartNodeLog(folder.path / "other.log", "info"));
+    CHECK(Read(folder.path / "other.log").find("cannot be read") == std::string::npos);
 }

@@ -1,5 +1,6 @@
 // cyxwiz-node - see node_commands.h
 #include "cli/node_commands.h"
+#include "core/user_folders.h"
 
 #include <atomic>
 #include <csignal>
@@ -91,8 +92,9 @@ int main(int argc, char** argv) {
     interrupt.sa_handler = OnInterrupt;
     sigaction(SIGINT, &interrupt, nullptr);
 #endif
-    int result = cyxwiz::servernode::cli::Run(
-        arguments, {std::cout, std::cerr, Ask, [] { return g_interrupted.load(); }});
+    const auto start_with_computer = cyxwiz::servernode::core::StartOfThisSystem();
+    int result = cyxwiz::servernode::cli::Run(arguments, {std::cout, std::cerr, Ask, [] { return g_interrupted.load(); },
+                                                          start_with_computer.get(), cyxwiz::core::ExecutableDirectory()});
     // Written now: left to the end of the process, Windows lost it once in some
     // hundred runs. What cannot be written, to a full disk say, is not done.
     if (!std::cout.flush() && result == cyxwiz::servernode::cli::kDone) result = cyxwiz::servernode::cli::kRefused;

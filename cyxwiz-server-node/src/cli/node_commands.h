@@ -2,8 +2,10 @@
 // scripts. They ask the node that runs on this machine and print its words.
 #pragma once
 
+#include "core/start_with_computer.h"
 #include "daemon.grpc.pb.h"
 
+#include <filesystem>
 #include <functional>
 #include <iosfwd>
 #include <optional>
@@ -23,6 +25,10 @@ struct Terminal {
     std::function<std::optional<std::string>(const std::string& question, bool hidden)> ask;
     // The person pressed Ctrl+C
     std::function<bool()> interrupted = [] { return false; };
+    // What this system starts by itself; null: it has no place for that
+    core::StartWithComputer* start_with_computer = nullptr;
+    // The folder of the node's program
+    std::filesystem::path programs;
 };
 
 // `arguments` without the program's name

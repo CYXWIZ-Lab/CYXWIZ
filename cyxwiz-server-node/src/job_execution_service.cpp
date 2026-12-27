@@ -851,9 +851,9 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 session->reservation_expired = true;
                 break;
             }
-            // A second at most, to see that the node stops
+            // Not longer, to see soon that the node stops: it can have 5 s in all
             deadline_cv.wait_until(lock, std::min(std::chrono::system_clock::time_point(std::chrono::seconds(end)),
-                                                  std::chrono::system_clock::now() + std::chrono::seconds(1)));
+                                                  std::chrono::system_clock::now() + std::chrono::milliseconds(200)));
         }
         if (!session->reservation_expired) return;
         lock.unlock();

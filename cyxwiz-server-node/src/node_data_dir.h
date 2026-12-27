@@ -40,6 +40,14 @@ inline std::filesystem::path NodeUserDir() {
 #endif
 }
 
+// Where the node's log goes. `setting`: logging.file; a relative path starts at the
+// settings file's folder, empty is server-node.log in the node's own folder.
+inline std::filesystem::path NodeLogFile(const std::string& setting, const std::string& config_path) {
+    if (setting.empty()) return NodeUserDir() / "logs" / "server-node.log";
+    const std::filesystem::path file(setting);
+    return file.is_relative() ? std::filesystem::path(config_path).parent_path() / file : file;
+}
+
 // A job's name as a folder's.
 inline std::string NodeJobFolder(const std::string& job_id) {
     std::string folder;

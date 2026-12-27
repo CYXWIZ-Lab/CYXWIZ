@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/node_status.h"
+#include "core/start_with_computer.h"
 
 #include <grpcpp/grpcpp.h>
 #include <daemon.grpc.pb.h>
@@ -54,6 +55,8 @@ public:
     ~DaemonServiceImpl();
 
     void SetEndDaemon(EndDaemon end);
+    // Before Start: for a start with the computer, which repeats it
+    void SetStarted(core::NodeStart start) { start_ = std::move(start); }
     // Before Start. Without one the devices cannot be checked from here.
     void SetDeviceCheck(DeviceCheck& check) { device_check_ = &check; }
     // Before Start: whether the owner's account lists this machine
@@ -187,6 +190,7 @@ private:
     core::NodeMemoryFile& memory_;
     core::MetricsCollector* metrics_;
     core::ConfigManager* config_;
+    core::NodeStart start_;
     DeviceCheck* device_check_ = nullptr;
     MachineAccount* machine_account_ = nullptr;
     std::atomic<bool> ending_{false};

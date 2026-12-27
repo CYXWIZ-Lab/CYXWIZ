@@ -11,14 +11,16 @@
 #endif
 
 #include <cyxwiz/cyxwiz.h>
+#include "core/end_requests.h"
 #include "core/grpc_listen.h"
+#include "core/path_text.h"
 #include "core/secret_file.h"
+#include "core/start_with_computer.h"
 #include "common/server_address.h"
 #include <spdlog/spdlog.h>
 #include <iostream>
 #include <memory>
 #include <thread>
-#include <csignal>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -75,12 +77,10 @@ std::atomic<bool> g_shutdown{false};
 // With g_shutdown: the daemon starts anew once it has ended
 std::atomic<bool> g_start_again{false};
 
-void SignalHandler(int signal) {
-    if (signal == SIGINT || signal == SIGTERM) {
-        spdlog::info("Received shutdown signal");
-        g_start_again = false;  // also while it restarts
-        g_shutdown = true;
-    }
+// Asked from outside; in a signal handler
+void EndNode() {
+    g_start_again = false;  // also while it restarts
+    g_shutdown = true;
 }
 
 void PrintUsage(const char* program) {
@@ -149,6 +149,7 @@ struct DaemonConfig {
     std::string tls_key_path;
     std::string tls_ca_path;
     bool tls_auto = false;
+    std::vector<std::string> options;  // those of a running node as they were given, without --config
 
     // Initialize from NodeConfig
     void LoadFromNodeConfig(const cyxwiz::servernode::core::NodeConfig& cfg) {
@@ -429,6 +430,7 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             config.inference_address = argv[i] + 17;
         } else if (std::strncmp(argv[i], "--config=", 9) == 0) {
             config.config_path = argv[i] + 9;
+            continue;
         } else if (std::strncmp(argv[i], "--p2p-secret-file=", 18) == 0) {
             config.p2p_secret_file = argv[i] + 18;
         } else if (std::strncmp(argv[i], "--p2p-secret=", 13) == 0) {
@@ -462,7 +464,10 @@ DaemonConfig ParseArgs(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             PrintUsage(argv[0]);
             std::exit(0);
+        } else {
+            continue;
         }
+        config.options.push_back(argv[i]);
     }
 
     return config;
@@ -470,28 +475,31 @@ DaemonConfig ParseArgs(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     const auto program = CurrentExecutablePath(argv[0]);
+    cyxwiz::servernode::core::KeepLogOfStart();
     spdlog::info("CyxWiz Server Daemon v{}", cyxwiz::GetVersionString());
     spdlog::info("========================================");
 
     // Command-line args first: --config chooses the config file, the others
     // override what it says.
     DaemonConfig cli_config = ParseArgs(argc, argv);
+    const bool one_shot = cli_config.verify_devices || cli_config.run_doctor || cli_config.run_benchmark ||
+                          !cli_config.benchmark_route.empty();
+    // Before the log is there: in the usual one as well, for a node that nobody watches
+    const auto refuse = [&](const std::string& why) {
+        spdlog::error("{}", why);
+        if (!one_shot) cyxwiz::servernode::core::StartNodeLog(cyxwiz::servernode::NodeLogFile({}, {}), "info");
+        return 1;
+    };
     if (cli_config.p2p_secret_on_command_line) {
-        std::cerr << "--p2p-secret= puts the secret where every user of this machine can read it "
-                     "(the process list). Write it to a file only you can read and pass "
-                     "--p2p-secret-file=PATH" << std::endl;
-        return 1;
+        return refuse("--p2p-secret= puts the secret where every user of this machine can read it "
+                      "(the process list). Write it to a file only you can read and pass --p2p-secret-file=PATH");
     }
-
     if (cli_config.group_ticket_on_command_line) {
-        std::cerr << "--group-ticket= puts the ticket where every user of this machine can read it "
-                     "(the process list). Write it to a file only you can read and pass "
-                     "--group-ticket-file=PATH" << std::endl;
-        return 1;
+        return refuse("--group-ticket= puts the ticket where every user of this machine can read it "
+                      "(the process list). Write it to a file only you can read and pass --group-ticket-file=PATH");
     }
     if (cli_config.group_coordinator.empty() != cli_config.group_ticket_file.empty()) {
-        std::cerr << "--group-coordinator and --group-ticket-file go together" << std::endl;
-        return 1;
+        return refuse("--group-coordinator and --group-ticket-file go together");
     }
 
     cyxwiz::servernode::core::ConfigManager config_manager;
@@ -499,10 +507,11 @@ int main(int argc, char** argv) {
     if (config_path.empty()) {
         config_path = cyxwiz::servernode::core::ConfigManager::FindConfigFile();
     } else if (!std::filesystem::exists(config_path)) {
-        std::cerr << "--config: " << config_path << " does not exist" << std::endl;
-        return 1;
+        return refuse("--config: " + config_path + " does not exist");
     }
-    config_manager.Load(config_path);
+    if (!config_manager.Load(config_path) && !one_shot) {
+        return refuse(config_path + " cannot be read, for the reason above. The node does not start without its settings.");
+    }
     const auto node_config = config_manager.GetConfig();
 
     // Initialize DaemonConfig from loaded config
@@ -513,10 +522,7 @@ int main(int argc, char** argv) {
     if (!cli_config.ipc_address.empty()) daemon_config.ipc_address = cli_config.ipc_address;
     if (!cli_config.server.empty()) {
         const auto endpoints = cyxwiz::protocol::ResolveServerAddress(cli_config.server);
-        if (!endpoints.error.empty()) {
-            std::cerr << "--server: " << endpoints.error << std::endl;
-            return 1;
-        }
+        if (!endpoints.error.empty()) return refuse("--server: " + endpoints.error);
         daemon_config.central_server = endpoints.central;
         daemon_config.auth_api_url = endpoints.api_base_url;
     }
@@ -550,14 +556,14 @@ int main(int argc, char** argv) {
 
     spdlog::info("Config loaded from: {}", daemon_config.config_path);
 
-    // Install signal handlers
-    std::signal(SIGINT, SignalHandler);
-    std::signal(SIGTERM, SignalHandler);
+    cyxwiz::servernode::core::ListenForEnd(EndNode, [] {
+        return std::string(cyxwiz::servernode::core::JobsOfThisNode().List(false).empty() ? "" : "A training job is being saved.");
+    });
 
     // Initialize backend
     if (!cyxwiz::Initialize()) {
-        spdlog::error("Failed to initialize backend");
-        return checks_devices ? 2 : 1;  // 1: it ran, and no device passed
+        const int refused = refuse("Failed to initialize backend");
+        return checks_devices ? 2 : refused;  // 1: it ran, and no device passed
     }
     if (checks_devices) spdlog::set_level(spdlog::level::err);  // Initialize sets its own
 
@@ -581,7 +587,7 @@ int main(int argc, char** argv) {
     }
 
     cyxwiz::servernode::core::StartNodeLog(
-        cyxwiz::servernode::core::NodeLogFile(node_config.log_file, config_path), node_config.log_level);
+        cyxwiz::servernode::NodeLogFile(node_config.log_file, config_path), node_config.log_level);
 
     // Engine jobs are accepted only with a token signed by the central server;
     // without the secret the node could not check them, so it does not start.
@@ -766,6 +772,15 @@ int main(int argc, char** argv) {
             backend_config_mgr
         );
 
+        cyxwiz::servernode::core::NodeStart started{program, std::filesystem::current_path(), {},
+                                                    cyxwiz::servernode::core::StartEnvironment()};
+        if (std::filesystem::exists(config_path)) {  // else it runs on what is usual
+            started.arguments.push_back(
+                "--config=" + cyxwiz::PathText(std::filesystem::absolute(config_path).lexically_normal()));
+        }
+        for (const auto& option : cli_config.options) started.arguments.push_back(cyxwiz::PathText(option));
+        daemon_service->SetStarted(std::move(started));
+
         daemon_service->SetEndDaemon([](bool again) {
             g_start_again = again;
             g_shutdown = true;
@@ -930,9 +945,7 @@ int main(int argc, char** argv) {
         spdlog::info("Press Ctrl+C to shutdown");
 
         // Main loop - wait for shutdown signal
-        while (!g_shutdown) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-        }
+        while (!g_shutdown) std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
         spdlog::info("Shutting down gracefully...");
         daemon_service->NodeEnds();
@@ -943,26 +956,26 @@ int main(int argc, char** argv) {
             group_worker->Stop();
         }
 
-        spdlog::info("Stopping the model services...");
-        stop_model_services();
-
+        // By what it is worth: when the console closes or the user signs out, Windows ends
+        // the node 5 s later. First the jobs' checkpoints; from here on no new job starts.
         spdlog::info("Stopping P2P JobExecutionService...");
         p2p_service->StopServer();
-
-        // With a limit: it waits for every connection to close, and an idle one can stay open
-        spdlog::info("Stopping NodeService gRPC server...");
-        node_grpc_server->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(2));
-
-        // Before the state they report to is gone
         spdlog::info("Stopping the jobs that still run...");
         job_executor->StopAllWithCheckpoint();
         cyxwiz::servernode::core::JobsOfThisNode().NodeStops();  // those that never ran
 
-        // After the jobs: a server that hangs can hold it up, and their checkpoints
-        // must not wait for that
+        // Then the goodbyes, side by side: a server that hangs holds up its own only
+        std::thread account_goodbye([&] { machine_account.Stop(); });
         node_client->StopHeartbeat();
-        machine_account.Stop();
+        account_goodbye.join();
         node_memory.Finish();
+        spdlog::info("The jobs are saved, and every server that answers knows that this node goes");
+
+        spdlog::info("Stopping the model services...");
+        stop_model_services();
+        // With a limit: it waits for every connection to close, and an idle one can stay open
+        spdlog::info("Stopping NodeService gRPC server...");
+        node_grpc_server->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(2));
 
         // Last: who asked for the node's end sees by it that the ports are free, the
         // checkpoints there and the node's file written

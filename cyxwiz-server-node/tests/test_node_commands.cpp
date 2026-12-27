@@ -9,11 +9,15 @@
 #include <atomic>
 #include <chrono>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <random>
 #include <sstream>
 
 namespace daemon = cyxwiz::daemon;
 using namespace cyxwiz::servernode;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -172,13 +176,39 @@ struct Node final : daemon::DaemonService::Service {
     }
 };
 
+// What the system starts by itself, without one
+struct Entry final : core::StartWithComputer {
+    core::StartEntry entry;
+    int written = 0, removed = 0, started = 0;
+    std::string refusal;
+    std::function<void()> start = [] {};
+    fs::path programs;
+
+    core::StartEntry Now() override { return entry; }
+    void On(const core::NodeStart& how) override {
+        if (!refusal.empty()) throw std::runtime_error(refusal);
+        if (entry.start == how && entry.when == core::StartEntry::When::AtSignIn) return;
+        ++written;
+        entry = {core::StartEntry::When::AtSignIn, how, "", ""};
+    }
+    std::string Off() override {
+        ++removed;
+        entry = {};
+        return "Something else stays on.";
+    }
+    void StartNow() override {
+        ++started;
+        start();
+    }
+};
+
 struct Result {
     int code;
     std::string out, err;
 };
 
 Result Ran(const Node* node, std::vector<std::string> arguments, std::vector<std::string> typed = {},
-           std::function<bool()> interrupted = [] { return false; }) {
+           std::function<bool()> interrupted = [] { return false; }, Entry* entry = nullptr) {
     if (node) {
         arguments.insert(arguments.begin(), {"--node", node->address});
     }
@@ -188,7 +218,7 @@ Result Ran(const Node* node, std::vector<std::string> arguments, std::vector<std
                                           [&](const std::string&, bool) -> std::optional<std::string> {
                                               return next < typed.size() ? std::optional(typed[next++]) : std::nullopt;
                                           },
-                                          std::move(interrupted)});
+                                          std::move(interrupted), entry, entry ? entry->programs : fs::path()});
     return {code, out.str(), err.str()};
 }
 
@@ -558,4 +588,219 @@ TEST_CASE("Numbers and times read as a person writes them", "[commands]") {
     CHECK(cli::When(now - 36 * 3600, now) == "Yesterday 00:00");
     CHECK(cli::When(now - 72 * 3600, now) == "24 Dec 12:00");
     CHECK(cli::When(0, now) == "-");
+}
+
+// ===== service: the node starts with the computer =====
+
+namespace {
+
+// The folder a command is typed in
+struct TypedIn {
+    fs::path path = fs::temp_directory_path() / ("cyxwiz-node-commands-" + std::to_string(std::random_device{}()));
+    fs::path before = fs::current_path();
+    TypedIn() {
+        fs::create_directories(path / "bin");
+        path = fs::canonical(path);
+        std::ofstream(path / "bin" / core::kNodeProgram) << "x";
+        fs::current_path(path);
+    }
+    ~TypedIn() {
+        fs::current_path(before);
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+    void Settings(const std::string& text) const { std::ofstream(path / "server_config.yaml") << text; }
+};
+
+// The node of `node`, started from `folder` as somebody did by hand
+void StartedByHand(Node& node, const TypedIn& folder, const std::vector<std::string>& more = {}) {
+    folder.Settings("node:\n  name: x\n");
+    auto* started = node.status.mutable_started();
+    started->set_program((folder.path / "bin" / core::kNodeProgram).string());
+    started->set_folder(folder.path.string());
+    started->add_arguments("--config=" + (folder.path / "server_config.yaml").string());
+    for (const auto& argument : more) started->add_arguments(argument);
+    (*started->mutable_environment())["CYXWIZ_NODE_DATA_DIR"] = "/data";
+}
+
+const std::function<bool()> kNobody = [] { return false; };
+using When = core::StartEntry::When;
+
+}  // namespace
+
+TEST_CASE("status says whether the node starts by itself", "[commands][service]") {
+    Node node;
+    Entry entry;
+    Has(Ran(&node, {"status"}, {}, kNobody, &entry).out, "Starts    only by hand\n");
+    CHECK(nlohmann::json::parse(Ran(&node, {"status", "--json"}, {}, kNobody, &entry).out).at("starts") == "byHand");
+    entry.entry.when = When::WithComputer;
+    Has(Ran(&node, {"status"}, {}, kNobody, &entry).out, "Starts    with the computer\n");
+    entry.entry.when = When::AtSignIn;
+    Has(Ran(&node, {"status"}, {}, kNobody, &entry).out, "Starts    when you sign in ");
+    const auto answer = nlohmann::json::parse(Ran(&node, {"status", "--json"}, {}, kNobody, &entry).out);
+    CHECK(answer.at("starts") == "atSignIn");
+    CHECK(answer.at("node").at("title") == "Online and free");
+    entry.entry.when = When::ByHand;
+    entry.entry.problem = "Its program is not there: x";
+    Has(Ran(&node, {"status"}, {}, kNobody, &entry).out, "Starts    only by hand. What is wrong: cyxwiz-node service\n");
+
+    CHECK(Ran(&node, {"status"}).out.find("Starts") == std::string::npos);  // a system without such a place
+}
+
+TEST_CASE("service on: the entry starts the node as the one that runs", "[commands][service]") {
+    TypedIn folder;
+    Node node;
+    Entry entry;
+    StartedByHand(node, folder, {"--server=https://cloud.example.com", "--group-coordinator=a:1", "--group-ticket-file=t"});
+    const auto on = Ran(&node, {"service", "on"}, {}, kNobody, &entry);
+    INFO(on.err);
+    CHECK(on.code == cli::kDone);
+    Has(on.out, "The node starts when you sign in ");
+    Has(on.out, " and goes online by itself.\n");
+    Has(on.out, "Without its training group");
+    Has(on.out, "Settings               " + (folder.path / "server_config.yaml").string() + "\n");
+    Has(on.out, "Options                --server=https://cloud.example.com\n");
+    Has(on.out, "CYXWIZ_NODE_DATA_DIR   /data\n");
+    CHECK(entry.started == 0);  // it runs
+    CHECK(entry.entry.start.program == folder.path / "bin" / core::kNodeProgram);
+    CHECK(entry.entry.start.folder == folder.path);
+    CHECK(entry.entry.start.arguments ==
+          std::vector<std::string>{"--config=" + (folder.path / "server_config.yaml").string(), "--server=https://cloud.example.com"});
+
+    CHECK(Ran(&node, {"service", "on"}, {}, kNobody, &entry).code == cli::kDone);
+    CHECK(entry.written == 1);  // twice changes nothing
+
+    // It runs with other options now: so does the next one
+    node.status.mutable_started()->mutable_arguments()->DeleteSubrange(1, 3);
+    CHECK(Ran(&node, {"service", "on"}, {}, kNobody, &entry).code == cli::kDone);
+    CHECK(entry.entry.start.arguments.size() == 1);
+
+    node.status.mutable_node()->set_state(daemon::NODE_STATE_SIGNED_OUT);
+    node.status.mutable_node()->set_title("Signed out");
+    node.status.mutable_node()->set_next_step("Sign in with your CyxWiz account.");
+    Has(Ran(&node, {"service", "on"}, {}, kNobody, &entry).out,
+        "\n  Signed out. Sign in with your CyxWiz account: cyxwiz-node sign-in\n");
+
+    entry.refusal = "systemd does not answer.";
+    const auto refused = Ran(&node, {"service", "on"}, {}, kNobody, &entry);
+    CHECK(refused.code == cli::kRefused);
+    CHECK(refused.err == "systemd does not answer.\n");
+}
+
+TEST_CASE("service on starts the node when none runs", "[commands][service]") {
+    TypedIn folder;
+    Node node;
+    Entry entry;
+    entry.programs = folder.path / "bin";
+    entry.start = [&] { node.gone = false; };
+    node.gone = true;
+
+    folder.Settings("node:\n  name: x\nlogging: [\n");
+    const auto broken = Ran(&node, {"service", "on"}, {}, kNobody, &entry);
+    CHECK(broken.code == cli::kRefused);
+    Has(broken.err, "could not read its settings");
+    Has(broken.err, "line ");
+    CHECK(entry.written + entry.started == 0);
+
+    folder.Settings("node:\n  name: x\n");
+    const auto on = Ran(&node, {"service", "on"}, {}, kNobody, &entry);
+    INFO(on.err);
+    CHECK(on.code == cli::kDone);
+    CHECK(on.out.rfind("The node starts...\nThe node starts when you sign in ", 0) == 0);
+    CHECK(entry.written == 1);
+    CHECK(entry.started == 1);
+    CHECK(entry.entry.start.program == folder.path / "bin" / core::kNodeProgram);
+    CHECK(entry.entry.start.folder == folder.path);
+    CHECK(core::SettingsFile(entry.entry.start) == folder.path / "server_config.yaml");
+
+    // Typed in another folder, with other settings, the entry that is right stays
+    node.gone = true;
+    fs::create_directories(folder.path / "other");
+    std::ofstream(folder.path / "other" / "server_config.yaml") << "node:\n  name: y\n";
+    fs::current_path(folder.path / "other");
+    const auto json = Ran(&node, {"service", "on", "--json"}, {}, kNobody, &entry);
+    CHECK(json.code == cli::kDone);
+    const auto answer = nlohmann::json::parse(json.out);
+    CHECK(answer.at("starts") == "atSignIn");
+    CHECK(answer.at("runs") == true);
+    CHECK(answer.at("folder") == folder.path.string());
+    CHECK(entry.written == 1);
+    CHECK(entry.started == 2);
+
+    // Its settings are gone: those that are found here take their place
+    node.gone = true;
+    fs::remove(folder.path / "server_config.yaml");
+    CHECK(Ran(&node, {"service", "on"}, {}, kNobody, &entry).code == cli::kDone);
+    CHECK(core::SettingsFile(entry.entry.start) == folder.path / "other" / "server_config.yaml");
+    fs::current_path(folder.path);
+}
+
+TEST_CASE("service on: a node that does not answer, and one that is not there", "[commands][service]") {
+    TypedIn folder;
+    Node node;
+    Entry entry;
+    entry.programs = folder.path / "bin";
+    node.gone = true;
+    folder.Settings("logging:\n  file: logs/node.log\n");
+    int asked = 0;
+    const auto waits = Ran(&node, {"service", "on"}, {}, [&] { return ++asked > 1; }, &entry);
+    CHECK(waits.code == cli::kRefused);
+    CHECK(entry.started == 1);
+
+    entry.entry = {};
+    fs::remove(folder.path / "bin" / core::kNodeProgram);
+    const auto no_program = Ran(&node, {"service", "on"}, {}, kNobody, &entry);
+    CHECK(no_program.code == cli::kRefused);
+    Has(no_program.err, "The node's program is not there: ");
+    CHECK(entry.written == 1);
+}
+
+TEST_CASE("service off leaves the node alone", "[commands][service]") {
+    TypedIn folder;
+    Node node;
+    Entry entry;
+    StartedByHand(node, folder);
+    Ran(&node, {"service", "on"}, {}, kNobody, &entry);
+    const auto off = Ran(&node, {"service", "off"}, {}, kNobody, &entry);
+    CHECK(off.code == cli::kDone);
+    CHECK(off.out == "The node does not start with this computer any more.\n  Something else stays on.\n"
+                     "  It runs on until you stop it: cyxwiz-node stop\n");
+    CHECK(entry.removed == 1);
+    CHECK_FALSE(node.gone);
+
+    node.gone = true;
+    const auto alone = Ran(&node, {"service"}, {}, kNobody, &entry);  // needs no node
+    CHECK(alone.code == cli::kDone);
+    CHECK(alone.out == "The node does not start with this computer.\n  Switch it on with: cyxwiz-node service on\n");
+    const auto answer = nlohmann::json::parse(Ran(&node, {"service", "--json"}, {}, kNobody, &entry).out);
+    CHECK(answer.at("starts") == "byHand");
+    CHECK(answer.at("runs") == false);
+}
+
+TEST_CASE("service says what is wrong with an entry", "[commands][service]") {
+    Node node;
+    Entry entry;
+    entry.entry.start = {"/gone/cyxwiz-server-daemon", "/gone", {}, {}};
+    entry.entry.problem = "Its program is not there: /gone/cyxwiz-server-daemon";
+    const auto wrong = Ran(&node, {"service"}, {}, kNobody, &entry);
+    Has(wrong.out, "The node does not start with this computer. Its program is not there: /gone/cyxwiz-server-daemon\n"
+                   "  Put it right with: cyxwiz-node service on\n");
+    entry.entry = {When::AtSignIn, entry.entry.start, "", "Only then."};
+    Has(Ran(&node, {"service"}, {}, kNobody, &entry).out, "by itself.\n  Only then.\n");
+}
+
+TEST_CASE("service is for this machine, and for a node that can say how it was started", "[commands][service]") {
+    Node node;
+    Entry entry;
+    entry.programs = "/nowhere";
+    CHECK(Ran(&node, {"service", "maybe"}, {}, kNobody, &entry).code == cli::kWrongUse);
+    CHECK(Ran(&node, {"service", "on", "off"}, {}, kNobody, &entry).code == cli::kWrongUse);
+    const auto elsewhere = Ran(nullptr, {"service", "on", "--node", "192.0.2.7:50054"}, {}, kNobody, &entry);
+    CHECK(elsewhere.code == cli::kWrongUse);
+    Has(elsewhere.err, "on the node's own machine");
+    const auto older = Ran(&node, {"service", "on"}, {}, kNobody, &entry);
+    CHECK(older.code == cli::kRefused);
+    Has(older.err, "older than this command");
+    CHECK(Ran(&node, {"service"}).code == cli::kRefused);  // a system without such a place
+    CHECK(entry.written + entry.removed + entry.started == 0);
 }

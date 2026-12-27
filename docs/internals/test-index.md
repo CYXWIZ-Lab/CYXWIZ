@@ -34,7 +34,7 @@ Python, an optional library).
 | --- | --- | --- |
 | Engine tests | 548 | 407 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
-| Server node tests | 22 | 21 |
+| Server node tests | 23 | 22 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -792,6 +792,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_secret_file` | The P2P secret comes from a file kept to its owner, never the command line. | yes |
 | `test_security` | Tests API key management, rate limiting, audit logging, TLS config | yes |
 | `test_sign_in_presentation` | The sign-in screen's words and states, checked against the approved mockup. | yes |
+| `test_start_with_computer` | How the system starts the node by itself, and how the node hears that it has to end. | yes |
 
 ## Python tests
 

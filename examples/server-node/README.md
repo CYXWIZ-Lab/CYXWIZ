@@ -54,11 +54,13 @@ over SSH:
 ./cyxwiz-node check-devices
 ./cyxwiz-node sign-in
 ./cyxwiz-node lend cpu
+./cyxwiz-node service on
 ./cyxwiz-node status
 ```
 
 `check-devices` takes some minutes and is needed once. `sign-in` shows a code:
-enter it on the website, on any device, and allow the machine.
+enter it on the website, on any device, and allow the machine. `service on`
+starts the node with the computer from then on; leave it out if you only try it.
 [Server node commands](../../docs/server-and-cloud/server-node/commands.md)
 explains each of them.
 

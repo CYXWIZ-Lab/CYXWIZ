@@ -1,10 +1,16 @@
 #include "cli/node_commands.h"
 
+#include "core/config_manager.h"
 #include "core/node_status.h"
+#include "core/path_text.h"
 #include "ipc/job_messages.h"
+#include "node_data_dir.h"
 
 #include <google/protobuf/util/json_util.h>
 #include <grpcpp/grpcpp.h>
+#include <nlohmann/json.hpp>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <atomic>
@@ -16,6 +22,8 @@
 #include <iomanip>
 #include <memory>
 #include <ostream>
+#include <sstream>
+#include <stdexcept>
 #include <thread>
 
 namespace cyxwiz::servernode::cli {
@@ -49,6 +57,8 @@ What it lends
 What it does
   stop-job [ID]               Stops the job that runs
   stop [--now]                Stops the node; with a job only if you add --now
+  service [on | off]          Starts the node with this computer, or no more. Alone it
+                              says how that is
 
 Options for every command
   --json                      The node's answer for a script
@@ -76,7 +86,7 @@ const std::vector<Command> kCommands = {
     {"jobs", {"--last"}}, {"logs", {"--last", "--level", "--follow"}},
     {"pause", {}},   {"resume", {}},    {"check-devices", {"--stop"}},
     {"sign-in", {"--password"}}, {"sign-out", {}}, {"stop-job", {}},
-    {"stop", {"--now"}}};
+    {"stop", {"--now"}}, {"service", {}}};
 
 // A mistake of the person who typed: said once, with exit code 2
 struct WrongUse {
@@ -223,6 +233,25 @@ std::string Outcome(const core::NodeJob& job) {
 
 std::string JobName(const core::NodeJob& job) { return job.name.empty() ? job.id : job.name; }
 
+using Start = core::StartEntry::When;
+
+// For a sentence that begins with "starts", or a line that does
+std::string StartsWhen(Start when) {
+    if (when == Start::WithComputer) return "with the computer";
+    if (when == Start::ByHand) return "only by hand";
+#ifdef _WIN32
+    return "when you sign in to Windows";
+#elif defined(__APPLE__)
+    return "when you sign in at this Mac";
+#else
+    return "when you sign in to this computer";
+#endif
+}
+
+const char* StartsJson(Start when) {
+    return when == Start::WithComputer ? "withComputer" : when == Start::AtSignIn ? "atSignIn" : "byHand";
+}
+
 std::int64_t Now() { return static_cast<std::int64_t>(std::time(nullptr)); }
 
 std::tm LocalTime(std::int64_t at) {
@@ -247,7 +276,16 @@ public:
     void Status() {
         NoWords();
         const auto status = Call(&Stub::GetStatus, pb::GetStatusRequest());
-        if (options_.json) return Json(status);
+        // Of the node on this machine only
+        const auto entry = terminal_.start_with_computer && OnThisMachine()
+                               ? std::optional(terminal_.start_with_computer->Now())
+                               : std::nullopt;
+        if (options_.json) {
+            auto answer = nlohmann::ordered_json::parse(JsonText(status));
+            if (entry) answer["starts"] = StartsJson(entry->when);
+            out_ << answer.dump(1) << "\n";
+            return;
+        }
         const auto& node = status.node();
         const auto now = Now();
         out_ << node.title();
@@ -281,6 +319,10 @@ public:
                 words += ")";
             }
             facts.push_back({core::HasEnded(job.phase) ? "Last job" : "Job", words});
+        }
+        if (entry) {
+            facts.push_back({"Starts", StartsWhen(entry->when) +
+                                           (entry->problem.empty() ? "" : ". What is wrong: cyxwiz-node service")});
         }
         PrintTable(out_, facts);
     }
@@ -480,8 +522,7 @@ public:
     // `refusal`: when nobody is there to type
     void SignInWithPassword(const std::string& refusal = {}) {
         // The way to the node is not encrypted
-        const std::string host = options_.node.substr(0, options_.node.rfind(':'));
-        if (host != "localhost" && host != "127.0.0.1" && host != "[::1]") {
+        if (!OnThisMachine()) {
             throw WrongUse{"Sign in on the node's own machine, or through an ssh tunnel to it: the password would cross the "
                            "network unprotected."};
         }
@@ -554,8 +595,152 @@ public:
         throw Refused{"The node was told to stop and still answers. See: cyxwiz-node logs"};
     }
 
+    void Service() {
+        const auto word = options_.words.empty() ? "" : options_.words.front();
+        if (options_.words.size() > 1 || (word != "" && word != "on" && word != "off")) {
+            throw WrongUse{"service takes on or off, or nothing."};
+        }
+        if (!OnThisMachine()) throw WrongUse{"service is about the computer it is typed on. Use it on the node's own machine."};
+        if (!terminal_.start_with_computer) throw Refused{"This system has no place for a program that starts with it."};
+        auto& entry = *terminal_.start_with_computer;
+        const auto running = Asked();
+        std::string more;
+        bool started = false;
+        try {
+            if (word == "on") {
+                const auto before = entry.Now().start;
+                // One that is right stays, whatever folder this is typed in
+                const bool keep = !running && !before.program.empty() && core::WhatIsMissing(before).empty();
+                const auto start = keep ? before : running ? HowItRuns(*running, more) : HowItWouldRun();
+                const auto log = running ? std::filesystem::path() : LogOf(start);
+                entry.On(start);
+                if (!running) {
+                    if (!options_.json) out_ << "The node starts...\n" << std::flush;
+                    entry.StartNow();
+                    WaitUntilItAnswers(log);
+                    started = true;
+                }
+            } else if (word == "off") {
+                more = entry.Off();
+            }
+        } catch (const std::runtime_error& e) {
+            throw Refused{e.what()};
+        }
+
+        const auto now = entry.Now();
+        if (const auto node = word == "on" ? Asked() : std::nullopt;
+            node && more.empty() && (node->node().state() == pb::NODE_STATE_SIGNED_OUT || node->node().state() == pb::NODE_STATE_NOT_SET_UP)) {
+            more = node->node().title() + ". " + NextStep(node->node());
+        }
+        const auto settings = core::SettingsFile(now.start);
+        std::string options;
+        for (const auto& argument : now.start.arguments) {
+            if (argument.rfind("--config=", 0) != 0) options += (options.empty() ? "" : " ") + argument;
+        }
+        if (options_.json) {
+            nlohmann::ordered_json answer{{"starts", StartsJson(now.when)},
+                                          {"problem", now.problem},
+                                          {"note", now.note},
+                                          {"program", cyxwiz::PathText(now.start.program)},
+                                          {"folder", cyxwiz::PathText(now.start.folder)},
+                                          {"arguments", now.start.arguments},
+                                          {"environment", nlohmann::ordered_json::object()},
+                                          {"runs", running || started}};
+            for (const auto& [name, value] : now.start.environment) answer["environment"][name] = value;
+            out_ << answer.dump(1) << "\n";
+            return;
+        }
+        if (now.when != Start::ByHand) {
+            out_ << "The node starts " << StartsWhen(now.when) << " and goes online by itself.\n";
+        } else if (!now.problem.empty()) {
+            out_ << "The node does not start with this computer. " << now.problem << "\n  Put it right with: cyxwiz-node service on\n";
+        } else {
+            out_ << "The node does not start with this computer" << (word == "off" ? " any more.\n" : ".\n");
+            if (word.empty()) out_ << "  Switch it on with: cyxwiz-node service on\n";
+        }
+        if (!now.note.empty()) out_ << "  " << now.note << "\n";
+        if (!more.empty()) out_ << "  " << more << "\n";
+        if (word == "off" && running) out_ << "  It runs on until you stop it: cyxwiz-node stop\n";
+        if (now.start.program.empty()) return;
+        std::vector<std::vector<std::string>> facts{{"Program", cyxwiz::PathText(now.start.program)},
+                                                    {"Folder", cyxwiz::PathText(now.start.folder)}};
+        if (!settings.empty()) facts.push_back({"Settings", cyxwiz::PathText(settings)});
+        if (!options.empty()) facts.push_back({"Options", options});
+        for (const auto& [name, value] : now.start.environment) facts.push_back({name, value});
+        out_ << "\n";
+        PrintTable(out_, facts);
+    }
+
 private:
     using Stub = pb::DaemonService::Stub;
+
+    bool OnThisMachine() const {
+        const auto host = options_.node.substr(0, options_.node.rfind(':'));
+        return host == "localhost" || host == "127.0.0.1" || host == "[::1]";
+    }
+
+    // The node that runs here; nothing when none does
+    std::optional<pb::GetStatusResponse> Asked() {
+        try {
+            return Call(&Stub::GetStatus, pb::GetStatusRequest());
+        } catch (const NoNode&) {
+            return std::nullopt;
+        }
+    }
+
+    // `left_out`: said when an option does not belong in every start
+    static core::NodeStart HowItRuns(const pb::GetStatusResponse& status, std::string& left_out) {
+        const auto& started = status.started();
+        if (started.program().empty()) throw Refused{"The node that runs here is older than this command. Restart it after the update."};
+        core::NodeStart start{cyxwiz::PathFromText(started.program()), cyxwiz::PathFromText(started.folder()), {}, {}};
+        for (const auto& argument : started.arguments()) {
+            if (argument.rfind("--group-", 0) != 0) start.arguments.push_back(argument);
+            else left_out = "Without its training group: a group ends, and its ticket with it.";
+        }
+        for (const auto& [name, value] : started.environment()) start.environment.emplace_back(name, value);
+        std::sort(start.environment.begin(), start.environment.end());  // a map has no order, and the entry says the same twice
+        return start;
+    }
+
+    // As cyxwiz-server-daemon, typed here, finds its settings
+    core::NodeStart HowItWouldRun() const {
+        namespace fs = std::filesystem;
+        const auto program = terminal_.programs / core::kNodeProgram;
+        if (!fs::exists(program)) throw Refused{"The node's program is not there: " + cyxwiz::PathText(program)};
+        const fs::path settings = core::ConfigManager::FindConfigFile();
+        if (!fs::exists(settings)) {
+            throw Refused{"The node has no settings file yet. Start it once by hand, or type this in the folder of its "
+                          "server_config.yaml."};
+        }
+        return {program, fs::current_path(),
+                {"--config=" + cyxwiz::PathText(fs::absolute(settings).lexically_normal())}, core::StartEnvironment()};
+    }
+
+    // Refuses a settings file that the node could not read
+    static std::filesystem::path LogOf(const core::NodeStart& start) {
+        const auto settings = core::SettingsFile(start).string();
+        std::ostringstream said;
+        const auto log = std::make_shared<spdlog::logger>("settings", std::make_shared<spdlog::sinks::ostream_sink_st>(said));
+        log->set_level(spdlog::level::err);
+        log->set_pattern("%v");
+        const auto before = spdlog::default_logger();
+        spdlog::set_default_logger(log);
+        core::NodeConfig config;
+        const bool read = core::ConfigManager().LoadConfig(settings, config);
+        spdlog::set_default_logger(before);
+        if (!read) throw Refused{"The node could not read its settings, " + settings + ":\n" + said.str()};
+        return std::filesystem::absolute(NodeLogFile(config.log_file, settings)).lexically_normal();
+    }
+
+    void WaitUntilItAnswers(const std::filesystem::path& log) {
+        // A slow disk and a first look for the devices take their time
+        for (int i = 0; i < 240; ++i) {
+            if (Asked()) return;
+            if (terminal_.interrupted()) throw Refused{"The node goes on starting. How it is: cyxwiz-node status"};
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
+        throw Refused{"The node was started and does not answer at " + options_.node + ". Its log says why: " + cyxwiz::PathText(log)};
+    }
 
     void NoWords() const {
         if (!options_.words.empty()) throw WrongUse{options_.command + " does not take \"" + options_.words.front() + "\"."};
@@ -607,7 +792,9 @@ private:
                                                                                  : status.error_message()};
     }
 
-    void Json(const google::protobuf::Message& message, bool one_line = false) {
+    void Json(const google::protobuf::Message& message, bool one_line = false) { out_ << JsonText(message, one_line) << "\n"; }
+
+    std::string JsonText(const google::protobuf::Message& message, bool one_line = false) const {
         google::protobuf::util::JsonPrintOptions print;
         print.add_whitespace = !options_.follow && !one_line;  // a stream: one entry a line
         print.always_print_fields_with_no_presence = true;
@@ -616,7 +803,7 @@ private:
             throw Refused{"The node's answer could not be written as JSON."};
         }
         while (!text.empty() && text.back() == '\n') text.pop_back();
-        out_ << text << "\n";
+        return text;
     }
 
     void Print(const pb::LogEntry& entry) {
@@ -707,6 +894,7 @@ int Run(const std::vector<std::string>& arguments, const Terminal& terminal) {
         else if (command == "sign-in") commands.SignIn();
         else if (command == "sign-out") commands.SignOut();
         else if (command == "stop-job") commands.StopJob();
+        else if (command == "service") commands.Service();
         else commands.Stop();
         return kDone;
     } catch (const WrongUse& mistake) {
@@ -716,7 +904,8 @@ int Run(const std::vector<std::string>& arguments, const Terminal& terminal) {
         terminal.err << refusal.words << "\n";
         return kRefused;
     } catch (const NoNode&) {
-        terminal.err << "No node runs on this machine. Start it with: cyxwiz-server-daemon\n";
+        terminal.err << "No node runs on this machine. Start it with: cyxwiz-server-daemon\n"
+                        "Or now and with the computer: cyxwiz-node service on\n";
         return kNoNode;
     }
 }

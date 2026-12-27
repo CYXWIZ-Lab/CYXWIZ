@@ -169,6 +169,14 @@ message NodeStatus {
     int64 since = 5;        // Unix seconds; 0: not known
 }
 
+// How the running node was started, so that its next start can be the same
+message NodeStart {
+    string program = 1;                  // full paths
+    string folder = 2;                   // it started in
+    repeated string arguments = 3;       // the settings file as --config=FULL PATH
+    map<string, string> environment = 4; // what else decides where it reads and writes
+}
+
 message GetStatusResponse {
     string node_id = 1;
     string version = 2;
@@ -183,6 +191,7 @@ message GetStatusResponse {
     string central_server = 11;  // the address this node uses
     bool machine_known = 12;     // the owner's account lists this machine
     string machine_problem = 13; // why it does not yet, for the owner; empty: not asked, or not refused
+    NodeStart started = 14;
 }
 
 // Metrics

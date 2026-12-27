@@ -11,6 +11,7 @@ last_reviewed: 2026-11-25
 related:
   - install.md
   - commands.md
+  - start-with-the-computer.md
   - sign-in.md
   - settings.md
   - ../ports.md
@@ -91,6 +92,9 @@ it. **Disconnect** on the
 machine yourself for a while, `cyxwiz-node pause` keeps new jobs out and
 `cyxwiz-node resume` lets them in again.
 
+`cyxwiz-node service on` starts the node with the computer from then on: see
+[Start the server node with the computer](start-with-the-computer.md).
+
 On another machine of your network, start the daemon there with the same
 server address and its own copy of the secret file.
 
@@ -101,7 +105,7 @@ server address and its own copy of the secret file.
 | `--server=ADDR` | none | The one server address (sets central and sign-in) |
 | `--central-server=ADDR` | `localhost:50051` | The central server alone; overrides `--server` for central |
 | `--p2p-secret-file=PATH` | `network.p2p_secret_file`, relative to the config file | The P2P secret; required |
-| `--config=PATH` | the first that exists of `./config/server_config.yaml`, `./server_config.yaml`, `../config/server_config.yaml`, `%APPDATA%\CyxWiz\server_config.yaml` (`~/.config/cyxwiz/` outside Windows) | The config file; the options here override it. A `--config` file that does not exist stops the daemon. |
+| `--config=PATH` | the first that exists of `./config/server_config.yaml`, `./server_config.yaml`, `../config/server_config.yaml`, `%APPDATA%\CyxWiz\server_config.yaml` (`~/.config/cyxwiz/` outside Windows) | The config file; the options here override it. A `--config` file that does not exist stops the daemon, and so does a settings file that cannot be read. |
 | `--ipc-address=ADDR` | `localhost:50054` | Where the GUI connects |
 | `--http-port=PORT` | `8082` | The HTTP API for deployed models, on this machine only unless `network.http_api_address` says otherwise |
 | `--inference-addr=ADDR` | `127.0.0.1:50057` | The gRPC inference service |
@@ -193,9 +197,12 @@ again with the same reservation and sends the job again, and it goes on from
 that batch; it can also send another job. Whatever it sends takes over from
 the earlier run, which never stands in its way.
 
-**When the node is stopped** (Ctrl+C), a running
-job stops with a checkpoint too, and the Engine shows "The node was stopped".
-The checkpoint stays on the node. The node does not end the reservation: the
+**When the node is stopped** (`cyxwiz-node stop`, Ctrl+C, its console closed,
+you signed out, or the computer shut down), a running job stops with a
+checkpoint too, and the Engine shows "The node was stopped".
+The checkpoint stays on the node. Windows gives a program only
+[about 5 seconds](start-with-the-computer.md#when-the-computer-shuts-down)
+when a console closes or the computer shuts down. The node does not end the reservation: the
 central server ends it at its time.
 
 A Parquet file larger than a quarter of the node's data budget stays on
@@ -214,8 +221,8 @@ A job that did not finish says why: "The reservation ended.", "Its Engine
 stopped it.", "The connection to its Engine was lost.", "The node was stopped.",
 the reason it was refused, or the error of its training.
 
-The list survives a restart. A job that was there when the node's window was
-closed, the machine went off or the node crashed says "The node ended without
+The list survives a restart. A job that was there when the machine lost its
+power or the node crashed says "The node ended without
 stopping this job". The list is the file `jobs.jsonl` in the node's user folder,
 beside its log; delete the file while the node is stopped to forget the old
 jobs.
@@ -234,10 +241,12 @@ on, and the Engine shows "The node's owner stopped this job".
 | A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: check the devices (`cyxwiz-node check-devices`), or choose again what you lend. |
 | A job is refused "This node's owner has paused it" | Nobody new gets in while the node is paused. Its owner ends that with `cyxwiz-node resume`. |
 | A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |
-| `cyxwiz-node` says "No node runs" | The daemon is not started, or it listens at another address: give it with `--node ADDRESS`. |
+| `cyxwiz-node` says "No node runs" | The daemon is not started: start it, or let `cyxwiz-node service on` do it now and with the computer. Or it listens at another address: give it with `--node ADDRESS`. |
 | A job is refused "Device problem" or "Out of memory" | The node's admission check: the job needs more memory than you lend, or its route is not verified. |
 | **Apply** says that a device "has not passed this machine's checks" | Check it with `cyxwiz-node check-devices`, or switch the device off. |
 | A deployed model is not loaded: "the Server Node cannot run extension nodes yet" | The model uses a plugin or Python node the node does not have. Serve it from the Engine instead. |
+| The daemon exits: "... cannot be read, for the reason above" | The settings file has a fault; the line before names the place. The node does not start with other settings than yours. |
+| The node should start with the computer and does not | `cyxwiz-node service` says what is wrong with the entry; the [log](start-with-the-computer.md#when-the-node-cannot-start) says why a node ended. |
 | The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |
 | The daemon exits: "--p2p-secret= puts the secret where every user ... can read it" | Write the secret to a file and pass `--p2p-secret-file=PATH`. |
 | The daemon exits: "Failed to start NodeService gRPC server on 0.0.0.0:50055; is the port in use (another cyxwiz-server-daemon already running)?" | Another daemon owns the node's ports. One daemon per machine: stop the old one by its process id, or keep using it. |

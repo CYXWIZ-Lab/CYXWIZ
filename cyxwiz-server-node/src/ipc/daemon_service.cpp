@@ -5,6 +5,7 @@
 #include "core/node_devices.h"
 #include "core/node_jobs.h"
 #include "core/node_memory.h"
+#include "core/path_text.h"
 #include "core/processor.h"
 #include "core/sign_in_presentation.h"
 #include "device_check.h"
@@ -156,6 +157,11 @@ grpc::Status DaemonServiceImpl::GetStatus(
         response->set_machine_known(machine_account_->Known());
         response->set_machine_problem(machine_account_->Problem());
     }
+    auto* started = response->mutable_started();
+    started->set_program(cyxwiz::PathText(start_.program));
+    started->set_folder(cyxwiz::PathText(start_.folder));
+    started->mutable_arguments()->Add(start_.arguments.begin(), start_.arguments.end());
+    started->mutable_environment()->insert(start_.environment.begin(), start_.environment.end());
     const auto status = Status();
     auto* node = response->mutable_node();
     // The message's states are these, after "unspecified"

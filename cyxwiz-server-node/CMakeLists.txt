@@ -87,15 +87,20 @@ set(IPC_CLIENT_SOURCES
 # ========== The commands (cyxwiz-node) ==========
 set(NODE_COMMAND_SOURCES
     src/cli/node_commands.cpp
+    src/core/config_manager.cpp
     src/core/node_jobs.cpp
     src/core/node_status.cpp
+    src/core/start_with_computer.cpp
     src/ipc/job_messages.cpp
+    ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
 )
 
 # ========== Daemon-Specific Sources ==========
 set(DAEMON_SOURCES
     src/daemon_main.cpp
+    src/core/end_requests.cpp
     src/core/node_log.cpp
+    src/core/start_with_computer.cpp
     src/deployment_handler.cpp
     src/deployment_manager.cpp
     src/model_loader.cpp
@@ -266,10 +271,11 @@ if(CYXWIZ_BUILD_DAEMON)
 
     # Its commands for a terminal and for scripts: a small program that asks the
     # daemon, without the compute libraries
-    add_executable(cyxwiz-node src/cli/node_main.cpp ${NODE_COMMAND_SOURCES})
-    target_include_directories(cyxwiz-node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_executable(cyxwiz-node src/cli/node_main.cpp ${NODE_COMMAND_SOURCES}
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/executable_directory.cpp)
+    target_include_directories(cyxwiz-node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
     target_link_libraries(cyxwiz-node PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
-        nlohmann_json::nlohmann_json spdlog::spdlog Threads::Threads)
+        nlohmann_json::nlohmann_json spdlog::spdlog yaml-cpp::yaml-cpp Threads::Threads)
     if(WIN32)
         target_compile_definitions(cyxwiz-node PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
     endif()
@@ -280,6 +286,22 @@ if(CYXWIZ_BUILD_DAEMON)
         target_compile_options(cyxwiz-node PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     install(TARGETS cyxwiz-node RUNTIME DESTINATION bin)
+
+    # What Windows starts at the sign-in: the node, without a console window. The
+    # Task Manager lists it by its description.
+    if(WIN32)
+        add_executable(cyxwiz-node-starter WIN32 src/node_starter.cpp src/core/start_with_computer.cpp
+            ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp)
+        cyxwiz_windows_resources(cyxwiz-node-starter DESCRIPTION "CyxWiz Server Node" ICON)
+        target_include_directories(cyxwiz-node-starter PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
+        target_compile_definitions(cyxwiz-node-starter PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_compile_features(cyxwiz-node-starter PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(cyxwiz-node-starter PRIVATE /W4)
+        endif()
+        install(TARGETS cyxwiz-node-starter RUNTIME DESTINATION bin)
+    endif()
 endif()
 
 # ========================================
@@ -606,14 +628,30 @@ if(CYXWIZ_BUILD_TESTS)
 
     # The commands against a node that answers what the test says
     add_executable(test_node_commands tests/test_node_commands.cpp ${NODE_COMMAND_SOURCES})
-    target_include_directories(test_node_commands PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_node_commands PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
     target_link_libraries(test_node_commands PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
-        nlohmann_json::nlohmann_json spdlog::spdlog Threads::Threads Catch2::Catch2 Catch2::Catch2WithMain)
+        nlohmann_json::nlohmann_json spdlog::spdlog yaml-cpp::yaml-cpp Threads::Threads
+        Catch2::Catch2 Catch2::Catch2WithMain)
     if(WIN32)
         target_compile_definitions(test_node_commands PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
     endif()
     target_compile_features(test_node_commands PRIVATE cxx_std_20)
     add_test(NAME test_node_commands COMMAND test_node_commands)
+
+    # How the system starts the node by itself, and how the node hears that it has to end
+    add_executable(test_start_with_computer tests/test_start_with_computer.cpp
+        src/core/end_requests.cpp src/core/start_with_computer.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp)
+    target_include_directories(test_start_with_computer PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
+    target_link_libraries(test_start_with_computer PRIVATE Threads::Threads Catch2::Catch2)
+    target_compile_features(test_start_with_computer PRIVATE cxx_std_20)
+    if(WIN32)
+        target_compile_definitions(test_start_with_computer PRIVATE CYXWIZ_NODE_STARTER="$<TARGET_FILE:cyxwiz-node-starter>")
+        add_dependencies(test_start_with_computer cyxwiz-node-starter)
+    endif()
+    add_test(NAME test_start_with_computer COMMAND test_start_with_computer)
 
     # This machine's devices as their owner sees them, and their check
     add_executable(test_node_devices tests/test_node_devices.cpp
