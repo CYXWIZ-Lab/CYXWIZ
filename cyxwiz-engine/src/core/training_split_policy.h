@@ -75,6 +75,12 @@ struct TrainingSplitPolicy {
     bool whole_classes = false;
     // A cross-validation's fold: the rows are marked by it (see above).
     std::optional<TrainingSplitFold> fold;
+    // Train on all rows after a cross-validation (TOFIX272 272.4): the rows
+    // are marked by the split, then its validation rows (1) are marked 0 with
+    // its training rows, so the steps that learn from the Train rows learn
+    // from the whole pool the folds used; its test rows stay 2. A separate
+    // Validation input has no place in it.
+    bool all_rows = false;
     bool Supplies() const { return validation_input >= 0 || test_input >= 0; }
 };
 
@@ -102,6 +108,7 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
         if (!f.given_folds.empty()) j["fold"]["given_folds"] = f.given_folds;
         if (!f.given_validation.empty()) j["fold"]["given_validation"] = f.given_validation;
     }
+    if (policy.all_rows) j["all_rows"] = true;
     return j;
 }
 
@@ -140,6 +147,7 @@ inline std::optional<TrainingSplitPolicy> TrainingSplitPolicyFromJson(const nloh
             fold.given_validation = given->get<std::vector<std::vector<int>>>();
         policy.fold = std::move(fold);
     }
+    policy.all_rows = it->value("all_rows", false);
     return policy;
 }
 

@@ -103,6 +103,8 @@ std::string SplitStrataColumn(const TrainingConfiguration& config) {
     return UsesTimeToEventTargets(config) ? config.target.event_column : std::string();
 }
 
+}  // namespace
+
 SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, const std::string& label_column,
                                          const char* log_context) {
     return SplitPartitionOptions{label_column,
@@ -117,6 +119,8 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
                                  SplitStrataColumn(config),
                                  config.dataset_roles.policy.whole_classes};
 }
+
+namespace {
 
 // A class label goes through the policy; so does a binary loss's label, text
 // or number (TOFIX242 2.7d): its number targets are checked, and kept as

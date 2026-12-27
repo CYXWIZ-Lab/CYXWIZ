@@ -161,6 +161,18 @@ uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector
     return GraphView(nodes, links).Hash();
 }
 
+uint64_t EditorGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                         const std::vector<gui::SubgraphData>& subgraphs) {
+    uint64_t hash = ModelGraphHash(nodes, links);
+    for (const auto& subgraph : subgraphs) {
+        Mix(hash, subgraph.subgraph_node_id);
+        Mix(hash, subgraph.expanded ? 1 : 0);
+        hash ^= ModelGraphHash(subgraph.internal_nodes, subgraph.internal_links);
+        hash *= 0x100000001b3ULL;
+    }
+    return hash;
+}
+
 uint64_t NodeRunSettingsHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id) {
     if (!training_input::FindNode(nodes, node_id)) return 0;
     return RunGraph(nodes, links).Hash(node_id);

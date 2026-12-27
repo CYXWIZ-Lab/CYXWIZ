@@ -548,11 +548,7 @@ MainWindow::MainWindow()
     p2p_training_panel_ = std::make_unique<cyxwiz::P2PTrainingPanel>();
     task_progress_panel_ = std::make_unique<cyxwiz::TaskProgressPanel>();
     // Background Tasks' last-run line: the run's details are in the Training Dashboard
-    task_progress_panel_->SetOpenTrainingDashboard([this]() {
-        if (!training_plot_panel_) return;
-        training_plot_panel_->SetVisible(true);
-        ::gui::BringToFront(training_plot_panel_->GetName());
-    });
+    task_progress_panel_->SetOpenTrainingDashboard([this]() { ShowTrainingDashboard(); });
     // My patterns live with the user's settings, whatever folder the Engine starts in.
     // A folder whose name the system code page cannot spell leaves My patterns
     // off; it does not stop the Engine starting.
@@ -567,7 +563,7 @@ MainWindow::MainWindow()
     resume_run_dialog_ = std::make_unique<cyxwiz::ResumeRunDialog>();
     resume_run_dialog_->SetBusyReason([this]() { return TrainingBusyReason(); });
     resume_run_dialog_->SetOnResume([this](const std::filesystem::path& checkpoint) {
-        if (!node_editor_) return;
+        if (!node_editor_ || TrainPressRefused()) return;
         spdlog::info("Resume a run: continuing {}", checkpoint.string());
         pending_resume_from_ = checkpoint;
         StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
@@ -1246,7 +1242,7 @@ MainWindow::MainWindow()
         };
         links.show_compile_report = [this]() { CompileGraphAndReport(); };
         links.train = [this]() {
-            if (!node_editor_) return;
+            if (!node_editor_ || TrainPressRefused()) return;
             pending_resume_from_.clear();  // Train starts a new run
             StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
             if (training_plot_panel_) training_plot_panel_->SetVisible(true);
@@ -1358,6 +1354,7 @@ MainWindow::MainWindow()
         StartTestingFromGraph(nodes, links);
     });
     node_editor_->SetTrainCallback([this](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+        if (TrainPressRefused()) return;
         pending_resume_from_.clear();  // Train starts a new run
         this->StartTrainingFromGraph(nodes, links);
         // Show Training Dashboard when training starts (an RL run has its own)
@@ -1577,8 +1574,7 @@ MainWindow::MainWindow()
     // (TOFIX129 G3); the result says it is partial.
     toolbar_->SetRunQuickTestCallback([this]() {
         if (node_editor_) {
-            cyxwiz::TestManager::Instance().SetNextRunBatchLimit(10);
-            StartTestingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+            StartTestingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks(), 10);
         }
     });
     // A test's results are Data Studio > Results > Test (TOFIX129 D4).
@@ -1664,6 +1660,15 @@ MainWindow::MainWindow()
             };
             view->graph_target = [this]() { return FoldsGraphTarget(); };
             view->graph_identity = [this]() { return OpenGraphIdentity(); };
+            // Train on all rows after a finished cross-validation (TOFIX272 272.4).
+            if (curve) continue;
+            view->train_all_rows = [this, weak](const cyxwiz::folds_view::AllRowsRequest& request) -> std::string {
+                const auto v = weak.lock();
+                return v ? StartTrainOnAllRows(v, request) : std::string("The view is closed.");
+            };
+            view->graph_fingerprint = [this]() { return FoldsGraphFingerprint(); };
+            view->open_dashboard = [this]() { ShowTrainingDashboard(); };
+            view->cancel_all_rows = [this]() { CancelAllRows(); };
         }
     }
     // Train > Evaluate: Results' views, running.
@@ -3829,7 +3834,7 @@ bool MainWindow::StartTrainingPipelineRun(const std::vector<MLNode>& nodes, cons
     training_pipeline_run_ = TrainingPipelineRun{node_editor_->GetDataPipelineTask(), feeder,
                                                  cyxwiz::ProjectManager::Instance().GetProjectRoot()};
     spdlog::info("Train: running the data steps before the Data Split first; training starts when they end");
-    if (training_plot_panel_) {
+    if (training_plot_panel_ && LaunchShowsOnDashboard()) {
         training_plot_panel_->SetPreparationState(true, "Running the data steps before training...", 0.01f);
         training_plot_panel_->SetVisible(true);
     }
@@ -3884,7 +3889,9 @@ void MainWindow::PollTrainingPipelineRun() {
                                           "The data steps before the Data Split failed: " + why,
                                           cyxwiz::errors::Training::InvalidTrainingSetup});
         ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, "the data steps failed");
-        if (training_plot_panel_) training_plot_panel_->SetPreparationFailed("The data steps failed: " + why);
+        // Only a dashboard this launch put in its preparation state.
+        if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+            training_plot_panel_->SetPreparationFailed("The data steps failed: " + why);
         EndTrainLaunch("Not started: the data steps before the Data Split failed.");
         return;
     }
@@ -3998,10 +4005,7 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
     const auto node = FindFoldsNode(view->IsLearningCurve());
     const std::string results_table = node ? node->results_table
                                            : cyxwiz::TrainingEvaluationOperator::DefaultResultsTable(view->IsLearningCurve());
-    auto& project = cyxwiz::ProjectManager::Instance();
-    cyxwiz::CrossValidationGraph graph{node_editor_->GetNodes(), node_editor_->GetLinks(),
-                                       {project.GetProjectRoot(), project.GetArtifactsPath(), project.GetExportsPath(),
-                                        project.GetIngestionCachePath()}};
+    const cyxwiz::CrossValidationGraph graph = FoldsGraphOf(node_editor_->GetNodes(), node_editor_->GetLinks());
     const FoldsLaunch launch{view, settings, results_table, graph};
     marked_launch_ = MarkedLaunch{view->IsLearningCurve() ? "Learning curve" : "Cross-validation",
                                   MakeFoldsDispatch(launch), stop_view};
@@ -4015,6 +4019,8 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
             FoldsLaunch loaded = launch;
             loaded.graph.nodes = nodes;
             loaded.graph.links = links;
+            // The graph the run fits, for Train on all rows' "the graph changed".
+            if (node_editor_) loaded.view->RunFingerprint(FoldsFingerprintOf(nodes, links));
             StartFoldsTask(loaded, [loaded](const cyxwiz::CrossValidationCallbacks& callbacks) {
                 return cyxwiz::RunFittedModelCrossValidation(loaded.graph, loaded.settings, callbacks);
             });
@@ -4144,13 +4150,21 @@ std::string MainWindow::StartLearningRateRangeTest(const cyxwiz::LearningRateRan
 std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
     if (!node_editor_) return "No graph is open";
     if (folds_task_) return "A cross-validation or learning curve is running";
+    if (all_rows_task_)
+        return all_rows_fitting_ ? "A fit on all rows is running" : "The data for training on all rows is being prepared";
+    if (marked_launch_ && marked_launch_->all_rows)
+        return marked_launch_->without_training ? "A fit on all rows is being prepared"
+                                                : "Training on all rows is being prepared";
     if (marked_launch_) return "A cross-validation, learning curve or search is being prepared";
     if (starting != SearchRunner::Parameters && hyperparam_search_panel_ && hyperparam_search_panel_->IsSearching())
         return "A hyperparameter search is running";
     if (starting != SearchRunner::Architecture && nas_panel_ && nas_panel_->IsTraining())
         return "Architecture search versions are training";
     if (cyxwiz::TrainingManager::Instance().IsTrainingActive()) return "Train is running; run this when it has finished";
-    if (HasActiveGraphTrainingPreparation()) return "A training is being prepared";
+    // Train's own launch counts while its data loads or its data steps run:
+    // a run started now would take that wait for its own.
+    if (train_after_loads_ || training_pipeline_run_ || HasActiveGraphTrainingPreparation())
+        return "A training is being prepared";
     if (test_preparation_task_ || cyxwiz::TestManager::Instance().IsTestingActive()) return "A test is running";
     return "";
 }
@@ -4163,14 +4177,17 @@ std::string MainWindow::OpenGraphIdentity() const {
 void MainWindow::ReleaseOtherGraphsFoldsTables() {
     if (folds_results_tables_.empty()) return;
     const std::string open = OpenGraphIdentity();
+    // The model in use may have trained on all rows of another graph: Run
+    // Test still reads its table.
+    const std::string in_use = cyxwiz::TrainingManager::Instance().GetActiveModelInfo().effective_dataset_name;
     auto& registry = cyxwiz::DataRegistry::Instance();
     std::erase_if(folds_results_tables_, [&](const FoldsResultsTable& kept) {
-        if (kept.graph == open) return false;
+        if (kept.graph == open || kept.name == in_use) return false;
         const auto table = kept.table.lock();
         const auto registered = registry.GetArrowDataset(kept.name);
         if (table && registered && registered->GetArrowTable() == table) {
             registry.UnregisterTabularDataset(kept.name);
-            spdlog::info("Released '{}': the cross-validation results of a graph no longer open", kept.name);
+            spdlog::info("Released '{}': a table a cross-validation made for a graph no longer open", kept.name);
         }
         return true;
     });
@@ -4191,6 +4208,9 @@ void MainWindow::ReleaseOtherGraphsFoldsTables() {
         if (!dataset && !config.HasFields())
             throw std::runtime_error("Cross-validation reads the prepared table from memory, and '" + dataset_name +
                                      "' is kept on disk. Raise the data budget (Preferences) or use fewer rows.");
+        // The graph the folds train, after its loads: Train on all rows waits
+        // for a run again once the canvas differs from it.
+        launch.view->RunFingerprint(config.graph_fingerprint);
         StartFoldsTask(launch, [config, dataset, label_column, epochs, batch_size, launch](
                                    const cyxwiz::CrossValidationCallbacks& callbacks) {
             return cyxwiz::RunCrossValidation(config, dataset, label_column, epochs, batch_size, launch.settings, callbacks,
@@ -4248,6 +4268,271 @@ void MainWindow::StartFoldsTask(const FoldsLaunch& launch, FoldsRun run) {
         nullptr,
         [this, lifetime](bool, const std::string&) {
             if (!lifetime.expired()) folds_task_ = 0;
+        },
+        lifetime);
+}
+
+cyxwiz::CrossValidationGraph MainWindow::FoldsGraphOf(std::vector<MLNode> nodes, std::vector<NodeLink> links) const {
+    auto& project = cyxwiz::ProjectManager::Instance();
+    return cyxwiz::CrossValidationGraph{std::move(nodes), std::move(links),
+                                        {project.GetProjectRoot(), project.GetArtifactsPath(), project.GetExportsPath(),
+                                         project.GetIngestionCachePath()}};
+}
+
+std::string MainWindow::FoldsGraphFingerprint() {
+    if (!node_editor_) return {};
+    // Lowering the recipes every frame would be wasted: only after the graph
+    // changed. Its hash moves with every edit in every mode (the live
+    // compile's revision stops in Data Pipeline mode), the edit of a step
+    // inside a collapsed recipe included; a load moves the other two.
+    const auto& nodes = node_editor_->GetNodes();
+    const auto& links = node_editor_->GetLinks();
+    const uint64_t hash = cyxwiz::EditorGraphHash(nodes, links, node_editor_->GetSubgraphs());
+    const uint64_t generation = node_editor_->GraphGeneration();
+    const uint64_t revision = live_compile_ ? live_compile_->GraphRevision() : 0;
+    if (folds_fingerprint_.empty() || hash != folds_fingerprint_hash_ || generation != folds_fingerprint_generation_ ||
+        revision != folds_fingerprint_revision_) {
+        folds_fingerprint_ = FoldsFingerprintOf(nodes, links);
+        folds_fingerprint_hash_ = hash;
+        folds_fingerprint_generation_ = generation;
+        folds_fingerprint_revision_ = revision;
+    }
+    return folds_fingerprint_;
+}
+
+std::string MainWindow::FoldsFingerprintOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const {
+    if (!node_editor_) return {};
+    const auto read = cyxwiz::FoldsGraphWithoutTestInput(nodes, links);
+    if (!read) return node_editor_->ModelFingerprint(nodes, links, true);
+    // Marked: taking the Test input away changes the rows the folds use, and
+    // must not read as the same graph.
+    return node_editor_->ModelFingerprint(read->nodes, read->links, true) + "+test-input";
+}
+
+bool MainWindow::TrainPressRefused() const {
+    if (!marked_launch_ && !all_rows_task_) return false;
+    spdlog::warn("Train: {}; cancel or stop it first", LaunchBlocker());
+    return true;
+}
+
+bool MainWindow::LaunchShowsOnDashboard() const {
+    return !marked_launch_ || (marked_launch_->all_rows && !marked_launch_->without_training);
+}
+
+void MainWindow::ShowTrainingDashboard() {
+    if (!training_plot_panel_) return;
+    training_plot_panel_->SetVisible(true);
+    ::gui::BringToFront(training_plot_panel_->GetName());
+}
+
+void MainWindow::KeepAllRowsTable(const std::string& table, const std::string& run_graph) {
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    const auto dataset = registry.GetArrowDataset(table);
+    if (!dataset || !dataset->GetArrowTable()) return;
+    // The model in use is still the earlier one until this run's replaces
+    // it: Run Test may read its table meanwhile.
+    const std::string in_use = cyxwiz::TrainingManager::Instance().GetActiveModelInfo().effective_dataset_name;
+    const std::string prefix = std::string(cyxwiz::kAllRowsTablePrefix) + "_";
+    std::erase_if(folds_results_tables_, [&](const FoldsResultsTable& kept) {
+        if (kept.name.rfind(prefix, 0) != 0 || kept.name == in_use || kept.name == table) return false;
+        const auto earlier = kept.table.lock();
+        const auto registered = registry.GetArrowDataset(kept.name);
+        if (earlier && registered && registered->GetArrowTable() == earlier) registry.UnregisterTabularDataset(kept.name);
+        return true;
+    });
+    folds_results_tables_.push_back({table, dataset->GetArrowTable(), run_graph});
+}
+
+void MainWindow::ReleaseAllRowsTable(const std::string& table) {
+    // A started launch's table is kept: its model may be the one in use.
+    for (const auto& kept : folds_results_tables_)
+        if (kept.name == table) return;
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    if (registry.GetArrowDataset(table)) {
+        registry.UnregisterTabularDataset(table);
+        spdlog::info("Released '{}': the training on all rows it was made for did not start", table);
+    }
+}
+
+void MainWindow::CancelAllRows() {
+    // The data steps or the fit: their task ends the launch with its words.
+    if (all_rows_task_) {
+        if (marked_launch_) marked_launch_->cancelled = true;
+        cyxwiz::AsyncTaskManager::Instance().Cancel(all_rows_task_);
+        return;
+    }
+    // Still waiting for its data to load or for the memory question: nothing
+    // runs yet, and the loads go on without training after them.
+    if (marked_launch_ && marked_launch_->all_rows) {
+        train_after_loads_ = false;
+        // The Training Dashboard waited with this launch while its data
+        // loaded: no launch comes back to end that.
+        if (LaunchShowsOnDashboard() && training_plot_panel_ && training_plot_panel_->IsPreparing())
+            training_plot_panel_->SetPreparationFailed("Training on all rows did not start: cancelled");
+        EndTrainLaunch("Not started: cancelled.");
+        return;
+    }
+    // Its preparation runs: the launch's end says it was cancelled.
+    ::gui::CancelGraphTrainingPreparation();
+}
+
+std::string MainWindow::StartTrainOnAllRows(std::shared_ptr<cyxwiz::FoldsView> view,
+                                            const cyxwiz::folds_view::AllRowsRequest& request) {
+    if (!node_editor_ || !view) return "No graph is open.";
+    if (const std::string blocked = LaunchBlocker(); !blocked.empty()) return blocked + ".";
+    if (node_editor_->IsRLTrainingActive()) return "A PPO run is training; stop it first.";
+    const std::weak_ptr<cyxwiz::FoldsView> weak = view;
+    const std::vector<MLNode> nodes = node_editor_->GetNodes();
+    const std::vector<NodeLink> links = node_editor_->GetLinks();
+    // A graph that trains nothing: after Train's data loads (as its folds
+    // ran), its Cox Model is fitted once on the pool, on a task.
+    if (cyxwiz::FittedModelStepOf(nodes, links)) {
+        const auto not_started = [weak](const std::string& why) {
+            if (const auto v = weak.lock()) v->AllRowsNotStarted(why);
+        };
+        marked_launch_ = MarkedLaunch{"Fit on all rows", {}, not_started};
+        marked_launch_->all_rows = true;
+        marked_launch_->without_training = [this, weak, strata = request.strata_column](
+                                               const std::vector<MLNode>& loaded_nodes,
+                                               const std::vector<NodeLink>& loaded_links) {
+            StartAllRowsFit(weak, loaded_nodes, loaded_links, strata);
+        };
+        StartTrainingFromGraph(nodes, links);
+        return "";
+    }
+    // Train's own launch, whose last step marks the pool and trains it with
+    // the card's epochs: the Training Dashboard, the pins and the trained
+    // model in use are this run's. Its table has a name of its own, so the
+    // table the model in use is tested on stays as it is until this run's
+    // model replaces it.
+    const std::string table = cyxwiz::AllRowsTableName(++all_rows_launches_);
+    const int epochs = std::max(1, request.epochs);
+    // Said once, however the launch stops (the missing-values report, the
+    // launch's end, a Cancel): its table goes, the view says why.
+    auto ended = std::make_shared<bool>(false);
+    const auto not_started = [this, weak, table, ended](const std::string& why) {
+        if (*ended) return;
+        *ended = true;
+        ReleaseAllRowsTable(table);
+        if (const auto v = weak.lock()) v->AllRowsNotStarted(why);
+    };
+    // The launch's own training and test rows, for the started line.
+    auto rows = std::make_shared<std::pair<int64_t, int64_t>>(0, 0);
+    auto engine = MakeEngineGraphTrainingDispatch(cyxwiz::DataRegistry::Instance(), cyxwiz::TrainingManager::Instance());
+    ::gui::GraphTrainingDispatch dispatch =
+        [engine = std::move(engine), table, epochs, rows](cyxwiz::TrainingConfiguration config, int, int batch_size,
+                                                          std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,
+                                                          std::function<void(bool)> done) {
+            auto& registry = cyxwiz::DataRegistry::Instance();
+            const std::string label = config.dataset_roles.train.label_column;
+            const cyxwiz::AllRowsTable pool =
+                cyxwiz::MarkAllRows(config, registry.GetArrowDataset(config.dataset_name), label);
+            // A refusal here ends the launch through its end (launch_ended).
+            if (!pool.table) throw std::runtime_error(pool.error);
+            if (!registry.RegisterArrowTable(pool.table, table))
+                throw std::runtime_error("the table for training on all rows could not be registered");
+            *rows = {pool.train_rows, pool.test_rows};
+            config.dataset_name = table;
+            config.dataset_roles.train.dataset_name = table;
+            cyxwiz::UseAllRows(config, epochs);
+            spdlog::info("Train on all rows: {} training rows, {} test rows kept for Test, {} epochs, no validation part",
+                         pool.train_rows, pool.test_rows, epochs);
+            return engine(std::move(config), epochs, batch_size, std::move(plot_panel), std::move(done));
+        };
+    MarkedLaunch launch{"Train on all rows", std::move(dispatch), not_started};
+    launch.all_rows = true;
+    launch.all_rows_table = table;
+    launch.launch_ended = [this, weak, table, epochs, rows, not_started, run_graph = OpenGraphIdentity()](
+                              bool started, const std::string& why) {
+        if (!started) {
+            // No word: it stopped at missing values, whose handler says so.
+            if (why.empty()) return;
+            not_started(why.rfind("Not started", 0) == 0 ? why : "Not started: " + why);
+            return;
+        }
+        KeepAllRowsTable(table, run_graph);
+        if (const auto v = weak.lock()) v->AllRowsStarted(rows->first, rows->second, epochs);
+    };
+    marked_launch_ = std::move(launch);
+    pending_resume_from_.clear();  // a new run
+    StartTrainingFromGraph(nodes, links);
+    if (training_plot_panel_) training_plot_panel_->SetVisible(true);
+    return "";
+}
+
+void MainWindow::StartAllRowsSteps(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                   const cyxwiz::TrainingConfiguration& config, const std::string& table) {
+    const cyxwiz::CrossValidationGraph graph = FoldsGraphOf(nodes, links);
+    const std::weak_ptr<int> lifetime = test_callback_lifetime_;
+    const std::string run_graph = OpenGraphIdentity();
+    auto steps = std::make_shared<cyxwiz::AllRowsSteps>();
+    if (training_plot_panel_) {
+        training_plot_panel_->SetPreparationState(
+            true, "Running the data steps with every row the folds used as training rows...", 0.02f);
+        training_plot_panel_->SetVisible(true);
+    }
+    all_rows_fitting_ = false;
+    all_rows_task_ = cyxwiz::AsyncTaskManager::Instance().RunAsync(
+        "Train on all rows: data steps",
+        [graph, config, steps, table](cyxwiz::LambdaTask& task) {
+            *steps = cyxwiz::PrepareAllRowsSteps(config, graph, config.dataset_roles.train.label_column, table,
+                                                 [&task] { return task.ShouldStop(); });
+            if (!steps->error.empty() && !steps->cancelled) task.MarkFailed(steps->error);
+        },
+        nullptr,
+        [this, lifetime, steps, nodes, links, run_graph, table, fingerprint = config.graph_fingerprint](
+            bool success, const std::string& error) {
+            if (lifetime.expired()) return;
+            all_rows_task_ = 0;
+            // Only the launch the steps ran for goes on; one that stopped
+            // meanwhile (its Cancel) leaves no table behind.
+            if (!marked_launch_ || marked_launch_->all_rows_table != table) {
+                ReleaseAllRowsTable(table);
+                return;
+            }
+            // The graph it ran for must still be the one open, unchanged.
+            std::string why = steps->error;
+            // A task cancelled before it ran, or as its last step ended,
+            // leaves no reason of its own and no table to train on; so does
+            // a Cancel pressed after the task ended and before this.
+            if (why.empty() && (!success || marked_launch_->cancelled)) why = error.empty() ? "cancelled" : error;
+            if (why.empty() && (OpenGraphIdentity() != run_graph || FoldsGraphFingerprint() != fingerprint))
+                why = "the graph changed while its data steps ran";
+            if (!why.empty()) {
+                if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+                    training_plot_panel_->SetPreparationFailed("Training on all rows did not start: " + why);
+                EndTrainLaunch("Not started: " + why);
+                return;
+            }
+            StartTrainingFromGraph(nodes, links, table);
+        },
+        lifetime);
+}
+
+void MainWindow::StartAllRowsFit(std::weak_ptr<cyxwiz::FoldsView> view, std::vector<MLNode> nodes,
+                                 std::vector<NodeLink> links, std::string strata_column) {
+    const cyxwiz::CrossValidationGraph graph = FoldsGraphOf(std::move(nodes), std::move(links));
+    const std::weak_ptr<int> lifetime = test_callback_lifetime_;
+    auto fit = std::make_shared<cyxwiz::AllRowsFit>();
+    all_rows_fitting_ = true;
+    all_rows_task_ = cyxwiz::AsyncTaskManager::Instance().RunAsync(
+        "Fit on all rows",
+        [graph, strata_column = std::move(strata_column), fit](cyxwiz::LambdaTask& task) {
+            *fit = cyxwiz::FitFittedModelOnAllRows(graph, strata_column, [&task] { return task.ShouldStop(); });
+            if (!fit->ok && !fit->cancelled) task.MarkFailed(fit->error);
+        },
+        nullptr,
+        [this, lifetime, view = std::move(view), fit](bool success, const std::string& error) {
+            if (lifetime.expired()) return;
+            all_rows_task_ = 0;
+            all_rows_fitting_ = false;
+            // A task cancelled before it ran leaves an empty result: a
+            // cancelled fit, not a failed one with no reason.
+            if (!success && !fit->ok && fit->error.empty()) {
+                fit->cancelled = error.empty();
+                fit->error = error;
+            }
+            if (const auto v = view.lock()) v->AllRowsFitted(*fit);
         },
         lifetime);
 }
@@ -4364,7 +4649,7 @@ std::optional<cyxwiz::LayerCaptureOptions> LayerCaptureFor(const cyxwiz::core::S
 }  // namespace
 
 void MainWindow::TrainCanvasGraph() {
-    if (!node_editor_) return;
+    if (!node_editor_ || TrainPressRefused()) return;
     pending_resume_from_.clear();  // Train starts a new run
     StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
     if (training_plot_panel_ && !compile_result_rl_) {  // an RL graph has its own dashboard, started or refused
@@ -4381,27 +4666,50 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
     // picked resume checkpoint: a refusal here never leaves it for the next
     // Train.
     const std::optional<MarkedLaunch> marked = marked_launch_;
+    // Train on all rows is Train's own run on other rows; the other marked
+    // launches (folds, searches, the range test) leave Train's state alone.
+    const bool all_rows = marked && marked->all_rows;
+    const bool other_runner = marked && !all_rows;
     bool launch_waiting = false;
     struct LaunchEnd {
         MainWindow* window;
         const bool& waiting;
+        std::string why = "Not started: Train's checks stopped it (the compile report says why).";
         ~LaunchEnd() {
-            if (!waiting) window->EndTrainLaunch("Not started: Train's checks stopped it (the compile report says why).");
+            if (!waiting) window->EndTrainLaunch(why);
         }
     } launch_end{this, launch_waiting};
-    if (!marked && (folds_task_ || marked_launch_ ||
+    // The all-rows launch's data steps are running: only their own end goes
+    // on (it resets the task first), never a second start of the launch.
+    if (marked && all_rows_task_) {
+        spdlog::warn("Train: {}; cancel or stop it first", LaunchBlocker());
+        launch_waiting = true;  // the waiting launch is not ended by this refusal
+        return;
+    }
+    if (!marked && (folds_task_ || all_rows_task_ || marked_launch_ ||
                     (hyperparam_search_panel_ && hyperparam_search_panel_->IsSearching()) ||
                     (nas_panel_ && nas_panel_->IsTraining()))) {
         spdlog::warn("Train: {}; cancel or stop it first", LaunchBlocker());
         return;
     }
+    // A launch that waited (its data loaded, its data steps ran) and is
+    // refused here has no compile report to say why and no worker to end
+    // the Training Dashboard's wait: both get the reason.
+    const auto refused = [&](const std::string& why) {
+        launch_end.why = "Not started: " + why + ".";
+        if (LaunchShowsOnDashboard() && training_plot_panel_ && training_plot_panel_->IsPreparing() &&
+            !cyxwiz::TrainingManager::Instance().IsTrainingActive())
+            training_plot_panel_->SetPreparationFailed(launch_end.why);
+    };
     if (test_preparation_task_ || cyxwiz::TestManager::Instance().IsTestingActive()) {
         spdlog::warn("Train: wait for Run Test preparation/evaluation or cancel it first");
+        refused("a test is running");
         return;
     }
     // One training at a time, whatever its kind: a PPO run holds the device
     if (node_editor_ && node_editor_->IsRLTrainingActive()) {
         spdlog::warn("Train: a PPO run is training; stop it first");
+        refused("a PPO run is training");
         return;
     }
     // A reopened project keeps each Data Input's settings, not its loaded
@@ -4410,15 +4718,19 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
     // that feeds them), not a Data Loader's: a Test input on the Split is
     // read by no fold, so it neither loads nor blocks the run.
     std::vector<int> readers;
-    if (marked && marked->without_training)
+    if (marked && marked->without_training) {
         if (const int feeder = cyxwiz::TrainingInputFeeder(nodes, links); feeder >= 0) readers.push_back(feeder);
+        // A fit on all rows scores the Data Split's Test input: it loads too.
+        if (all_rows)
+            if (const auto split = cyxwiz::TrainingSplitPolicyOf(nodes, links, true); split && split->test_input >= 0)
+                readers.push_back(split->test_input);
+    }
     if (const std::string loading = StartDataInputLoads(nodes, links, readers); !loading.empty()) {
         train_after_loads_ = true;
-        // A cross-validation that trains nothing leaves the Training
-        // Dashboard as it is (the last run's figures): its own view says the
-        // data loads.
-        if (marked && marked->without_training) {
-            spdlog::info("{}: loading {} first; the folds start when it is loaded", marked->what, loading);
+        // Only Train's own run shows on the Training Dashboard: a launch for
+        // another runner and a fit that trains nothing leave it as it is.
+        if (!LaunchShowsOnDashboard()) {
+            spdlog::info("{}: loading {} first; it starts when it is loaded", marked->what, loading);
         } else {
             spdlog::info("Train: loading {} first; training starts when it is loaded", loading);
             if (training_plot_panel_) {
@@ -4571,7 +4883,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         {
             const auto studio_debugger = studio_debugger_panel_ ? studio_debugger_panel_->CaptureSettings()
                                                                 : cyxwiz::core::EngineConfig::Instance().GetStudioDebugger();
-            const auto capture = marked ? std::nullopt : LayerCaptureFor(studio_debugger, true);
+            const auto capture = other_runner ? std::nullopt : LayerCaptureFor(studio_debugger, true);
             std::optional<cyxwiz::TrainingExecutor::LayerSnapshotSchedule> snapshots;
             if (capture) {
                 snapshots.emplace();
@@ -4591,9 +4903,10 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         }
         // Resume checkpoints and the run's identity (TOFIX242 2.6h): Train
         // keeps the Data Loader's number at epoch ends; Resume a run
-        // continues the checkpoint picked (not for a cross-validation). Read,
-        // not taken: a wait below comes back here with it; the launch's end
-        // clears it.
+        // continues the checkpoint picked (not for a cross-validation, nor
+        // for Train on all rows: a resume would continue on the graph's own
+        // split, not on its rows). Read, not taken: a wait below comes back
+        // here with it; the launch's end clears it.
         {
             const std::filesystem::path resume_from = pending_resume_from_;
             if (marked) {
@@ -4629,7 +4942,10 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // The canvas already prepared this data: training reads that table and
         // prepares nothing, so it needs no memory plan for a preparation either.
         // A Train that just ran the steps itself reads that run's result.
-        if (canvas_dataset.empty()) canvas_dataset = CanvasPreparedTrainingInput(node_editor_.get(), nodes, links);
+        // Not for Train on all rows: those tables were prepared with the
+        // graph's own Train rows; its own table comes back here by name.
+        if (canvas_dataset.empty() && !all_rows)
+            canvas_dataset = CanvasPreparedTrainingInput(node_editor_.get(), nodes, links);
         // The same table kept on disk by an earlier session (TOFIX178 S0-e2):
         // training loads it and nothing runs.
         const std::string project_root = cyxwiz::ProjectManager::Instance().GetProjectRoot();
@@ -4640,7 +4956,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                               ? prepared_key.key.substr(0, 16)
                               : "none (" + prepared_key.reason + ")");
         }
-        const bool prepared_on_disk = canvas_dataset.empty() && !IsGraphMaterializationRebuildRequested() &&
+        const bool prepared_on_disk = !all_rows && canvas_dataset.empty() && !IsGraphMaterializationRebuildRequested() &&
             cyxwiz::ProbePreparedData(GraphMaterializationCacheConfig(project_root), prepared_key);
         if (prepared_on_disk) spdlog::info("StartTrainingFromGraph: the prepared data is on disk from an earlier session");
         cyxwiz::MaterializationMemoryContext preflight_memory_context;
@@ -4725,6 +5041,13 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         const bool run_steps = config.training_data_needs_pipeline_run ||
                                (prepared_key.table_path && prepared_key.steps > 0);
         if (canvas_dataset.empty() && !prepared_on_disk && run_steps) {
+            // Train on all rows: the steps again with every row the folds
+            // used marked Train; it comes back here with their table.
+            if (all_rows) {
+                StartAllRowsSteps(nodes, links, config, marked->all_rows_table);
+                launch_waiting = true;
+                return;
+            }
             if (StartTrainingPipelineRun(nodes, links)) {
                 launch_waiting = true;
                 return;
@@ -4745,7 +5068,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // (Not for a cross-validation: it leaves the trained state and the
         // Training Dashboard alone.)
         std::function<void(bool)> node_editor_callback;
-        if (!marked) {
+        if (!other_runner) {
             node_editor_callback = [this](bool is_training) {
                 if (!node_editor_) return;
                 node_editor_->SetTrainingActive(is_training);
@@ -4758,7 +5081,8 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         auto dispatch_training = marked ? marked->dispatch : MakeEngineGraphTrainingDispatch(registry, tm);
         const std::string source_dataset = config.dataset_name;  // the Data Input's own (its column roles)
         const std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel =
-            marked ? std::weak_ptr<cyxwiz::TrainingPlotPanel>() : std::weak_ptr<cyxwiz::TrainingPlotPanel>(training_plot_panel_);
+            other_runner ? std::weak_ptr<cyxwiz::TrainingPlotPanel>()
+                         : std::weak_ptr<cyxwiz::TrainingPlotPanel>(training_plot_panel_);
 
         // Training would refuse missing values: the launch task finds them
         // off the UI thread and the report offers the fix. Nothing started:
@@ -4784,6 +5108,9 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             ShowMissingValuesReport(std::move(blocks), sources, source_dataset);
         };
 
+        // Train on all rows reads and keeps no prepared data: a rebuild the
+        // user asked for stays for the next Train.
+        const bool rebuild_asked = all_rows && IsGraphMaterializationRebuildRequested();
         auto launch_result = StartGraphTrainingFromCompiledConfig(
             nodes, links, std::move(config), registry, plot_panel,
             std::move(node_editor_callback), std::move(dispatch_training),
@@ -4792,8 +5119,12 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 : std::nullopt,
             cyxwiz::ProjectManager::Instance().GetProjectRoot(),
             canvas_dataset,
-            prepared_key,
-            std::move(on_missing_values));
+            // Train on all rows keeps nothing in the prepared-data cache: its
+            // table is not the graph's.
+            all_rows ? cyxwiz::PreparedDataKey{} : prepared_key,
+            std::move(on_missing_values),
+            marked ? marked->launch_ended : nullptr);
+        if (rebuild_asked) RequestGraphMaterializationRebuild(true);
 
         // Started: the launch task checks the data, then prepares and
         // dispatches (the Dashboard shows itself once the check passes).
@@ -6440,7 +6771,8 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
     }
 }
 
-void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                       int batch_limit) {
     auto& training = cyxwiz::TrainingManager::Instance();
     if (test_preparation_task_ || training.IsTrainingActive() ||
         cyxwiz::TestManager::Instance().IsTestingActive()) {
@@ -6450,6 +6782,14 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
     }
     if (const auto busy = cyxwiz::ActiveModelBusy(false, false); !busy.empty()) {
         ShowOperationError("Cannot run test", busy + ". Wait for it to finish.");
+        return;
+    }
+    // A launch that waits for its data or its data steps comes back to
+    // Train's checks, which refuse it while a test runs, and one whose
+    // preparation runs starts training when that ends: the test waits. A fit
+    // on all rows trains nothing and leaves the model in use alone.
+    if (marked_launch_ || train_after_loads_ || training_pipeline_run_ || HasActiveGraphTrainingPreparation()) {
+        ShowOperationError("Cannot run test", LaunchBlocker() + ". Wait for it to finish.");
         return;
     }
     auto model = training.GetActiveModel();
@@ -6464,7 +6804,7 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
     auto graph = std::make_shared<const cyxwiz::GraphCompileSnapshot>(
         cyxwiz::GraphCompileSnapshot{nodes, links});
     test_preparation_task_ = cyxwiz::SubmitGraphCompileSnapshot(graph,
-        [this, lifetime, graph, model, fingerprint](bool success,
+        [this, lifetime, graph, model, fingerprint, batch_limit](bool success,
             const std::string& error, cyxwiz::TrainingConfiguration config) {
             if (lifetime.expired()) return;
             test_preparation_task_.reset();
@@ -6482,13 +6822,13 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
                 ShowOperationError("Cannot run test", busy + ". Run Test again when it has finished.");
                 return;
             }
-            try { StartTestingWithConfig(graph->nodes, graph->links, std::move(config)); }
+            try { StartTestingWithConfig(graph->nodes, graph->links, std::move(config), batch_limit); }
             catch (const std::exception& error) { spdlog::error("Run Test launch failed: {}", error.what()); }
         });
 }
 
 void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
-    const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config) {
+    const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config, int batch_limit) {
     if (!config.is_valid) {
         spdlog::error("Graph compilation failed: {}", config.error_message);
         return;
@@ -6669,6 +7009,9 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
                                                   : recipe.error);
         return;
     }
+    // Set here, where the test starts: a test refused on the way never
+    // leaves a quick test's limit for the next full one.
+    cyxwiz::TestManager::Instance().SetNextRunBatchLimit(batch_limit);
     const bool started = cyxwiz::TestManager::Instance().StartTesting(
         std::move(config), recipe.make_test, test_batch_size, model, nullptr, active_model_info.model_device,
         std::move(trained_run));

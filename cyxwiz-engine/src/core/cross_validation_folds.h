@@ -110,4 +110,10 @@ arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<
                                                          const SplitPartitionOptions& split, const TrainingSplitFold& fold,
                                                          const std::string& log_context);
 
+// Train on all rows after a cross-validation (TOFIX272 272.4): a marked
+// table's validation rows (1) marked Train (0) with its training rows, so
+// the pool the folds used trains together; its test rows (2) keep their
+// mark. An unmarked table, or one with no validation row, comes back as it is.
+arrow::Result<std::shared_ptr<arrow::Table>> JoinValidationToTrain(const std::shared_ptr<arrow::Table>& table);
+
 }  // namespace cyxwiz

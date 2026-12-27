@@ -6050,6 +6050,16 @@ target_compile_definitions(test_cross_validation_cox_model PRIVATE
     CYXWIZ_CROSS_VALIDATION_COX_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_cox_model.json"
     CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_time_to_event.json")
 
+# Train on all rows after a cross-validation: the pool trains, the test rows
+# stay for Test; a Cox Model graph's one fit against lifelines (TOFIX272 272.4)
+add_executable(test_cross_validation_all_rows
+    tests/test_cross_validation_all_rows.cpp)
+target_link_libraries(test_cross_validation_all_rows PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_all_rows)
+target_compile_definitions(test_cross_validation_all_rows PRIVATE
+    CYXWIZ_CROSS_VALIDATION_COX_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_cox_model.json"
+    CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_time_to_event.json")
+
 # Cross-validation and learning curves that train the graph, against PyTorch (TOFIX129 D4)
 add_executable(test_computation_truth_cross_validation
     tests/computation_truth/test_computation_truth_cross_validation.cpp)
@@ -10603,6 +10613,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_cross_validation_folds
     test_cross_validation_time_to_event
     test_cross_validation_cox_model
+    test_cross_validation_all_rows
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping
