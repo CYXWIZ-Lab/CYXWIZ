@@ -40,6 +40,10 @@ struct ResumeRunRow {
     std::string continues_at;       // "start of epoch 4", "epoch 3, after batch 412"
     std::string saved;              // "2026-12-09 12:31" (UTC, as the checkpoint records it)
     bool can_resume = false;
+    // It cannot go on now, and a setting of the graph is all that is in the
+    // way ("Raise Total steps"), or it trains now: the caution tone, not the error's
+    bool caution = false;
+    std::filesystem::path graph_file;  // the graph the run was trained with, to open; empty: the checkpoint holds none
     std::string refusal;            // why this graph cannot continue it (sentence case, no full stop)
     std::string note;               // what it continues with ("this run trains 6 epochs; ...")
     bool exact = false;             // as far as the checkpoint records

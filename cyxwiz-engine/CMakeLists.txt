@@ -1262,6 +1262,7 @@ add_library(cyxwiz-rl-run STATIC
     src/core/rl/evaluation_report.cpp  # an evaluation as JSON and CSV
     src/core/rl_playback_presentation.cpp
     src/core/rl_evaluate_presentation.cpp  # what the Evaluate tab says
+    src/core/rl_keeping_presentation.cpp  # what the screens say about what a run keeps of itself
     src/core/formats/cyxmodel_format.cpp
     src/core/formats/cyxmodel_archive.cpp
     src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
@@ -8789,6 +8790,14 @@ add_executable(test_rl_run_keeping
 )
 target_link_libraries(test_rl_run_keeping PRIVATE cyxwiz-rl-run)
 add_test(NAME rl_run_keeping COMMAND test_rl_run_keeping)
+
+# ===== Test: what the screens say about what a run keeps of itself: the dashboard's saved line, the best
+# policy against the last one, the card of a run that was cut off, the RL rows of Resume a run (TOFIX262 RL-3) =====
+add_executable(test_rl_keeping_presentation
+    tests/test_rl_keeping_presentation.cpp
+)
+target_link_libraries(test_rl_keeping_presentation PRIVATE cyxwiz-rl-run)
+add_test(NAME rl_keeping_presentation COMMAND test_rl_keeping_presentation)
 
 # ===== Test: the SAC trainer: replay buffer, three SB3 gradient steps, a small task (TOFIX216 S3) =====
 set(CYXWIZ_SAC_STEP_FIXTURE

@@ -136,17 +136,7 @@ double TrainingSeconds(std::span<const Update> updates) {
     return seconds;
 }
 
-std::string Duration(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0) return kDash;
-    if (seconds < 59.95) {
-        std::string s = Fixed(seconds, 1);
-        if (s.size() > 2 && s.compare(s.size() - 2, 2, ".0") == 0) s.resize(s.size() - 2);
-        return s + " s";
-    }
-    const long long total = std::llround(seconds);
-    if (total < 3600) return std::to_string(total / 60) + " m " + std::to_string(total % 60) + " s";
-    return std::to_string(total / 3600) + " h " + std::to_string((total % 3600) / 60) + " m";
-}
+std::string Duration(double seconds) { return rl_playback::Duration(seconds); }
 
 Header BuildHeader(const RunFacts& f) {
     Header h;
