@@ -278,7 +278,7 @@ std::vector<Variant> Variants() {
     }
     {
         Variant v{"ppo_training", "", false, stated};
-        v.inputs.rl_training = true;
+        v.inputs.rl_busy = "A PPO run is training. Stop it first.";
         out.push_back(v);
     }
     {

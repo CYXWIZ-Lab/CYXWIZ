@@ -568,10 +568,16 @@ MainWindow::MainWindow()
     resume_run_dialog_->SetBusyReason([this]() { return TrainingBusyReason(); });
     resume_run_dialog_->SetOnResume([this](const std::filesystem::path& checkpoint) {
         if (!node_editor_) return;
-        spdlog::info("Resume a run: continuing {}", checkpoint.string());
-        pending_resume_from_ = checkpoint;
+        spdlog::info("Resume a run: continuing {}", cyxwiz::PathText(checkpoint));
+        pending_resume_from_ = checkpoint;  // a resume checkpoint, or an RL run's folder
         StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
-        if (training_plot_panel_) training_plot_panel_->SetVisible(true);
+        // An RL graph has its own dashboard, started or refused
+        if (training_plot_panel_ && !node_editor_->HasRLLearner()) training_plot_panel_->SetVisible(true);
+    });
+    resume_run_dialog_->SetOnOpenGraph([this](const std::filesystem::path& graph) {
+        // The run's own copy of its graph, opened as a copy: Save asks for a
+        // name, so it cannot write into the checkpoint
+        OpenGraphInNodeEditor(cyxwiz::PathText(graph), [this]() { node_editor_->DetachFromFile(); });
     });
     python_node_maker_ = std::make_unique<cyxwiz::PythonNodeMakerPanel>();
     python_node_maker_->SetScriptingEngine(scripting_engine_);
@@ -1357,6 +1363,14 @@ MainWindow::MainWindow()
     node_editor_->SetRunTestCallback([this](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
         StartTestingFromGraph(nodes, links);
     });
+    // The RL dashboard's card of a run that was cut off: Resume goes through
+    // Train's own checks with that run's folder; Other runs... lists them all
+    node_editor_->SetResumeRLRunCallback([this](const std::filesystem::path& run_folder) {
+        spdlog::info("Resume a run: continuing {}", cyxwiz::PathText(run_folder));
+        pending_resume_from_ = run_folder;
+        StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    });
+    node_editor_->SetOpenResumeRunsCallback([this]() { OpenResumeRunDialog(); });
     node_editor_->SetTrainCallback([this](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
         pending_resume_from_.clear();  // Train starts a new run
         this->StartTrainingFromGraph(nodes, links);
@@ -2347,7 +2361,7 @@ MainWindow::MainWindow()
                      : !tm.WaitingForGpu().empty() ? cyxwiz::menu::TrainingState::WaitingForGpu
                                                     : cyxwiz::menu::TrainingState::Running;
         s.run_keeps_checkpoints = tm.RunKeepsCheckpoints();
-        s.rl_training = node_editor_ && node_editor_->IsRLTrainingActive();
+        if (node_editor_) s.rl_busy = node_editor_->RLTrainingBusyReason();
         if (script_editor_) {
             s.script_open = script_editor_->HasEditableScript();
             s.script_running = script_editor_->IsScriptRunning();
@@ -4353,9 +4367,9 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         spdlog::warn("Train: wait for Run Test preparation/evaluation or cancel it first");
         return;
     }
-    // One training at a time, whatever its kind: a PPO run holds the device
+    // One training at a time, whatever its kind: an RL run holds the device
     if (node_editor_ && node_editor_->IsRLTrainingActive()) {
-        spdlog::warn("Train: a PPO run is training; stop it first");
+        spdlog::warn("Train: {}", node_editor_->RLTrainingBusyReason());
         return;
     }
     // A reopened project keeps each Data Input's settings, not its loaded
@@ -4421,8 +4435,10 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 spdlog::warn("Train: a model is training; stop it first");
                 return;
             }
+            // Resume a run picked one of this graph's runs: it goes on in its
+            // folder (the launch's end drops the pick); else a new run
             std::string error;
-            if (!node_editor_ || !node_editor_->StartRLTraining(compile_result_rl_, error)) {
+            if (!node_editor_ || !node_editor_->StartRLTraining(compile_result_rl_, error, pending_resume_from_)) {
                 if (error.empty()) error = "the node editor is not available";
                 spdlog::error("Train: {}", error);
                 blocked(error);
@@ -7006,11 +7022,10 @@ void MainWindow::RenderStatusBar() {
     ImGui::PopStyleVar(2);
 }
 
-// Why no training may start now: one runs, or a PPO run trains on the canvas.
+// Why no training may start now: one runs, or an RL run is active on the canvas.
 std::string MainWindow::TrainingBusyReason() const {
     if (cyxwiz::TrainingManager::Instance().IsTrainingActive()) return "Training is running. Stop it first.";
-    if (node_editor_ && node_editor_->IsRLTrainingActive()) return "A PPO run is training. Stop it first.";
-    return {};
+    return node_editor_ ? node_editor_->RLTrainingBusyReason() : std::string();
 }
 
 // Train > Resume a run...: the graph's runs that kept a resume checkpoint.
@@ -7018,6 +7033,11 @@ void MainWindow::OpenResumeRunDialog() {
     if (!node_editor_ || !resume_run_dialog_) return;
     if (const std::string busy = TrainingBusyReason(); !busy.empty()) {
         ShowOperationError("Cannot resume a run", busy);
+        return;
+    }
+    // An RL graph's runs keep checkpoints of their own kind (the same folder, the same window)
+    if (node_editor_->HasRLLearner()) {
+        resume_run_dialog_->Open(node_editor_->RLRunsToResume());
         return;
     }
     const auto& nodes = node_editor_->GetNodes();

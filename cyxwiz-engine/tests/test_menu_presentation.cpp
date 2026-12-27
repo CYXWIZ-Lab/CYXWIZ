@@ -382,15 +382,20 @@ int main() {
         Check(Find(mw, "train.pause") == nullptr && Find(mw, "train.resume") == nullptr, "waiting for the GPU hides Pause");
         Check(Find(mw, "train.stop")->enabled && !Find(mw, "train.start")->enabled, "waiting for the GPU can be stopped");
         Check(!Find(model, "train.stop")->enabled, "stop disabled when idle");
-        // Resume a run starts a training: not while any trains, a PPO run included.
+        // Resume a run starts a training: not while any trains, an RL run
+        // included, with that run's own reason (its learner; its comparison).
         Check(Find(model, "train.resume_run")->enabled, "resume a run enabled when nothing trains");
         Check(!Find(m, "train.resume_run")->enabled, "resume a run disabled while training runs");
-        MenuInputs ppo = in;
-        ppo.rl_training = true;
-        const auto mr = BuildMenuModel(ppo);
+        MenuInputs sac = in;
+        sac.rl_busy = "A SAC run is training. Stop it first.";
+        const auto mr = BuildMenuModel(sac);
         Check(!Find(mr, "train.resume_run")->enabled &&
-                  Find(mr, "train.resume_run")->disabled_reason == "A PPO run is training. Stop it first.",
-              "resume a run disabled while a PPO run trains, with the reason");
+                  Find(mr, "train.resume_run")->disabled_reason == "A SAC run is training. Stop it first.",
+              "resume a run disabled while an RL run is active, with the run's reason");
+        MenuInputs both = sac;
+        both.training = TrainingState::Running;
+        Check(Find(BuildMenuModel(both), "train.resume_run")->disabled_reason == "Training is running. Stop it first.",
+              "a training run's reason comes first");
     }
 
     // Dynamic lists: panels grouped with headers, themes, packs, recent

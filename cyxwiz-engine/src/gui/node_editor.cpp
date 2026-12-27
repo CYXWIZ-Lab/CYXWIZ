@@ -46,7 +46,10 @@
 #include "subgraph_document.h"
 #include "../core/pipeline_runtime_capabilities.h"
 #include "panels/training_dashboard.h"
+#include "panels/resume_run_dialog.h"
 #include "rl_rules_view.h"
+#include "../core/rl/rl_checkpoint.h"
+#include "../core/rl_keeping_presentation.h"
 #include "../core/path_text.h"
 #include "../core/rl/registry_environment_lookup.h"
 #include "../core/rl/rl_training_run.h"
@@ -242,6 +245,7 @@ NodeEditor::NodeEditor()
 
     training_flow_ = std::make_unique<TrainingFlowCanvas>();
     rl_playback_ = std::make_unique<cyxwiz::PolicyPlaybackPanel>();  // shown by Play or View > Panels
+    rl_cut_off_ = std::make_unique<cyxwiz::rl_keeping::CutOff>();
     // A played policy takes the plugin's view: a training run's Watch progress goes off
     rl_playback_->SetOnPlay([this]() {
         if (rl_watch_mode_ == 0) return;
@@ -384,6 +388,17 @@ void NodeEditor::Render() {
         }
         for (const auto& sample : samples) rl_dashboard_->UpdateCustomMetric(sample.name, sample.value);
     }
+    // A run of this graph that was cut off is offered once the graph is open
+    // (another graph took the canvas), and once its environment's plugin has loaded
+    const bool graph_opened = graph_generation_ != rl_cut_off_generation_;
+    if (graph_opened) {
+        rl_cut_off_generation_ = graph_generation_;
+        rl_cut_off_dismissed_.clear();  // "Not now" was said of the graph before
+    }
+    if (graph_opened ||
+        (rl_cut_off_waits_ &&
+         cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Changes() != rl_cut_off_environments_))
+        RefreshRLCutOff(true);
     PollRLTraining();
     if (rl_dashboard_) rl_dashboard_->Render();
     rl_playback_->Render();
@@ -4080,7 +4095,8 @@ void NodeEditor::RunSimulationCommand(cyxwiz::simulation::Command command) {
 
 // ===== RL Training (TOFIX195 S4.3) =====
 
-bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfiguration> config, std::string& error) {
+bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfiguration> config, std::string& error,
+                                 const std::filesystem::path& resume) {
     if (!config) {
         error = "The graph is not a compiled RL graph.";
         return false;
@@ -4089,9 +4105,23 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     const auto& c = *config;
     const bool sac = c.algorithm == cyxwiz::RLAlgorithm::SAC;
     const std::string learner = cyxwiz::RLAlgorithmName(c.algorithm);
-    if (!rl_run_->Start(config, GetGraphJson(), error)) return false;
+    // What the run keeps of itself goes into the graph's checkpoints folder, in
+    // a folder of its own; a run that goes on stays in its folder
+    cyxwiz::rl::RLTrainingRun::Storage storage;
+    storage.checkpoints = RLRunsFolder();
+    storage.resume = resume;
+    if (storage.checkpoints.empty() && c.keeping.keep > 0) {
+        error = "No folder is known for this run's checkpoints. Open a project, or set Keep resume checkpoints to 0 on the " +
+                learner + " node to train without them.";
+        return false;
+    }
+    if (!rl_run_->Start(config, GetGraphJson(), storage, error)) return false;
     training_flow_->StartRLRun();
     rl_run_reported_ = false;
+    rl_run_end_shown_ = false;
+    *rl_cut_off_ = {};  // the graph's last run is this one now
+    rl_cut_off_message_.clear();
+    rl_cut_off_waits_ = false;
     rl_policy_from_run_ = false;
     rl_status_ = learner + " starting";
     rl_device_suffix_.clear();
@@ -4108,6 +4138,7 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     info.rules = RunRules(c);
     info.copies = c.copies;
     info.continuous = !c.environment.OneChoice();
+    info.resumed = !resume.empty();
     if (c.algorithm == cyxwiz::RLAlgorithm::DQN) {
         const auto& d = c.dqn;
         info.off_policy = true;
@@ -4197,6 +4228,46 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
         return view;
     };
     controls.show_view = [environment_key]() { cyxwiz::PolicyPlaybackPanel::ShowView(environment_key); };
+    // What the run keeps of itself: its checkpoints, its best policy and its
+    // last one. Asked every frame, also after the run.
+    const int save_minutes = static_cast<int>(std::lround(c.keeping.save_every_seconds / 60.0));
+    controls.keeping = [run, learner, by_steps, save_minutes]() {
+        using Run = cyxwiz::rl::RLTrainingRun;
+        namespace keeping = cyxwiz::rl_keeping;
+        keeping::RunFacts f;
+        f.learner = learner;
+        f.by_steps = by_steps;
+        const bool active = run->Active();
+        const bool comparing = active && run->Comparing();
+        const Run::State state = run->GetState();
+        f.training = active && !comparing;
+        // While it compares its two policies the training has ended, by itself
+        f.end = comparing                      ? keeping::End::Finished
+                : active                       ? keeping::End::None
+                : state == Run::State::Failed  ? keeping::End::Failed
+                : state == Run::State::Stopped ? keeping::End::Stopped
+                                               : keeping::End::Finished;
+        f.save_minutes = save_minutes;
+        f.saved = run->SavedSoFar();
+        f.best = run->BestSoFar();
+        f.resumed = run->Resumed();
+        f.compared = run->Compared();
+        f.policies = run->Policies();
+        f.now = std::time(nullptr);
+        return f;
+    };
+    controls.save_now = [run]() { run->SaveNow(); };
+    controls.skip_comparison = [run]() { run->SkipComparison(); };
+    controls.keep = [this, run](bool best) {
+        const std::shared_ptr<cyxwiz::rl::TrainedPolicy> before = rl_policy_;
+        if (!run->KeepBest(best)) return;
+        TakeRLRunPolicy(false);
+        // A playback of the policy it replaces goes on with the chosen one
+        if (before && before != rl_policy_ && rl_playback_->IsVisible() && rl_playback_->Policy() == before) {
+            std::string why;
+            if (!PlayRLPolicy(why)) spdlog::error("Play policy: {}", why);
+        }
+    };
     controls.show_term = [this](const cyxwiz::rl::FailedTerm& failed) {
         int index = 0;
         cyxwiz::rl::TaskTerm term;
@@ -4225,6 +4296,108 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
 }
 
 bool NodeEditor::IsRLTrainingActive() const { return rl_run_ && rl_run_->Active(); }
+
+std::string NodeEditor::RLTrainingBusyReason() const {
+    if (!IsRLTrainingActive()) return {};
+    const auto* config = rl_run_->Config();
+    const std::string learner = config ? cyxwiz::RLAlgorithmName(config->algorithm) : "PPO";
+    const char* article = learner == "SAC" ? "An " : "A ";
+    return rl_run_->Comparing() ? "The " + learner +
+                                      " run is comparing its best policy with its last one. Skip the comparison on "
+                                      "the RL Training Dashboard, or wait for it."
+                                : article + learner + " run is training. Stop it first.";
+}
+
+bool NodeEditor::HasRLLearner() const {
+    return std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& node) { return cyxwiz::IsRLLearnerNode(node.type); });
+}
+
+std::filesystem::path NodeEditor::RLRunsFolder() const {
+    auto& project = cyxwiz::ProjectManager::Instance();
+    const bool open = project.HasActiveProject();
+    return cyxwiz::GraphRunsFolder(nodes_, open ? project.GetProjectRoot() : std::string(),
+                                   open ? project.GetCheckpointsPath() : std::string());
+}
+
+// Train > Resume a run... on an RL graph: the runs its folder holds, each
+// against the graph on the canvas as it would train now
+cyxwiz::ResumeRunList NodeEditor::RLRunsToResume() {
+    namespace keeping = cyxwiz::rl_keeping;
+    const std::filesystem::path folder = RLRunsFolder();
+    keeping::GraphNow now;
+    cyxwiz::GraphCompiler compiler;
+    const auto compiled = compiler.Compile(nodes_, links_, true);
+    const std::shared_ptr<const cyxwiz::RLTrainingConfiguration> config = compiled.rl;
+    if (config) {
+        now.compiles = true;
+        now.total_steps = cyxwiz::RLTotalSteps(*config);
+        const std::string plan = cyxwiz::rl::RunPlanJson(*config);
+        now.fits = [plan](const cyxwiz::rl::RunCheckpointInfo& run) {
+            return cyxwiz::rl::RunPlanDifferences(run.plan_json, plan).empty();
+        };
+        now.resume_problem = [config](const cyxwiz::rl::RunCheckpointInfo& run) {
+            return cyxwiz::rl::ResumeProblem(run, *config);
+        };
+    } else {
+        now.problem = "The graph on the canvas does not compile, so no run can go on with it";
+        if (!compiled.error_message.empty()) now.problem += ": " + compiled.error_message;
+    }
+    cyxwiz::ResumeRunList list = keeping::BuildResumeRunList(folder, cyxwiz::rl::ListCheckpointedRuns(folder), now);
+    // "Open the run's graph" is offered for the runs that kept one
+    for (auto& row : list.rows) {
+        std::error_code ec;
+        if (!std::filesystem::exists(row.graph_file, ec)) row.graph_file.clear();
+    }
+    return list;
+}
+
+// The graph's last run, when it was cut off (a crash, a power cut): the
+// dashboard offers to go on with it. Looked for when a graph is opened and
+// when the dashboard is asked for, not every frame: it compiles the graph and
+// reads the folder's runs.
+void NodeEditor::RefreshRLCutOff(bool show) {
+    namespace keeping = cyxwiz::rl_keeping;
+    rl_cut_off_waits_ = false;
+    rl_cut_off_environments_ = cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Changes();
+    *rl_cut_off_ = {};
+    rl_cut_off_message_.clear();
+    if (IsRLTrainingActive() || !HasRLLearner()) return;
+    cyxwiz::GraphCompiler compiler;
+    const auto compiled = compiler.Compile(nodes_, links_, true);
+    if (!compiled.rl) {
+        rl_cut_off_waits_ = true;  // its environment's plugin may still load
+        return;
+    }
+    const std::string plan = cyxwiz::rl::RunPlanJson(*compiled.rl);
+    keeping::CutOff card = keeping::BuildCutOff(
+        cyxwiz::rl::ListCheckpointedRuns(RLRunsFolder()),
+        [&plan](const cyxwiz::rl::RunCheckpointInfo& run) {
+            return cyxwiz::rl::RunPlanDifferences(run.plan_json, plan).empty();
+        },
+        std::time(nullptr));
+    if (!card.shown || card.run_folder == rl_cut_off_dismissed_) return;
+    *rl_cut_off_ = std::move(card);
+    spdlog::info("RL: the last run of this graph did not end ({}); the dashboard offers to resume it",
+                 cyxwiz::PathText(rl_cut_off_->run_folder));
+    if (show) {
+        EnsureRLDashboard();
+        rl_dashboard_->ShowTrain();
+    }
+}
+
+void NodeEditor::TakeRLRunPolicy(bool play) {
+    auto trained = rl_run_ ? rl_run_->Trained() : nullptr;
+    if (!trained) return;
+    rl_policy_ = std::move(trained);
+    rl_policy_from_run_ = true;
+    rl_policy_file_.clear();
+    rl_policy_path_.clear();
+    rl_policy_message_.clear();
+    if (play && cyxwiz::core::EngineConfig::Instance().PlayPolicyAfterTraining()) {
+        std::string why;
+        if (!PlayRLPolicy(why)) spdlog::error("Play policy: {}", why);
+    }
+}
 
 void NodeEditor::EnsureRLDashboard() {
     if (rl_dashboard_) return;
@@ -4262,12 +4435,38 @@ void NodeEditor::EnsureRLDashboard() {
     };
     host.starting = [this] { rl_playback_->Stop(); };  // one user of the networks at a time
     rl_dashboard_->Evaluate().SetHost(std::move(host));
+    // The graph's last run when it was cut off: the card above an empty dashboard
+    cyxwiz::TrainingDashboardPanel::CutOffHost cut_off;
+    cut_off.card = [this]() -> const cyxwiz::rl_keeping::CutOff& { return *rl_cut_off_; };
+    cut_off.message = [this]() -> const std::string& { return rl_cut_off_message_; };
+    cut_off.resume = [this] {
+        if (!rl_cut_off_->shown) return;
+        const std::filesystem::path run_folder = rl_cut_off_->run_folder;
+        if (resume_rl_run_callback_) resume_rl_run_callback_(run_folder);
+        // Refused (the compile report says why): the card stays, to try again
+    };
+    cut_off.play = [this] {
+        if (!rl_cut_off_->shown) return;
+        std::string why;
+        if (LoadRLPolicy(cyxwiz::PathText(rl_cut_off_->policy), why) && PlayRLPolicy(why)) rl_cut_off_message_.clear();
+        else rl_cut_off_message_ = "Its policy was not played: " + why;
+    };
+    cut_off.others = [this] {
+        if (open_resume_runs_callback_) open_resume_runs_callback_();
+    };
+    cut_off.not_now = [this] {
+        rl_cut_off_dismissed_ = rl_cut_off_->run_folder;
+        *rl_cut_off_ = {};
+        rl_cut_off_message_.clear();
+    };
+    rl_dashboard_->SetCutOffHost(std::move(cut_off));
 }
 
 void NodeEditor::ShowRLDashboard() {
     EnsureRLDashboard();
     rl_rules_node_ = -1;
     rl_dashboard_->SetVisible(true);
+    RefreshRLCutOff(false);  // asked for: look again (a run may have been cut off, or removed, since)
 }
 
 void NodeEditor::ShowRLTaskRules(int environment_node_id) {
@@ -4357,11 +4556,30 @@ void NodeEditor::PollRLTraining() {
         rl_status_ = learner + " " + cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" +
                      rl_device_suffix_;
     }
-    // Watch progress: the preview starts once the run has copied its networks, and stops with the run
+    // The training's end, while the run still plays its best policy against its last one
+    const bool active = rl_run_->Active();
+    const bool comparing = active && rl_run_->Comparing();
+    // Watch progress: the preview starts once the run has copied its networks, and stops with the training
     if (rl_watch_)
-        rl_watch_->Update(rl_run_.get(), static_cast<cyxwiz::rl::RLTrainingRun::Watch>(rl_watch_mode_), rl_watch_every_);
-    if (rl_run_->Active()) cyxwiz::plugin::EnginePluginContext::KeepFullFrameRate();  // the dashboard moves
-    if (rl_run_reported_ || rl_run_->Active()) return;
+        rl_watch_->Update(rl_run_.get(),
+                          comparing ? cyxwiz::rl::RLTrainingRun::Watch::Off
+                                    : static_cast<cyxwiz::rl::RLTrainingRun::Watch>(rl_watch_mode_),
+                          rl_watch_every_);
+    if (active) cyxwiz::plugin::EnginePluginContext::KeepFullFrameRate();  // the dashboard moves
+    if (rl_run_reported_) return;
+    if (active) {
+        // The dashboard shows the run as ended, with the comparison; its policy follows the comparison
+        if (comparing) {
+            if (!rl_run_end_shown_) {
+                rl_run_end_shown_ = true;
+                follow_record();  // the training's final record
+                rl_dashboard_->EndRun(cyxwiz::rl_dashboard::End::Finished, "Finished");
+            }
+            // Every frame: the training's last update may arrive after the comparison began
+            rl_status_ = learner + " comparing best and last" + rl_device_suffix_;
+        }
+        return;
+    }
     const auto state = rl_run_->GetState();
     // A run that ended before it had a device (stopped while it waited for the GPU) no longer waits
     if (!rl_device_shown_) rl_device_tooltip_.clear();
@@ -4372,18 +4590,8 @@ void NodeEditor::PollRLTraining() {
                                                        : cyxwiz::rl_dashboard::End::Finished,
                           rl_run_->Message());
     rl_run_reported_ = true;
-    // The run's policy replaces the one kept (TOFIX195 S5)
-    if (auto trained = rl_run_->Trained()) {
-        rl_policy_ = std::move(trained);
-        rl_policy_from_run_ = true;
-        rl_policy_file_.clear();
-        rl_policy_path_.clear();
-        rl_policy_message_.clear();
-        if (cyxwiz::core::EngineConfig::Instance().PlayPolicyAfterTraining()) {
-            std::string why;
-            if (!PlayRLPolicy(why)) spdlog::error("Play policy: {}", why);
-        }
-    }
+    // The run's policy replaces the one kept (TOFIX195 S5): of its best and its last, the one it kept
+    TakeRLRunPolicy(true);
 }
 
 std::string NodeEditor::RLPolicyLine() const {

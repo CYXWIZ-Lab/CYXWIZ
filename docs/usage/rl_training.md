@@ -462,6 +462,12 @@ advantages, each with the provider that runs it or ArrayFire), the steps per
 update (SAC, TD3, DQN: the steps between reports and the updates so far) and
 the reference.
 
+Under these lines the header says what the run has kept on disk: when it
+was last saved, its best policy so far, and **Save now**. At the end of a run
+a card compares its best policy with its last one, and a run that was cut off
+is offered again. See
+[Checkpoints](#checkpoints-go-on-with-a-run-and-keep-its-best-policy).
+
 Buttons: **Pause** / **Resume** and **Stop** while it runs (no **Pause**
 while it waits for the GPU); **Play policy**
 and **Save policy...** after it; **More** has **Export updates (CSV)...**
@@ -608,6 +614,125 @@ many copies as the evaluation did, so it shows the episode in the table.
 
 An evaluation stops with an error when an episode passes 100,000 steps: give
 the environment a step limit.
+
+## Checkpoints: go on with a run and keep its best policy
+
+A run keeps itself on disk while it trains. A run that was stopped, that
+failed, or that was cut off by a crash or a power cut can go on later, and
+its best policy is not lost when later updates do worse.
+
+### The Checkpoints settings
+
+The learner node (PPO, SAC, TD3 or DQN) has them under **Checkpoints** in
+Properties:
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Save every (minutes)** | 5 | Minutes between two checkpoints, 0 to 1440. A checkpoint is written between two updates and the training is not held up. 0 writes one only at **Stop** and at the run's end. |
+| **Keep resume checkpoints** | 2 | The newest this many stay in the run's folder, 0 to 100. 0 writes none: a run that is cut off then cannot go on. |
+| **Compare best and last** | on | When a run ends by itself and its best policy is not its last one, both play the same starts and the better one is kept. |
+| **Compared on (starts)** | 100 | Starts each of the two policies plays in that comparison, 10 to 1000. |
+
+A new node starts with the values of **Preferences > Training**, in the rows
+under *A new PPO, SAC, TD3 or DQN*.
+
+Each run makes a folder of its own, named after its learner and the time it
+started (`ppo-1766759000000`), in the project's `checkpoints` folder, or in
+the Engine's folder for runs without a project. A checkpoint in it
+(`steps-0000557056`, named after the run's steps) holds the policy, the
+optimizers, the statistics, where the run is, the best policy so far and the
+graph, and for SAC, TD3 and DQN the replay buffer.
+
+### While the run trains
+
+Under the run's lines, the header of the **Train** tab says what the run has
+kept: *Saved 2 minutes ago, at update 136. Best so far: 4812.0 at update
+131.* Point at the saved part for the checkpoint's folder.
+
+- **Save now** writes a checkpoint at the next update (a SAC, TD3 or DQN run:
+  at its next report), whatever the interval. The link reads *Saves at the
+  next update*, then *Saving...* while the checkpoint is written.
+- **Best so far** is the update whose mean return over the last 100 episodes
+  is the highest of the run. The run keeps that policy beside its last one.
+- When a checkpoint cannot be written, as on a full disk, the line says so in
+  red with the reason and names the newest checkpoint on disk. The training
+  goes on.
+- A run whose **Keep resume checkpoints** is 0 says that it writes none.
+
+### At the end: the best policy or the last one
+
+When a run ends by itself (it ran all its steps or reached its target) and
+its best policy is not its last one, the card **Which policy to keep**
+appears. The run plays both policies on the same starts, without exploration,
+and the card counts the episodes. **Skip, keep the last** ends the comparison;
+so does **Stop** on the toolbar. Until it ends, no other training can start.
+
+The card then says which policy the run kept, and why:
+
+- the best one, when it did better on those starts by more than chance
+  explains;
+- the last one, when it did better, or when the difference is within chance:
+  the last one has trained longer.
+
+The rows **Best** and **Last** give each policy's update and steps, its mean
+return on those starts, and a bar on one scale for both: the grey line holds
+the middle half of its episodes, the mark their median. Under the rows, the
+difference start by start, and how much chance alone explains (two standard
+errors of the paired differences).
+
+Choose the other row to take that policy instead. **Play policy**, **Save
+policy...** and **Evaluate** use the chosen one, a playback that is open
+starts again with it, and the run's folder remembers the choice.
+
+A run that was stopped or that failed, and a run whose **Compare best and
+last** is off, keeps its last policy without a comparison. The card then gives
+the two mean returns from training, where the best one is the luckiest of
+many averages. You can still choose it.
+
+### A run that was cut off
+
+When you open a graph whose newest run did not end, because the Engine closed
+or crashed while it trained, the RL Training Dashboard opens with the card
+**Cut off**: *The last run of this graph did not end*, with the run's
+learner, environment and copies, when it was saved and where it was.
+
+| Button | What it does |
+|---|---|
+| **Resume** | Goes on with the run from its last checkpoint, after Train's own checks. |
+| **Play its policy** | Loads the policy that checkpoint holds and plays it. |
+| **Other runs...** | Opens **Resume a run** with every run the folder holds. |
+| **Not now** | Hides the card until the graph is opened again. The run stays on disk. |
+
+The card is offered for a run trained with the graph as it is on the canvas.
+After a change to the graph, **Resume a run** lists the run and says what
+differs.
+
+### Resume a run
+
+**Train > Resume a run...** lists the runs of an RL graph in the same window
+as a supervised graph's runs: the run (its environment, its learner and when
+it started), where it continues, when it was saved, and whether it can go on.
+
+| Status | Meaning |
+|---|---|
+| **New episodes** | The run can go on. The networks, optimizers, statistics, random numbers and replay buffer go on as they were; the environment's copies start new episodes, so each loses at most the episode it was in. |
+| **Exact** | The run can go on as if it had never stopped: the checkpoint also holds the state of the environment's copies. Only an environment that saves that state gives it. |
+| **Raise Total steps** | The run trained all its steps. Raise **Total steps** on the learner node to train it further. |
+| **Can't resume** | The graph on the canvas is not the one the run was trained with; the line under the table names the first difference. **Open the run's graph** opens the graph the checkpoint holds, as a copy. |
+| **Training now** | The run is training, in this Engine or another one. |
+
+**Details** lists the checkpoint, its folder, the steps, the mean return, the
+best so far, the training time, how the run ended and its policy file.
+
+A run that goes on may train for more steps (**Total steps**) and stop at
+another mean return (**Stop at a mean return**, **Target return**); its
+**Checkpoints** settings may change too. Any other difference is refused.
+**Train** always starts a new run.
+
+After a resume the header says where the run went on (*Resumed at update 137,
+with new episodes.*). The charts hold the updates the checkpoint had, then the
+new ones; the updates the first part made after its last checkpoint are not
+in the record. The **Time** card counts both parts together.
 
 ## Play, save and load the trained policy
 

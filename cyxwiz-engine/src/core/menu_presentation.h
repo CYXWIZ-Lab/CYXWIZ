@@ -95,9 +95,10 @@ struct MenuInputs {
     TrainingState training = TrainingState::Idle;
     // The run in progress keeps resume checkpoints (Stop and keep a checkpoint)
     bool run_keeps_checkpoints = false;
-    // A PPO run trains on the canvas (outside `training`, which is the
-    // TrainingManager's run): nothing else may start a training meanwhile
-    bool rl_training = false;
+    // An RL run is active on the canvas (outside `training`, which is the
+    // TrainingManager's run): why nothing else may start a training meanwhile
+    // ("A SAC run is training. Stop it first."); empty when none is
+    std::string rl_busy;
     bool signed_in = false;
     // The signed-in account (auth::UserInfo): name, user name, email, plan.
     std::string user_name;

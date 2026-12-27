@@ -4,6 +4,7 @@
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
+#include "../../core/path_text.h"
 #include "../../core/user_folders.h"
 
 #include <imgui.h>
@@ -33,9 +34,11 @@ std::filesystem::path GraphRunsFolder(const std::vector<gui::MLNode>& nodes, con
 }
 
 void ResumeRunDialog::Open(const std::filesystem::path& folder, const ResumeRunRequest& now) {
-    folder_ = folder;
-    now_ = now;
-    list_ = BuildResumeRunList(folder, now);
+    Open(BuildResumeRunList(folder, now));
+}
+
+void ResumeRunDialog::Open(ResumeRunList list) {
+    list_ = std::move(list);
     selected_.clear();
     for (const auto& row : list_.rows) {
         if (row.can_resume) {
@@ -45,7 +48,7 @@ void ResumeRunDialog::Open(const std::filesystem::path& folder, const ResumeRunR
     }
     if (selected_.empty() && !list_.rows.empty()) selected_ = list_.rows.front().path.string();
     open_request_ = true;
-    spdlog::info("Resume a run: {} resume checkpoint(s) in {}", list_.rows.size(), folder.string());
+    spdlog::info("Resume a run: {} listed in {}", list_.rows.size(), PathText(list_.folder));
 }
 
 void ResumeRunDialog::Render() {
@@ -103,7 +106,8 @@ void ResumeRunDialog::Render() {
             ImGui::TableNextColumn();
             ImGui::TextColored(text, "%s", row.saved.c_str());
             ImGui::TableNextColumn();
-            const ImVec4 tone = !row.can_resume ? t.error : row.exact ? t.success : t.warning;
+            // A caution: it cannot go on now, and a setting of the graph (or a run to stop) is all that is in the way
+            const ImVec4 tone = row.caution ? t.warning : !row.can_resume ? t.error : row.exact ? t.success : t.warning;
             ImGui::TextColored(tone, ICON_FA_CIRCLE " ");
             ImGui::SameLine(0.0f, 0.0f);
             ImGui::TextColored(text, "%s", row.status.c_str());
@@ -114,12 +118,23 @@ void ResumeRunDialog::Render() {
         ImGui::EndTable();
     }
 
+    std::filesystem::path open_graph;  // the run's graph, asked for: opened once this window has closed
     if (chosen) {
         ImGui::Spacing();
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(chosen->can_resume ? t.text : t.error, "%s", chosen->line.c_str());
+        ImGui::TextColored(chosen->can_resume || chosen->caution ? t.text : t.error, "%s", chosen->line.c_str());
         ImGui::PopTextWrapPos();
         if (ui::LinkButton(details_open_ ? "Hide details##resume" : "Details##resume")) details_open_ = !details_open_;
+        // The run's own graph, where the graph on the canvas is what stands in the way
+        if (!chosen->can_resume && !chosen->caution && !chosen->graph_file.empty() && on_open_graph_) {
+            ImGui::SameLine(0.0f, t.space_lg);
+            if (ui::LinkButton("Open the run's graph##resume")) {
+                open_graph = chosen->graph_file;
+                ImGui::CloseCurrentPopup();
+            }
+            ui::Tooltip("Opens the graph this run was trained with on the canvas, as a copy: Save asks for a name. A graph "
+                        "with unsaved changes asks first. Then Resume a run... can go on with this run.");
+        }
         if (details_open_ && ImGui::BeginTable("##resume_details", 4, ImGuiTableFlags_SizingStretchProp)) {
             for (size_t i = 0; i < chosen->details.size(); ++i) {
                 if (i % 2 == 0) ImGui::TableNextRow();
@@ -146,6 +161,7 @@ void ResumeRunDialog::Render() {
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
+    if (!open_graph.empty()) on_open_graph_(open_graph);
 }
 
 }  // namespace cyxwiz

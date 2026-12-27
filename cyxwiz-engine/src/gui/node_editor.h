@@ -55,7 +55,11 @@ namespace guided { struct CheckNode; }
 namespace cyxwiz {
 class LiveGraphCompile;
 struct RLTrainingConfiguration;
+struct ResumeRunList;
 }  // namespace cyxwiz
+namespace cyxwiz::rl_keeping {
+struct CutOff;
+}
 namespace cyxwiz::rl {
 class RLTrainingRun;
 class TrainingWatch;
@@ -1766,6 +1770,23 @@ private:
     std::string rl_device_tooltip_;  // its full route, on hover
     bool rl_device_shown_ = false;
     void PollRLTraining();
+    // The dashboard was told that the training ended, while the run still
+    // compares its best policy with its last one
+    bool rl_run_end_shown_ = false;
+    // What a run keeps on disk (TOFIX262 RL-3): where the graph's runs are
+    // written, and the graph's last run when that was cut off (the dashboard's card)
+    std::filesystem::path RLRunsFolder() const;
+    std::unique_ptr<cyxwiz::rl_keeping::CutOff> rl_cut_off_;
+    std::string rl_cut_off_message_;              // why the card's last action did not work
+    std::filesystem::path rl_cut_off_dismissed_;  // "Not now": that run is not offered again until a graph is opened
+    uint64_t rl_cut_off_generation_ = 0;          // the graph (graph_generation_) it was last looked for
+    bool rl_cut_off_waits_ = false;               // the graph did not compile at the last look (a plugin still to load)
+    uint64_t rl_cut_off_environments_ = 0;        // the environment registry's changes at the last look
+    void RefreshRLCutOff(bool show);
+    // The run's policy (the one it kept, or the one chosen since) is the one to play, save and evaluate
+    void TakeRLRunPolicy(bool play);
+    std::function<void(const std::filesystem::path&)> resume_rl_run_callback_;
+    std::function<void()> open_resume_runs_callback_;
     // The trained policy (TOFIX195 S5): of the last run, or loaded from a
     // .cyxmodel (rl_policy_file_: its file name; empty for the run's)
     std::shared_ptr<cyxwiz::rl::TrainedPolicy> rl_policy_;
@@ -1826,9 +1847,25 @@ public:
     void SetScriptingEngine(scripting::ScriptingEngine* engine) { scripting_engine_ = engine; }
 
     // Train on an RL graph: the Engine's PPO on a worker, metrics on the RL
-    // Training Dashboard. False with the reason while one runs.
-    bool StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfiguration> config, std::string& error);
+    // Training Dashboard. False with the reason while one runs. `resume`: the
+    // folder of a run to go on with (Train > Resume a run..., or the
+    // dashboard's card of a run that was cut off); empty: a new run.
+    bool StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfiguration> config, std::string& error,
+                         const std::filesystem::path& resume = {});
     bool IsRLTrainingActive() const;
+    // Why no training may start while the canvas's RL run is active: it
+    // trains, or it compares its two policies. Empty when it is not active.
+    std::string RLTrainingBusyReason() const;
+    // The canvas holds an RL learner (PPO, SAC, TD3 or DQN): Train > Resume a run... lists RL runs
+    bool HasRLLearner() const;
+    // The RL runs the graph's checkpoints folder holds, against the graph on the canvas now
+    cyxwiz::ResumeRunList RLRunsToResume();
+    // The dashboard's card of a run that was cut off goes through the window
+    // that owns Train: Resume (with the run's folder) and Other runs...
+    void SetResumeRLRunCallback(std::function<void(const std::filesystem::path& run_folder)> callback) {
+        resume_rl_run_callback_ = std::move(callback);
+    }
+    void SetOpenResumeRunsCallback(std::function<void()> callback) { open_resume_runs_callback_ = std::move(callback); }
     // Train > RL Training Dashboard: shows the dashboard (with no run it says how to start one)
     void ShowRLDashboard();
     // Its Task rules tab, for this Environment node
