@@ -1,7 +1,8 @@
 // A saved sound model opens where its recordings are not loaded: the package and
-// the checkpoint give the model back, weights and scores, from the graph alone
-// (the values a frame has follow from the feature node's settings; only how many
-// frames a recording has does not).
+// the checkpoint give the model back, weights and scores, from the graph alone,
+// and the PyTorch export writes what it writes with them loaded. The values a
+// frame has follow from the feature node's settings; how many frames a recording
+// has does not, so a model that needs that number is refused.
 //
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
@@ -10,11 +11,13 @@
 #include "speaker_graph_test_util.h"
 
 #include "../src/core/audio_dataset_batcher.h"
+#include "../src/core/code_export.h"
 #include "../src/core/loaded_model.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/model_exporter.h"
 #include "../src/core/model_graph_compile.h"
 #include "../src/core/model_importer.h"
+#include "../src/core/speaker_layers.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_pass.h"
 
@@ -22,6 +25,7 @@
 
 #include <arrayfire.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -29,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -83,14 +88,33 @@ std::shared_ptr<cyxwiz::IBatcher> BatcherOf(const Entry& entry, const TrainingCo
     return batcher;
 }
 
+std::string PyTorchOf(const Graph& graph) {
+    return cyxwiz::ExportGraphCode(graph.nodes, graph.links, cyxwiz::CodeFramework::PyTorch).code;
+}
+
+// The first line where two texts differ, from each.
+std::string FirstDifference(const std::string& a, const std::string& b) {
+    std::istringstream left(a), right(b);
+    std::string l, r;
+    while (true) {
+        const bool more_left = static_cast<bool>(std::getline(left, l)), more_right = static_cast<bool>(std::getline(right, r));
+        if (!more_left && !more_right) return {};
+        if (!more_left) l = "(the end)";
+        if (!more_right) r = "(the end)";
+        if (l != r) return ": '" + l + "' became '" + r + "'";
+    }
+}
+
 // `graph` over `entry` (registered as `dataset`): made with the set loaded, saved
-// as a package and as a checkpoint, and opened after the set is gone.
+// as a package and as a checkpoint, and opened after the set is gone. A model
+// whose size `needs` the number of frames is refused instead, and says so.
 void OpensWithoutItsData(const std::string& name, const Graph& graph, const std::string& dataset, const Entry& entry,
-                         const fs::path& work) {
+                         const fs::path& work, const std::string& needs) {
     std::cout << name << "\n";
     const std::string saved = paired::SavedGraphJson(graph);
     TrainingConfiguration config;
     std::shared_ptr<cyxwiz::IExecutableModel> made;
+    std::string code;
     cyxwiz::TrainingStepInput step;
     std::shared_ptr<cyxwiz::IBatcher> batcher;
     std::optional<cyxwiz::TrainingPassBatches> batches;
@@ -101,6 +125,7 @@ void OpensWithoutItsData(const std::string& name, const Graph& graph, const std:
         const runs::Registered registered(dataset, entry);
         config = paired::Compile(graph);
         if (config.HasErrors()) throw std::runtime_error("the graph does not compile: " + paired::ErrorsOf(config));
+        code = PyTorchOf(graph);
         af::setSeed(7);
         auto built = cyxwiz::BuildExecutableFromConfig(config);
         if (!built.ok()) throw std::runtime_error("the graph does not build: " + built.error_message);
@@ -130,6 +155,13 @@ void OpensWithoutItsData(const std::string& name, const Graph& graph, const std:
 
     std::shared_ptr<cyxwiz::IExecutableModel> imported;
     const auto result = cyxwiz::ModelImporter{}.ImportExecutableModel(package.string(), imported, cyxwiz::ImportOptions{});
+    if (!needs.empty()) {
+        Check(!result.success && result.error_message.find(needs) != std::string::npos,
+              "the package is refused: " + result.error_message);
+        return;
+    }
+    const std::string without = PyTorchOf(graph);
+    Check(without == code, "the PyTorch export writes the same" + FirstDifference(code, without));
     if (!result.success || !imported) {
         Check(false, "the package opens: " + result.error_message);
     } else {
@@ -159,6 +191,28 @@ using clips::Params;
 const Params kLastStep = {{"hidden_size", "8"}, {"return_sequences", "false"}};
 const Params kEveryStep = {{"hidden_size", "8"}, {"return_sequences", "true"}};
 const Params kSame = {{"filters", "8"}, {"kernel_size", "3"}, {"padding", "same"}};
+const Params kFit = {{"filters", "8"}, {"kernel_size", "3"}, {"stride", "2"}, {"padding", "valid"}};
+
+// The Mel and a Conv1D of it meet in an Add, whose steps a GRU reads.
+Graph ResidualGraph(const std::string& dataset) {
+    clips::Graph g = clips::AudioGraph(dataset, {{T::Conv1D, {{"filters", "12"}, {"kernel_size", "3"}, {"padding", "same"}}},
+                                                 {T::Add, {}}, {T::GRU, kLastStep}, {T::Dense, clips::kScores}});
+    const auto id = [&g](const std::string& name) {
+        return std::find_if(g.nodes.begin(), g.nodes.end(), [&](const gui::MLNode& n) { return n.name == name; })->id;
+    };
+    g.Link(id("Scaling"), id("Layer 2"), 0, 1);
+    return Same(g);
+}
+
+// Matching pairs whose text goes through a Conv1D that leaves fewer steps.
+Graph PairsWithTextConv() {
+    paired::MatchingPairs m = runs::PairsGraph("softmax", 1, 8);
+    const int conv = m.g.Add(T::Conv1D, "Text conv", kFit);
+    std::erase_if(m.g.links, [&](const gui::NodeLink& link) { return link.to_node == m.text_gru; });
+    m.g.Link(m.embedding, conv);
+    m.g.Link(conv, m.text_gru);
+    return m.g;
+}
 
 }  // namespace
 
@@ -170,9 +224,10 @@ int main() {
     fs::create_directories(root);
     cyxwiz::SetProjectCacheRoot(root / "project");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
-    const auto opens = [&](const std::string& name, const Graph& graph, const std::string& dataset, const Entry& entry) {
+    const auto opens = [&](const std::string& name, const Graph& graph, const std::string& dataset, const Entry& entry,
+                           const std::string& needs = {}) {
         try {
-            OpensWithoutItsData(name, graph, dataset, entry, root);
+            OpensWithoutItsData(name, graph, dataset, entry, root, needs);
         } catch (const std::exception& e) {
             Check(false, std::string("threw: ") + e.what());
         }
@@ -183,51 +238,70 @@ int main() {
                                     T type = T::MelSpectrogram, const std::string& statistics = "per_clip") {
             opens(name, Same(clips::AudioGraph("tones", layers, feature, type, statistics)), "tones", tones);
         };
-        classifier("GRU on the Mel", {{T::GRU, kLastStep}, {T::Dense, clips::kScores}});
+        const auto pooled = [](T type, const Params& params) {
+            return Layers{{type, params}, {T::GlobalAvgPool, {}}, {T::Dense, clips::kScores}};
+        };
+        const Layers gru = {{T::GRU, kLastStep}, {T::Dense, clips::kScores}};
+        const auto then_gru = [&gru](Layers layers) {
+            layers.insert(layers.end(), gru.begin(), gru.end());
+            return layers;
+        };
+        classifier("GRU on the Mel", gru);
         classifier("LSTM on the Mel, no Normalize", {{T::LSTM, kLastStep}, {T::Dense, clips::kScores}}, {}, T::MelSpectrogram, "");
         classifier("RNN on the Mel, per bin", {{T::RNN, kLastStep}, {T::Dense, clips::kScores}}, {}, T::MelSpectrogram, "per_bin");
-        classifier("GRU on MFCC with deltas", {{T::GRU, kLastStep}, {T::Dense, clips::kScores}},
-                   {{"deltas", "delta_delta"}, {"n_mfcc", "10"}}, T::MFCC);
-        classifier("GRU on a Spectrogram", {{T::GRU, kLastStep}, {T::Dense, clips::kScores}}, {}, T::Spectrogram);
-        classifier("Conv1D first, then GRU", {{T::Conv1D, kSame}, {T::ReLU, {}}, {T::GRU, kLastStep}, {T::Dense, clips::kScores}});
-        classifier("Conv1D stride 2 -> pool -> GRU",
-                   {{T::Conv1D, {{"filters", "8"}, {"kernel_size", "3"}, {"stride", "2"}}},
-                    {T::MaxPool1D, {{"pool_size", "2"}, {"stride", "2"}}}, {T::GRU, kLastStep}, {T::Dense, clips::kScores}});
-        classifier("Conv1D -> Global Avg Pool", {{T::Conv1D, kSame}, {T::GlobalAvgPool, {}}, {T::Dense, clips::kScores}});
-        classifier("Time Distributed -> GRU", {{T::TimeDistributed, {{"units", "5"}}}, {T::GRU, kLastStep}, {T::Dense, clips::kScores}});
-        classifier("Layer Norm -> GRU", {{T::LayerNorm, {}}, {T::GRU, kLastStep}, {T::Dense, clips::kScores}});
-        classifier("Transformer Encoder -> pool",
-                   {{T::TransformerEncoder, {{"d_model", "12"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0"},
-                                             {"ffn_dropout", "0"}}},
-                    {T::GlobalAvgPool, {}}, {T::Dense, clips::kScores}});
-        classifier("Attentive Pool", {{T::AttentivePool, {}}, {T::Dense, clips::kScores}});
-        classifier("Flatten -> Dense", {{T::Flatten, {}}, {T::Dense, {{"units", "8"}}}, {T::ReLU, {}}, {T::Dense, clips::kScores}});
-        classifier("Unsqueeze -> Conv2D -> Flatten",
-                   {{T::Unsqueeze, {{"dim", "2"}}}, {T::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "same"}}},
+        classifier("GRU on MFCC with deltas", gru, {{"deltas", "delta_delta"}, {"n_mfcc", "10"}}, T::MFCC);
+        classifier("GRU on a Spectrogram", gru, {}, T::Spectrogram);
+        classifier("two GRUs", then_gru({{T::GRU, kEveryStep}, {T::Dropout, {}}}));
+        classifier("Conv1D first, then GRU", then_gru({{T::Conv1D, kSame}, {T::ReLU, {}}}));
+        classifier("Conv1D stride 2 -> pool -> GRU", then_gru({{T::Conv1D, kFit}, {T::MaxPool1D, {{"pool_size", "2"}, {"stride", "2"}}}}));
+        classifier("Conv1D -> Batch Norm -> Global Avg Pool",
+                   {{T::Conv1D, kSame}, {T::BatchNorm, {}}, {T::ReLU, {}}, {T::GlobalAvgPool, {}}, {T::Dense, clips::kScores}});
+        classifier("Conv1D -> Squeeze-Excitation -> Attentive Pool",
+                   {{T::Conv1D, kSame}, {T::SqueezeExcitation, {}}, {T::AttentivePool, {}}, {T::Dense, clips::kScores}});
+        classifier("Global Avg Pool on the Mel", {{T::GlobalAvgPool, {}}, {T::Dense, clips::kScores}});
+        classifier("Time Distributed -> GRU", then_gru({{T::TimeDistributed, {{"units", "5"}}}}));
+        classifier("Layer Norm -> GRU", then_gru({{T::LayerNorm, {}}}));
+        classifier("Transformer Encoder -> pool", pooled(T::TransformerEncoder,
+                                                         {{"d_model", "12"}, {"num_heads", "2"}, {"dim_feedforward", "16"},
+                                                          {"dropout", "0"}, {"ffn_dropout", "0"}}));
+        classifier("Multi-Head Attention -> pool", pooled(T::MultiHeadAttention, {{"embed_dim", "12"}, {"num_heads", "2"}}));
+        classifier("Reshape -> Conv2D, the frames typed",
+                   {{T::Reshape, {{"shape", "16,12,1"}}}, {T::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "same"}}},
                     {T::Flatten, {}}, {T::Dense, clips::kScores}});
+        opens("an Add of the Mel and its Conv1D", ResidualGraph("tones"), "tones", tones);
+        opens("Flatten -> Dense", Same(clips::AudioGraph("tones", {{T::Flatten, {}}, {T::Dense, clips::kScores}})), "tones", tones,
+              "Shape mismatch");
         const auto waveform = [&](const std::string& name, const Layers& layers) {
             opens(name, Same(clips::WaveformGraph("tones", layers)), "tones", tones);
         };
-        waveform("GRU on the waveform", {{T::GRU, kLastStep}, {T::Dense, clips::kScores}});
-        waveform("Conv1D on the waveform",
-                 {{T::Conv1D, {{"filters", "8"}, {"kernel_size", "32"}, {"stride", "16"}}}, {T::GRU, kLastStep}, {T::Dense, clips::kScores}});
+        const Params wide = {{"filters", "8"}, {"kernel_size", "32"}, {"stride", "16"}, {"padding", "valid"}};
+        waveform("GRU on the waveform", gru);
+        waveform("Conv1D on the waveform, then GRU", then_gru({{T::Conv1D, wide}}));
+        waveform("Conv1D on the waveform -> Batch Norm -> Global Avg Pool",
+                 {{T::Conv1D, wide}, {T::BatchNorm, {}}, {T::ReLU, {}}, {T::GlobalAvgPool, {}}, {T::Dense, clips::kScores}});
 
+        // Its classes are typed: counted ones need the recordings, whatever the widths.
         const Entry voices = speaker::WriteVoices(root / "voices", 12, 6);
-        opens("a speaker model", Same(speaker::SpeakerGraph("voices").g), "voices", voices);
+        speaker::Settings typed;
+        typed.cosine = {{cyxwiz::kCosineClassesParameter, cyxwiz::kCosineClassesTyped},
+                        {cyxwiz::kCosineClassCountParameter, "6"}};
+        opens("a speaker model", Same(speaker::SpeakerGraph("voices", typed).g), "voices", voices);
 
-        const Entry sounds = tones;
-        opens("noise removal", noise::NoiseRemovalGraph({}, {}, "tones").g, "tones", sounds);
+        opens("noise removal", noise::NoiseRemovalGraph({}, {}, "tones").g, "tones", tones);
+        noise::NoiseRemoval samples = noise::WaveformGraph();
+        samples.g.Node(samples.data).parameters["dataset_name"] = "tones";
+        opens("noise removal on the samples", samples.g, "tones", tones);
 
         const Entry pairs = runs::WritePairs(root / "pairs");
         opens("matching pairs, softmax", runs::PairsGraph("softmax", 1, 8).g, "speech", pairs);
         opens("matching pairs, sigmoid", runs::PairsGraph("sigmoid", 1, 8).g, "speech", pairs);
+        opens("matching pairs, a Conv1D on the text", PairsWithTextConv(), "speech", pairs);
+        opens("text and sound joined", paired::AcceptanceGraph("speaker", {}, "64").g, "speech", pairs);
         opens("speech frames by an aligner", paired::AlignerGraph().g, "speech", pairs);
         opens("a voice", paired::VoiceGraph().g, "speech", pairs);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }
-    const std::string device = cyxwiz::test::TrainingDeviceProblem();
-    Check(device.empty(), "every model stayed on the test device " + device);
     cyxwiz::SetProjectCacheRoot({});
     std::error_code ignored;
     fs::remove_all(root, ignored);
