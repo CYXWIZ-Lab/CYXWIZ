@@ -59,9 +59,9 @@ const char* PublishedDecoderName(const std::string& key) {
         {"self_attn.W_v", "self_attn.v_proj.weight"}, {"self_attn.b_v", "self_attn.v_proj.bias"},
         {"self_attn.W_o", "self_attn.o_proj.weight"}, {"self_attn.b_o", "self_attn.o_proj.bias"},
         {"norm1.gamma", "input_layernorm.weight"},    {"norm2.gamma", "post_attention_layernorm.weight"},
-        {"ffn_gate.weight", "mlp.gate_proj.weight"},  {"ffn_gate.bias", "mlp.gate_proj.bias"},
-        {"linear1.weight", "mlp.up_proj.weight"},     {"linear1.bias", "mlp.up_proj.bias"},
-        {"linear2.weight", "mlp.down_proj.weight"},   {"linear2.bias", "mlp.down_proj.bias"}};
+        {"ffn_gate.weights", "mlp.gate_proj.weight"}, {"ffn_gate.bias", "mlp.gate_proj.bias"},
+        {"linear1.weights", "mlp.up_proj.weight"},    {"linear1.bias", "mlp.up_proj.bias"},
+        {"linear2.weights", "mlp.down_proj.weight"},  {"linear2.bias", "mlp.down_proj.bias"}};
     const auto it = names.find(key);
     return it == names.end() ? nullptr : it->second;
 }

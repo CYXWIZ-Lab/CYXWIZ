@@ -32,7 +32,8 @@ void Check(bool ok, const std::string& what) {
 
 const std::filesystem::path kFixture = CYXWIZ_PUBLISHED_LM_FIXTURE;
 
-// The parameters TransformerDecoderLayer reports for this block: 16 wide, 4
+// The parameters TransformerDecoderLayer reports for this block, by its own
+// names (test_rms_norm_node.cpp matches the block itself): 16 wide, 4
 // heads, `kv_width` for keys and values, a gated feed-forward 24 wide.
 wm::LayerSlot Block(int index, size_t kv_width = 8) {
     wm::LayerSlot slot;
@@ -40,8 +41,8 @@ wm::LayerSlot Block(int index, size_t kv_width = 8) {
     slot.type = gui::NodeType::TransformerDecoder;
     slot.type_label = "Transformer Decoder";
     slot.key_prefix = "layer" + std::to_string(index + 1) + ".";
-    slot.parameters = {{"ffn_gate.weight", Shape{24, 16}}, {"linear1.weight", Shape{24, 16}},
-                       {"linear2.weight", Shape{16, 24}}, {"norm1.gamma", Shape{16}}, {"norm2.gamma", Shape{16}},
+    slot.parameters = {{"ffn_gate.weights", Shape{24, 16}}, {"linear1.weights", Shape{24, 16}},
+                       {"linear2.weights", Shape{16, 24}}, {"norm1.gamma", Shape{16}}, {"norm2.gamma", Shape{16}},
                        {"self_attn.W_k", Shape{kv_width, 16}}, {"self_attn.W_o", Shape{16, 16}},
                        {"self_attn.W_q", Shape{16, 16}}, {"self_attn.W_v", Shape{kv_width, 16}}};
     return slot;
@@ -74,8 +75,8 @@ int main() {
     // Each weight arrives where the block uses it
     const std::map<std::string, std::string> from = {
         {"self_attn.W_q", "self_attn.q_proj"}, {"self_attn.W_k", "self_attn.k_proj"}, {"self_attn.W_v", "self_attn.v_proj"},
-        {"self_attn.W_o", "self_attn.o_proj"}, {"ffn_gate.weight", "mlp.gate_proj"}, {"linear1.weight", "mlp.up_proj"},
-        {"linear2.weight", "mlp.down_proj"}, {"norm1.gamma", "input_layernorm"}, {"norm2.gamma", "post_attention_layernorm"}};
+        {"self_attn.W_o", "self_attn.o_proj"}, {"ffn_gate.weights", "mlp.gate_proj"}, {"linear1.weights", "mlp.up_proj"},
+        {"linear2.weights", "mlp.down_proj"}, {"norm1.gamma", "input_layernorm"}, {"norm2.gamma", "post_attention_layernorm"}};
     for (int block = 0; block < 2; ++block) {
         for (const auto& [key, name] : from) {
             const std::string engine = "layer" + std::to_string(block + 1) + "." + key;
