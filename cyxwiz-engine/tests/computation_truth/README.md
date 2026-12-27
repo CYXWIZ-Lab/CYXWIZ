@@ -183,9 +183,9 @@ writes), so the export is tested too:
 - `matching_pairs_softmax` and `matching_pairs_sigmoid`: two encoders that learn
   matching pairs (TOFIX222), a model for each form of the loss, 20 steps held
   to 1e-4 and the first step to 1e-5 (each gradient to 1e-4 of its largest).
-  AdamW decays every weight but the learned scale and bias. Texts repeat in a
-  batch, and the last batch is smaller: one row in the Softmax model, three in
-  the Sigmoid model. The Sigmoid model starts at a scale of 99, so the scale
+  AdamW decays every weight but the learned scale and bias. Texts repeat in the
+  first and the last batches, and the last is smaller: one row in the Softmax
+  model, three in the Sigmoid model, which starts at a scale of 99, so the scale
   reaches 100 and is held there. The generator holds the export in float64
   against torch's own modules, the scores taken a pair at a time.
 

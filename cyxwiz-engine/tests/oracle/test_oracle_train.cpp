@@ -1284,11 +1284,15 @@ json SpeechPartsSpec(const std::string& name, const cyxwiz::test::paired_graph::
             std::string(sigmoid ? "Sigmoid, from a scale of 99 and a bias of -100: the scale is held at 100"
                                 : "Softmax, from a scale of 14.29") +
             ") -> Matching Pairs Loss, the rows with the same text left out; AdamW, weight decay 0.01 on every weight but "
-            "the layer's own; batches of 8, three rows of the first with one text, the last of " +
+            "the layer's own; batches of 8, texts that repeat in the first and in the last ones, the last of " +
             std::string(sigmoid ? "3 rows" : "1 row") + "; 20 steps";
         spec["task"] = "matching_pairs";
         spec["batch_size"] = 8;
         spec["rows"] = 19 * 8 + (sigmoid ? 3 : 1);
+        // In the first batches and in the last ones: the Sigmoid model's bias keeps
+        // every wrong pair far below 0 at first, and one more costs nothing there.
+        json repeated = json::array({{3, 0}, {6, 0}, {21, 17}, {131, 128}, {140, 136}, {147, 144}});
+        if (sigmoid) repeated.push_back({154, 152});
         // The limits of the models beside these, held on the CPU, CUDA and
         // OpenCL (GTX 1050 Ti) when they were written. The first step: at most
         // 2e-6 in the Softmax model and 8e-6 in the Sigmoid model, whose numbers
@@ -1299,7 +1303,7 @@ json SpeechPartsSpec(const std::string& name, const cyxwiz::test::paired_graph::
         spec["step_one"] = {{"tolerance", 1e-5}, {"gradient_tolerance", 1e-4}};
         spec["speech_parts"] = {{"data_seed", 0},
                                 {"text", {{"ids", 12}, {"steps", 5}}},
-                                {"repeated_texts", json::array({{3, 0}, {6, 0}, {21, 17}})},
+                                {"repeated_texts", repeated},
                                 {"durations_top", 2},
                                 {"audio", {{"bins", 12}, {"scale", 1.0}, {"noise", 0.3}}},
                                 {"pairs", {{"form", sigmoid ? "sigmoid" : "softmax"}, {"steps_at_100", sigmoid ? 10 : 0}}},

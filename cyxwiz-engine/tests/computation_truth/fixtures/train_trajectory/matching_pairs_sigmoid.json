@@ -59,6 +59,22 @@
       [
         21,
         17
+      ],
+      [
+        131,
+        128
+      ],
+      [
+        140,
+        136
+      ],
+      [
+        147,
+        144
+      ],
+      [
+        154,
+        152
       ]
     ],
     "text": {
@@ -71,7 +87,7 @@
     "tolerance": 1e-05
   },
   "steps": 20,
-  "summary": "two encoders that learn matching pairs on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> Embedding 24 x 8 -> GRU 8 over each row's own characters -> Dense 6; the recording's 12 Mel bands -> GRU 8 over its own frames -> Dense 6; Paired Embeddings (Sigmoid, from a scale of 99 and a bias of -100: the scale is held at 100) -> Matching Pairs Loss, the rows with the same text left out; AdamW, weight decay 0.01 on every weight but the layer's own; batches of 8, three rows of the first with one text, the last of 3 rows; 20 steps",
+  "summary": "two encoders that learn matching pairs on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> Embedding 24 x 8 -> GRU 8 over each row's own characters -> Dense 6; the recording's 12 Mel bands -> GRU 8 over its own frames -> Dense 6; Paired Embeddings (Sigmoid, from a scale of 99 and a bias of -100: the scale is held at 100) -> Matching Pairs Loss, the rows with the same text left out; AdamW, weight decay 0.01 on every weight but the layer's own; batches of 8, texts that repeat in the first and in the last ones, the last of 3 rows; 20 steps",
   "task": "matching_pairs",
   "tolerance": {
     "atol": 0.0001,
