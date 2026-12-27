@@ -42,7 +42,7 @@ Transform the input table with one read-only SQL SELECT.
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| query | `query` | Text | `SELECT * FROM input` |   | The run | Read-only SELECT over the input table. In a graph with a Data Split a query that lists its columns must list __partition__ too (SELECT * has it): it holds each row's Train, Validation or Test mark, and without it the steps after this one learn from every row. |
+| query | `query` | Text | `SELECT * FROM input` |   | The run | Read-only SELECT over the input table. In a graph with a Data Split a query that lists its columns must list \_\_partition\_\_ too (SELECT \* has it): it holds each row's Train, Validation or Test mark, and without it the steps after this one learn from every row. |
 | input_alias | `input_alias` | Text | `input` |   | The run | Table name for the input inside the query. |
 | input_aliases | `input_aliases` | Text | (empty) |   | The run | Several inputs: comma-separated table names, one input pin each (e.g. chapters, manifest) |
 | sql_contract_version | `sql_contract_version` | Fixed (set by the Engine) | `1` |   | The run | SQL step contract version (set by the engine) |

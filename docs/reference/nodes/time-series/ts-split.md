@@ -34,7 +34,7 @@ Chronological split.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Partitioned** | Dataset | Yes | 1 | Input table plus __partition__ split column |
+| **Partitioned** | Dataset | Yes | 1 | Input table plus \_\_partition\_\_ split column |
 
 ## Settings
 
