@@ -554,6 +554,18 @@ from the definition (`fixtures/pair_verification_numpy.json`,
 scores, classes apart and reversed, one pair, a zero row, and 4096 rows (8.4 M
 pairs).
 
+`test_oracle_row_search` (ctest `oracle_oracle_row_search_<device>`) checks
+`SearchRows` (`core/metric_learning_metrics.h`): for each row, where the best of
+its right answers stands among all candidates, by dot product and by distance,
+against a NumPy search that sorts one row's float64 scores at a time and walks down
+the list (`fixtures/row_search_numpy.json`,
+`reference/generate_row_search_fixtures.py`). The results are counts, and they must
+be equal: repeated items, equal scores, the same numbers in every row, fewer
+candidates than k, rows without an answer, a row left out of its own search, a row
+and a candidate with a NaN, and 3000 rows against 3000 (9 M scores). The generator
+refuses a case where a hit would hang on a float32's rounding. Blocks of any size
+give the same counts, and Retrieval Metrics, which reads the search, gives them too.
+
 The fixtures of the mask, the sound losses, the speaker layers and the matching pairs record how far
 torch's own float32 result is from its float64 one, and a case may be ten times
 that off. It is widest for the STFT loss's gradient (6e-4): the logarithm divides
@@ -619,8 +631,9 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_layer_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_matching_pairs_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_pair_verification_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_row_search_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_graph_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json matching_pairs_pytorch.json pair_verification_numpy.json speaker_graph_pytorch.json
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json matching_pairs_pytorch.json pair_verification_numpy.json row_search_numpy.json speaker_graph_pytorch.json
 ```
 
 `generate_audio_measures_fixtures.py` needs librosa: a venv of its own with

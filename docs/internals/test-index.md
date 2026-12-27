@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 559 | 418 |
+| Engine tests | 560 | 419 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -102,6 +102,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_oracle_matching_pairs` | Two encoders that learn matching pairs. | yes |
 | `test_oracle_pair_verification` | Every pair of rows compared. | yes |
 | `test_oracle_resume` | The resume oracle: a run resumed from a checkpoint is the run that was never stopped. | yes |
+| `test_oracle_row_search` | The best right answer of each row. | yes |
 | `test_oracle_sound_losses` | The losses that compare sounds (cyxwiz/losses/audio.h: SISDRLoss, MultiResolutionStftLoss, DefaultStftResolutions), alone and behind Apply Mask, against PyTorch. | yes |
 | `test_oracle_speaker_layers` | The layers and the loss of a speaker model. | yes |
 | `test_oracle_train` | Level 2 of the oracle harness. | yes |

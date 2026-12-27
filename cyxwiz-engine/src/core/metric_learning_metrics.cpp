@@ -66,7 +66,11 @@ namespace {
 
 constexpr const char* kPairMetricOperation = "MetricLearning::PairDistance";
 constexpr const char* kRetrievalMetricOperation = "MetricLearning::Retrieval";
+constexpr const char* kRowSearchOperation = "MetricLearning::RowSearch";
 constexpr const char* kPairVerificationOperation = "MetricLearning::PairVerification";
+
+// Counts are read back as float32, exact up to here.
+constexpr size_t kMostSearchRows = size_t{1} << 24;
 
 // Verification: with more rows than this the products of two pair counts below
 // would not fit 64 bits.
@@ -129,9 +133,9 @@ EmbeddingShape ValidateRetrievalInputs(const Tensor& embeddings,
     if (k == 0) {
         throw std::invalid_argument("retrieval k must be non-zero");
     }
-    if (batch > std::numeric_limits<unsigned>::max()) {
-        throw std::invalid_argument(
-            "retrieval metrics take at most 2^32 - 1 embeddings");
+    if (batch > kMostSearchRows) {
+        throw std::invalid_argument("retrieval metrics take at most " +
+                                    std::to_string(kMostSearchRows) + " embeddings");
     }
     if (!TensorIsBatchVector(class_ids, batch)) {
         throw std::invalid_argument(
@@ -260,95 +264,104 @@ PairMetricResult ComputePairArrayFire(const Tensor& embedding_a,
     return result;
 }
 
-RetrievalMetricResult ComputeRetrievalArrayFire(const Tensor& embeddings,
-                                                const Tensor& class_ids,
-                                                size_t k,
-                                                EmbeddingShape shape) {
-    ValidateExactClassIds(class_ids, "retrieval class IDs",
-                          "MetricLearning::Retrieval::ClassIdValidation");
-    const unsigned count = static_cast<unsigned>(shape.batch);
-    const af::array matrix = EmbeddingMatrix(embeddings, shape);
-    const af::array squared_norms = af::sum(matrix * matrix, 1);
-    af::array squared_distances =
-        af::tile(squared_norms, 1U, count) +
-        af::tile(af::transpose(squared_norms), count, 1U) -
-        2.0f * cyxwiz::DeviceMatMul(matrix, matrix, AF_MAT_NONE, AF_MAT_TRANS);
-    squared_distances = af::max(squared_distances, 0.0f);
+// Where the best right answer of each row ranks (RowSearchResult), [rows] f32; 0
+// for a row without one. `rows` and `candidates` [n, D] and [m, D] f32, the item
+// numbers [n] and [m] of one type.
+af::array BestRanks(const af::array& rows, const af::array& candidates, const af::array& row_items,
+                    const af::array& candidate_items, const RowSearchSettings& settings) {
+    const dim_t n = rows.dims(0), m = candidates.dims(0);
+    const unsigned width = static_cast<unsigned>(m);
+    const bool distance = settings.score == SearchScore::Distance;
+    constexpr double kNoScore = -std::numeric_limits<double>::infinity();
+    const af::array numbers = af::range(af::dim4(1, m), 1, u32);
+    const af::array items_across = af::transpose(candidate_items);
+    af::array row_squares, squares_across;
+    if (distance) {
+        row_squares = af::sum(rows * rows, 1);
+        squares_across = af::transpose(af::sum(candidates * candidates, 1));
+    }
+    af::array ranks = af::constant(0.0f, n, f32);
+    const dim_t block = std::max<dim_t>(1, static_cast<dim_t>(settings.block_scores) / m);
+    for (dim_t first = 0; first < n; first += block) {
+        const dim_t end = std::min(first + block, n);
+        const unsigned height = static_cast<unsigned>(end - first);
+        const af::seq own(static_cast<double>(first), static_cast<double>(end - 1));
+        af::array own_rows = rows;
+        if (end - first < n) own_rows = rows(own, af::span);
+        af::array score = DeviceMatMulNT(own_rows, candidates);
+        if (distance) {
+            const af::array squared =
+                af::tile(row_squares(own), 1, width) + af::tile(squares_across, height) - 2.0f * score;
+            // Rounding can put it just below 0. Selected, not bounded: a bound
+            // makes a number of a NaN on some devices.
+            score = -af::select(squared < 0.0f, 0.0, squared);
+        }
+        score.eval();
+        const af::array number = af::tile(numbers, height);
+        af::array counted = !af::isNaN(score);
+        if (settings.leave_out_self) {
+            const af::array self = af::range(af::dim4(height), 0, u32) + static_cast<unsigned>(first);
+            counted = counted && number != af::tile(self, 1, width);
+        }
+        const af::array right =
+            counted && af::tile(row_items(own), 1, width) == af::tile(items_across, height);
+        const af::array best = af::tile(af::max(af::select(right, score, kNoScore), 1), 1, width);
+        // The lowest candidate number among the right answers at that score:
+        // af::max's own index need not be that one.
+        const af::array best_number =
+            af::tile(af::min(af::select(right && score == best, number, static_cast<double>(m)), 1), 1, width);
+        const af::array ahead = counted && (score > best || (score == best && number < best_number));
+        ranks(own) = (af::sum(ahead.as(f32), 1) + 1.0f) * af::anyTrue(right, 1).as(f32);
+    }
+    return ranks;
+}
 
-    const dim_t dimension = static_cast<dim_t>(shape.batch);
-    const af::array identity = af::identity(dimension, dimension, f32);
-    const af::array infinity = af::constant(
-        std::numeric_limits<float>::infinity(), dimension, dimension, f32);
-    squared_distances =
-        af::select(identity > 0.0f, infinity, squared_distances);
-
-    const af::array classes = af::flat(class_ids.GetSemanticArray()).as(s64);
-    const af::array query_classes =
-        af::tile(af::moddims(classes, dimension, 1), 1U, count);
-    const af::array candidate_classes =
-        af::tile(af::moddims(classes, 1, dimension), count, 1U);
-    const af::array relevant = ((query_classes == candidate_classes).as(u8) *
-                                (identity == 0.0f).as(u8)) > 0;
-    const af::array masked_distances =
-        af::select(relevant, squared_distances, infinity);
-
-    const af::array nearest_relevant_distance = af::min(masked_distances, 1);
-    const af::array candidate_indices =
-        af::iota(af::dim4(1, dimension), af::dim4(1), u32);
-    const af::array candidate_index_grid =
-        af::tile(candidate_indices, count, 1U);
-    const af::array nearest_distance_grid =
-        af::tile(nearest_relevant_distance, 1U, count);
-    // The first relevant candidate in the native order (distance, then
-    // index) is the lowest index among the relevant ones at the nearest
-    // distance; af::min's index for tied values need not be that one.
-    const af::array nearest_relevant_index = af::min(
-        af::select(relevant && masked_distances == nearest_distance_grid,
-                   candidate_index_grid,
-                   af::constant(static_cast<unsigned>(dimension), dimension,
-                                dimension, u32)),
-        1);
-    const af::array nearest_index_grid =
-        af::tile(nearest_relevant_index, 1U, count);
-    // Only other-class candidates can come before the first relevant one.
-    const af::array precedes_relevant =
-        (!relevant) &&
-        ((squared_distances < nearest_distance_grid) ||
-         ((squared_distances == nearest_distance_grid) &&
-          (candidate_index_grid < nearest_index_grid)));
-    const af::array first_relevant_rank =
-        af::sum(precedes_relevant.as(f32), 1) + 1.0f;
-    const af::array has_relevant = af::sum(relevant.as(u32), 1) > 0;
-    const size_t effective_k = std::min(k, shape.batch - 1);
-    const af::array recall_hit =
-        (has_relevant.as(u8) *
-         (first_relevant_rank <= static_cast<float>(effective_k)).as(u8)) > 0;
-    const af::array nearest_match =
-        (has_relevant.as(u8) * (first_relevant_rank == 1.0f).as(u8)) > 0;
-    const af::array reciprocal_rank =
-        af::select(has_relevant, 1.0f / first_relevant_rank,
-                   af::constant(0.0f, first_relevant_rank.dims()));
-    af::array aggregates =
-        af::join(0, af::sum(recall_hit.as(f32)), af::sum(reciprocal_rank),
-                 af::sum(nearest_match.as(f32)));
-    aggregates.eval();
-
-    float values[3] = {};
-    MaterializeArrayFireToHost(
-        aggregates, values, ArrayFireHostSyncCategory::MetricScalarReadback,
-        kRetrievalMetricOperation, "arrayfire_aggregate_vector",
-        "bounded_metric_readback",
-        "recall_hits,reciprocal_rank_sum,nearest_match_sum");
-
-    const double denominator = static_cast<double>(shape.batch);
-    RetrievalMetricResult result;
-    result.query_count = shape.batch;
-    result.k = effective_k;
-    result.recall_at_k = static_cast<double>(values[0]) / denominator;
-    result.mean_reciprocal_rank = static_cast<double>(values[1]) / denominator;
-    result.nearest_neighbor_class_agreement =
-        static_cast<double>(values[2]) / denominator;
+// `operation` names the caller in the record of what is read from the device.
+RowSearchResult SearchOnDevice(const af::array& rows, const af::array& candidates, const af::array& row_items,
+                               const af::array& candidate_items, const RowSearchSettings& settings,
+                               const char* operation) {
+    const af::array ranks = BestRanks(rows, candidates, row_items, candidate_items, settings);
+    const af::array has_answer = ranks > 0.0f;
+    af::array totals = af::sum(af::select(has_answer, 1.0f / ranks, 0.0));
+    for (const size_t k : settings.ks) {
+        totals = af::join(0, totals, af::sum((has_answer && ranks <= static_cast<float>(k)).as(f32)));
+    }
+    totals.eval();
+    std::vector<float> values(settings.ks.size() + 1);
+    MaterializeArrayFireToHost(totals, values.data(), ArrayFireHostSyncCategory::MetricScalarReadback, operation,
+                               "arrayfire_aggregate_vector", "bounded_metric_readback",
+                               "reciprocal_rank_sum,rows_found_at_each_k");
+    RowSearchResult result;
+    result.rows = static_cast<size_t>(rows.dims(0));
+    result.reciprocal_rank_sum = values[0];
+    for (size_t i = 1; i < values.size(); ++i) result.found.push_back(static_cast<size_t>(std::llround(values[i])));
     return result;
+}
+
+void ValidateSearchInputs(const Tensor& rows, const Tensor& candidates, const Tensor& row_items,
+                          const Tensor& candidate_items, const RowSearchSettings& settings) {
+    if (rows.GetDataType() != DataType::Float32 || candidates.GetDataType() != DataType::Float32) {
+        throw std::invalid_argument("a row search takes Float32 rows and candidates");
+    }
+    if (FlattenedEmbeddingDim(rows) != FlattenedEmbeddingDim(candidates)) {
+        throw std::invalid_argument("a row search needs as many numbers in a row as in a candidate");
+    }
+    const size_t row_count = rows.Shape()[0], candidate_count = candidates.Shape()[0];
+    if (row_count > kMostSearchRows || candidate_count > kMostSearchRows) {
+        throw std::invalid_argument("a row search takes at most " + std::to_string(kMostSearchRows) + " rows");
+    }
+    if (settings.leave_out_self && row_count != candidate_count) {
+        throw std::invalid_argument("a row search that leaves the row itself out needs its rows as the candidates");
+    }
+    const DataType type = row_items.GetDataType();
+    if (type != candidate_items.GetDataType() || (type != DataType::Int64 && type != DataType::Int32) ||
+        !TensorIsBatchVector(row_items, row_count) || !TensorIsBatchVector(candidate_items, candidate_count)) {
+        throw std::invalid_argument("a row search takes item numbers of one type, Int64 or Int32, one for each row "
+                                    "and one for each candidate");
+    }
+    if (settings.ks.empty() || std::find(settings.ks.begin(), settings.ks.end(), size_t{0}) != settings.ks.end()) {
+        throw std::invalid_argument("a row search needs one k or more, none of them 0");
+    }
 }
 
 EmbeddingShape ValidateVerificationInputs(const Tensor& embeddings, const Tensor& class_ids) {
@@ -534,8 +547,34 @@ RetrievalMetricResult ComputeRetrievalMetrics(const Tensor& embeddings,
                                               size_t k) {
     const EmbeddingShape shape =
         ValidateRetrievalInputs(embeddings, class_ids, k);
-    return OnDevice(kRetrievalMetricOperation, [&] {
-        return ComputeRetrievalArrayFire(embeddings, class_ids, k, shape);
+    // A row's own class among its nearest other rows, at k and at 1.
+    const RowSearchSettings settings{SearchScore::Distance, true, {std::min(k, shape.batch - 1), 1}};
+    const RowSearchResult search = OnDevice(kRetrievalMetricOperation, [&] {
+        ValidateExactClassIds(class_ids, "retrieval class IDs",
+                              "MetricLearning::Retrieval::ClassIdValidation");
+        const af::array matrix = EmbeddingMatrix(embeddings, shape);
+        const af::array classes = af::flat(class_ids.GetSemanticArray()).as(s64);
+        return SearchOnDevice(matrix, matrix, classes, classes, settings, kRetrievalMetricOperation);
+    });
+    const double rows = static_cast<double>(shape.batch);
+    RetrievalMetricResult result;
+    result.query_count = shape.batch;
+    result.k = settings.ks[0];
+    result.recall_at_k = static_cast<double>(search.found[0]) / rows;
+    result.mean_reciprocal_rank = search.reciprocal_rank_sum / rows;
+    result.nearest_neighbor_class_agreement = static_cast<double>(search.found[1]) / rows;
+    return result;
+}
+
+RowSearchResult SearchRows(const Tensor& rows, const Tensor& candidates, const Tensor& row_items,
+                           const Tensor& candidate_items, const RowSearchSettings& settings) {
+    ValidateSearchInputs(rows, candidates, row_items, candidate_items, settings);
+    return OnDevice(kRowSearchOperation, [&] {
+        const auto matrix = [](const Tensor& t) {
+            return EmbeddingMatrix(t, {t.Shape()[0], FlattenedEmbeddingDim(t)});
+        };
+        return SearchOnDevice(matrix(rows), matrix(candidates), af::flat(row_items.GetSemanticArray()),
+                              af::flat(candidate_items.GetSemanticArray()), settings, kRowSearchOperation);
     });
 }
 

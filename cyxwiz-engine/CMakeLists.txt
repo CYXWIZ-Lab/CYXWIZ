@@ -9365,6 +9365,23 @@ if(WIN32)
 endif()
 set_target_properties(test_oracle_pair_verification PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: the best right answer of each row (TOFIX222) =====
+# SearchRows (core/metric_learning_metrics.h), which Retrieval Metrics and the
+# recall of matching pairs read: fixtures/row_search_numpy.json
+# (reference/generate_row_search_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_row_search
+    tests/oracle/test_oracle_row_search.cpp
+)
+target_include_directories(test_oracle_row_search PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_oracle_row_search PRIVATE
+    cyxwiz-training-core nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_row_search PRIVATE
+    CYXWIZ_ROW_SEARCH_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/row_search_numpy.json")
+if(WIN32)
+    target_compile_definitions(test_oracle_row_search PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_oracle_row_search PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Oracle: the pitch of speech (TOFIX251 251.20b) =====
 # audio::MeasurePitch (cyxwiz/audio_dsp.h) against the paper's sums in float64,
 # fixtures/audio_pitch_reference.json (reference/generate_audio_pitch_fixtures.py),
@@ -10716,6 +10733,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_speaker_layers
     test_oracle_matching_pairs
     test_oracle_pair_verification
+    test_oracle_row_search
     test_oracle_audio_pitch
     test_oracle_audio_pitch_digits
     test_computation_truth_batchnorm1d
