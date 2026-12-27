@@ -1,4 +1,4 @@
-// processor.h - this machine's processor: its name, its threads, and how many
+// processor.h - this machine's processor: its name, its cores and threads, and how many
 // of them the node may use.
 #pragma once
 
@@ -8,6 +8,7 @@ namespace cyxwiz::servernode::core {
 
 std::string ProcessorName();  // "Intel(R) Core(TM) i5-1135G7 CPU @ 2.40GHz"
 int ProcessorThreads();       // all of the machine's, also while the node uses fewer
+int ProcessorCores();         // each runs one thread or two; what the system does not say counts as one per thread
 
 // Whether this system can keep a program to some of the threads. macOS cannot.
 bool CanLimitThreads();

@@ -37,6 +37,11 @@ struct NodeMemory {
     bool takes_part = false;
     std::int64_t paused_since = 0;  // by its owner, who still lends it (Unix time); 0: not
     std::vector<ChosenDevice> devices;  // in the order the owner sees them
+    // This machine in its owner's account, at the accounts service
+    std::string machine_id;
+    std::string machine_key;      // renews the sign-in; empty: not registered there
+    std::string machine_account;  // whose machine it is there, as the sign-in names them
+    std::string signed_out;       // why the service ended the sign-in, in its words; empty: it did not
     bool operator==(const NodeMemory&) const = default;
 };
 

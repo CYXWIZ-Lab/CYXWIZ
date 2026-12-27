@@ -81,7 +81,9 @@ Without a desktop, use the commands in place of steps 3 to 5; see
 ```
 
 You do this once. The node remembers its sign-in and what you lend: after a
-restart it goes online by itself, also without the GUI. **Disconnect** on the
+restart it goes online by itself, also without the GUI and after weeks off.
+[How long a sign-in lasts](sign-in.md#how-long-a-sign-in-lasts) names what ends
+it. **Disconnect** on the
 **Allocation** page takes it out until you press **Apply** again. To use the
 machine yourself for a while, `cyxwiz-node pause` keeps new jobs out and
 `cyxwiz-node resume` lets them in again.
@@ -150,10 +152,10 @@ and in the header of the terminal interface. Hover it in the window (or open
 | Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
 | Paused by you | You paused it: nobody can reserve it, and it stays yours to resume | `cyxwiz-node resume` when others may use it again |
 | Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; it takes some minutes |
-| Offline | The central server does not answer, with the time since when | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet |
+| Offline | The central server does not answer, with the time since when; or the sign-in is due for renewal and the sign-in service does not answer | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet |
 | Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices with `cyxwiz-node check-devices`, change the setting, or sign in with the account the machine belongs to |
 | Not set up | Signed in, and the machine is not offered to others: nothing lent yet, or **Disconnect** was pressed | Choose what you lend, then **Apply** |
-| Signed out | Nobody signed in, or the sign-in ran out | Sign in |
+| Signed out | Nobody signed in, or the sign-in ended, with the reason: the machine was removed from its account on the website, the password was changed, or the account is suspended | [Sign in](sign-in.md) |
 
 "Online" is the server's last answer, at most 10 seconds old. While the server
 is away the log says so once, and then once an hour.

@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-27
 related:
   - run-a-server-node.md
   - settings.md
@@ -58,7 +58,8 @@ it.
 | Can't reach the CyxWiz service at `host:port` | No connection, or a timeout | Try again, or **Change** the server |
 | That password doesn't match this email | The service refused the password | Try again, or reset it on the website; a "Caps Lock is on" hint shows when it is |
 | No account with that email | The service knows no such user | Check the spelling, or create an account (link in the message) |
-| Your sign-in expired | The saved session was no longer accepted, at start or while running | Sign in again; running jobs are not affected |
+| Your sign-in expired | The GUI's saved session was no longer accepted when it opened | Sign in again; the node and its jobs are not affected |
+| This node is signed out | The node itself lost its sign-in, with the reason. See [How long a sign-in lasts](#how-long-a-sign-in-lasts) | Sign in again |
 | The CyxWiz service had a problem | The service failed (HTTP 5xx) | Try again in a moment |
 | This account is suspended / Too many sign-in attempts | The service said so | Contact support, or wait a minute |
 
@@ -78,30 +79,63 @@ same server after it restarts. **Settings > Network** edits the same address.
 ## After you sign in
 
 A card shows the steps: **Signed in** (your email; the session is renewed in
-the background), **Registering this machine** (listing its devices with your
-account), **Choose what to lend**. Once the machine is registered the card
-closes after a few seconds and, when the registration happened in this
-session, the **Allocation** page opens so you can pick devices, memory and
-cores and press **Apply** to go live.
+the background), **Registering this machine** (the node puts it on your
+account's list), **Choose what to lend**. Once your account lists the machine
+the card closes after a few seconds and, when the node lends nothing yet, the
+**Allocation** page opens so you can pick devices, memory and cores and press
+**Apply** to go live.
 
 If registering fails, the card says why ("The CyxWiz service didn't accept
-it: …" or "couldn't be reached") with **Try again** and **Continue to the
-dashboard**. You stay signed in; the node tries again every minute while it
-runs.
+it: …", "couldn't be reached", or that the server node doesn't answer) with
+**Continue to the dashboard**. You stay signed in; the node tries again every
+half minute while it runs.
+
+## Your machines on the website
+
+**Devices** in your account on the website lists every machine whose node you
+signed in. The node keeps its entry right by itself, also without the GUI:
+
+| On the page | What it says |
+| --- | --- |
+| Name and ID | The name from **Settings** (`node.name`), or the computer's own, and the ID the central server knows it by |
+| Online or offline | Whether others can reserve it now. A node that is paused, checks its devices, trains in a group or lends nothing shows as offline, and so does one that was not heard of for a minute |
+| What it has | The system, the memory, and how many graphics cards and processors |
+| What it lends | Each device you lend, with how much of its memory or its threads |
+| Version, last seen | The node's version, and when it was last heard of |
+
+**Remove Machine**, in the entry's menu, takes the machine off your account and
+signs its node out: within a minute when it runs, else when it starts. The node
+leaves the network, and says "This machine was removed from its account". Use
+it for a machine you gave away or lost. To use the machine again, sign in on
+it: it goes online with what it lent before.
 
 ## How long a sign-in lasts
 
-The GUI hands your sign-in to the daemon each time you sign in, and again
-when you press **Apply**. The daemon keeps its own copy, also over a restart.
-Sign-ins last 24 hours. The daemon renews its copy at the sign-in service
-when half of that has passed, so a node can run for months, and a machine
-that is off for less than 12 hours still finds a sign-in that counts.
+You sign in on a machine once. With its entry in your account the node gets a
+key of its own, and renews its sign-in with it: a node can run for months, and
+one that was off for weeks goes online by itself when it starts. It stays
+signed in until
 
-If renewal fails after the sign-in has expired, the node is offline: its log
-says so once, and the GUI asks you to sign in. Sign in again and the node is
-back online at once. You do not need to restart it or press **Apply** again.
-A machine that was off until its sign-in ran out behaves the same: it says
-"Signed out" after the start, and goes online when you sign in.
+- you sign it out,
+- you remove the machine on the website,
+- you change your account's password, or
+- the account is suspended.
+
+After the last three the sign-in service refuses the node. The node then leaves
+the network and is signed out; its state says why, also after a restart. Sign
+in again and it is back online at once with what it lent. You do not need to
+restart it or press **Apply** again. A removed machine notices within a minute;
+a changed password at the next renewal, within 12 hours.
+
+A sign-in service that does not answer is no reason to sign out. The node goes
+on with the sign-in it has, which counts for 24 hours, and is renewed when half
+of that has passed. When it runs out before the service answers, the node is
+"Offline", says so, and goes back online by itself.
+
+The GUI hands your sign-in to the daemon when you sign in, and again when you
+press **Apply**. It keeps a session of its own, which it does not renew by
+itself: opened more than 24 hours after you signed in, it asks for your password
+again. The node goes on meanwhile.
 
 A node that works for one account stays with it when somebody else signs in
 to the GUI. A node that waits for a sign-in, or that the central server
@@ -114,21 +148,26 @@ and press **Apply** to bring the node back.
 ## Sign out
 
 **Account > Sign Out** signs out both the GUI and the node: the node leaves the
-network, and forgets the sign-in. What you chose to lend stays chosen, and
-counts again when you sign in and press **Apply**. Sign out while the node
-runs: a node that is stopped keeps its sign-in, and goes online with it at the
-next start.
+network, forgets the sign-in, and takes the machine off your account's
+**Devices** page. When the sign-in service does not answer at that moment, the
+node does the last part later by itself, also after a restart. What you chose
+to lend stays chosen, and counts again when you sign in and press **Apply**.
+Sign out while the node runs: a node that is stopped keeps its sign-in, and goes
+online with it at the next start. To sign out a machine you cannot reach, remove
+it on the website.
 
-A job that trains on the machine goes on when you sign out, but the node can
-no longer tell the central server how it ended. Let it finish first, if you
-can.
+A job that trains on the machine goes on when you sign out or remove the
+machine, but the node can no longer tell the central server how it ended. Let
+it finish first, if you can.
 
 ## Where it is kept
 
-- The session (sign-in, node registration, remembered email):
+- The GUI's session (sign-in, remembered email):
   `%APPDATA%\CyxWiz\server-node\auth.json` on Windows.
-- The node's own sign-in: `node.json` in the same folder. See
-  [Where else the node keeps things](settings.md#where-else-the-node-keeps-things).
+- The node's own sign-in and the machine's key: `node.json` in the same folder.
+  See [Where else the node keeps things](settings.md#where-else-the-node-keeps-things).
+  Only you can read the file; who has it can act as your node. Removing the
+  machine on the website makes the key useless.
 - The sign-in service address: `network.cyxwiz_server`, else
   `network.auth_api_url`, in the node config. See
   [Server node settings](settings.md).

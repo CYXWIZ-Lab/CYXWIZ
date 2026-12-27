@@ -1,7 +1,7 @@
 // daemon_service.cpp - gRPC service implementation for daemon management
 #include "ipc/daemon_service.h"
 #include "core/grpc_listen.h"
-#include "auth/token_refresh.h"
+#include "auth/account_service.h"
 #include "core/node_devices.h"
 #include "core/node_jobs.h"
 #include "core/node_memory.h"
@@ -9,6 +9,7 @@
 #include "core/sign_in_presentation.h"
 #include "device_check.h"
 #include "ipc/job_messages.h"
+#include "machine_account.h"
 
 // Generated protobuf/gRPC headers
 #include <daemon.grpc.pb.h>
@@ -146,6 +147,10 @@ grpc::Status DaemonServiceImpl::GetStatus(
                                                           : ConnectionStatus::CONNECTION_STATUS_CONNECTING);
 
     if (node_client_) response->set_central_server(node_client_->ServerAddress());
+    if (machine_account_) {
+        response->set_machine_known(machine_account_->Known());
+        response->set_machine_problem(machine_account_->Problem());
+    }
     const auto status = Status();
     auto* node = response->mutable_node();
     // The message's states are these, after "unspecified"
@@ -527,7 +532,7 @@ grpc::Status DaemonServiceImpl::SignIn(
     }
     std::string token = request->jwt_token();
     if (token.empty()) {
-        const auto answer = auth::SignInWithApi(node_client_->AuthApiUrl(), request->email(), request->password());
+        const auto answer = auth::SignInWithPassword(node_client_->AuthApiUrl(), request->email(), request->password());
         if (answer.token.empty()) {
             // The words of the window's sign-in card
             core::SignInInputs in;
@@ -544,7 +549,7 @@ grpc::Status DaemonServiceImpl::SignIn(
     }
     std::lock_guard<std::mutex> lock(account_mutex_);
     response->set_success(node_client_->SignIn(token));
-    if (!response->success()) response->set_error_message("This node is registered to another account");
+    if (!response->success()) response->set_error_message("This node is registered to another account. Sign it out first, or sign in with that one.");
     return grpc::Status::OK;
 }
 

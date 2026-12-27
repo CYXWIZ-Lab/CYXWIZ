@@ -27,7 +27,11 @@ nlohmann::json ToJson(const NodeMemory& memory) {
             {"sign_in", memory.sign_in},
             {"takes_part", memory.takes_part},
             {"paused_since", memory.paused_since},
-            {"devices", std::move(devices)}};
+            {"devices", std::move(devices)},
+            {"machine_id", memory.machine_id},
+            {"machine_key", memory.machine_key},
+            {"machine_account", memory.machine_account},
+            {"signed_out", memory.signed_out}};
 }
 
 NodeMemory FromJson(const nlohmann::json& json) {
@@ -49,6 +53,10 @@ NodeMemory FromJson(const nlohmann::json& json) {
         device.priority = item.value("priority", 0);
         memory.devices.push_back(std::move(device));
     }
+    memory.machine_id = json.value("machine_id", "");
+    memory.machine_key = json.value("machine_key", "");
+    memory.machine_account = json.value("machine_account", "");
+    memory.signed_out = json.value("signed_out", "");
     return memory;
 }
 
@@ -71,7 +79,7 @@ NodeMemory NodeMemoryFile::Load(const std::string& server) {
             spdlog::info("This node belonged to {}; it starts anew at {}", memory_.server, server);
         }
         if (!memory_.server.empty()) ++changes_;
-        memory_ = {server, {}, {}, false, 0, std::move(memory_.devices)};
+        memory_ = {server, {}, {}, false, 0, std::move(memory_.devices), {}, {}, {}, {}};
     }
     return memory_;
 }

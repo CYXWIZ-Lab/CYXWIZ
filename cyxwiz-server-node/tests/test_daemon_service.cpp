@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
@@ -24,6 +25,7 @@
 #include "ipc/daemon_service.h"
 #include "device_check.h"
 #include "job_limits.h"
+#include "machine_account.h"
 #include "node_client.h"
 
 #include <daemon.grpc.pb.h>
@@ -127,6 +129,17 @@ struct Daemon {
     }
 };
 
+std::string Token(const std::string& owner = "ada") {
+    static int serial = 0;
+    const auto now = std::chrono::system_clock::now();
+    return jwt::create<jwt::traits::nlohmann_json>()
+        .set_subject(owner)
+        .set_id(std::to_string(++serial))
+        .set_issued_at(now)
+        .set_expires_at(now + std::chrono::hours(24))
+        .sign(jwt::algorithm::hs256{"a test secret"});
+}
+
 // A central server that takes every node
 struct Central final : cyxwiz::protocol::NodeService::Service {
     int port = 0;
@@ -219,7 +232,7 @@ TEST_CASE("A node takes part also while its server is away", "[daemon_service]")
     REQUIRE(daemon.client.GetStatus(status));
     CHECK_FALSE(status.takes_part);
 
-    daemon.server.SetAuthToken("a sign-in");
+    daemon.server.SetAuthToken(Token());
     REQUIRE(daemon.server.TakePart({}));
     REQUIRE(daemon.client.GetStatus(status));
     CHECK(status.connected_to_central);
@@ -236,17 +249,6 @@ TEST_CASE("A node takes part also while its server is away", "[daemon_service]")
 }
 
 namespace {
-
-std::string Token(const std::string& owner = "ada") {
-    static int serial = 0;
-    const auto now = std::chrono::system_clock::now();
-    return jwt::create<jwt::traits::nlohmann_json>()
-        .set_subject(owner)
-        .set_id(std::to_string(++serial))
-        .set_issued_at(now)
-        .set_expires_at(now + std::chrono::hours(24))
-        .sign(jwt::algorithm::hs256{"a test secret"});
-}
 
 // The card and half its memory, not the processor
 std::vector<ipc::DeviceAllocationInfo> TheCard() {
@@ -536,6 +538,48 @@ TEST_CASE("The node signs in itself with an email and a password", "[daemon_serv
         CHECK(status.node.state == core::NodeState::NotSetUp);
         daemon.server.SetAuthApiUrl("http://127.0.0.1:1/api");
         CHECK_FALSE(sign_in("ada@example.test", "a secret").empty());  // the service is away
+    }
+    accounts.stop();
+    serves.join();
+}
+
+TEST_CASE("The window reads whether the account lists the machine", "[daemon_service]") {
+    Checked machine(true);
+    httplib::Server accounts;
+    std::atomic<bool> takes{false};
+    accounts.Post("/api/machines/register", [&](const httplib::Request& request, httplib::Response& response) {
+        if (!takes) {
+            response.status = 400;
+            response.set_content(R"({"error":"Too many machines"})", "application/json");
+            return;
+        }
+        const nlohmann::json known = {{"machine_id", nlohmann::json::parse(request.body).at("node_id")}};
+        response.set_content(nlohmann::json({{"machine", known}, {"api_key", "a key"}}).dump(), "application/json");
+    });
+    const int port = accounts.bind_to_any_port("127.0.0.1");
+    std::thread serves([&] { accounts.listen_after_bind(); });
+    {
+        core::NodeMemoryFile memory;
+        Daemon daemon("127.0.0.1:1", memory);
+        daemon.server.SetAuthApiUrl("http://127.0.0.1:" + std::to_string(port) + "/api");
+        MachineAccount account(daemon.server, memory, "Desk", [&] { return daemon.service.FindDevices(); },
+                               std::chrono::milliseconds(50));
+        daemon.service.SetMachineAccount(account);
+        account.Start();
+        ipc::DaemonStatus status;
+        REQUIRE(daemon.client.GetStatus(status));
+        CHECK_FALSE(status.machine_known);
+        CHECK(status.machine_problem.empty());  // nobody signed in, so nobody was asked
+        REQUIRE(daemon.client.SignIn(Token()));
+        CHECK(Within(std::chrono::seconds(10), [&] {
+            return daemon.client.GetStatus(status) &&
+                   status.machine_problem == "The CyxWiz service didn't accept it: Too many machines.";
+        }));
+        CHECK_FALSE(status.machine_known);
+        takes = true;
+        CHECK(Within(std::chrono::seconds(10),
+                     [&] { return daemon.client.GetStatus(status) && status.machine_known; }));
+        CHECK(status.machine_problem.empty());
     }
     accounts.stop();
     serves.join();

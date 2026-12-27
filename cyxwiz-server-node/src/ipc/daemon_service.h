@@ -17,6 +17,7 @@ namespace cyxwiz::servernode {
 class DeviceCheck;
 class JobExecutor;
 class DeploymentManager;
+class MachineAccount;
 class NodeClient;
 struct DeviceAllocation;
 
@@ -55,6 +56,8 @@ public:
     void SetEndDaemon(EndDaemon end);
     // Before Start. Without one the devices cannot be checked from here.
     void SetDeviceCheck(DeviceCheck& check) { device_check_ = &check; }
+    // Before Start: whether the owner's account lists this machine
+    void SetMachineAccount(const MachineAccount& account) { machine_account_ = &account; }
 
     // The node ends: a change now would not be kept, or would bring it back into
     // the server's list. Everything else is answered until Stop.
@@ -62,6 +65,9 @@ public:
 
     // How the node is doing now
     core::NodeStatus Status() const;
+
+    // The devices this machine has, not chosen yet
+    std::vector<core::ChosenDevice> FindDevices() const;
 
     // After a start and before any port opens, so that no job gets in on another
     // device: lends what was lent before, and offers it when the node took part
@@ -166,8 +172,6 @@ private:
     // `next_step`: what the owner can do about a problem
     std::string Lend(const std::vector<core::ChosenDevice>& chosen, std::vector<DeviceAllocation>& in_service,
                      std::string* next_step = nullptr);
-    // The devices this machine has, not chosen yet
-    std::vector<core::ChosenDevice> FindDevices() const;
 
     std::string node_id_;
     StopJob stop_job_;
@@ -178,6 +182,7 @@ private:
     core::MetricsCollector* metrics_;
     core::ConfigManager* config_;
     DeviceCheck* device_check_ = nullptr;
+    const MachineAccount* machine_account_ = nullptr;
     std::atomic<bool> ending_{false};
 
     std::unique_ptr<grpc::Server> server_;

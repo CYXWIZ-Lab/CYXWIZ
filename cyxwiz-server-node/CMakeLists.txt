@@ -52,7 +52,7 @@ set(SHARED_CORE_SOURCES
     src/core/backend_manager.cpp
     src/core/config_manager.cpp
     src/core/metrics_collector.cpp
-    src/auth/token_refresh.cpp
+    src/auth/account_service.cpp
 )
 
 # Every target that compiles SHARED_CORE_SOURCES links these: on macOS the
@@ -74,6 +74,7 @@ set(IPC_SERVER_SOURCES
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
     src/ipc/daemon_service.cpp
     src/ipc/job_messages.cpp
+    src/machine_account.cpp
 )
 
 # Daemon client (client-side) - only for GUI
@@ -727,6 +728,42 @@ if(CYXWIZ_BUILD_TESTS)
     endif()
     add_test(NAME test_node_sign_in COMMAND test_node_sign_in)
 
+    # The machine in its owner's account: it registers, renews the sign-in with
+    # its own key, and is signed out when its owner removes it there
+    add_executable(test_machine_account
+        tests/test_machine_account.cpp
+        src/core/lent_devices.cpp
+        src/core/node_devices.cpp
+        src/core/node_jobs.cpp
+        src/core/node_status.cpp
+        src/core/node_memory.cpp
+        src/core/processor.cpp
+        src/machine_account.cpp
+        src/node_client.cpp
+        src/node_doctor.cpp
+        ${SHARED_CORE_SOURCES}
+    )
+    target_include_directories(test_machine_account PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_machine_account PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(test_machine_account PRIVATE
+        cyxwiz-training-core
+        cyxwiz-backend
+        cyxwiz-protocol
+        Catch2::Catch2
+        Catch2::Catch2WithMain
+        spdlog::spdlog
+        nlohmann_json::nlohmann_json
+        gRPC::grpc++
+        yaml-cpp::yaml-cpp
+        jwt-cpp::jwt-cpp
+        httplib::httplib
+        ${SHARED_CORE_PLATFORM_LIBS}
+    )
+    if(WIN32)
+        target_compile_definitions(test_machine_account PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NOGDI)
+    endif()
+    add_test(NAME test_machine_account COMMAND test_machine_account)
+
     # Admission and the job thread use the route the process chose, on any thread
     add_executable(test_node_job_route tests/test_node_job_route.cpp src/core/lent_devices.cpp)
     target_include_directories(test_node_job_route PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -799,7 +836,7 @@ if(CYXWIZ_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-protocol
     )
 
-    # The shared sources include cpp-httplib with TLS (token_refresh.cpp)
+    # The shared sources include cpp-httplib with TLS (account_service.cpp)
     target_compile_definitions(standalone_p2p_server PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
     target_link_libraries(standalone_p2p_server PRIVATE
         cyxwiz-training-core

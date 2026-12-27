@@ -58,8 +58,8 @@ The node remembers all of it: after a restart it goes online by itself.
 | `jobs` | The last ten jobs, how each ended and why. `--last N` shows as many as you say. |
 | `stop-job [ID]` | Stops the job that runs, with a checkpoint. With several jobs, give the id it prints. |
 | `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors; also `debug`, `info`, `error`), `--follow` (goes on until Ctrl+C). |
-| `sign-in` | Asks for the email and password and signs the node in. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Only on the node's own machine. |
-| `sign-out` | Signs the node out and takes it out of the list. |
+| `sign-in` | Asks for the email and password and signs the node in. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Your account then lists the machine under [Devices](sign-in.md#your-machines-on-the-website). Only on the node's own machine. |
+| `sign-out` | Signs the node out, and takes the machine out of the central server's list and off your account's **Devices** page. |
 | `stop` | Ends the node, and waits until its jobs have their checkpoints and its ports are free. While a job trains or the machine is reserved it refuses; `--now` ends it all the same, and the job keeps a checkpoint. |
 | `help` | The list of commands. |
 

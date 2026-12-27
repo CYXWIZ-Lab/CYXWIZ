@@ -6,7 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -51,6 +53,32 @@ std::string NameFromTheSystem() {
         if (line.rfind("model name", 0) == 0 && colon != std::string::npos) return line.substr(colon + 1);
     }
     return {};
+#endif
+}
+
+int CoresFromTheSystem() {
+#ifdef _WIN32
+    DWORD size = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &size);
+    std::vector<char> found(size);
+    const auto entry = [&](DWORD at) { return reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(found.data() + at); };
+    if (size == 0 || !GetLogicalProcessorInformationEx(RelationProcessorCore, entry(0), &size)) return 0;
+    int cores = 0;
+    for (DWORD at = 0; at < size; at += entry(at)->Size) ++cores;
+    return cores;
+#elif defined(__APPLE__)
+    int cores = 0;
+    size_t size = sizeof(cores);
+    return sysctlbyname("hw.physicalcpu", &cores, &size, nullptr, 0) == 0 ? cores : 0;
+#else
+    // Threads of one core name the same list
+    std::set<std::string> cores;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator("/sys/devices/system/cpu", ec)) {
+        std::ifstream file(entry.path() / "topology/thread_siblings_list");
+        if (std::string threads; std::getline(file, threads)) cores.insert(threads);
+    }
+    return static_cast<int>(cores.size());
 #endif
 }
 
@@ -113,6 +141,11 @@ int ProcessorThreads() {
     if (const int threads = CPU_COUNT(&Allowed()); threads > 0) return threads;
 #endif
     return std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+}
+
+int ProcessorCores() {
+    static const int cores = CoresFromTheSystem();
+    return cores > 0 ? std::min(cores, ProcessorThreads()) : ProcessorThreads();
 }
 
 #ifdef _WIN32

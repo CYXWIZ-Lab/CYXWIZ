@@ -78,10 +78,22 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         step = "Sign in with your CyxWiz account.";
     }
     SECTION("the sign-in ran out") {
-        facts.link = {Link::SignInNeeded, "expired", kNow};
+        facts.link = {Link::SignInNeeded, "", kNow};
         title = "Signed out";
-        text = "ran out";
+        text = "Your sign-in ran out. Nobody can reserve this machine.";
         step = "Sign in again.";
+    }
+    SECTION("its owner removed the machine on the website") {
+        facts.signed_in = false;
+        facts.link = {Link::SignInNeeded, "this machine was removed from its account", kNow};
+        title = "Signed out";
+        text = "This machine was removed from its account. Nobody can reserve this machine.";
+        step = "Sign in again.";
+    }
+    SECTION("nobody renews the sign-in now") {
+        facts.link = {Link::NoSignInService, "Could not establish connection", kNow};
+        title = "Offline";
+        text = "the CyxWiz sign-in service does not answer since";
     }
     SECTION("nothing is lent yet") {
         facts.link = {};
@@ -158,6 +170,9 @@ TEST_CASE("Someone's job comes first", "[node_status]") {
 
     facts.jobs = 1;
     facts.link = {Link::NotAnswering, "", kNow - 60};
+    CHECK(Says(StatusOf(facts, kNow).text, "The job goes on."));
+    CHECK(StatusOf(facts, kNow).next_step.empty());
+    facts.link = {Link::NoSignInService, "", kNow - 60};
     CHECK(Says(StatusOf(facts, kNow).text, "The job goes on."));
     CHECK(StatusOf(facts, kNow).next_step.empty());
     facts.link = {Link::SignInNeeded, "", kNow};

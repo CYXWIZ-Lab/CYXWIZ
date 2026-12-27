@@ -1,4 +1,4 @@
-#include "auth/token_refresh.h"
+#include "auth/account_service.h"
 #include "common/server_address.h"
 #include "core/jwt_expiry.h"
 #include "node_client.h"
@@ -438,7 +438,8 @@ void NodeClient::TakeToken(const std::string& token) {
     auth_token_ = token;
     needs_sign_in_ = false;
     refresh_after_ = 0;
-    if (Link().state == core::ServerLink::State::SignInNeeded) {
+    const auto state = Link().state;
+    if (state == core::ServerLink::State::SignInNeeded || state == core::ServerLink::State::NoSignInService) {
         StoreLink(takes_part_ ? core::ServerLink::State::NotAnswering : core::ServerLink::State::NotJoined);
     }
 }
@@ -449,7 +450,13 @@ void NodeClient::RememberIn(core::NodeMemoryFile& memory) {
         std::lock_guard<std::mutex> lock(node_id_mutex_);
         node_id_ = known.node_id;
     }
-    if (!known.sign_in.empty()) SetAuthToken(known.sign_in);
+    if (!known.sign_in.empty()) {
+        SetAuthToken(known.sign_in);
+    } else if (!known.signed_out.empty()) {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        needs_sign_in_ = true;
+        StoreLink(core::ServerLink::State::SignInNeeded, known.signed_out);
+    }
     memory_ = &memory;
 }
 
@@ -459,6 +466,7 @@ void NodeClient::Keep() {
     memory_->Change([this](core::NodeMemory& memory) {
         if (is_registered_) memory.node_id = GetNodeId();
         memory.sign_in = CurrentToken();
+        if (!NeedsSignIn()) memory.signed_out.clear();
     });
 }
 
@@ -490,6 +498,10 @@ void NodeClient::BeatNow() {
     heartbeat_due_.notify_all();
 }
 
+bool NodeClient::OffersJobs() const {
+    return takes_part_ && Link().state == core::ServerLink::State::Connected && TakesNewJobs() && !NodeInGroup();
+}
+
 void NodeClient::OfferDevices(const std::vector<DeviceAllocation>& allocations) {
     {
         std::lock_guard<std::mutex> round(round_mutex_);
@@ -504,12 +516,14 @@ void NodeClient::OfferDevices(const std::vector<DeviceAllocation>& allocations) 
 
 bool NodeClient::TakePart(const std::vector<DeviceAllocation>& allocations, std::string* refusal) {
     bool registered = false;
+    const bool signed_in = RefreshAuthTokenIfDue();
     {
         std::lock_guard<std::mutex> round(round_mutex_);
         devices_ = allocations;
         must_register_ = true;
         takes_part_ = true;
-        registered = !NodeInGroup() && Register(refusal);  // in a group the loop does it afterwards
+        // Without a sign-in that counts, or in a group, the loop does it afterwards
+        registered = signed_in && !NodeInGroup() && Register(refusal);
     }
     Keep();
     Wish(true);
@@ -762,9 +776,11 @@ void NodeClient::SetActiveJobs(const std::vector<std::string>& job_ids) {
 
 bool NodeClient::SignIn(const std::string& token) {
     const std::string current = CurrentToken();
-    if (cyxwiz::JwtSubject(token) == cyxwiz::JwtSubject(current)) {
+    // Signed out by the service, the node still knows whose it was
+    const std::string account = current.empty() && memory_ ? memory_->Get().machine_account : cyxwiz::JwtSubject(current);
+    if (cyxwiz::JwtSubject(token) == account) {
         // The app keeps its own copy; the one this node renewed may last longer.
-        if (!NeedsSignIn() && cyxwiz::JwtExpiry(token) < cyxwiz::JwtExpiry(current)) return true;
+        if (!NeedsSignIn() && (token == current || cyxwiz::JwtExpiry(token) < cyxwiz::JwtExpiry(current))) return true;
     } else {
         if (takes_part_) {
             if (!NeedsSignIn() && Link().state != core::ServerLink::State::Refused) {
@@ -776,8 +792,38 @@ bool NodeClient::SignIn(const std::string& token) {
         Disconnect();  // also when only the file says that it took part
     }
     SetAuthToken(token);
+    if (memory_) {
+        // The machine's key can be from before a change of the password: it gets a new one
+        memory_->Change([&](core::NodeMemory& memory) {
+            if (memory.machine_account == cyxwiz::JwtSubject(token)) memory.machine_key.clear();
+        });
+    }
     spdlog::info("Signed in{}", takes_part_ ? "; the node goes online" : "");
     return true;
+}
+
+void NodeClient::SignInEnded(const std::string& token, const std::string& reason) {
+    {
+        std::lock_guard<std::mutex> round(round_mutex_);
+        if (CurrentToken() != token) return;  // the owner signed in meanwhile
+        SayGoodbye();  // the central server still takes it
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        if (auth_token_ != token) return;
+        auth_token_.clear();
+        needs_sign_in_ = true;
+        StoreLink(core::ServerLink::State::SignInNeeded, reason);
+    }
+    if (memory_) {
+        memory_->Change([&](core::NodeMemory& memory) {
+            if (!NeedsSignIn() || HasAuthToken()) return;  // the owner was quicker
+            memory.sign_in.clear();
+            memory.machine_key.clear();
+            memory.machine_account = cyxwiz::JwtSubject(token);
+            memory.signed_out = reason;
+        });
+    }
+    spdlog::error("The accounts service ended this node's sign-in ({}). The node is offline until you sign in again.",
+                  reason);
 }
 
 void NodeClient::SignInRefused(const std::string& token, const std::string& reason) {
@@ -788,8 +834,8 @@ void NodeClient::SignInRefused(const std::string& token, const std::string& reas
         needs_sign_in_ = true;
         StoreLink(core::ServerLink::State::SignInNeeded, reason);
     }
-    spdlog::error("The sign-in is no longer valid ({}). The node is offline until you sign in again in the Server Node app.",
-                  reason);
+    spdlog::error("The sign-in is no longer valid ({}). The node is offline until you sign in again.",
+                  reason.empty() ? "it ran out" : reason);
 }
 
 bool NodeClient::RefreshAuthTokenIfDue() {
@@ -803,27 +849,40 @@ bool NodeClient::RefreshAuthTokenIfDue() {
     const long long issued = cyxwiz::JwtTime(token, "iat");
     const long long half_life = issued > 0 ? (end - issued) / 2 : 0;
     if (left >= std::max(cyxwiz::kJwtRefreshBeforeSeconds, half_life)) return true;
+    const auto known = memory_ ? memory_->Get() : core::NodeMemory{};
+    const bool by_key = !known.machine_key.empty() && known.machine_account == cyxwiz::JwtSubject(token);
+    if (left <= 0 && !by_key) {
+        SignInRefused(token, {});  // the service renews none that ran out
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(token_mutex_);
-        if (left <= 0 && needs_sign_in_) return false;  // only a new sign-in helps
         if (left > 0 && now < refresh_after_) return true;
     }
 
-    if (const auto fresh = auth::RefreshTokenWithApi(auth_api_url_, token)) {
+    const auto answer = by_key ? auth::RenewByKey(auth_api_url_, known.machine_key) : auth::RenewByToken(auth_api_url_, token);
+    if (answer.Done()) {
         {
             std::lock_guard<std::mutex> lock(token_mutex_);
             if (auth_token_ != token) return true;  // the owner signed in meanwhile
-            TakeToken(*fresh);
+            TakeToken(answer.token);
         }
         Keep();
-        spdlog::info("Sign-in token refreshed ({} min were left)", left / 60);
+        spdlog::info("Sign-in renewed{}", left > 0 ? " (" + std::to_string(left / 60) + " min were left)" : "; it had run out");
         return true;
     }
-    if (left <= 0) {
-        SignInRefused(token, "it ran out and could not be renewed");
+    if (answer.Refused()) {
+        SignInEnded(token, answer.error);
         return false;
     }
     std::lock_guard<std::mutex> lock(token_mutex_);
+    if (auth_token_ != token) return true;
+    if (left <= 0) {  // no lost sign-in: the key brings a new one once the service answers
+        needs_sign_in_ = false;
+        StoreLink(core::ServerLink::State::NoSignInService, answer.error);
+        return false;
+    }
+    spdlog::warn("The sign-in could not be renewed yet; {}: {}", auth_api_url_, answer.error);
     refresh_after_ = now + std::clamp(left / 20, 10LL, 600LL);  // still valid: no hurry
     return true;
 }
@@ -846,7 +905,7 @@ void NodeClient::HeartbeatLoop() {
     core::SaidOnce said;
 
     while (!should_stop_heartbeat_) {
-        const bool worth_sending = RefreshAuthTokenIfDue() || !HasAuthToken();
+        const bool worth_sending = RefreshAuthTokenIfDue();
         bool answered = false;
         if (std::lock_guard<std::mutex> round(round_mutex_); takes_part_ && worth_sending && !NodeInGroup()) {
             answered = Report();
@@ -867,10 +926,13 @@ void NodeClient::HeartbeatLoop() {
             if (link.state == Link::NotAnswering && !NodeInGroup() && said.Say("away", now)) {
                 spdlog::warn("{} does not answer ({}). Trying again every {} seconds", server, link.reason,
                              heartbeat_interval_seconds_);
+            } else if (link.state == Link::NoSignInService && said.Say("no sign-in service", now)) {
+                spdlog::warn("The sign-in ran out, and {} does not renew it ({}). Trying again every {} seconds",
+                             auth_api_url_, link.reason, heartbeat_interval_seconds_);
             } else if (link.state == Link::Refused) {
                 if (said.Say(link.reason, now)) spdlog::error("{} refused this node: {}", server, link.reason);
                 pause = std::max(interval, kAfterRefusal);
-            } else if (link.state == Link::SignInNeeded) {  // SignInRefused has said it; a new sign-in wakes this
+            } else if (link.state == Link::SignInNeeded) {  // that was said already; a new sign-in wakes this
                 pause = std::max(interval, kAfterRefusal);
             }
         }

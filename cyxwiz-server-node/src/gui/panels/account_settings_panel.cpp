@@ -377,36 +377,9 @@ void AccountSettingsPanel::RenderAccountDetails() {
     ImGui::Separator();
     ImGui::Spacing();
 
-    // Authentication state
+    // This tab only shows to who is signed in
     ImGui::Text("Authentication Status");
-    auto state = auth.GetState();
-    ImVec4 state_color;
-    const char* state_text;
-    const char* state_icon;
-
-    switch (state) {
-        case auth::AuthState::Connected:
-            state_color = ImVec4(0.3f, 0.8f, 0.3f, 1.0f);
-            state_text = "Connected";
-            state_icon = ICON_FA_CIRCLE_CHECK;
-            break;
-        case auth::AuthState::Authenticated:
-            state_color = ImVec4(0.8f, 0.8f, 0.3f, 1.0f);
-            state_text = "Authenticated (Not Connected)";
-            state_icon = ICON_FA_KEY;
-            break;
-        case auth::AuthState::Connecting:
-            state_color = ImVec4(0.8f, 0.8f, 0.3f, 1.0f);
-            state_text = "Connecting...";
-            state_icon = ICON_FA_SPINNER;
-            break;
-        default:
-            state_color = ImVec4(0.5f, 0.5f, 0.5f, 1.0f);
-            state_text = "Unknown";
-            state_icon = ICON_FA_QUESTION;
-            break;
-    }
-    ImGui::TextColored(state_color, "%s %s", state_icon, state_text);
+    ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), ICON_FA_CIRCLE_CHECK " Signed in");
 
     // Copy notification
     if (show_copy_notification_) {

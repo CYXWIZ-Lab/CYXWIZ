@@ -41,6 +41,7 @@
 #include "deployment_handler.h"
 #include "deployment_manager.h"
 #include "core/node_memory.h"
+#include "machine_account.h"
 #include "node_client.h"
 #include "job_executor.h"
 #include "core/compute_path_evidence.h"
@@ -781,6 +782,11 @@ int main(int argc, char** argv) {
             [&] { node_client->BeatNow(); });
         daemon_service->SetDeviceCheck(device_check);
 
+        // The machine in its owner's account
+        cyxwiz::servernode::MachineAccount machine_account(*node_client, node_memory, node_config.node_name,
+                                                           [&] { return daemon_service->FindDevices(); });
+        daemon_service->SetMachineAccount(machine_account);
+
         // What was lent before counts again before the first job can come
         daemon_service->GoOn();
 
@@ -919,6 +925,7 @@ int main(int argc, char** argv) {
 
         // Online by itself, when it was before this start
         node_client->StartHeartbeat();
+        machine_account.Start();
 
         spdlog::info("Press Ctrl+C to shutdown");
 
@@ -954,6 +961,7 @@ int main(int argc, char** argv) {
         // After the jobs: a server that hangs can hold it up, and their checkpoints
         // must not wait for that
         node_client->StopHeartbeat();
+        machine_account.Stop();
         node_memory.Finish();
 
         // Last: who asked for the node's end sees by it that the ports are free, the

@@ -173,7 +173,7 @@ section, which never had an effect.
 | What | Where |
 | --- | --- |
 | The GUI's session | `%APPDATA%\CyxWiz\server-node\auth.json` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
-| What the node remembers over a restart: its server, its id there, its sign-in, what you lend and whether it takes part | `node.json` in the same folder |
+| What the node remembers over a restart: its server, its id there, its sign-in, the machine's key in your account, what you lend and whether it takes part | `node.json` in the same folder |
 | The jobs it had | `jobs.jsonl` in the same folder |
 | The terminal interface's log | `logs/server-node-terminal.log` in the same folder |
 | What the last device check printed, and the speed test after it | `logs/device-check.log` and `logs/device-speed.log` in the same folder |

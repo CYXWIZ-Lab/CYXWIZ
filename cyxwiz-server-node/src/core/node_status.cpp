@@ -23,8 +23,18 @@ std::string Sentence(std::string words) {
     return words;
 }
 
+// Why the sign-in no longer counts, in the words of who refused it
+std::string SignInOver(const ServerLink& link) {
+    if (link.reason.empty()) return "Your sign-in ran out.";
+    std::string words = Sentence(link.reason);
+    if (words[0] >= 'a' && words[0] <= 'z') words[0] = static_cast<char>(words[0] - 'a' + 'A');
+    return words;
+}
+
 std::string NotAnswering(const NodeFacts& facts, std::int64_t now) {
-    std::string text = ServerName(facts.server) + " does not answer";
+    const bool sign_in = facts.link.state == ServerLink::State::NoSignInService;
+    std::string text = (sign_in ? "Your sign-in is due for renewal, and the CyxWiz sign-in service"
+                                : ServerName(facts.server)) + " does not answer";
     if (facts.link.since > 0) text += " since " + ClockTime(facts.link.since, now);
     return text + ".";
 }
@@ -76,10 +86,10 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.text = facts.jobs == 1 ? "One job is on this machine."
                                           : std::to_string(facts.jobs) + " jobs are on this machine.";
         }
-        if (link.state == Link::NotAnswering) {
+        if (link.state == Link::NotAnswering || link.state == Link::NoSignInService) {
             status.text += " " + NotAnswering(facts, now) + " The job goes on.";
         } else if (link.state == Link::SignInNeeded) {
-            status.text += " Your sign-in ran out; the job goes on.";
+            status.text += " " + SignInOver(link) + " The job goes on.";
             status.next_step = "Sign in again.";
         }
         if (facts.paused) status.text += " You paused this node: nobody else gets in afterwards.";
@@ -98,7 +108,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     if (link.state == Link::SignInNeeded) {
         status.state = NodeState::SignedOut;
         status.title = "Signed out";
-        status.text = "Your sign-in ran out, so nobody can reserve this machine.";
+        status.text = SignInOver(link) + " Nobody can reserve this machine.";
         status.next_step = "Sign in again.";
         return status;
     }
@@ -140,7 +150,9 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         status.state = NodeState::Paused;
         status.title = "Paused by you";
         status.text = "Nobody can reserve this machine until you resume.";
-        if (link.state == Link::NotAnswering) status.text += " " + NotAnswering(facts, now);
+        if (link.state == Link::NotAnswering || link.state == Link::NoSignInService) {
+            status.text += " " + NotAnswering(facts, now);
+        }
         status.next_step = "Resume when others may use it again.";
         status.since = 0;
         return status;
@@ -148,6 +160,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
 
     switch (link.state) {
         case Link::NotAnswering:
+        case Link::NoSignInService:
             status.state = NodeState::Offline;
             status.title = "Offline";
             status.text = NotAnswering(facts, now) +

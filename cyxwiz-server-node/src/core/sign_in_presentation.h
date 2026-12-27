@@ -25,6 +25,7 @@ enum class SignInProblem {
     TooManyAttempts,  // HTTP 429
     ServiceError,     // HTTP 5xx
     Expired,          // the saved session stopped being accepted
+    NodeSignedOut,    // the node lost its sign-in: it ran out, or the machine was removed from the account
     Other
 };
 
@@ -50,7 +51,7 @@ struct SignInInputs {
     bool caps_lock = false;
     SignInProblem problem = SignInProblem::None;
     int http_status = 0;              // for the service-error title
-    std::string problem_detail;       // the API's words, for the log line only
+    std::string problem_detail;       // the API's words, for the log line only; of NodeSignedOut the node's, shown
     bool daemon_connected = false;
     std::string version;              // "0.3" ("" when unknown)
 };
@@ -138,10 +139,10 @@ struct ProgressStep {
 struct ProgressInputs {
     std::string user_name;
     std::string user_email;
-    StepState registering = StepState::Running;
-    std::string node_name;            // when registered
-    std::string register_error;       // the API's words when registering failed
-    bool register_unreachable = false; // the failure was no connection
+    // As the node says it: it puts the machine on the account's list
+    bool node_answers = false;
+    bool machine_known = false;
+    std::string problem;              // why the machine is not on the list yet
 };
 
 struct ProgressCard {
@@ -152,7 +153,6 @@ struct ProgressCard {
     bool failed = false;
     std::string failure_title;
     std::string failure_detail;
-    std::string retry_label;
     std::string continue_label;
     std::string failure_note;
 };

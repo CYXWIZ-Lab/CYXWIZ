@@ -1,154 +1,27 @@
 // A running node whose sign-in ran out goes on after its owner signs in again,
 // without a restart. Until 2026-12-26 the refusal was remembered for ever.
-#include "node_client.h"
+#include "fake_central.h"
 #include "core/jwt_expiry.h"
+#include "node_client.h"
 #include "node_group_state.h"
 
 #include <catch2/catch_test_macros.hpp>
-#include <jwt-cpp/jwt.h>
-#include <jwt-cpp/traits/nlohmann-json/traits.h>
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
-#include <grpcpp/grpcpp.h>
-#include <node.grpc.pb.h>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <memory>
-#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 using cyxwiz::servernode::NodeClient;
 namespace core = cyxwiz::servernode::core;
-
-namespace {
-
-std::string Token(const std::string& account, std::chrono::hours valid_for = std::chrono::hours(24),
-                  std::chrono::hours age = std::chrono::hours(0)) {
-    static std::atomic<int> serial{0};
-    const auto now = std::chrono::system_clock::now();
-    return jwt::create<jwt::traits::nlohmann_json>()
-        .set_subject(account)
-        .set_id(std::to_string(++serial))
-        .set_issued_at(now - age)
-        .set_expires_at(now + valid_for)
-        .sign(jwt::algorithm::hs256{"a test secret"});
-}
-
-cyxwiz::servernode::DeviceAllocation Card() {
-    cyxwiz::servernode::DeviceAllocation card{};
-    card.device_type = 2;
-    card.device_name = "Graphics card";
-    card.is_enabled = true;
-    return card;
-}
-
-// A central server that knows one good token.
-class FakeCentral final : public cyxwiz::protocol::NodeService::Service {
-public:
-    std::string good;
-    std::atomic<int> accepted{0};
-    std::atomic<int> refused{0};
-    std::atomic<bool> other_owner{false};  // the machine belongs to another account
-    std::atomic<bool> unknown{false};      // it knows no node, whatever registers
-    std::atomic<bool> forgot{false};       // it lost its list of nodes
-    std::atomic<int> registrations{0};
-    // While held, a heartbeat waits before it is answered.
-    std::atomic<bool> hold{false};
-    std::atomic<bool> waiting{false};
-
-    grpc::Status RegisterNode(grpc::ServerContext*, const cyxwiz::protocol::RegisterNodeRequest* request,
-                              cyxwiz::protocol::RegisterNodeResponse* response) override {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            devices.clear();
-            for (const auto& device : request->info().devices()) devices.push_back(device.device_name());
-            asked_id = request->info().node_id();
-        }
-        ++registrations;
-        if (other_owner) return {grpc::StatusCode::PERMISSION_DENIED, "This node is registered to another account"};
-        forgot = false;
-        response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
-        response->set_node_id("node-1");
-        return grpc::Status::OK;
-    }
-    grpc::Status Heartbeat(grpc::ServerContext* context, const cyxwiz::protocol::HeartbeatRequest*,
-                           cyxwiz::protocol::HeartbeatResponse* response) override {
-        const auto sent = context->client_metadata().find("authorization");
-        const std::string token = sent == context->client_metadata().end()
-                                      ? "" : std::string(sent->second.data(), sent->second.size());
-        bool ok = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ok = token == "Bearer " + good;
-        }
-        if (unknown || forgot) return {grpc::StatusCode::NOT_FOUND, "Node node-1 is not registered"};
-        while (hold) {
-            waiting = true;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        if (!ok) {
-            ++refused;
-            return {grpc::StatusCode::UNAUTHENTICATED, "the sign-in is not valid or has expired"};
-        }
-        ++accepted;
-        response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
-        response->set_keep_alive(true);
-        return grpc::Status::OK;
-    }
-    std::vector<std::string> Devices() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return devices;
-    }
-    std::string AskedId() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return asked_id;
-    }
-    void Accept(const std::string& token) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        good = token;
-    }
-
-private:
-    std::mutex mutex_;
-    std::vector<std::string> devices;  // of the last registration
-    std::string asked_id;              // and the id it came with
-};
-
-struct RunningCentral {
-    FakeCentral service;
-    int port = 0;
-    std::unique_ptr<grpc::Server> server;
-    explicit RunningCentral(int on_port = 0) {
-        grpc::ServerBuilder builder;
-        builder.AddListeningPort("127.0.0.1:" + std::to_string(on_port), grpc::InsecureServerCredentials(), &port);
-        builder.RegisterService(&service);
-        server = builder.BuildAndStart();
-    }
-    ~RunningCentral() {
-        service.hold = false;
-        server->Shutdown(std::chrono::system_clock::now());
-    }
-    std::string Address() const { return "127.0.0.1:" + std::to_string(port); }
-};
-
-template <class Condition>
-bool Within(std::chrono::seconds limit, Condition condition) {
-    const auto until = std::chrono::steady_clock::now() + limit;
-    while (std::chrono::steady_clock::now() < until) {
-        if (condition()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    return condition();
-}
-
-}  // namespace
 
 TEST_CASE("A node goes back online after its owner signs in again", "[sign_in]") {
     RunningCentral central;
@@ -183,9 +56,11 @@ TEST_CASE("A sign-in that ran out is said once and not sent", "[sign_in]") {
     node.SetAuthToken(Token("ada", std::chrono::hours(-1)));
     CHECK_FALSE(node.RefreshAuthTokenIfDue());
     CHECK(node.NeedsSignIn());
-    REQUIRE(node.TakePart({}));
+    CHECK(node.Link().reason.empty());
+    CHECK_FALSE(node.TakePart({}));
     node.StartHeartbeat(1);
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK(central.service.registrations == 0);
     CHECK(central.service.refused == 0);
     CHECK(central.service.accepted == 0);
     node.Disconnect();
@@ -257,6 +132,7 @@ TEST_CASE("Why the server refused a node reaches its owner", "[sign_in]") {
     }
     refusal.clear();
     NodeClient alone("127.0.0.1:1", "node-1");  // nobody answers: no refusal
+    alone.SetAuthToken(Token("ada"));
     CHECK_FALSE(alone.TakePart({}, &refusal));
     CHECK(refusal.empty());
     CHECK(alone.Link().state == cyxwiz::servernode::core::ServerLink::State::NotAnswering);

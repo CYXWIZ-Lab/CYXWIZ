@@ -141,7 +141,8 @@ Without a desktop, run `cyxwiz-node sign-in` and then `cyxwiz-node lend gpu`
 2. On the sign-in card, check that **Signing in to** names your server. Type
    your **Email** and **Password** and click **Sign in**.
 3. The card shows **Signed in**, then **Registering this machine**. When it
-   is done, the **Allocation** page opens.
+   is done, your account on the website lists the machine under **Devices**,
+   and the **Allocation** page opens.
 4. On **Allocation**, choose the devices, memory and cores to lend, and
    click **Apply**.
 
@@ -213,9 +214,9 @@ More on the panel and on extending a reservation is in
    project's `.cyxwiz/remote-datasets/` folder (the system temp folder's
    `cyxwiz-remote-datasets` when no project is open).
 
-The node deletes a finished job's dataset files and checkpoints itself. Your
-sign-in and the node's registration stay saved, so the next start is
-quicker. Stop the daemon whenever you are not lending the machine.
+The node deletes a finished job's dataset files and checkpoints itself. It
+stays signed in and remembers what you lend, so the next start puts it online
+by itself. Stop the daemon whenever you are not lending the machine.
 
 ## Next steps
 

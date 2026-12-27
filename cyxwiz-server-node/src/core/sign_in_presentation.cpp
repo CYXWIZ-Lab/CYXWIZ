@@ -93,6 +93,11 @@ SignInMessage MessageFor(const SignInInputs& in) {
             m.title = "Your sign-in expired";
             m.body = "Sign in again to keep lending this machine. Jobs already running were not affected.";
             break;
+        case SignInProblem::NodeSignedOut:
+            m.tone = MessageTone::Info;
+            m.title = "This node is signed out";
+            m.body = in.problem_detail + " Sign in again to lend it.";
+            break;
         case SignInProblem::Other:
             m.title = "Couldn't sign in";
             m.body = "Try again. The node's log has the details.";
@@ -113,6 +118,7 @@ const char* ProblemName(SignInProblem problem) {
         case SignInProblem::TooManyAttempts: return "too many attempts";
         case SignInProblem::ServiceError: return "service error";
         case SignInProblem::Expired: return "session expired";
+        case SignInProblem::NodeSignedOut: return "the node is signed out";
         case SignInProblem::Other: return "sign-in failed";
         case SignInProblem::None: break;
     }
@@ -246,15 +252,16 @@ ProgressCard BuildProgressCard(const ProgressInputs& in) {
                        "stays signed in; renewed in the background";
 
     ProgressStep registering;
-    registering.state = in.registering;
     registering.title = "Registering this machine";
-    switch (in.registering) {
-        case StepState::Running: registering.detail = "Listing its devices with your account"; break;
-        case StepState::Done:
-            registering.detail = in.node_name.empty() ? "Listed with your account" : "Listed with your account as " + in.node_name;
-            break;
-        case StepState::Failed: registering.detail = "Not registered yet"; break;
-        case StepState::Pending: registering.detail = "Waits for the sign-in"; break;
+    if (!in.node_answers || !in.problem.empty()) {
+        registering.state = StepState::Failed;
+        registering.detail = "Not registered yet";
+    } else if (in.machine_known) {
+        registering.state = StepState::Done;
+        registering.detail = "Listed with your account";
+    } else {
+        registering.state = StepState::Running;
+        registering.detail = "Listing its devices with your account";
     }
 
     ProgressStep choose;
@@ -265,18 +272,12 @@ ProgressCard BuildProgressCard(const ProgressInputs& in) {
     card.steps = {signed_in, registering, choose};
     card.footnote = "This card shows for a few seconds, then the dashboard opens.";
 
-    if (in.registering == StepState::Failed) {
+    if (registering.state == StepState::Failed) {
         card.failed = true;
-        card.failure_title = "Couldn't register this machine";
-        if (in.register_unreachable) {
-            card.failure_detail = "The CyxWiz service couldn't be reached.";
-        } else {
-            card.failure_detail = "The CyxWiz service didn't accept it" +
-                                  (in.register_error.empty() ? std::string(".") : ": " + in.register_error + ".");
-        }
-        card.retry_label = "Try again";
+        card.failure_title = in.node_answers ? "Couldn't register this machine" : "The server node doesn't answer";
+        card.failure_detail = in.node_answers ? in.problem : "It lists this machine with your account once it runs.";
         card.continue_label = "Continue to the dashboard";
-        card.failure_note = "You stay signed in; the node tries again every minute while it runs.";
+        card.failure_note = "You stay signed in; the node tries again by itself while it runs.";
         card.footnote.clear();
     }
     return card;

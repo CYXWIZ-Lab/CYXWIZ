@@ -180,6 +180,8 @@ message GetStatusResponse {
     int32 gpu_count = 9;
     NodeStatus node = 10;
     string central_server = 11;  // the address this node uses
+    bool machine_known = 12;     // the owner's account lists this machine
+    string machine_problem = 13; // why it does not yet, for the owner; empty: not asked, or not refused
 }
 
 // Metrics

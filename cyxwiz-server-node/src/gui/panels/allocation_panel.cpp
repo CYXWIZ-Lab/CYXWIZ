@@ -535,7 +535,7 @@ void AllocationPanel::ApplyAllocations() {
     // Get JWT token
     std::string jwt_token = auth.GetJwtToken();
 
-    // Set the allocations and connect to Central Server, then tell the web API
+    // Set the allocations and connect to Central Server
     auto* daemon = GetDaemonClient();
     StartCentralCall("Connecting to Central Server...",
         [daemon, ipc_allocations = std::move(ipc_allocations), jwt_token = std::move(jwt_token)]() {
@@ -546,22 +546,6 @@ void AllocationPanel::ApplyAllocations() {
             outcome.connected = result.connected_to_central;
             outcome.node_id = result.node_id;
             outcome.message = result.message;
-            if (result.success && result.connected_to_central) {
-                auto& auth = auth::AuthManager::Instance();
-                // Sync node_id with Web API so website shows Central Server ID
-                if (!result.node_id.empty()) {
-                    if (auth.SyncNodeIdWithWebApi(result.node_id)) {
-                        spdlog::info("Node ID synced with Web API: {}", result.node_id);
-                    } else {
-                        spdlog::warn("Failed to sync node_id with Web API");
-                    }
-                }
-                // Send immediate online heartbeat to Web API
-                if (auth.IsNodeRegistered()) {
-                    spdlog::info("Sending online heartbeat to Web API...");
-                    auth.SendHeartbeatToApi(true);  // true = online
-                }
-            }
             return outcome;
         });
 }
@@ -581,12 +565,6 @@ void AllocationPanel::DisconnectFromCentral() {
         outcome.message = result.message;
         if (result.success) {
             spdlog::info("Disconnected from Central Server");
-            // Send immediate offline heartbeat to Web API
-            auto& auth = auth::AuthManager::Instance();
-            if (auth.IsNodeRegistered()) {
-                spdlog::info("Sending offline heartbeat to Web API...");
-                auth.SendHeartbeatToApi(false);  // false = offline
-            }
         } else {
             spdlog::error("Failed to disconnect: {}", result.message);
         }

@@ -37,6 +37,10 @@ NodeMemory Lending(const std::string& server) {
     memory.sign_in = "a token";
     memory.takes_part = true;
     memory.devices = {{true, 0, "Graphics card", true, 8192, 6144, 0, 2}, {false, 0, "Processor", false, 0, 0, 6, 1}};
+    memory.machine_id = "node-1";
+    memory.machine_key = "a key";
+    memory.machine_account = "ada";
+    memory.signed_out = "This account is suspended";
     return memory;
 }
 
@@ -71,6 +75,10 @@ TEST_CASE("Another server gets a new node with the same choice of devices", "[no
     CHECK(memory.sign_in.empty());
     CHECK_FALSE(memory.takes_part);
     CHECK(memory.devices == Lending("").devices);
+    CHECK(memory.machine_id.empty());
+    CHECK(memory.machine_key.empty());
+    CHECK(memory.machine_account.empty());
+    CHECK(memory.signed_out.empty());
 
     // The file changes when the node says so, not by reading it
     const auto text = [&] {
@@ -83,6 +91,28 @@ TEST_CASE("Another server gets a new node with the same choice of devices", "[no
     CHECK(text().find("a token") == std::string::npos);
     CHECK(text().find("https://two.example") != std::string::npos);
     CHECK(text().find("Graphics card") != std::string::npos);
+}
+
+TEST_CASE("A file of the version before the machine's key still counts", "[node_memory]") {
+    TempDir dir;
+    fs::create_directories(dir.path);
+    const auto path = dir.path / "node.json";
+    std::ofstream(path, std::ios::binary) << R"({
+  "devices": [
+    {"cores_lent": 0, "device_id": 0, "gpu": true, "lent": true, "memory_lent_mb": 6144, "memory_total_mb": 8192,
+     "name": "Graphics card", "priority": 2},
+    {"cores_lent": 6, "device_id": 0, "gpu": false, "lent": false, "memory_lent_mb": 0, "memory_total_mb": 0,
+     "name": "Processor", "priority": 1}
+  ],
+  "node_id": "node-1",
+  "paused_since": 0,
+  "server": "https://one.example",
+  "sign_in": "a token",
+  "takes_part": true
+})";
+    auto expected = Lending("https://one.example");
+    expected.machine_id = expected.machine_key = expected.machine_account = expected.signed_out = "";
+    CHECK(NodeMemoryFile(path).Load("https://one.example") == expected);
 }
 
 TEST_CASE("The file is written when something changed, and only then", "[node_memory]") {

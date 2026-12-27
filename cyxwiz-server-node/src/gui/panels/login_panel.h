@@ -13,6 +13,7 @@
 #include <chrono>
 #include <future>
 #include <string>
+#include <utility>
 
 namespace cyxwiz::servernode::gui {
 
@@ -27,8 +28,8 @@ public:
     // Signed in, or working offline: the dashboard may show.
     bool IsLoggedIn() const;
 
-    // Once this session registered the machine, the after-sign-in card asks
-    // the main window to open the Allocation page ("Choose what to lend").
+    // After a sign-in on a machine that lends nothing yet, the card asks the
+    // main window to open the Allocation page ("Choose what to lend").
     bool TakeOpenAllocationRequest();
 
 private:
@@ -45,7 +46,6 @@ private:
 
     // Actions
     void StartSignIn();
-    void StartNodeRegistration();
     void OpenServiceDialog();
     void UseServer(const std::string& address);
     void OpenCreateAccount();
@@ -55,9 +55,8 @@ private:
     // Polling (Update)
     void PollSessionRestore();
     void PollSignIn();
-    void PollRegistration();
+    void PollHandOver();
     void PollDaemonStatus();
-    void PollHeartbeat();
     void PollProgressCard();
 
     static bool CapsLockOn();
@@ -85,17 +84,17 @@ private:
 
     // After sign-in
     bool progress_visible_ = false;
-    bool registered_this_session_ = false;
-    core::StepState register_state_ = core::StepState::Pending;
-    std::string register_error_;
-    bool register_unreachable_ = false;
-    std::string node_name_;
-    Clock::time_point progress_hide_at_{};
+    Clock::time_point progress_hide_at_{};  // set once the account lists the machine
     bool open_allocation_request_ = false;
-    std::future<auth::NodeRegistrationResult> node_registration_future_;
-    Clock::time_point last_register_attempt_{};
-    static constexpr int kRegisterRetrySeconds = 60;
     static constexpr int kProgressCardSeconds = 4;
+
+    // The sign-in goes on to the node, off the UI thread: the node may have to
+    // leave another account first
+    std::future<std::pair<bool, std::string>> hand_over_;  // taken, or the node's refusal
+    int sign_ins_offered_ = 0;     // AuthManager::SignIns at the last hand-over
+    int sign_ins_given_ = 0;       // and at the last one that the node answered
+    std::string token_given_;
+    std::string node_refusal_;     // of this sign-in
 
     // Change the CyxWiz server (TOFIX168 step 3b)
     bool open_service_dialog_ = false;
@@ -106,15 +105,14 @@ private:
     bool open_offline_confirm_ = false;
     bool offline_mode_ = false;
 
-    // Heartbeat (off the UI thread) and daemon status
-    std::future<bool> heartbeat_future_;
-    Clock::time_point last_heartbeat_time_{};
-    static constexpr int kHeartbeatIntervalSeconds = 30;
+    // Daemon status
     Clock::time_point last_status_check_time_{};
     static constexpr int kStatusCheckIntervalMs = 2000;
-    bool cached_connected_to_central_ = false;
-    bool cached_auth_required_ = false;
-    std::string token_handed_over_;  // to a node that waits for a sign-in, once
+    bool sign_in_ended_ = false;    // the node's: it ran out, or the service ended it
+    bool sign_in_end_shown_ = false;
+    bool node_lends_ = false;
+    bool machine_known_ = false;   // the account lists this machine
+    std::string machine_problem_;  // why it does not yet
     std::string daemon_version_;
     core::NodeStatus node_status_;
 };

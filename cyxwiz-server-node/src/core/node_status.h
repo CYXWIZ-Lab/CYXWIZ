@@ -14,7 +14,8 @@ struct ServerLink {
         NotJoined,     // it does not take part yet, or its owner took it out
         Connected,
         NotAnswering,  // unreachable, or too slow
-        SignInNeeded,  // the owner's sign-in ran out or was refused
+        NoSignInService,  // the sign-in ran out, and the service that renews it does not answer
+        SignInNeeded,  // the owner's sign-in ran out, was refused or ended; reason: why, empty: it ran out
         Refused,       // it answers, and says no
     };
     State state = State::NotJoined;

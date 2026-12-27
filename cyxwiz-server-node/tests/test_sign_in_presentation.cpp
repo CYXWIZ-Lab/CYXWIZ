@@ -134,6 +134,15 @@ TEST_CASE("sign-in errors: one message, what happened and what to do", "[sign-in
         CHECK(card.message.body ==
               "Sign in again to keep lending this machine. Jobs already running were not affected.");
     }
+    SECTION("the node lost its sign-in: its own words") {
+        in.problem = SignInProblem::NodeSignedOut;
+        in.problem_detail = "This machine was removed from its account. Nobody can reserve this machine.";
+        const auto card = BuildSignInCard(in);
+        CHECK(card.message.tone == MessageTone::Info);
+        CHECK(card.message.title == "This node is signed out");
+        CHECK(card.message.body ==
+              "This machine was removed from its account. Nobody can reserve this machine. Sign in again to lend it.");
+    }
     SECTION("service error names the HTTP status") {
         in.problem = SignInProblem::ServiceError;
         in.http_status = 500;
@@ -234,6 +243,7 @@ TEST_CASE("after sign-in progress card", "[sign-in]") {
     ProgressInputs in;
     in.user_name = "e2e_user";
     in.user_email = "e2e-user@local.test";
+    in.node_answers = true;
 
     SECTION("registering") {
         const auto card = BuildProgressCard(in);
@@ -254,28 +264,34 @@ TEST_CASE("after sign-in progress card", "[sign-in]") {
         CHECK_FALSE(card.failed);
     }
     SECTION("registered") {
-        in.registering = StepState::Done;
-        in.node_name = "CyxWiz-DESKTOP";
+        in.machine_known = true;
         const auto card = BuildProgressCard(in);
         CHECK(card.steps[1].state == StepState::Done);
-        CHECK(card.steps[1].detail == "Listed with your account as CyxWiz-DESKTOP");
+        CHECK(card.steps[1].detail == "Listed with your account");
+        CHECK_FALSE(card.failed);
     }
     SECTION("registration refused") {
-        in.registering = StepState::Failed;
-        in.register_error = "machine name already in use";
+        in.problem = "The CyxWiz service didn't accept it: this account is suspended.";
         const auto card = BuildProgressCard(in);
+        CHECK(card.steps[1].state == StepState::Failed);
         CHECK(card.failed);
         CHECK(card.failure_title == "Couldn't register this machine");
-        CHECK(card.failure_detail == "The CyxWiz service didn't accept it: machine name already in use.");
-        CHECK(card.retry_label == "Try again");
+        CHECK(card.failure_detail == in.problem);
         CHECK(card.continue_label == "Continue to the dashboard");
-        CHECK(card.failure_note == "You stay signed in; the node tries again every minute while it runs.");
+        CHECK(card.failure_note == "You stay signed in; the node tries again by itself while it runs.");
         CHECK(card.footnote.empty());
     }
-    SECTION("registration could not reach the service") {
-        in.registering = StepState::Failed;
-        in.register_unreachable = true;
-        CHECK(BuildProgressCard(in).failure_detail == "The CyxWiz service couldn't be reached.");
+    SECTION("the machine is on another account's list") {
+        in.machine_known = true;
+        in.problem = "This node is registered to another account.";
+        CHECK(BuildProgressCard(in).steps[1].state == StepState::Failed);
+    }
+    SECTION("no node runs") {
+        in.node_answers = false;
+        const auto card = BuildProgressCard(in);
+        CHECK(card.failed);
+        CHECK(card.failure_title == "The server node doesn't answer");
+        CHECK(card.failure_detail == "It lists this machine with your account once it runs.");
     }
     SECTION("a user without a display name is greeted by email") {
         in.user_name.clear();

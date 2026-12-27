@@ -42,10 +42,10 @@ public:
     // compute_score (TOFIX118 P3).
     static void FillMeasuredCapability(protocol::NodeInfo* node_info);
     static int64_t GetAvailableRAM();  // Public - needed for heartbeat updates
+    static int64_t GetTotalRAM();
 
 private:
     static int GetCPUCores();
-    static int64_t GetTotalRAM();
     static void DetectDevices(protocol::NodeInfo* node_info);
     static std::string GetLocalIPAddress();
 };
@@ -89,6 +89,8 @@ public:
     bool SendHeartbeat(bool leaving = false);
     // Whether the node takes new jobs has changed: tell the central server now
     void BeatNow();
+    // Others can get this machine now: the central server knows it, and offers it
+    bool OffersJobs() const;
 
     // Update active jobs list
     void SetActiveJobs(const std::vector<std::string>& job_ids);
@@ -113,9 +115,8 @@ public:
         return link_;
     }
 
-    // The owner's sign-in token (JWT). The thread renews it through the web API
-    // before it expires, because the central server refuses expired tokens
-    // (TOFIX136 E2d).
+    // The owner's sign-in token (JWT). The thread renews it at the accounts
+    // service, because the central server refuses expired tokens.
     void SetAuthToken(const std::string& token);
     // The owner signed in. A node that takes part goes on under the new sign-in
     // at once. When it belongs to another account, a node in service stays with
@@ -123,6 +124,11 @@ public:
     // the new owner offers it anew.
     // False: the node kept the account it has.
     bool SignIn(const std::string& token);
+    // The accounts service ended the sign-in `token`: the machine was removed
+    // from the account, or the account is no longer good. The node signs out,
+    // and keeps the service's words for its owner. The wish to take part stays:
+    // the next sign-in of this account brings it back.
+    void SignInEnded(const std::string& token, const std::string& reason);
     // The sign-in was refused or ran out: the node is offline until the owner
     // signs in again.
     bool NeedsSignIn() const {
@@ -134,7 +140,8 @@ public:
         std::lock_guard<std::mutex> lock(token_mutex_);
         return auth_token_;
     }
-    // Renews it in the second half of its life; true when it is still usable
+    // Renews it in the second half of its life, with this machine's key when it
+    // has one: that also renews a sign-in that ran out. True when it is usable
     // afterwards.
     bool RefreshAuthTokenIfDue();
 
@@ -223,7 +230,7 @@ private:
     mutable std::mutex node_id_mutex_;  // guards node_id_ writes vs GetNodeId
     std::string session_token_;
     std::string auth_token_;  // JWT token for authentication (token_mutex_)
-    bool needs_sign_in_ = false;  // auth_token_ was refused or ran out (token_mutex_)
+    bool needs_sign_in_ = false;  // the sign-in was refused, ended or ran out (token_mutex_)
     long long refresh_after_ = 0;  // the last renewal failed: not before this time (token_mutex_)
     mutable std::mutex token_mutex_;
     std::atomic<bool> is_registered_;

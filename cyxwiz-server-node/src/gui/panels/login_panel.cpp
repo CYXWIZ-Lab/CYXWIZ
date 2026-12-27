@@ -17,11 +17,10 @@
 
 #include <algorithm>
 #include <cstring>
+#include <tuple>
 
 #ifdef _WIN32
 #include <Windows.h>
-#else
-#include <unistd.h>  // gethostname
 #endif
 
 namespace cyxwiz::servernode::gui {
@@ -57,17 +56,6 @@ void CenteredText(const char* text, const ImVec4* color = nullptr) {
     }
 }
 
-std::string MachineName() {
-    char hostname[256] = {0};
-#ifdef _WIN32
-    DWORD size = sizeof(hostname);
-    if (GetComputerNameA(hostname, &size)) return std::string("CyxWiz-") + hostname;
-#else
-    if (gethostname(hostname, sizeof(hostname)) == 0) return std::string("CyxWiz-") + hostname;
-#endif
-    return "CyxWiz-Node";
-}
-
 std::string TrimmedText(const char* text) {
     const std::string s(text);
     const auto first = s.find_first_not_of(" \t\r\n");
@@ -85,9 +73,8 @@ LoginPanel::LoginPanel() : ServerPanel("Login", true) {}
 void LoginPanel::Update() {
     PollSessionRestore();
     PollSignIn();
-    PollRegistration();
+    PollHandOver();
     PollDaemonStatus();
-    PollHeartbeat();
     PollProgressCard();
 }
 
@@ -98,13 +85,7 @@ void LoginPanel::PollSessionRestore() {
         restore_future_ = std::async(std::launch::async, []() {
             auto& auth = auth::AuthManager::Instance();
             const bool restored = auth.LoadSavedSession();
-            if (restored) {
-                spdlog::info("Restored saved login session");
-                if (auth.IsNodeRegistered()) {
-                    auth.SendHeartbeatToApi();
-                    spdlog::info("Sent initial heartbeat for restored node: {}", auth.GetNodeId());
-                }
-            }
+            if (restored) spdlog::info("Restored saved login session");
             return restored;
         });
         return;
@@ -114,7 +95,6 @@ void LoginPanel::PollSessionRestore() {
     }
     const bool restored = restore_future_.get();
     auto& auth = auth::AuthManager::Instance();
-    if (restored) last_heartbeat_time_ = Clock::now();
     if (!email_prefilled_) {
         email_prefilled_ = true;
         const std::string remembered = auth.GetRememberedEmail();
@@ -134,121 +114,100 @@ void LoginPanel::PollSignIn() {
     }
     const auto result = login_future_.get();
     phase_ = core::SignInPhase::Form;
-    auto& auth = auth::AuthManager::Instance();
     if (result.success) {
         ClearMessage();
-        cached_auth_required_ = false;
         spdlog::info("Login successful: {}", result.user_info.email);
         progress_visible_ = true;
-        if (auth.IsNodeRegistered()) {
-            register_state_ = core::StepState::Done;
-            node_name_.clear();
-            progress_hide_at_ = Clock::now() + std::chrono::seconds(kProgressCardSeconds);
-            spdlog::info("Node already registered: {}", auth.GetNodeId());
-        } else {
-            StartNodeRegistration();
-        }
+        progress_hide_at_ = {};
         return;
     }
     ShowProblem(core::ClassifySignInError(result.http_status, result.error), result.http_status, result.error);
     focus_pending_ = true;
 }
 
-void LoginPanel::PollRegistration() {
-    auto& auth = auth::AuthManager::Instance();
-    if (node_registration_future_.valid() &&
-        node_registration_future_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        const auto result = node_registration_future_.get();
-        if (result.success) {
-            register_state_ = core::StepState::Done;
-            registered_this_session_ = true;
-            register_error_.clear();
-            progress_hide_at_ = Clock::now() + std::chrono::seconds(kProgressCardSeconds);
-            spdlog::info("Node registered successfully: {}", result.node_id);
-            last_heartbeat_time_ = Clock::now();
-            heartbeat_future_ = std::async(std::launch::async, []() {
-                return auth::AuthManager::Instance().SendHeartbeatToApi();
-            });
-        } else {
-            register_state_ = core::StepState::Failed;
-            register_error_ = result.error;
-            register_unreachable_ = result.unreachable;
-            spdlog::error("Node registration failed: {}", result.error);
+void LoginPanel::PollHandOver() {
+    if (hand_over_.valid()) {
+        if (hand_over_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        bool taken = false;
+        std::tie(taken, node_refusal_) = hand_over_.get();
+        if (taken || !node_refusal_.empty()) {
+            sign_ins_given_ = sign_ins_offered_;
+        } else {  // it did not answer: once more when it does
+            token_given_.clear();
+            node_status_ = {};
         }
+        last_status_check_time_ = {};  // what the node says of the machine is new now
+        return;
     }
-
-    // A signed-in node the web API no longer knows registers again (the
-    // heartbeat cleared the stale registration), at most once a minute.
-    const auto now = Clock::now();
-    if (!auth.IsNodeRegistered() && !offline_mode_ && auth.IsAuthenticated() && !node_registration_future_.valid() &&
-        !progress_visible_ &&
-        std::chrono::duration_cast<std::chrono::seconds>(now - last_register_attempt_).count() >= kRegisterRetrySeconds) {
-        StartNodeRegistration();
-    }
+    auto& auth = auth::AuthManager::Instance();
+    auto* daemon = GetDaemonClient();
+    if (!auth.IsAuthenticated() || !daemon || node_status_.title.empty()) return;
+    // A sign-in made in this window goes to the node, whatever its state. The one
+    // of the last run only to a node that has none yet: after its owner removed
+    // the machine on the website, an open window must not bring it back.
+    const int sign_ins = auth.SignIns();
+    const std::string token = auth.GetJwtToken();
+    const bool waits = node_status_.state == core::NodeState::SignedOut && !sign_in_ended_ && token != token_given_;
+    if (token.empty() || (sign_ins == sign_ins_given_ && !waits)) return;
+    sign_ins_offered_ = sign_ins;
+    token_given_ = token;
+    node_refusal_.clear();
+    machine_known_ = false;
+    machine_problem_.clear();
+    hand_over_ = std::async(std::launch::async, [daemon, token] {
+        std::string refusal;
+        const bool taken = daemon->SignIn(token, &refusal);
+        return std::make_pair(taken, refusal);
+    });
 }
 
 void LoginPanel::PollDaemonStatus() {
     const auto now = Clock::now();
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_check_time_).count() < kStatusCheckIntervalMs) {
+    if (hand_over_.valid() ||  // the node is about to change
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_check_time_).count() < kStatusCheckIntervalMs) {
         return;
     }
     last_status_check_time_ = now;
     auto& auth = auth::AuthManager::Instance();
-    if (IsDaemonConnected() && GetDaemonClient()) {
-        ipc::DaemonStatus status;
-        if (GetDaemonClient()->GetStatus(status)) {  // 3 s deadline inside
-            cached_connected_to_central_ = status.connected_to_central;
-            daemon_version_ = status.version;
-            node_status_ = status.node;
-            if ((status.auth_required || status.node.state == core::NodeState::SignedOut) && !cached_auth_required_) {
-                // The node may have missed this sign-in: it was not reachable then, or started later.
-                const std::string token = auth.GetJwtToken();
-                if (auth.IsAuthenticated() && !token.empty() && token != token_handed_over_) {
-                    token_handed_over_ = token;
-                    if (GetDaemonClient()->SignIn(token)) return;
-                }
-            }
-            if (status.auth_required && !cached_auth_required_) {
-                cached_auth_required_ = true;
-                spdlog::warn("Auth required detected - prompting user to re-login");
-                auth.Logout();
-                auth.RememberEmailOnly();
-                ShowProblem(core::SignInProblem::Expired, 0, "the daemon reports the token was refused");
-                focus_pending_ = true;
-            } else if (!status.auth_required) {
-                cached_auth_required_ = false;
-            }
-            return;
-        }
-    }
-    cached_connected_to_central_ = false;
-    node_status_ = {};
-    token_handed_over_.clear();  // the next node that answers may be a new one
-}
-
-void LoginPanel::PollHeartbeat() {
-    if (heartbeat_future_.valid()) {
-        if (heartbeat_future_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-        heartbeat_future_.get();
-    }
-    auto& auth = auth::AuthManager::Instance();
-    if (!auth.IsNodeRegistered() || offline_mode_ || !cached_connected_to_central_) return;
-    const auto now = Clock::now();
-    if (std::chrono::duration_cast<std::chrono::seconds>(now - last_heartbeat_time_).count() < kHeartbeatIntervalSeconds) {
+    ipc::DaemonStatus status;
+    if (!IsDaemonConnected() || !GetDaemonClient() || !GetDaemonClient()->GetStatus(status)) {  // 5 s deadline inside
+        node_status_ = {};
+        token_given_.clear();  // the next node that answers may be a new one
         return;
     }
-    last_heartbeat_time_ = now;
-    heartbeat_future_ = std::async(std::launch::async, []() { return auth::AuthManager::Instance().SendHeartbeatToApi(); });
+    daemon_version_ = status.version;
+    node_status_ = status.node;
+    node_lends_ = status.takes_part;
+    machine_known_ = status.machine_known;
+    machine_problem_ = status.machine_problem;
+    // When a node that is signed in loses that later, somebody wanted it
+    if (node_status_.state != core::NodeState::SignedOut) token_given_ = auth.GetJwtToken();
+    sign_in_ended_ = status.auth_required;
+    if (!sign_in_ended_) {
+        sign_in_end_shown_ = false;
+    } else if (!sign_in_end_shown_ && !restore_future_.valid() && auth.SignIns() == sign_ins_given_) {
+        sign_in_end_shown_ = true;
+        spdlog::warn("The node is signed out - prompting user to sign in again");
+        auth.Logout();
+        auth.RememberEmailOnly();
+        progress_visible_ = false;
+        ShowProblem(core::SignInProblem::NodeSignedOut, 0, status.node.text);
+        focus_pending_ = true;
+    }
 }
 
 void LoginPanel::PollProgressCard() {
-    if (!progress_visible_ || register_state_ != core::StepState::Done) return;
+    if (!progress_visible_) return;
+    if (hand_over_.valid() || !machine_known_ || !node_refusal_.empty() || node_status_.title.empty()) {
+        progress_hide_at_ = {};
+        return;
+    }
+    if (progress_hide_at_ == Clock::time_point{}) {
+        progress_hide_at_ = Clock::now() + std::chrono::seconds(kProgressCardSeconds);
+    }
     if (Clock::now() < progress_hide_at_) return;
     progress_visible_ = false;
-    if (registered_this_session_) {
-        open_allocation_request_ = true;
-        registered_this_session_ = false;
-    }
+    open_allocation_request_ = !node_lends_;
 }
 
 // ---------------------------------------------------------------------------
@@ -282,10 +241,9 @@ core::ProgressInputs LoginPanel::CurrentProgressInputs() const {
     const auto user = auth::AuthManager::Instance().GetUserInfo();
     in.user_name = !user.name.empty() ? user.name : user.username;
     in.user_email = user.email;
-    in.registering = register_state_;
-    in.node_name = node_name_;
-    in.register_error = register_error_;
-    in.register_unreachable = register_unreachable_;
+    in.node_answers = hand_over_.valid() || !node_status_.title.empty();
+    in.machine_known = machine_known_;
+    in.problem = node_refusal_.empty() ? machine_problem_ : node_refusal_;
     return in;
 }
 
@@ -323,17 +281,6 @@ void LoginPanel::StartSignIn() {
     login_future_ = auth::AuthManager::Instance().LoginWithEmail(email_, password_);
     // The password leaves memory as soon as the request is on its way.
     std::memset(password_, 0, sizeof(password_));
-}
-
-void LoginPanel::StartNodeRegistration() {
-    if (node_registration_future_.valid()) return;
-    last_register_attempt_ = Clock::now();
-    register_state_ = core::StepState::Running;
-    register_error_.clear();
-    register_unreachable_ = false;
-    node_name_ = MachineName();
-    spdlog::info("Registering this machine with the web API as {}", node_name_);
-    node_registration_future_ = auth::AuthManager::Instance().RegisterNodeWithApi(node_name_, "server");
 }
 
 void LoginPanel::OpenServiceDialog() {
@@ -680,9 +627,7 @@ void LoginPanel::RenderProgressCard() {
             ImGui::TextColored(muted, "%s", card.failure_detail.c_str());
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
-            if (ui::SecondaryButton(card.retry_label.c_str())) StartNodeRegistration();
-            ImGui::SameLine(0.0f, 8.0f);
-            if (ui::LinkButton(card.continue_label.c_str())) progress_visible_ = false;
+            if (ui::SecondaryButton(card.continue_label.c_str())) progress_visible_ = false;
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(muted, "%s", card.failure_note.c_str());
             ImGui::PopTextWrapPos();

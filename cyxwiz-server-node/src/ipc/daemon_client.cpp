@@ -298,6 +298,8 @@ bool DaemonClient::GetStatus(DaemonStatus& status) {
                         response.central_server_status() == ConnectionStatus::CONNECTION_STATUS_CONNECTING ||
                         response.central_server_status() == ConnectionStatus::CONNECTION_STATUS_REFUSED;
     status.auth_required = response.central_server_status() == ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED;
+    status.machine_known = response.machine_known();
+    status.machine_problem = response.machine_problem();
     status.uptime_seconds = response.uptime_seconds();
     status.active_jobs = response.active_jobs();
     status.active_deployments = response.active_deployments();
@@ -763,7 +765,7 @@ bool DaemonClient::Restart(std::string& error) {
 // Resource Allocation & Central Server Connection
 // ============================================================================
 
-bool DaemonClient::SignIn(const std::string& jwt_token) {
+bool DaemonClient::SignIn(const std::string& jwt_token, std::string* refusal) {
     if (!connected_.load() || !stub_) return false;
 
     grpc::ClientContext context;  // for another account it ends a talk with the central server first
@@ -775,6 +777,7 @@ bool DaemonClient::SignIn(const std::string& jwt_token) {
     if (!status.ok() || !response.success()) {
         spdlog::warn("The node did not take the new sign-in: {}",
                      status.ok() ? response.error_message() : status.error_message());
+        if (refusal && status.ok()) *refusal = response.error_message();
         return false;
     }
     return true;

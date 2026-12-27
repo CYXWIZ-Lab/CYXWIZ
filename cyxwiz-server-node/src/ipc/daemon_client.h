@@ -62,6 +62,8 @@ struct DaemonStatus {
     std::string gpu_name;
     int gpu_count = 0;
     core::NodeStatus node;  // how the node is doing, in words; no title: it did not say
+    bool machine_known = false;   // the owner's account lists this machine
+    std::string machine_problem;  // why it does not yet
 };
 
 struct NodeConfig {
@@ -190,7 +192,8 @@ public:
 
     // Resource Allocation & Central Server Connection
     // Hand the owner's new sign-in to the node, so a running node goes on under it.
-    bool SignIn(const std::string& jwt_token);
+    // refusal: the node's own words when it answered and said no; else unchanged
+    bool SignIn(const std::string& jwt_token, std::string* refusal = nullptr);
     SetAllocationsResult SetAllocations(const std::vector<DeviceAllocationInfo>& allocations,
                                          const std::string& jwt_token);
     DisconnectResult DisconnectFromCentral();

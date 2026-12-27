@@ -5,7 +5,6 @@
 #include "gui/theme.h"
 #include "gui/icons.h"
 #include "gui/texture.h"
-#include "auth/auth_manager.h"
 #include "ipc/daemon_client.h"
 #include "core/backend_manager.h"
 
@@ -107,15 +106,6 @@ bool ServerApplication::Initialize() {
 
     LoadFonts();
     ApplyTheme();
-
-    // Every sign-in, on whichever screen, goes on to the node: one that waits for
-    // a sign-in works again without a restart. Runs on the sign-in's own thread.
-    auth::AuthManager::Instance().SetOnAuthStateChanged([client = std::weak_ptr(daemon_client_)](auth::AuthState state) {
-        if (state != auth::AuthState::Authenticated && state != auth::AuthState::Connected) return;
-        const auto token = auth::AuthManager::Instance().GetJwtToken();
-        const auto daemon = client.lock();
-        if (daemon && !token.empty()) daemon->SignIn(token);
-    });
 
     // Create main window with daemon client
     main_window_ = std::make_unique<ServerMainWindow>(daemon_client_.get());
