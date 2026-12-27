@@ -254,7 +254,7 @@ row's part in nine cases (four speakers in the spoken digits' row order,
 shuffled and not; drawn groups of uneven sizes; rows alone; one large group;
 fewer groups than parts; a part not asked for; ratios not adding up to 1).
 
-Exported table packages (`test_table_package`, host only, ctest
+Exported table packages (`test_table_package`, on the CPU device only, ctest
 `oracle_table_package`): what the export refuses, the package's files, and one
 folder per case under `<build>/oracle/table_package` with the Engine's own
 answers. The ctest `oracle_table_package_python`

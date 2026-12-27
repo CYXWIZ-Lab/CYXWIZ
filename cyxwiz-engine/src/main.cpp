@@ -148,6 +148,9 @@ int RunExportPackage(int argc, char** argv) {
         std::cerr << "the CPU device cannot be used: " << device.error_code << '\n';
         return 1;
     }
+    // The run of the steps goes back to the device the process recorded, which
+    // was a graphics card where there is one: a scaler would compute there.
+    cyxwiz::Device::RecordProcessDevice(cyxwiz::DeviceType::CPU, 0);
     const cyxwiz::TablePackageResult result = cyxwiz::ExportTablePackage(request);
     if (!result.refusals.empty()) {
         std::cerr << "This graph cannot be exported:\n";

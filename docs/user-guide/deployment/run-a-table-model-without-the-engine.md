@@ -1,6 +1,6 @@
 ---
 title: Run a table model without the Engine
-description: Export a graph of data steps and a Cox Model as a folder, and score new rows with plain Python on a computer without CyxWiz.
+description: Export a graph of data steps and the Cox, tree or blended models they fit as a folder, and score new rows with plain Python on a computer without CyxWiz.
 type: how-to
 area: deployment
 audience: user
@@ -10,27 +10,36 @@ owner: deployment
 last_reviewed: 2026-12-27
 related:
   - ../training/classic-cox-model.md
+  - ../training/time-to-event.md
+  - ../training/combine-predictions.md
   - ../evaluation/cross-validation-and-learning-curves.md
   - ../../concepts/steps-learn-from-train-rows.md
+  - ../../reference/nodes/analytics/gradient-boosting.md
   - export-a-model.md
 ---
 
-Use this when a graph prepares a table and fits a **Cox Model** on it, and
-you want its risks for new rows on a computer without CyxWiz: a server, a
-notebook service, a colleague's laptop. The Engine writes one folder, the
-*package*. It holds the graph's steps, the fitted model and a small Python
-program that runs them.
+Use this when a graph prepares a table and fits a **Cox Model**, trees or a
+blend of several models on it, and you want its answers for new rows on a
+computer without CyxWiz: a server, a notebook service, a colleague's laptop.
+The Engine writes one folder, the *package*. It holds the graph's steps, the
+fitted models and a small Python program that runs them.
 
 A graph that trains a network is exported another way: see
 [Export a trained model](export-a-model.md).
 
 ## Before you start
 
-- A saved graph with a **Data Split**, and one **Cox Model** before it. These
-  steps can stand between the Data Inputs and the Data Split:
-  **SQL Query**, **Row Filter**, **Column Filter**, **Duplicate Remover**,
-  **Missing Value**, **Sorter**, **Joiner**, **GroupBy**, **Math Formula** and
-  **Cox Model**.
+- A saved graph with a **Data Split**, and before it one model step whose
+  answer you want, or several whose answers a **Combine Predictions** node
+  blends. These steps can stand between the Data Inputs and the Data Split:
+  - tables: **SQL Query**, **Row Filter**, **Column Filter**, **Rename
+    Columns**, **Duplicate Remover**, **Missing Value**, **Sorter**,
+    **Joiner**, **GroupBy** and **Math Formula**;
+  - scalers: **Standard Scaler**, **MinMax Scaler**, **Robust Scaler** and
+    **Max-Abs Scaler**;
+  - models: **Cox Model**, **Gradient Boosting** (all three objectives),
+    **Decision Tree** and **Random Forest**;
+  - **Combine Predictions**, by rank average or by mean.
 - The training files, where the graph finds them: CSV, TSV or Parquet. The
   export fits the steps again.
 - On the other computer: Python 3.10 to 3.13.
@@ -49,15 +58,15 @@ A graph that trains a network is exported another way: see
    On Windows, add `2>&1 | Out-Host` in PowerShell. The Engine is a windowed
    program there: without it the terminal does not wait and shows nothing.
 3. Read what it prints: the steps it took over, the rows the model was fitted
-   on (*Fitted on the Train rows, 1050 of 1500.*), the Cox Model's C-index and
-   the package's folder. The exit code is 0, or 1 when nothing was written.
+   on (*Fitted on the Train rows, 1050 of 1500.*), each model's score and the
+   package's folder. The exit code is 0, or 1 when nothing was written.
 
 | Option | What it does |
 | --- | --- |
 | `--fit train` | The steps learn from the Data Split's Train rows, as **Execute Pipeline** does. This is the default. |
 | `--fit all-rows` | The steps learn from every row except the Data Split's test rows, as [Fit on all rows](../evaluation/cross-validation-and-learning-curves.md#train-on-all-rows) does after a cross-validation. |
 | `--project <folder>` | The folder the graph's file paths start from, when it is not the graph's own. |
-| `--answer-columns a,b` | More columns new rows may come without. The Cox Model's time and event are always such columns. Name the ones a step makes them from. |
+| `--answer-columns a,b` | More columns new rows may come without. The columns the models learn (a target, a time, an event) are always such columns, unless another model reads one as a feature. When a step makes or renames one of them, name the columns it comes from. |
 
 ## Score new rows
 
@@ -79,25 +88,33 @@ A graph that trains a network is exported another way: see
    their order; leave it out to write every column.
 4. Read the last line, for example *225 rows read, 225 scored, 0 without a
    prediction*. When a step left rows out, a line before it says which step
-   and how many.
+   and how many. When the answer ranks the rows, a line says among how many.
 
 The package's `README.md` lists its Data Inputs, the columns each needs and
 the exact command.
 
 ## What to expect
 
-- **The same answers.** The risks agree with the Engine's to 1e-6 on the same
-  rows.
+- **The same answers.** Numbers agree with the Engine's to 1e-6 on the same
+  rows, and a class is the same class.
 - **Nothing is learned from new rows.** A mean that **Missing Value** fills in
-  is the training rows' mean.
+  is the training rows' mean, and a scaler scales by the training rows'
+  values.
 - **Steps over several rows see the new rows alone.** A **GroupBy** sums and a
   **Duplicate Remover** compares the rows of the new files, not the training
   rows.
+- **A rank depends on the rows beside it.** A **Combine Predictions** by rank
+  average ranks each row among the new rows, so the same row gets another
+  value in another file, and a row alone in its file gets 1. Score all rows
+  you want to compare in one file. With **Rank inside each**, the rows of one
+  group must be together. A blend by **mean** depends on the row alone.
 - **Types come from the training file**, not from the new one. A code such as
   `007` stays text when the training file held text there. A whole number too
   large for the training file's type is read in a wider one.
-- **A missing value the model needs** gives no risk for that row: an empty
-  cell in a CSV file, NaN in a Parquet file.
+- **A missing value a Cox Model needs** gives no risk for that row, and so no
+  blend of it: an empty cell in a CSV file, NaN or a missing value in a
+  Parquet file. Trees answer such a row all the same, as they do in the
+  Engine: a missing value goes right at every split.
 - **A step that keeps only rows with an answer** leaves out new rows, which
   have none yet. The program says so. Move that step out of the graph, or
   write its condition so that rows without an answer pass.
@@ -120,11 +137,20 @@ step is not in the list in [Before you start](#before-you-start). Replace it
 with an **SQL Query**, or run it in a graph of its own that writes a file and
 read that file here.
 
+**cannot be exported: it applies a model from a file or another step**: a
+package holds the models its own steps fit. Put the step that fits the model
+in the predictor's place.
+
+**takes its fitted values from another step**: a scaler or a **Missing
+Value** in Transform Only mode has its **State** input linked. Set its
+**Mode** to Fit + Transform.
+
 **the graph trains a network**: use
 [Export a trained model](export-a-model.md).
 
 **leaves out the rows' Train, Validation and Test marks**: an **SQL Query**
-selects its columns by name. Add `__partition__` to them.
+selects its columns by name, and a step after it learns from the Train rows.
+The message names that step. Add `__partition__` to the query's columns.
 
 **joins two tables that each have Train, Validation and Test marks**: join
 them in an **SQL Query** that selects `__partition__` from one of the tables.
@@ -147,6 +173,9 @@ number column is text. Correct the cell, or leave it empty.
 ## Related
 
 - [Fit a classic Cox model](../training/classic-cox-model.md)
+- [Train a time-to-event model](../training/time-to-event.md)
+- [Combine predictions](../training/combine-predictions.md)
 - [Cross-validate a graph](../evaluation/cross-validation-and-learning-curves.md)
 - [Steps learn from the Train rows](../../concepts/steps-learn-from-train-rows.md)
+- [Gradient Boosting node](../../reference/nodes/analytics/gradient-boosting.md)
 - [Export a trained model](export-a-model.md)

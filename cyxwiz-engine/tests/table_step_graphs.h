@@ -166,6 +166,16 @@ inline Step Cox(const std::string& answer) {
             {{"target_col", "time"}, {"event_column", "event"}, {"feature_cols", "x,y"}, {"prediction_col", answer}}};
 }
 
+inline Step Boosted(const std::string& answer) {
+    return {gui::NodeType::GradientBoostingClassifier, "Boosted Trees",
+            {{"objective", "time_to_event"}, {"target_col", "time"}, {"event_column", "event"}, {"feature_cols", "x,y"},
+             {"prediction_col", answer}, {"n_estimators", "5"}, {"max_depth", "2"}}};
+}
+
+inline Step Blend(const std::string& columns, const std::string& method) {
+    return {gui::NodeType::CombinePredictions, "Blend", {{"columns", columns}, {"method", method}, {"output_col", "combined"}}};
+}
+
 inline Step Split() {
     return {gui::NodeType::DataSplit, "Split",
             {{"seed", "42"}, {"train_ratio", "0.6"}, {"val_ratio", "0.2"}, {"test_ratio", "0.2"}}};

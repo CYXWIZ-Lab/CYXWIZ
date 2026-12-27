@@ -136,7 +136,7 @@ def check(case: Path, work: Path) -> str:
             f"the columns are {found.column_names}, and {expected.column_names} in the Engine")
     require(found.num_rows == expected.num_rows, f"{found.num_rows} rows, and {expected.num_rows} in the Engine")
     prediction = json.loads(package["plan.json"])["output"]["prediction"]
-    without = int(np.isnan(numbers(expected.column(prediction))).sum())
+    without = pc.sum(pc.is_null(expected.column(prediction), nan_is_null=True)).as_py() or 0  # an answer may be text
     require(f", {expected.num_rows - without} scored, {without} without a prediction" in ran.stdout,
             f"the program counts its answers another way:\n{said}")
     text_file = output.suffix != ".parquet"

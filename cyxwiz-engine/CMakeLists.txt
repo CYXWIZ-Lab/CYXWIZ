@@ -10824,8 +10824,9 @@ set(CYXWIZ_ORACLE_TESTS
     test_table_package
 )
 
-# The tests that use no ArrayFire device (BeginHostOracleTest): one ctest
-# entry, labelled cpu and host.
+# The tests that use no ArrayFire device (BeginHostOracleTest), and
+# test_table_package, which takes the CPU device itself, as the export does:
+# one ctest entry, labelled cpu and host.
 set(CYXWIZ_ORACLE_HOST_TESTS
     test_computation_truth_text
     test_gradient_boosting_time_to_event

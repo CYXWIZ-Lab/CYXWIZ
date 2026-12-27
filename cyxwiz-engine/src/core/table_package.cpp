@@ -1,15 +1,20 @@
 #include "table_package.h"
 
 #include "../gui/graph_file.h"
+#include "combine_predictions.h"
 #include "csv_ingestion_options.h"
 #include "data_input_formats.h"
 #include "fitted_model_step.h"
 #include "fitted_state_link.h"
+#include "fitted_state_path.h"
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
+#include "node_executors/model_artifact_json_io.h"
 #include "node_executors/part_scores.h"
 #include "node_executors/tree_classification_utils.h"
+#include "parameter_visibility.h"
 #include "path_text.h"
+#include "pipeline_runtime_capabilities.h"
 #include "process_id.h"
 #include "project_data_path.h"
 #include "scratch_folder.h"
@@ -86,6 +91,13 @@ std::string KindOf(gui::NodeType type) {
     return rule ? rule->kind : "";
 }
 
+// Whether the step learns from the Train rows, so it must see the rows' marks:
+// values it is given, or fills in as they are typed, are learned from none.
+bool Learns(const gui::MLNode& node) {
+    if (!PipelineStepLearnsFromTrainRows(node.type) || IsTransformOnly(node.parameters)) return false;
+    return node.type != gui::NodeType::FillMissingValues || Word(node, "strategy") != "constant";
+}
+
 // ---- The text of a query ------------------------------------------------------
 
 bool IsNameCharacter(char c) {
@@ -93,9 +105,15 @@ bool IsNameCharacter(char c) {
     return byte >= 0x80 || std::isalnum(byte) != 0 || c == '_';
 }
 
+struct CodeWord {
+    size_t at = 0;
+    std::string text;
+};
+
 // `sql` with what is no code (quoted text and names, comments) as spaces:
-// every other character keeps its place.
-std::string CodeOf(const std::string& sql) {
+// every other character keeps its place. `names` gets the quoted names, each
+// at its first letter.
+std::string CodeOf(const std::string& sql, std::vector<CodeWord>* names = nullptr) {
     std::string code = sql;
     const size_t n = sql.size();
     size_t i = 0;
@@ -143,16 +161,12 @@ std::string CodeOf(const std::string& sql) {
             ++i;
             continue;
         }
+        if (names && c == '"' && end - i >= 2) names->push_back({i + 1, sql.substr(i + 1, end - i - 2)});
         code.replace(i, end - i, end - i, ' ');
         i = end;
     }
     return code;
 }
-
-struct CodeWord {
-    size_t at = 0;
-    std::string text;
-};
 
 std::vector<CodeWord> WordsOf(const std::string& code) {
     std::vector<CodeWord> words;
@@ -169,11 +183,15 @@ std::vector<CodeWord> WordsOf(const std::string& code) {
     return words;
 }
 
-// The query with table `from` named `to`.
+// The query with table `from` named `to`, whether it is written in quotes or
+// not.
 std::string WithTableNamed(const std::string& sql, const std::string& from, const std::string& to) {
+    std::vector<CodeWord> words;
+    for (CodeWord& word : WordsOf(CodeOf(sql, &words))) words.push_back(std::move(word));
+    std::sort(words.begin(), words.end(), [](const CodeWord& a, const CodeWord& b) { return a.at < b.at; });
     std::string out;
     size_t copied = 0;
-    for (const CodeWord& word : WordsOf(CodeOf(sql))) {
+    for (const CodeWord& word : words) {
         if (word.text != from) continue;
         out.append(sql, copied, word.at - copied);
         out += to;
@@ -493,6 +511,11 @@ std::vector<std::string> RefusalsBeforeTheRun(const GraphDocument& graph, const 
                                (rule ? rule->reason : "a package has no translation of this step yet"));
             continue;
         }
+        // The step that fits them is none the package holds, so nothing here
+        // would see which rows it learned from.
+        if (StateInputLinked(node, graph.links))
+            refusals.push_back(Named(node) + " takes its fitted values from another step, and a package cannot tell which "
+                               "rows those were learned from: set its Mode to Fit + Transform");
         if (std::string(rule->kind) != "sql") continue;
         // The settings of these steps that hold SQL a person wrote.
         for (const char* key : {kSqlQueryParameter, "condition", "formula", "aggregations"}) {
@@ -508,12 +531,12 @@ std::vector<std::string> RefusalsBeforeTheRun(const GraphDocument& graph, const 
 // answer a later step dropped, columns the package cannot hold.
 std::vector<std::string> RefusalsAfterTheRun(const Chain& chain, int last, const FittedModelStep& answer) {
     std::vector<std::string> refusals;
-    std::vector<int> need_marks;
+    std::vector<std::pair<int, std::string>> need_marks;  // a step, and who reads its rows' marks
     for (const int id : chain.Steps())
-        if (KindOf(chain.Node(id).type) == "cox") need_marks.push_back(id);
-    need_marks.push_back(last);
+        if (Learns(chain.Node(id))) need_marks.emplace_back(id, Quoted(chain.Node(id).name));
+    need_marks.emplace_back(last, "the Data Split");
     std::set<int> told;
-    for (const int id : need_marks) {
+    for (const auto& [id, reader] : need_marks) {
         if (IsMarked(*chain.Ran(id).table)) continue;
         const int at = chain.LostMarksAt(id);
         if (!told.insert(at).second) continue;
@@ -528,7 +551,7 @@ std::vector<std::string> RefusalsAfterTheRun(const Chain& chain, int last, const
         refusals.push_back(Named(node) +
                            (joins ? " joins two tables that each have Train, Validation and Test marks, and "
                                   : " leaves out the rows' Train, Validation and Test marks, and ") +
-                           Quoted(answer.name) + " and the Data Split need one mark for each row. " +
+                           reader + " needs one mark for each row. " +
                            (joins ? "Join them in a SQL step that selects " + marks + " from one of them"
                             : node.type == gui::NodeType::SQLQuery
                                 ? "Add " + marks + " to the columns its query selects"
@@ -646,25 +669,40 @@ json SourceOf(const Chain& chain, int id, const std::string& project_root, const
     return source;
 }
 
-// The step as the plan holds it; a model step's file goes to `folder`.
+// The step as the plan holds it; the file it fitted goes to `folder`.
 json StepOf(const Chain& chain, int id, const fs::path& folder) {
     const gui::MLNode& node = chain.Node(id);
     const CapturedStep& ran = chain.Ran(id);
     const std::string kind = KindOf(node.type);
+    // A copy of the file as the Engine wrote it, named by the step.
+    const auto kept = [&](const std::string& fitted) {
+        if (fitted.empty()) throw std::runtime_error(Quoted(node.name) + " kept no file of what it fitted");
+        const std::string file = "model/" + PlanId(id) + "_" + kind + ".json";
+        fs::create_directories(folder / "model");
+        fs::copy_file(FittedStateIoPath(fitted), folder / file);
+        return file;
+    };
     json step;
     step["id"] = PlanId(id);
     step["node"] = node.name;
     step["kind"] = kind;
     if (const auto names = NamesInQueries(ran.table); !names.empty()) step["read_as"] = names;
-    if (kind == "cox") {
-        if (ran.model_file.empty()) throw std::runtime_error(Quoted(node.name) + " wrote no model file");
-        const std::string file = "model/" + PlanId(id) + "_cox.json";
-        fs::create_directories(folder / "model");
-        fs::copy_file(ran.model_file, folder / file);
-        step["model"] = file;
-        step["input"] = PlanId(chain.InputsOf(id).front().second);
-        // The step adds its answer after the columns it was given.
-        step["column"] = ran.table->schema()->fields().back()->name();
+    if (kind != "sql") {
+        const int from = chain.InputsOf(id).front().second;
+        step["input"] = PlanId(from);
+        if (kind == "scale") {
+            step["state"] = kept(ran.fitted_state);
+        } else if (kind == "rename") {
+            const auto before = chain.Ran(from).table->ColumnNames();
+            const auto after = ran.table->ColumnNames();
+            step["names"] = json::object();
+            for (size_t i = 0; i < before.size(); ++i)
+                if (before[i] != after.at(i)) step["names"][before[i]] = after[i];
+        } else {
+            step["model"] = kept(ran.model_file);
+            // The step adds its answer after the columns it was given.
+            step["column"] = ran.table->schema()->fields().back()->name();
+        }
         return step;
     }
     if (ran.sql.empty()) throw std::runtime_error(Quoted(node.name) + " ran no query");
@@ -683,18 +721,38 @@ json StepOf(const Chain& chain, int id, const fs::path& folder) {
     }
     step["sql"] = sql;
     step["columns"] = ColumnsOf(*ran.table, /*marks_too=*/true);
+    if (node.type == gui::NodeType::CombinePredictions) {
+        const CombinePredictionsChoices blend = ReadCombinePredictionsChoices(node.parameters);
+        if (blend.method == "rank_average") {
+            // Its answer for a row depends on the other rows: the programs say so.
+            step["whole_table"] = true;
+            step["column"] = blend.output_col;
+            if (const std::string* group = Setting(node, "group_col"); group && !TrimAscii(*group).empty())
+                step["group"] = TrimAscii(*group);
+        }
+    }
     return step;
 }
 
-// The columns the model steps learn, which new rows may come without.
+// The columns the model steps learn, which new rows may come without: all but
+// one that a model of the chain also reads as a feature.
 std::set<std::string> LearnedColumns(const Chain& chain) {
-    std::set<std::string> columns;
+    std::set<std::string> columns, features;
     for (const int id : chain.Steps()) {
-        if (KindOf(chain.Node(id).type) != "cox") continue;
+        const gui::MLNode& node = chain.Node(id);
+        if (const std::string kind = KindOf(node.type); kind != "cox" && kind != "trees") continue;
+        // The parameters the step reads: a tree that learns numbers may still
+        // hold the Event column of an earlier choice.
+        const auto parameters = ShownParameters(node.type, node.parameters);
         for (const char* key : {"target_col", "event_column"})
-            if (const std::string* name = Setting(chain.Node(id), key); name && !TrimAscii(*name).empty())
-                columns.insert(TrimAscii(*name));
+            if (const auto name = parameters.find(key); name != parameters.end() && !TrimAscii(name->second).empty())
+                columns.insert(TrimAscii(name->second));
+        json model;
+        if (std::string error; !artifact_json::ReadJsonFile(chain.Ran(id).model_file, model, &error))
+            throw std::runtime_error(Quoted(node.name) + " kept no model that can be read: " + error);
+        for (const auto& name : model.at("model").at("feature_names")) features.insert(name.get<std::string>());
     }
+    for (const auto& name : features) columns.erase(name);
     return columns;
 }
 
@@ -783,7 +841,8 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
     answers.insert(request.answer_columns.begin(), request.answer_columns.end());
 
     const std::string duckdb_version = LinkedDuckDBVersion();
-    const std::vector<int8_t> marks = PartitionValues(chain.Ran(answer->node).table);
+    // A blend learns nothing: the rows are those of a model behind it.
+    const std::vector<int8_t> marks = PartitionValues(chain.Ran(answer->members.front().node).table);
     const auto learned = std::count(marks.begin(), marks.end(), int8_t{0});
     const bool all_rows = request.fit == PackageFit::AllRows;
     json plan;
@@ -824,6 +883,12 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
             plan["sources"].size() == 1 ? "new_rows.csv" : "new_rows_" + std::to_string(++number) + ".csv";
         command += " --input \"" + source["name"].get<std::string>() + "=" + rows + "\"";
     }
+    std::string ranks;  // what the README says of an answer that ranks the rows
+    for (const auto& step : plan["steps"])
+        if (step.contains("whole_table"))
+            ranks += "\n\n" + InCode(step["column"].get<std::string>()) + " ranks each row among the rows you score together" +
+                     (step.contains("group") ? ", inside its " + InCode(step["group"].get<std::string>()) : std::string()) +
+                     ". Score all\nrows you want to compare in one file.";
     const auto listed = [](const std::vector<std::string>& lines) {
         return lines.empty() ? std::string("- None.") : "- " + Joined(lines, "\n- ");
     };
@@ -837,6 +902,7 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
                                                 {"inputs", inputs},
                                                 {"command", command + " --output predictions.csv"},
                                                 {"prediction", answer->risk_column},
+                                                {"ranks", ranks},
                                                 {"duckdb", duckdb_version}}));
     WriteText(unfinished / "requirements.txt", "duckdb==" + duckdb_version + "\npyarrow==" + kPyArrowVersion +
                                                    "\nnumpy==" + kNumpyVersion + "\n");
@@ -853,6 +919,8 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
 const std::vector<PackageStepRule>& PackageStepRules() {
     using gui::NodeType;
     constexpr const char* kWrites = "it writes the table it is given";
+    constexpr const char* kFittedElsewhere =
+        "it applies a model from a file or another step, and a package holds the models its own steps fit";
     static const std::vector<PackageStepRule> rules = {
         {NodeType::SQLQuery, "sql", ""},
         {NodeType::FilterRows, "sql", ""},
@@ -863,7 +931,16 @@ const std::vector<PackageStepRule>& PackageStepRules() {
         {NodeType::JoinTables, "sql", ""},
         {NodeType::GroupByAggregate, "sql", ""},
         {NodeType::MathFormula, "sql", ""},
+        {NodeType::CombinePredictions, "sql", ""},
+        {NodeType::RenameColumns, "rename", ""},
+        {NodeType::StandardScaler, "scale", ""},
+        {NodeType::MinMaxScaler, "scale", ""},
+        {NodeType::RobustScaler, "scale", ""},
+        {NodeType::MaxAbsScaler, "scale", ""},
         {NodeType::CoxModel, "cox", ""},
+        {NodeType::GradientBoostingClassifier, "trees", ""},
+        {NodeType::DecisionTreeClassifier, "trees", ""},
+        {NodeType::RandomForestClassifier, "trees", ""},
         {NodeType::DataSplit, "skip", "it divides the rows for the fit"},
         {NodeType::CrossValidationNode, "skip", "it keeps a cross-validation's settings"},
         {NodeType::RowCountCheck, "skip", "it checks the training rows"},
@@ -873,6 +950,8 @@ const std::vector<PackageStepRule>& PackageStepRules() {
         {NodeType::ExportJSON, "skip", kWrites},
         {NodeType::ExportExcel, "skip", kWrites},
         {NodeType::ExportSQL, "skip", kWrites},
+        {NodeType::TreeModelPredictor, "", kFittedElsewhere},
+        {NodeType::ClassicModelPredictor, "", kFittedElsewhere},
         {NodeType::PluginCustom, "", "it runs an extension's own code, which a package does not carry"},
     };
     return rules;

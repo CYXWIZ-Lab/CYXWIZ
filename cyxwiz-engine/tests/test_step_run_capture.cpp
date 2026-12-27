@@ -124,16 +124,6 @@ Step Input(const std::string& name, const std::map<std::string, std::string>& mo
     return TableInput(name, FileOf(name).string(), more);
 }
 
-Step Boosted(const std::string& answer) {
-    return {gui::NodeType::GradientBoostingClassifier, "Boosted Trees",
-            {{"objective", "time_to_event"}, {"target_col", "time"}, {"event_column", "event"}, {"feature_cols", "x,y"},
-             {"prediction_col", answer}, {"n_estimators", "5"}, {"max_depth", "2"}}};
-}
-
-Step Blend(const std::string& columns, const std::string& method) {
-    return {gui::NodeType::CombinePredictions, "Blend", {{"columns", columns}, {"method", method}, {"output_col", "combined"}}};
-}
-
 // ---- The runs ----
 
 struct Ran {

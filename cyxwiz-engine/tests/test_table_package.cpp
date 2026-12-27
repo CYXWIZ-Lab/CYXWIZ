@@ -9,17 +9,20 @@
 //    new rows, and the Engine's own answers for them. The answers come from the
 //    graph's run, not from the export: the same rows, new rows as the Data
 //    Split's Test input, and Fit on all rows.
+//  - Every kind of step a package holds has its case: the queries, the scalers,
+//    Rename Columns, the Cox Model, the trees and the blends of them.
 #include "../src/core/cox_model.h"
 #include "../src/core/cross_validation_runner.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_topology_utils.h"
 #include "../src/core/node_executors/classic_model_artifact.h"
+#include "../src/core/project_data_path.h"
 #include "../src/core/scratch_folder.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/table_package.h"
 #include "../src/core/training_input_preparation.h"
 #include "../src/gui/graph_file.h"
-#include "oracle/oracle_header.h"
+#include "oracle/oracle_test.h"
 #include "table_step_graphs.h"
 
 #include <arrow/api.h>
@@ -37,12 +40,14 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -127,15 +132,16 @@ Table TestRows(const Table& table) {
     return RowsWhere(table, [&](size_t row) { return row < marks.size() && marks[row] == 2; });
 }
 
-// 20 rows no step has seen, two of them without the feature x.
-Table NewRows() {
-    const Table rows = RowsTable(20);
-    std::vector<std::optional<double>> x;
-    for (const double value : Doubles(rows, "x")) x.push_back(value);
-    x[3] = std::nullopt;
-    x[8] = NAN;
-    return WithColumn(rows, "x", Column<arrow::DoubleBuilder>(x));
+// `table` with these cells of a column of numbers replaced, by row.
+Table WithCells(const Table& table, const std::string& name, const std::map<size_t, std::optional<double>>& cells) {
+    std::vector<std::optional<double>> values;
+    for (const double value : Doubles(table, name)) values.push_back(value);
+    for (const auto& [row, value] : cells) values.at(row) = value;
+    return WithColumn(table, name, Column<arrow::DoubleBuilder>(values));
 }
+
+// 20 rows no step has seen, two of them without the feature x.
+Table NewRows() { return WithCells(RowsTable(20), "x", {{3, std::nullopt}, {8, NAN}}); }
 
 // ---- Graphs and their runs ----
 
@@ -153,6 +159,23 @@ Step Input(const std::string& name, const std::string& file, const std::map<std:
     return TableInput(name, DataFile(file).string(), more);
 }
 
+// The graph of `steps` between a Data Input of `rows` and the Data Split. The
+// new rows are the Split's Test input: the steps learn from the others.
+fs::path WriteGraphWithNewRows(const std::string& name, const Table& rows, const Table& new_rows,
+                               const std::vector<Step>& steps) {
+    const std::map<std::string, std::string> label = {{"label_column", "event"}};
+    WriteTable(DataFile(name + ".parquet"), rows);
+    WriteTable(DataFile(name + "_new.parquet"), new_rows);
+    std::vector<Step> all = {Input("Rows", name + ".parquet", label)};
+    all.insert(all.end(), steps.begin(), steps.end());
+    all.push_back(Split());
+    std::vector<Wire> wires = InARow(all);
+    const int split = static_cast<int>(all.size());
+    all.push_back(Input("New rows", name + "_new.parquet", label));
+    wires.push_back({split + 1, split, 2});
+    return WriteGraph(name, all, wires);
+}
+
 cyxwiz::GraphDocument ReadGraph(const fs::path& file) {
     cyxwiz::GraphDocument graph;
     std::string error;
@@ -167,18 +190,24 @@ cyxwiz::StepRunRoots Roots(const fs::path& scratch) {
     return roots;
 }
 
+// The table the graph's step `node` gives; the rows are marked when there is a
+// `policy`.
+Table TableOfStep(const cyxwiz::GraphDocument& graph, int node, const std::optional<cyxwiz::TrainingSplitPolicy>& policy) {
+    const cyxwiz::RemoveAfter scratch{cyxwiz::NewFoldsScratch("table_package_test_")};
+    cyxwiz::StepRunCapture run;
+    std::string error;
+    if (!cyxwiz::CaptureStepRun(graph.nodes, graph.links, node, policy, Roots(scratch.path), scratch.path, {}, run, error) ||
+        !run.table)
+        throw std::runtime_error("the Engine cannot run step " + std::to_string(node) + ": " + error);
+    return run.table;
+}
+
 // The table the Data Split of `file`'s graph is given, with the rows' marks.
 Table EngineTable(const fs::path& file) {
     const auto graph = ReadGraph(file);
     const auto policy = cyxwiz::TrainingSplitPolicyOf(graph.nodes, graph.links, /*in_order_too=*/true);
-    const cyxwiz::RemoveAfter scratch{cyxwiz::NewFoldsScratch("table_package_test_")};
-    cyxwiz::StepRunCapture run;
-    std::string error;
-    const bool ran = cyxwiz::CaptureStepRun(graph.nodes, graph.links, cyxwiz::TrainingInputFeeder(graph.nodes, graph.links),
-                                            policy, Roots(scratch.path), scratch.path, {}, run, error);
-    if (!ran || !policy || !run.table)
-        throw std::runtime_error("the Engine cannot run '" + file.filename().string() + "': " + error);
-    return run.table;
+    if (!policy) throw std::runtime_error("'" + file.filename().string() + "' has no split the Engine can make");
+    return TableOfStep(graph, cyxwiz::TrainingInputFeeder(graph.nodes, graph.links), policy);
 }
 
 // ---- The cases ----
@@ -256,7 +285,8 @@ nlohmann::json PlanOf(const std::string& name) {
     return read.is_object() ? read : nlohmann::json::object();
 }
 
-void CheckFiles(const std::string& name, const std::string& model) {
+// `models`: the files of what the steps fitted.
+void CheckFiles(const std::string& name, const std::set<std::string>& models) {
     const auto files = FilesOf(g_cases / name / "package");
     std::set<std::string> names;
     for (const auto& [file, text] : files) {
@@ -265,9 +295,9 @@ void CheckFiles(const std::string& name, const std::string& model) {
         Check(!Holds(text, "\r"), name + ": " + file + " ends its lines with a line feed alone");
         Check(!Holds(text, "{{"), name + ": " + file + " has no place left to fill");
     }
-    Check(names == std::set<std::string>{"LICENSE", "README.md", model, "plan.json", "predict.py", "prepare.py",
-                                         "requirements.txt"},
-          name + ": the package has its files and no other");
+    std::set<std::string> wanted = {"LICENSE", "README.md", "plan.json", "predict.py", "prepare.py", "requirements.txt"};
+    wanted.insert(models.begin(), models.end());
+    Check(names == wanted, name + ": the package has its files and no other");
 }
 
 // ---- The same rows, new rows, all rows ----
@@ -288,7 +318,7 @@ void CheckSameRows() {
           "same_rows: the chain, the Data Split left out of it");
     Check(made.outcomes.size() == 1 && Holds(made.outcomes[0], "'Cox Model': ") && Holds(made.outcomes[0], "C-index"),
           "same_rows: the Cox Model's outcome line");
-    CheckFiles("same_rows", "model/n3_cox.json");
+    CheckFiles("same_rows", {"model/n3_cox.json"});
 
     const auto plan = PlanOf("same_rows");
     Check(plan.value("format", "") == "cyxwiz_table_package" && plan.value("version", 0) == 1, "same_rows: the plan's format");
@@ -331,14 +361,8 @@ void CheckSameRows() {
 }
 
 void CheckNewRows() {
-    const std::map<std::string, std::string> label = {{"label_column", "event"}};
     const Table rows = NewRows();
-    WriteTable(DataFile("new_rows.parquet"), rows);
-    // The new rows are the Test input: the steps learn from the others.
-    const fs::path graph = WriteGraph("cox_test_input",
-                                      {Input("Rows", "rows.parquet", label), Fill("mean"), Cox("risk"), Split(),
-                                       Input("New rows", "new_rows.parquet", label)},
-                                      {{1, 2}, {2, 3}, {3, 4}, {5, 4, 2}});
+    const fs::path graph = WriteGraphWithNewRows("new_rows", RowsTable(60), rows, {Fill("mean"), Cox("risk")});
     const Table answers = TestRows(EngineTable(graph));
     ExportCase("new_rows", graph);
     Check(answers && answers->num_rows() == 20, "new_rows: the Engine's answers for the 20 new rows");
@@ -424,7 +448,7 @@ void CheckSeveralInputs() {
         {{1, 4, 0}, {2, 3}, {3, 4, 1}, {4, 5}, {5, 6}, {6, 7}, {7, 8}, {8, 9}, {9, 10}, {10, 11}});
     const Table table = EngineTable(graph);
     ExportCase("several_inputs", graph);
-    CheckFiles("several_inputs", "model/n10_cox.json");
+    CheckFiles("several_inputs", {"model/n10_cox.json"});
     const auto plan = PlanOf("several_inputs");
     Check(plan.at("sources").size() == 2 && plan.at("steps").size() == 8, "several_inputs: two inputs, eight steps");
     WriteTable(CaseFolder("several_inputs") / "rows.parquet", RowsTable(60));
@@ -573,18 +597,14 @@ void CheckWiderNumbers() {
 // ---- Rows a step leaves out, and answers under another name ----
 
 void CheckDroppedRows() {
-    const std::map<std::string, std::string> label = {{"label_column", "event"}};
     const Table rows = RowsTable(20);
     std::vector<std::optional<double>> until;
     for (const double value : Doubles(rows, "time"))
         until.push_back(until.size() % 5 == 0 ? std::nullopt : std::optional<double>(value));
     const Table some = WithColumn(rows, "time", Column<arrow::DoubleBuilder>(until));
-    WriteTable(DataFile("some_answers.parquet"), some);
-    const fs::path graph = WriteGraph(
-        "dropped_rows",
-        {Input("Rows", "rows.parquet", label), Sql("With an answer", "SELECT * FROM input WHERE \"time\" IS NOT NULL ORDER BY id"),
-         Cox("risk"), Split(), Input("New rows", "some_answers.parquet", label)},
-        {{1, 2}, {2, 3}, {3, 4}, {5, 4, 2}});
+    const fs::path graph = WriteGraphWithNewRows(
+        "dropped_rows", RowsTable(60), some,
+        {Sql("With an answer", "SELECT * FROM input WHERE \"time\" IS NOT NULL ORDER BY id"), Cox("risk")});
     // The new rows come after the others with the same ids: in the package
     // they are alone.
     const Table answers = TestRows(EngineTable(graph));
@@ -624,6 +644,289 @@ void CheckAnswerColumns() {
     const std::vector<std::optional<double>> none(60, std::nullopt);
     WriteCase("answer_columns", {{"Rows=new_rows.parquet"}, "predictions.parquet", "", {"60 rows read"}},
               Without(WithColumn(table, "time", Column<arrow::DoubleBuilder>(none)), {"event", cyxwiz::kSplitPartitionColumn}));
+}
+
+// ---- The scalers, the trees and the blends ----
+
+// `step` with these settings too.
+Step With(Step step, const std::map<std::string, std::string>& more) {
+    for (const auto& [key, value] : more) step.parameters[key] = value;
+    return step;
+}
+
+// What the program says of a blend that ranks these rows.
+std::string RankSentence(const Step& blend, int64_t rows) {
+    const std::string these = "these " + std::to_string(rows) + " rows";
+    const auto group = blend.parameters.find("group_col");
+    return (group == blend.parameters.end()
+                ? "'combined' ranks each row among " + these
+                : "'combined' ranks each of " + these + " among the rows of its '" + group->second + "'") +
+           ". Score all rows you want to compare in one file.";
+}
+
+// The Engine's blend of these rows and no others.
+Table BlendedAlone(const std::string& name, const Table& rows, const Step& blend) {
+    WriteTable(DataFile(name + "_alone.parquet"), Without(rows, {"combined", cyxwiz::kSplitPartitionColumn}));
+    return TableOfStep(ReadGraph(WriteGraph(name + "_alone", {Input("Risks", name + "_alone.parquet"), blend})), 2, std::nullopt);
+}
+
+// Exports `steps` and asks the package twice: for the new rows alone, without
+// the `answer` columns, and for every row in one file. Gives the Engine's
+// table of them all. `ranking`: the step whose answer for a row depends on the
+// rows beside it, which the Engine then runs on the new rows alone too.
+Table CheckSteps(const std::string& name, const std::vector<Step>& steps, const Table& rows, const Table& new_rows,
+                 const std::set<std::string>& answer, const Step* ranking = nullptr) {
+    const fs::path graph = WriteGraphWithNewRows(name, rows, new_rows, steps);
+    const Table table = EngineTable(graph);
+    ExportCase(name, graph);
+    const auto ask = [&](const std::string& question, const Table& given, const Table& expected) {
+        const int64_t count = given ? given->num_rows() : 0;
+        Asked asked;
+        asked.inputs = {"Rows=given.parquet"};
+        asked.says = {std::to_string(count) + " rows read"};
+        if (ranking) asked.says.push_back(RankSentence(*ranking, count));
+        WriteTable(CaseFolder(question) / "given.parquet", given);
+        WriteCase(question, asked, expected);
+    };
+    std::set<std::string> left_out = answer;
+    left_out.insert(cyxwiz::kSplitPartitionColumn);
+    const Table answers = TestRows(table);
+    ask(name, Without(new_rows, answer), Without(ranking ? BlendedAlone(name, answers, *ranking) : answers, left_out));
+    const std::string both = name + "_every_row";
+    SamePackage(name, both);
+    const auto every = arrow::ConcatenateTables({rows, new_rows});
+    ask(both, every.ok() ? *every : nullptr, Without(table, kMarks));
+    return table;
+}
+
+void CheckScalers() {
+    // One value in the rows the steps learn from, and another in the new ones.
+    const auto with_flat = [](const Table& table, double value) {
+        const std::vector<std::optional<double>> flat(static_cast<size_t>(table->num_rows()), value);
+        return WithColumn(table, "flat", Column<arrow::DoubleBuilder>(flat));
+    };
+    const Table rows = with_flat(RowsTable(60), 3.0);
+    // Among the new cells: too large for a 32-bit float, an infinity, and
+    // whole numbers a 32-bit float rounds.
+    std::vector<std::optional<int64_t>> whole;
+    for (int i = 0; i < 20; ++i) whole.push_back(i % 7 == 0 ? std::nullopt : std::optional<int64_t>(16777217 + i));
+    Table others = WithColumn(with_flat(NewRows(), 4.5), "whole", Column<arrow::Int64Builder>(whole));
+    others = WithCells(others, "a", {{2, 1e300}});
+    others = WithCells(others, "b", {{5, std::numeric_limits<double>::infinity()}});
+
+    const std::map<std::string, std::string> columns = {{"columns", "a,b,narrow,whole,flat,x"}};
+    const Step standard = {gui::NodeType::StandardScaler, "Scale", columns};
+    const Step min_max = {gui::NodeType::MinMaxScaler, "Scale", columns};
+    const Step robust = {gui::NodeType::RobustScaler, "Scale", columns};
+    const Step max_abs = {gui::NodeType::MaxAbsScaler, "Scale", columns};
+    const std::vector<std::pair<std::string, Step>> scalers = {
+        {"standard_scaler", standard},
+        {"min_max_scaler", With(min_max, {{"min", "-1"}, {"max", "2"}})},
+        {"robust_scaler", With(robust, {{"quantile_min", "10"}, {"quantile_max", "90"}})},
+        {"max_abs_scaler", max_abs}};
+    for (const auto& [name, scaler] : scalers) {
+        const Table table = CheckSteps(name, {scaler, Cox("risk")}, rows, others, {"time", "event"});
+        Check(table->GetColumnByName("whole")->type()->id() == arrow::Type::FLOAT, name + ": the Engine scales the column");
+        CheckFiles(name, {"model/n2_scale.json", "model/n3_cox.json"});
+        const nlohmann::json step = {
+            {"id", "n2"}, {"node", "Scale"}, {"kind", "scale"}, {"input", "n1"}, {"state", "model/n2_scale.json"}};
+        Check(PlanOf(name).at("steps").at(0) == step, name + ": the step in the plan");
+    }
+
+    // Values the scaler is given in a file: here the ones fitted above.
+    const auto fitted = [](const std::string& name) { return g_cases / name / "package" / "model" / "n2_scale.json"; };
+    const fs::path saved = DataFile("saved_scale.json");
+    fs::copy_file(fitted("standard_scaler"), saved);
+    const Step given = With(standard, {{"operation_mode", "transform_only"}, {"state_path", saved.string()}});
+    CheckSteps("saved_scaler", {given, Cox("risk")}, rows, others, {"time", "event"});
+    CheckFiles("saved_scaler", {"model/n2_scale.json", "model/n3_cox.json"});
+    Check(FilesOf(g_cases / "saved_scaler" / "package").at("model/n2_scale.json") ==
+              FilesOf(g_cases / "standard_scaler" / "package").at("model/n2_scale.json"),
+          "saved_scaler: the package holds the file it was given");
+}
+
+void CheckRename() {
+    // Two columns change names with each other: all are renamed at once.
+    const Step rename = {gui::NodeType::RenameColumns, "Rename", {{"mapping", "x:y; y:x, kind:the kind"}}};
+    CheckSteps("rename", {rename, With(Cox("risk"), {{"feature_cols", "x"}})}, RowsTable(60), NewRows(), {"time", "event"});
+    CheckFiles("rename", {"model/n3_cox.json"});
+    const nlohmann::json names = {{"x", "y"}, {"y", "x"}, {"kind", "the kind"}};
+    const nlohmann::json step = {{"id", "n2"}, {"node", "Rename"}, {"kind", "rename"}, {"input", "n1"}, {"names", names}};
+    Check(PlanOf("rename").at("steps").at(0) == step, "rename: the step in the plan");
+}
+
+// Rows the trees learn from: `level` is one of `levels` numbers `apart` from
+// each other, and decides most of a text class, a number class and a number.
+Table LevelRows(int count, int levels, double apart) {
+    const Table rows = RowsTable(count);
+    const auto x = Doubles(rows, "x"), y = Doubles(rows, "y");
+    std::vector<std::optional<double>> level, amount;
+    std::vector<std::optional<std::string>> size;
+    std::vector<std::optional<int64_t>> grade;
+    for (size_t i = 0; i < x.size(); ++i) {
+        const double here = static_cast<double>(i % static_cast<size_t>(levels)) * apart, sum = here + 2.0 * x[i];
+        level.push_back(here);
+        amount.push_back(1.7 * sum - y[i]);
+        size.push_back(sum < 2.0 ? "low" : sum < 3.5 ? "in between" : "high");
+        grade.push_back(sum < 2.0 ? -1 : sum < 3.5 ? 4 : 10);
+    }
+    Table made = WithColumn(rows, "level", Column<arrow::DoubleBuilder>(level));
+    made = WithColumn(made, "size", Column<arrow::StringBuilder>(size));
+    made = WithColumn(made, "grade", Column<arrow::Int64Builder>(grade));
+    return WithColumn(made, "amount", Column<arrow::DoubleBuilder>(amount));
+}
+
+// A split halfway between two whole numbers, in any tree of a model file.
+bool SplitsAtAHalf(const nlohmann::json& part) {
+    if (part.is_object() && part.contains("threshold") && !part.value("is_leaf", true) &&
+        std::fmod(std::abs(part.at("threshold").get<double>()), 1.0) == 0.5)
+        return true;
+    return part.is_structured() && std::any_of(part.begin(), part.end(), SplitsAtAHalf);
+}
+
+void CheckTrees() {
+    // The trees split `level` halfway between two whole numbers, and new rows
+    // stand on those halves; some of them have no value there.
+    const Table rows = LevelRows(60, 5, 1.0);
+    const Table others = WithCells(
+        WithCells(LevelRows(20, 9, 0.5), "level", {{3, std::nullopt}, {8, NAN}, {11, std::numeric_limits<double>::infinity()}}),
+        "x", {{5, std::nullopt}, {8, NAN}});
+    const std::map<std::string, std::string> told = {{"feature_cols", "level,x,y"}, {"prediction_col", "told"}};
+    const Step boosted = With(Boosted("told"), told);
+    const Step tree = {gui::NodeType::DecisionTreeClassifier, "Tree", told};
+    const Step forest = {gui::NodeType::RandomForestClassifier, "Forest", told};
+    struct Model {
+        std::string name;
+        Step step;
+        std::string learned;
+        arrow::Type::type gives;
+    };
+    // The boosted steps still hold the Event column of another objective: it
+    // is no answer of theirs, and new rows must have it.
+    const std::vector<Model> models = {
+        {"boosted_classes", With(boosted, {{"objective", "classes"}, {"target_col", "size"}}), "size", arrow::Type::STRING},
+        {"boosted_numbers", With(boosted, {{"objective", "numbers"}, {"target_col", "amount"}}), "amount", arrow::Type::DOUBLE},
+        {"decision_tree", With(tree, {{"target_col", "grade"}, {"max_depth", "4"}}), "grade", arrow::Type::DOUBLE},
+        {"random_forest", With(forest, {{"target_col", "size"}, {"n_estimators", "15"}, {"max_depth", "4"}}), "size",
+         arrow::Type::STRING}};
+    for (const Model& model : models) {
+        const Table table = CheckSteps(model.name, {model.step}, rows, others, {model.learned});
+        const auto column = table->GetColumnByName("told");
+        std::set<std::string> answers;
+        for (int64_t row = 0; row < column->length(); ++row)
+            if (const auto cell = column->GetScalar(row); cell.ok()) answers.insert((*cell)->ToString());
+        Check(column->type()->id() == model.gives && answers.size() > 1, model.name + ": the Engine's rows have different answers");
+
+        CheckFiles(model.name, {"model/n2_trees.json"});
+        const auto files = FilesOf(g_cases / model.name / "package");
+        Check(SplitsAtAHalf(nlohmann::json::parse(files.at("model/n2_trees.json"), nullptr, false)),
+              model.name + ": new rows stand on a split of the trees");
+        const auto plan = PlanOf(model.name);
+        const nlohmann::json step = {{"id", "n2"},      {"node", model.step.name},        {"kind", "trees"},
+                                     {"input", "n1"},   {"model", "model/n2_trees.json"}, {"column", "told"}};
+        Check(plan.at("steps").at(0) == step, model.name + ": the step in the plan");
+        Check(plan.at("sources").at(0).at("answer") == nlohmann::json::array({model.learned}),
+              model.name + ": new rows may come without what it learned, and nothing else");
+    }
+
+    // Boosted trees learn from rows with missing values too.
+    CheckSteps("boosted_times", {With(Boosted("told"), {{"feature_cols", "a,b,whole,x"}})}, RowsTable(60), NewRows(),
+               {"time", "event"});
+    Check(PlanOf("boosted_times").at("sources").at(0).at("answer") == nlohmann::json::array({"time", "event"}),
+          "boosted_times: new rows may come without the time and the event");
+}
+
+// `table` with two more columns, whose numbers are `extra` above whole ones.
+template <typename Builder, typename Value>
+Table WithCounts(const Table& table, double extra) {
+    std::vector<std::optional<Value>> scaled, plain;
+    for (int64_t i = 0; i < table->num_rows(); ++i) {
+        scaled.push_back(static_cast<Value>(static_cast<double>((i * 3) % 11) + extra));
+        plain.push_back(static_cast<Value>(static_cast<double>(i % 5) + extra));
+    }
+    return WithColumn(WithColumn(table, "scaled", Column<Builder>(scaled)), "plain", Column<Builder>(plain));
+}
+
+void CheckWiderNumbersInSteps() {
+    // The training file's counts are 16-bit whole numbers, the new rows' are
+    // halves. The Engine's answers are those of the same graph with the counts
+    // as doubles, which learns the same.
+    const std::vector<Step> steps = {
+        {gui::NodeType::MinMaxScaler, "Scale", {{"columns", "scaled"}}},
+        With(Boosted("told"), {{"objective", "numbers"}, {"target_col", "time"}, {"feature_cols", "scaled,plain"}})};
+    const Table rows = RowsTable(60), others = RowsTable(20), halves = WithCounts<arrow::DoubleBuilder, double>(others, 0.5);
+    ExportCase("wider_numbers_in_steps",
+               WriteGraphWithNewRows("wider_numbers_in_steps", WithCounts<arrow::Int16Builder, int16_t>(rows, 0.0),
+                                     WithCounts<arrow::Int16Builder, int16_t>(others, 0.0), steps));
+    const Table answers = TestRows(EngineTable(
+        WriteGraphWithNewRows("counts_as_doubles", WithCounts<arrow::DoubleBuilder, double>(rows, 0.0), halves, steps)));
+    WriteTable(CaseFolder("wider_numbers_in_steps") / "new_rows.parquet", Without(halves, {"time"}));
+    WriteCase("wider_numbers_in_steps", {{"Rows=new_rows.parquet"}, "predictions.parquet", "", {"20 rows read"}},
+              Without(answers, {"time", cyxwiz::kSplitPartitionColumn}));
+}
+
+void CheckModelsInARow() {
+    Step first = With(Boosted("y_told"), {{"objective", "numbers"}, {"target_col", "y"}, {"feature_cols", "x"}});
+    first.name = "First trees";
+    // The last one answers where the Cox Model has no answer to give it.
+    CheckSteps("models_in_a_row",
+               {first, With(Cox("risk"), {{"feature_cols", "x,y,y_told"}}), With(Boosted("told"), {{"feature_cols", "risk,y"}})},
+               RowsTable(60), NewRows(), {"time", "event"});
+    CheckFiles("models_in_a_row", {"model/n2_trees.json", "model/n3_cox.json", "model/n4_trees.json"});
+    const auto plan = PlanOf("models_in_a_row");
+    Check(plan.at("sources").at(0).at("answer") == nlohmann::json::array({"time", "event"}),
+          "models_in_a_row: a column one model learns and the next one reads must be there");
+    Check(plan.at("output") == nlohmann::json::object({{"step", "n4"}, {"prediction", "told"}}),
+          "models_in_a_row: the last model's answer");
+}
+
+void CheckBlends() {
+    // Two rows without the feature x have no risk, and few trees give many ties.
+    const Step by_rank = With(Blend("risk,risk_trees", "rank_average"), {{"weights", "2,1"}});
+    const std::vector<std::pair<std::string, Step>> blends = {
+        {"blend_by_rank", by_rank},
+        {"blend_in_groups", With(by_rank, {{"group_col", "kind"}})},
+        {"blend_by_mean", With(Blend("risk,risk_trees", "mean"), {{"weights", "1,3"}})}};
+    for (const auto& [name, blend] : blends) {
+        const bool ranks = blend.parameters.at("method") == "rank_average";
+        const bool grouped = blend.parameters.count("group_col") > 0;
+        const Table table = CheckSteps(name, {Cox("risk"), Boosted("risk_trees"), blend}, RowsTable(60), NewRows(),
+                                       {"time", "event"}, ranks ? &blend : nullptr);
+        Check(table->GetColumnByName("combined")->null_count() >= 2, name + ": a row with a missing risk has no blend");
+        CheckFiles(name, {"model/n2_cox.json", "model/n3_trees.json"});
+        const auto plan = PlanOf(name);
+        const auto& step = plan.at("steps").at(2);
+        Check(step.at("kind") == "sql" && step.at("inputs") == nlohmann::json::object({{"temp_4", "n3"}}) &&
+                  Holds(step.at("sql").get<std::string>(), "\"temp_4\""),
+              name + ": the query names its table by the graph's node");
+        Check(step.value("whole_table", false) == ranks && step.value("column", "") == (ranks ? "combined" : "") &&
+                  step.value("group", "") == (grouped ? "kind" : ""),
+              name + ": the plan says whether the answer depends on the other rows");
+        Check(plan.at("output") == nlohmann::json::object({{"step", "n4"}, {"prediction", "combined"}}),
+              name + ": the blend is the answer");
+        const std::string readme = FilesOf(g_cases / name / "package").at("README.md");
+        Check(Holds(readme, "`combined` ranks each row among the rows you score together" +
+                                std::string(grouped ? ", inside its `kind`." : ".")) == ranks,
+              name + ": the README says so too");
+    }
+}
+
+// The example graph with a blend, as it stands in the repository.
+void CheckExampleBlend() {
+    const fs::path folder = fs::path(CYXWIZ_SOURCE_ROOT) / "examples" / "cyxgraph" / "time_to_event";
+    const fs::path graph = folder / "time_to_event_blend.cyxgraph";
+    // It names its data file without a folder: the one of the open graph.
+    cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(graph.string());
+    const Table table = EngineTable(graph);
+    cyxwiz::SetGraphDataSearchDirectoryFromGraphFile("");
+    ExportCase("example_blend", graph);
+    fs::copy_file(folder / "time_to_event.csv", CaseFolder("example_blend") / "rows.csv");
+    WriteCase("example_blend",
+              {{"Rows=rows.csv"},
+               "predictions.parquet",
+               "",
+               {"1500 rows read", "'combined' ranks each row among these 1500 rows. Score all rows you want to compare in one file."}},
+              Without(table, kMarks));
 }
 
 // ---- What is refused ----
@@ -683,10 +986,19 @@ void CheckRefusedBeforeTheRun() {
     second.name = "Second model";
     Refused("Two answers", {rows, Cox("risk"), second, Split()}, {"no one answer a package can hold"});
     Refused("Steps with no translation, all named",
-            {rows, {gui::NodeType::StandardScaler, "Scale", {}}, Sql("Chance", "SELECT *, RANDOM () AS r FROM input"),
+            {rows, {gui::NodeType::LogTransform, "Logarithm", {}}, Sql("Chance", "SELECT *, RANDOM () AS r FROM input"),
              {gui::NodeType::FilterRows, "Recent", {{"condition", "id < 5 OR current_date > DATE '2020-01-01'"}}}, Cox("risk"),
              Split()},
-            {"'Scale' (", "'Chance' (", "'Recent' ("});
+            {"'Logarithm' (", "'Chance' (", "'Recent' ("});
+    Refused("Models fitted elsewhere",
+            {rows, {gui::NodeType::TreeModelPredictor, "Old trees", {}}, {gui::NodeType::ClassicModelPredictor, "Old model", {}},
+             Cox("risk"), Split()},
+            {"'Old trees' (", "'Old model' ("});
+    const Step scale = {gui::NodeType::StandardScaler, "Scale", {{"columns", "x,y"}}};
+    Step linked = With(scale, {{"operation_mode", "transform_only"}});
+    linked.name = "Same scale";
+    Refused("Fitted values from another step", {rows, scale, linked, Cox("risk"), Split()},
+            {{1, 2}, {2, 3}, {2, 3, 1, 1}, {3, 4}, {4, 5}}, {"'Same scale' (Standard Scaler) takes its fitted values from another step"});
     Refused("Chance by name", {rows, Sql("Chance", "SELECT *, random() AS r FROM input"), Cox("risk"), Split()},
             {"uses random(), which gives another answer at each run"});
 
@@ -701,12 +1013,13 @@ void CheckRefusedBeforeTheRun() {
     Refused("Two Data Inputs with one name", {rows, Input("Rows", "groups.parquet"), join, Cox("risk"), Split()},
             {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}}, {"two Data Inputs are named 'Rows'"});
 
+    const std::set<std::string> kinds = {"sql", "scale", "rename", "cox", "trees"};
     std::set<gui::NodeType> seen;
     for (const auto& rule : cyxwiz::PackageStepRules()) {
         const std::string kind = rule.kind, reason = rule.reason;
         const std::string row = "the rule of node type " + std::to_string(static_cast<int>(rule.type));
         Check(seen.insert(rule.type).second, row + ": there is one");
-        Check(kind == "sql" || kind == "cox" || ((kind == "skip" || kind.empty()) && !reason.empty()),
+        Check(kinds.count(kind) > 0 || ((kind == "skip" || kind.empty()) && !reason.empty()),
               row + ": a kind the package's programs know, or a reason");
     }
 }
@@ -715,7 +1028,11 @@ void CheckRefusedAfterTheRun() {
     const Step rows = Input("Rows", "rows.parquet");
     Refused("A query that drops the marks",
             {rows, Sql("Short", "SELECT id, x, y, \"time\", event FROM input"), Cox("risk"), Split()},
-            {"Add __partition__ to the columns its query selects"});
+            {"'Cox Model' needs one mark for each row. Add __partition__ to the columns its query selects"});
+    Refused("A scaler without the marks",
+            {rows, Sql("Short", "SELECT id, x, y, \"time\", event FROM input"),
+             {gui::NodeType::StandardScaler, "Scale", {{"columns", "x,y"}}}, Cox("risk"), Split()},
+            {"'Scale' needs one mark for each row"});
     const Step groups = Input("Groups", "groups.parquet");
     const Step join = {gui::NodeType::JoinTables, "Join", {{"join_type", "left"}, {"left_on", "kind"}, {"right_on", "key"}}};
     Refused("A Join's two marks", {rows, groups, join, Cox("risk"), Split()}, {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}},
@@ -771,7 +1088,10 @@ void CheckFailures() {
 }  // namespace
 
 int main() {
-    BeginHostOracleTest("test_table_package");
+    PrintOracleHeader("test_table_package");
+    // The export computes on the CPU device whatever else is there, and so do
+    // the runs its packages are compared with.
+    if (!ActivateTestDevice({cyxwiz::DeviceType::CPU, 0, "cpu"})) return 1;
     g_work = fs::temp_directory_path() / kWorkFolder;
     g_cases = fs::path(CYXWIZ_TABLE_PACKAGE_CASES);
     std::error_code ec;
@@ -785,8 +1105,9 @@ int main() {
 
     // One that cannot go on is a failure of its own: the others still run.
     for (void (*const check)() : {CheckSameRows, CheckNewRows, CheckAllRows, CheckSeveralInputs, CheckCsv, CheckWiderNumbers,
-                                  CheckDroppedRows, CheckAnswerColumns, CheckRefusedBeforeTheRun, CheckRefusedAfterTheRun,
-                                  CheckFailures}) {
+                                  CheckDroppedRows, CheckAnswerColumns, CheckScalers, CheckRename, CheckTrees,
+                                  CheckWiderNumbersInSteps, CheckModelsInARow, CheckBlends, CheckExampleBlend,
+                                  CheckRefusedBeforeTheRun, CheckRefusedAfterTheRun, CheckFailures}) {
         try {
             check();
         } catch (const std::exception& e) {

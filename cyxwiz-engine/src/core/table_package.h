@@ -6,8 +6,8 @@
 // plan out with duckdb, pyarrow and numpy (python_tools/table_package). The
 // steps run once here, as a cross-validation's folds do (CaptureStepRun), and
 // the package keeps what that run did: each SQL step's query as it ran, with
-// the values it was fitted with, and each model step's model file. GUI-free;
-// used by the --export-package command.
+// the values it was fitted with, each scaler's saved values and each model
+// step's model file. GUI-free; used by the --export-package command.
 
 #include "graph_model.h"
 
@@ -28,7 +28,7 @@ struct TablePackageRequest {
     std::string project_root;     // "": the graph's folder
     PackageFit fit = PackageFit::TrainRows;
     // Columns new rows may come without, besides the ones the model steps
-    // learn (their Target and Event columns): an answer a step before them
+    // learn (their Target, Time and Event columns): an answer a step before them
     // renames or makes a column from.
     std::vector<std::string> answer_columns;
 };
@@ -54,8 +54,10 @@ TablePackageResult ExportTablePackage(const TablePackageRequest& request, const 
 // name.
 struct PackageStepRule {
     gui::NodeType type;
-    // "sql": its query runs in the package. "cox": the Cox model's arithmetic.
-    // "skip": it changes no row, and is left out. "": it is refused.
+    // "sql": its query runs in the package. "scale": a scaler's saved values
+    // are applied. "rename": columns get other names. "cox", "trees": the
+    // arithmetic of the model it fitted. "skip": it changes no row, and is left
+    // out. "": it is refused.
     const char* kind;
     const char* reason;  // why it is left out or refused; "" for the others
 };

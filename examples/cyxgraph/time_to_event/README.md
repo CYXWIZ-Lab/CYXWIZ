@@ -200,6 +200,15 @@ linear risk, which is what a Cox model assumes, so the trees have nothing to add
 Cross-validate a blend against its best single model before you keep it. A
 blend helps when the models are about equally good and err on different rows.
 
+The blend is exported as the Cox Model graph is:
+
+```bash
+cyxwiz-engine --export-package examples/cyxgraph/time_to_event/time_to_event_blend.cyxgraph blend_package
+```
+
+`combined` is a rank among the rows scored together, and the package's program
+says so: score all rows you want to compare in one file.
+
 ## Look at the rows first
 
 In Data Studio, pick the rows and open **Explore > Time to event**: **Time

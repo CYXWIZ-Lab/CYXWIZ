@@ -90,6 +90,8 @@ def _report(result: prepare.Prepared, prediction: str) -> None:
     if result.dropped and result.without_answer:
         print(f"The new rows hold no {prepare.listed(result.without_answer)}: a step that keeps only the rows with an "
               "answer leaves them out.")
+    for sentence in result.ranked:
+        print(sentence)
     values = result.table.column(result.table.column_names.index(prediction))
     without = values.null_count
     if pa.types.is_floating(values.type):

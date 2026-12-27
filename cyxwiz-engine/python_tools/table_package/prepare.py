@@ -2,7 +2,7 @@
 """The data half of a table package: reads new rows and runs the steps on them.
 
 A table package is a CyxWiz graph written out as files: plan.json holds its
-steps, model/ the models they fitted. predict.py is the command; this module
+steps, model/ what they fitted. predict.py is the command; this module
 does the work. It needs duckdb, pyarrow and numpy (requirements.txt), nothing
 of the Engine, and never opens a network connection.
 """
@@ -49,6 +49,7 @@ class Prepared(NamedTuple):
     table: pa.Table  # the last step's rows, marks and all
     rows_read: dict[str, int]  # by input name
     dropped: list[str]  # a sentence for each step that left rows out
+    ranked: list[str]  # a sentence for each step whose answer for a row depends on the others
     absent: list[str]  # the answer columns no file of new rows has
     without_answer: list[str]  # those and the ones with no value in any row
 
@@ -288,31 +289,129 @@ def _run_query(step: dict, tables: dict[str, StepTable]) -> pa.Table:
         raise PackageError(f"step '{step['node']}' failed on the new rows: {_reason(error)}") from None
 
 
+def _renamed(step: dict, table: pa.Table) -> pa.Table:
+    return table.rename_columns([step["names"].get(name, name) for name in table.column_names])
+
+
+# What a step fitted, applied as the Engine applies it: the same operations on
+# the same types in the same order, so the last digit is the same too. A rank
+# after them compares the numbers for equality.
+
+
 def _feature(values: pa.ChunkedArray) -> np.ndarray:
-    """A feature as the Engine's model steps hold it: a 32-bit float, NaN for a missing value."""
+    """A column as the Engine's scalers and models hold it: a 32-bit float, NaN for a missing value."""
     numbers = pc.fill_null(values, pa.scalar(0, values.type)).to_numpy().astype(np.float32).astype(np.float64)
     numbers[pc.is_null(values).to_numpy()] = np.nan
     return numbers
 
 
-def _cox_risk(folder: str, step: dict, table: pa.Table) -> pa.Table:
+def _scaled(step: dict, fitted: dict, table: pa.Table) -> pa.Table:
+    """The scaler's columns by its fitted values, as 32-bit floats; no value where there was none (or an infinity)."""
+    scaler = fitted["operator_name"]
+    for column in fitted["features"]:
+        saved = column["numeric_values"]
+        place = table.column_names.index(column["name"])
+        values = _feature(table.column(place))
+        held = np.isfinite(values)
+        if scaler == "StandardScaler":
+            values = (values - saved["mean"]) / saved["scale"]
+        elif scaler == "RobustScaler":
+            values = (values - saved["center"]) / saved["scale"]
+        elif scaler == "MaxAbsScaler":
+            values = values / saved["max_abs"]
+        elif scaler == "MinMaxScaler":
+            low, high = (float(fitted["configuration"][name]) for name in ("min", "max"))
+            span = saved["data_max"] - saved["data_min"]
+            if span < 10 * np.finfo(np.float64).eps:  # the column had one value
+                span = 1.0
+            values = (values - saved["data_min"]) / span * (high - low) + low
+        else:
+            raise PackageError(f"step '{step['node']}' holds the values of a {scaler}, which this package's programs do not know")
+        table = table.set_column(
+            place, pa.field(column["name"], pa.float32()), pa.array(values.astype(np.float32), mask=~held))
+    return table
+
+
+def _cox_risk(step: dict, fitted: dict, table: pa.Table) -> pa.Table:
     """The Cox model's risk: the sum of (value - mean) x coefficient, higher for a sooner event."""
-    path = os.path.join(folder, *step["model"].split("/"))
-    try:
-        with open(path, encoding="utf-8") as file:
-            model = json.load(file)["model"]
-        names, parameters = model["feature_names"], model["parameters"]
-        weights = list(zip(names, parameters["coef"], parameters["mean"]))
-    except (OSError, ValueError, KeyError) as error:
-        raise PackageError(f"{path} cannot be read: {_reason(error)}") from None
+    names, parameters = fitted["model"]["feature_names"], fitted["model"]["parameters"]
     risk = np.zeros(table.num_rows)
-    with np.errstate(over="ignore", invalid="ignore"):
-        for name, coefficient, mean in weights:
-            if coefficient == 0:  # left out of the model: a missing value there costs nothing
-                continue
-            risk += (_feature(table.column(table.column_names.index(name))) - mean) * coefficient
+    for name, coefficient, mean in zip(names, parameters["coef"], parameters["mean"]):
+        if coefficient == 0:  # left out of the model: a missing value there costs nothing
+            continue
+        risk += (_feature(table.column(name)) - mean) * coefficient
     risk[~np.isfinite(risk)] = np.nan
     return table.append_column(step["column"], pa.array(risk, pa.float64()))
+
+
+def _at_leaves(nodes: list[dict], answer: str, features: np.ndarray) -> np.ndarray:
+    """What one tree says of each row: `answer` at the leaf the row comes to."""
+    leaf, feature, threshold, left, right = (
+        np.array([node[name] for node in nodes])
+        for name in ("is_leaf", "feature_index", "threshold", "left_child", "right_child"))
+    at = np.zeros(len(features), dtype=np.intp)
+    going = np.flatnonzero(~leaf[at])  # the rows not at a leaf yet: all of them go one level down at a time
+    while going.size:
+        here = at[going]
+        # Left up to the threshold and on it; a missing value is not, and goes right.
+        at[going] = np.where(features[going, feature[here]] <= threshold[here], left[here], right[here])
+        going = going[~leaf[at[going]]]
+    return np.array([node[answer] for node in nodes])[at]
+
+
+def _tree_answers(step: dict, fitted: dict, table: pa.Table) -> pa.Table:
+    """The number or the class a tree, a forest or boosted trees give each row."""
+    kind, model = fitted["model_type"], fitted["model"]
+    labels = model["class_labels"]
+    features = np.column_stack([_feature(table.column(name)) for name in model["feature_names"]])
+    if kind == "DecisionTreeClassifier":
+        classes = _at_leaves(model["nodes"], "predicted_class", features)
+    elif kind == "RandomForestClassifier":
+        votes = np.zeros((table.num_rows, len(labels)), dtype=np.int64)
+        for tree in model["trees"]:
+            # A tree of the forest numbers the features it was given.
+            chosen = _at_leaves(tree["model"]["nodes"], "predicted_class", features[:, tree["feature_indices"]])
+            votes[np.arange(table.num_rows), chosen] += 1
+        classes = votes.argmax(axis=1)  # the first class of those with the most votes
+    elif kind == "GradientBoostingClassifier":
+        scores = np.tile(np.array(model["initial_scores"], dtype=np.float64), (table.num_rows, 1))
+        for round_ in model["trees"]:
+            for place, tree in enumerate(round_):  # one for each class, or one for the number
+                scores[:, place] += model["learning_rate"] * _at_leaves(tree["nodes"], "value", features)
+        if model["objective"] != "classes":
+            return table.append_column(step["column"], pa.array(scores[:, 0], pa.float64()))
+        classes = scores.argmax(axis=1)  # the first class of those with the highest score
+    else:
+        raise PackageError(f"step '{step['node']}' holds a {kind}, which this package's programs do not know")
+    values = (pa.array([float(label) for label in labels], pa.float64()) if model["numeric_labels"]
+              else pa.array(labels, pa.string()))
+    return table.append_column(step["column"], values.take(pa.array(classes, pa.int64())))
+
+
+FITTED = {"scale": _scaled, "cox": _cox_risk, "trees": _tree_answers}
+
+
+def _run_fitted(folder: str, step: dict, table: pa.Table) -> pa.Table:
+    """A step that applies what it fitted, which model/ holds in a file as the Engine wrote it."""
+    path = os.path.join(folder, *step["state" if step["kind"] == "scale" else "model"].split("/"))
+    try:
+        with open(path, encoding="utf-8") as file:
+            fitted = json.load(file)
+    except (OSError, ValueError) as error:
+        raise PackageError(f"{path} cannot be read: {_reason(error)}") from None
+    try:
+        # A number too large for a type becomes an infinity, as in the Engine.
+        with np.errstate(over="ignore", invalid="ignore"):
+            return FITTED[step["kind"]](step, fitted, table)
+    except KeyError as error:
+        raise PackageError(f"{path} holds no {error}: it is not the file the Engine wrote") from None
+
+
+def _ranked(step: dict, rows: int) -> str:
+    """What the person must know of an answer that ranks the rows it is given."""
+    among = (f"each of these {rows} rows among the rows of its '{step['group']}'" if "group" in step
+             else f"each row among these {rows} rows")
+    return f"'{step['column']}' ranks {among}. Score all rows you want to compare in one file."
 
 
 def run_steps(plan: dict, folder: str, paths: dict[str, str]) -> Prepared:
@@ -320,6 +419,7 @@ def run_steps(plan: dict, folder: str, paths: dict[str, str]) -> Prepared:
     tables: dict[str, StepTable] = {}
     rows_read: dict[str, int] = {}
     dropped: list[str] = []
+    ranked: list[str] = []
     answers: dict[str, None] = {}  # in the inputs' order, each once
     held: set[str] = set()
     with_values: set[str] = set()
@@ -334,9 +434,10 @@ def run_steps(plan: dict, folder: str, paths: dict[str, str]) -> Prepared:
         if step["kind"] == "sql":
             inputs = [tables[made_by] for made_by in step["inputs"].values()]
             table = _run_query(step, tables)
-        elif step["kind"] == "cox":
+        elif step["kind"] == "rename" or step["kind"] in FITTED:
             inputs = [tables[step["input"]]]
-            table = _cox_risk(folder, step, inputs[0].table)
+            table = (_renamed(step, inputs[0].table) if step["kind"] == "rename"
+                     else _run_fitted(folder, step, inputs[0].table))
         else:
             raise PackageError(f"step '{step['node']}' is a '{step['kind']}' step, which this package's programs do not know")
         tables[step["id"]] = StepTable(table, list(step.get("read_as", table.column_names)))
@@ -345,6 +446,8 @@ def run_steps(plan: dict, folder: str, paths: dict[str, str]) -> Prepared:
         carrying = [made.table.num_rows for made in inputs if MARKS in made.table.column_names]
         if len(carrying) == 1 and MARKS in table.column_names and table.num_rows < carrying[0]:
             dropped.append(f"'{step['node']}' left out {carrying[0] - table.num_rows} of {carrying[0]} rows.")
-    return Prepared(tables[plan["output"]["step"]].table, rows_read, dropped,
+        if step.get("whole_table"):
+            ranked.append(_ranked(step, table.num_rows))
+    return Prepared(tables[plan["output"]["step"]].table, rows_read, dropped, ranked,
                     [name for name in answers if name not in held],
                     [name for name in answers if name not in with_values])
