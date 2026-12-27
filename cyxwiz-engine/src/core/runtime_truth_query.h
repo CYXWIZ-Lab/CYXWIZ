@@ -1,5 +1,7 @@
 #pragma once
 
+#include "run_measure.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -42,7 +44,7 @@ struct RuntimeTrainingTruth {
     int batch = 0;
     int total_batches = 0;
     float loss = 0.0f;
-    float accuracy = 0.0f;
+    float accuracy = kNoAccuracy;
     std::string requested_backend;
     int requested_device_id = 0;
     std::string effective_backend;

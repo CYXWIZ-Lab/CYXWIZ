@@ -21,6 +21,7 @@ std::string Objective(const TestingMetrics& m) {
     if (m.causal_lm_mode) return "causal_lm";
     if (m.regression_mode) return "regression";
     if (MeasuredInsteadOfAccuracy(m.measure)) return m.measure->task;
+    if (m.matching_pairs_mode) return "matching_pairs";
     return m.metric_learning_mode ? "metric_learning" : "classification";
 }
 
@@ -44,10 +45,6 @@ bool WriteFile(const std::string& path, const std::string& content, std::string*
     file.close();
     if (!file) return Fail(error, "could not write " + path + " (is the disk full?)");
     return true;
-}
-
-bool Classification(const TestingMetrics& m) {
-    return !m.regression_mode && !m.causal_lm_mode && !MeasuredInsteadOfAccuracy(m.measure);
 }
 
 // The shortest text that reads back as the same number.
@@ -124,8 +121,8 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
     if (m.causal_lm_mode) {
         out << "Valid target tokens," << m.total_target_values << "\n";
         out << "Token accuracy," << m.test_accuracy << "\n";
-    } else if (MeasuredInsteadOfAccuracy(m.measure)) {
-        // The measure's lines alone: no accuracy, MAE or RMSE.
+    } else if (MeasuredInsteadOfAccuracy(m.measure) || m.matching_pairs_mode) {
+        // The measure's lines or the loss alone: no accuracy, MAE or RMSE.
     } else if (m.regression_mode) {
         out << "Target values," << m.total_target_values << "\n";
         out << "MAE," << m.test_mae << "\n";
@@ -143,7 +140,7 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
     out << "Samples per second," << m.samples_per_second << "\n";
     WritePairScoresCsv(out, m);
 
-    if (Classification(m)) {
+    if (m.Classifies()) {
         out << "\nPer-class metrics\nClass,Precision,Recall,F1,Found (TP),False alarms (FP),Missed (FN),Support\n";
         for (size_t i = 0; i < m.per_class_metrics.size(); ++i) {
             const auto& c = m.per_class_metrics[i];
@@ -259,7 +256,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
             }
             j["rows"] = out_rows;
         }
-    } else if (Classification(m)) {
+    } else if (m.Classifies()) {
         j["accuracy"] = m.test_accuracy;
         j["macro_precision"] = m.macro_precision;
         j["macro_recall"] = m.macro_recall;
@@ -278,7 +275,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
         const auto& r = *m.retrieval_metrics;
         j["retrieval_metrics"] = {{"k", r.k}, {"recall_at_k", r.recall_at_k}, {"mean_reciprocal_rank", r.mean_reciprocal_rank}};
     }
-    if (Classification(m)) {
+    if (m.Classifies()) {
         nlohmann::json classes = nlohmann::json::array();
         for (size_t i = 0; i < m.per_class_metrics.size(); ++i) {
             const auto& c = m.per_class_metrics[i];
@@ -342,7 +339,7 @@ std::string ClassLabel(const TestingMetrics& m, int index) {
 std::vector<RowPrediction> RowPredictionChoices(const TestingMetrics& m) {
     if (m.causal_lm_mode || m.metric_learning_mode) return {};
     if (m.time_to_event_mode || m.regression_mode) return {RowPrediction::Value};
-    if (!Classification(m)) return {};  // its measure alone
+    if (!m.Classifies()) return {};  // its measure or its loss alone
     return {RowPrediction::Class, RowPrediction::Probability};
 }
 
@@ -362,9 +359,9 @@ size_t RowPredictionRows(const TestingMetrics& m, RowPrediction kind) {
             if (m.regression_mode && m.regression_width > 0)
                 return m.regression_predictions.size() / static_cast<size_t>(m.regression_width);
             return 0;
-        case RowPrediction::Class: return Classification(m) ? m.predictions.size() : 0;
+        case RowPrediction::Class: return m.Classifies() ? m.predictions.size() : 0;
         case RowPrediction::Probability:
-            return Classification(m) && m.probability_classes > 0
+            return m.Classifies() && m.probability_classes > 0
                        ? m.class_probabilities.size() / static_cast<size_t>(m.probability_classes)
                        : 0;
     }

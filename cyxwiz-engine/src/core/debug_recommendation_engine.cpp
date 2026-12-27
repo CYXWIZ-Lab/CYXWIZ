@@ -1,4 +1,5 @@
 #include "debug_recommendation_engine.h"
+#include "run_measure.h"
 
 #include <cmath>
 
@@ -345,7 +346,7 @@ std::vector<DebugRecommendation> DebugRecommendationEngine::Build(
                 "Smoke Run", "Smoke Run needs attention",
                 smoke_result.summary,
                 "Do not start full training until the Smoke Run passes on real data.");
-        } else if (smoke_result.last_accuracy < 0.15f) {
+        } else if (IsAccuracy(smoke_result.last_accuracy) && smoke_result.last_accuracy < 0.15f) {
             Add(out, DebugRecommendationSeverity::Info, -1,
                 "Smoke Run", "Low initial smoke accuracy",
                 "Initial accuracy is low, which can be normal before training but is worth tracking.",

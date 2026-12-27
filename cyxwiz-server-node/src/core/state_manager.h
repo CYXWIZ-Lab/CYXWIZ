@@ -22,7 +22,7 @@ struct JobState {
     int current_epoch = 0;
     int total_epochs = 0;
     double loss = 0.0;
-    double accuracy = 0.0;
+    double accuracy = 0.0;  // below 0: the run has none
     double learning_rate = 0.0;
     int64_t samples_processed = 0;
     int64_t time_elapsed_ms = 0;

@@ -333,6 +333,9 @@ All members have empty defaults; override what you need. The
 `val_accuracy`, `learning_rate` and `custom_metrics`. In `OnEpochEnd` and
 `ShouldStopEarly`, `val_loss` is NaN when the epoch did not validate (test it
 with `std::isnan`): a loss may be below 0, so no number stands for "none".
+`train_accuracy` and `val_accuracy` are below 0 when there is none: the run
+counts no right answers (time to event, clean sound, matching pairs), or the
+epoch did not validate.
 
 | Member | Called today |
 |---|---|

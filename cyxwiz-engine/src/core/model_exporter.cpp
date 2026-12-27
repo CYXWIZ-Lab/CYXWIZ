@@ -5,6 +5,7 @@
 #include "graph_model.h"
 #include "model_graph_compile.h"
 #include "guarded_extension_module.h"
+#include "run_measure.h"
 #include <spdlog/spdlog.h>
 #include <chrono>
 #include <filesystem>
@@ -1787,6 +1788,8 @@ TrainingHistory ModelExporter::CreateTrainingHistory(const TrainingMetrics* metr
         if (!history.accuracy_history.empty()) {
             auto max_it = std::max_element(history.accuracy_history.begin(), history.accuracy_history.end());
             history.best_accuracy = *max_it;
+        } else if (!IsAccuracy(metrics->train_accuracy)) {
+            history.best_accuracy = kNoAccuracy;
         }
     }
 

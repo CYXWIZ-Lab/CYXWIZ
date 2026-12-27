@@ -125,7 +125,10 @@ its best epoch. While the next epoch runs, the training cards add the latest
 batches as a second figure. The validation loss card says how far it is from
 the training loss at the same epoch. The last card is the time left while the
 run trains (with the samples per second, timed over the training pass without
-its validation) and the total time once it is done.
+its validation) and the total time once it is done. A run whose loss counts no
+right answers, such as one with a
+[Matching Pairs Loss](../user-guide/training/losses-and-optimizers.md#matching-pairs),
+has no accuracy cards.
 
 A token-window run adds a **Sequence Metrics** card with the latest epoch's
 training and validation figures: **Token Accuracy**, then **Entity F1** for
@@ -208,7 +211,9 @@ hover the title). A checkpoint loaded for testing is not a run and has no row.
   **Test acc** (hover for the test loss and rows), **Epochs** ("7 of 10" when
   it ended early), **Time** and **Device** (CPU, CUDA, OpenCL or oneAPI;
   "(fallback)" when the chosen device failed its check; hover for the device
-  name and backend).
+  name and backend). A run that counts no right answers (numbers, time to
+  event, clean sound, matching pairs) has no accuracy there; hover the cell for
+  why.
 - **All columns** adds the other 20: the run id, the domain, sequence
   batches, the split and its rows, each role's source, origin and label, the
   partition and whether it matches the top run's (runs on different

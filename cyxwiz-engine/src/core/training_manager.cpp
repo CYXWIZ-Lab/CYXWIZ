@@ -284,7 +284,7 @@ bool TrainingManager::StartTrainingCommon(
     stop_requested_.store(false);
     {
         std::lock_guard<std::mutex> lock(metrics_mutex_);
-        cached_metrics_ = TrainingMetrics();
+        cached_metrics_ = StartMetrics(config);
         cached_metrics_.total_epochs = epochs;
         cached_metrics_.is_training = true;
     }
@@ -313,10 +313,10 @@ bool TrainingManager::StartTrainingCommon(
     if (auto panel = plot_panel.lock()) {
         panel->Clear();
         // The run's own measure (run_measure.h): no accuracy from the start
-        // when it stands in its place; its cards and curves arrive with the
+        // when the run counts none; the measure's cards and curves arrive with the
         // first epoch.
         const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config);
-        panel->ShowAccuracyPlot(!regression_mode && !TrainMeasuredOnly(measure));
+        panel->ShowAccuracyPlot(HasAccuracy(config));
         panel->ShowCustomMetrics(sequence_mode || regression_mode || measure);
         if (measure) {
             training_dashboard::RunFacts::Measure facts;
@@ -623,7 +623,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             !metadata->val_accuracy_history.empty() ||
             !metadata->val_mae_history.empty() ||
             !metadata->val_rmse_history.empty() ||
-            metadata->val_loss != 0.0f || metadata->val_accuracy != 0.0f ||
+            metadata->val_loss != 0.0f || metadata->val_accuracy > 0.0f ||
             metadata->val_mae != 0.0f || metadata->val_rmse != 0.0f;
         metrics->checkpoint_used = resolved.string();
 
@@ -1127,7 +1127,7 @@ void TrainingManager::TrainingThreadFunc(
         const auto epochs_done = ResumedEpochs(restored);
         const bool regression = UsesRegressionMetrics(exec->GetConfig());
         const std::shared_ptr<const RunMeasure> measure = run.measure;
-        const bool measured_only = TrainMeasuredOnly(measure);
+        const bool loss_or_measure_only = LossOrMeasureOnly(exec->GetConfig());
         {
             std::lock_guard<std::mutex> lock(metrics_mutex_);
             // One value an epoch, NaN where the pass had nothing to measure.
@@ -1135,7 +1135,7 @@ void TrainingManager::TrainingThreadFunc(
             cached_metrics_.val_measure_history = run.val_measure_history;
             for (const auto& e : epochs_done) {
                 cached_metrics_.loss_history.push_back(static_cast<float>(e.train_loss));
-                if (measured_only) {
+                if (loss_or_measure_only) {
                     // No accuracy, MAE or RMSE.
                 } else if (regression) {
                     cached_metrics_.mae_history.push_back(static_cast<float>(e.train_mae));
@@ -1153,7 +1153,7 @@ void TrainingManager::TrainingThreadFunc(
                 panel->AddEpochLossParts(e.epoch, e.train_losses, e.val_losses);
                 if (measure && e.train_measure) panel->AddMeasurePoint(*measure, false, e.epoch, *e.train_measure);
                 if (measure && e.val_measure) panel->AddMeasurePoint(*measure, true, e.epoch, *e.val_measure);
-                if (measured_only) {
+                if (loss_or_measure_only) {
                     // No accuracy, MAE or RMSE.
                 } else if (regression) {
                     panel->AddCustomMetric("Train MAE", e.epoch, e.train_mae);
@@ -1198,10 +1198,10 @@ void TrainingManager::TrainingThreadFunc(
         // measure, without a loss.
         const bool measure_validated = validated || (objective_metrics.last_validated_epoch == epoch &&
                                                      MeasuresHeldOutClasses(objective_metrics.measure));
-        // The run's own measure (run_measure.h), and whether it stands in
-        // place of accuracy, MAE and RMSE.
+        // The run's own measure (run_measure.h), and whether the run has no
+        // accuracy, MAE and RMSE: the measure in their place, or its loss alone.
         const std::shared_ptr<const RunMeasure> measure = objective_metrics.measure;
-        const bool measured_only = TrainMeasuredOnly(measure);
+        const bool loss_or_measure_only = exec && LossOrMeasureOnly(exec->GetConfig());
         // The run judges this epoch after this callback, by the same rule: the
         // best shown is not one epoch behind.
         if (measure && measure->judges_run && measure_validated &&
@@ -1227,7 +1227,7 @@ void TrainingManager::TrainingThreadFunc(
                 cached_metrics_.best_val_measure = objective_metrics.best_val_measure;
                 cached_metrics_.best_measure_epoch = objective_metrics.best_measure_epoch;
             }
-            if (measured_only) {
+            if (loss_or_measure_only) {
                 // No accuracy, MAE or RMSE.
             } else if (regression_mode) {
                 cached_metrics_.train_mae = objective_metrics.train_mae;
@@ -1248,7 +1248,7 @@ void TrainingManager::TrainingThreadFunc(
                 cached_metrics_.has_validation_metrics = true;
             }
             if (val_acc >= 0.0f) {
-                if (measured_only) {
+                if (loss_or_measure_only) {
                     // No accuracy, MAE or RMSE.
                 } else if (regression_mode) {
                     cached_metrics_.val_mae = objective_metrics.val_mae;
@@ -1305,7 +1305,7 @@ void TrainingManager::TrainingThreadFunc(
             // Each loss of several (TOFIX251 251.15), its validation when the epoch validated.
             panel->AddEpochLossParts(epoch, objective_metrics.train_loss_parts,
                                      validated ? objective_metrics.val_loss_parts : std::vector<float>{});
-            if (measured_only) {
+            if (loss_or_measure_only) {
                 panel->ShowAccuracyPlot(false);
             } else if (regression_mode) {
                 panel->ShowAccuracyPlot(false);
@@ -1423,7 +1423,7 @@ void TrainingManager::TrainingThreadFunc(
         // The measure beside accuracy or MAE and RMSE (nothing without one).
         const std::string beside =
             (objective_metrics.angular_margin.empty() ? std::string() : ", margin=" + objective_metrics.angular_margin) +
-            (measure && !measured_only
+            (measure && !loss_or_measure_only
                  ? MeasureLogWords(*measure, &objective_metrics.train_measure,
                                    measure_validated ? &objective_metrics.val_measure : nullptr)
                  : std::string());
@@ -1431,7 +1431,9 @@ void TrainingManager::TrainingThreadFunc(
             const bool nothing = !measure_validated || !objective_metrics.val_measure.value;
             spdlog::info("Epoch {}: loss={:.4f}, acc={:.2f}%{}{} ({:.1f}s)", epoch, train_loss, train_acc * 100, beside,
                          nothing ? ", val_" + measure->key + "=" + measure->none_log : std::string(), epoch_time);
-        } else if (measured_only) {
+        } else if (loss_or_measure_only && !measure) {
+            spdlog::info("Epoch {}: loss={:.4f}, val_loss={} ({:.1f}s)", epoch, train_loss, val_loss_text, epoch_time);
+        } else if (loss_or_measure_only) {
             spdlog::info("Epoch {}: loss={:.4f}, {}={}, val_loss={}, val_{}={} ({:.1f}s)", epoch, train_loss,
                          measure->key, MeasureLogText(*measure, objective_metrics.train_measure), val_loss_text,
                          measure->key,
@@ -1452,7 +1454,7 @@ void TrainingManager::TrainingThreadFunc(
         }
     };
 
-    TrainingMetrics final_metrics;
+    TrainingMetrics final_metrics = StartMetrics(config);
 
     if (!make_error.empty()) {
         // The run could not be made: it ends failed, as a training failure.
@@ -1540,7 +1542,7 @@ void TrainingManager::TrainingThreadFunc(
                         panel->AddLossPoint(frac_epoch,
                                             static_cast<double>(exec ? point.report_loss : batch_loss));
                         panel->AddLossPartPoint(frac_epoch, point.report_loss_parts);
-                        if (!regression_mode) {
+                        if (!regression_mode && IsAccuracy(exec ? point.report_accuracy : batch_acc)) {
                             panel->AddAccuracyPoint(
                                 frac_epoch,
                                 static_cast<double>(exec ? point.report_accuracy : batch_acc) * 100.0,
@@ -1595,7 +1597,7 @@ void TrainingManager::TrainingThreadFunc(
     const bool completed_regression_mode =
         UsesRegressionMetrics(exec ? exec->GetConfig() : config);
     const TrainingMetrics executor_metrics =
-        exec ? exec->GetMetrics() : TrainingMetrics{};
+        exec ? exec->GetMetrics() : StartMetrics(config);
     {
         std::lock_guard<std::mutex> lock(metrics_mutex_);
         // Preflight and setup failures terminate inside TrainingExecutor before
@@ -1772,6 +1774,8 @@ void TrainingManager::TrainingThreadFunc(
     } else if (success && TrainMeasuredOnly(final_metrics.measure)) {
         spdlog::info("TrainingManager: Training completed! Final {}: {}", MeasureMidName(*final_metrics.measure),
                      MeasureWords(*final_metrics.measure, final_metrics.train_measure));
+    } else if (success && !IsAccuracy(final_metrics.train_accuracy)) {
+        spdlog::info("TrainingManager: Training completed! Final loss: {:.4f}", final_metrics.train_loss);
     } else if (success) {
         spdlog::info("TrainingManager: Training completed! Final acc: {:.2f}%",
                      final_metrics.train_accuracy * 100);

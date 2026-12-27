@@ -2,6 +2,7 @@
 
 #include "error_codes.h"
 #include "route_recommendation.h"
+#include "run_measure.h"
 
 #include <algorithm>
 #include <charconv>
@@ -620,8 +621,8 @@ void AddTrainingSummary(RuntimeConsoleCommandResult& result,
 
     std::ostringstream metrics;
     metrics << std::fixed << std::setprecision(6)
-            << "Metrics: loss=" << truth.loss
-            << " accuracy=" << truth.accuracy;
+            << "Metrics: loss=" << truth.loss;
+    if (IsAccuracy(truth.accuracy)) metrics << " accuracy=" << truth.accuracy;
     AddLine(result, RuntimeConsoleOutputLevel::Info, metrics.str());
 
     AddLine(result, RuntimeConsoleOutputLevel::Info,

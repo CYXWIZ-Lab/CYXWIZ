@@ -9443,8 +9443,9 @@ bool PipelineExecutor::ExecuteTestEvaluation(const Node& node, ExecutionContext&
         ctx.node_pin_results[{node.id, pin}] = name;
     }
     spdlog::info("Test Evaluation node {}: {} test rows{}", node.id, run.total_samples,
-                 run.regression_mode ? ", MAE " + std::to_string(run.test_mae)
-                                     : ", accuracy " + std::to_string(run.test_accuracy));
+                 run.matching_pairs_mode ? ", loss " + std::to_string(run.test_loss)
+                 : run.regression_mode   ? ", MAE " + std::to_string(run.test_mae)
+                                         : ", accuracy " + std::to_string(run.test_accuracy));
     return true;
 }
 

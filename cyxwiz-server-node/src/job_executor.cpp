@@ -501,7 +501,8 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
         // Build final metrics map
         std::map<std::string, double> final_metrics;
         final_metrics["loss"] = state->current_metrics.loss;
-        final_metrics["accuracy"] = state->current_metrics.accuracy;
+        if (cyxwiz::IsAccuracy(state->current_metrics.accuracy))
+            final_metrics["accuracy"] = state->current_metrics.accuracy;
 
         // Calculate total compute time
         auto now = std::chrono::steady_clock::now();
@@ -734,8 +735,9 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
                                       std::chrono::steady_clock::now() - state->start_time)
                                       .count();
         ReportProgress(job_id, state);
-        spdlog::info("Job {} - Epoch {}/{}: Loss={:.4f}, Acc={:.2f}%", job_id, epoch, metrics.total_epochs,
-                     metrics.loss, metrics.accuracy * 100.0);
+        spdlog::info("Job {} - Epoch {}/{}: Loss={:.4f}{}", job_id, epoch, metrics.total_epochs, metrics.loss,
+                     cyxwiz::IsAccuracy(metrics.accuracy) ? fmt::format(", Acc={:.2f}%", metrics.accuracy * 100.0)
+                                                          : std::string());
     };
     callbacks.should_cancel = [state] { return state->should_cancel.load(); };
     callbacks.should_stop_with_checkpoint = [state] { return state->stop_with_checkpoint.load(); };
@@ -828,7 +830,7 @@ void JobExecutor::ReportProgress(const std::string& job_id, JobState* state) {
         // Build metrics map
         std::map<std::string, double> metrics;
         metrics["loss"] = state->current_metrics.loss;
-        metrics["accuracy"] = state->current_metrics.accuracy;
+        if (cyxwiz::IsAccuracy(state->current_metrics.accuracy)) metrics["accuracy"] = state->current_metrics.accuracy;
         metrics["learning_rate"] = state->current_metrics.learning_rate;
 
         // Add custom metrics

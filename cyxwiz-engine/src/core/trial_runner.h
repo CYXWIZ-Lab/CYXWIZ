@@ -44,7 +44,7 @@ struct TrialSetup {
 struct TrialScore {
     bool regression = false;
     bool has_validation = false;
-    float val_loss = 0.0f, val_accuracy = 0.0f;  // classes: accuracy 0..1
+    float val_loss = 0.0f, val_accuracy = 0.0f;  // classes: accuracy 0..1; below 0: the run has none (run_measure.h)
     float val_mae = 0.0f, val_rmse = 0.0f;       // numbers
     float train_loss = 0.0f, train_accuracy = 0.0f;
 };

@@ -3,6 +3,7 @@
 #include "classification_decision.h"
 #include "label_policy.h"
 #include "loss_node_types.h"
+#include "run_measure.h"
 #include "model_builder.h"
 #include "noise_removal.h"
 #include "paired_speech_text.h"
@@ -382,11 +383,12 @@ PassMetrics::PassMetrics(const TrainingConfiguration& config, const std::vector<
       regression_(!sequences && UsesContinuousTargetMetrics(config)),
       time_to_event_(!sequences && UsesTimeToEventTargets(config)),
       sound_(!sequences && UsesSoundTargets(config)),
+      pairs_(!sequences && UsesPairTargets(config)),
       language_model_(sequences && config.sequence_batch.create_causal_lm_targets),
       ignore_index_(ClassificationMetricIgnoreIndex(config)) {}
 
 void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
-    if (sound_) return;
+    if (sound_ || pairs_) return;
     if (step.Rows()) {
         if (time_to_event_) {
             concordance.Add(predictions, *step.targets, step.batch ? step.batch->row_ids : std::vector<int64_t>{});
@@ -478,6 +480,7 @@ std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const 
 }
 
 float PassMetrics::Accuracy() {
+    if (time_to_event_ || sound_ || pairs_) return kNoAccuracy;
     if (!sequences_) return static_cast<float>(totals.Accuracy());
     FinalizeSequenceTagMetricRates(tags);
     return static_cast<float>(tags.token_accuracy);
@@ -514,6 +517,7 @@ TrainingConfiguration LossView(const TrainingConfiguration& config, const Compil
     view.loss_extension_name = loss.extension_name;
     if (loss.output_size > 0) view.output_size = loss.output_size;
     view.target.value_kind = loss.target_part == kCleanPart ? TargetValueKind::Sound
+                             : LossComparesPairs(loss.type) ? TargetValueKind::Pairs
                              : loss.continuous              ? TargetValueKind::Continuous
                                                             : TargetValueKind::Categorical;
     // The labels' inverse transform is the labels' own: a part's target has

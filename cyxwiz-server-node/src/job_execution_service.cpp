@@ -7,6 +7,7 @@
 #include "core/sha256_digest.h"
 #include "core/execution_device_preferences.h"
 #include "core/route_qualification_snapshot.h"
+#include "core/run_measure.h"
 #include "job_executor.h"
 #include "node_client.h"
 #include "remote_dataset_fetcher.h"
@@ -726,7 +727,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                     prog->set_estimated_time_remaining(static_cast<int64_t>(metrics.eta_seconds + 0.5));
                 }
                 (*prog->mutable_metrics())["loss"] = metrics.loss;
-                (*prog->mutable_metrics())["accuracy"] = metrics.accuracy;
+                if (cyxwiz::IsAccuracy(metrics.accuracy)) (*prog->mutable_metrics())["accuracy"] = metrics.accuracy;
                 (*prog->mutable_metrics())["learning_rate"] = metrics.learning_rate;
                 prog->set_elapsed_time(metrics.time_elapsed_ms / 1000);  // Convert to seconds
 
@@ -936,7 +937,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             {
                 std::lock_guard<std::mutex> lock(error_mutex);
                 (*complete->mutable_final_metrics())["loss"] = final_loss;
-                (*complete->mutable_final_metrics())["accuracy"] = final_accuracy;
+                if (cyxwiz::IsAccuracy(final_accuracy)) (*complete->mutable_final_metrics())["accuracy"] = final_accuracy;
                 complete->set_total_epochs_completed(epochs_completed);
             }
 

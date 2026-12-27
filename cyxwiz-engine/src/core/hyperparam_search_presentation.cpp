@@ -1,6 +1,7 @@
 #include "hyperparam_search_presentation.h"
 
 #include "nas_evaluator.h"
+#include "run_measure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -260,6 +261,8 @@ std::string ScoreText(const TrialResult& result) {
     char text[96];
     if (result.regression) {
         std::snprintf(text, sizeof(text), "Validation loss %.4g%sMAE %.4g", result.val_loss, kDot, result.val_mae);
+    } else if (!IsAccuracy(result.val_accuracy)) {
+        std::snprintf(text, sizeof(text), "Validation loss %.4g", result.val_loss);
     } else {
         std::snprintf(text, sizeof(text), "Validation loss %.4g%saccuracy %.1f %%", result.val_loss, kDot,
                       result.val_accuracy * 100.0f);

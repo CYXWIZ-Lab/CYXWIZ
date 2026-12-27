@@ -1774,7 +1774,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Takes a Paired Embeddings only, and its form from there",
             "Wire the Data Loader's text to Same item",
             "A larger batch is a harder and better task; its memory grows with the square of the batch",
-            "It trains alone: a graph with this loss has no other"
+            "It trains alone: a graph with this loss has no other",
+            "The run shows its loss and no accuracy; the best epoch and early stopping follow the validation loss"
         },
         "Loss Functions"
     };

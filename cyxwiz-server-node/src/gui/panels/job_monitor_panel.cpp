@@ -105,7 +105,10 @@ void JobMonitorPanel::RenderJobCard(const ipc::JobInfo& job) {
     ImGui::NextColumn();
 
     ImGui::Text("Accuracy");
-    ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), "%.2f%%", job.accuracy * 100);
+    if (job.accuracy >= 0.0f)
+        ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), "%.2f%%", job.accuracy * 100);
+    else
+        ImGui::TextDisabled("none");  // the run's loss counts no right answers
     ImGui::NextColumn();
 
     ImGui::Text("Earnings");

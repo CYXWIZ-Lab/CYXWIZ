@@ -7228,7 +7228,7 @@ void MainWindow::LoadCheckpointForTesting() {
                 !load_result->metadata.val_loss_history.empty() ||
                 !load_result->metadata.val_accuracy_history.empty() ||
                 load_result->metadata.val_loss != 0.0f ||
-                load_result->metadata.val_accuracy != 0.0f;
+                load_result->metadata.val_accuracy > 0.0f;
             if (auto panel = dashboard.lock()) {
                 panel->SetActiveCheckpointLoaded(
                     load_result->resolved_checkpoint_path,

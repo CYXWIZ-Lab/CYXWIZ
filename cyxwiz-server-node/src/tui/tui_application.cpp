@@ -843,7 +843,7 @@ Element TUIApplication::RenderJobsList() {
             gauge(job.progress) | size(WIDTH, EQUAL, 20) | color(Color::Cyan),
             text(std::to_string(job.current_epoch) + "/" + std::to_string(job.total_epochs)) | size(WIDTH, EQUAL, 10),
             text(std::to_string(job.loss).substr(0, 10)) | size(WIDTH, EQUAL, 12),
-            text(std::to_string(job.accuracy).substr(0, 8)) | flex,
+            text(job.accuracy >= 0.0 ? std::to_string(job.accuracy).substr(0, 8) : std::string("none")) | flex,
         });
 
         if (selected) {

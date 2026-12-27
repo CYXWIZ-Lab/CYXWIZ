@@ -6293,6 +6293,22 @@ target_link_libraries(test_speech_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speech_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speech_training)
 
+# ===== Test: two encoders that learn matching pairs train, stop, resume and are tested (TOFIX222) =====
+add_executable(test_matching_pairs_training
+    tests/test_matching_pairs_training.cpp
+)
+target_link_libraries(test_matching_pairs_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_matching_pairs_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_matching_pairs_training)
+
+# ===== Test: one step of a matching pairs model, and what else reads such a model (TOFIX222) =====
+add_executable(test_matching_pairs_model
+    tests/test_matching_pairs_model.cpp
+)
+target_link_libraries(test_matching_pairs_model PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_matching_pairs_model PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_matching_pairs_model)
+
 # ===== Test: a trained speech model speaks from its checkpoint folder alone (TOFIX251 251.18) =====
 add_executable(test_speak_model
     tests/test_speak_model.cpp
@@ -10630,6 +10646,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_paired_speech_source
     test_speech_batcher
     test_speech_training
+    test_matching_pairs_training
+    test_matching_pairs_model
     test_speak_model
     test_speak_session
     test_speech_conv_training

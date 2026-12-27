@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 551 | 410 |
+| Engine tests | 553 | 412 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 14 | 13 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -367,6 +367,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_learning_rate_range` | The learning rate range test. | yes |
 | `test_length_regulator_graph_training` | The Length Regulator on the graph runtime. | yes |
 | `test_masked_regression_training` | A padded target trains as PyTorch's masked mean, training-core only. | yes |
+| `test_matching_pairs_training` | A graph of two encoders that learns matching pairs trains, stops, resumes and is tested, through the Engine's own path. | yes |
 | `test_metric_accumulator` | MetricAccumulator: a pass's loss and metrics summed on the device and read once, against the same sums worked by hand. | yes |
 | `test_metric_graph_training` | Metric learning through the Engine's own path, against PyTorch. | yes |
 | `test_metric_learning_batch_contracts` | Checks `core/metric_learning_batch.h` *(no description in the source yet)* | no |
@@ -665,6 +666,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
 | `test_glfw_activation` | *No description in the source yet.* | yes |
+| `test_matching_pairs_model` | What a graph of Paired Embeddings and Matching Pairs Loss does in one step, and what else reads such a model. | yes |
 | `test_neural_boundary_source` | The decision boundary of a network trained in the Engine, and the example graph examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph (its seeded figures pinned, D6). | yes |
 | `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
@@ -735,7 +737,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_nvidia_provider_rnn_parity.cpp` | The provider's pilot op (rnn_forward) must match the CPU reference RNNLayer exactly — same weights, same input. |
 | `tests/unit/test_onnx_export.cpp` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. |
 | `tests/unit/test_opencl_provider_parity.cpp` | The OpenCL neural provider. |
-| `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 17 more |
+| `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 18 more |
 | `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 9 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |

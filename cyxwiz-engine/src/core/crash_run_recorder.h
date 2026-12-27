@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graph_compiler.h"
+#include "run_measure.h"
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -49,7 +50,7 @@ struct CrashRunSummary {
     int batch_size = 0;
     size_t sample_count = 0;
     float loss = 0.0f;
-    float accuracy = 0.0f;
+    float accuracy = kNoAccuracy;
     std::string file_path;
     std::string warning;
     std::string terminal_reason;
@@ -83,7 +84,7 @@ public:
                    int batch,
                    int total_batches,
                    float loss = 0.0f,
-                   float accuracy = 0.0f);
+                   float accuracy = kNoAccuracy);
     void MarkPanelEvent(const std::string& action,
                         const std::string& detail = "");
     void MarkBackendEvent(const std::string& source,
@@ -150,7 +151,7 @@ private:
     int batch_size_ = 0;
     size_t sample_count_ = 0;
     float loss_ = 0.0f;
-    float accuracy_ = 0.0f;
+    float accuracy_ = kNoAccuracy;
     std::string domain_;
     std::string file_path_;
     std::vector<std::string> panel_events_;

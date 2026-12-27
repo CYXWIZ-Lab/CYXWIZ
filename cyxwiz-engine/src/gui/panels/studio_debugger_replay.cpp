@@ -357,12 +357,13 @@ void StudioDebuggerPanel::RenderTrainingHistory(bool gradients) {
         const int columns = ImGui::GetContentRegionAvail().x >= 36 * ImGui::GetFontSize() ? 2 : 1;
         if (ImGui::BeginTable("##metrics", columns, ImGuiTableFlags_SizingStretchSame)) {
             for (bool loss : {true, false}) {
+                if (!loss && !run->HasMetric()) continue;  // the run has its loss alone
                 ImGui::TableNextColumn();
                 const int epoch = Curve(*run, replay_.epoch, loss);
                 if (epoch > 0) SeekReplayEpoch(epoch);
                 for (const auto& row : run->epochs) {
                     if (row.epoch != replay_.epoch) continue;
-                    const auto train = loss ? row.train_loss : row.train_metric;
+                    const std::optional<float> train = loss ? std::optional<float>(row.train_loss) : row.train_metric;
                     const auto val = loss ? row.val_loss : row.val_metric;
                     const bool percent = !loss && !run->regression;
                     const float scale = percent ? 100.f : 1.f;
@@ -374,7 +375,7 @@ void StudioDebuggerPanel::RenderTrainingHistory(bool gradients) {
                     };
                     show("Training", train, false);
                     show("Validation", val, false);
-                    show("Gap", val ? std::optional<float>(*val - train) : std::nullopt, true);
+                    show("Gap", val && train ? std::optional<float>(*val - *train) : std::nullopt, true);
                     Tip("Validation minus training. Accuracy gaps are percentage points.");
                 }
             }

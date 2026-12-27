@@ -173,7 +173,7 @@ bool ShouldReportTrainingBatch(const TrainingConfiguration& config,
 // held, the stage's values) only on a report batch, where the loss and metrics
 // are read. Every batch built one, with two memory queries.
 void TraceBatchStage(bool full_event, TrainingTraceStage stage, int epoch, int batch, int total_batches,
-                     float loss = 0.0f, float accuracy = 0.0f, float duration_ms = 0.0f,
+                     float loss = 0.0f, float accuracy = kNoAccuracy, float duration_ms = 0.0f,
                      const std::string& status = "ok", const LoaderSample* loader = nullptr) {
     auto& trace = TrainingTraceCollector::Instance();
     if (full_event) {
@@ -356,6 +356,7 @@ TrainingExecutor::TrainingExecutor(TrainingConfiguration config, RunBatchers bat
 {
     if (batchers_.sequences && config_.sequence_batch.create_causal_lm_targets)
         config_.sequence_batch.expected_token_vocabulary = batchers_.sequence_labels;
+    metrics_ = StartMetrics(config_);
     spdlog::info("TrainingExecutor: Created with {}, {} layers, input_size={}, output_size={}",
                  batchers_.sequences ? "a sequence batcher (" + std::to_string(batchers_.sequence_labels.size()) +
                                            " labels)"
@@ -729,7 +730,7 @@ void TrainingExecutor::Train(
             m.status_message = message;
         });
         CrashRunRecorder::Instance().MarkCancelled();
-        TrainingTraceCollector::Instance().RecordTerminalEvent("cancelled", "user_cancelled", 0, 0.0f, 0.0f);
+        TrainingTraceCollector::Instance().RecordTerminalEvent("cancelled", "user_cancelled", 0, 0.0f, kNoAccuracy);
         TrainingTraceCollector::Instance().FinishRun("cancelled");
         BackendDebugHooks::SetDebugEventCallback({});
         is_paused_.store(false);
@@ -943,6 +944,9 @@ void TrainingExecutor::Train(
     const bool preference = config_.loss_type == gui::NodeType::PreferencePairLoss;
     // The run's own measure (run_measure.h); null: none.
     const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config_);
+    // The run shows no accuracy, MAE or RMSE: its measure instead, or its loss
+    // alone.
+    const bool loss_or_measure_only = LossOrMeasureOnly(config_);
     UpdateMetrics([epochs, initial_learning_rate, preference, &measure](TrainingMetrics& m) {
         m.total_epochs = epochs;
         m.current_epoch = 0;
@@ -1950,8 +1954,6 @@ void TrainingExecutor::Train(
 
     // Training loop
     const bool regression_metrics = UsesRegressionMetrics(config_);
-    // The run shows its measure and no accuracy, MAE or RMSE.
-    const bool measured_only = TrainMeasuredOnly(measure);
     // The Validation and Test classes are not in Train: they have the measure
     // and no loss or accuracy.
     const bool held_out_classes = MeasuresHeldOutClasses(measure);
@@ -2160,7 +2162,7 @@ void TrainingExecutor::Train(
             m.samples_per_second = samples_per_sec;
             m.loss_history.push_back(m.train_loss);
             if (measure) m.measure_history.push_back(measured(m.train_measure));
-            if (measured_only) {
+            if (loss_or_measure_only) {
                 // No accuracy, MAE or RMSE.
             } else if (regression_metrics) {
                 m.mae_history.push_back(m.train_mae);
@@ -2188,7 +2190,7 @@ void TrainingExecutor::Train(
             if (validation_ran_this_epoch && measure) m.val_measure_history.push_back(measured(m.val_measure));
             if (validation_has_loss) {
                 m.val_loss_history.push_back(m.val_loss);
-                if (measured_only) {
+                if (loss_or_measure_only) {
                     // No accuracy, MAE or RMSE.
                 } else if (regression_metrics) {
                     m.val_mae_history.push_back(m.val_mae);
@@ -2220,14 +2222,14 @@ void TrainingExecutor::Train(
         if (epoch_cb) {
             epoch_cb(epoch, current.train_loss, current.train_accuracy,
                      validation_has_loss ? current.val_loss : std::numeric_limits<float>::quiet_NaN(),
-                     validation_has_loss ? current.val_accuracy : -1.0f,
+                     validation_has_loss ? current.val_accuracy : kNoAccuracy,
                      epoch_time);
         }
 
         // The run's measure beside other figures (nothing without one).
         const std::string beside =
             (current.angular_margin.empty() ? std::string() : ", margin=" + current.angular_margin) +
-            (measure && !measured_only
+            (measure && !loss_or_measure_only
                  ? MeasureLogWords(*measure, &current.train_measure, validation_ran_this_epoch ? &current.val_measure : nullptr)
                  : std::string());
         if (validation_ran_this_epoch && held_out_classes) {
@@ -2240,13 +2242,23 @@ void TrainingExecutor::Train(
                          epoch_time, samples_per_sec);
             TrainingTraceCollector::Instance().RecordRuntimeEvent(
                 "Validation", "epoch " + std::to_string(epoch) + ": " + MeasureHeaderWords(*measure, current.val_measure));
-        } else if (validation_ran_this_epoch && measured_only) {
+        } else if (loss_or_measure_only && !measure) {
+            // Its loss alone.
+            spdlog::info("Epoch {}/{}: loss={:.4f}, {} ({:.1f}s, {:.0f} samples/sec)", epoch, epochs, current.train_loss,
+                         validation_ran_this_epoch
+                             ? fmt::format("val_loss={:.4f}", current.val_loss)
+                             : fmt::format("validation skipped (validation_freq={})", validation_freq),
+                         epoch_time, samples_per_sec);
+            if (validation_ran_this_epoch)
+                TrainingTraceCollector::Instance().RecordValidationMetrics(
+                    epoch, current.train_loss, kNoAccuracy, current.val_loss, kNoAccuracy, epoch_time * 1000.0f);
+        } else if (validation_ran_this_epoch && loss_or_measure_only) {
             spdlog::info("Epoch {}/{}: loss={:.4f}, {}={}, val_loss={:.4f}, val_{}={}{} ({:.1f}s, {:.0f} samples/sec)",
                          epoch, epochs, current.train_loss, measure->key, MeasureWords(*measure, current.train_measure), current.val_loss,
                          measure->key, MeasureWords(*measure, current.val_measure), current.train_measure.log_extra, epoch_time,
                          samples_per_sec);
             TrainingTraceCollector::Instance().RecordValidationMetrics(
-                epoch, current.train_loss, 0.0f, current.val_loss, 0.0f, epoch_time * 1000.0f);
+                epoch, current.train_loss, kNoAccuracy, current.val_loss, kNoAccuracy, epoch_time * 1000.0f);
         } else if (validation_ran_this_epoch && regression_metrics) {
             spdlog::info(
                 "Epoch {}/{}: loss={:.4f}, mae={:.4f}, rmse={:.4f}, "
@@ -2269,7 +2281,7 @@ void TrainingExecutor::Train(
                 current.val_loss,
                 current.val_accuracy,
                 epoch_time * 1000.0f);
-        } else if (measured_only) {
+        } else if (loss_or_measure_only) {
             spdlog::info("Epoch {}/{}: loss={:.4f}, {}={}, validation skipped (validation_freq={}){} ({:.1f}s, {:.0f} "
                          "samples/sec)",
                          epoch, epochs, current.train_loss, measure->key, MeasureWords(*measure, current.train_measure), validation_freq,
@@ -2337,7 +2349,7 @@ void TrainingExecutor::Train(
                                 epoch,
                                 (run_folder_ / best_record_->folder).string(),
                                 validation_has_loss ? current.val_loss : 0.0f,
-                                validation_has_loss ? current.val_accuracy : 0.0f,
+                                validation_has_loss ? current.val_accuracy : kNoAccuracy,
                                 true);
                         spdlog::info(
                             "TrainingExecutor: Best validation checkpoint saved at epoch {} ({})",
@@ -2408,10 +2420,11 @@ void TrainingExecutor::Train(
             TrainingEpochRecord record;
             record.epoch = epoch;
             record.train_loss = m.train_loss;
-            record.train_metric = regression_metrics ? m.train_mae : m.train_accuracy;
+            // No metric for a run that has neither an accuracy nor an MAE.
+            if (!loss_or_measure_only) record.train_metric = regression_metrics ? m.train_mae : m.train_accuracy;
             if (validation_has_loss) {
                 record.val_loss = m.val_loss;
-                record.val_metric = regression_metrics ? m.val_mae : m.val_accuracy;
+                if (!loss_or_measure_only) record.val_metric = regression_metrics ? m.val_mae : m.val_accuracy;
             }
             snapshot_run_record_.run_id = training_run_id;
             if (layer_snapshot_schedule_) snapshot_run_record_.graph_name = layer_snapshot_schedule_->graph_name;
@@ -2439,7 +2452,7 @@ void TrainingExecutor::Train(
             ctx.val_loss = val_loss_now;
             ctx.val_accuracy = validation_has_loss
                 ? current.val_accuracy
-                : -1.0f;
+                : kNoAccuracy;
             ctx.learning_rate = optimizer_
                 ? static_cast<float>(optimizer_->GetLearningRate())
                 : config_.learning_rate;
@@ -2749,7 +2762,7 @@ void TrainingExecutor::Train(
                 test_evaluation.accuracy,
                 final_metrics.active_model_provenance,
                 final_metrics.checkpoint_used);
-            if (measured_only) {
+            if (loss_or_measure_only) {
                 spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}{} ({} samples)",
                              test_evaluation.loss, test_beside, num_test_samples);
             } else if (regression_metrics) {
@@ -3735,7 +3748,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     size_t sample_count = 0;  // the epoch's (a resumed epoch's continue the checkpoint's)
     size_t pass_samples = 0;  // this pass's
     float current_loss = 0.0f;
-    float current_acc = 0.0f;
+    float current_acc = metrics.Accuracy();  // 0 before the first batch, or none at all
     std::vector<ReportWindow> report_windows(pass.Count());  // one per loss
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;
@@ -3911,7 +3924,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         loader.node = config_.pin_memory_transfer.node_id;
         loader.requested = config_.loader_workers_requested < 0 ? config_.num_workers : config_.loader_workers_requested;
         loader.prefetch = config_.prefetch_factor;
-        TraceBatchStage(should_report, TrainingTraceStage::GetNextBatch, epoch, batch_num + 1, total, 0.0f, 0.0f,
+        TraceBatchStage(should_report, TrainingTraceStage::GetNextBatch, epoch, batch_num + 1, total, 0.0f, kNoAccuracy,
                         static_cast<float>(fetch_ms), "ok", &loader);
         ++batch_num;
         sample_count += step.size;
@@ -3919,7 +3932,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         round_samples_ += step.size;
         fetch_total_ms += fetch_ms;
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
-        NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, 0.0f);
+        NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, IsAccuracy(current_acc) ? 0.0f : kNoAccuracy);
 
         // The step, its error named once with the batch (TOFIX251 251.13,
         // the named error): "Batch 3 of epoch 1 (<its parts' shapes>): ...".
@@ -4018,7 +4031,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             TrainingProfileStageFence();
             const auto forward_ms =
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - forward_start).count();
-            TraceBatchStage(should_report, TrainingTraceStage::Forward, epoch, batch_num, total, 0.0f, 0.0f, forward_ms);
+            TraceBatchStage(should_report, TrainingTraceStage::Forward, epoch, batch_num, total, 0.0f, kNoAccuracy,
+                            forward_ms);
             if (epoch == 1 && batch_num == 1 && step.Rows()) {
                 if (ShouldMaterializeFirstBatchDebugSamples(config_)) LogFirstBatchSample(*step.batch, predictions);
                 else RecordSkippedFirstBatchDebugSampleDump();
@@ -4040,8 +4054,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 own_loss = pass.BatchTotal(batch_losses).ReadData<float>()[0];
                 if (range_test_) range_batch_loss_ = *own_loss;
             }
-            TraceBatchStage(should_report, TrainingTraceStage::ComputeLoss, epoch, batch_num, total, current_loss, 0.0f,
-                            0.0f, "device_resident");
+            TraceBatchStage(should_report, TrainingTraceStage::ComputeLoss, epoch, batch_num, total, current_loss,
+                            kNoAccuracy, 0.0f, "device_resident");
             TrainingProfileStageFence();
             TrainingTraceCollector::Instance().RecordStageTiming(
                 TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(
@@ -4052,7 +4066,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 if (!pair_step) StepBackward(heads, step);
                 TrainingProfileStageFence();
                 const auto ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
-                TraceBatchStage(should_report, TrainingTraceStage::Backward, epoch, batch_num, total, current_loss, 0.0f, ms);
+                TraceBatchStage(should_report, TrainingTraceStage::Backward, epoch, batch_num, total, current_loss, kNoAccuracy,
+                                ms);
             };
             // A stopped reverse pass must never enter the metric sums, optimizer
             // window or resume cursor. Keep normal training's original order.
@@ -4165,8 +4180,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             } else if (metrics.Regression()) {
                 spdlog::info("Epoch {} [{}/{}] loss={:.4f} mae={:.4f} rmse={:.4f} ({:.1f}s, {:.1f} batches/s)", epoch,
                              batch_num, total_batches, current_loss, metrics.Mae(), metrics.Rmse(), elapsed_s, rate);
-            } else if (TrainMeasuredOnly(RunMeasureOf(config_))) {
-                // Its measure is the epoch's; it has no accuracy.
+            } else if (!IsAccuracy(current_acc)) {
+                // A measure is the epoch's; there is no accuracy.
                 spdlog::info("Epoch {} [{}/{}] loss={:.4f} ({:.1f}s, {:.1f} batches/s)", epoch, batch_num, total_batches,
                              current_loss, elapsed_s, rate);
             } else {

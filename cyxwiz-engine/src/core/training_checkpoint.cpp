@@ -851,16 +851,18 @@ CheckpointMetadata RecordOf(const CheckpointManifestV2& manifest, const Training
                             const std::string& decision_json) {
     CheckpointMetadata m;
     const auto& r = state.runtime;
-    const auto last = [](const std::vector<float>& history) { return history.empty() ? 0.0f : history.back(); };
+    const auto last = [](const std::vector<float>& history, float none = 0.0f) {
+        return history.empty() ? none : history.back();
+    };
     m.version = "2";
     m.epoch = manifest.completed_epoch;
     m.global_step = manifest.optimizer_step;
     m.train_loss = last(r.loss_history);
-    m.train_accuracy = last(r.accuracy_history);
+    m.train_accuracy = last(r.accuracy_history, kNoAccuracy);
     m.train_mae = last(r.mae_history);
     m.train_rmse = last(r.rmse_history);
     m.val_loss = last(r.val_loss_history);
-    m.val_accuracy = last(r.val_accuracy_history);
+    m.val_accuracy = last(r.val_accuracy_history, kNoAccuracy);
     m.val_mae = last(r.val_mae_history);
     m.val_rmse = last(r.val_rmse_history);
     m.optimizer_type = manifest.optimizer_type;

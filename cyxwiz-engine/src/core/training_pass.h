@@ -230,6 +230,9 @@ public:
     // The targets are clean clips (TOFIX251 251.21d): the loss's sums alone;
     // the pass's SI-SDR gain is ObjectivePass's.
     bool Sound() const { return sound_; }
+    // Two rows per sample from a Paired Embeddings: the loss's sums alone, as
+    // [N, 2, K] holds no class scores and no values.
+    bool Pairs() const { return pairs_; }
     bool Sequences() const { return sequences_; }
     // Token tagging: its accuracy is known on the host after every batch.
     bool Tagging() const { return sequences_ && !language_model_; }
@@ -245,6 +248,8 @@ public:
     void Read(std::string_view sums_operation, std::string_view counts_operation);
 
     float Loss(Reduction reduction) const { return static_cast<float>(totals.Loss(reduction)); }
+    // kNoAccuracy (run_measure.h) for a pass scored by another measure or by
+    // its loss alone.
     float Accuracy();
     float EntityF1();
     float Mae() const { return static_cast<float>(totals.Mae()); }
@@ -264,6 +269,7 @@ private:
     bool regression_ = false;
     bool time_to_event_ = false;
     bool sound_ = false;
+    bool pairs_ = false;
     bool language_model_ = false;
     std::optional<int> ignore_index_;
 };

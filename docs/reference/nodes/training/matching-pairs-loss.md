@@ -17,7 +17,7 @@ related:
 
 Teaches two encoders which rows belong together: each row against every other row of its batch.
 
-Row i of A belongs to row i of B, and the other rows of the batch are its wrong answers. Softmax form (CLIP): the mean of two cross entropies over the scores, each row of A finding its partner among the rows of B and the other way round; a model that guesses has a loss of ln(batch size). Sigmoid form (SigLIP): every pair on its own, matching or not. The form is the Paired Embeddings'. Rows with the same text are the same item: they are no wrong answers for each other and are left out. A larger batch is a harder and better task, and its memory grows with the square of the batch. It trains alone: a graph with this loss has no other.
+Row i of A belongs to row i of B, and the other rows of the batch are its wrong answers. Softmax form (CLIP): the mean of two cross entropies over the scores, each row of A finding its partner among the rows of B and the other way round; a model that guesses has a loss of ln(batch size). Sigmoid form (SigLIP): every pair on its own, matching or not. The form is the Paired Embeddings'. Rows with the same text are the same item: they are no wrong answers for each other and are left out. A larger batch is a harder and better task, and its memory grows with the square of the batch. It trains alone: a graph with this loss has no other. The run shows its loss and no accuracy; the best epoch and early stopping follow the validation loss.
 
 | | |
 | --- | --- |
@@ -84,3 +84,4 @@ Softmax form: the mean of two cross entropies over scale x cosine, A to B and B 
 - Wire the Data Loader's text to Same item.
 - A larger batch is a harder and better task; its memory grows with the square of the batch.
 - It trains alone: a graph with this loss has no other.
+- The run shows its loss and no accuracy; the best epoch and early stopping follow the validation loss.

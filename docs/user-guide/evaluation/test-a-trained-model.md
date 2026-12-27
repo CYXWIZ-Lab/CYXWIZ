@@ -87,6 +87,9 @@ Results view has no predictions or confusion matrix for it: *Per-row
 results are not kept for a graph that reads several inputs: the loss and
 accuracy cover every row.* See
 [Load recordings with their text](../training/speech-data.md#train-and-test).
+A model trained with a
+[Matching Pairs Loss](../training/losses-and-optimizers.md#matching-pairs)
+has the test loss only.
 
 ## The trained run's classes and weights
 

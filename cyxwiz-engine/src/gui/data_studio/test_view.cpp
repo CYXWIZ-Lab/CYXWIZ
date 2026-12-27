@@ -1209,7 +1209,7 @@ void TestView::RenderFooter(const TestingMetrics& m) {
         row.Next(ui::ButtonWidth("Clear", ui::ButtonSize::Small));
         if (ui::DangerButton("Clear", true, nullptr, ui::ButtonSize::Small)) ImGui::OpenPopup("Clear the latest test?");
     }
-    if (open_decision_boundary && latest && !m.regression_mode) {
+    if (open_decision_boundary && latest && m.Classifies()) {
         // D-d: the trained network's classes over two input columns, this test's rows on top.
         row.Next(ImGui::CalcTextSize("Decision boundary").x);
         if (ui::LinkButton("Decision boundary")) open_decision_boundary();

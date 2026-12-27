@@ -10,6 +10,7 @@
 #include "metric_learning_sampling.h"
 #include "model_builder.h"
 #include "optimizer_step.h"
+#include "run_measure.h"
 #include "training_input_preparation.h"
 #include "sparse_feature_dataset_batcher.h"
 #include "training_batcher_setup.h"
@@ -412,7 +413,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         loss_record.payload["batch"] = batch_index;
         loss_record.payload["loss"] = batch_loss;
         if (preference) loss_record.payload["loss_note"] = kSmokeRunPreferenceNote;
-        loss_record.payload["accuracy"] = result.last_accuracy;
+        if (IsAccuracy(result.last_accuracy)) loss_record.payload["accuracy"] = result.last_accuracy;
         loss_record.payload["predictions_have_non_finite"] = pred_bad;
         loss_record.payload["prediction_shape"] = predictions.Shape();
         loss_record.payload["target_shape"] = batch.labels.Shape();
@@ -524,8 +525,8 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         << ", source=" << batcher_source
         << ", samples=" << result.samples_seen
         << ", batches=" << result.batches_seen
-        << ", avg_loss=" << result.average_loss
-        << ", last_acc=" << (result.last_accuracy * 100.0f) << "%";
+        << ", avg_loss=" << result.average_loss;
+    if (IsAccuracy(result.last_accuracy)) out << ", last_acc=" << (result.last_accuracy * 100.0f) << "%";
     // Preference Loss (DPO): the Smoke Run has no reference model, so its
     // loss is not the graph's; it says so rather than report it as such.
     if (preference) {

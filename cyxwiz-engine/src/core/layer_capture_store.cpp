@@ -254,7 +254,8 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
         fs::create_directories(dir);
         nlohmann::json epochs = nlohmann::json::array();
         for (const auto& e : record.epochs) {
-            nlohmann::json row = {{"epoch", e.epoch}, {"train_loss", e.train_loss}, {"train_metric", e.train_metric}};
+            nlohmann::json row = {{"epoch", e.epoch}, {"train_loss", e.train_loss}};
+            if (e.train_metric) row["train_metric"] = *e.train_metric;
             if (e.val_loss) row["val_loss"] = *e.val_loss;
             if (e.val_metric) row["val_metric"] = *e.val_metric;
             epochs.push_back(std::move(row));
@@ -309,7 +310,7 @@ std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id
             TrainingEpochRecord e;
             e.epoch = row.at("epoch").get<int>();
             e.train_loss = row.value("train_loss", 0.0f);
-            e.train_metric = row.value("train_metric", 0.0f);
+            if (row.contains("train_metric")) e.train_metric = row.at("train_metric").get<float>();
             if (row.contains("val_loss")) e.val_loss = row.at("val_loss").get<float>();
             if (row.contains("val_metric")) e.val_metric = row.at("val_metric").get<float>();
             record.epochs.push_back(e);

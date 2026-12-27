@@ -106,7 +106,8 @@ std::optional<SingleTest> SingleTestOf(const TestingMetrics& m) {
         if (!m.test_measure.value) return std::nullopt;
         return SingleTest{CrossValidationTarget::TimeToEvent, *m.test_measure.value};
     }
-    if (MeasuredInsteadOfAccuracy(m.measure)) return std::nullopt;  // another measure is not in the table
+    // Another measure, or a loss alone, is not in the table.
+    if (MeasuredInsteadOfAccuracy(m.measure) || m.matching_pairs_mode) return std::nullopt;
     if (m.regression_mode) return SingleTest{CrossValidationTarget::Numbers, static_cast<double>(m.test_mae)};
     return SingleTest{CrossValidationTarget::Classes, static_cast<double>(m.test_accuracy)};
 }

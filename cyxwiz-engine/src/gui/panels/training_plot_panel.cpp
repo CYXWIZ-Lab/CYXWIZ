@@ -1963,7 +1963,9 @@ void TrainingPlotPanel::RenderControls() {
     }
     // A run that shows its own measure instead has no accuracy chart (its
     // curves are the metrics chart).
-    if (!(measure_ && TrainMeasuredOnly(measure_->what))) {
+    // Nor has one whose loss counts no right answers: it starts with the chart
+    // off and never has a point.
+    if (!(measure_ && TrainMeasuredOnly(measure_->what)) && (show_accuracy_plot_ || !train_accuracy_.values.empty())) {
         row.Next(ChipToggleWidth("Accuracy"));
         ChipToggle("Accuracy", &show_accuracy_plot_);
     }

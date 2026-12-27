@@ -50,12 +50,11 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
         double previous, latest;
         bool percent, lower_is_better, show;
     };
-    const bool measured_only = MeasuredInsteadOfAccuracy(b.measure);
-    const bool classification = !b.regression_mode && !b.causal_lm_mode && !measured_only;
+    const bool classification = b.Classifies();
     const Row rows[] = {
         // No loss for Test classes that are not in Train.
         {"Loss", a.test_loss, b.test_loss, false, true, std::isfinite(a.test_loss) && std::isfinite(b.test_loss)},
-        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, !b.regression_mode && !measured_only},
+        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, classification || b.causal_lm_mode},
         {"Macro precision", a.macro_precision, b.macro_precision, true, false, classification},
         {"Macro recall", a.macro_recall, b.macro_recall, true, false, classification},
         {"Macro F1", a.macro_f1, b.macro_f1, true, false, classification},
@@ -129,8 +128,9 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     View v;
     v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression"
            : MeasuredInsteadOfAccuracy(m.measure) ? m.measure->task
+           : m.matching_pairs_mode ? "matching_pairs"
            : m.metric_learning_mode ? "metric_learning" : "classification";
-    v.classification = !m.causal_lm_mode && !m.regression_mode && !MeasuredInsteadOfAccuracy(m.measure);
+    v.classification = m.Classifies();
     v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples") +
                  (m.total_time_seconds > 0.0f ? ", " + Fixed(m.total_time_seconds, 2) + " s" : std::string());
     if (m.partial && m.pair_scores)
@@ -167,6 +167,9 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         if (m.batches_without_event > 0)
             v.chips.push_back({Count(static_cast<long long>(m.batches_without_event)) + " batches with no event",
                                Tone::Warning});
+    } else if (m.matching_pairs_mode) {
+        v.headline = "Test loss " + Fixed(m.test_loss, 4);
+        v.headline_tone = Tone::Neutral;
     } else if (m.regression_mode) {
         v.headline = "MAE " + Fixed(m.test_mae, 4);
         v.headline_tone = Tone::Neutral;

@@ -8,6 +8,7 @@
 
 #include "layer_capture.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -54,7 +55,8 @@ std::vector<std::string> ListRunsWithLayerCaptures(bool include_metrics = false)
 struct TrainingEpochRecord {
     int epoch = 0;
     float train_loss = 0.0f;
-    float train_metric = 0.0f;  // accuracy, or the MAE of a regression
+    // Accuracy, or the MAE of a regression; none for a run that has neither.
+    std::optional<float> train_metric{};
     std::optional<float> val_loss{};
     std::optional<float> val_metric{};
 };
@@ -64,6 +66,10 @@ struct TrainingRunRecord {
     int total_epochs = 0;
     bool regression = false;  // the metric is the MAE, not accuracy
     std::vector<TrainingEpochRecord> epochs;
+    // The run has a metric beside its loss.
+    bool HasMetric() const {
+        return std::any_of(epochs.begin(), epochs.end(), [](const auto& e) { return e.train_metric.has_value(); });
+    }
     // The snapshots' items, for the layer views' status line.
     std::vector<std::string> item_names;   // empty when items have no name
     std::vector<std::string> class_names;  // empty when unknown

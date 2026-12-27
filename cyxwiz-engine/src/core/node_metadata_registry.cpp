@@ -5079,7 +5079,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         "the other way round; a model that guesses has a loss of ln(batch size). Sigmoid form (SigLIP): every pair on "
         "its own, matching or not. The form is the Paired Embeddings'. Rows with the same text are the same item: they "
         "are no wrong answers for each other and are left out. A larger batch is a harder and better task, and its "
-        "memory grows with the square of the batch. It trains alone: a graph with this loss has no other.",
+        "memory grows with the square of the batch. It trains alone: a graph with this loss has no other. The run "
+        "shows its loss and no accuracy; the best epoch and early stopping follow the validation loss.",
         "two encoders -> Paired Embeddings -> Matching Pairs Loss -> AdamW",
         {{"Predictions", PinType::Tensor, true, "Both sides, from a Paired Embeddings"},
          {"Same item", PinType::Labels, true, "The Data Loader's text: rows whose text is the same are the same item"}},

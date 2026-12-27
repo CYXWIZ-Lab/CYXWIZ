@@ -240,9 +240,7 @@ nlohmann::json EventToJson(const TrainingTraceEvent& event) {
         {"batch", event.batch},
         {"total_batches", event.total_batches},
         {"loss", event.loss},
-        {"accuracy", event.accuracy},
         {"validation_loss", event.validation_loss},
-        {"validation_accuracy", event.validation_accuracy},
         {"duration_ms", event.duration_ms},
         {"run_ms", event.run_ms},
         {"cpu_allocated_bytes", event.cpu_allocated_bytes},
@@ -344,6 +342,8 @@ nlohmann::json EventToJson(const TrainingTraceEvent& event) {
             {"conversion_ms", v.conversion_ms}
         };
     }
+    if (IsAccuracy(event.accuracy)) result["accuracy"] = event.accuracy;
+    if (IsAccuracy(event.validation_accuracy)) result["validation_accuracy"] = event.validation_accuracy;
     return result;
 }
 
@@ -376,9 +376,9 @@ TrainingTraceEvent EventFromJson(const nlohmann::json& j) {
     event.batch = j.value("batch", 0);
     event.total_batches = j.value("total_batches", 0);
     event.loss = j.value("loss", 0.0f);
-    event.accuracy = j.value("accuracy", 0.0f);
+    event.accuracy = j.value("accuracy", kNoAccuracy);
     event.validation_loss = j.value("validation_loss", 0.0f);
-    event.validation_accuracy = j.value("validation_accuracy", 0.0f);
+    event.validation_accuracy = j.value("validation_accuracy", kNoAccuracy);
     event.duration_ms = j.value("duration_ms", 0.0f);
     event.run_ms = j.value("run_ms", -1.0);
     event.cpu_allocated_bytes = j.value("cpu_allocated_bytes", uint64_t{0});

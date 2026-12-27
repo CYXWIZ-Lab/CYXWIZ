@@ -211,7 +211,7 @@ bool TestExecutor::Initialize(int /*batch_size*/) {
 
     // Classification-only detail structures. Continuous targets use
     // MAE/RMSE across every output value instead of class decisions.
-    if (regression_mode || MeasuredInsteadOfAccuracy(RunMeasureOf(config_)) ||
+    if (regression_mode || UsesPairTargets(config_) || MeasuredInsteadOfAccuracy(RunMeasureOf(config_)) ||
         config_.sequence_batch.create_causal_lm_targets) {
         return true;
     }
@@ -380,19 +380,22 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     // Setup metrics
     // A time-to-event model is scored by its C-index, a noise removal model by
     // its SI-SDR gain and a model tested on classes it has no output for by its
-    // equal error rate, never by its class outputs.
+    // equal error rate, never by its class outputs. A model that compares
+    // pairs gives its loss alone.
     const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config_);
     const bool time_to_event = UsesTimeToEventTargets(config_);
     const bool regression_mode = UsesContinuousTargetMetrics(config_);
-    const bool value_mode = regression_mode || MeasuredInsteadOfAccuracy(measure);
+    const bool matching_pairs = UsesPairTargets(config_);
+    const bool value_mode = regression_mode || matching_pairs || MeasuredInsteadOfAccuracy(measure);
     const std::string& source_dataset = role.source_dataset;
     const std::vector<size_t> kept_shape = UsesSpatialSequentialInput(config_) ? config_.input_shape : std::vector<size_t>{};
     const bool classifier_decision = !config_.decision.Empty() && !value_mode && config_.metric_sampling == MetricSampling::None;
     const std::string applied = classifier_decision ? DescribeModelDecision(config_.decision, {}) : std::string();
     const bool calibrated = classifier_decision && config_.decision.calibration != ModelDecision::Calibration::None;
-    UpdateMetrics([regression_mode, time_to_event, &measure, &source_dataset, &kept_shape, &applied,
+    UpdateMetrics([regression_mode, time_to_event, matching_pairs, &measure, &source_dataset, &kept_shape, &applied,
                    calibrated](TestingMetrics& m) {
         m.time_to_event_mode = time_to_event;
+        m.matching_pairs_mode = matching_pairs;
         m.measure = measure;
         m.test_measure = {};
         m.current_batch = 0;
@@ -554,7 +557,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                     parts.push_back({objective_->At(i).label, objective_->At(i).weight, pass.Loss(i)});
                 parts_note = "The loss is the total of the graph's " + std::to_string(pass.Count()) +
                              " losses, each times its weight" +
-                             (metrics.Sound() ? "."
+                             (metrics.Sound() || metrics.Pairs() ? "."
                                               : "; accuracy, MAE, RMSE and the per-row results are the first loss's ('" +
                                                     objective_->At(0).label + "').");
             }
@@ -589,7 +592,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                     m.test_mae = mae;
                     m.test_rmse = rmse;
                     m.total_target_values = static_cast<size_t>(values);
-                } else {
+                } else if (IsAccuracy(accuracy)) {
                     m.test_accuracy = accuracy;
                 }
             });
@@ -634,7 +637,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     if (std::isfinite(final_metrics.test_loss)) spdlog::info("  Loss: {:.4f}", final_metrics.test_loss);
     if (final_metrics.measure)
         spdlog::info("  {}: {}", final_metrics.measure->name, MeasureTestWords(*final_metrics.measure, final_metrics.test_measure));
-    if (MeasuredInsteadOfAccuracy(final_metrics.measure)) {
+    if (MeasuredInsteadOfAccuracy(final_metrics.measure) || final_metrics.matching_pairs_mode) {
         // No accuracy, MAE or RMSE.
     } else if (final_metrics.regression_mode) {
         spdlog::info("  MAE: {:.4f}", final_metrics.test_mae);
@@ -727,10 +730,12 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
     // A graph that reads several inputs (TOFIX251 251.13, ruling Q6): the
     // pass's loss and accuracy only; its rows are counted, not kept.
     if (batch.HasFields()) {
-        const bool sound = UsesSoundTargets(config_);
-        UpdateMetrics([&batch, sound](TestingMetrics& m) {
+        const char* note = UsesSoundTargets(config_)  ? kTestSoundsNotKept
+                           : UsesPairTargets(config_) ? kTestPairsNotKept
+                                                      : kTestRowsNotKept;
+        UpdateMetrics([&batch, note](TestingMetrics& m) {
             m.total_samples += static_cast<int64_t>(batch.size);
-            m.rows_note = sound ? kTestSoundsNotKept : kTestRowsNotKept;
+            m.rows_note = note;
         });
         return;
     }

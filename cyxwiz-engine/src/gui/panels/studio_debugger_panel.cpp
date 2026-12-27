@@ -8,6 +8,7 @@
 #include "../ui_widgets.h"
 #include "../../core/debug_loss_metric_explainer.h"
 #include "../../core/debug_training_graph_diff.h"
+#include "../../core/run_measure.h"
 #include "../../core/training_manager.h"
 #include "../../core/training_activity.h"
 #include "../../core/node_metadata_registry.h"
@@ -670,6 +671,14 @@ std::optional<LayerTimingRow> ParseLayerTimingEvent(const TrainingTraceEvent& ev
     return row;
 }
 
+// Nothing for a run that has no accuracy.
+std::string AccuracyWords(const char* label, float accuracy) {
+    if (!IsAccuracy(accuracy)) return {};
+    char value[32];
+    std::snprintf(value, sizeof(value), "%.2f%%", accuracy * 100.0f);
+    return std::string(label) + value;
+}
+
 } // namespace
 
 StudioDebuggerPanel::StudioDebuggerPanel()
@@ -1040,7 +1049,7 @@ std::string StudioDebuggerPanel::BuildAssistantTrainingContextJson() const {
     context["latest_batch"] = trace.latest_batch;
     context["latest_total_batches"] = trace.latest_total_batches;
     context["latest_loss"] = trace.latest_loss;
-    context["latest_accuracy"] = trace.latest_accuracy;
+    if (IsAccuracy(trace.latest_accuracy)) context["latest_accuracy"] = trace.latest_accuracy;
     context["recent_event_count"] = trace.recent_events.size();
     context["materialization_event_count"] = trace.materialization_events.size();
     context["warnings"] = trace.warnings;
@@ -1061,9 +1070,9 @@ std::string StudioDebuggerPanel::BuildAssistantTrainingContextJson() const {
             {"terminal_reason", terminal->terminal_reason},
             {"message", terminal->message},
             {"epoch", terminal->epoch},
-            {"loss", terminal->loss},
-            {"accuracy", terminal->accuracy}
+            {"loss", terminal->loss}
         };
+        if (IsAccuracy(terminal->accuracy)) context["terminal_event"]["accuracy"] = terminal->accuracy;
     }
     if (const auto last_run = CrashRunRecorder::LoadLastRun();
         last_run &&
@@ -1592,9 +1601,9 @@ namespace {
 void DrawTrainingProgress(const TrainingTraceSummary& trace) {
     ImGui::TextWrapped("Epoch %d  |  %s  |  %s", trace.latest_epoch,
                        DebuggerBatchLabel(trace).c_str(), trace.latest_stage.c_str());
-    if (trace.latest_loss != 0 || trace.latest_accuracy != 0 ||
+    if (trace.latest_loss != 0 || trace.latest_accuracy > 0 ||
         (!trace.recent_events.empty() && !trace.recent_events.back().metric_scope.empty()))
-        ImGui::Text("Loss %.4f  Accuracy %.2f%%", trace.latest_loss, trace.latest_accuracy * 100.0f);
+        ImGui::Text("Loss %.4f%s", trace.latest_loss, AccuracyWords("  Accuracy ", trace.latest_accuracy).c_str());
     else
         ImGui::TextDisabled("No nonzero metrics on this event.");
 }
@@ -2011,7 +2020,7 @@ void StudioDebuggerPanel::RenderLastRun() {
                             run.epoch);
     }
     ImGui::Text("Last stage: %s", run.last_stage.c_str());
-    ImGui::Text("Metrics: loss=%.4f acc=%.2f%%", run.loss, run.accuracy * 100.0f);
+    ImGui::Text("Metrics: loss=%.4f%s", run.loss, AccuracyWords(" acc=", run.accuracy).c_str());
     ImGui::Text("Time: %s", run.last_event_time.c_str());
     if (!run.terminal_reason.empty()) {
         ImGui::TextWrapped("Terminal reason: %s",
@@ -2219,19 +2228,19 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
             }
         }
         if (latest_validation) {
-            ImGui::Text("Validation: epoch %d val_loss %.4f val_acc %.2f%%",
+            ImGui::Text("Validation: epoch %d val_loss %.4f%s",
                         latest_validation->epoch,
                         latest_validation->validation_loss,
-                        latest_validation->validation_accuracy * 100.0f);
+                        AccuracyWords(" val_acc ", latest_validation->validation_accuracy).c_str());
         }
         if (latest_checkpoint) {
             const bool restored =
                 latest_checkpoint->stage == "CheckpointRestored";
-            ImGui::Text("%s: epoch %d val_loss %.4f val_acc %.2f%%",
+            ImGui::Text("%s: epoch %d val_loss %.4f%s",
                         restored ? "Active model restored" : "Checkpoint saved",
                         latest_checkpoint->epoch,
                         latest_checkpoint->validation_loss,
-                        latest_checkpoint->validation_accuracy * 100.0f);
+                        AccuracyWords(" val_acc ", latest_checkpoint->validation_accuracy).c_str());
             if (!latest_checkpoint->checkpoint_path.empty()) {
                 ImGui::TextDisabled("%s",
                                     latest_checkpoint->checkpoint_path.c_str());
@@ -2766,9 +2775,7 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
                                selected_event->placement_summary.c_str());
         }
     }
-    ImGui::Text("Loss %.4f  Accuracy %.2f%%",
-                selected_event->loss,
-                selected_event->accuracy * 100.0f);
+    ImGui::Text("Loss %.4f%s", selected_event->loss, AccuracyWords("  Accuracy ", selected_event->accuracy).c_str());
     ImGui::Text("Host tensors %s (peak this run %s)  Device held %s, in use %s",
                 FormatBytesCompact(selected_event->cpu_allocated_bytes).c_str(),
                 FormatBytesCompact(selected_event->cpu_peak_bytes).c_str(),

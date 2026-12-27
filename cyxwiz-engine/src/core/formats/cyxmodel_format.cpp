@@ -1,6 +1,7 @@
 #include "cyxmodel_format.h"
 #include "cyxmodel_archive.h"
 #include "../path_text.h"
+#include "../run_measure.h"
 #include <set>
 #include <limits>
 #include <spdlog/spdlog.h>
@@ -42,7 +43,7 @@ nlohmann::json CyxModelFormat::ManifestToJson(const ModelManifest& manifest) {
     j["model"]["num_layers"] = manifest.num_layers;
 
     j["training"]["epochs_trained"] = manifest.epochs_trained;
-    j["training"]["final_accuracy"] = manifest.final_accuracy;
+    if (IsAccuracy(manifest.final_accuracy)) j["training"]["final_accuracy"] = manifest.final_accuracy;
     j["training"]["final_loss"] = manifest.final_loss;
 
     j["metadata"]["author"] = manifest.author;
@@ -135,7 +136,7 @@ ModelManifest CyxModelFormat::JsonToManifest(const nlohmann::json& j) {
 
     if (j.contains("training")) {
         manifest.epochs_trained = j["training"].value("epochs_trained", 0);
-        manifest.final_accuracy = j["training"].value("final_accuracy", 0.0f);
+        manifest.final_accuracy = j["training"].value("final_accuracy", kNoAccuracy);
         manifest.final_loss = j["training"].value("final_loss", 0.0f);
     }
 
@@ -269,7 +270,7 @@ nlohmann::json CyxModelFormat::HistoryToJson(const TrainingHistory& history) {
     j["learning_rate"] = history.learning_rate_history;
     j["timestamps"] = history.epoch_timestamps;
 
-    j["best"]["accuracy"] = history.best_accuracy;
+    if (IsAccuracy(history.best_accuracy)) j["best"]["accuracy"] = history.best_accuracy;
     j["best"]["loss"] = history.best_loss;
     j["best"]["epoch"] = history.best_epoch;
 
@@ -287,7 +288,7 @@ TrainingHistory CyxModelFormat::JsonToHistory(const nlohmann::json& j) {
     if (j.contains("timestamps")) history.epoch_timestamps = j["timestamps"].get<std::vector<int64_t>>();
 
     if (j.contains("best")) {
-        history.best_accuracy = j["best"].value("accuracy", 0.0f);
+        history.best_accuracy = j["best"].value("accuracy", kNoAccuracy);
         history.best_loss = j["best"].value("loss", std::numeric_limits<float>::max());
         history.best_epoch = j["best"].value("epoch", 0);
     }
@@ -879,7 +880,7 @@ ProbeResult CyxModelFormat::ProbeInventory(const CyxModelAssets& files, bool bin
         result.num_parameters = manifest.num_parameters;
         result.num_layers = manifest.num_layers;
         result.epochs_trained = manifest.epochs_trained;
-        result.final_accuracy = manifest.final_accuracy;
+        if (IsAccuracy(manifest.final_accuracy)) result.final_accuracy = manifest.final_accuracy;
         result.final_loss = manifest.final_loss;
         result.has_optimizer_state = manifest.has_optimizer_state;
         result.has_training_history = manifest.has_training_history;

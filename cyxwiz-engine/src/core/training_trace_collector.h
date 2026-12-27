@@ -2,6 +2,7 @@
 #include "loader_sample.h"
 
 #include "crash_run_recorder.h"
+#include "run_measure.h"
 #include "training_randomness.h"
 #include <atomic>
 #include <chrono>
@@ -55,9 +56,11 @@ struct TrainingTraceEvent {
     int batch = 0;
     int total_batches = 0;
     float loss = 0.0f;
-    float accuracy = 0.0f;
+    // None: the run has no accuracy, or the event gives none; the file then
+    // holds none.
+    float accuracy = kNoAccuracy;
     float validation_loss = 0.0f;
-    float validation_accuracy = 0.0f;
+    float validation_accuracy = kNoAccuracy;
     float duration_ms = 0.0f;
     // Milliseconds from the run's start to this event's end, for the Runtime
     // Timeline's time axis. -1: a run recorded before events carried it.
@@ -196,7 +199,7 @@ struct TrainingTraceSummary {
     int latest_batch = 0;
     int latest_total_batches = 0;
     float latest_loss = 0.0f;
-    float latest_accuracy = 0.0f;
+    float latest_accuracy = kNoAccuracy;
     std::vector<TrainingTraceEvent> recent_events, loader_events;
     std::vector<TrainingTraceEvent> materialization_events;
     std::vector<std::string> warnings;
@@ -317,7 +320,7 @@ public:
                      int batch,
                      int total_batches,
                      float loss = 0.0f,
-                     float accuracy = 0.0f,
+                     float accuracy = kNoAccuracy,
                      float duration_ms = 0.0f,
                      const std::string& status = "ok",
                      const std::string& message = "",

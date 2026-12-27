@@ -102,6 +102,14 @@ std::shared_ptr<const RunMeasure> RunMeasureOf(const TrainingConfiguration& conf
     return nullptr;
 }
 
+bool LossOrMeasureOnly(const TrainingConfiguration& config) {
+    return UsesPairTargets(config) || TrainMeasuredOnly(RunMeasureOf(config));
+}
+
+bool HasAccuracy(const TrainingConfiguration& config) {
+    return !UsesContinuousTargetMetrics(config) && !LossOrMeasureOnly(config);
+}
+
 std::string MeasureMidName(const RunMeasure& measure) {
     std::string name = measure.name;
     // A word, not letters that stand for one: its second letter is a small one.

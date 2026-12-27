@@ -9,6 +9,7 @@
 #include "../../core/file_dialogs.h"
 #include "../../core/hyperparam_search_presentation.h"
 #include "../../core/live_graph_compile.h"
+#include "../../core/run_measure.h"
 
 #include <imgui.h>
 #include <spdlog/spdlog.h>
@@ -538,6 +539,7 @@ void HyperparamSearchPanel::RenderTrialTable(const std::vector<TrialResult>& res
         ImGui::TableNextColumn();
         if (r && r->completed) {
             if (regression) ImGui::Text("%.4g", r->val_mae);
+            else if (!IsAccuracy(r->val_accuracy)) ImGui::TextColored(t.text_faint, "none");
             else ImGui::Text("%.1f %%", r->val_accuracy * 100.0f);
         } else {
             ImGui::TextColored(t.text_faint, r ? "-" : "...");

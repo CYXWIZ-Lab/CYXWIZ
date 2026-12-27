@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graph_compiler.h"
+#include "run_measure.h"
 #include "training_run_comparison_record.h"
 #include "training_executor.h"
 
@@ -60,6 +61,14 @@ inline std::string TrainingRunComparisonCsvHeader() {
            "device_name,device_fallback,val_measure,test_measure";
 }
 
+// Empty for a run that has no accuracy.
+inline std::string TrainingRunComparisonAccuracyField(float accuracy) {
+    if (!IsAccuracy(accuracy)) return {};
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(6) << accuracy;
+    return out.str();
+}
+
 inline std::string TrainingRunComparisonToCsvRow(
     const TrainingRunComparisonRecord& record) {
     std::ostringstream out;
@@ -108,13 +117,13 @@ inline std::string TrainingRunComparisonToCsvRow(
         << (record.has_validation_metrics ? "true" : "false") << ','
         << (record.has_test_metrics ? "true" : "false") << ','
         << record.best_val_loss << ','
-        << record.best_val_accuracy << ','
+        << TrainingRunComparisonAccuracyField(record.best_val_accuracy) << ','
         << record.best_val_loss_epoch << ','
         << record.best_val_accuracy_epoch << ','
         << record.final_train_loss << ','
-        << record.final_train_accuracy << ','
+        << TrainingRunComparisonAccuracyField(record.final_train_accuracy) << ','
         << record.final_test_loss << ','
-        << record.final_test_accuracy << ','
+        << TrainingRunComparisonAccuracyField(record.final_test_accuracy) << ','
         << record.elapsed_seconds << ','
         << EscapeTrainingRunComparisonCsvField(record.finished_at) << ','
         << record.epochs_run << ','
@@ -375,6 +384,11 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
     } else {
         record.best_val_accuracy = metrics.val_accuracy;
         record.best_val_accuracy_epoch = record.has_validation_metrics ? 1 : 0;
+    }
+    if (!HasAccuracy(config)) {
+        // The metrics' own figures may be the last epoch's or none at all.
+        record.final_train_accuracy = record.final_test_accuracy = record.best_val_accuracy = kNoAccuracy;
+        record.best_val_accuracy_epoch = 0;
     }
 
     record.model_family = record.primary_layer_type;

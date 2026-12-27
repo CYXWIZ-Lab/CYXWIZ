@@ -147,7 +147,9 @@ SnapshotTable SnapshotTableFor(const std::string& run_id, const std::optional<Tr
     const bool regression = record && record->regression;
     table.heading = "Snapshots of " + run_id + (record && !record->graph_name.empty() ? kDot + record->graph_name : "") +
                     (record && record->total_epochs > 0 ? " (" + std::to_string(record->total_epochs) + " epochs)" : "");
-    table.metric_header = regression ? "Validation MAE" : "Validation accuracy";
+    // Accuracy or MAE; a run that has neither says so in each row.
+    const bool no_metric = record && !record->epochs.empty() && !record->HasMetric();
+    table.metric_header = no_metric ? "Validation metric" : regression ? "Validation MAE" : "Validation accuracy";
     for (const auto& c : captures) {
         if (c.epoch <= 0) continue;
         SnapshotRow row;
@@ -157,7 +159,9 @@ SnapshotTable SnapshotTableFor(const std::string& run_id, const std::optional<Tr
         if (const TrainingEpochRecord* e = EpochOf(record, c.epoch)) {
             row.train_loss = Fixed(e->train_loss, 3);
             row.val_loss = e->val_loss ? Fixed(*e->val_loss, 3) : "no validation";
-            row.val_metric = e->val_metric ? MetricText(*e->val_metric, regression) : "no validation";
+            row.val_metric = e->val_metric ? MetricText(*e->val_metric, regression)
+                             : no_metric   ? "none, only the loss"
+                                           : "no validation";
         } else {
             row.train_loss = row.val_loss = row.val_metric = "not recorded";
         }

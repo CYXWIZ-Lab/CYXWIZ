@@ -8,6 +8,7 @@
 #include "graph_compiler.h"
 #include "loss_node_types.h"
 #include "rl_graph_compile.h"
+#include "run_measure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -226,16 +227,18 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
         // Under the one loss: the figure the run scores it with, as the
         // Dashboard does. Without a compile, by its type: the regression
         // figure for a regression loss, accuracy for the other built-in
-        // losses, nothing for an extension loss.
+        // losses, nothing for an extension loss or one that compares pairs.
         graph.readout_node = losses.front();
         const auto compiled = in.config ? RunLosses(*in.config) : std::vector<CompiledLoss>{};
         if (compiled.size() == 1 && shown(compiled.front().node_id) == losses.front()) {
-            graph.readout = !compiled.front().extension_type_id.empty() ? Readout::None
-                            : compiled.front().continuous               ? Readout::MeanAbsoluteError
-                                                                        : Readout::Accuracy;
+            graph.readout = !compiled.front().extension_type_id.empty() || LossComparesPairs(compiled.front().type)
+                                ? Readout::None
+                            : compiled.front().continuous ? Readout::MeanAbsoluteError
+                                                          : Readout::Accuracy;
         } else {
             const NodeType type = roles[losses.front()].type;
-            graph.readout = IsRegressionTrainingLoss(type) ? Readout::MeanAbsoluteError
+            graph.readout = LossComparesPairs(type)        ? Readout::None
+                            : IsRegressionTrainingLoss(type) ? Readout::MeanAbsoluteError
                             : IsBuiltInLossNodeType(type)  ? Readout::Accuracy
                                                            : Readout::None;
         }
@@ -380,7 +383,7 @@ Frame Present(const FlowGraph& graph, const RunSnapshot& run) {
     if (run.loss && std::isfinite(*run.loss)) frame.loss_tag = Format("loss %.4f", *run.loss);
     switch (graph.readout) {
         case Readout::Accuracy:
-            if (run.accuracy && std::isfinite(*run.accuracy))
+            if (run.accuracy && std::isfinite(*run.accuracy) && IsAccuracy(*run.accuracy))
                 frame.readout = Format("accuracy %.2f%%", static_cast<double>(*run.accuracy) * 100.0);
             break;
         case Readout::MeanAbsoluteError:

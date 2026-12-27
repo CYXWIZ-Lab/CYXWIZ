@@ -1,4 +1,5 @@
 #include "nas_presentation.h"
+#include "run_measure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -192,6 +193,7 @@ std::string AccuracyText(const TrialScore& score) {
     if (!score.has_validation) return "-";
     char text[32];
     if (score.regression) std::snprintf(text, sizeof(text), "MAE %.4g", score.val_mae);
+    else if (!IsAccuracy(score.val_accuracy)) return "none";
     else std::snprintf(text, sizeof(text), "%.1f %%", score.val_accuracy * 100.0f);
     return text;
 }

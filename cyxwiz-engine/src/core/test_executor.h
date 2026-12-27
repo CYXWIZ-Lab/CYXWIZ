@@ -74,6 +74,10 @@ inline constexpr const char* kTestRowsNotKept =
 inline constexpr const char* kTestSoundsNotKept =
     "The cleaned clips are not kept: the loss and the gain cover every clip.";
 
+// The same of a model that compares pairs (Matching Pairs Loss).
+inline constexpr const char* kTestPairsNotKept =
+    "Per-row results are not kept for a graph that reads several inputs: the loss covers every pair.";
+
 // One loss of a graph with several (TOFIX251 251.15): its label, its weight
 // in the total and its test loss.
 struct TestLossPart {
@@ -115,6 +119,13 @@ struct TestingMetrics {
     // A time-to-event model (Cox Loss, TOFIX269 269.1), scored by its C-index
     // (the measure). No accuracy or class results.
     bool time_to_event_mode = false;
+    // A model that compares pairs (Matching Pairs Loss): its test loss alone.
+    bool matching_pairs_mode = false;
+    // The test counted right and wrong answers: an accuracy, a confusion
+    // matrix and per-class results.
+    bool Classifies() const {
+        return !causal_lm_mode && !regression_mode && !matching_pairs_mode && !MeasuredInsteadOfAccuracy(measure);
+    }
     // Each stratum's C-index (by name) and the events among the test rows
     // (cross-validation's per-fold results, TOFIX272 272.2).
     std::vector<StratumConcordance> test_c_index_strata;

@@ -473,9 +473,12 @@ void P2PTrainingPanel::RenderProgressBar() {
 
     // Current metrics
     if (!latest_progress_.metrics.empty()) {
-        ImGui::Text("Loss: %.4f | Accuracy: %.2f%% | GPU: %.1f%% | Memory: %.1f%%",
-                    latest_progress_.metrics.count("loss") ? latest_progress_.metrics.at("loss") : 0.0f,
-                    latest_progress_.metrics.count("accuracy") ? latest_progress_.metrics.at("accuracy") * 100.0f : 0.0f,
+        // A run without an accuracy sends none.
+        char accuracy[48] = "";
+        if (const auto it = latest_progress_.metrics.find("accuracy"); it != latest_progress_.metrics.end())
+            std::snprintf(accuracy, sizeof(accuracy), " | Accuracy: %.2f%%", it->second * 100.0);
+        ImGui::Text("Loss: %.4f%s | GPU: %.1f%% | Memory: %.1f%%",
+                    latest_progress_.metrics.count("loss") ? latest_progress_.metrics.at("loss") : 0.0f, accuracy,
                     latest_progress_.gpu_usage * 100.0f,
                     latest_progress_.memory_usage * 100.0f);
     }

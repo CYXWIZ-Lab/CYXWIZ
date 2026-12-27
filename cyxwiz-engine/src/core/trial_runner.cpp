@@ -200,7 +200,9 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
     spdlog::info("Trial: {} changes, {} epochs, validation loss {:.4f}{}", changes.size(), outcome.epochs,
                  outcome.score.val_loss,
                  outcome.score.regression ? fmt::format(", MAE {:.4f}", outcome.score.val_mae)
-                                          : fmt::format(", accuracy {:.2f} %", outcome.score.val_accuracy * 100.0f));
+                 : !IsAccuracy(outcome.score.val_accuracy)
+                     ? std::string()
+                     : fmt::format(", accuracy {:.2f} %", outcome.score.val_accuracy * 100.0f));
     return outcome;
 }
 

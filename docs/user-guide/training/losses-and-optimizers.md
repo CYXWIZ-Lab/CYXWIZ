@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 related:
   - train-and-watch.md
   - class-imbalance.md
@@ -63,6 +63,7 @@ at training start.
 | Embeddings, pairs and triplets | **Contrastive Loss**, **Cosine Embedding Loss**, **Triplet Loss** | See [Metric learning](metric-learning.md) |
 | Classes that are to be compared, not only named (people by their voice) | **Angular Margin Loss** | The output of a **Cosine Dense**. See [Tell people apart by voice](tell-people-apart-by-voice.md) |
 | Time to event (a time and an event column; also called survival analysis) | **Cox Loss** | One log risk per row, no activation. See [Train a time-to-event model](time-to-event.md) |
+| Two parts of a row that belong together, such as recordings and their texts | **Matching Pairs Loss** | The output of a **Paired Embeddings**, which ends the two encoders |
 | Clean sound from noisy recordings | **SI-SDR Loss** with **Multi-Resolution STFT Loss** | Sound, from **Apply Mask**. See [Remove noise from recordings](remove-noise.md) |
 
 CrossEntropy and Focal Loss apply the softmax themselves, and BCE with
@@ -75,10 +76,11 @@ label column becomes each loss's targets is in [How training reads the
 label](labels-and-targets.md).
 
 Most losses have **Reduction**: `mean` (default), `sum` or `none`. The
-Preference Loss, the Cox Loss, the Angular Margin Loss and the two losses on
-sound have none: the Cox Loss is the mean over its batch's events, the Angular
-Margin Loss the mean over its batch's rows, the SI-SDR and Multi-Resolution STFT
-Losses the mean over the clips. The settings that matter most:
+Preference Loss, the Cox Loss, the Angular Margin Loss, the Matching Pairs Loss
+and the two losses on sound have none: the Cox Loss is the mean over its batch's
+events, the Angular Margin Loss and the Matching Pairs Loss the mean over their
+batch's rows, the SI-SDR and Multi-Resolution STFT Losses the mean over the
+clips. The settings that matter most:
 
 | Loss | Setting | Default | Effect |
 | --- | --- | --- | --- |
@@ -96,6 +98,23 @@ Losses the mean over the clips. The settings that matter most:
 | SI-SDR Loss | **Remove each clip's mean first** | off | For recordings with a constant offset. |
 | Multi-Resolution STFT Loss | **Shape of the spectrum**, **Log magnitude** | 1, 1 | How much each of its two terms counts; 0 leaves one out. |
 | Multi-Resolution STFT Loss | **Window (ms)**, **Hop (ms)** | 10 and 2, 25 and 5, 50 and 10 | The three resolutions, in milliseconds. |
+
+## Matching pairs
+
+The [Matching Pairs Loss](../../reference/nodes/training/matching-pairs-loss.md)
+teaches two encoders which rows belong together: each row has to find its
+partner among the rows of its batch. No answer is right or wrong on its own, so
+such a run has a loss and no accuracy:
+
+- The Training Dashboard, the log and the Runs table show the training and
+  validation loss. The best checkpoint and early stopping follow the validation
+  loss.
+- In the Softmax form a model that guesses has a loss of ln(batch size), 2.08 for
+  a batch of 8. The loss depends on the batch size, so compare runs with the same
+  one.
+- **Run Test** gives the loss over the test rows and keeps no per-row results.
+- Rows with the same text count as the same item in training, validation and
+  Run Test.
 
 ## Padded targets
 
@@ -257,6 +276,8 @@ To find a good learning rate or other values automatically, see
 - Added in 1.0.8: the **SI-SDR Loss** and the **Multi-Resolution STFT Loss**
   for models that take noise out of recordings.
 - Added in 1.0.8: the **Angular Margin Loss** for embeddings learned from classes.
+- Added in 1.0.8: the **Matching Pairs Loss** for two encoders that learn which
+  rows belong together.
 
 ## Related
 

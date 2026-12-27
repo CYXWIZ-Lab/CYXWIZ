@@ -243,7 +243,7 @@ struct CheckpointMetadata {
     int epoch = 0;
     int global_step = 0;
     float train_loss = 0.0f;
-    float train_accuracy = 0.0f;
+    float train_accuracy = 0.0f;  // below 0: the run kept none (kNoAccuracy, run_measure.h), as val_accuracy
     float train_mae = 0.0f;
     float train_rmse = 0.0f;
     float val_loss = 0.0f;

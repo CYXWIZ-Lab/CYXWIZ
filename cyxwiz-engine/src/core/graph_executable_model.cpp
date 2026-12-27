@@ -27,6 +27,14 @@ bool FeedsLossTargets(const CompiledGraphPlan& plan, const CompiledGraphEdge& ed
     });
 }
 
+// A part the model reads that a loss reads too: the text of a paired set says
+// which rows are the same item (Matching Pairs Loss).
+bool FeedsLossTargets(const CompiledGraphPlan& plan, const CompiledFieldPin& pin) {
+    return std::any_of(plan.edges.begin(), plan.edges.end(), [&](const CompiledGraphEdge& edge) {
+        return edge.from_node_id == plan.NodeOf(pin) && edge.from_pin_id == pin.pin_id && FeedsLossTargets(plan, edge);
+    });
+}
+
 bool IsLabelEdge(const CompiledGraphPlan& plan, const CompiledGraphEdge& edge) {
     return edge.from_node_id == plan.data_node_id && edge.from_pin_id == plan.label_pin_id &&
            FeedsLossTargets(plan, edge);
@@ -750,6 +758,10 @@ Tensor GraphExecutableModel::ForwardFields(const Batch& batch) {
             throw std::runtime_error("the batch has no '" + pin.name + "' part, which the model reads on the " +
                                      pin.name + " pin (the batch has " + BatchShapesText(batch) + ")");
         }
+        // A copy of a part still on the host goes to the device on its own. One
+        // the loss reads too goes there first, so the model's copy and the
+        // loss's share it: one upload a batch.
+        if (FeedsLossTargets(plan_, pin)) (void)field->values.GetSemanticArray();
         ShareTensor(plan_.NodeOf(pin), pin.pin_id, std::make_shared<const Tensor>(field->values.Clone()));
     }
     return RunPlan();

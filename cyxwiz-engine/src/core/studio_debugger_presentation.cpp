@@ -641,8 +641,8 @@ DebugTraceRecord BuildStudioDebuggerRunSummaryTrace(const StudioDebuggerSnapshot
                               {"summary", smoke.summary},
                               {"samples_seen", smoke.samples_seen},
                               {"batches_seen", smoke.batches_seen},
-                              {"average_loss", smoke.average_loss},
-                              {"last_accuracy", smoke.last_accuracy}};
+                              {"average_loss", smoke.average_loss}};
+    if (IsAccuracy(smoke.last_accuracy)) trace.payload["smoke"]["last_accuracy"] = smoke.last_accuracy;
     if (snapshot.has_debug_result) {
         const auto& debug = snapshot.debug_result;
         nlohmann::json local = {{"success", debug.success},
@@ -726,7 +726,7 @@ bool ApplyStudioDebuggerRunSummaryTrace(StudioDebuggerSnapshot& snapshot) {
             snapshot.smoke_result.samples_seen = smoke.value("samples_seen", 0);
             snapshot.smoke_result.batches_seen = smoke.value("batches_seen", 0);
             snapshot.smoke_result.average_loss = smoke.value("average_loss", 0.0f);
-            snapshot.smoke_result.last_accuracy = smoke.value("last_accuracy", 0.0f);
+            snapshot.smoke_result.last_accuracy = smoke.value("last_accuracy", kNoAccuracy);
         }
         if (payload.contains("local_debug") && payload["local_debug"].is_object()) {
             const auto& local = payload["local_debug"];

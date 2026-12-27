@@ -1,5 +1,6 @@
 #include "hyperparam_search.h"
 #include "cyxwiz/portable_random.h"
+#include "run_measure.h"
 #include <spdlog/spdlog.h>
 #include <cmath>
 #include <random>
@@ -351,8 +352,10 @@ void HyperparamSearch::RunSearchThread() {
 
                 if (is_better) {
                     best_trial_id_ = trial;
-                    spdlog::info("New best trial: {} (val_loss={:.4f}, val_acc={:.2f}%)",
-                                trial, result.val_loss, result.val_accuracy * 100);
+                    spdlog::info("New best trial: {} (val_loss={:.4f}{})", trial, result.val_loss,
+                                 IsAccuracy(result.val_accuracy)
+                                     ? fmt::format(", val_acc={:.2f}%", result.val_accuracy * 100)
+                                     : std::string());
                 }
             }
         }
@@ -441,6 +444,10 @@ TrialResult HyperparamSearch::RunTrial(
     if (result.completed && !std::isfinite(ObjectiveValue(config_, result))) {
         result.completed = false;
         result.error_message = "Trial produced a non-finite " + config_.objective + " objective";
+    }
+    if (result.completed && config_.objective == "val_accuracy" && !IsAccuracy(result.val_accuracy)) {
+        result.completed = false;
+        result.error_message = "This graph's loss counts no accuracy: search by the validation loss instead";
     }
     if (!result.completed && TimeLimitReached() && !stop_requested_.load()) {
         result.error_message = "Search time limit reached";
@@ -776,8 +783,14 @@ std::string SearchResultsCsv(const SearchConfig& config, const std::vector<Trial
         }
         csv << ',';
         if (r.completed) {
-            csv << r.val_loss << ',' << r.val_accuracy << ',' << r.val_mae << ',' << r.val_rmse << ',' << r.train_loss
-                << ',' << r.train_accuracy;
+            // Empty for a run that has no accuracy.
+            const auto accuracy = [&csv](float value) {
+                if (IsAccuracy(value)) csv << value;
+            };
+            csv << r.val_loss << ',';
+            accuracy(r.val_accuracy);
+            csv << ',' << r.val_mae << ',' << r.val_rmse << ',' << r.train_loss << ',';
+            accuracy(r.train_accuracy);
         } else {
             csv << ",,,,,";
         }

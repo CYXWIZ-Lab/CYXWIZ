@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <set>
+#include <utility>
 
 namespace cyxwiz::training_dashboard {
 
@@ -800,7 +801,8 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         }
         if ((loaded || restored) && h.checkpoint_epoch > 0 && h.has_checkpoint_validation) {
             out.active_model_detail = "(validation loss " + Format("%.4f", h.checkpoint_val_loss);
-            if (h.classification && !MeasuredInsteadOfAccuracy(h.measure)) out.active_model_detail += ", accuracy " + Format("%.2f%%", h.checkpoint_val_accuracy * 100.0);
+            if (h.classification && !MeasuredInsteadOfAccuracy(h.measure) && IsAccuracy(h.checkpoint_val_accuracy))
+                out.active_model_detail += ", accuracy " + Format("%.2f%%", h.checkpoint_val_accuracy * 100.0);
             out.active_model_detail += ")";
         } else if (restored && MeasuresHeldOutClasses(h.measure) && run.measure && run.measure->best &&
                    run.measure->best_epoch == h.checkpoint_epoch) {
@@ -812,7 +814,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         if (MeasuredInsteadOfAccuracy(h.measure)) {
             out.test = "Held-out test: " + MeasureHeaderWords(*h.measure, h.test_measure);
             if (!MeasuresHeldOutClasses(h.measure)) out.test += ", loss " + Format("%.4f", h.test_loss);
-        } else if (h.classification) {
+        } else if (h.classification && IsAccuracy(h.test_accuracy)) {
             out.test = "Held-out test: accuracy " + Format("%.2f%%", h.test_accuracy * 100.0) + ", loss " +
                        Format("%.4f", h.test_loss);
         } else {
@@ -861,10 +863,11 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
 
 namespace {
 
+constexpr const char* kNoRunAccuracy = "This run has no accuracy: its loss counts no right or wrong answers";
 constexpr const char* kHeldOutClasses =
     "The classes of this part are not in Train, so the model has no loss or accuracy for them.";
 
-RunCell Missing(const char* tooltip = "Not recorded") { return {"\xE2\x80\x94", tooltip, Tone::Faint}; }
+RunCell Missing(std::string tooltip = "Not recorded") { return {"\xE2\x80\x94", std::move(tooltip), Tone::Faint}; }
 
 RunCell Result(const std::string& status) {
     if (status == "completed" || status == "complete") return {"Completed", "Status code: " + status, Tone::Good};
@@ -917,8 +920,10 @@ RunsTable BuildRunsTable(const std::vector<TrainingRunComparisonRecord>& records
         row.push_back(Result(r.run_status));
         if (r.has_validation_metrics) {
             row.push_back({Format("%.4f", r.best_val_loss), "At epoch " + std::to_string(r.best_val_loss_epoch)});
-            row.push_back({Format("%.2f%%", r.best_val_accuracy * 100.0),
-                           "At epoch " + std::to_string(r.best_val_accuracy_epoch)});
+            row.push_back(IsAccuracy(r.best_val_accuracy)
+                              ? RunCell{Format("%.2f%%", r.best_val_accuracy * 100.0),
+                                        "At epoch " + std::to_string(r.best_val_accuracy_epoch)}
+                              : Missing(kNoRunAccuracy));
         } else if (!r.val_measure.empty()) {
             row.push_back({r.val_measure, kHeldOutClasses});
             row.push_back(Missing(kHeldOutClasses));
@@ -927,11 +932,13 @@ RunsTable BuildRunsTable(const std::vector<TrainingRunComparisonRecord>& records
             row.push_back(Missing("No validation rows"));
         }
         if (r.has_test_metrics) {
-            row.push_back({Format("%.2f%%", r.final_test_accuracy * 100.0),
-                           "Loss " + Format("%.4f", r.final_test_loss) +
-                               (r.test_sample_count > 0
-                                    ? " on " + Thousands(static_cast<double>(r.test_sample_count)) + " test rows"
-                                    : std::string())});
+            const std::string loss = "Loss " + Format("%.4f", r.final_test_loss) +
+                                     (r.test_sample_count > 0
+                                          ? " on " + Thousands(static_cast<double>(r.test_sample_count)) + " test rows"
+                                          : std::string());
+            row.push_back(IsAccuracy(r.final_test_accuracy)
+                              ? RunCell{Format("%.2f%%", r.final_test_accuracy * 100.0), loss}
+                              : Missing(std::string(kNoRunAccuracy) + "\n" + loss));
         } else if (!r.test_measure.empty()) {
             row.push_back({r.test_measure, kHeldOutClasses});
         } else {
@@ -989,9 +996,12 @@ RunsTable BuildRunsTable(const std::vector<TrainingRunComparisonRecord>& records
         row.push_back({std::to_string(r.batch_size), {}});
         row.push_back({Format("%g", r.learning_rate), {}});
         if (r.has_validation_metrics) {
-            row.push_back({"loss " + std::to_string(r.best_val_loss_epoch) + kDot + "acc " +
-                               std::to_string(r.best_val_accuracy_epoch),
-                           "The epochs of the best validation loss and accuracy"});
+            row.push_back(IsAccuracy(r.best_val_accuracy)
+                              ? RunCell{"loss " + std::to_string(r.best_val_loss_epoch) + kDot + "acc " +
+                                            std::to_string(r.best_val_accuracy_epoch),
+                                        "The epochs of the best validation loss and accuracy"}
+                              : RunCell{"loss " + std::to_string(r.best_val_loss_epoch),
+                                        "The epoch of the best validation loss"});
         } else {
             row.push_back(Missing(r.val_measure.empty() ? "No validation rows" : kHeldOutClasses));
         }

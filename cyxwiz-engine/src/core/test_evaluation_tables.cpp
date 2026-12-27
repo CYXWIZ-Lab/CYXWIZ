@@ -54,7 +54,7 @@ bool BuildTestEvaluationTables(const TestingMetrics& m, size_t worst_rows, TestE
             for (size_t i = 0; i < n; ++i) bias += static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
             add("bias", bias / static_cast<double>(n));
         }
-    } else {
+    } else if (!m.matching_pairs_mode) {
         add("accuracy", m.test_accuracy);
         add("macro_precision", m.macro_precision);
         add("macro_recall", m.macro_recall);
