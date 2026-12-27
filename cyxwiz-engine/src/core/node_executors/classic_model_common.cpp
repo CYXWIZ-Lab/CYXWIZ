@@ -112,7 +112,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassicPredictions(const std:
         }
         std::shared_ptr<arrow::Array> array;
         ARROW_RETURN_NOT_OK(builder.Finish(&array));
-        ARROW_ASSIGN_OR_RAISE(table, table->AddColumn(table->num_columns(), arrow::field(name, arrow::float64()),
+        ARROW_ASSIGN_OR_RAISE(table, table->AddColumn(table->num_columns(),
+                                                      ModelOutputField(arrow::field(name, arrow::float64())),
                                                       std::make_shared<arrow::ChunkedArray>(array)));
     }
     return table;
@@ -128,7 +129,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendNumericPredictions(const std:
     ARROW_RETURN_NOT_OK(builder.AppendValues(values));
     std::shared_ptr<arrow::Array> array;
     ARROW_RETURN_NOT_OK(builder.Finish(&array));
-    return input->AddColumn(input->num_columns(), arrow::field(prediction_col, arrow::float64()),
+    return input->AddColumn(input->num_columns(), ModelOutputField(arrow::field(prediction_col, arrow::float64())),
                             std::make_shared<arrow::ChunkedArray>(array));
 }
 

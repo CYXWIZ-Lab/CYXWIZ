@@ -1,7 +1,10 @@
 #include "gradient_boosting_operator.h"
+#include "../explore_presentation.h"
 #include "../profiler_trace.h"
+#include "../split_partitioning.h"
 #include "dense_feature_memory_preflight.h"
 #include "feature_matrix_utils.h"
+#include "part_scores.h"
 #include "tree_classification_utils.h"
 #include "tree_model_artifact.h"
 
@@ -9,6 +12,7 @@
 
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -83,6 +87,7 @@ GradientBoostingClassifierOperator::Apply(
     const std::shared_ptr<arrow::Table>& input) {
     CYXWIZ_PROFILE_ZONE("CyxWiz GradientBoostingClassifier Materializer");
 
+    outcome_.clear();
     if (!input) {
         return arrow::Status::Invalid(
             "GradientBoostingClassifier: input table is null");
@@ -114,11 +119,26 @@ GradientBoostingClassifierOperator::Apply(
     ARROW_RETURN_NOT_OK(ResolveFeatureColumns(
         input, feature_cols_, target_col_, GetName(), resolved_features));
 
+    // The rows it learns from: the Train rows when a Data Split marked them
+    // (every row otherwise), of the columns it reads. It predicts every row.
+    std::vector<std::string> fit_columns = resolved_features;
+    fit_columns.push_back(target_col_);
+    ARROW_ASSIGN_OR_RAISE(auto train, TrainRowsOf(input, fit_columns));
+    const bool split = input->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
+    if (split && train->num_rows() == 0) {
+        return arrow::Status::Invalid(
+            "GradientBoostingClassifier: the Train rows are empty");
+    }
+
+    // Besides the labels, scores and predictions: the tree learner keeps each feature's row order for
+    // the whole fit and a working copy per tree (32-bit row indexes, so the two together are one
+    // 8-byte column per feature), and its gradients and second derivatives.
     const uint64_t model_workspace_columns =
-        static_cast<uint64_t>(options_.n_estimators) + 3ULL;
+        static_cast<uint64_t>(options_.n_estimators) + 3ULL +
+        static_cast<uint64_t>(resolved_features.size()) + 2ULL;
     ARROW_ASSIGN_OR_RAISE(auto preflight_estimate,
         EmitDenseFeatureMemoryPreflight(
-            input,
+            train,
             resolved_features,
             model_workspace_columns,
             GetName(),
@@ -139,7 +159,7 @@ GradientBoostingClassifierOperator::Apply(
     std::vector<std::vector<double>> features;
     int64_t n_samples = 0;
     ARROW_RETURN_NOT_OK(ReadFeatureMatrix(
-        input, resolved_features, GetName(), features, n_samples,
+        train, resolved_features, GetName(), features, n_samples,
         GetCancellationQuery()));
     if (n_samples <= 0) {
         return arrow::Status::Invalid(
@@ -164,7 +184,10 @@ GradientBoostingClassifierOperator::Apply(
     std::vector<std::string> class_labels;
     bool numeric_labels = false;
     ARROW_RETURN_NOT_OK(ReadClassificationLabels(
-        input, target_col_, GetName(), labels, class_labels, numeric_labels));
+        train, target_col_, GetName(), labels, class_labels, numeric_labels,
+        split ? " (in the Train rows)" : ""));
+    // The fit holds its matrix and its labels: the copy of the Train rows goes.
+    train.reset();
     if (labels.size() != static_cast<size_t>(n_samples)) {
         return arrow::Status::Invalid(
             "GradientBoostingClassifier: feature/label row mismatch");
@@ -188,13 +211,29 @@ GradientBoostingClassifierOperator::Apply(
     }
     ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
 
+    const uint64_t n_rows = static_cast<uint64_t>(input->num_rows());
     report_progress("Predicting rows",
-                    "Generating GradientBoosting training-set predictions",
+                    "Generating GradientBoosting predictions for every row",
                     0.80,
                     0,
-                    static_cast<uint64_t>(n_samples),
+                    n_rows,
                     estimated_matrix_bytes);
-    const std::vector<int> predictions = model.PredictClasses(features);
+    std::vector<int> predictions;
+    if (!split) {
+        predictions = model.PredictClasses(features);
+    } else {
+        std::vector<std::vector<double>>().swap(features);
+        ARROW_ASSIGN_OR_RAISE(predictions, PredictInSlices<int>(
+            input, resolved_features, GetName(), n_samples,
+            [&model](const std::vector<std::vector<double>>& rows) {
+                return model.PredictClasses(rows);
+            },
+            GetCancellationQuery()));
+    }
+    ARROW_ASSIGN_OR_RAISE(std::string accuracy, DescribeAccuracyOfEachPart(
+        input, target_col_, model.ClassLabels(), predictions, GetName()));
+    AppendOutcomePart(accuracy,
+                      explore_view::Count(model.Trees().size(), "round", "rounds"));
     if (!model_path_.empty()) {
         report_progress("Saving artifact",
                         "Saving GradientBoosting model artifact",
@@ -210,20 +249,22 @@ GradientBoostingClassifierOperator::Apply(
         }
     }
     spdlog::info(
-        "GradientBoostingClassifier: fit {} rows x {} features, classes={}, "
-        "estimators={}, max_depth={}, learning_rate={}",
+        "GradientBoostingClassifier: fit {} {}rows x {} features, classes={}, "
+        "estimators={}, max_depth={}, learning_rate={}; predicted {} rows",
         n_samples,
+        split ? "Train " : "",
         resolved_features.size(),
         class_labels.size(),
         model.Trees().size(),
         model.MaxDepth(),
-        options_.learning_rate);
+        options_.learning_rate,
+        n_rows);
 
     report_progress("Appending predictions",
                     "Appending GradientBoosting predictions",
                     0.95,
-                    static_cast<uint64_t>(n_samples),
-                    static_cast<uint64_t>(n_samples),
+                    n_rows,
+                    n_rows,
                     estimated_matrix_bytes);
     ARROW_ASSIGN_OR_RAISE(auto out, AppendClassificationPredictions(
         input,
@@ -232,11 +273,12 @@ GradientBoostingClassifierOperator::Apply(
         model.HasNumericLabels(),
         predictions,
         GetName()));
+    outcome_ = std::move(accuracy);
     report_progress("Complete",
                     "GradientBoostingClassifier materialization complete",
                     1.0,
-                    static_cast<uint64_t>(n_samples),
-                    static_cast<uint64_t>(n_samples),
+                    n_rows,
+                    n_rows,
                     estimated_matrix_bytes);
     return out;
 }

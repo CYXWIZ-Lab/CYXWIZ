@@ -81,7 +81,10 @@ events (the validation part keeps it even with **Keep event shares**
 off, since its C-index picks the best epoch), the best epoch is the one
 with the best validation C-index, and with **By strata** on (a **Strata
 column**, the Cox Loss's by default; a column the table does not have is
-refused before anything trains)
+refused before anything trains; the picker lists the Data Input's columns
+once its rows are loaded, or the columns of the table the graph's data steps
+give once they have run, until a step or the Data Split is changed or a later
+run of the steps fails)
 each C-index is scored inside each group of that column and averaged, with
 each group's C-index in its own column. A setting that would leave a fold
 with fewer than 2 events is refused before anything trains (*Too few events
@@ -263,7 +266,9 @@ graph** in the view puts one after the Data Input the training rows come
 from (a Test input on the Data Split is not it; when the training rows read
 several Data Inputs, add the node from the palette). Data passes through them
 unchanged, so Train trains as usual. When the graph has one, **Run** (and
-**Train > Evaluate**) uses its settings, and the view says so.
+**Train > Evaluate**) uses its settings, and the view says so. The example
+graph `examples/cyxgraph/time_to_event/time_to_event_cross_validation.cyxgraph`
+keeps its settings this way; its README gives the figures of a run.
 
 | Node | Settings (defaults) |
 | --- | --- |

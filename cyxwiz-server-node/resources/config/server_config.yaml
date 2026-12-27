@@ -2,12 +2,13 @@
 # This file configures the server node daemon and GUI client
 
 node:
-  id: "auto"  # Use "auto" to generate a unique ID
-  name: "CyxWiz Server Node"
-  region: "us-west-2"
+  # What the Engine's node list shows. Empty: "CyxWiz-Node-" and the start of the
+  # node's id, with the region "unknown".
+  name: ""
+  region: ""
 
 network:
-  # The CyxWiz server (TOFIX168): https://HOST is a front door with TLS,
+  # The CyxWiz server: https://HOST is a front door with TLS,
   # http://HOST:PORT one without, a bare HOST the services on their own ports.
   # When set it decides central_server and auth_api_url below.
   cyxwiz_server: ""
@@ -47,19 +48,19 @@ network:
   p2p_secret_file: "p2p.secret"
 
 training:
+  # false: the node refuses every training job
   enabled: true
+  # Jobs the node takes at once; each one shares the device with the others
   max_concurrent_jobs: 2
-  gpu_allocation: 0.8
 
 deployment:
+  # false: model deployment, inference and the HTTP API are not opened
   enabled: true
   models_directory: "./models"
-  max_loaded_models: 3
-
-api:
-  require_authentication: true
-  default_rate_limit: 100
 
 logging:
+  # trace, debug, info, warn, error or off
   level: "info"
-  file: "./logs/server-node.log"
+  # Relative to this file's folder. Empty: server-node.log in the "logs" folder
+  # next to the node's sign-in (%APPDATA%\CyxWiz\server-node on Windows)
+  file: ""

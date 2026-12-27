@@ -2396,7 +2396,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Fits K-Means to selected numeric features and appends an Int32 cluster_id column to the input table.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Clustered", PinType::Dataset, true, "Input table plus cluster_id"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional label column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_clusters", "int", "8", "Number of clusters", {}, "1-2147483647"},
          {"max_iter", "int", "300", "Maximum fit iterations", {}, "1-2147483647"},
@@ -2413,7 +2413,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Runs DBSCAN on selected numeric features and appends an Int32 cluster_id column; noise rows receive -1.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Clustered", PinType::Dataset, true, "Input table plus cluster_id"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional label column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"eps", "float", "0.5", "Positive neighborhood radius", {}, ""},
          {"min_samples", "int", "5", "Minimum neighborhood size for a core point", {}, "1-2147483647"},
@@ -2427,7 +2427,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Clusters selected numeric features and appends an Int32 cluster_id column. Ward linkage requires Euclidean distance.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Clustered", PinType::Dataset, true, "Input table plus cluster_id"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional label column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_clusters", "int", "3", "Number of clusters", {}, "1-2147483647"},
          {"linkage", "enum", "ward", "Linkage method", {"ward", "complete", "average", "single"}, ""},
@@ -2458,7 +2458,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Exact t-SNE of the chosen numeric columns (scikit-learn's method=exact, init=pca), standardised by default; adds tsne_0..tsne_n beside the input (null on rows missing a feature). Every row is compared with every other, so large tables need sampling first.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Embedded", PinType::Dataset, true, "Input plus tsne_* columns, or tsne_* alone"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_components", "int", "2", "Output dimensions (2 or 3)", {}, "2-3"},
          {"perplexity", "int", "30", "About how many neighbours each row keeps close; below the rows used", {}, "1-2147483647"},
@@ -2473,7 +2473,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "UMAP of the chosen numeric columns (umap-learn's fuzzy graph and a / b curve, PCA start), standardised by default; adds umap_0..umap_n beside the input (null on rows missing a feature).", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Embedded", PinType::Dataset, true, "Input plus umap_* columns, or umap_* alone"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_components", "int", "2", "Output dimensions (2 or 3)", {}, "2-3"},
          {"n_neighbors", "int", "15", "Neighbours (the row itself included) that shape the layout", {}, "2-2147483647"},
@@ -2485,12 +2485,14 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
     // Classification
     RegisterNode({NodeType::DecisionTreeClassifier, NodeCategory::Analytics, "Decision Tree", ICON_FA_SITEMAP,
         {"decision", "tree", "classifier", "classification", "classic ml"}, 0, false, "Decision Tree classifier",
-        "Learns decision rules from tabular features and appends a prediction column.", "",
+        "Learns decision rules from tabular features. It learns from the Train rows when a Data Split marked them "
+        "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
+        "of the Train rows and of the Validation and Test rows, and the tree's nodes and depth.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted tree artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"max_depth", "int", "10", "Maximum tree depth", {}, "1-2147483647"},
@@ -2501,12 +2503,14 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
 
     RegisterNode({NodeType::RandomForestClassifier, NodeCategory::Analytics, "Random Forest", ICON_FA_CUBES,
         {"random", "forest", "ensemble", "classification", "classic ml"}, 0, false, "Random Forest ensemble",
-        "Fits a bagged ensemble of decision trees and appends a prediction column.", "",
+        "Fits a bagged ensemble of decision trees. It learns from the Train rows when a Data Split marked them "
+        "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
+        "of the Train rows and of the Validation and Test rows, and the number of trees.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted forest artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"n_estimators", "int", "100", "Number of trees", {}, "1-2147483647"},
@@ -2520,12 +2524,14 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
 
     RegisterNode({NodeType::GradientBoostingClassifier, NodeCategory::Analytics, "Gradient Boosting", ICON_FA_CHART_LINE,
         {"gradient", "boosting", "classifier", "trees", "classic ml"}, 0, false, "Gradient Boosted Trees classifier",
-        "Fits one-vs-rest boosted regression trees and appends a prediction column.", "",
+        "Fits one-vs-rest boosted regression trees. It learns from the Train rows when a Data Split marked them "
+        "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
+        "of the Train rows and of the Validation and Test rows, and the number of rounds.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated number columns; empty uses every number column except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted boosting artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"n_estimators", "int", "100", "Number of boosting rounds", {}, "1-2147483647"},
@@ -2553,7 +2559,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted SVM (support vectors, coefficients and kernel)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"random_state", "int", "0", "Seed of the 5-fold split that calibrates the probabilities (scikit-learn random_state); used with Probability columns", {}, "0-2147483647", "Random state", "Model"},
@@ -2574,7 +2580,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted KNN model (its training rows and settings)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
@@ -2591,7 +2597,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted naive Bayes model (class means, variances and priors)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
@@ -2606,7 +2612,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted logistic model (coefficients and intercepts)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
@@ -2646,7 +2652,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted SVR (support vectors, coefficients and kernel)"}},
         {{"target_col", "string", "", "Numeric target column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"C", "float", "1.0", "Penalty for errors beyond epsilon; smaller is smoother", {}, "", "Regularisation (C)", "Model"},
@@ -2664,7 +2670,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Cox proportional hazards model of a time to event",
         "Fits the classic Cox proportional hazards model (time to event, also called survival analysis) on a time "
         "column and an event column (1 = the event happened, 0 = censored: followed up to that time with no event "
-        "yet), by Newton-Raphson on the partial likelihood with an L2 penalizer, as lifelines' CoxPHFitter does. It "
+        "yet), by Newton-Raphson on the partial likelihood with a penalizer (L2, and an L1 share that sets weak "
+        "coefficients to exactly 0), as lifelines' CoxPHFitter does (lifelines leaves a value near 0 where this gives exactly 0). It "
         "learns from the Train rows when a Data Split marked them (every row otherwise) and appends each row's risk, "
         "the log partial hazard (x - mean) . coefficients: higher means the event is expected sooner. Coefficients "
         "gives one row per feature (coefficient, hazard ratio, standard error, z, p-value); the outcome line gives "
@@ -2679,10 +2686,11 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Coefficients", PinType::Dataset, false, "One row per feature: coefficient, hazard_ratio, standard_error, z, p_value"}},
         {{"target_col", "column", "", "Time column: the time to the event, or to the end of follow-up for a censored row; a number above 0 on every row", {}, "", "Time column", "Columns", true},
          {"event_column", "column", "", "Event column: 1 = the event happened at that time, 0 = censored (no event yet when follow-up ended)", {}, "", "Event column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time and the event (name the features when the table has a numeric id column). A feature with one value in every fitted row is left out of the fit (coefficient 0) and named on the outcome line", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time, the event and the columns earlier model steps added (name the features when the table has a numeric id column). A feature with one value in every fitted row is left out of the fit (coefficient 0) and named on the outcome line", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "risk", "Name of the appended risk column (log partial hazard; higher = the event sooner)", {}, "", "Risk column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
-         {"penalizer", "float", "0.0", "L2 penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x 0.5 x (sum of squared coefficients of the standardised features), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer (L2)", "Model"},
+         {"penalizer", "float", "0.0", "Penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x ((1 - L1 share) x 0.5 x sum of squared coefficients + L1 share x sum of absolute coefficients) of the standardised features (the elastic net, as lifelines and scikit-learn compute it), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer", "Model"},
+         {"l1_ratio", "float", "0.0", "The part of the penalizer that is L1: 0 = all L2 (as before), 1 = all L1. The L1 part sets weak features' coefficients to exactly 0; they read 0 in Coefficients, with no standard error, z or p-value.", {}, "0.0-1.0", "L1 share", "Model"},
          {"ties", "enum", "efron", "Tied event times: Efron (lifelines' and R's default) or Breslow (the Cox Loss's); the same when no two events share a time", {"efron", "breslow"}, "", "Ties", "Model"},
          {"max_iter", "int", "100", "Most Newton-Raphson steps; a fit that stops here before Tolerance is marked not converged on the outcome line, with the likely reason (a feature that separates the events: raise the penalizer)", {}, "", "Maximum iterations", "Model"},
          {"tol", "float", "1e-9", "Converged when Newton's full step changes no standardised coefficient by this much", {}, "", "Tolerance", "Model"}},
@@ -2709,6 +2717,35 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"model_path", "file", "", "Saved classic model (.cyxclassic.json) to use when the Model input is not connected", {}, "*.cyxclassic.json;*.json", "Saved model", "Artifact"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"}},
+        NodeImplementationStatus::Implemented});
+
+    // A blend of several model steps' predictions (TOFIX274 274.4a): an SQL
+    // step that learns nothing.
+    ParameterDefinition combine_by{"method", "enum", "rank_average",
+        "Rank average: each column's rank inside its group, scaled to 0 .. 1, then the weighted mean of the ranks. "
+        "Mean: the weighted mean of the columns as they are, for predictions on one scale; the group column is not used.",
+        {"rank_average", "mean"}, "", "Combine by", "Method", false, false};
+    combine_by.enum_labels = {"rank average", "mean"};
+    RegisterNode({NodeType::CombinePredictions, NodeCategory::Analytics, "Combine Predictions", ICON_FA_CHART_LINE,
+        {"combine", "blend", "ensemble", "rank average", "mean", "prediction", "risk", "score", "time to event"}, 0, false,
+        "Blends several prediction columns into one",
+        "Blends the prediction columns earlier model steps added (a risk, a score) into one new column, higher = the "
+        "event sooner. Rank average (the default) ranks each column, ties taking their average rank, divides the rank "
+        "by the rows with a value (0 .. 1, as pandas' rank(pct=True)), and writes the weighted mean of the ranks; with "
+        "Rank inside each set, the ranks are taken inside each value of that column. Mean writes the weighted mean of "
+        "the columns as they are. A column listed in Lower means sooner (a predicted time) is turned round first. "
+        "Weights are scaled to sum to 1. A row has no value when one of its prediction columns has none (empty or "
+        "NaN), or when its group value is empty. Rows keep their order and every input column passes through. The "
+        "step learns nothing: it ranks every row of a group, whatever part of a Data Split it is in. The new column "
+        "is marked as a model output, so a later step that picks its features itself leaves it out.", "",
+        {{"Data", PinType::Dataset, true, "Input table with the prediction columns"}},
+        {{"Combined", PinType::Dataset, true, "Input table plus the combined column"}},
+        {{"columns", "string", "", "The columns to blend, comma-separated: each one a risk or score an earlier model step added.", {}, "", "Prediction columns", "Columns", true, false},
+         {"lower_is_sooner", "string", "", "Those of the prediction columns where a lower value means the event sooner (a predicted time, say), comma-separated. They are turned round before blending. Empty = higher means sooner in every column.", {}, "", "Lower means sooner", "Columns", false, false},
+         {"weights", "string", "", "One weight per prediction column, comma-separated, in the same order. Empty = equal weights.", {}, "", "Weights", "Columns", false, false},
+         {"group_col", "string", "", "A column whose values split the rows into groups: ranks are taken inside each group. Empty = one ranking of all rows.", {}, "", "Rank inside each", "Columns", false, false},
+         combine_by,
+         {"output_col", "string", "combined", "Name of the column the blend is written to. Higher = the event sooner.", {}, "", "Combined column", "Output", false, false}},
         NodeImplementationStatus::Implemented});
 }
 
@@ -2861,7 +2898,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Scaled", PinType::Dataset, true, "Standardized data"},
          {"State", PinType::State, false, "The fitted values (mean and scale of each column)"}},
-        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
            {"label_col", "string", "", "Label column to exclude", {}, ""},
            {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"with_mean", "bool", "true", "Center data", {}, ""},
@@ -2877,7 +2914,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Scaled", PinType::Dataset, true, "Normalized data"},
          {"State", PinType::State, false, "The fitted values (minimum and maximum of each column)"}},
-        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"min", "float", "0.0", "Target range minimum", {}, ""},
@@ -2896,7 +2933,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Scaled", PinType::Dataset, true, "Scaled data"},
          {"State", PinType::State, false, "The fitted values (median and interquartile range of each column)"}},
-        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"with_centering", "bool", "true", "Subtract median", {}, ""},
@@ -2913,7 +2950,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Scaled", PinType::Dataset, true, "Scaled data"},
          {"State", PinType::State, false, "The fitted values (largest absolute value of each column)"}},
-        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
@@ -2926,7 +2963,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Transformed", PinType::Dataset, true, "Transformed data"},
          {"State", PinType::State, false, "The fitted values (quantiles of each column)"}},
-        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"output_distribution", "enum", "uniform", "Shape of the output", {"uniform", "normal"}, ""},
@@ -2941,7 +2978,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Transformed", PinType::Dataset, true, "Transformed data"},
          {"State", PinType::State, false, "The fitted values (lambda of each column)"}},
-        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"family", "enum", "yeo-johnson", "Box-Cox needs values above 0; Yeo-Johnson takes any value", {"box-cox", "yeo-johnson"}, ""},
@@ -2984,7 +3021,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         "in an is_outlier column, clips the values into the bounds, or drops those rows.", "",
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Result", PinType::Dataset, true, "Input data flagged, clipped or without its outlier rows"}},
-        {{"columns", "string", "all", "Columns to inspect", {}, ""},
+        {{"columns", "string", "all", "Columns to inspect (all = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"method", "dropdown", "iqr", "Rule: IQR fences, Z-score, or Modified Z (median and MAD)", {"iqr", "zscore", "modified_z"}, ""},
          {"threshold", "float", "1.5", "The rule's factor: IQR multiple (1.5), z (3), modified z (3.5)", {}, ""},
@@ -5396,7 +5433,7 @@ void NodeMetadataRegistry::InitializeTimeSeriesNodes() {
         "log(1 + x) keeps zeros; plain log needs values above 0.", "",
         {{"Data", PinType::Dataset, true, "Input table"}},
         {{"Transformed", PinType::Dataset, true, "Input table with the columns transformed"}},
-        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"base", "enum", "natural", "Log base: e (natural), 10 or 2", {"natural", "log10", "log2"}, ""},
@@ -7035,7 +7072,7 @@ void NodeMetadataRegistry::InitializeAdditionalTextNodes() {
         "Fits a Gaussian mixture to selected numeric features and appends Int32 cluster_id; with Probabilities on, also probability_0..k-1 (each row's chance of each component). Rows missing a feature get nulls.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Clustered", PinType::Dataset, true, "Input table plus cluster_id"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional label column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_components", "int", "3", "Number of mixture components", {}, "1-2147483647"},
          {"covariance_type", "enum", "full", "Covariance model", {"full", "tied", "diag", "spherical"}, ""},

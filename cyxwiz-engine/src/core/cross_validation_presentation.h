@@ -158,8 +158,8 @@ std::string OutcomeCsv(const CrossValidationOutcome& outcome);
 // column, the validation part's share and the Data Split's test share. A
 // graph that trains nothing and whose Data Split's rows come through a Cox
 // Model is time to event too, `fitted` (FittedModelStepOf: no epochs, so no
-// validation part). MainWindow adds the training table's columns and its
-// events (time to event), when the table is in memory.
+// validation part). MainWindow adds the strata choices and the training
+// table's events (time to event), when the table is in memory.
 struct GraphTarget {
     CrossValidationTarget kind = CrossValidationTarget::Classes;
     std::string loss_strata_column;
@@ -168,7 +168,7 @@ struct GraphTarget {
     // runner carves it (15 / 85: "18%").
     double validation_share = 0.0;
     double split_test = 0.0;        // the Data Split's test share of all rows
-    std::vector<std::string> columns;   // the training table's columns (strata choices)
+    std::vector<std::string> columns;   // the strata choices (StrataChoices)
     std::optional<int64_t> events;      // events among the rows the folds would use
     std::optional<FittedModelStep> fitted;  // the Cox Model the folds fit, for a graph that trains nothing
     // For a graph that trains nothing: the column the folds keep the event
@@ -179,6 +179,13 @@ struct GraphTarget {
     std::optional<std::string> fold_events_column;
 };
 GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
+// The Strata column picker's choices: the columns of the table the data
+// steps give (`prepared`, known once the steps ran; the folds read the
+// strata from that table), else the Data Input's (`source`). Without
+// `not_strata`: the target, the event and the split's own column.
+std::vector<std::string> StrataChoices(const std::vector<std::string>& source, const std::vector<std::string>& prepared,
+                                       const std::vector<std::string>& not_strata);
 
 // Why Run cannot start with these settings (M7), or "": a time-to-event
 // graph whose smallest fold would hold fewer than 2 events, from the events

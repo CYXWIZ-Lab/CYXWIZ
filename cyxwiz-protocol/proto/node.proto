@@ -48,8 +48,8 @@ message NodeInfo {
   NodePricing pricing = 25;                // Pricing configuration
 
   // Measured training capability (TOFIX118 P3). compute_score (11) is the
-  // best current training benchmark in tokens/s over these routes.
-  repeated RouteCapability routes = 26;    // each route this machine verified
+  // current training benchmark, in tokens/s, of the route jobs take there.
+  repeated RouteCapability routes = 26;    // each verified route on a device the owner lends
   EnvironmentFingerprint environment = 27;
 }
 

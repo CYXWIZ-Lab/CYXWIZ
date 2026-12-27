@@ -305,8 +305,8 @@ private:
     // Results' Add to the graph: the node after the graph's Data Input.
     std::string AddFoldsNode(bool learning_curve, const cyxwiz::CrossValidationSettings& settings);
     // What Results' fold views set before a run: the graph's target kind and
-    // split shares, and (time to event) its training table's columns and the
-    // events the folds would use, counted once per table.
+    // split shares, and (time to event) the strata choices and the events
+    // the folds would use, counted once per table.
     cyxwiz::folds_view::GraphTarget FoldsGraphTarget();
     // Keyed by the dataset's name, the table itself (weakly: a table freed and
     // another made at its address is not the same one) and the event column.

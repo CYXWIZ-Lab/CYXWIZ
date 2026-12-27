@@ -116,6 +116,12 @@
    "generator": "reference/generate_cnn_graph_fixtures.py",
    "generator_sha256": "2ff2e3cf6053f9dccff253b934956bf4ae42397dd54612b4f39b219940d19f43"
   },
+  "combine_predictions_pandas.json": {
+   "fixture_sha256": "9fdf3d90ef21afb7f72efb6d418a91c54af6e56dc1f0a30cfef0c533d9f3baf9",
+   "generator": "reference/generate_combine_predictions_fixtures.py",
+   "generator_sha256": "aad1cde5abcd9ac04aaaeb32d913609929e8c1b74c49e11296cf0506a52ae3f9",
+   "note": "pandas rank(pct=True), inside groups with groupby, and weighted means on 200 rows with ties, missing values and rows without a group; read by test_combine_predictions"
+  },
   "conv1d_graph_pytorch.json": {
    "fixture_sha256": "7d9b1a2ee5aa5c1fc73fae98954af7a60244a32054f3f0809d5f411b1e7cd79b",
    "generator": "reference/generate_conv1d_graph_fixtures.py",
@@ -561,9 +567,9 @@
    "generator_sha256": "079aee832c7fb114f96a2ca42c8398821eff198a2322d694b639aaab8b672e0e"
   },
   "time_to_event_pytorch_lifelines.json": {
-   "fixture_sha256": "a465deaf50e2d2ac3790c78367b10f1356d8849851d282ddcb9a41686911f10d",
+   "fixture_sha256": "48602a21807346902674b44f4a3d64314788f57603a751df0b8a50e3d1207356",
    "generator": "reference/generate_time_to_event_fixtures.py",
-   "generator_sha256": "bed1372c44f70ea83d9aa74a0944c96659069a5a854b030af7756859059fc83b"
+   "generator_sha256": "2b7ebdc1b0a386bf1a77e34fa5f748d5f445f8c07f9d2a274680c07e6da24686"
   },
   "tiny_tts_pitch_pytorch.json": {
    "fixture_sha256": "53240d9ee36124a992f1c4b4c5d8497cea45551202c64ae223116cd2fcd8c27e",

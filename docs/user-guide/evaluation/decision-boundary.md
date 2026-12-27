@@ -199,9 +199,15 @@ default with *(default)*.
 | The rows the model was trained on ... are not loaded | Open its Data Input and **Apply**, then **Refresh**. |
 | **Shading** shows **Class** after you chose **Probability** | The model gives classes only: an SVM fitted without **Probability columns**, or a tree model. The caption and the **Shading** tooltip say which; refit the SVM with **Probability columns** on to shade by how sure it is. |
 
-The classic classifiers fit on every row they get. To keep the test rows out
-of the fit, give the classifier and the Classic Model Predictor separate
-inputs, as the example does.
+The classic classifiers fit on every row they get, except the tree models:
+after a Data Split a **Decision Tree**, **Random Forest** or **Gradient
+Boosting** fits on the Train rows only (see
+[Steps learn from the Train rows](../../concepts/steps-learn-from-train-rows.md)).
+The plot does not tell those rows apart yet: for a tree model after a Data
+Split, **Median** and **Training sample** read every row of its table, the
+Validation and Test rows too. To keep the test rows out of the fit, give the
+classifier and the Classic Model Predictor separate inputs, as the example
+does.
 
 ## Related
 

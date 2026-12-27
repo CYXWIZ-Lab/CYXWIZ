@@ -770,6 +770,29 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> TrainRowsOf(const std::share
     return filtered.table();
 }
 
+// TrainRowsOf for a step that reads only `columns` of the table (its features
+// and its target): the Train rows of those columns, so that the columns it
+// does not read (a long text column, say) are not copied. An unmarked table
+// comes back as it is; a name the table lacks is left to the step's reader.
+inline arrow::Result<std::shared_ptr<arrow::Table>> TrainRowsOf(const std::shared_ptr<arrow::Table>& table,
+                                                                const std::vector<std::string>& columns) {
+    if (!table) return table;
+    const int partition = table->schema()->GetFieldIndex(kSplitPartitionColumn);
+    if (partition < 0) return table;
+    std::vector<bool> taken(static_cast<size_t>(table->num_columns()), false);
+    taken[static_cast<size_t>(partition)] = true;
+    std::vector<int> indices;
+    for (const auto& name : columns) {
+        const int index = table->schema()->GetFieldIndex(name);
+        if (index < 0 || taken[static_cast<size_t>(index)]) continue;
+        taken[static_cast<size_t>(index)] = true;
+        indices.push_back(index);
+    }
+    indices.push_back(partition);
+    ARROW_ASSIGN_OR_RAISE(auto narrow, table->SelectColumns(indices));
+    return TrainRowsOf(narrow);
+}
+
 // `marked` (a training input's rows with their partition) followed by the
 // rows of a supplied Validation (partition 1) or Test (2) input (TOFIX178
 // S0-g4), so the steps after it transform them with what they learned from

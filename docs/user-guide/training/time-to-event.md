@@ -10,6 +10,7 @@ owner: training
 last_reviewed: 2026-12-24
 related:
   - classic-cox-model.md
+  - combine-predictions.md
   - ../data-studio/time-to-event.md
   - losses-and-optimizers.md
   - labels-and-targets.md
@@ -158,6 +159,7 @@ text vectorizer's columns included) with the features as its other columns.
 ## Related
 
 - [Fit a classic Cox model](classic-cox-model.md)
+- [Combine predictions](combine-predictions.md)
 - [Compare time to event in Explore](../data-studio/time-to-event.md)
 - [Losses and optimizers](losses-and-optimizers.md)
 - [How training reads the label](labels-and-targets.md)

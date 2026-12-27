@@ -4083,9 +4083,8 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     // memory, and its event column (the Data Split's wins, as at compile).
     const auto& links = node_editor_->GetLinks();
     const MLNode* input = nullptr;
-    if (std::string error;
-        !cyxwiz::OneTrainingSource(nodes, links, cyxwiz::TrainingInputFeeder(nodes, links), input, error) || !input)
-        return target;
+    const int feeder = cyxwiz::TrainingInputFeeder(nodes, links);
+    if (std::string error; !cyxwiz::OneTrainingSource(nodes, links, feeder, input, error) || !input) return target;
     const MLNode* split = nullptr;
     for (const auto& n : nodes)
         if (n.type == NodeType::DataSplit && !split) split = &n;
@@ -4100,19 +4099,39 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     if (dataset_name.empty()) dataset_name = param(*input, "dataset");
     const auto dataset = dataset_name.empty() ? nullptr : cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
-    if (!table || event_column.empty()) return target;
+    if (event_column.empty()) return target;
+    // The strata choices. The folds read the strata from the table the data
+    // steps give, so that table's columns while its last run stands: the
+    // feeder finished in the last run asked, and it, the steps before it and
+    // the Data Splits are as that run was asked with (what Train asks before
+    // it takes the steps' table; the run cache cannot say, a Cox Model saves
+    // its model on every run and so always runs). A fitted model's own risk
+    // is no stratum.
+    const auto& ran = node_editor_->GetNodeRunFacts();
+    const auto made = ran.find(feeder);
+    const bool steps_stand = feeder != input->id && made != ran.end() && made->second.error.empty() &&
+                             !node_editor_->NodeRunOutOfDate(feeder);
+    const std::vector<std::string> prepared =
+        steps_stand ? node_editor_->OutputColumns(feeder) : std::vector<std::string>{};
+    std::vector<std::string> not_strata = {target.fitted ? target.fitted->time_column : param(*input, "label_column"),
+                                           event_column, cyxwiz::kSplitPartitionColumn};
+    if (target.fitted) not_strata.push_back(target.fitted->risk_column);
+    if (!table) {
+        // A canvas run reads the Data Input's file itself; the Data Input's
+        // own table is in memory only once it was loaded. Until then the
+        // steps' columns alone.
+        target.columns = cyxwiz::folds_view::StrataChoices({}, prepared, not_strata);
+        return target;
+    }
     if (target.fitted) target.fold_events_column = cyxwiz::FittedFoldEventsColumn(*table, *target.fitted, *input);
     if (folds_event_count_.dataset != dataset_name || folds_event_count_.table.lock() != table ||
         folds_event_count_.event_column != event_column) {
         folds_event_count_ = {dataset_name, table, event_column, -1, {}};
-        const std::string label = target.fitted ? target.fitted->time_column : param(*input, "label_column");
-        for (const auto& field : table->schema()->fields())
-            if (field->name() != label && field->name() != event_column && field->name() != cyxwiz::kSplitPartitionColumn)
-                folds_event_count_.columns.push_back(field->name());
+        for (const auto& field : table->schema()->fields()) folds_event_count_.columns.push_back(field->name());
         if (const auto events = cyxwiz::EventsOfColumn(table, event_column); events.ok())
             folds_event_count_.events = std::count(events->begin(), events->end(), char{1});
     }
-    target.columns = folds_event_count_.columns;
+    target.columns = cyxwiz::folds_view::StrataChoices(folds_event_count_.columns, prepared, not_strata);
     // The folds use the rows the split does not keep for its test.
     if (folds_event_count_.events >= 0)
         target.events = static_cast<int64_t>(static_cast<double>(folds_event_count_.events) * (1.0 - target.split_test));

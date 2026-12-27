@@ -72,10 +72,9 @@ State these to anyone who sends jobs to your node:
 - **The deployment service (50056) and inference services (50057, 8082) do
   not check who is calling either.** They answer this machine only, unless
   you set their address to a network; the daemon's log then warns at start.
-- **The REST API's API keys are not enforced.** The setting
-  `api.require_authentication` and the **Require Authentication** box in the
-  node's settings are saved but not applied, and the API answers requests
-  from any web origin (`Access-Control-Allow-Origin: *`).
+- **The REST API checks no API key**, and it answers requests from any web
+  origin (`Access-Control-Allow-Origin: *`). `deployment.enabled: false` keeps
+  it, model deployment and inference closed.
 - **TLS covers the node service only.** `--tls` (or `network.enable_tls`)
   encrypts port 50055. The P2P, deployment and inference services
   always run without TLS, so jobs, data and tokens to and from the node travel

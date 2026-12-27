@@ -704,6 +704,14 @@ GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes, const std::vect
     return target;
 }
 
+std::vector<std::string> StrataChoices(const std::vector<std::string>& source, const std::vector<std::string>& prepared,
+                                       const std::vector<std::string>& not_strata) {
+    std::vector<std::string> choices;
+    for (const auto& column : prepared.empty() ? source : prepared)
+        if (std::find(not_strata.begin(), not_strata.end(), column) == not_strata.end()) choices.push_back(column);
+    return choices;
+}
+
 std::string FoldSettingsBlocker(const GraphTarget& target, const CrossValidationSettings& settings) {
     if (target.kind != CrossValidationTarget::TimeToEvent || !target.events || settings.folds < 1 || !settings.train_shares.empty())
         return "";

@@ -17,7 +17,7 @@ related:
 
 Gradient Boosted Trees classifier.
 
-Fits one-vs-rest boosted regression trees and appends a prediction column.
+Fits one-vs-rest boosted regression trees. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the number of rounds.
 
 | | |
 | --- | --- |
@@ -44,7 +44,7 @@ Fits one-vs-rest boosted regression trees and appends a prediction column.
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Columns | Target column | `target_col` | Text | (empty) |   | The run | Target label column in the input table. Required. |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated number columns; empty uses every number column except the target and the columns earlier model steps added. |
 | Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
 | Artifact | Save model path | `model_path` | Text | (empty) |   | The run | JSON path to save the fitted boosting artifact; empty saves it in the project's artifacts. |
 |   | n_estimators | `n_estimators` | Integer | `100` | `1-2147483647` | The run | Number of boosting rounds. |
