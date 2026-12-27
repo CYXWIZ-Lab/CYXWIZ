@@ -54,6 +54,93 @@ std::vector<wm::LayerSlot> Model(size_t kv_width = 8) {
     return {embedding, Block(0, kv_width), Block(1, kv_width), norm};
 }
 
+// A family the Engine does not know, from a layout alone: other names, and one
+// entry for the three projections, stored [in, out].
+void CheckLayouts() {
+    namespace ml = cyxwiz::model_layout;
+    const std::string json = R"({"format": "cyxwiz-model-layout-v1", "name": "Made up",
+        "weights": {"self_attn.W_q": {"entry": "mix.qkv", "part": 0, "of": 3, "transpose": true},
+                    "self_attn.W_k": {"entry": "mix.qkv", "part": 1, "of": 3, "transpose": true},
+                    "self_attn.W_v": {"entry": "mix.qkv", "part": 2, "of": 3, "transpose": true},
+                    "self_attn.W_o": {"entry": "mix.out", "transpose": true},
+                    "norm1.gamma": "first.scale"}})";
+    ml::Layout layout;
+    std::string error;
+    Check(ml::Read(json, layout, error) && layout.weights.size() == 5, "a layout is read: " + error);
+
+    // qkv[in][out] = 100 in + out: 4 wide, so out 0..3 is the query, 4..7 the key, 8..11 the value
+    cyxwiz::weight_file::WeightFile file;
+    std::vector<float> packed, out;
+    for (int in = 0; in < 4; ++in)
+        for (int o = 0; o < 12; ++o) packed.push_back(float(100 * in + o));
+    for (int in = 0; in < 4; ++in)
+        for (int o = 0; o < 4; ++o) out.push_back(float(10 * in + o));
+    file.entries.push_back({"blocks.7.mix.qkv", {4, 12}, "F32", packed, true});
+    file.entries.push_back({"blocks.7.mix.out", {4, 4}, "F32", out, true});
+    file.entries.push_back({"blocks.7.first.scale", {4}, "F32", {1, 2, 3, 4}, true});
+    wm::LayerSlot block;
+    block.node_name = "blocks.7";
+    block.type = gui::NodeType::TransformerDecoder;
+    block.key_prefix = "layer0.";
+    block.parameters = {{"norm1.gamma", Shape{4}},       {"self_attn.W_k", Shape{4, 4}}, {"self_attn.W_o", Shape{4, 4}},
+                        {"self_attn.W_q", Shape{4, 4}}, {"self_attn.W_v", Shape{4, 4}}};
+    const wm::Report report = wm::Match(file, {block}, {layout});
+    Check(report.loaded == 1 && report.unused.empty() && report.tensors.size() == 5,
+          "a family known from its layout alone loads: " + report.Summary());
+    for (const auto& tensor : report.tensors) {
+        const int part = tensor.key == "layer0.self_attn.W_k" ? 4 : tensor.key == "layer0.self_attn.W_v" ? 8 : 0;
+        if (tensor.key == "layer0.self_attn.W_o")
+            Check(tensor.values[1] == 10.0f && tensor.values[4] == 1.0f, "the output projection is turned round");
+        else if (tensor.values.size() == 16)
+            Check(tensor.values[0] == float(part) && tensor.values[1] == float(100 + part) &&
+                      tensor.values[4] == float(part + 1) && tensor.values[15] == float(300 + part + 3),
+                  tensor.key + " is its part of the packed entry, turned round");
+    }
+    Check(wm::Match(file, {block}).loaded == 0, "without that layout the block starts fresh");
+
+    const auto refused = [&](const std::string& text, const std::string& reason) {
+        ml::Layout target;
+        target.name = "kept";
+        Check(!ml::Read(text, target, error) && error.find(reason) != std::string::npos && target.name == "kept",
+              "refused with \"" + reason + "\": " + error);
+    };
+    const auto weights = [](const std::string& entries) {
+        return R"({"format": "cyxwiz-model-layout-v1", "name": "x", "weights": )" + entries + "}";
+    };
+    refused("{", "parse error");
+    refused(R"({"format": "cyxwiz-model-layout-v9", "name": "x", "weights": {"a": "b"}})", "v9");
+    refused(R"({"format": "cyxwiz-model-layout-v1", "weights": {"a": "b"}})", "\"name\"");
+    refused(R"({"format": "cyxwiz-model-layout-v1", "name": "x", "wieghts": {"a": "b"}})", "\"wieghts\"");
+    refused(weights("{}"), "\"weights\"");
+    refused(weights(R"({"W": {"entry": "b", "part": 3, "of": 3}})"), "\"of\"");
+    refused(weights(R"({"W": {"entry": "b", "part": 1}})"), "\"of\"");
+    refused(weights(R"({"W": {"entry": "b", "turn": true}})"), "\"turn\"");
+    refused(weights(R"({"W": 3})"), "weights \"W\"");
+
+    // The user's folder: read beside the shipped layouts, before one of the same name, a broken file left out
+    const auto shipped = ml::All();
+    Check(!shipped->empty() && shipped->front().source == "built in", "the Engine has layouts of its own");
+    const auto folder = std::filesystem::temp_directory_path() / "cyxwiz_model_layouts_test";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder / "a.json") << json;
+    std::ofstream(folder / "b.json") << R"({"format": "cyxwiz-model-layout-v1", "name": ")" << shipped->front().name
+                                     << R"(", "weights": {"W": "mine"}})";
+    std::ofstream(folder / "c.json") << "not a layout";
+    std::ofstream(folder / "notes.txt") << "no layout either";
+    std::vector<std::string> problems;
+    ml::SetUserFolder(folder, &problems);
+    const auto all = ml::All();
+    Check(all->size() == shipped->size() + 1 && (*all)[0].source == "a.json" && (*all)[1].source == "b.json" &&
+              (*all)[1].weights.count("W"),
+          "the user's layouts come first and replace a shipped one of the same name");
+    Check(problems.size() == 1 && problems.front().rfind("c.json: ", 0) == 0, "a broken file is named");
+    Check(wm::Match(file, {block}).loaded == 1, "a layout in the user's folder is used");
+    std::filesystem::remove_all(folder);
+    ml::SetUserFolder(folder);
+    Check(ml::All()->size() == shipped->size(), "without the folder only the shipped ones");
+}
+
 }  // namespace
 
 int main() {
@@ -127,6 +214,8 @@ int main() {
     Check(!torch_report.tensors.empty() && torch_report.tensors.front().key == "layer0.self_attn.W_k" &&
               torch_report.tensors.front().values.front() == 256.0f,
           "the key projection is the second block of rows");
+
+    CheckLayouts();
 
     if (failures) {
         std::cerr << failures << " of " << checks << " checks failed\n";

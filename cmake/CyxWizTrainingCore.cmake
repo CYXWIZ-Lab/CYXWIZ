@@ -97,7 +97,30 @@ endif()
 
 # Hosts adapt their own datasets to IBatchers and install a dataset catalog
 # (graph_compiler_dataset_hooks.h); RunGraphTrainingJob installs its own.
+# The model layouts the Engine ships (core/model_layout.h), built in from their
+# files: a server node, the Python module and the tests have no resources folder.
+file(GLOB _cyxwiz_model_layouts CONFIGURE_DEPENDS "${_cyxwiz_engine_src}/../resources/model_layouts/*.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_cyxwiz_model_layouts})
+set(_cyxwiz_layout_rows "")
+foreach(_layout IN LISTS _cyxwiz_model_layouts)
+    file(READ "${_layout}" _layout_text)
+    get_filename_component(_layout_name "${_layout}" NAME)
+    string(APPEND _cyxwiz_layout_rows "    {\"${_layout_name}\", R\"layout(${_layout_text})layout\"},\n")
+endforeach()
+set(_cyxwiz_layout_source "${CMAKE_BINARY_DIR}/generated/model_layouts_shipped.cpp")
+file(CONFIGURE OUTPUT "${_cyxwiz_layout_source}" @ONLY CONTENT
+"// Written by cmake/CyxWizTrainingCore.cmake from cyxwiz-engine/resources/model_layouts; do not edit.
+#include <cstddef>
+namespace cyxwiz::model_layout {
+struct Shipped { const char* file; const char* json; };
+extern const Shipped kShipped[] = {
+@_cyxwiz_layout_rows@};
+extern const std::size_t kShippedCount = sizeof(kShipped) / sizeof(kShipped[0]);
+}  // namespace cyxwiz::model_layout
+")
+
 add_library(cyxwiz-training-core STATIC
+    ${_cyxwiz_layout_source}
     ${_cyxwiz_engine_src}/core/training_executor.cpp
     ${_cyxwiz_engine_src}/core/training_pass.cpp
     ${_cyxwiz_engine_src}/core/preference_step.cpp
@@ -185,6 +208,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/cache_prune.cpp
     ${_cyxwiz_engine_src}/core/parquet_arrow_batcher.cpp
     ${_cyxwiz_engine_src}/core/dataset_base.cpp
+    ${_cyxwiz_engine_src}/core/model_layout.cpp
     ${_cyxwiz_engine_src}/core/weight_file.cpp
     ${_cyxwiz_engine_src}/core/weight_match.cpp
     ${_cyxwiz_engine_src}/core/weight_start.cpp

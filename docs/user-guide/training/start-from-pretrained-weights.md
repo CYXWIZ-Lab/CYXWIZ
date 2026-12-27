@@ -113,6 +113,52 @@ right shape, so the settings matter:
   graph 2) starts fresh. That is what fine-tuning wants: the new head is
   trained on your data.
 
+## Models with other names
+
+Published models of another family can name the parts of a block in their own
+way. A **model layout** tells the Engine those names. It is a small file, so a
+new family needs no new version of the Engine. The Engine comes with one for
+Llama style decoders, which Mistral, Qwen2 and SmolLM2 share.
+
+To add your own, put a `.json` file in the `model_layouts` folder of your
+[settings folder](../../reference/user-files.md#your-user-folders) and restart
+the Engine:
+
+```json
+{
+  "format": "cyxwiz-model-layout-v1",
+  "name": "My decoder",
+  "weights": {
+    "norm1.gamma": "ln_1.weight",
+    "norm1.beta": "ln_1.bias",
+    "self_attn.W_q": {"entry": "attn.c_attn.weight", "part": 0, "of": 3, "transpose": true},
+    "self_attn.W_k": {"entry": "attn.c_attn.weight", "part": 1, "of": 3, "transpose": true},
+    "self_attn.W_v": {"entry": "attn.c_attn.weight", "part": 2, "of": 3, "transpose": true}
+  }
+}
+```
+
+- On the left is the Engine's name of a parameter; on the right the entry in
+  the file, both without the node's name.
+- `transpose` is for a file that stores the weight as `[in, out]`; the Engine
+  uses `[out, in]`.
+- `part` and `of` take one of several equal blocks of rows, counted from 0,
+  after the transpose.
+- A parameter you leave out keeps PyTorch's name.
+
+The Engine uses the layout that finds the most parameters of a layer. Your file
+replaces the one that comes with the Engine when both have the same `name`. A
+file with a mistake is left out, and the log says what is wrong with it.
+
+A **Transformer Decoder** has these parameters, and a block only has those its
+settings need:
+
+| Part | Parameters |
+| --- | --- |
+| Attention | `self_attn.W_q`, `self_attn.W_k`, `self_attn.W_v`, `self_attn.W_o`, and their biases `self_attn.b_q`, `self_attn.b_k`, `self_attn.b_v`, `self_attn.b_o` |
+| Norms | `norm1.gamma`, `norm2.gamma`, and with layer norm `norm1.beta`, `norm2.beta` |
+| Feed-forward | `linear1.weights`, `linear2.weights`, and gated also `ffn_gate.weights`; their biases end in `.bias` |
+
 ## Read the summary and the match report
 
 Once the graph compiles without errors, **What the file gives this graph**

@@ -49,6 +49,7 @@ On Linux, `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and
 | `Engine/session.json` | Settings | Your sign-in to the CyxWiz services, kept until you sign out. On macOS and Linux only your user can read it (`Engine` is `0700`, the file `0600`). Where the settings folder is on a file system without Unix permissions (FAT, exFAT, some network shares) it cannot be made private, so the sign-in is not kept: you sign in at each start, and the log says why once. A link in place of the file (for example from a dotfiles setup) is refused the same way: the Engine writes the sign-in only to a real file |
 | `python_scan.json` | Settings | The Python interpreters found at the last Python check |
 | `plugins/`, `nodes/`, `patterns/` | Settings | Your own plugins, Python nodes and patterns |
+| `model_layouts/` | Settings | Your own [model layouts](../user-guide/training/start-from-pretrained-weights.md#models-with-other-names): how a published model names its weights |
 | `engine_log.txt` | Logs | The log of this launch; `engine_log.1.txt` to `engine_log.4.txt` are the four launches before. A second Engine running at the same time writes `engine_log-2.txt` (and keeps its own four, `engine_log-2.1.txt` to `engine_log-2.4.txt`), a third `engine_log-3.txt` |
 | `engine_instance.lock`, `engine_instance-2.lock`, ... | Logs | Held by each running Engine, so the next one started knows which log is free. Leave them in place |
 | `compute/` | Machine state | The saved compute device and the route qualification evidence |

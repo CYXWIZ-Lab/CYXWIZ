@@ -46,32 +46,17 @@ struct FileSource {
     std::string name;
     size_t block = 0;
     size_t blocks = 1;
+    bool transpose = false;  // stored [in, out], the Engine wants [out, in]
 };
 
-// The parts of a decoder block as published language models name them (Llama's
-// layout, which Mistral, Qwen2 and SmolLM2 share): one tensor per projection,
-// so the key and value ones may be narrower than the query (grouped queries).
-// Null for a key that has no such name.
-const char* PublishedDecoderName(const std::string& key) {
-    static const std::map<std::string, const char*> names = {
-        {"self_attn.W_q", "self_attn.q_proj.weight"}, {"self_attn.b_q", "self_attn.q_proj.bias"},
-        {"self_attn.W_k", "self_attn.k_proj.weight"}, {"self_attn.b_k", "self_attn.k_proj.bias"},
-        {"self_attn.W_v", "self_attn.v_proj.weight"}, {"self_attn.b_v", "self_attn.v_proj.bias"},
-        {"self_attn.W_o", "self_attn.o_proj.weight"}, {"self_attn.b_o", "self_attn.o_proj.bias"},
-        {"norm1.gamma", "input_layernorm.weight"},    {"norm2.gamma", "post_attention_layernorm.weight"},
-        {"ffn_gate.weights", "mlp.gate_proj.weight"}, {"ffn_gate.bias", "mlp.gate_proj.bias"},
-        {"linear1.weights", "mlp.up_proj.weight"},    {"linear1.bias", "mlp.up_proj.bias"},
-        {"linear2.weights", "mlp.down_proj.weight"},  {"linear2.bias", "mlp.down_proj.bias"}};
-    const auto it = names.find(key);
-    return it == names.end() ? nullptr : it->second;
-}
-
-// `published_decoder`: the file names this layer's parts as above, not as PyTorch's own modules do.
-FileSource SourceOf(const std::string& key, bool published_decoder) {
-    if (IsRecurrentKey(key)) return {LeafFileSuffix(key)};
-    if (published_decoder) {
-        if (const char* name = PublishedDecoderName(key)) return {name};
+// `layout`: the names of a published family; null, or a parameter it does not
+// name: as PyTorch's own modules name it.
+FileSource SourceOf(const std::string& key, const model_layout::Layout* layout) {
+    if (layout) {
+        if (const auto it = layout->weights.find(key); it != layout->weights.end())
+            return {it->second.name, it->second.part, it->second.parts, it->second.transpose};
     }
+    if (IsRecurrentKey(key)) return {LeafFileSuffix(key)};
     // A module inside the layer (a transformer block's self_attn, linear1,
     // norm1): its own part of the name is kept, the last part is torch's.
     const size_t dot = key.rfind('.');
@@ -170,6 +155,11 @@ std::string ShapeText(const std::vector<size_t>& shape) {
 }
 
 Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& layers) {
+    return Match(file, layers, *model_layout::All());
+}
+
+Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& layers,
+             const std::vector<model_layout::Layout>& layouts) {
     Report report;
     report.format = file.format;
     report.file_entries = file.entries.size();
@@ -189,9 +179,22 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
         row.graph_shapes = GraphShapes(layer);
         std::vector<LoadedTensor> tensors;
         std::vector<std::string> taken;
-        const bool published_decoder = by_name.count(layer.node_name + ".self_attn.q_proj.weight") > 0;
+        // The layout under whose names the file has most of this layer; PyTorch's own names when none has more
+        const auto named = [&](const model_layout::Layout* layout) {
+            return std::count_if(layer.parameters.begin(), layer.parameters.end(), [&](const auto& parameter) {
+                return by_name.count(layer.node_name + "." + SourceOf(parameter.first, layout).name) > 0;
+            });
+        };
+        const model_layout::Layout* layout = nullptr;
+        auto most = named(nullptr);
+        for (const auto& candidate : layouts) {
+            if (const auto count = named(&candidate); count > most) {
+                layout = &candidate;
+                most = count;
+            }
+        }
         for (const auto& [key, shape] : layer.parameters) {
-            const FileSource source = SourceOf(key, published_decoder);
+            const FileSource source = SourceOf(key, layout);
             std::string name = layer.node_name + "." + source.name;
             auto found = by_name.find(name);
             // A Cyx Transformer Decoder with repeat > 1 exports as
@@ -217,15 +220,16 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
                 row.reason = name + " is " + entry.dtype + ", not a float tensor";
                 continue;
             }
-            const auto axes = KernelAxes(layer.type, key, entry.shape.size());
+            const auto axes = source.transpose && entry.shape.size() == 2
+                                  ? std::vector<size_t>{1, 0}
+                                  : KernelAxes(layer.type, key, entry.shape.size());
             std::vector<size_t> arrives = entry.shape;
+            for (size_t i = 0; i < axes.size(); ++i) arrives[i] = entry.shape[axes[i]];
             const bool sliced = source.blocks > 1 && !arrives.empty() && arrives[0] % source.blocks == 0;
             if (sliced) {
                 arrives[0] /= source.blocks;  // one row block of the packed entry
-            } else if (!axes.empty()) {
-                for (size_t i = 0; i < axes.size(); ++i) arrives[i] = entry.shape[axes[i]];
-            } else if (arrives != shape && shape.size() == 2 && entry.shape.size() > 2 && entry.shape[0] == shape[0] &&
-                       Elements(entry.shape) == Elements(shape)) {
+            } else if (axes.empty() && arrives != shape && shape.size() == 2 && entry.shape.size() > 2 &&
+                       entry.shape[0] == shape[0] && Elements(entry.shape) == Elements(shape)) {
                 arrives = shape;  // kernels kept flat per filter: [out, in x k x k x k]
             }
             if (arrives != shape) {
@@ -241,8 +245,11 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
             if (entry.values.empty()) {
                 // read without values: the report only
             } else if (sliced) {
-                const size_t count = entry.values.size() / source.blocks;
-                const auto first = entry.values.begin() + static_cast<std::ptrdiff_t>(source.block * count);
+                const std::vector<float> turned =
+                    axes.empty() ? std::vector<float>() : Permute(entry.values, entry.shape, axes);
+                const std::vector<float>& values = axes.empty() ? entry.values : turned;
+                const size_t count = values.size() / source.blocks;
+                const auto first = values.begin() + static_cast<std::ptrdiff_t>(source.block * count);
                 tensor.values.assign(first, first + static_cast<std::ptrdiff_t>(count));
             } else if (!axes.empty()) {
                 tensor.values = Permute(entry.values, entry.shape, axes);

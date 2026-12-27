@@ -8,11 +8,12 @@
 // A layer takes the entries whose name is "<node name>.<parameter>": node
 // "layer1.0.conv1" takes "layer1.0.conv1.weight". A layer is loaded only when
 // every one of its parameters is in the file with the right shape; otherwise
-// it starts fresh and the report says why. A decoder block also takes the names
-// published language models use: node "model.layers.0" takes
-// "model.layers.0.self_attn.q_proj.weight".
+// it starts fresh and the report says why. The part after the node's name is
+// PyTorch's, or the one a model layout gives (model_layout.h): node
+// "model.layers.0" takes "model.layers.0.self_attn.q_proj.weight".
 
 #include "graph_model.h"
+#include "model_layout.h"
 #include "weight_file.h"
 
 #include <string>
@@ -70,7 +71,10 @@ struct Report {
     std::string Summary() const;
 };
 
+// With the layouts the Engine knows (model_layout::All), or with these.
 Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& layers);
+Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& layers,
+             const std::vector<model_layout::Layout>& layouts);
 
 // "[64, 3, 7, 7]"
 std::string ShapeText(const std::vector<size_t>& shape);

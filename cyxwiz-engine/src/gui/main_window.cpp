@@ -182,6 +182,7 @@
 #include "../core/training_input_graph.h"
 #include "../core/model_converter.h"
 #include "../core/model_importer.h"
+#include "../core/model_layout.h"
 #include "../core/node_metadata_registry.h"
 #include "../serving/inference_server.h"
 
@@ -558,6 +559,8 @@ MainWindow::MainWindow()
     } catch (const std::system_error& e) {
         spdlog::warn("My patterns are off: the settings folder's name cannot be used ({})", e.what());
     }
+    // How published models name their weights: the user's own files beside the shipped ones
+    cyxwiz::model_layout::SetUserFolder(cyxwiz::core::EngineConfig::Instance().GetUserConfigDir() / "model_layouts");
     pattern_browser_ = std::make_unique<cyxwiz::PatternBrowserPanel>();
     query_console_ = std::make_unique<cyxwiz::QueryConsolePanel>();
     resume_run_dialog_ = std::make_unique<cyxwiz::ResumeRunDialog>();
