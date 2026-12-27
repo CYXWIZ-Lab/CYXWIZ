@@ -3,7 +3,10 @@
 
 #include "core/node_status.h"
 
-#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <mutex>
 #include <thread>
 #include <memory>
 #include <vector>
@@ -54,19 +57,36 @@ struct TUIJobInfo {
 
 // Log entry
 struct LogEntry {
-    std::string timestamp;
+    std::int64_t at = 0;
+    std::string timestamp;  // the same, to read
     std::string level;
     std::string message;
 };
 
+// What the screen shows, as the node last said it
+struct Shown {
+    float cpu_usage = 0.0f;
+    float gpu_usage = 0.0f;
+    float ram_usage = 0.0f;
+    float vram_usage = 0.0f;
+    bool node_answers = false;
+    bool connected = false;  // to the central server
+    std::string central_server;
+    core::NodeStatus node_status;
+    std::string node_id;
+    std::vector<DeviceMetrics> devices;
+    std::vector<TUIJobInfo> jobs;
+    std::vector<LogEntry> logs;
+};
+
+// Two threads: the screen's draws and takes the keys; the node's is the only one
+// that talks to the node. They meet in OnScreen and Ask.
 class TUIApplication {
 public:
-    TUIApplication(int argc, char** argv,
-                   std::shared_ptr<ipc::DaemonClient> daemon_client = nullptr);
+    explicit TUIApplication(std::shared_ptr<ipc::DaemonClient> daemon_client = nullptr);
     ~TUIApplication();
 
     void Run();
-    void Stop();
 
 private:
     // Main UI creation
@@ -95,20 +115,25 @@ private:
     void ClearLogs();
     void Reconnect();
 
-    // Data refresh
-    void RefreshLoop();
-    void RefreshMetrics();
-    void RefreshJobs();
-    void RefreshLogs();
+    void Stop();
+
+    // On the node's thread
+    void NodeLoop();
+    void Refresh();
+    void OnScreen(std::function<void()> change);  // a change of what is shown
+    void Say(bool good, const std::string& words);
+
+    // On the screen's thread: a task for the node, and a refresh after it
+    void Ask(std::function<void()> task);
 
     // Input handling
     bool HandleGlobalInput(ftxui::Event event);
 
-    // State
-    std::atomic<bool> running_{false};
-    std::thread refresh_thread_;
-    int argc_;
-    char** argv_;
+    std::thread node_thread_;
+    std::mutex mutex_;  // running_, asked_
+    std::condition_variable asked_or_over_;
+    bool running_ = false;
+    std::deque<std::function<void()>> asked_;
 
     // Daemon client
     std::shared_ptr<ipc::DaemonClient> daemon_client_;
@@ -119,29 +144,10 @@ private:
         "Dashboard", "Jobs", "Settings", "Logs"
     };
 
-    // Cached metrics
-    float cpu_usage_ = 0.0f;
-    float gpu_usage_ = 0.0f;
-    float ram_usage_ = 0.0f;
-    float ram_used_gb_ = 0.0f;
-    float ram_total_gb_ = 0.0f;
-    float vram_usage_ = 0.0f;
-    bool connected_ = false;
-    core::NodeStatus node_status_;  // written and read on the screen's thread
-    std::string node_id_ = "unknown";
-
-    // Multi-GPU data
-    std::vector<DeviceMetrics> devices_;
-
-    // Jobs data
-    std::vector<TUIJobInfo> jobs_;
+    Shown shown_;  // the screen's thread only, as all below
     int selected_job_ = 0;
-
-    // Logs data
-    std::deque<LogEntry> logs_;
-    static constexpr size_t MAX_LOGS = 500;
-    int log_scroll_ = 0;
-    int log_level_filter_ = 0;  // 0=All, 1=Error, 2=Warn, 3=Info, 4=Debug
+    std::int64_t cleared_at_ = 0;  // log lines up to then are not shown any more
+    int log_level_filter_ = 0;     // 0=All, 1=Error, 2=Warn, 3=Info, 4=Debug
 
     // Settings, as shown
     std::string daemon_address_ = "localhost:50054";
@@ -153,7 +159,7 @@ private:
     std::string status_message_;
     std::string error_message_;
 
-    // Screen reference for refresh
+    // While Run() runs
     ftxui::ScreenInteractive* screen_ = nullptr;
 };
 

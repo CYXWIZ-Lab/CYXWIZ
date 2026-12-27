@@ -3,7 +3,6 @@
 #include "gui/icons.h"
 #include "core/backend_manager.h"
 #include "core/metrics_collector.h"
-#include "core/metrics_collector.h"
 #include "ipc/daemon_client.h"
 
 #include <imgui.h>

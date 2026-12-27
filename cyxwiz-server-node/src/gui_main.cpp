@@ -2,13 +2,17 @@
 // GUI/TUI client that connects to the daemon via gRPC IPC
 // (Windows: CMake defines NOMINMAX and WIN32_LEAN_AND_MEAN for this target.)
 
+#include <spdlog/sinks/null_sink.h>
+#include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/spdlog.h>
 #include <iostream>
+#include <memory>
 #include <cstring>
 
 #include "ipc/daemon_client.h"
 #include "core/backend_manager.h"
 #include "core/config_manager.h"
+#include "node_data_dir.h"
 
 #ifdef CYXWIZ_HAS_GUI
 #include "gui/server_application.h"
@@ -27,21 +31,20 @@ enum class InterfaceMode {
 void PrintUsage(const char* program) {
     std::cout << "Usage: " << program << " [options]\n"
               << "\nOptions:\n"
-              << "  --daemon=ADDR    Daemon address to connect to (default: localhost:50054)\n"
+              << "  --daemon=ADDR    Daemon address to connect to (default: the settings file's)\n"
               << "  --mode=gui|tui   Interface mode (default: gui)\n"
               << "  --gui            Use GUI mode\n"
               << "  --tui            Use TUI mode\n"
               << "  --help           Show this help message\n"
               << "\nThis client connects to a running cyxwiz-server-daemon to manage:\n"
+              << "  - What this machine lends, and to whom it is registered\n"
               << "  - Training jobs\n"
-              << "  - Model deployments\n"
-              << "  - API keys\n"
               << "  - Node configuration\n"
               << std::endl;
 }
 
 struct GUIConfig {
-    std::string daemon_address = "localhost:50054";
+    std::string daemon_address;  // empty: the settings file's
     InterfaceMode mode = InterfaceMode::GUI;
 };
 
@@ -88,6 +91,21 @@ GUIConfig ParseArgs(int argc, char** argv) {
     return config;
 }
 
+#ifdef CYXWIZ_HAS_TUI
+void LogToFile() {
+    std::shared_ptr<spdlog::sinks::sink> sink = std::make_shared<spdlog::sinks::null_sink_mt>();
+    if (const auto folder = cyxwiz::servernode::NodeUserDir(); !folder.empty()) {
+        try {
+            sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
+                (folder / "logs" / "server-node-terminal.log").string(), 1024 * 1024, 1);
+        } catch (const spdlog::spdlog_ex&) {
+            // Without a file nothing is kept; the screen matters more
+        }
+    }
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("terminal", std::move(sink)));
+}
+#endif
+
 int main(int argc, char** argv) {
     spdlog::info("CyxWiz Server GUI v0.3.0");
 
@@ -102,7 +120,7 @@ int main(int argc, char** argv) {
     GUIConfig config = ParseArgs(argc, argv);
 
     // Use config file value if CLI didn't specify a different address
-    if (config.daemon_address == "localhost:50054") {
+    if (config.daemon_address.empty()) {
         config.daemon_address = node_config.ipc_address;
     }
 
@@ -139,7 +157,8 @@ int main(int argc, char** argv) {
 #ifdef CYXWIZ_HAS_TUI
         case InterfaceMode::TUI: {
             spdlog::info("Starting TUI...");
-            cyxwiz::servernode::tui::TUIApplication app(argc, argv, daemon_client);
+            LogToFile();  // the screen is the application's now
+            cyxwiz::servernode::tui::TUIApplication app(daemon_client);
             app.Run();
             break;
         }

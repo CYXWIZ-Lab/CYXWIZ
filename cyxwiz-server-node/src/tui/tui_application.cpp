@@ -10,6 +10,7 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/dom/table.hpp>
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -34,7 +35,6 @@ static std::string FormatBytes(int64_t bytes) {
     return ss.str();
 }
 
-// Helper to format time
 // A loss or an accuracy that is not known yet is not a number
 static std::string Number(double value) { return std::isfinite(value) ? std::to_string(value) : "-"; }
 
@@ -46,9 +46,8 @@ static std::string GetCurrentTime() {
     return ss.str();
 }
 
-TUIApplication::TUIApplication(int argc, char** argv,
-                               std::shared_ptr<ipc::DaemonClient> daemon_client)
-    : argc_(argc), argv_(argv), daemon_client_(std::move(daemon_client)) {
+TUIApplication::TUIApplication(std::shared_ptr<ipc::DaemonClient> daemon_client)
+    : daemon_client_(std::move(daemon_client)) {
 
     // Load addresses from config file first
     core::ConfigManager config_manager;
@@ -73,108 +72,65 @@ TUIApplication::~TUIApplication() {
 void TUIApplication::Run() {
     spdlog::info("Starting TUI application");
 
-    running_.store(true);
-
-    // Start background refresh thread
-    refresh_thread_ = std::thread(&TUIApplication::RefreshLoop, this);
-
-    // Create screen and store reference
     auto screen = ScreenInteractive::Fullscreen();
     screen_ = &screen;
+    running_ = true;
+    node_thread_ = std::thread(&TUIApplication::NodeLoop, this);
 
-    // Create main UI
-    auto ui = CreateUI();
+    screen.Loop(CreateUI());
 
-    // Run the event loop
-    screen.Loop(ui);
-
+    Stop();
     screen_ = nullptr;
-    running_.store(false);
-
-    if (refresh_thread_.joinable()) {
-        refresh_thread_.join();
-    }
-
     spdlog::info("TUI application stopped");
 }
 
 void TUIApplication::Stop() {
-    running_.store(false);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        running_ = false;
+    }
+    asked_or_over_.notify_all();
+    if (node_thread_.joinable()) node_thread_.join();
 }
 
-void TUIApplication::RefreshLoop() {
+void TUIApplication::OnScreen(std::function<void()> change) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!running_) return;  // the screen is closing
+    screen_->Post(std::move(change));
+    screen_->Post(Event::Custom);  // and draws anew
+}
+
+void TUIApplication::Say(bool good, const std::string& words) {
+    OnScreen([this, good, words] {
+        status_message_ = good ? words : "";
+        error_message_ = good ? "" : words;
+    });
+}
+
+void TUIApplication::Ask(std::function<void()> task) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        asked_.push_back(std::move(task));
+    }
+    asked_or_over_.notify_all();
+}
+
+void TUIApplication::NodeLoop() {
     // A daemon that is not there yet is found later: the client keeps trying
     if (daemon_client_) daemon_client_->Connect(daemon_address_);
-    while (running_.load()) {
-        RefreshMetrics();
-        RefreshJobs();
-        RefreshLogs();
-
-        // Trigger screen refresh if available
-        if (screen_) {
-            screen_->Post(Event::Custom);
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (running_) {
+        while (!asked_.empty()) {
+            const auto task = std::move(asked_.front());
+            asked_.pop_front();
+            lock.unlock();
+            task();
+            lock.lock();
         }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    }
-}
-
-void TUIApplication::RefreshMetrics() {
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        ipc::DaemonStatus status;
-        const bool answered = daemon_client_->GetStatus(status);
-        if (screen_) screen_->Post([this, node = status.node] { node_status_ = node; });
-        if (answered) {
-            cpu_usage_ = status.metrics.cpu_usage;
-            gpu_usage_ = status.metrics.gpu_usage;
-            ram_usage_ = status.metrics.ram_usage;
-            vram_usage_ = status.metrics.vram_usage;
-            connected_ = status.connected_to_central;
-            node_id_ = status.node_id;
-            ram_used_gb_ = static_cast<float>(status.metrics.ram_used) / (1024.0f * 1024.0f * 1024.0f);
-            ram_total_gb_ = static_cast<float>(status.metrics.ram_total) / (1024.0f * 1024.0f * 1024.0f);
-
-            // Single GPU info from status
-            if (status.gpu_count > 0) {
-                devices_.clear();
-                DeviceMetrics dm;
-                dm.id = 0;
-                dm.name = status.gpu_name;
-                dm.utilization = status.metrics.gpu_usage;
-                dm.vram_used = status.metrics.vram_used;
-                dm.vram_total = status.metrics.vram_total;
-                devices_.push_back(dm);
-            }
-        }
-    } else {
-        // Single-process mode fallback
-        auto& backend = core::BackendManager::Instance();
-        if (auto* metrics = backend.GetMetricsCollector()) {
-            auto m = metrics->GetCurrentMetrics();
-            cpu_usage_ = m.cpu_usage;
-            gpu_usage_ = m.gpu_usage;
-            ram_usage_ = m.ram_usage;
-            vram_usage_ = m.vram_usage;
-        }
-    }
-}
-
-void TUIApplication::RefreshJobs() {
-    jobs_.clear();
-    std::vector<core::NodeJob> daemon_jobs;
-    if (!daemon_client_ || !daemon_client_->IsConnected() || !daemon_client_->ListJobs(daemon_jobs)) return;
-    for (const auto& j : daemon_jobs) {
-        TUIJobInfo job;
-        job.id = j.id;
-        job.type = "training";
-        job.status = core::JobPhaseName(j.phase);
-        job.progress = static_cast<float>(j.progress);
-        job.current_epoch = j.last.epoch;
-        job.total_epochs = j.epochs;
-        job.loss = j.last.loss;
-        job.accuracy = j.last.accuracy;
-        job.device = j.device;
-        jobs_.push_back(job);
+        lock.unlock();
+        Refresh();
+        lock.lock();
+        asked_or_over_.wait_for(lock, std::chrono::milliseconds(500), [this] { return !running_ || !asked_.empty(); });
     }
 }
 
@@ -186,31 +142,65 @@ static const char* ShownLevel(const std::string& level) {
     return "INFO";
 }
 
-void TUIApplication::RefreshLogs() {
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        std::vector<ipc::LogEntry> daemon_logs;
-        if (daemon_client_->GetLogs(daemon_logs, 100)) {
-            logs_.clear();
-            for (const auto& log : daemon_logs) {
-                // Convert timestamp to readable format
-                auto time = std::chrono::system_clock::from_time_t(log.timestamp);
-                auto time_t = std::chrono::system_clock::to_time_t(time);
-                std::ostringstream ss;
-                ss << std::put_time(std::localtime(&time_t), "%H:%M:%S");
-
-                LogEntry entry;
-                entry.timestamp = ss.str();
-                entry.level = ShownLevel(log.level);
-                entry.message = log.message;
-                logs_.push_back(entry);
-
-                // Keep only MAX_LOGS entries
-                while (logs_.size() > MAX_LOGS) {
-                    logs_.pop_front();
-                }
-            }
+void TUIApplication::Refresh() {
+    Shown now;
+    ipc::DaemonStatus status;
+    if (daemon_client_ && daemon_client_->IsConnected() && daemon_client_->GetStatus(status)) {
+        now.cpu_usage = status.metrics.cpu_usage;
+        now.gpu_usage = status.metrics.gpu_usage;
+        now.ram_usage = status.metrics.ram_usage;
+        now.vram_usage = status.metrics.vram_usage;
+        now.node_answers = true;
+        now.connected = status.connected_to_central;
+        now.central_server = status.central_server;
+        now.node_status = status.node;
+        now.node_id = status.node_id;
+        if (status.gpu_count > 0) {
+            DeviceMetrics device;
+            device.name = status.gpu_name;
+            device.utilization = status.metrics.gpu_usage;
+            device.vram_used = status.metrics.vram_used;
+            device.vram_total = status.metrics.vram_total;
+            now.devices.push_back(device);
         }
+
+        std::vector<core::NodeJob> jobs;
+        daemon_client_->ListJobs(jobs);
+        for (const auto& j : jobs) {
+            TUIJobInfo job;
+            job.id = j.id;
+            job.type = "training";
+            job.status = core::JobPhaseName(j.phase);
+            job.progress = static_cast<float>(j.progress);
+            job.current_epoch = j.last.epoch;
+            job.total_epochs = j.epochs;
+            job.loss = j.last.loss;
+            job.accuracy = j.last.accuracy;
+            job.device = j.device;
+            now.jobs.push_back(job);
+        }
+
+        std::vector<ipc::LogEntry> logs;
+        daemon_client_->GetLogs(logs, 100);
+        for (const auto& log : logs) {
+            const auto time = static_cast<std::time_t>(log.timestamp);
+            std::ostringstream ss;
+            ss << std::put_time(std::localtime(&time), "%H:%M:%S");
+            now.logs.push_back({log.timestamp, ss.str(), ShownLevel(log.level), log.message});
+        }
+    } else if (auto* metrics = core::BackendManager::Instance().GetMetricsCollector()) {
+        const auto m = metrics->GetCurrentMetrics();  // this machine's, while no node answers
+        now.cpu_usage = m.cpu_usage;
+        now.gpu_usage = m.gpu_usage;
+        now.ram_usage = m.ram_usage;
+        now.vram_usage = m.vram_usage;
     }
+
+    OnScreen([this, now = std::move(now)]() mutable {
+        std::erase_if(now.logs, [this](const LogEntry& log) { return log.at <= cleared_at_; });
+        shown_ = std::move(now);
+        selected_job_ = std::clamp(selected_job_, 0, std::max(0, static_cast<int>(shown_.jobs.size()) - 1));
+    });
 }
 
 // ============================================================================
@@ -218,57 +208,41 @@ void TUIApplication::RefreshLogs() {
 // ============================================================================
 
 void TUIApplication::CancelSelectedJob() {
-    if (selected_job_ >= static_cast<int>(jobs_.size())) {
+    if (selected_job_ >= static_cast<int>(shown_.jobs.size())) {
         error_message_ = "No job selected";
         return;
     }
-
-    const auto& job = jobs_[selected_job_];
-    if (daemon_client_ && daemon_client_->IsConnected()) {
+    Ask([this, id = shown_.jobs[selected_job_].id] {
         std::string error;
-        if (daemon_client_->CancelJob(job.id, error)) {
-            status_message_ = "Job " + job.id.substr(0, 8) + " cancelled";
-            RefreshJobs();
-        } else {
-            error_message_ = error.empty() ? "Failed to cancel job" : error;
-        }
-    } else {
-        error_message_ = "Daemon not connected";
-    }
+        const bool stopped = daemon_client_ && daemon_client_->CancelJob(id, error);
+        Say(stopped, stopped         ? "Job " + id.substr(0, 8) + " is stopped"
+                     : error.empty() ? "The node did not stop the job"
+                                     : error);
+    });
 }
 
 void TUIApplication::TestConnection() {
-    if (daemon_client_ && daemon_client_->IsConnected()) {
+    Ask([this] {
         ipc::DaemonStatus status;
-        if (daemon_client_->GetStatus(status)) {
-            status_message_ = "Connection test successful - Node: " + status.node_id;
-            connected_ = status.connected_to_central;
-        } else {
-            error_message_ = "Connection test failed";
-        }
-    } else {
-        error_message_ = "Daemon not connected";
-    }
+        const bool answers = daemon_client_ && daemon_client_->IsConnected() && daemon_client_->GetStatus(status);
+        Say(answers, answers ? "The node answers: " + status.node_id : "No node answers at " + daemon_address_);
+    });
 }
 
 void TUIApplication::ClearLogs() {
-    logs_.clear();
+    cleared_at_ = static_cast<std::int64_t>(std::time(nullptr));
+    shown_.logs.clear();
     status_message_ = "Logs cleared";
 }
 
 void TUIApplication::Reconnect() {
-    if (daemon_client_) {
+    status_message_ = "Connecting to " + daemon_address_ + "...";
+    Ask([this] {
+        if (!daemon_client_) return;
         daemon_client_->Disconnect();
-        if (daemon_client_->Connect(daemon_address_)) {
-            status_message_ = "Reconnected to daemon";
-            RefreshMetrics();
-            RefreshJobs();
-        } else {
-            error_message_ = "Failed to reconnect to " + daemon_address_;
-        }
-    } else {
-        error_message_ = "No daemon client configured";
-    }
+        const bool connected = daemon_client_->Connect(daemon_address_);
+        Say(connected, connected ? "Connected to the node" : "No node answers at " + daemon_address_);
+    });
 }
 
 Component TUIApplication::CreateUI() {
@@ -302,9 +276,9 @@ Component TUIApplication::CreateUI() {
             hbox({
                 text(" CyxWiz Server Node ") | bold | color(Color::Cyan) | bgcolor(Color::Blue),
                 filler(),
-                text(" " + node_id_ + " ") | dim,
-                text(" " + (node_status_.title.empty() ? "Node not running" : node_status_.title) + " ") |
-                    (connected_ ? color(Color::Green) : color(Color::Yellow)),
+                text(" " + shown_.node_id + " ") | dim,
+                text(" " + (shown_.node_status.title.empty() ? "Node not running" : shown_.node_status.title) + " ") |
+                    (shown_.connected ? color(Color::Green) : color(Color::Yellow)),
                 text(" " + GetCurrentTime() + " "),
             }) | bgcolor(Color::GrayDark),
 
@@ -359,11 +333,11 @@ Component TUIApplication::CreateStatusBar() {
             text("[R]efresh") | dim,
             filler(),
             text(" CPU: ") | dim,
-            text(std::to_string(static_cast<int>(cpu_usage_ * 100)) + "%") |
-                (cpu_usage_ > 0.8f ? color(Color::Red) : color(Color::Green)),
+            text(std::to_string(static_cast<int>(shown_.cpu_usage * 100)) + "%") |
+                (shown_.cpu_usage > 0.8f ? color(Color::Red) : color(Color::Green)),
             text(" | GPU: ") | dim,
-            text(std::to_string(static_cast<int>(gpu_usage_ * 100)) + "%") |
-                (gpu_usage_ > 0.8f ? color(Color::Red) : color(Color::Green)),
+            text(std::to_string(static_cast<int>(shown_.gpu_usage * 100)) + "%") |
+                (shown_.gpu_usage > 0.8f ? color(Color::Red) : color(Color::Green)),
             text(" "),
         }) | bgcolor(Color::GrayDark);
     });
@@ -402,14 +376,14 @@ Element TUIApplication::RenderResourceGauges() {
         text(" System Resources ") | bold | center,
         separator(),
         hbox({
-            make_gauge("CPU", cpu_usage_, Color::Blue) | flex,
+            make_gauge("CPU", shown_.cpu_usage, Color::Blue) | flex,
             separator(),
-            make_gauge("GPU", gpu_usage_, Color::Green) | flex,
+            make_gauge("GPU", shown_.gpu_usage, Color::Green) | flex,
         }),
         hbox({
-            make_gauge("RAM", ram_usage_, Color::Yellow) | flex,
+            make_gauge("RAM", shown_.ram_usage, Color::Yellow) | flex,
             separator(),
-            make_gauge("VRAM", vram_usage_, Color::Magenta) | flex,
+            make_gauge("VRAM", shown_.vram_usage, Color::Magenta) | flex,
         }),
     });
 }
@@ -419,17 +393,17 @@ Element TUIApplication::RenderDeviceList() {
     rows.push_back(text(" GPU Devices ") | bold | center);
     rows.push_back(separator());
 
-    if (devices_.empty()) {
+    if (shown_.devices.empty()) {
         // Show placeholder if no device data
         rows.push_back(hbox({
             text(" 0: ") | bold,
             text("GPU") | flex,
             text(" ") | size(WIDTH, EQUAL, 8),
-            gauge(gpu_usage_) | size(WIDTH, EQUAL, 20),
-            text(" " + std::to_string(static_cast<int>(gpu_usage_ * 100)) + "%"),
+            gauge(shown_.gpu_usage) | size(WIDTH, EQUAL, 20),
+            text(" " + std::to_string(static_cast<int>(shown_.gpu_usage * 100)) + "%"),
         }));
     } else {
-        for (const auto& dev : devices_) {
+        for (const auto& dev : shown_.devices) {
             Color status_color = dev.in_use ? Color::Yellow : Color::Green;
             std::string status = dev.in_use ? "BUSY" : "IDLE";
 
@@ -450,11 +424,11 @@ Element TUIApplication::RenderActiveJobs() {
     Elements rows;
     rows.push_back(hbox({
         text(" Active Jobs ") | bold,
-        text("(" + std::to_string(jobs_.size()) + ")") | dim,
+        text("(" + std::to_string(shown_.jobs.size()) + ")") | dim,
     }));
     rows.push_back(separator());
 
-    if (jobs_.empty()) {
+    if (shown_.jobs.empty()) {
         rows.push_back(text("  No active jobs") | dim | center);
     } else {
         // Header
@@ -466,8 +440,8 @@ Element TUIApplication::RenderActiveJobs() {
             text("Loss") | bold | size(WIDTH, EQUAL, 10),
         }));
 
-        for (size_t i = 0; i < std::min(jobs_.size(), size_t(5)); i++) {
-            const auto& job = jobs_[i];
+        for (size_t i = 0; i < std::min(shown_.jobs.size(), size_t(5)); i++) {
+            const auto& job = shown_.jobs[i];
             rows.push_back(hbox({
                 text(job.id.substr(0, 10)) | size(WIDTH, EQUAL, 12),
                 text(job.type) | size(WIDTH, EQUAL, 10),
@@ -488,7 +462,7 @@ Element TUIApplication::RenderActiveJobs() {
 Component TUIApplication::CreateJobsView() {
     // Action buttons
     auto cancel_button = Button(" Cancel Job ", [this] { CancelSelectedJob(); });
-    auto refresh_button = Button(" Refresh ", [this] { RefreshJobs(); });
+    auto refresh_button = Button(" Refresh ", [this] { Ask([] {}); });
 
     auto button_container = Container::Horizontal({
         cancel_button,
@@ -518,7 +492,7 @@ Component TUIApplication::CreateJobsView() {
 }
 
 Element TUIApplication::RenderJobsList() {
-    if (jobs_.empty()) {
+    if (shown_.jobs.empty()) {
         return vbox({
             filler(),
             text("No jobs running") | center | dim,
@@ -541,8 +515,8 @@ Element TUIApplication::RenderJobsList() {
     }));
     rows.push_back(separator());
 
-    for (size_t i = 0; i < jobs_.size(); i++) {
-        const auto& job = jobs_[i];
+    for (size_t i = 0; i < shown_.jobs.size(); i++) {
+        const auto& job = shown_.jobs[i];
         bool selected = (static_cast<int>(i) == selected_job_);
 
         Color status_color = Color::Yellow;
@@ -571,11 +545,11 @@ Element TUIApplication::RenderJobsList() {
 }
 
 Element TUIApplication::RenderJobDetails() {
-    if (jobs_.empty() || selected_job_ >= static_cast<int>(jobs_.size())) {
+    if (shown_.jobs.empty() || selected_job_ >= static_cast<int>(shown_.jobs.size())) {
         return text(" Select a job to view details ") | dim | center;
     }
 
-    const auto& job = jobs_[selected_job_];
+    const auto& job = shown_.jobs[selected_job_];
     return vbox({
         text(" Job Details ") | bold,
         hbox({
@@ -612,10 +586,8 @@ Component TUIApplication::CreateSettingsView() {
     });
 
     return Renderer(container, [=, this] {
-        std::string conn_status = (daemon_client_ && daemon_client_->IsConnected())
-            ? "Connected" : "Disconnected";
-        Color status_color = (daemon_client_ && daemon_client_->IsConnected())
-            ? Color::Green : Color::Red;
+        const std::string conn_status = shown_.node_answers ? "Connected" : "Disconnected";
+        const Color status_color = shown_.node_answers ? Color::Green : Color::Red;
 
         return vbox({
             text(" Settings ") | bold | center,
@@ -637,7 +609,7 @@ Component TUIApplication::CreateSettingsView() {
 
             // Node Configuration (read-only)
             vbox({
-                text(" Node Configuration ") | bold,
+                text(" Node Configuration (this machine's settings file) ") | bold,
                 separator(),
                 hbox({
                     text("Node Name: ") | size(WIDTH, EQUAL, 20),
@@ -645,7 +617,7 @@ Component TUIApplication::CreateSettingsView() {
                 }),
                 hbox({
                     text("Node ID: ") | size(WIDTH, EQUAL, 20),
-                    text(node_id_.empty() ? "(not assigned)" : node_id_) | dim,
+                    text(shown_.node_id.empty() ? "(not assigned)" : shown_.node_id) | dim,
                 }),
                 hbox({
                     text("Max Jobs: ") | size(WIDTH, EQUAL, 20),
@@ -659,15 +631,15 @@ Component TUIApplication::CreateSettingsView() {
                 separator(),
                 hbox({
                     text("Server Address: ") | size(WIDTH, EQUAL, 20),
-                    text(central_server_address_) | color(Color::Cyan),
+                    text(shown_.central_server.empty() ? central_server_address_ : shown_.central_server) | color(Color::Cyan),
                 }),
                 hbox({
                     text("Status: ") | size(WIDTH, EQUAL, 20),
-                    text(connected_ ? "Connected" : "Not connected") |
-                        (connected_ ? color(Color::Green) : color(Color::Yellow)),
+                    text(shown_.connected ? "Connected" : "Not connected") |
+                        (shown_.connected ? color(Color::Green) : color(Color::Yellow)),
                 }),
-                paragraph(node_status_.text),
-                paragraph(node_status_.next_step),
+                paragraph(shown_.node_status.text),
+                paragraph(shown_.node_status.next_step),
             }) | border,
 
             // Action Buttons
@@ -698,7 +670,7 @@ Component TUIApplication::CreateSettingsView() {
 Component TUIApplication::CreateLogsView() {
     // Use only Buttons - no Dropdown (it crashes on Windows terminals)
     auto clear_button = Button(" Clear Logs ", [this] { ClearLogs(); });
-    auto refresh_button = Button(" Refresh ", [this] { RefreshLogs(); });
+    auto refresh_button = Button(" Refresh ", [this] { Ask([] {}); });
 
     // Filter cycle button instead of dropdown
     auto filter_button = Button(" Filter: All ", [this] {
@@ -718,7 +690,7 @@ Component TUIApplication::CreateLogsView() {
         std::string filter_names[] = {"All", "Error", "Warn", "Info", "Debug"};
         std::string current_filter = filter_names[log_level_filter_];
 
-        if (logs_.empty()) {
+        if (shown_.logs.empty()) {
             log_lines.push_back(filler());
             log_lines.push_back(text("No logs available") | center | dim);
             log_lines.push_back(text("Logs will appear here as events occur") | center | dim);
@@ -735,7 +707,7 @@ Component TUIApplication::CreateLogsView() {
             }
 
             int shown_count = 0;
-            for (const auto& log : logs_) {
+            for (const auto& log : shown_.logs) {
                 // Apply filter
                 if (!filter_level.empty() && log.level != filter_level) {
                     continue;
@@ -773,7 +745,7 @@ Component TUIApplication::CreateLogsView() {
                 text(" "),
                 refresh_button->Render() | color(Color::Blue),
                 filler(),
-                text("Total: " + std::to_string(logs_.size()) + " entries") | dim,
+                text("Total: " + std::to_string(shown_.logs.size()) + " entries") | dim,
             }),
             // Status/Error messages
             (!status_message_.empty() ? text(" " + status_message_ + " ") | color(Color::Green) | center : text("")),
@@ -786,6 +758,8 @@ Component TUIApplication::CreateLogsView() {
 // ============================================================================
 
 bool TUIApplication::HandleGlobalInput(Event event) {
+    if (event == Event::Custom) return false;  // new data, not a key
+
     // Clear messages on any input
     if (!status_message_.empty() || !error_message_.empty()) {
         status_message_.clear();
@@ -794,8 +768,11 @@ bool TUIApplication::HandleGlobalInput(Event event) {
 
     // Quit
     if (event == Event::Character('q') || event == Event::Character('Q')) {
-        running_.store(false);
-        if (screen_) screen_->Exit();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            running_ = false;  // from here on nothing more is posted
+        }
+        screen_->Exit();
         return true;
     }
 
@@ -812,7 +789,7 @@ bool TUIApplication::HandleGlobalInput(Event event) {
             return true;
         }
         if (event == Event::ArrowDown) {
-            if (current_view_ == 1 && selected_job_ < static_cast<int>(jobs_.size()) - 1) selected_job_++;
+            if (current_view_ == 1 && selected_job_ < static_cast<int>(shown_.jobs.size()) - 1) selected_job_++;
             return true;
         }
     }
@@ -842,10 +819,7 @@ bool TUIApplication::HandleGlobalInput(Event event) {
 
     // Refresh
     if (event == Event::Character('r') || event == Event::Character('R')) {
-        RefreshMetrics();
-        RefreshJobs();
-        RefreshLogs();
-        status_message_ = "Data refreshed";
+        Ask([] {});  // the loop refreshes after each task
         return true;
     }
 
