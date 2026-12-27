@@ -39,6 +39,8 @@ struct NodeAnswers {
         None,     // none runs
     };
     Node node = Node::Asked;
+    bool startable = true;    // it is this machine's, so that the window can start it
+    bool restarting = false;  // the window asked for it, and it is not back yet
     std::int64_t answered_at = 0;  // the last time
     cyxwiz::daemon::GetStatusResponse status;
     std::optional<cyxwiz::daemon::GetDevicesResponse> devices;  // empty: not known yet
@@ -72,6 +74,7 @@ struct JobNow {
         float loss = 0.0f;
         float height = 0.0f;  // of the highest: 0 to 1
     };
+    std::string id;
     std::string name;
     std::string state;      // "epoch 7 of 20", "loading its data"
     float fraction = 0.0f;
@@ -94,9 +97,13 @@ struct MachineUse {
 };
 
 struct EndedJob {
+    std::string id;
     std::string name, device, when, took, result;
     WindowTone tone = WindowTone::Good;
 };
+// One job of the page of all jobs, as the overview shows it
+JobNow ShowJob(const NodeJob& job, std::int64_t reserved_until, std::int64_t now);
+EndedJob ShowEndedJob(const NodeJob& job, std::int64_t now);
 
 struct NodeWindow {
     bool runs = false;        // a node answers, or did a moment ago
@@ -124,6 +131,7 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now);
 // ---- The sign-in card. The node signs itself in; the window only asks it to.
 
 struct SignInNow {
+    bool password_allowed = true;  // a password goes to a node on this machine only
     bool with_password = false;  // email and password instead of a code
     bool asked = false;          // the node, and it has not answered
     std::string address, code;   // where to enter it; empty: there is none
@@ -141,9 +149,13 @@ struct SignInView {
     bool shows_fields = false;
     std::string button;        // "Sign in", "Signing in..."
     bool button_enabled = true;
-    std::string other_way;     // the link that goes from one way to the other
+    std::string other_way;     // the link that goes from one way to the other; empty: there is one way
     std::string server;        // "cloud.example.com"
 };
+
+// The page comes from the accounts service. The system opens a program's name as
+// willingly as an address, so only an address of the web is opened.
+bool OpensInBrowser(const std::string& address);
 
 // `filled`: both fields have something in them
 SignInView ShowSignIn(const NodeAnswers& answers, const SignInNow& sign_in, bool filled, std::int64_t now);

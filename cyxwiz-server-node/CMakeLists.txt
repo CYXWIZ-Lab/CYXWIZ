@@ -640,6 +640,25 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_node_window_presentation PRIVATE cxx_std_20)
     add_test(NAME test_node_window_presentation COMMAND test_node_window_presentation)
 
+    # How the window asks its node, against a node that answers what the test says
+    add_executable(test_node_watch
+        tests/test_node_watch.cpp
+        src/core/node_jobs.cpp
+        src/core/node_status.cpp
+        src/core/node_window_presentation.cpp
+        src/core/node_words.cpp
+        src/ipc/job_messages.cpp
+        src/ipc/node_watch.cpp
+    )
+    target_include_directories(test_node_watch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_watch PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
+        nlohmann_json::nlohmann_json spdlog::spdlog Threads::Threads Catch2::Catch2 Catch2::Catch2WithMain)
+    if(WIN32)
+        target_compile_definitions(test_node_watch PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
+    endif()
+    target_compile_features(test_node_watch PRIVATE cxx_std_20)
+    add_test(NAME test_node_watch COMMAND test_node_watch)
+
     # The commands against a node that answers what the test says
     add_executable(test_node_commands tests/test_node_commands.cpp ${NODE_COMMAND_SOURCES})
     target_include_directories(test_node_commands PRIVATE

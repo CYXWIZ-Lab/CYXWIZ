@@ -165,28 +165,6 @@ std::vector<JobNow::Point> Curve(const NodeJob& job) {
     return curve;
 }
 
-JobNow ShowJob(const NodeJob& job, std::int64_t reserved_until, std::int64_t now) {
-    JobNow shown;
-    shown.name = JobName(job);
-    shown.fraction = std::clamp(static_cast<float>(job.progress), 0.0f, 1.0f);
-    const bool counts = Runs(job.phase) && job.epochs > 0;
-    shown.state = counts ? EpochWords(job) : JobPhaseName(job.phase);
-    if (counts && job.phase == JobPhase::Paused) shown.state = "paused, " + shown.state;
-    if (const auto left = TimeLeft(job, now); left > 0) shown.facts.push_back({"Time left", "about " + Took(left)});
-    if (!job.device.empty()) shown.facts.push_back({"Runs on", job.device});
-    if (std::isfinite(job.last.validation_accuracy)) {
-        shown.facts.push_back({"Validation accuracy", Text("%.1f%%", job.last.validation_accuracy * 100.0)});
-    } else if (std::isfinite(job.last.validation_loss)) {
-        shown.facts.push_back({"Validation loss", LossText(job.last.validation_loss)});
-    }
-    if (reserved_until > now) {
-        shown.facts.push_back({"Reservation ends", ClockTime(reserved_until, now) + ", in " + Took(reserved_until - now)});
-    }
-    if (Runs(job.phase) && job.last.epoch > 0 && std::isfinite(job.last.loss)) shown.loss = LossText(job.last.loss);
-    shown.curve = Curve(job);
-    return shown;
-}
-
 std::vector<MachineUse> Use(const pb::GetStatusResponse& status) {
     std::vector<MachineUse> use;
     if (!status.has_metrics()) return use;
@@ -215,6 +193,37 @@ std::string LateWords(const NodeAnswers& answers, std::int64_t now) {
 
 }  // namespace
 
+JobNow ShowJob(const NodeJob& job, std::int64_t reserved_until, std::int64_t now) {
+    JobNow shown;
+    shown.id = job.id;
+    shown.name = JobName(job);
+    shown.fraction = std::clamp(static_cast<float>(job.progress), 0.0f, 1.0f);
+    const bool counts = Runs(job.phase) && job.epochs > 0;
+    shown.state = counts ? EpochWords(job) : JobPhaseName(job.phase);
+    if (counts && job.phase == JobPhase::Paused) shown.state = "paused, " + shown.state;
+    if (const auto left = TimeLeft(job, now); left > 0) shown.facts.push_back({"Time left", "about " + Took(left)});
+    if (!job.device.empty()) shown.facts.push_back({"Runs on", job.device});
+    if (std::isfinite(job.last.validation_accuracy)) {
+        shown.facts.push_back({"Validation accuracy", Text("%.1f%%", job.last.validation_accuracy * 100.0)});
+    } else if (std::isfinite(job.last.validation_loss)) {
+        shown.facts.push_back({"Validation loss", LossText(job.last.validation_loss)});
+    }
+    if (reserved_until > now) {
+        shown.facts.push_back({"Reservation ends", ClockTime(reserved_until, now) + ", in " + Took(reserved_until - now)});
+    }
+    if (Runs(job.phase) && job.last.epoch > 0 && std::isfinite(job.last.loss)) shown.loss = LossText(job.last.loss);
+    shown.curve = Curve(job);
+    return shown;
+}
+
+EndedJob ShowEndedJob(const NodeJob& job, std::int64_t now) {
+    return {job.id, JobName(job), job.device, When(job.received_at, now),
+            job.started_at > 0 && job.ended_at > 0 ? Took(job.ended_at - job.started_at) : "-", Outcome(job),
+            job.phase == JobPhase::Finished  ? WindowTone::Good
+            : job.phase == JobPhase::Stopped ? WindowTone::Caution
+                                             : WindowTone::Bad};
+}
+
 NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     NodeWindow window;
     const auto finish = [&] {
@@ -229,6 +238,17 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
         return window;
     };
     const bool never_answered = answers.answered_at == 0;
+    if (answers.restarting) {
+        window.title = "The node starts again";
+        window.text = "This takes some seconds. It goes online by itself.";
+        return finish();
+    }
+    if (answers.node == NodeAnswers::Node::None && !answers.startable) {
+        window.title = "The node does not answer";
+        window.text = "This window looks at a node on another computer, or at another port than this machine's settings say. "
+                      "Start the node there.";
+        return finish();
+    }
     if (answers.node == NodeAnswers::Node::None) {
         window.title = "The node is not running";
         window.text = "The node works in the background: it lends this machine and trains the jobs. While it is not running, "
@@ -266,12 +286,7 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
         if (!HasEnded(job.phase)) {
             window.jobs.push_back(ShowJob(job, node.reserved_until, now));
         } else if (window.ended.size() < kEndedJobs) {
-            window.ended.push_back({JobName(job), job.device, When(job.received_at, now),
-                                    job.started_at > 0 && job.ended_at > 0 ? Took(job.ended_at - job.started_at) : "-",
-                                    Outcome(job),
-                                    job.phase == JobPhase::Finished  ? WindowTone::Good
-                                    : job.phase == JobPhase::Stopped ? WindowTone::Caution
-                                                                     : WindowTone::Bad});
+            window.ended.push_back(ShowEndedJob(job, now));
         }
     }
     window.jobs_known = answers.jobs.has_value();
@@ -298,6 +313,10 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     return finish();
 }
 
+bool OpensInBrowser(const std::string& address) {
+    return address.starts_with("https://") || address.starts_with("http://");
+}
+
 SignInView ShowSignIn(const NodeAnswers& answers, const SignInNow& sign_in, bool filled, std::int64_t now) {
     SignInView card;
     card.title = "Sign in to lend this machine";
@@ -318,7 +337,9 @@ SignInView ShowSignIn(const NodeAnswers& answers, const SignInNow& sign_in, bool
     card.shows_fields = sign_in.with_password;
     card.button = sign_in.asked ? "Signing in..." : "Sign in";
     card.button_enabled = !sign_in.asked && (!sign_in.with_password || filled);
-    card.other_way = sign_in.with_password ? "Sign in with a code instead" : "Use email and password instead";
+    if (sign_in.password_allowed) {
+        card.other_way = sign_in.with_password ? "Sign in with a code instead" : "Use email and password instead";
+    }
     return card;
 }
 

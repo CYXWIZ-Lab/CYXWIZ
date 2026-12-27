@@ -460,11 +460,30 @@ TEST_CASE("No node runs", "[window]") {
     REQUIRE(window.notices.size() == 1);
     CHECK(window.notices[0].text == "The node has no settings file yet.");
 
+    // One that this window cannot start
+    answers = {};
+    answers.node = NodeAnswers::Node::None;
+    answers.startable = false;
+    window = ShowNode(answers, kNow);
+    CHECK(window.title == "The node does not answer");
+    CHECK(window.actions.empty());
+
     // One that went away while the window was open: nothing old stays
     auto gone = Laptop(Working());
     gone.node = NodeAnswers::Node::None;
     CHECK(ShowNode(gone, kNow).title == "The node is not running");
     CHECK(ShowNode(gone, kNow).ended.empty());
+}
+
+TEST_CASE("A restart that the window asked for is no node that went away", "[window]") {
+    auto answers = Laptop(Working());
+    answers.restarting = true;  // it still answers, on its way out
+    CHECK(ShowNode(answers, kNow).title == "The node starts again");
+    answers.node = NodeAnswers::Node::None;
+    const auto window = ShowNode(answers, kNow);
+    CHECK(window.title == "The node starts again");
+    CHECK(window.actions.empty());
+    CHECK_FALSE(window.runs);
 }
 
 TEST_CASE("A slow node keeps what it said, with its time", "[window]") {
@@ -512,7 +531,7 @@ TEST_CASE("Signed out", "[window]") {
     CHECK(card.button == "Signing in...");
     CHECK_FALSE(card.button_enabled);
 
-    sign_in = {false, false, "https://example.test/activate", "BCDF-GHJK", kNow + 560, ""};
+    sign_in = {true, false, false, "https://example.test/activate", "BCDF-GHJK", kNow + 560, ""};
     card = ShowSignIn(answers, sign_in, false, kNow);
     CHECK(card.shows_code);
     CHECK(Says(card.code_time, "valid for 9 minutes"));
@@ -533,6 +552,11 @@ TEST_CASE("Signed out", "[window]") {
     CHECK_FALSE(card.button_enabled);
     CHECK(ShowSignIn(answers, sign_in, true, kNow).button_enabled);
     CHECK(card.other_way == "Sign in with a code instead");
+
+    // The way to another computer's node is not encrypted
+    sign_in = {};
+    sign_in.password_allowed = false;
+    CHECK(ShowSignIn(answers, sign_in, false, kNow).other_way.empty());
 }
 
 TEST_CASE("A sign-in that ended says why", "[window]") {
@@ -571,6 +595,15 @@ TEST_CASE("Numbers and times read as a person writes them", "[words]") {
     CHECK(CodeTime(600) == "10 minutes");
     CHECK(CodeTime(80) == "1 minute");
     CHECK(CodeTime(-5) == "1 minute");
+}
+
+TEST_CASE("Only an address of the web is opened in the browser", "[node_window]") {
+    CHECK(OpensInBrowser("https://cloud.example.com/activate"));
+    CHECK(OpensInBrowser("http://localhost:8000/activate"));
+    for (const char* other : {"", "cloud.example.com/activate", "C:\\Windows\\notepad.exe", "file:///etc/passwd", "ms-settings:"}) {
+        CAPTURE(other);
+        CHECK_FALSE(OpensInBrowser(other));
+    }
 }
 
 TEST_CASE("What is known of the server reads the same everywhere", "[words]") {

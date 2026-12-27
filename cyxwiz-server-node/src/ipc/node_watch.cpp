@@ -1,0 +1,396 @@
+#include "ipc/node_watch.h"
+
+#include "core/grpc_listen.h"
+#include "ipc/job_messages.h"
+
+#include <algorithm>
+#include <ctime>
+#include <stdexcept>
+#include <utility>
+
+namespace cyxwiz::servernode::ipc {
+
+namespace pb = cyxwiz::daemon;
+using core::NodeAction;
+using core::NodeAnswers;
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr auto kStatusLimit = 3s;
+constexpr auto kListLimit = 5s;
+// A slow disk and a first look for the devices take their time
+constexpr auto kStartLimit = 120s;
+// The newest that the overview can show: whatever runs, and the last ones that ended
+constexpr int kJobs = 20;
+
+// A node that starts is found soon, not after a minute
+grpc::ChannelArguments QuickToReconnect() {
+    grpc::ChannelArguments arguments;
+    arguments.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 500);
+    arguments.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 500);
+    arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 2000);
+    return arguments;
+}
+
+template <typename Response>
+std::string Refusal(const grpc::Status& status, const Response& response) {
+    if (!status.ok()) return NodeWatch::WhyNot(status);
+    if (response.success()) return {};
+    return response.error_message().empty() ? "The node did not do it, and did not say why." : response.error_message();
+}
+
+}  // namespace
+
+// Reads the steps of a sign-in with a code
+struct NodeWatch::CodeQuestion final : Question, grpc::ClientReadReactor<pb::SignInWithCodeUpdate> {
+    CodeQuestion(NodeWatch& watch, int number) : watch(watch), number(number) {}
+
+    void OnReadDone(bool ok) override {
+        if (!ok) return;
+        watch.Later([&watch = watch, number = number, update = update] { watch.ReadCode(number, update); });
+        StartRead(&update);
+    }
+    void OnDone(const grpc::Status& status) override {
+        watch.Close(this, [&watch = watch, number = number, status] {
+            if (number != watch.code_number_) return;
+            watch.code_.reset();
+            if (!watch.sign_in_.asked && watch.sign_in_.code.empty()) return;  // it said its end
+            watch.sign_in_.asked = false;
+            watch.sign_in_.code.clear();
+            watch.sign_in_.problem = status.ok() ? "Not signed in." : WhyNot(status);
+        });
+    }
+
+    NodeWatch& watch;
+    const int number;
+    pb::SignInWithCodeRequest request;
+    pb::SignInWithCodeUpdate update;
+};
+
+NodeWatch::NodeWatch(Start start)
+    : start_(std::move(start)),
+      channel_(grpc::CreateCustomChannel(start_.address, grpc::InsecureChannelCredentials(), QuickToReconnect())),
+      stub_(pb::DaemonService::NewStub(channel_)) {
+    answers_.startable = start_.start_node != nullptr;
+    // The way to the node is not encrypted, so that a password only goes to this machine's
+    sign_in_.password_allowed = core::OnlyThisMachine(start_.address);
+}
+
+NodeWatch::~NodeWatch() {
+    if (starting_.joinable()) starting_.join();
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (const auto& question : open_) question->context.TryCancel();
+    closed_.wait(lock, [this] { return open_.empty(); });
+}
+
+void NodeWatch::Open(std::shared_ptr<Question> question) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    open_.push_back(std::move(question));
+}
+
+// Nothing of this class is touched after the lock: the destructor waits for it
+void NodeWatch::Close(const Question* question, std::function<void()> then) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    answered_.push_back(std::move(then));
+    std::erase_if(open_, [&](const auto& one) { return one.get() == question; });
+    if (start_.wake) start_.wake();
+    closed_.notify_all();
+}
+
+void NodeWatch::Later(std::function<void()> then) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    answered_.push_back(std::move(then));
+    if (start_.wake) start_.wake();
+}
+
+std::string NodeWatch::WhyNot(const grpc::Status& status) {
+    switch (status.error_code()) {
+        case grpc::StatusCode::OK: return {};
+        case grpc::StatusCode::UNAVAILABLE: return "The node is not running.";
+        case grpc::StatusCode::DEADLINE_EXCEEDED: return "The node did not answer in time.";
+        case grpc::StatusCode::UNIMPLEMENTED:
+            return "The node that runs here is older than this window. Restart it after the update.";
+        default: return status.error_message().empty() ? "The node could not answer." : status.error_message();
+    }
+}
+
+void NodeWatch::Update(const Needs& needs) {
+    std::vector<std::function<void()>> answered;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        answered.swap(answered_);
+    }
+    for (const auto& take_in : answered) take_in();
+
+    const auto now = Clock::now();
+    if (answers_.doing == NodeAction::StartNode && start_until_ != Clock::time_point{} && now > start_until_) {
+        End("The node was started and does not answer. Its log says why.");
+    }
+    if (answers_.restarting && now > start_until_) {
+        answers_.restarting = false;
+        End("The node was to start again and does not answer. Its log says why.");
+    }
+    if (!needs.visible) return;
+    const auto due = [&](const Due& question) { return !question.asked && now >= question.next; };
+    if (due(status_)) AskStatus();
+    if (!Runs()) return;
+    if (needs.devices && due(devices_)) AskDevices();
+    if (needs.jobs == Jobs::All && jobs_known_ == Jobs::Last) jobs_.next = {};
+    if (needs.jobs != Jobs::None && due(jobs_)) AskJobs(needs.jobs);
+}
+
+void NodeWatch::AskStatus() {
+    status_.asked = true;
+    const int number = ++status_asked_;
+    Ask(&Methods::GetStatus, pb::GetStatusRequest(), kStatusLimit,
+        [this, number](const grpc::Status& status, const pb::GetStatusResponse& response) {
+            status_ = {false, Clock::now() + 1s};
+            const auto before = answers_.node;
+            const auto state = answers_.status.node().state();
+            const int jobs = answers_.status.active_jobs();
+            if (status.ok()) {
+                // One that started again can be back before anybody missed it
+                const bool again = response.uptime_seconds() < answers_.status.uptime_seconds();
+                answers_.node = NodeAnswers::Node::Answers;
+                answers_.answered_at = std::time(nullptr);
+                answers_.status = response;
+                if (again || (before != NodeAnswers::Node::Answers && before != NodeAnswers::Node::Late)) {
+                    answers_.restarting = false;
+                    ++meetings_;
+                    answers_.refusal.clear();
+                    devices_.next = jobs_.next = {};
+                }
+                // A new state is shown with what belongs to it: the check's step, the job
+                if (response.node().state() != state || response.active_jobs() != jobs) devices_.next = jobs_.next = {};
+                if (answers_.doing == NodeAction::StartNode) answers_.doing.reset();
+            } else if (status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED &&
+                       channel_->GetState(false) == GRPC_CHANNEL_READY) {
+                answers_.node = NodeAnswers::Node::Late;
+            } else {
+                answers_.node = NodeAnswers::Node::None;
+                answers_.answered_at = 0;
+                answers_.devices.reset();
+                answers_.jobs.reset();
+                jobs_known_ = Jobs::None;
+            }
+            if (done_at_ > 0 && number >= done_at_) {
+                done_at_ = 0;
+                answers_.doing.reset();
+            }
+        });
+}
+
+void NodeWatch::AskDevices() {
+    devices_.asked = true;
+    Ask(&Methods::GetDevices, pb::GetDevicesRequest(), kListLimit,
+        [this](const grpc::Status& status, const pb::GetDevicesResponse& response) {
+            if (status.ok()) answers_.devices = response;
+            devices_ = {false, Clock::now() + (response.checking() ? 1s : 5s)};
+        });
+}
+
+void NodeWatch::AskJobs(Jobs which) {
+    jobs_.asked = true;
+    pb::ListJobsRequest request;
+    request.set_include_completed(true);
+    request.set_limit(which == Jobs::All ? 0 : kJobs);
+    Ask(&Methods::ListJobs, request, kListLimit,
+        [this, which](const grpc::Status& status, const pb::ListJobsResponse& response) {
+            jobs_ = {false, Clock::now() + (answers_.status.active_jobs() > 0 ? 1s : 3s)};
+            if (!status.ok()) return;
+            jobs_known_ = which;
+            std::vector<core::NodeJob> jobs;
+            for (const auto& job : response.jobs()) jobs.push_back(ReadJobInfo(job));
+            answers_.jobs = std::move(jobs);
+        });
+}
+
+void NodeWatch::Begin(NodeAction action) {
+    answers_.doing = action;
+    answers_.refusal.clear();
+    done_at_ = 0;
+}
+
+// The button stays as it is until the node's next status, which shows what changed
+void NodeWatch::End(std::string refusal) {
+    answers_.refusal = std::move(refusal);
+    start_until_ = {};
+    done_at_ = status_asked_ + 1;
+    if (!answers_.refusal.empty()) answers_.doing.reset();
+    AskAll();
+}
+
+void NodeWatch::Do(NodeAction action) {
+    if (answers_.doing) return;
+    const auto done = [this](const grpc::Status& status, const auto& response) {
+        // That none runs any more is what the next status says
+        End(status.error_code() == grpc::StatusCode::UNAVAILABLE ? "" : Refusal(status, response));
+    };
+    switch (action) {
+        case NodeAction::Pause:
+        case NodeAction::Resume: {
+            pb::PauseRequest request;
+            request.set_paused(action == NodeAction::Pause);
+            Begin(action);
+            Ask(&Methods::Pause, request, 10s, done);
+            return;
+        }
+        case NodeAction::CheckDevices:
+        case NodeAction::StopCheck: {
+            pb::CheckDevicesRequest request;
+            request.set_stop(action == NodeAction::StopCheck);
+            Begin(action);
+            Ask(&Methods::CheckDevices, request, 30s, done);
+            return;
+        }
+        case NodeAction::TryNow:
+            Begin(action);
+            Ask(&Methods::AskServer, pb::AskServerRequest(), 30s, done);
+            return;
+        case NodeAction::StartNode:
+            if (start_.start_node) StartNode();
+            return;
+        case NodeAction::SignIn:
+        case NodeAction::ChooseDevices:
+        case NodeAction::OpenSettings:
+            return;  // the window goes to that page
+    }
+}
+
+void NodeWatch::StartNode() {
+    Begin(NodeAction::StartNode);
+    if (starting_.joinable()) starting_.join();
+    starting_ = std::thread([this, start = start_.start_node] {
+        std::string refusal;
+        try {
+            start();
+        } catch (const std::exception& e) {
+            refusal = e.what();
+        }
+        Later([this, refusal] {
+            if (!refusal.empty()) return End(refusal);
+            if (answers_.doing == NodeAction::StartNode) start_until_ = Clock::now() + kStartLimit;
+            AskAll();
+        });
+    });
+}
+
+// ---- The sign-in
+
+void NodeWatch::SignInWithCode() {
+    CancelSignIn();
+    sign_in_.asked = true;
+    sign_in_.with_password = false;
+    sign_in_.problem.clear();
+    code_ = std::make_shared<CodeQuestion>(*this, code_number_);
+    Open(code_);
+    stub_->async()->SignInWithCode(&code_->context, &code_->request, code_.get());
+    code_->StartRead(&code_->update);
+    code_->StartCall();
+}
+
+void NodeWatch::ReadCode(int number, const pb::SignInWithCodeUpdate& update) {
+    if (number != code_number_) return;
+    sign_in_.asked = false;
+    if (update.has_code()) {
+        sign_in_.address = update.code().address();
+        page_to_open_ = core::OpensInBrowser(sign_in_.address) ? sign_in_.address : "";
+        sign_in_.code = update.code().code();
+        sign_in_.code_ends = std::time(nullptr) + update.code().seconds();
+        return;
+    }
+    const auto& end = update.end();
+    sign_in_.address.clear();
+    sign_in_.code.clear();
+    if (end.success()) {
+        signed_in_ = true;
+        AskAll();
+        return;
+    }
+    sign_in_.problem = end.error_message();
+    if (!end.no_codes()) return;
+    sign_in_.with_password = sign_in_.password_allowed;
+    sign_in_.problem += sign_in_.password_allowed ? " Use your email and password."
+                                                  : " It takes an email and a password, on the node's own machine.";
+}
+
+void NodeWatch::SignInWithPassword(const std::string& email, const std::string& password) {
+    if (!sign_in_.password_allowed || sign_in_.asked) return;
+    CancelSignIn();
+    sign_in_.with_password = sign_in_.asked = true;
+    sign_in_.problem.clear();
+    pb::SignInRequest request;
+    request.set_email(email);
+    request.set_password(password);
+    Ask(&Methods::SignIn, request, 60s,
+        [this, number = code_number_](const grpc::Status& status, const pb::SignInResponse& response) {
+            if (number != code_number_) return;
+            sign_in_.asked = false;
+            sign_in_.problem = Refusal(status, response);
+            signed_in_ = sign_in_.problem.empty();
+            AskAll();
+        });
+}
+
+void NodeWatch::ShowPasswordFields(bool shown) {
+    CancelSignIn();
+    sign_in_.with_password = shown && sign_in_.password_allowed;
+    sign_in_.problem.clear();
+}
+
+// Leaving the stream ends the node's waiting: the code signs nobody in after that
+void NodeWatch::CancelSignIn() {
+    ++code_number_;
+    if (code_) code_->context.TryCancel();
+    code_.reset();
+    page_to_open_.clear();
+    sign_in_.asked = false;
+    sign_in_.address.clear();
+    sign_in_.code.clear();
+}
+
+void NodeWatch::SignOut(std::function<void()> then) {
+    answers_.refusal.clear();
+    Ask(&Methods::SignOut, pb::SignOutRequest(), 30s,
+        [this, then = std::move(then)](const grpc::Status& status, const pb::SignOutResponse& response) {
+            answers_.refusal = status.ok() ? response.problem() : WhyNot(status);
+            AskAll();
+            if (then) then();
+        });
+}
+
+// ---- Its settings
+
+void NodeWatch::ChangeSettings(std::function<void(pb::SetConfigRequest&)> change,
+                               std::function<void(const std::string&, bool)> then) {
+    Ask(&Methods::GetConfig, pb::GetConfigRequest(), 10s,
+        [this, change = std::move(change), then = std::move(then)](const grpc::Status& status,
+                                                                   const pb::GetConfigResponse& config) {
+            if (!status.ok()) return then(WhyNot(status), false);
+            pb::SetConfigRequest request;
+            request.set_node_name(config.node_name());
+            request.set_central_server_address(config.central_server_address());
+            request.set_max_concurrent_jobs(config.max_concurrent_jobs());
+            request.set_log_level(config.log_level());
+            change(request);
+            Ask(&Methods::SetConfig, request, 10s, [then](const grpc::Status& answer, const pb::SetConfigResponse& saved) {
+                then(Refusal(answer, saved), saved.restart_required());
+            });
+        });
+}
+
+void NodeWatch::Restart() {
+    answers_.refusal.clear();
+    Ask(&Methods::Restart, pb::RestartRequest(), 10s, [this](const grpc::Status& status, const pb::RestartResponse& response) {
+        if (!status.ok() || !response.success()) {
+            answers_.refusal = status.ok() ? "This node cannot start itself again. Restart it by hand." : WhyNot(status);
+            return;
+        }
+        answers_.restarting = true;
+        start_until_ = Clock::now() + kStartLimit;
+        AskAll();
+    });
+}
+
+}  // namespace cyxwiz::servernode::ipc
