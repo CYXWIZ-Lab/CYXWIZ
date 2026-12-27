@@ -1959,9 +1959,6 @@ bool PipelineStepLearnsFromEveryRow(gui::NodeType type) {
         case NodeType::GMMCluster:
         case NodeType::LinearRegressionNode:
         case NodeType::PolynomialRegressionNode:
-        case NodeType::DecisionTreeClassifier:
-        case NodeType::RandomForestClassifier:
-        case NodeType::GradientBoostingClassifier:
         case NodeType::NaiveBayesClassifier:
         case NodeType::KNNClassifier:
         case NodeType::LogisticRegressionNode:
@@ -2006,6 +2003,9 @@ bool PipelineStepLearnsFromTrainRows(gui::NodeType type) {
         case NodeType::LinearSolve:
         case NodeType::PortfolioWeights:
         case NodeType::CoxModel:
+        case NodeType::DecisionTreeClassifier:
+        case NodeType::RandomForestClassifier:
+        case NodeType::GradientBoostingClassifier:
             return true;
         default:
             return false;

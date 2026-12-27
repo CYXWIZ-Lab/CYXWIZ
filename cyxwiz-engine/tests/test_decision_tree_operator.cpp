@@ -1,13 +1,20 @@
 #include "../src/core/node_executors/decision_tree_operator.h"
+#include "../src/core/split_partitioning.h"
 
 #include <arrow/api.h>
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -204,6 +211,121 @@ void TestValidation() {
           "bad criterion error should name criterion");
 }
 
+// A table a Data Split marked, in mixed order. The Train rows say x 0 is "a"
+// and x 10 is "b" (any split between them, 5, fits them); three of the four
+// Validation and Test rows disagree with that rule.
+struct PartRow {
+    double x;
+    const char* label;
+    int8_t part;
+};
+
+const std::vector<PartRow>& PartRows() {
+    static const std::vector<PartRow> rows = {
+        {0.0, "a", 0},  {2.0, "b", 1}, {0.0, "a", 0},  {3.0, "b", 2},
+        {0.0, "a", 0},  {0.0, "a", 0}, {10.0, "b", 0}, {8.0, "b", 1},
+        {10.0, "b", 0}, {7.0, "a", 2}, {10.0, "b", 0}, {10.0, "b", 0}};
+    return rows;
+}
+
+// The rows `keep` takes, in order, with the partition column when `marked`.
+std::shared_ptr<arrow::Table> PartTable(
+    bool marked, const std::function<bool(const PartRow&)>& keep) {
+    std::vector<double> x;
+    std::vector<std::string> labels;
+    arrow::Int8Builder parts;
+    for (const auto& row : PartRows()) {
+        if (!keep(row)) continue;
+        x.push_back(row.x);
+        labels.push_back(row.label);
+        Check(parts.Append(row.part).ok(), "append part");
+    }
+    std::vector<std::shared_ptr<arrow::Field>> fields = {
+        arrow::field("x", arrow::float64()), arrow::field("label", arrow::utf8())};
+    std::vector<std::shared_ptr<arrow::Array>> columns = {
+        FinishDoubleArray(x), FinishStringArray(labels)};
+    if (marked) {
+        std::shared_ptr<arrow::Array> array;
+        Check(parts.Finish(&array).ok(), "finish parts");
+        fields.push_back(arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8()));
+        columns.push_back(array);
+    }
+    return arrow::Table::Make(arrow::schema(fields), columns);
+}
+
+std::vector<std::string> Predictions(const std::shared_ptr<arrow::Table>& table) {
+    std::vector<std::string> out;
+    for (int64_t row = 0; row < table->num_rows(); ++row) {
+        out.push_back(ReadStringValue(table, "prediction", row));
+    }
+    return out;
+}
+
+std::string ReadFile(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    Check(in.good(), "artifact readable: " + path.string());
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+// After a Data Split the tree fits on the Train rows only and predicts every
+// row in input order; the outcome line gives each part's accuracy.
+void TestTrainRows(const fs::path& dir) {
+    const auto fit = [](const std::shared_ptr<arrow::Table>& table,
+                        const fs::path& model_path, std::string& outcome) {
+        cyxwiz::DecisionTreeClassifierOperator op;
+        std::string error;
+        Check(op.Configure({{"target_col", "label"},
+                            {"model_path", model_path.string()}},
+                           error),
+              error);
+        auto result = op.Apply(table);
+        Check(result.ok(), result.status().ToString());
+        outcome = op.OutcomeSummary();
+        return *result;
+    };
+    const auto every = [](const PartRow&) { return true; };
+    const auto train = [](const PartRow& row) { return row.part == 0; };
+    const auto no_validation = [](const PartRow& row) { return row.part != 1; };
+    const std::string dot = " \xC2\xB7 ";
+
+    std::string marked_line, train_line, all_line, no_validation_line;
+    const auto marked = fit(PartTable(true, every), dir / "marked.json", marked_line);
+    const auto train_only = fit(PartTable(false, train), dir / "train.json", train_line);
+    const auto all_rows = fit(PartTable(false, every), dir / "all.json", all_line);
+    fit(PartTable(true, no_validation), dir / "no_validation.json", no_validation_line);
+
+    Check(marked->num_rows() == 12 &&
+              Predictions(marked) == std::vector<std::string>{"a", "a", "a", "a", "a", "a",
+                                                              "b", "b", "b", "b", "b", "b"},
+          "the Train rows' rule predicts every row, in input order");
+    Check(ReadFile(dir / "marked.json") == ReadFile(dir / "train.json"),
+          "the marked table's tree is the tree of the Train rows alone");
+    Check(ReadFile(dir / "all.json") != ReadFile(dir / "marked.json"),
+          "the marked table's tree is not the tree of every row");
+    // Every row unmarked: x values of one class each, so the tree grows to
+    // pure leaves and reproduces every label (row 1 is "b", where the Train
+    // rows' tree says "a").
+    Check(Predictions(all_rows) == std::vector<std::string>{"a", "b", "a", "b", "a", "a",
+                                                            "b", "b", "b", "a", "b", "b"},
+          "an unmarked table fits every row");
+
+    // Train 8 of 8 right; validation x 2 "b" (predicted a) wrong, x 8 "b"
+    // right; test x 3 "b" and x 7 "a" both wrong. One split: 3 nodes, depth 1.
+    Check(marked_line == "Train accuracy 1.000 (8 rows)" + dot + "validation 0.500 (2 rows)" +
+                             dot + "test 0.000 (2 rows)" + dot + "3 nodes, depth 1",
+          "the outcome line gives each part's accuracy: " + marked_line);
+    Check(train_line == "accuracy 1.000 (8 rows)" + dot + "3 nodes, depth 1",
+          "an unmarked table gives one accuracy: " + train_line);
+    Check(no_validation_line == "Train accuracy 1.000 (8 rows)" + dot + "test 0.000 (2 rows)" +
+                                    dot + "3 nodes, depth 1",
+          "a part with no rows is left out: " + no_validation_line);
+    Check(all_line.rfind("accuracy 1.000 (12 rows)" + dot, 0) == 0,
+          "every row unmarked is one part: " + all_line);
+    Check(train_only->num_rows() == 8, "the Train rows alone predict their own rows");
+}
+
 } // namespace
 
 int main() {
@@ -211,6 +333,10 @@ int main() {
     TestBlockedPreflightStopsBeforeFeatureRead();
     TestStringLabels();
     TestValidation();
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_decision_tree_operator";
+    fs::create_directories(dir);
+    TestTrainRows(dir);
+    fs::remove_all(dir);
     std::cout << "Decision tree operator passed\n";
     return 0;
 }

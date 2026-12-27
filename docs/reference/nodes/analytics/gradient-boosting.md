@@ -17,7 +17,7 @@ related:
 
 Gradient Boosted Trees classifier.
 
-Fits one-vs-rest boosted regression trees and appends a prediction column.
+Fits one-vs-rest boosted regression trees. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the number of rounds.
 
 | | |
 | --- | --- |

@@ -1,5 +1,8 @@
 #include "tree_classification_utils.h"
 
+#include "feature_matrix_utils.h"
+#include "part_scores.h"
+
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -99,6 +102,72 @@ bool IsStringType(const std::shared_ptr<arrow::DataType>& type) {
                     type->id() == arrow::Type::LARGE_STRING);
 }
 
+// The target column of `table`, checked to be numeric or text.
+arrow::Result<std::shared_ptr<arrow::ChunkedArray>> TargetColumn(
+    const std::shared_ptr<arrow::Table>& table,
+    const std::string& target_col,
+    const std::string& op_name) {
+    auto column = table->GetColumnByName(target_col);
+    if (!column) {
+        return arrow::Status::KeyError(
+            op_name + ": target column '" + target_col + "' not found");
+    }
+    if (column->num_chunks() == 0) {
+        return arrow::Status::Invalid(op_name + ": target column has no chunks");
+    }
+    if (!IsNumericType(column->type()) && !IsStringType(column->type())) {
+        return arrow::Status::TypeError(
+            op_name + ": target column must be numeric or string");
+    }
+    return column;
+}
+
+// Calls visit(key) for each row of a label column, in row order: the label
+// as text (a number as Arrow writes it), or nullptr for an empty label.
+// visit returns a Status; the first error stops the walk.
+template <typename Visit>
+arrow::Status VisitLabelKeys(const arrow::ChunkedArray& column, Visit&& visit) {
+    for (int chunk_index = 0; chunk_index < column.num_chunks(); ++chunk_index) {
+        const auto chunk = column.chunk(chunk_index);
+        if (chunk->type_id() == arrow::Type::STRING) {
+            const auto strings =
+                std::static_pointer_cast<arrow::StringArray>(chunk);
+            for (int64_t row = 0; row < strings->length(); ++row) {
+                if (strings->IsNull(row)) {
+                    ARROW_RETURN_NOT_OK(visit(nullptr));
+                    continue;
+                }
+                const std::string key = strings->GetString(row);
+                ARROW_RETURN_NOT_OK(visit(&key));
+            }
+            continue;
+        }
+        if (chunk->type_id() == arrow::Type::LARGE_STRING) {
+            const auto strings =
+                std::static_pointer_cast<arrow::LargeStringArray>(chunk);
+            for (int64_t row = 0; row < strings->length(); ++row) {
+                if (strings->IsNull(row)) {
+                    ARROW_RETURN_NOT_OK(visit(nullptr));
+                    continue;
+                }
+                const std::string key = strings->GetString(row);
+                ARROW_RETURN_NOT_OK(visit(&key));
+            }
+            continue;
+        }
+        for (int64_t row = 0; row < chunk->length(); ++row) {
+            if (chunk->IsNull(row)) {
+                ARROW_RETURN_NOT_OK(visit(nullptr));
+                continue;
+            }
+            ARROW_ASSIGN_OR_RAISE(auto scalar, chunk->GetScalar(row));
+            const std::string key = scalar->ToString();
+            ARROW_RETURN_NOT_OK(visit(&key));
+        }
+    }
+    return arrow::Status::OK();
+}
+
 } // namespace
 
 arrow::Status ReadClassificationLabels(
@@ -108,71 +177,28 @@ arrow::Status ReadClassificationLabels(
     std::vector<int>& labels,
     std::vector<std::string>& class_labels,
     bool& numeric_labels) {
-    auto column = table->GetColumnByName(target_col);
-    if (!column) {
-        return arrow::Status::KeyError(
-            op_name + ": target column '" + target_col + "' not found");
-    }
-    if (column->num_chunks() == 0) {
-        return arrow::Status::Invalid(op_name + ": target column has no chunks");
-    }
-    const auto type = column->type();
-    numeric_labels = IsNumericType(type);
-    if (!numeric_labels && !IsStringType(type)) {
-        return arrow::Status::TypeError(
-            op_name + ": target column must be numeric or string");
-    }
+    ARROW_ASSIGN_OR_RAISE(const auto column, TargetColumn(table, target_col, op_name));
+    numeric_labels = IsNumericType(column->type());
 
     std::map<std::string, int> label_to_id;
     labels.clear();
     class_labels.clear();
     labels.reserve(static_cast<size_t>(table->num_rows()));
 
-    const auto record_label = [&](const std::string& key) {
-        auto it = label_to_id.find(key);
+    ARROW_RETURN_NOT_OK(VisitLabelKeys(*column, [&](const std::string* key) {
+        if (!key) {
+            return arrow::Status::Invalid(
+                op_name + ": target column contains null labels");
+        }
+        auto it = label_to_id.find(*key);
         if (it == label_to_id.end()) {
             const int id = static_cast<int>(class_labels.size());
-            it = label_to_id.emplace(key, id).first;
-            class_labels.push_back(key);
+            it = label_to_id.emplace(*key, id).first;
+            class_labels.push_back(*key);
         }
         labels.push_back(it->second);
-    };
-
-    for (int chunk_index = 0; chunk_index < column->num_chunks(); ++chunk_index) {
-        const auto chunk = column->chunk(chunk_index);
-        if (chunk->type_id() == arrow::Type::STRING) {
-            const auto strings =
-                std::static_pointer_cast<arrow::StringArray>(chunk);
-            for (int64_t row = 0; row < strings->length(); ++row) {
-                if (strings->IsNull(row)) {
-                    return arrow::Status::Invalid(
-                        op_name + ": target column contains null labels");
-                }
-                record_label(strings->GetString(row));
-            }
-            continue;
-        }
-        if (chunk->type_id() == arrow::Type::LARGE_STRING) {
-            const auto strings =
-                std::static_pointer_cast<arrow::LargeStringArray>(chunk);
-            for (int64_t row = 0; row < strings->length(); ++row) {
-                if (strings->IsNull(row)) {
-                    return arrow::Status::Invalid(
-                        op_name + ": target column contains null labels");
-                }
-                record_label(strings->GetString(row));
-            }
-            continue;
-        }
-        for (int64_t row = 0; row < chunk->length(); ++row) {
-            if (chunk->IsNull(row)) {
-                return arrow::Status::Invalid(
-                    op_name + ": target column contains null labels");
-            }
-            ARROW_ASSIGN_OR_RAISE(auto scalar, chunk->GetScalar(row));
-            record_label(scalar->ToString());
-        }
-    }
+        return arrow::Status::OK();
+    }));
 
     if (class_labels.size() < 2) {
         return arrow::Status::Invalid(
@@ -224,6 +250,55 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassificationPredictions(
         input->num_columns(),
         arrow::field(prediction_col, arrow::utf8()),
         std::make_shared<arrow::ChunkedArray>(array));
+}
+
+arrow::Result<std::string> DescribeAccuracyOfEachPart(
+    const std::shared_ptr<arrow::Table>& input,
+    const std::string& target_col,
+    const std::vector<std::string>& class_labels,
+    const std::vector<int>& predicted_classes,
+    const std::string& op_name) {
+    if (!input || input->num_rows() != static_cast<int64_t>(predicted_classes.size())) {
+        return arrow::Status::Invalid(
+            op_name + ": prediction count does not match row count");
+    }
+    ARROW_ASSIGN_OR_RAISE(const auto column, TargetColumn(input, target_col, op_name));
+    std::map<std::string, int> class_of;
+    for (size_t i = 0; i < class_labels.size(); ++i) {
+        class_of.emplace(class_labels[i], static_cast<int>(i));
+    }
+    // Each row's true class: -1 for no label, -2 for a class the fit never saw.
+    constexpr int kNoLabel = -1;
+    constexpr int kUnseenClass = -2;
+    std::vector<int> truth;
+    truth.reserve(predicted_classes.size());
+    ARROW_RETURN_NOT_OK(VisitLabelKeys(*column, [&](const std::string* key) {
+        if (!key) {
+            truth.push_back(kNoLabel);
+        } else {
+            const auto it = class_of.find(*key);
+            truth.push_back(it == class_of.end() ? kUnseenClass : it->second);
+        }
+        return arrow::Status::OK();
+    }));
+    ARROW_ASSIGN_OR_RAISE(
+        const PartScores scores,
+        ScoreEachPart(input, "accuracy", [&](const std::vector<int64_t>& rows) {
+            PartScore score;
+            size_t correct = 0;
+            for (const int64_t row : rows) {
+                const int label = truth[static_cast<size_t>(row)];
+                if (label == kNoLabel) continue;
+                ++score.rows;
+                if (label == predicted_classes[static_cast<size_t>(row)]) ++correct;
+            }
+            if (score.rows > 0) {
+                score.value = static_cast<double>(correct) / static_cast<double>(score.rows);
+                score.text = ThreeDecimals(*score.value);
+            }
+            return score;
+        }));
+    return scores.line;
 }
 
 } // namespace cyxwiz

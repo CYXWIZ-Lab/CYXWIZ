@@ -173,8 +173,9 @@ public:
     // so the stream writes nothing.
     virtual bool PassesInputThrough() const { return false; }
     // It learns from every row it is given and cannot learn from the Train
-    // rows only yet (clustering, outlier limits, classic models): the
-    // compiler warns when one runs before a Data Split (TOFIX178 S0-g5).
+    // rows only yet (clustering, the classic models but the trees and the
+    // Cox Model): the compiler warns when one runs before a Data Split
+    // (TOFIX178 S0-g5).
     // PipelineStepLearnsFromEveryRow answers the same for a node type.
     virtual bool LearnsFromEveryRow() const { return false; }
     // A second table (Linear Solve's b, Linear Projection's matrix; TOFIX129

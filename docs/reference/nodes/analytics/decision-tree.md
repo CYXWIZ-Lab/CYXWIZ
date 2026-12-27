@@ -17,7 +17,7 @@ related:
 
 Decision Tree classifier.
 
-Learns decision rules from tabular features and appends a prediction column.
+Learns decision rules from tabular features. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the tree's nodes and depth.
 
 | | |
 | --- | --- |

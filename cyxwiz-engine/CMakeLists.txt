@@ -445,6 +445,7 @@ set(ENGINE_SOURCES
     src/core/node_executors/gradient_boosting_operator.cpp   # Tool-to-Node Band 1
     src/core/node_executors/gradient_tree_learner.cpp        # TOFIX274 gradient trees on (g, h)
     src/core/node_executors/tree_model_predictor_operator.cpp # Tool-to-Node Band 1
+    src/core/node_executors/part_scores.cpp                  # TOFIX274 score of each part, outcome line
     src/core/node_executors/signal_processing_operators.cpp  # Tool-to-Node Band 1
     src/core/node_executors/regression_operators.cpp         # Tool-to-Node Band 1
     src/core/node_executors/hypothesis_test_operator.cpp
@@ -1049,6 +1050,7 @@ set(ENGINE_HEADERS
     src/core/node_executors/gradient_boosting_operator.h
     src/core/node_executors/gradient_tree_learner.h
     src/core/node_executors/tree_model_predictor_operator.h
+    src/core/node_executors/part_scores.h
     src/core/node_executors/signal_processing_operators.h
     src/core/node_executors/regression_operators.h
     src/core/node_executors/hypothesis_test_operator.h

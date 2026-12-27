@@ -2485,7 +2485,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
     // Classification
     RegisterNode({NodeType::DecisionTreeClassifier, NodeCategory::Analytics, "Decision Tree", ICON_FA_SITEMAP,
         {"decision", "tree", "classifier", "classification", "classic ml"}, 0, false, "Decision Tree classifier",
-        "Learns decision rules from tabular features and appends a prediction column.", "",
+        "Learns decision rules from tabular features. It learns from the Train rows when a Data Split marked them "
+        "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
+        "of the Train rows and of the Validation and Test rows, and the tree's nodes and depth.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
@@ -2501,7 +2503,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
 
     RegisterNode({NodeType::RandomForestClassifier, NodeCategory::Analytics, "Random Forest", ICON_FA_CUBES,
         {"random", "forest", "ensemble", "classification", "classic ml"}, 0, false, "Random Forest ensemble",
-        "Fits a bagged ensemble of decision trees and appends a prediction column.", "",
+        "Fits a bagged ensemble of decision trees. It learns from the Train rows when a Data Split marked them "
+        "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
+        "of the Train rows and of the Validation and Test rows, and the number of trees.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
@@ -2520,7 +2524,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
 
     RegisterNode({NodeType::GradientBoostingClassifier, NodeCategory::Analytics, "Gradient Boosting", ICON_FA_CHART_LINE,
         {"gradient", "boosting", "classifier", "trees", "classic ml"}, 0, false, "Gradient Boosted Trees classifier",
-        "Fits one-vs-rest boosted regression trees and appends a prediction column.", "",
+        "Fits one-vs-rest boosted regression trees. It learns from the Train rows when a Data Split marked them "
+        "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
+        "of the Train rows and of the Validation and Test rows, and the number of rounds.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},

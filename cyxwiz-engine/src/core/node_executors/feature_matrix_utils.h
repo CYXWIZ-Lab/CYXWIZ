@@ -130,6 +130,34 @@ inline arrow::Status ReadFeatureMatrix(
     return arrow::Status::OK();
 }
 
+// Calls predict(matrix) on consecutive slices of `table`'s rows and joins the
+// answers in row order: a step that predicts rows it did not fit (every row,
+// after fitting on the Train rows) holds one slice's matrix at a time, so its
+// memory estimate of the fitted rows stays its peak.
+template <typename T>
+inline arrow::Result<std::vector<T>> PredictInSlices(
+    const std::shared_ptr<arrow::Table>& table,
+    const std::vector<std::string>& feature_names,
+    const std::string& op_name,
+    const std::function<std::vector<T>(const std::vector<std::vector<double>>&)>& predict,
+    const std::function<bool()>& cancellation_requested = {},
+    int64_t rows_per_slice = 65536) {
+    std::vector<T> answers;
+    answers.reserve(static_cast<size_t>(table->num_rows()));
+    for (int64_t offset = 0; offset < table->num_rows(); offset += rows_per_slice) {
+        std::vector<std::vector<double>> matrix;
+        int64_t n = 0;
+        ARROW_RETURN_NOT_OK(ReadFeatureMatrix(table->Slice(offset, rows_per_slice), feature_names, op_name,
+                                              matrix, n, cancellation_requested));
+        std::vector<T> slice = predict(matrix);
+        if (static_cast<int64_t>(slice.size()) != n) {
+            return arrow::Status::Invalid(op_name + ": prediction count does not match row count");
+        }
+        answers.insert(answers.end(), slice.begin(), slice.end());
+    }
+    return answers;
+}
+
 // Parse a comma-separated list of column names (trimmed, empties skipped,
 // quoted names as core/column_list.h). Used for `columns` / `feature_cols`
 // params across operators.

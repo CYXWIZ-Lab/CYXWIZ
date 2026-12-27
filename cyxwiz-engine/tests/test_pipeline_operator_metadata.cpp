@@ -6678,6 +6678,25 @@ int main() {
         Check(!(cyxwiz::PipelineStepLearnsFromEveryRow(type) && cyxwiz::PipelineStepLearnsFromTrainRows(type)),
               "a step learns from every row and from the Train rows: " + (op ? op->GetName() : std::string("?")));
     }
+    // The tree models fit on the Train rows (TOFIX274 274.2a), as the Cox
+    // Model does; the other classic models and the clustering steps still
+    // learn from every row.
+    for (const auto type : {gui::NodeType::DecisionTreeClassifier, gui::NodeType::RandomForestClassifier,
+                            gui::NodeType::GradientBoostingClassifier, gui::NodeType::CoxModel}) {
+        const auto op = cyxwiz::PipelineOperatorFactory::Instance().Create(type);
+        Check(op && !op->LearnsFromEveryRow() && !cyxwiz::PipelineStepLearnsFromEveryRow(type) &&
+                  cyxwiz::PipelineStepLearnsFromTrainRows(type),
+              "a tree model or the Cox Model learns from the Train rows: " + TypeId(type));
+    }
+    for (const auto type : {gui::NodeType::KMeansCluster, gui::NodeType::DBSCANCluster,
+                            gui::NodeType::HierarchicalCluster, gui::NodeType::GMMCluster,
+                            gui::NodeType::LinearRegressionNode, gui::NodeType::PolynomialRegressionNode,
+                            gui::NodeType::NaiveBayesClassifier, gui::NodeType::KNNClassifier,
+                            gui::NodeType::LogisticRegressionNode, gui::NodeType::SVMClassifier,
+                            gui::NodeType::SVMRegressor}) {
+        Check(cyxwiz::PipelineStepLearnsFromEveryRow(type) && !cyxwiz::PipelineStepLearnsFromTrainRows(type),
+              "still learns from every row: " + TypeId(type));
+    }
     std::cout << "Pipeline operator metadata drift guard passed\n";
     return 0;
 }
