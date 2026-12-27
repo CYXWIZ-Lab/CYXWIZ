@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.8
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-27
 related:
   - ports.md
   - cyxcloud/tls.md
@@ -84,12 +84,15 @@ of their own.
 - **Settings > CyxWiz server**, in the node's window, has the same field,
   examples and rows (central and sign-in only: a node gets the gateway address
   in each job), and the separate addresses under a disclosure. **Save** has the
-  node write its settings file. Saving a new server signs the node out of the
-  old one and restarts it with the new one.
+  node write its settings file. Before a new server the window asks: the node signs
+  out of the old one and starts again with the new one.
 - On the sign-in, **Change** opens the **CyxWiz server** dialog with the same
   field; **Use this server** saves `network.cyxwiz_server` and restarts the node.
 - Without the window, write `network.cyxwiz_server` into `server_config.yaml` and
-  restart the node.
+  restart the node. Sign out first when it is signed in.
+- `--server=ADDR` on the node's command line goes before the file. The window shows
+  that address then and offers no other one; start the node without the option to
+  choose the server in the window or in the file.
 
 See [Server node settings](server-node/settings.md).
 

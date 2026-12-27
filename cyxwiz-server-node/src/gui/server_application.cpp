@@ -115,7 +115,7 @@ void ServerApplication::Scale() {
     LoadFaces(scale, density);
     ImGui_ImplOpenGL3_DestroyFontsTexture();
     ApplyLook(settings_.light);
-    SetWindowFrameColor(CurrentSurfaces().page, settings_.light);
+    frame_colour_due_ = true;
     glfwSetWindowSizeLimits(window_, static_cast<int>(kLeastWidth * scale), static_cast<int>(kLeastHeight * scale), GLFW_DONT_CARE,
                             GLFW_DONT_CARE);
 }
@@ -132,6 +132,8 @@ void ServerApplication::Draw() {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
+        // The colours of a look are there from its first frame on
+        if (std::exchange(frame_colour_due_, false)) SetWindowFrameColor(CurrentSurfaces().page, settings_.light);
         main_window_->Draw();
         ImGui::Render();
         const auto heights = TakeCardHeights();
@@ -151,7 +153,7 @@ void ServerApplication::Draw() {
         }
         if (settings_.light != before.light) {
             ApplyLook(settings_.light);
-            SetWindowFrameColor(CurrentSurfaces().page, settings_.light);
+            frame_colour_due_ = true;
         }
     }
     drawing_ = false;

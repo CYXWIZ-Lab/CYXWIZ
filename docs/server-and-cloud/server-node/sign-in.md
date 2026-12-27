@@ -131,9 +131,14 @@ the rows then say whether the server answers with it.
 
 **Use this server** has the node save both, as `network.cyxwiz_server` and
 `network.server_ca_file`, in its settings file and start again with them, which
-takes some seconds. The dialog is
-not offered while a job runs, because a restart would end it. **Settings >
-CyxWiz server** changes the same address of a node that is signed in.
+takes some seconds. While the node cannot say its settings, the button stays off and
+the dialog says why. The dialog is not offered while somebody uses the machine,
+because a restart would end their job. **Settings > CyxWiz server** changes the same
+address of a node that is signed in, and asks before it signs out.
+
+A node that was started with `--server=` or `--central-server=` has no **Change**:
+the option decides its server, and the sign-in says so. Start the node without it to
+choose the server in the window.
 
 ## Your machines on the website
 
@@ -191,8 +196,9 @@ node, of the new account, and it is not lent until you choose what you lend.
 **Settings > Sign out**, or `cyxwiz-node sign-out`: the node leaves the
 network, forgets the sign-in, and takes the machine off your account's
 **Devices** page. When the sign-in service does not answer at that moment, the
-node does the last part later by itself, also after a restart. What you chose
-to lend stays chosen for the next sign-in.
+node does the last part later by itself, also after a restart at the same server.
+After a change of the server it cannot: remove the machine on the old server's
+website then. What you chose to lend stays chosen for the next sign-in.
 Sign out while the node runs: a node that is stopped keeps its sign-in, and goes
 online with it at the next start. To sign out a machine you cannot reach, remove
 it on the website.
@@ -211,6 +217,8 @@ it finish first, if you can.
   Only you can read the file; who has it can act for your account as this
   machine. Removing the machine on the website ends both. The central server and
   CyxCloud can still take the last sign-in for up to 24 hours, until it runs out.
+  The file also says which central server and accounts service the two are for: a
+  node that starts with another one forgets them and waits for a new sign-in.
 - The sign-in service address: `network.cyxwiz_server`, else
   `network.auth_api_url`, in the node config. See
   [Server node settings](settings.md).

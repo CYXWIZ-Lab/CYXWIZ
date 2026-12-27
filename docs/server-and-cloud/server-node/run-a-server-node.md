@@ -66,8 +66,17 @@ listed for others to reserve.
    It logs the address of each service it opens and ends with "Server Daemon
    is ready!".
 3. Start the window: `.\cyxwiz-server-gui.exe`. When no node runs yet, it
-   says so, and **Start the node** starts it in the background with the settings
-   file that step 2 would find in this folder.
+   says so, and **Start the node** starts it in the background. It uses only the
+   settings file that step 2 would find in this folder, and none of the options of
+   step 2. So write the secret's file and the server into the settings file
+   (`config/server_config.yaml`) first:
+
+   ```yaml
+   network:
+     cyxwiz_server: https://cloud.example.com
+     p2p_secret_file: ../p2p.secret   # from the folder of this file
+   ```
+
 4. Sign in with your CyxWiz account. See [Sign in](sign-in.md).
 5. On the **Devices** page, choose the devices, memory and threads to lend
    and click **Apply**. The node registers with the central server; from
@@ -113,11 +122,11 @@ server address and its own copy of the secret file.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--server=ADDR` | none | The one server address (sets central and sign-in) |
+| `--server=ADDR` | none | The one server address (sets central and sign-in). The window then shows it and offers [no other one](settings.md#the-windows-settings) |
 | `--central-server=ADDR` | `localhost:50051` | The central server alone; overrides `--server` for central |
 | `--p2p-secret-file=PATH` | `network.p2p_secret_file`, relative to the config file | The P2P secret; required |
 | `--config=PATH` | the first that exists of `./config/server_config.yaml`, `./server_config.yaml`, `../config/server_config.yaml`, `%APPDATA%\CyxWiz\server_config.yaml` (`~/.config/cyxwiz/` outside Windows) | The config file; the options here override it. A `--config` file that does not exist stops the daemon, and so does a settings file that cannot be read. |
-| `--ipc-address=ADDR` | `localhost:50054` | Where the window and the commands connect |
+| `--ipc-address=ADDR` | `localhost:50054` | Where the window and the commands connect. It does not check who asks, so [keep it on this machine](../../security/server-node-hardening.md#harden-the-node-now) |
 | `--http-port=PORT` | `8082` | The HTTP API for deployed models, on this machine only unless `network.http_api_address` says otherwise |
 | `--inference-addr=ADDR` | `127.0.0.1:50057` | The gRPC inference service |
 | `--benchmark` | | Measure training throughput on each verified route, save it, exit |

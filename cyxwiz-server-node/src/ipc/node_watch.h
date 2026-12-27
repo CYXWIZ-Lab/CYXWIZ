@@ -138,7 +138,8 @@ private:
     int done_at_ = 0;       // the status question whose answer ends `doing`; 0: not yet
     int status_asked_ = 0;  // how many
     Jobs jobs_known_ = Jobs::None;
-    Clock::time_point start_until_{};  // of a start or a restart; none: neither
+    Clock::time_point start_until_{};    // of a start; none: there is none, or it still goes on
+    Clock::time_point restart_until_{};  // while it is `restarting`
     std::thread starting_;
 
     core::SignInNow sign_in_;

@@ -1,6 +1,7 @@
 #include "gui/panels/settings_panel.h"
 
 #include "common/server_address.h"
+#include "core/node_options.h"
 #include "core/sign_in_presentation.h"
 #include "gui/look.h"
 #include "gui/ui_buttons.h"
@@ -10,6 +11,7 @@
 #include <google/protobuf/util/message_differencer.h>
 
 #include <chrono>
+#include <utility>
 
 namespace cyxwiz::servernode::gui {
 
@@ -20,6 +22,7 @@ namespace {
 
 constexpr const char* kSignOutDialog = "Sign this machine out?";
 constexpr const char* kRestartDialog = "Restart the node?";
+constexpr const char* kServerDialog = "Change the server?";
 
 float Room() { return ImGui::GetContentRegionAvail().x; }
 
@@ -34,18 +37,20 @@ bool SettingsPanel::OtherServer() const {
            edited_.central_server_address() != saved_.central_server_address();
 }
 
-bool SettingsPanel::SignedIn() const {
-    return node_.Answers().status.node().state() != pb::NODE_STATE_SIGNED_OUT;
-}
-
 void SettingsPanel::AskForSettings() {
     asked_ = true;
     node_.Ask(&ipc::NodeWatch::Methods::GetConfig, pb::GetConfigRequest(), std::chrono::seconds(10),
               [this](const grpc::Status& status, const pb::GetConfigResponse& settings) {
                   asked_ = false;
                   known_ = status.ok();
-                  if (known_) saved_ = edited_ = settings;
-                  else said_ = ipc::NodeWatch::WhyNot(status), went_wrong_ = true;
+                  if (known_) {
+                      saved_ = edited_ = settings;
+                      if (std::exchange(went_wrong_, false)) said_.clear();
+                  } else {
+                      said_ = ipc::NodeWatch::WhyNot(status);
+                      went_wrong_ = true;
+                      ask_again_ = ImGui::GetTime() + 3.0;
+                  }
               });
 }
 
@@ -53,22 +58,23 @@ void SettingsPanel::Render(core::WindowSettings& window) {
     const auto& t = ui::CurrentTokens();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     Say(Face::Page, t.text_bright, "Settings");
-    if (!node_.Runs()) {
+    const auto node = node_.Answers().node;
+    if (node == core::NodeAnswers::Node::Asked || node == core::NodeAnswers::Node::None) {
         known_ = false;
         Paragraph(Face::Body, t.text_dim, "The other settings are the node's own. They show while it runs.");
     } else if (meeting_ != node_.Meetings()) {
         meeting_ = node_.Meetings();
-        known_ = false;
+        known_ = went_wrong_ = false;
         said_.clear();
         AskForSettings();
-    } else if (!known_ && !asked_ && said_.empty()) {
+    } else if (!known_ && !asked_ && ImGui::GetTime() >= ask_again_) {
         AskForSettings();
     }
     Gap(12.0f);
     // What is not saved yet stays in view below, wherever the page is scrolled to
     ImGui::BeginChild("##settings", {0.0f, -foot_});
     if (known_) {
-        ImGui::BeginDisabled(saving_);
+        ImGui::BeginDisabled(saving_ || node_.Answers().restarting);
         General();
         Server();
         Training();
@@ -81,6 +87,10 @@ void SettingsPanel::Render(core::WindowSettings& window) {
     Appearance(window);
     ImGui::EndChild();
     const float bottom = ImGui::GetCursorPosY();
+    for (const auto& notice : core::NotDone(node_.Answers())) {
+        Gap(12.0f);
+        ui::NoticeLine(notice.text, ToneColour(notice.tone));
+    }
     if (known_) Changes();
     foot_ = ImGui::GetCursorPosY() - bottom;
     ImGui::PopStyleVar();
@@ -120,8 +130,16 @@ void SettingsPanel::Training() {
     Gap(12.0f);
     Say(Face::Body, t.text, "Port of the models this machine serves");
     Gap(5.0f);
-    int port = edited_.http_api_port();
+    const auto options = core::OptionsOf(node_.Answers().status.started().arguments());
+    const std::string decided = core::PortDecidedBy(options);
+    int port = decided.empty() ? edited_.http_api_port() : options.http_port;
+    ImGui::BeginDisabled(!decided.empty());
     if (ui::NumberField("##port", &port, 1, 65535, 0, Px(104.0f), "Programs ask a deployed model at this port.")) edited_.set_http_api_port(port);
+    ImGui::EndDisabled();
+    if (!decided.empty()) {
+        Gap(6.0f);
+        Paragraph(Face::Small, t.text_dim, decided);
+    }
     EndCard();
 }
 
@@ -137,13 +155,15 @@ void SettingsPanel::Changes() {
     if (!changed && !saving_ && !saved_.restart_required()) return;
     Gap(18.0f);
     BeginCard("##changes", Room());
-    const char* const first = changed || saving_ ? (saving_ ? "Saving..." : "Save") : "Restart the node";
+    // One that starts again, or does not answer, takes nothing: it is met again first
+    const bool takes = node_.Runs() && !node_.Answers().restarting && !saving_;
+    const char* const first = !changed ? "Restart the node" : saving_ ? "Saving..." : "Save";
     const float save = ui::ButtonWidth(first, ui::ButtonSize::Regular);
     const float back = ui::ButtonWidth("Undo", ui::ButtonSize::Regular), undo = changed ? back + Px(8.0f) : 0.0f;
-    WordsBeside(!changed                       ? "Saved. Some of it counts once the node starts again."
-                : OtherServer() && SignedIn() ? "Not saved yet. The node signs out of the server it has and starts again; then you sign "
-                                                "in at the new one."
-                                              : "Not saved yet.",
+    WordsBeside(node_.Answers().restarting ? "The node starts again. This takes some seconds."
+                : changed                  ? "Not saved yet."
+                : saving_                  ? "Saved. The node signs out of the server it had."
+                                           : "Saved. Some of it counts once the node starts again.",
                 save + undo);
     if (changed) {
         if (ui::SecondaryButton("Undo", !saving_, nullptr, ui::ButtonSize::Regular, back)) {
@@ -152,25 +172,25 @@ void SettingsPanel::Changes() {
             probe_.Forget();
         }
         ImGui::SameLine(0.0f, Px(8.0f));
-        if (ui::PrimaryButton(first, !saving_, nullptr, ui::ButtonSize::Regular, save)) Save();
-    } else if (ui::PrimaryButton(first, !saving_, nullptr, ui::ButtonSize::Regular, save)) {
-        Restart();
     }
-    if (Agreed(kRestartDialog, "A job trains here now, and a restart ends it. The person who sent it is told.", "Restart")) {
-        node_.Restart();
+    // What is lost by it is asked about first
+    const std::string leaving = OtherServer() ? core::AskBeforeOtherServer(node_.Answers()) : "";
+    const std::string ending = core::AskBeforeRestart(node_.Answers());
+    if (ui::PrimaryButton(first, takes, nullptr, ui::ButtonSize::Regular, save)) {
+        if (changed && leaving.empty()) Save();
+        else if (changed) ImGui::OpenPopup(kServerDialog);
+        else if (ending.empty()) node_.Restart();
+        else ImGui::OpenPopup(kRestartDialog);
     }
+    if (Agreed(kServerDialog, leaving.c_str(), "Change the server")) Save();
+    if (Agreed(kRestartDialog, ending.empty() ? "Nobody uses this machine any more." : ending.c_str(), "Restart")) node_.Restart();
     EndCard();
-}
-
-void SettingsPanel::Restart() {
-    if (node_.Answers().status.active_jobs() > 0) ImGui::OpenPopup(kRestartDialog);
-    else node_.Restart();
 }
 
 void SettingsPanel::Save() {
     saving_ = true;
     said_.clear();
-    const bool leaves = OtherServer() && SignedIn();
+    const bool leaves = OtherServer() && node_.Answers().status.node().state() != pb::NODE_STATE_SIGNED_OUT;
     node_.ChangeSettings(
         [was = saved_, now = edited_](pb::SetConfigRequest& settings) {
             // What was not changed here stays as it is by now
@@ -191,20 +211,24 @@ void SettingsPanel::Save() {
             went_wrong_ = !refusal.empty();
             said_ = went_wrong_ ? refusal : restart ? "" : "Saved. The node uses it now.";
             if (went_wrong_) return;
-            if (leaves) {
-                // A sign-in belongs to the server that gave it, and the node still talks to that one
-                node_.SignOut([this] { node_.Restart(); });
-            } else {
-                known_ = false;  // as the node has them now
-                AskForSettings();
-            }
+            saved_ = edited_;
+            saved_.set_restart_required(restart);
+            edited_ = saved_;
+            AskForSettings();  // as the node has them now
+            if (!leaves || !restart) return;
+            // A sign-in belongs to the server that gave it, and the node still talks to that one
+            saving_ = true;
+            node_.SignOut([this] {
+                saving_ = false;
+                node_.Restart();
+            });
         });
 }
 
 void SettingsPanel::Account() {
-    if (!SignedIn()) return;
     const auto& t = ui::CurrentTokens();
     const auto& status = node_.Answers().status;
+    if (status.node().state() == pb::NODE_STATE_SIGNED_OUT) return;
     Gap(18.0f);
     BeginCard("##account", Room());
     Say(Face::Title, t.text_bright, "Account");

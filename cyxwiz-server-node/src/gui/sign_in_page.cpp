@@ -1,6 +1,7 @@
 #include "gui/sign_in_page.h"
 
 #include "common/server_address.h"
+#include "core/node_options.h"
 #include "core/sign_in_presentation.h"
 #include "gui/look.h"
 #include "gui/server_address_widgets.h"
@@ -12,6 +13,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <utility>
@@ -93,7 +95,7 @@ bool SignInPage::Render(const Texture& logo, bool can_go_back) {
             if (Link(Face::Strong, card.other_way, !node_.SignIn().asked)) node_.ShowPasswordFields(!card.shows_fields);
         }
         const std::string website = core::WebsiteOf(answers.status.accounts_address());
-        if (!website.empty() && !can_go_back) {
+        if (core::OpensInBrowser(website) && !can_go_back) {
             Gap(10.0f);
             const int page = LinksAtBothEnds("Create an account", card.shows_fields ? "Forgot password" : "");
             if (page > 0) ui::OpenUrl(website + (page == 1 ? "/register" : "/forgot-password"));
@@ -191,7 +193,8 @@ void SignInPage::Server(const core::SignInView& card) {
                                                                                  : "";
     const ImVec2 at = ImGui::GetCursorScreenPos();
     // Another server counts from the node's next start, and a restart ends a job
-    const bool changeable = status.active_jobs() == 0;
+    const std::string decided = core::ServerDecidedBy(core::OptionsOf(status.started().arguments()));
+    const bool changeable = decided.empty() && status.node().state() != cyxwiz::daemon::NODE_STATE_TRAINING;
     const float full = ImGui::GetContentRegionAvail().x, link = WidthOf(Face::Small, "Change");
     const ImVec4& tone = reach.api == proto::ServiceReach::NotReachable ? t.caution : t.text_dim;
     // A long name is cut, never whether it answers
@@ -200,6 +203,10 @@ void SignInPage::Server(const core::SignInView& card) {
     SayIn(std::min(most, WidthOf(Face::Small, server)), Face::Small, tone, server);
     ImGui::SameLine(0.0f, 0.0f);
     Say(Face::Small, tone, answers);
+    if (!decided.empty()) {
+        Gap(4.0f);
+        Paragraph(Face::Small, t.text_dim, decided);
+    }
     if (!changeable) return;
     ImGui::SetCursorScreenPos({at.x + full - link, at.y});
     if (Link(Face::Small, "Change", !node_.SignIn().asked && !changing_)) {
@@ -207,14 +214,23 @@ void SignInPage::Server(const core::SignInView& card) {
         address_[0] = '\0';
         ca_file_.clear();
         dialog_asked_ = true;
-        changing_ = true;
-        node_.Ask(&ipc::NodeWatch::Methods::GetConfig, cyxwiz::daemon::GetConfigRequest(), std::chrono::seconds(10),
-                  [this](const grpc::Status&, const cyxwiz::daemon::GetConfigResponse& config) {
-                      if (address_[0] == '\0') Copy(address_, sizeof(address_), config.cyxwiz_server());
-                      ca_file_ = node_ca_file_ = config.server_ca_file();
-                      changing_ = false;
-                  });
+        server_known_ = false;
+        AskForServer();
     }
+}
+
+void SignInPage::AskForServer() {
+    changing_ = true;
+    node_.Ask(&ipc::NodeWatch::Methods::GetConfig, cyxwiz::daemon::GetConfigRequest(), std::chrono::seconds(10),
+              [this](const grpc::Status& status, const cyxwiz::daemon::GetConfigResponse& config) {
+                  changing_ = false;
+                  server_known_ = status.ok();
+                  change_problem_ = ipc::NodeWatch::WhyNot(status);
+                  ask_again_ = ImGui::GetTime() + 3.0;
+                  if (!server_known_) return;
+                  if (address_[0] == '\0') Copy(address_, sizeof(address_), config.cyxwiz_server());
+                  ca_file_ = node_ca_file_ = config.server_ca_file();
+              });
 }
 
 void SignInPage::ServerDialog() {
@@ -222,6 +238,7 @@ void SignInPage::ServerDialog() {
     const bool open = ui::BeginDialog(kServerDialog, {{Px(520.0f), Px(550.0f)}, {Px(360.0f), Px(300.0f)}, false});
     if (open) {
         const auto& t = ui::CurrentTokens();
+        if (!server_known_ && !changing_ && ImGui::GetTime() >= ask_again_) AskForServer();
         const std::string typed = Trimmed(address_);
         typed_.Update(typed, proto::ResolveServerAddress(typed).error.empty());
         const auto server = core::ShowTypedServer(typed, typed_.ReachFor(typed));
@@ -246,11 +263,11 @@ void SignInPage::ServerDialog() {
             Gap(6.0f);
             RenderServerRows(server.view);
         }
-        if (EditServerCa(ca_, typed, ca_file_)) typed_.Forget();
+        if (server_known_ && EditServerCa(ca_, typed, ca_file_)) typed_.Forget();
         Gap(6.0f);
         Paragraph(Face::Small, t.text_dim, "The node starts again with it. That takes some seconds.");
         if (std::exchange(dialog_done_, false)) ImGui::CloseCurrentPopup();
-        const auto answer = ui::EndDialog("Use this server", "Cancel", server.view.usable && !changing_, nullptr, false, false);
+        const auto answer = ui::EndDialog("Use this server", "Cancel", server.view.usable && server_known_ && !changing_, nullptr, false, false);
         if (answer == ui::DialogResult::Primary) {
             changing_ = true;
             node_.ChangeSettings([typed, ca = ca_file_](cyxwiz::daemon::SetConfigRequest& settings) {
@@ -263,7 +280,7 @@ void SignInPage::ServerDialog() {
                                      if (refusal.empty() && restart) node_.Restart();
                                      dialog_done_ = refusal.empty();
                                  });
-        } else if (answer == ui::DialogResult::Secondary) {
+        } else if (answer == ui::DialogResult::Secondary && server_known_) {
             proto::SetServerCaFile(node_ca_file_);
         }
     }

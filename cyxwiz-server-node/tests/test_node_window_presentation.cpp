@@ -564,6 +564,60 @@ TEST_CASE("Signed out", "[window]") {
     CHECK(ShowSignIn(answers, sign_in, false, kNow).other_way.empty());
 }
 
+TEST_CASE("What was not done shows on every page that can ask for it", "[window]") {
+    auto answers = Laptop(Working());
+    CHECK(NotDone(answers).empty());
+    answers.refusal = "This node cannot start itself again.";
+    answers.sign_out_problem = "The sign-in is still in its file.";
+    const auto notices = NotDone(answers);
+    REQUIRE(notices.size() == 2);
+    CHECK(notices[0].text == answers.refusal);
+    CHECK(notices[1].text == answers.sign_out_problem);
+    CHECK(ShowNode(answers, kNow).notices.size() == 2);
+    // Also while it starts again, and on the card after that
+    answers.restarting = true;
+    CHECK(ShowNode(answers, kNow).notices.size() == 2);
+    answers.restarting = false;
+    answers.refusal.clear();
+    auto card = ShowSignIn(answers, {}, false, kNow);
+    REQUIRE(card.notice);
+    CHECK(card.notice->text == answers.sign_out_problem);
+    SignInNow sign_in;
+    sign_in.problem = "The code ran out.";
+    card = ShowSignIn(answers, sign_in, false, kNow);
+    CHECK(card.notice->text == "The code ran out.");  // the newest thing its owner did
+}
+
+TEST_CASE("Nobody loses a job or a sign-in without a question", "[window]") {
+    auto facts = Working();
+    auto answers = Laptop(facts);
+    CHECK(AskBeforeRestart(answers).empty());
+    CHECK(AskBeforeOtherServer(answers) ==
+          "The node signs out of cloud.example.com and starts again. Then you sign in at the new server.");
+
+    const auto lost = [&] {
+        Set(answers, facts);
+        return Says(AskBeforeRestart(answers), "Somebody uses this machine now") &&
+               Says(AskBeforeOtherServer(answers), "signs out of cloud.example.com") &&
+               Says(AskBeforeOtherServer(answers), "Somebody uses this machine now");
+    };
+    facts.jobs = 1;
+    CHECK(lost());
+    facts.jobs = 0;
+    facts.reserved_until = kNow + 600;  // the job is still to come
+    CHECK(lost());
+    facts.reserved_until = 0;
+    facts.in_group = true;
+    CHECK(lost());
+
+    facts = Working();
+    facts.signed_in = false;
+    facts.link = {};
+    Set(answers, facts);
+    CHECK(AskBeforeRestart(answers).empty());
+    CHECK(AskBeforeOtherServer(answers).empty());  // nothing to sign out of
+}
+
 TEST_CASE("A sign-in that ended says why", "[window]") {
     auto facts = Working();
     facts.signed_in = false;

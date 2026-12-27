@@ -234,7 +234,7 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
             }
             button.enabled = false;
         }
-        if (!answers.refusal.empty()) window.notices.push_back({WindowTone::Caution, answers.refusal});
+        for (auto& notice : NotDone(answers)) window.notices.push_back(std::move(notice));
         return window;
     };
     const bool never_answered = answers.answered_at == 0;
@@ -313,6 +313,30 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     return finish();
 }
 
+std::vector<WindowNotice> NotDone(const NodeAnswers& answers) {
+    std::vector<WindowNotice> notices;
+    for (const auto* words : {&answers.refusal, &answers.sign_out_problem}) {
+        if (!words->empty()) notices.push_back({WindowTone::Caution, *words});
+    }
+    return notices;
+}
+
+std::string AskBeforeRestart(const NodeAnswers& answers) {
+    if (answers.status.node().state() != pb::NODE_STATE_TRAINING) return {};
+    return "Somebody uses this machine now: a job runs, or it is reserved for one. A restart ends that, and the person who "
+           "sent the job is told.";
+}
+
+std::string AskBeforeOtherServer(const NodeAnswers& answers) {
+    const auto& status = answers.status;
+    if (status.node().state() == pb::NODE_STATE_SIGNED_OUT) return {};
+    const std::string leaves = "The node signs out of " + ServerName(status.central_server()) + " and starts again. ";
+    const std::string then = "Then you sign in at the new server.";
+    if (status.node().state() != pb::NODE_STATE_TRAINING) return leaves + then;
+    return leaves + "Somebody uses this machine now: a job runs, or it is reserved for one. That ends, and the person who sent "
+                    "the job is told. " + then;
+}
+
 bool OpensInBrowser(const std::string& address) {
     return address.starts_with("https://") || address.starts_with("http://");
 }
@@ -325,6 +349,8 @@ SignInView ShowSignIn(const NodeAnswers& answers, const SignInNow& sign_in, bool
 
     if (!sign_in.problem.empty()) {
         card.notice = {WindowTone::Bad, sign_in.problem};
+    } else if (auto not_done = NotDone(answers); !not_done.empty()) {
+        card.notice = std::move(not_done.front());
     } else if (answers.status.central_server_status() == pb::CONNECTION_STATUS_AUTH_REQUIRED) {
         card.notice = {WindowTone::Caution, answers.status.node().text()};  // why it counts no more
     }

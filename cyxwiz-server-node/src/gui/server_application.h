@@ -35,6 +35,7 @@ private:
     GLFWwindow* window_ = nullptr;
     bool ready_ = false;     // ImGui and its two halves
     bool drawing_ = false;
+    bool frame_colour_due_ = false;  // the look is another one
     float scale_ = 0.0f, density_ = 0.0f;
     std::uint32_t heights_ = 0;  // of the cards in the frame before
 };

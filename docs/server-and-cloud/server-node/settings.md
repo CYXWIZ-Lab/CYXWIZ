@@ -60,7 +60,14 @@ check the device or choose again.
 
 The window writes no settings file: the node checks a change and saves it in the
 file it was started with, also when that lies in another folder. **Save** and
-**Undo** appear as soon as you change something.
+**Undo** appear as soon as you change something. A save writes the whole file
+again: comments, and keys the node does not know, are not kept. The node puts a new
+file in the place of the old one, so it needs the right to write in that folder.
+
+An option on the node's command line goes before the file. A node that was started
+with `--server=` or `--central-server=` shows the address it uses in place of the
+address fields, and one with `--http-port=` its port, each with the option that
+decides it. To choose them here, start the node without the option.
 
 **This machine**: **Name** and **Region**, which the Engine's node list
 shows. Everyone who can list nodes sees them, so leave out anything private.
@@ -86,10 +93,14 @@ the device, so one job at a time is the safe choice for a single graphics card. 
 reservation keeps its place between two of its jobs.
 
 The name, the region, the addresses, the CA and the port count from the node's
-next start. The page says so and offers **Restart the node**; while a job trains
-it asks first, because a restart ends the job. A sign-in belongs to the server
-that issued it, so saving another server signs the node out of the old one and
-restarts it: sign in at the new one then, and choose what you lend.
+next start. The page says so and offers **Restart the node**. It asks first while
+somebody uses the machine: a restart ends a job, a reservation and the part in a
+training group.
+
+A sign-in belongs to the server and the accounts service that gave it. So **Save**
+asks before it changes one of them: the node signs out, leaves your account's
+**Devices** page and starts again at the new server. Sign in there, and choose what
+you lend.
 
 **Account**: **Sign out**. See [Sign out](sign-in.md#sign-out).
 
@@ -142,6 +153,11 @@ logging:
 | `logging.level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `off` |
 | `logging.file` | empty | The daemon's log file, relative to this file's folder. At 10 MB a new one is started; the last five are kept |
 
+When you change the server in the file of a node that is signed in, sign it out
+first (`cyxwiz-node sign-out`). At another server, or with another accounts service,
+the node starts signed out, and your old account would go on listing the machine
+until you remove it there.
+
 A key that is not in this list does nothing, and the daemon's log names it at
 start: "... is not a setting of this node; it does nothing". Files written by
 earlier versions can hold `node.id`, `training.gpu_allocation`,
@@ -152,7 +168,7 @@ section, which never had an effect.
 
 | What | Where |
 | --- | --- |
-| What the node remembers over a restart: its server, its id there, its sign-in, the machine's key in your account, what you lend and whether it takes part | `node.json`, in `%APPDATA%\CyxWiz\server-node` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
+| What the node remembers over a restart: its server and accounts service, its id there, its sign-in, the machine's key in your account, what you lend and whether it takes part | `node.json`, in `%APPDATA%\CyxWiz\server-node` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
 | The window's appearance, and which note it has shown | `window.json` in the same folder |
 | The jobs it had | `jobs.jsonl` in the same folder |
 | The log of the window, and of the terminal interface | `logs/server-node-window.log` and `logs/server-node-terminal.log` in the same folder |

@@ -47,6 +47,7 @@ struct NodeAnswers {
     std::optional<std::vector<NodeJob>> jobs;                   // the newest first, also ended ones
     std::optional<NodeAction> doing;  // what the owner asked for and is not done yet
     std::string refusal;              // why the last thing was not done
+    std::string sign_out_problem;     // what the last sign-out left; it stays through a restart
 };
 
 struct WindowButton {
@@ -127,6 +128,15 @@ struct NodeWindow {
 };
 
 NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now);
+
+// What was not done, or only in part. Every page on which the owner can ask for
+// something shows it.
+std::vector<WindowNotice> NotDone(const NodeAnswers& answers);
+
+// What the owner is asked before a restart, and before the node leaves its server;
+// empty: nothing is lost
+std::string AskBeforeRestart(const NodeAnswers& answers);
+std::string AskBeforeOtherServer(const NodeAnswers& answers);
 
 // ---- The sign-in card. The node signs itself in; the window only asks it to.
 

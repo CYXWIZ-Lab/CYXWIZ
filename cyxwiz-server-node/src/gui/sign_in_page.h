@@ -26,6 +26,7 @@ private:
     void Fields();
     void ShowCode(const core::SignInView& card);
     void Server(const core::SignInView& card);
+    void AskForServer();
     void ServerDialog();
     void SignIn();
 
@@ -43,6 +44,8 @@ private:
     cyxwiz::protocol::ServerCaViewCache ca_;
     std::string change_problem_;
     bool changing_ = false;      // the node is asked for its server, or gets another
+    bool server_known_ = false;  // what the node has now: without it, a change could undo some of it
+    double ask_again_ = 0.0;
     bool dialog_asked_ = false, dialog_done_ = false;
 };
 

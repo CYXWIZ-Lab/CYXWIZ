@@ -127,9 +127,9 @@ void NodeWatch::Update(const Needs& needs) {
     if (answers_.doing == NodeAction::StartNode && start_until_ != Clock::time_point{} && now > start_until_) {
         End("The node was started and does not answer. Its log says why.");
     }
-    if (answers_.restarting && now > start_until_) {
+    if (answers_.restarting && now > restart_until_) {
         answers_.restarting = false;
-        End("The node was to start again and does not answer. Its log says why.");
+        End("The node was to start again and did not. Its log says why.");
     }
     if (!needs.visible) return;
     const auto due = [&](const Due& question) { return !question.asked && now >= question.next; };
@@ -159,6 +159,7 @@ void NodeWatch::AskStatus() {
                     answers_.restarting = false;
                     ++meetings_;
                     answers_.refusal.clear();
+                    if (response.node().state() != pb::NODE_STATE_SIGNED_OUT) answers_.sign_out_problem.clear();
                     devices_.next = jobs_.next = {};
                 }
                 // A new state is shown with what belongs to it: the check's step, the job
@@ -283,6 +284,7 @@ void NodeWatch::SignInWithCode() {
     sign_in_.asked = true;
     sign_in_.with_password = false;
     sign_in_.problem.clear();
+    answers_.sign_out_problem.clear();
     code_ = std::make_shared<CodeQuestion>(*this, code_number_);
     Open(code_);
     stub_->async()->SignInWithCode(&code_->context, &code_->request, code_.get());
@@ -320,6 +322,7 @@ void NodeWatch::SignInWithPassword(const std::string& email, const std::string& 
     CancelSignIn();
     sign_in_.with_password = sign_in_.asked = true;
     sign_in_.problem.clear();
+    answers_.sign_out_problem.clear();
     pb::SignInRequest request;
     request.set_email(email);
     request.set_password(password);
@@ -352,9 +355,11 @@ void NodeWatch::CancelSignIn() {
 
 void NodeWatch::SignOut(std::function<void()> then) {
     answers_.refusal.clear();
+    answers_.sign_out_problem.clear();
     Ask(&Methods::SignOut, pb::SignOutRequest(), 30s,
         [this, then = std::move(then)](const grpc::Status& status, const pb::SignOutResponse& response) {
-            answers_.refusal = status.ok() ? response.problem() : WhyNot(status);
+            if (status.ok()) answers_.sign_out_problem = response.problem();
+            else answers_.refusal = WhyNot(status);
             AskAll();
             if (then) then();
         });
@@ -382,13 +387,13 @@ void NodeWatch::ChangeSettings(std::function<void(pb::SetConfigRequest&)> change
 
 void NodeWatch::Restart() {
     answers_.refusal.clear();
+    answers_.restarting = true;  // at once: nobody asks for a second one
+    restart_until_ = Clock::now() + kStartLimit;
     Ask(&Methods::Restart, pb::RestartRequest(), 10s, [this](const grpc::Status& status, const pb::RestartResponse& response) {
         if (!status.ok() || !response.success()) {
+            answers_.restarting = false;
             answers_.refusal = status.ok() ? "This node cannot start itself again. Restart it by hand." : WhyNot(status);
-            return;
         }
-        answers_.restarting = true;
-        start_until_ = Clock::now() + kStartLimit;
         AskAll();
     });
 }

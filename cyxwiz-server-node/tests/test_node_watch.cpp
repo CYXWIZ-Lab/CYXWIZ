@@ -51,7 +51,9 @@ struct FakeNode final : daemon::DaemonService::Service {
     grpc::Status GetStatus(grpc::ServerContext* context, const daemon::GetStatusRequest*, daemon::GetStatusResponse* response) override {
         ++statuses;
         Wait(context, slow.load());
-        response->mutable_node()->set_state(paused ? daemon::NODE_STATE_PAUSED : daemon::NODE_STATE_ONLINE);
+        response->mutable_node()->set_state(signed_out ? daemon::NODE_STATE_SIGNED_OUT
+                                            : paused   ? daemon::NODE_STATE_PAUSED
+                                                       : daemon::NODE_STATE_ONLINE);
         response->mutable_node()->set_title(paused ? "Paused by you" : "Online, free");
         response->set_uptime_seconds(uptime);
         return grpc::Status::OK;
@@ -96,6 +98,11 @@ struct FakeNode final : daemon::DaemonService::Service {
         response->set_success(refusal.empty());
         return grpc::Status::OK;
     }
+    grpc::Status SignOut(grpc::ServerContext*, const daemon::SignOutRequest*, daemon::SignOutResponse* response) override {
+        signed_out = true;
+        response->set_problem(sign_out_problem);
+        return grpc::Status::OK;
+    }
     grpc::Status SignIn(grpc::ServerContext*, const daemon::SignInRequest* request, daemon::SignInResponse* response) override {
         ++passwords;
         response->set_success(request->password() == "right");
@@ -130,9 +137,10 @@ struct FakeNode final : daemon::DaemonService::Service {
     std::unique_ptr<grpc::Server> server;
     std::atomic<int> statuses{0}, devices{0}, jobs{0}, jobs_limit{-1}, passwords{0}, left{0}, restarts{0};
     std::atomic<std::int64_t> uptime{100};
-    std::atomic<bool> paused{false}, allowed{false}, no_codes{false}, ends{false};
+    std::atomic<bool> paused{false}, signed_out{false}, allowed{false}, no_codes{false}, ends{false};
     std::atomic<std::chrono::milliseconds> slow{0ms}, slow_pause{0ms};
     std::string refusal;  // set before it is asked, as the next
+    std::string sign_out_problem;
     std::string code_page = "https://cloud.example.com/device";
     daemon::SetConfigRequest settings;
 };
@@ -354,7 +362,7 @@ TEST_CASE("A restart ends with the node that is new", "[node_watch]") {
     }
     SECTION("it goes and comes") {
         window.watch->Restart();
-        REQUIRE(window.Until([&] { return answers.restarting; }));
+        CHECK(answers.restarting);  // at once
         window.For(1200ms);
         CHECK(answers.restarting);  // the old one still answers
         node.reset();
@@ -364,12 +372,51 @@ TEST_CASE("A restart ends with the node that is new", "[node_watch]") {
         REQUIRE(window.Until([&] { return window.watch->Runs() && !answers.restarting; }));
         CHECK(window.watch->Meetings() == 2);
     }
+    SECTION("another question ends meanwhile") {
+        node->slow_pause = 500ms;
+        window.watch->Do(NodeAction::Pause);
+        window.watch->Restart();
+        REQUIRE(window.Until([&] { return node->paused.load() && !answers.doing; }));
+        window.For(200ms);
+        CHECK(answers.restarting);
+        CHECK(answers.refusal.empty());
+        node.reset();
+        REQUIRE(window.Until([&] { return answers.node == Node::None; }));
+        CHECK(answers.restarting);
+    }
     SECTION("it is back before anybody missed it") {
         window.watch->Restart();
         REQUIRE(window.Until([&] { return answers.restarting; }));
         node->uptime = 1;
         REQUIRE(window.Until([&] { return !answers.restarting; }));
         CHECK(window.watch->Meetings() == 2);
+    }
+}
+
+TEST_CASE("What a sign-out left is said until its owner signs in", "[node_watch]") {
+    FakeNode node;
+    node.sign_out_problem = "The node is signed out, but the sign-in is still in its file.";
+    Window window(node.Address());
+    const auto& answers = window.watch->Answers();
+    REQUIRE(window.Until([&] { return window.watch->Runs(); }));
+    // As the settings do it for another server
+    window.watch->SignOut([&] { window.watch->Restart(); });
+    REQUIRE(window.Until([&] { return answers.restarting; }));
+    CHECK(answers.sign_out_problem == node.sign_out_problem);
+    node.uptime = 1;
+    REQUIRE(window.Until([&] { return !answers.restarting; }));
+    CHECK(window.watch->Meetings() == 2);
+    CHECK(answers.sign_out_problem == node.sign_out_problem);
+
+    SECTION("it signs in") {
+        window.watch->SignInWithPassword("a@example.com", "right");
+        CHECK(answers.sign_out_problem.empty());
+    }
+    SECTION("the next node is signed in") {
+        node.signed_out = false;
+        node.uptime = 0;
+        REQUIRE(window.Until([&] { return window.watch->Meetings() == 3; }));
+        CHECK(answers.sign_out_problem.empty());
     }
 }
 

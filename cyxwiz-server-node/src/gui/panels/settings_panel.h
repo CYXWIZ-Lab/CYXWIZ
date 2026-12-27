@@ -20,21 +20,22 @@ public:
 private:
     void General();
     void Server();
+    void AddressFields();
+    void SeparateAddresses();
     void Training();
     void Account();
     void Appearance(core::WindowSettings& window);
     void Changes();
     void AskForSettings();
     void Save();
-    void Restart();
     // A server is another one when the node signs in somewhere else
     bool OtherServer() const;
-    bool SignedIn() const;
 
     ipc::NodeWatch& node_;
     cyxwiz::daemon::GetConfigResponse saved_, edited_;
     int meeting_ = 0;  // the node whose they are
     bool known_ = false, asked_ = false, saving_ = false;
+    double ask_again_ = 0.0;  // when it could not say them
     std::string said_;
     bool went_wrong_ = false;
 
