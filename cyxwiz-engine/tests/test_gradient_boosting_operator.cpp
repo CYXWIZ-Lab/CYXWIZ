@@ -1011,6 +1011,21 @@ void TestMinLeafWeight(const fs::path& dir) {
     }
     std::cout << "one early event alone, Min leaf weight 0: "
               << (loose.ok() ? std::string("finite risks") : loose.status().message()) << "\n";
+
+    // A learning rate no leaf value survives: the fit must stop, in the first
+    // round, and save nothing.
+    params["learning_rate"] = "1e308";
+    params["model_path"] = (dir / "ran_away.json").string();
+    const auto ran_away = RunNumbers(params, TimedTable(alone, false));
+    Check(!ran_away.ok(), "scores that run away stop the fit");
+    if (!ran_away.ok()) {
+        const std::string message = ran_away.status().message();
+        Check(message.find("the scores ran away in round 1 ") != std::string::npos &&
+                  message.find("Min leaf weight") != std::string::npos &&
+                  message.find("Learning rate") != std::string::npos,
+              "scores that run away: the round and what to change: " + message);
+    }
+    Check(!fs::exists(dir / "ran_away.json"), "scores that run away: no model is saved");
 }
 
 } // namespace
