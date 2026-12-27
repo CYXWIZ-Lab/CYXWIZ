@@ -55,6 +55,10 @@ A secret is never in the entry: the daemon takes it from
 | Linux with systemd | With the computer, before anybody signs in | `~/.config/systemd/user/cyxwiz-server-node.service` | After 15 seconds; after five crashes in ten minutes it is left alone |
 | macOS | When you sign in | `~/Library/LaunchAgents/ai.cyxwiz.server-node.plist` | After 15 seconds |
 
+Windows starts the programs of its list one after the other, some seconds apart.
+With several of them the node comes last: on our test laptop it was online about
+three minutes after the sign-in.
+
 No administrator rights are needed. A node that you stop with
 `cyxwiz-node stop` stays stopped until the next start of the computer, or the
 next sign-in.

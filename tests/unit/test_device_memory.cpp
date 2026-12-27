@@ -5,8 +5,17 @@
 
 #include <arrayfire.h>
 
+#include <cstdlib>
+#include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 // The CPU backend, whatever the machine's default is: these checks are about
 // the bookkeeping, not about a graphics card.
@@ -16,6 +25,27 @@ void UseCpu() {
     af::setBackend(AF_BACKEND_CPU);
 }
 }  // namespace
+
+TEST_CASE("ArrayFire opens no window", "[device_memory]") {
+    // On the device the tests were asked to use: the CPU never has one
+    cyxwiz::Initialize();
+    af::constant(1.0f, 4).eval();
+    REQUIRE(std::getenv("AF_DISABLE_GRAPHICS") != nullptr);
+#ifdef _WIN32
+    std::string windows;
+    EnumWindows(
+        [](HWND window, LPARAM found) -> BOOL {
+            DWORD owner = 0;
+            char name[100] = {};
+            GetWindowThreadProcessId(window, &owner);
+            GetClassNameA(window, name, sizeof(name));
+            if (owner == GetCurrentProcessId()) *reinterpret_cast<std::string*>(found) += std::string(name) + " ";
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&windows));
+    CHECK(windows.find("GLFW") == std::string::npos);
+#endif
+}
 
 TEST_CASE("Held device memory follows what ArrayFire allocates", "[device_memory]") {
     UseCpu();
