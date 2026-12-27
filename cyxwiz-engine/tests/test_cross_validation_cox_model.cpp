@@ -775,6 +775,15 @@ int main() {
         auto asked = *by_model;
         asked.shares_by_model = false;
         Check(marks(asked) == std::pair{true, false}, "a label somebody named is refused as before when it cannot be read");
+        // The same for an event only the model step names; one the Data Input
+        // names too is asked for by the user.
+        const auto event = policy_of(graph_of({trees("time_to_event", "duration")}, none));
+        const auto named_event = policy_of(graph_of({trees("time_to_event", "duration")}, {{"event_column", "event"}}));
+        const auto other_event = policy_of(graph_of({trees("time_to_event", "duration")}, {{"event_column", "died"}}));
+        Check(event && event->shares_by_model && named_event && !named_event->shares_by_model &&
+                  named_event->stratify_column == "event" && other_event && !other_event->shares_by_model &&
+                  other_event->stratify_fallback_column == "died",
+              "an event the Data Input names is not the model's alone" + said(named_event));
         // Parts of whole classes ask for a label of their own.
         auto whole = graph_of({trees("numbers", "x3")}, none);
         whole["nodes"][2]["parameters"][cyxwiz::kSplitPartsOfParameter] = cyxwiz::kSplitPartsOfClasses;
