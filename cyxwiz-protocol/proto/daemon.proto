@@ -14,8 +14,6 @@ option cc_enable_arenas = true;
 service DaemonService {
     // Connection & Status
     rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
-    rpc GetMetrics(GetMetricsRequest) returns (GetMetricsResponse);
-    rpc StreamMetrics(StreamMetricsRequest) returns (stream MetricsUpdate);
 
     // Job Management
     rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
@@ -212,26 +210,6 @@ message GetStatusResponse {
     NodeStart started = 14;
     string machine_name = 15;    // what the owner's account calls it
     string accounts_address = 16;  // the accounts service it signs in at, "https://cloud.example.com/api"
-}
-
-// Metrics
-message GetMetricsRequest {}
-
-message GetMetricsResponse {
-    SystemMetrics metrics = 1;
-    repeated float cpu_history = 2;    // Last N samples
-    repeated float gpu_history = 3;
-    repeated float ram_history = 4;
-    repeated float vram_history = 5;
-}
-
-message StreamMetricsRequest {
-    int32 interval_ms = 1;         // Update interval (default 1000)
-}
-
-message MetricsUpdate {
-    SystemMetrics metrics = 1;
-    int64 timestamp = 2;
 }
 
 // Jobs

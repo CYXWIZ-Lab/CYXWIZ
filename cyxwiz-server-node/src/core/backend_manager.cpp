@@ -78,14 +78,4 @@ ConfigManager* BackendManager::GetConfigManager() {
     return config_manager_.get();
 }
 
-bool BackendManager::UpdateConfig(const std::function<void(NodeConfig&)>& change) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    change(config_);  // for this run, whether it can be saved or not
-
-    // The file is read again first: another program may have changed it
-    if (!config_manager_ || !config_manager_->Update(change)) return false;
-    config_ = config_manager_->GetConfig();
-    return true;
-}
-
 } // namespace cyxwiz::servernode::core

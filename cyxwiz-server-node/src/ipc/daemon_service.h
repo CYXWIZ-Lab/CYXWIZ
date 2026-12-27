@@ -87,18 +87,10 @@ public:
     void Stop();
     bool IsRunning() const { return running_.load(); }
 
-    // gRPC Service Methods - Status & Metrics
+    // gRPC Service Methods - Status
     grpc::Status GetStatus(grpc::ServerContext* context,
         const cyxwiz::daemon::GetStatusRequest* request,
         cyxwiz::daemon::GetStatusResponse* response) override;
-
-    grpc::Status GetMetrics(grpc::ServerContext* context,
-        const cyxwiz::daemon::GetMetricsRequest* request,
-        cyxwiz::daemon::GetMetricsResponse* response) override;
-
-    grpc::Status StreamMetrics(grpc::ServerContext* context,
-        const cyxwiz::daemon::StreamMetricsRequest* request,
-        grpc::ServerWriter<cyxwiz::daemon::MetricsUpdate>* writer) override;
 
     // Jobs
     grpc::Status ListJobs(grpc::ServerContext* context,

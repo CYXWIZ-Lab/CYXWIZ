@@ -107,7 +107,7 @@ void DaemonServiceImpl::Stop() {
 }
 
 // ============================================================================
-// Status & Metrics
+// Status
 // ============================================================================
 
 std::int64_t DaemonServiceImpl::HeldUntil(bool wait) const {
@@ -245,59 +245,6 @@ grpc::Status DaemonServiceImpl::GetStatus(
         // GPU info fallback
         response->set_gpu_name("Unknown GPU");
         response->set_gpu_count(0);
-    }
-
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::GetMetrics(
-    grpc::ServerContext* /*context*/,
-    const GetMetricsRequest* /*request*/,
-    GetMetricsResponse* response) {
-
-    if (!metrics_) {
-        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "Metrics not available");
-    }
-
-    auto m = metrics_->GetCurrentMetrics();
-    Fill(response->mutable_metrics(), m);
-
-    // History (get 60 samples for graph)
-    auto cpu_hist = metrics_->GetHistory(core::MetricType::CPU, 60);
-    auto gpu_hist = metrics_->GetHistory(core::MetricType::GPU, 60);
-    auto ram_hist = metrics_->GetHistory(core::MetricType::RAM, 60);
-    auto vram_hist = metrics_->GetHistory(core::MetricType::VRAM, 60);
-
-    for (float v : cpu_hist) response->add_cpu_history(v);
-    for (float v : gpu_hist) response->add_gpu_history(v);
-    for (float v : ram_hist) response->add_ram_history(v);
-    for (float v : vram_hist) response->add_vram_history(v);
-
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::StreamMetrics(
-    grpc::ServerContext* context,
-    const StreamMetricsRequest* request,
-    grpc::ServerWriter<MetricsUpdate>* writer) {
-
-    int interval_ms = request->interval_ms() > 0 ? request->interval_ms() : 1000;
-
-    while (!context->IsCancelled() && running_.load()) {
-        if (metrics_) {
-            auto m = metrics_->GetCurrentMetrics();
-
-            MetricsUpdate update;
-            update.set_timestamp(std::chrono::system_clock::now().time_since_epoch().count());
-
-            Fill(update.mutable_metrics(), m);
-
-            if (!writer->Write(update)) {
-                break;
-            }
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
     }
 
     return grpc::Status::OK;

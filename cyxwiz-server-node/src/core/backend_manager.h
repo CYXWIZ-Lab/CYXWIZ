@@ -1,7 +1,6 @@
 // backend_manager.h - Singleton service container for server node
 #pragma once
 
-#include <functional>
 #include <memory>
 #include <string>
 #include <mutex>
@@ -78,11 +77,8 @@ public:
     MetricsCollector* GetMetricsCollector();
     ConfigManager* GetConfigManager();
 
-    // Configuration
+    // The settings that this program runs with
     const NodeConfig& GetConfig() const { return config_; }
-    // Applies `change` to the settings and to their file. False when the file
-    // could not be read or written: the change then holds for this run only.
-    bool UpdateConfig(const std::function<void(NodeConfig&)>& change);
 
 private:
     BackendManager() = default;

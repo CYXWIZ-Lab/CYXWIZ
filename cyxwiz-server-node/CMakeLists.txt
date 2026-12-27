@@ -25,7 +25,6 @@ find_package(jwt-cpp CONFIG REQUIRED)
 # ========== GUI Dependencies (Conditional) ==========
 if(CYXWIZ_BUILD_GUI)
     find_package(imgui CONFIG REQUIRED)
-    find_package(implot CONFIG REQUIRED)
     find_package(glfw3 CONFIG REQUIRED)
     find_package(glad CONFIG REQUIRED)
     find_package(Stb REQUIRED)
@@ -375,7 +374,6 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
     if(CYXWIZ_BUILD_GUI)
         target_link_libraries(cyxwiz-server-gui PRIVATE
             imgui::imgui
-            implot::implot
             glfw
             glad::glad
             OpenGL::GL

@@ -854,29 +854,6 @@ std::vector<GPUMetrics> MetricsCollector::GetPerGPUMetrics() {
     return current_metrics_.gpus;
 }
 
-std::vector<float> MetricsCollector::GetHistory(MetricType type, int samples) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-
-    const std::deque<float>* source = nullptr;
-    switch (type) {
-        case MetricType::CPU: source = &cpu_history_; break;
-        case MetricType::GPU: source = &gpu_history_; break;
-        case MetricType::RAM: source = &ram_history_; break;
-        case MetricType::VRAM: source = &vram_history_; break;
-        case MetricType::NetworkIn: source = &net_in_history_; break;
-        case MetricType::NetworkOut: source = &net_out_history_; break;
-        default: return {};
-    }
-
-    if (!source) return {};
-
-    int count = std::min(samples, static_cast<int>(source->size()));
-    std::vector<float> result(count);
-    auto start = source->end() - count;
-    std::copy(start, source->end(), result.begin());
-    return result;
-}
-
 void MetricsCollector::CollectionLoop() {
     while (running_.load()) {
         auto start = std::chrono::steady_clock::now();
@@ -917,25 +894,9 @@ void MetricsCollector::CollectionLoop() {
             metrics.power_watts = primary.power_watts;
         }
 
-        // Update state and history
         {
             std::lock_guard<std::mutex> lock(mutex_);
             current_metrics_ = metrics;
-
-            // Update history buffers
-            auto addToHistory = [](std::deque<float>& history, float value) {
-                history.push_back(value);
-                if (history.size() > MAX_HISTORY_SIZE) {
-                    history.pop_front();
-                }
-            };
-
-            addToHistory(cpu_history_, metrics.cpu_usage);
-            addToHistory(gpu_history_, metrics.gpu_usage);
-            addToHistory(ram_history_, metrics.ram_usage);
-            addToHistory(vram_history_, metrics.vram_usage);
-            addToHistory(net_in_history_, metrics.network_in_mbps);
-            addToHistory(net_out_history_, metrics.network_out_mbps);
         }
 
         // Sleep for remaining interval

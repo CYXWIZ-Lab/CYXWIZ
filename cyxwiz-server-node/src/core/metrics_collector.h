@@ -4,22 +4,10 @@
 #include "core/system_metrics.h"
 #include <thread>
 #include <atomic>
-#include <deque>
 #include <mutex>
 #include <chrono>
 
 namespace cyxwiz::servernode::core {
-
-enum class MetricType {
-    CPU,
-    GPU,
-    RAM,
-    VRAM,
-    NetworkIn,
-    NetworkOut,
-    Temperature,
-    Power
-};
 
 class MetricsCollector {
 public:
@@ -34,14 +22,8 @@ public:
     // Get current snapshot
     SystemMetrics GetCurrentMetrics() const;
 
-    // Get history (for graphs)
-    std::vector<float> GetHistory(MetricType type, int samples) const;
-
     // Set collection interval
     void SetInterval(int interval_ms);
-
-    // Get max history size
-    static constexpr int MAX_HISTORY_SIZE = 300;  // 5 minutes at 1 second intervals
 
     // Multi-GPU support
     int GetGPUCount() const { return nvml_device_count_; }
@@ -74,14 +56,6 @@ private:
 
     mutable std::mutex mutex_;
     SystemMetrics current_metrics_;
-
-    // History buffers
-    std::deque<float> cpu_history_;
-    std::deque<float> gpu_history_;
-    std::deque<float> ram_history_;
-    std::deque<float> vram_history_;
-    std::deque<float> net_in_history_;
-    std::deque<float> net_out_history_;
 
     // For calculating rates
     std::chrono::steady_clock::time_point last_sample_time_;
