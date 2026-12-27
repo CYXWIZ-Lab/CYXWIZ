@@ -43,8 +43,13 @@ public:
     std::atomic<bool> hold{false};
     std::atomic<bool> waiting{false};
 
-    grpc::Status RegisterNode(grpc::ServerContext*, const cyxwiz::protocol::RegisterNodeRequest*,
+    grpc::Status RegisterNode(grpc::ServerContext*, const cyxwiz::protocol::RegisterNodeRequest* request,
                               cyxwiz::protocol::RegisterNodeResponse* response) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            devices.clear();
+            for (const auto& device : request->info().devices()) devices.push_back(device.device_name());
+        }
         if (other_owner) return {grpc::StatusCode::PERMISSION_DENIED, "This node is registered to another account"};
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_node_id("node-1");
@@ -73,6 +78,10 @@ public:
         response->set_keep_alive(true);
         return grpc::Status::OK;
     }
+    std::vector<std::string> Devices() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return devices;
+    }
     void Accept(const std::string& token) {
         std::lock_guard<std::mutex> lock(mutex_);
         good = token;
@@ -80,6 +89,7 @@ public:
 
 private:
     std::mutex mutex_;
+    std::vector<std::string> devices;  // of the last registration
 };
 
 struct RunningCentral {
@@ -226,6 +236,30 @@ TEST_CASE("Going online twice keeps one heartbeat", "[sign_in]") {
     REQUIRE(node.StartHeartbeat(1));
     CHECK(node.StartHeartbeat(1));  // a second Apply; this ended the daemon before
     CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
+    node.Disconnect();
+}
+
+TEST_CASE("A registered node tells the central server what it lends now", "[sign_in]") {
+    RunningCentral central;
+    const auto token = Token("ada");
+    central.service.Accept(token);
+    NodeClient node(central.Address(), "node-1");
+    REQUIRE(node.SignIn(token));
+    cyxwiz::servernode::DeviceAllocation card{};
+    card.device_type = 2;
+    card.device_name = "Graphics card";
+    card.is_enabled = true;
+    cyxwiz::servernode::DeviceAllocation processor{};
+    processor.device_name = "Processor";
+    processor.is_enabled = true;
+
+    REQUIRE(node.RegisterWithAllocations({card, processor}));
+    REQUIRE(node.StartHeartbeat(1));
+    CHECK(central.service.Devices() == std::vector<std::string>{"Graphics card", "Processor"});
+    REQUIRE(node.RegisterWithAllocations({processor}));
+    CHECK(central.service.Devices() == std::vector<std::string>{"Processor"});
+    const int before = central.service.accepted;
+    CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > before; }));
     node.Disconnect();
 }
 

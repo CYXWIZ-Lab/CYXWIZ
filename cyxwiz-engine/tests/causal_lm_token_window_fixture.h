@@ -39,7 +39,8 @@ inline std::string ReadText(const fs::path& path) {
 // Arrow's builders inlined here: GCC -Warray-bounds false positive (it tries a
 // union builder's length() on `values`, which is always an Int64Builder).
 CYXWIZ_GCC_IGNORE_BEGIN("-Warray-bounds")
-inline bool WriteTokenWindows(const fs::path& root, const fs::path& parquet_path, size_t first_row, size_t row_count) {
+inline bool WriteTokenWindows(const fs::path& root, const fs::path& parquet_path, size_t first_row, size_t row_count,
+                              size_t copies = 1) {
     std::vector<std::string> words;
     {
         std::ifstream vocab(root / "examples/cyxgraph/text/causal_lm_tiny_vocab.txt");
@@ -54,37 +55,41 @@ inline bool WriteTokenWindows(const fs::path& root, const fs::path& parquet_path
     std::ostringstream artifact;
     if (words.empty() || !vocabulary.SaveToStream(artifact)) return false;
 
-    std::ifstream in(root / "examples/cyxgraph/text/causal_lm_tiny_token_sequences.csv");
-    std::string line;
-    if (!std::getline(in, line)) return false;
+    const fs::path sequences = root / "examples/cyxgraph/text/causal_lm_tiny_token_sequences.csv";
     arrow::StringBuilder documents;
     auto values = std::make_shared<arrow::Int64Builder>();
     arrow::ListBuilder tokens(arrow::default_memory_pool(), values);
     arrow::Int64Builder starts, ends, targets;
-    size_t row_index = 0;
-    size_t written = 0;
     int64_t offset = 0;
-    while (std::getline(in, line) && written < row_count) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
-        if (row_index++ < first_row) continue;
-        std::stringstream row(line);
-        std::string cell;
-        std::vector<int64_t> ids;
-        for (int i = 0; i < 8 && std::getline(row, cell, ','); ++i) ids.push_back(std::stoll(cell));
-        while (!ids.empty() && ids.back() == 0) ids.pop_back();
-        for (auto& id : ids) {
-            if (id < 0 || static_cast<size_t>(id) >= words.size()) return false;
-            id = vocabulary.WordToIndex(words[static_cast<size_t>(id)]);
+    for (size_t copy = 0; copy < copies; ++copy) {
+        std::ifstream in(sequences);
+        std::string line;
+        if (!std::getline(in, line)) return false;
+        size_t row_index = 0;
+        size_t written = 0;
+        while (std::getline(in, line) && written < row_count) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            if (row_index++ < first_row) continue;
+            std::stringstream row(line);
+            std::string cell;
+            std::vector<int64_t> ids;
+            for (int i = 0; i < 8 && std::getline(row, cell, ','); ++i) ids.push_back(std::stoll(cell));
+            while (!ids.empty() && ids.back() == 0) ids.pop_back();
+            for (auto& id : ids) {
+                if (id < 0 || static_cast<size_t>(id) >= words.size()) return false;
+                id = vocabulary.WordToIndex(words[static_cast<size_t>(id)]);
+            }
+            const auto length = static_cast<int64_t>(ids.size());
+            const std::string document = "doc" + std::to_string(row_index) + (copy ? "_" + std::to_string(copy) : "");
+            if (!documents.Append(document).ok() || !tokens.Append().ok() ||
+                !values->AppendValues(ids).ok() || !starts.Append(offset).ok() || !ends.Append(offset + length).ok() ||
+                !targets.Append(length - 1).ok()) {
+                return false;
+            }
+            offset += length;
+            ++written;
         }
-        const auto length = static_cast<int64_t>(ids.size());
-        if (!documents.Append("doc" + std::to_string(row_index)).ok() || !tokens.Append().ok() ||
-            !values->AppendValues(ids).ok() || !starts.Append(offset).ok() || !ends.Append(offset + length).ok() ||
-            !targets.Append(length - 1).ok()) {
-            return false;
-        }
-        offset += length;
-        ++written;
     }
     std::shared_ptr<arrow::Array> document_array, token_array, start_array, end_array, target_array;
     if (!documents.Finish(&document_array).ok() || !tokens.Finish(&token_array).ok() ||

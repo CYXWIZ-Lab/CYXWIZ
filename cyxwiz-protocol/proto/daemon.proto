@@ -179,7 +179,7 @@ message APIKeyInfo {
 
 message LogEntry {
     int64 timestamp = 1;
-    string level = 2;              // "DEBUG", "INFO", "WARN", "ERROR"
+    string level = 2;              // trace, debug, info, warning, error, critical
     string message = 3;
     string source = 4;
 }
@@ -369,21 +369,24 @@ message GetConfigResponse {
     string central_server_address = 2;
     repeated string model_directories = 3;
     int32 max_concurrent_jobs = 4;
-    int32 default_gpu_layers = 5;
-    int32 default_context_size = 6;
-    bool auto_start_deployments = 7;
+    reserved 5, 6, 7;
     string log_level = 8;
+    string region = 9;
+    bool training_enabled = 10;
 }
 
+// The daemon saves these to its settings file. Jobs and the log follow at once;
+// restart_required says when a changed one waits for the daemon's next start.
 message SetConfigRequest {
     string node_name = 1;
     string central_server_address = 2;
     repeated string model_directories = 3;
     int32 max_concurrent_jobs = 4;
-    int32 default_gpu_layers = 5;
-    int32 default_context_size = 6;
-    bool auto_start_deployments = 7;
+    reserved 5, 6, 7;
     string log_level = 8;
+    // Unset: kept as it is (a client from before these settings)
+    optional string region = 9;
+    optional bool training_enabled = 10;
 }
 
 message SetConfigResponse {

@@ -284,7 +284,7 @@ void ConnectionDialog::RenderTrainingOnNodePanel() {
             RenderJobFitCard(fit);
             ImGui::Spacing();
             if (waiting) {
-                ImGui::TextColored(kVerified, ICON_FA_CIRCLE_CHECK " Job finished: ready for the next one");
+                ImGui::TextColored(kVerified, ICON_FA_CIRCLE_CHECK " Ready for the next job");
                 RenderTrainingLoopLine();
                 if (ui::PrimaryButton(ICON_FA_PLAY " Start new training", fit.start_enabled, fit.start_note.c_str())) {
                     StartNewP2PTraining();

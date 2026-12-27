@@ -1,39 +1,14 @@
-# CyxWiz Server Node Configuration
-# This file configures the Server Node daemon and GUI client
-
-node:
-  id: "auto"  # "auto" generates UUID on first run, or set a fixed ID
-  name: "CyxWiz Server Node"
-  region: "us-west-2"
+# Server node settings for a daemon or window started from the repository's folder.
+# Every key left out keeps its default; the full list, with what each one does, is
+# in docs/server-and-cloud/server-node/settings.md.
 
 network:
   central_server: "localhost:50051"
-  p2p_port: 50052
-  node_service_port: 50054
-  deployment_port: 50055
-  http_api_port: 8082
-  enable_tls: false
-  cert_path: ""
-  key_path: ""
   # File holding the P2P secret (the central server's jwt.p2p_secret), which
   # validates the Engine's tokens. Relative to this file's folder; keep the file
   # to its owner (chmod 600). Never put the secret itself here.
   p2p_secret_file: "p2p.secret"
 
-training:
-  enabled: true
-  max_concurrent_jobs: 2
-  gpu_allocation: 0.8
-
-deployment:
-  enabled: true
-  models_directory: "./models"
-  max_loaded_models: 3
-
-api:
-  require_authentication: true
-  default_rate_limit: 100
-
 logging:
-  level: "debug"  # trace, debug, info, warn, error
-  file: "./logs/server-node.log"
+  level: "debug"  # trace, debug, info, warn, error or off
+  file: "../logs/server-node.log"

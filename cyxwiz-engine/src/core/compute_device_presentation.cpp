@@ -123,16 +123,6 @@ int RouteOrder(DeviceType type, bool cpu_card) {
     }
 }
 
-int PreferenceRank(DeviceType type) {
-    switch (type) {
-        case DeviceType::CUDA: return 0;
-        case DeviceType::OPENCL: return 1;
-        case DeviceType::CPU: return 2;
-        case DeviceType::ONEAPI: return 3;
-        default: return 4;
-    }
-}
-
 void AddDetail(std::vector<ComputeDetail>& details, const char* key,
                const std::string& value) {
     if (!value.empty()) details.emplace_back(key, value);
@@ -846,11 +836,7 @@ void Recommend(CardBuild& build, const std::optional<ComputeFastestRoute>& faste
             best_ms = ms;
             continue;
         }
-        const bool both_measured = ms > 0.0 && best_ms > 0.0;
-        if ((both_measured && ms < best_ms) ||
-            (!both_measured && ms > 0.0 && best_ms <= 0.0) ||
-            (!both_measured && (ms > 0.0) == (best_ms > 0.0) &&
-             PreferenceRank(route.type) < PreferenceRank(best->type))) {
+        if (BetterForTraining(route.type, ms, best->type, best_ms)) {
             best = &route;
             best_ms = ms;
         }

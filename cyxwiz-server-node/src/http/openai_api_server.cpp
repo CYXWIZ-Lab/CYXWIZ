@@ -63,6 +63,8 @@ bool OpenAIAPIServer::Start() {
 
 void OpenAIAPIServer::Stop() {
     if (!running_) {
+        // It could not listen: its thread has ended and is still to be joined
+        if (server_thread_.joinable()) server_thread_.join();
         return;
     }
 

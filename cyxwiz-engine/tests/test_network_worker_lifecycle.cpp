@@ -90,6 +90,7 @@ public:
         protocol::TrainingUpdate update;
         update.set_job_id(id);
         if (id == "fatal") update.mutable_error()->set_recoverable(false);
+        if (id == "refused") update.mutable_error()->set_recoverable(true);
         if (id == "callback") update.mutable_progress()->set_current_epoch(1);
         if (id != "block") stream->Write(update);
         // A fatal update and a callback stop must both unblock the peer.
@@ -109,6 +110,15 @@ void TestTraining(const std::shared_ptr<grpc::Channel>& channel) {
         Await([&] { return !client.IsStreaming(); }, "training stream terminal state");
         Check(fatal == (id == "fatal"), "training terminal status");
         // Destroy immediately after EOF or fatal completion, without explicit stop.
+    }
+
+    {
+        // A job that failed or was refused leaves the reservation open for another
+        network::P2PClient client;
+        Access::Attach(client, channel);
+        Check(client.StartTrainingStream("refused"), "training stream start");
+        Await([&] { return client.IsWaitingForNewJob(); }, "a refused job must leave room for the next one");
+        Check(client.IsStreaming(), "a refused job must not end the stream");
     }
 
     std::atomic<bool> stopped{false};

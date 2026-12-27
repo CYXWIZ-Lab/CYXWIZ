@@ -62,9 +62,8 @@ void Heading(const char* title) {
 }  // namespace
 
 bool SettingsPanel::ServerSettingsChanged() const {
-    const auto& saved = core::BackendManager::Instance().GetConfig();
-    return Trimmed(config_.cyxwiz_server) != saved.cyxwiz_server || config_.central_server != saved.central_server ||
-           config_.auth_api_url != saved.auth_api_url;
+    return Trimmed(config_.cyxwiz_server) != loaded_.cyxwiz_server ||
+           config_.central_server != loaded_.central_server || config_.auth_api_url != loaded_.auth_api_url;
 }
 
 void SettingsPanel::RenderServerCaRow(const std::string& address) {
