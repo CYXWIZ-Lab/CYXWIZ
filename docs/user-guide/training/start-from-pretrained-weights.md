@@ -104,7 +104,11 @@ right shape, so the settings matter:
   `model.layers.1` and so on: give each **Transformer Decoder** that
   name, and set its heads, key/value heads, feed-forward and biases as the
   model's `config.json` has them. A model with fewer key/value heads than
-  heads needs the same number in **Key/Value Heads**.
+  heads needs the same number in **Key/Value Heads**. Name the **Embedding**
+  `model.embed_tokens` and the **LayerNorm** after the last block
+  `model.norm`, with **Normalization** set to **RMS norm**. When the
+  `config.json` has `tie_word_embeddings` true, turn on **Tie to Embedding**
+  in the **TimeDistributed Dense** that gives the scores.
 - A classifier with another number of classes (the file has 1000, your
   graph 2) starts fresh. That is what fine-tuning wants: the new head is
   trained on your data.

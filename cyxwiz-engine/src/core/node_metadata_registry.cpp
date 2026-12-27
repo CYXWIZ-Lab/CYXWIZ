@@ -3353,17 +3353,24 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Momentum", "Normalization", true, false}},
         NodeImplementationStatus::Implemented});
 
+    // Layer norm or RMS norm: the decoder block's norm_type, on a node of its own.
+    ParameterDefinition norm_type{"norm_type", "enum", "layer_norm",
+        "Layer norm takes the mean out and divides by the spread, with a learned scale and bias. RMS norm only divides "
+        "by the root mean square and has no bias: the norm after the last block of Llama, Qwen and SmolLM models.",
+        {"layer_norm", "rms_norm"}, "", "Normalization", "Normalization", false, false};
+    norm_type.enum_labels = {"Layer norm", "RMS norm"};
     RegisterNode({NodeType::LayerNorm, NodeCategory::Normalization, "LayerNorm", ICON_FA_SCALE_BALANCED,
-        {"layernorm", "normalization", "transformer"}, 0, false,
+        {"layernorm", "rmsnorm", "rms norm", "normalization", "transformer"}, 0, false,
         "Normalize the trailing feature dimensions of each sample", "", "",
         {{"Input", PinType::Tensor, true, "Feature or sequence activations to normalize."}},
         {{"Output", PinType::Tensor, true, "Normalized tensor with the same shape."}},
-        {{"normalized_shape", "string", "",
+        {norm_type,
+         {"normalized_shape", "string", "",
           "Comma-separated trailing dimensions; empty uses the current feature width", {}, "",
           "Normalized Shape", "Normalization", false, false},
          {"eps", "float", "1e-5", "Positive numerical stability term", {}, "0.000000001-3.402823e38",
           "Epsilon", "Normalization", true, false},
-         {"elementwise_affine", "bool", "true", "Learn per-element scale and bias", {}, "",
+         {"elementwise_affine", "bool", "true", "Learn a scale and a bias for each feature; RMS norm learns a scale only", {}, "",
           "Elementwise Affine", "Normalization", false, true}},
         NodeImplementationStatus::Implemented});
 

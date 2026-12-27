@@ -1650,6 +1650,9 @@ void AddCoreLayerTruth(NodeTruthReport& report, const MLNode& node) {
     }
 
     if (node.type == NodeType::LayerNorm) {
+        report.properties.push_back(ResolveStringProperty(
+            node, "Normalization", "norm_type", "layer_norm",
+            TruthOwner::Runtime, true, false, false));
         auto normalized_shape = ResolveStringProperty(
             node,
             "Normalized shape",
@@ -1685,7 +1688,7 @@ void AddCoreLayerTruth(NodeTruthReport& report, const MLNode& node) {
             TruthOwner::Runtime,
             true,
             false,
-            "When false, LayerNorm has no trainable scale or bias."));
+            "When false, the node has no trainable weights. With RMS norm the only one is the scale."));
         add_executable_configuration();
         return;
     }

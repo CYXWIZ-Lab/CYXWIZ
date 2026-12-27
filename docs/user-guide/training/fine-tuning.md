@@ -133,9 +133,9 @@ knew before.
 
 ## Limits
 
-- A downloaded language model cannot be fine-tuned as a whole. Its weights can
-  fill the graph's **Transformer Decoder** blocks, but its tokenizer cannot be
-  imported, and no node does the RMS normalization after its last block.
+- A downloaded language model's network can be built from nodes and take its
+  published weights, but its tokenizer cannot be imported, so it cannot be
+  fine-tuned on text.
 - LoRA and other adapters are not supported.
 - An **Embedding** that starts from a weights file or a checkpoint cannot be
   frozen. **Freeze Loaded Weights** applies to the node's own **Pretrained

@@ -641,12 +641,14 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Works with any batch size, essential for Transformers.",
         "Normalizes each sample independently.",
         {
+            {"norm_type", "layer_norm, or rms_norm: scale only, no mean and no bias, as Llama, Qwen and SmolLM use"},
             {"normalized_shape", "Shape of the normalized dimensions"},
             {"eps", "Numerical stability constant"}
         },
         {
             "Use in Transformers and RNNs",
-            "Works with batch size 1 unlike BatchNorm"
+            "Works with batch size 1 unlike BatchNorm",
+            "Match the published model: a file without a bias for this layer needs RMS norm"
         },
         "Normalization"
     };

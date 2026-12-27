@@ -21,7 +21,7 @@ Normalize the trailing feature dimensions of each sample.
 | --- | --- |
 | Category | [Normalization](../categories/normalization.md) |
 | Status | Runs |
-| Search words | layernorm, normalization, transformer |
+| Search words | layernorm, rmsnorm, rms norm, normalization, transformer |
 
 ## Inputs
 
@@ -39,9 +39,10 @@ Normalize the trailing feature dimensions of each sample.
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| Normalization | Normalization | `norm_type` | Choice | `layer_norm` | `layer_norm` (Layer norm), `rms_norm` (RMS norm) | The run | Layer norm takes the mean out and divides by the spread, with a learned scale and bias. RMS norm only divides by the root mean square and has no bias: the norm after the last block of Llama, Qwen and SmolLM models. |
 | Normalization | Normalized Shape | `normalized_shape` | Text | (empty) |   | The run | Comma-separated trailing dimensions; empty uses the current feature width. |
 | Normalization | Epsilon | `eps` | Number | `1e-5` | `0.000000001-3.402823e38` | The run | Positive numerical stability term. Required. |
-| Normalization | Elementwise Affine | `elementwise_affine` | On / off | `true` |   | The run | Learn per-element scale and bias. Advanced. |
+| Normalization | Elementwise Affine | `elementwise_affine` | On / off | `true` |   | The run | Learn a scale and a bias for each feature; RMS norm learns a scale only. Advanced. |
 | Fine-tuning | Frozen | `frozen` | On / off | `false` |   | The run | Keeps this layer's weights as they are while the rest of the model trains: no gradient step, no weight decay, no optimizer memory. Use it on layers that start from a weights file (fine-tuning), then turn it off to train them too. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
@@ -77,9 +78,31 @@ Normalizes each sample independently.
 
 - Use in Transformers and RNNs.
 - Works with batch size 1 unlike BatchNorm.
+- Match the published model: a file without a bias for this layer needs RMS norm.
 
 ## Examples
 
 Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
+
+## Layer norm or RMS norm
+
+**Normalization** chooses what the node computes, with the last dimension's
+values `x`:
+
+| Choice | Output | Weights |
+| --- | --- | --- |
+| **Layer norm** | `(x - mean) / sqrt(variance + eps) * gamma + beta` | A scale and a bias |
+| **RMS norm** | `x / sqrt(mean(x²) + eps) * gamma` | A scale |
+
+They match PyTorch's `nn.LayerNorm` and `nn.RMSNorm`. With **Elementwise
+Affine** off, neither has weights.
+
+Use **RMS norm** for the norm after the last block of a Llama, Qwen or SmolLM
+style model, whose blocks use it too (the **Transformer Decoder**'s own
+**Normalization**). To load a published model, take **Epsilon** from
+`rms_norm_eps` in its `config.json`: another value changes the scores.
+
+Code export writes RMS norm for PyTorch and PyCyxWiz. TensorFlow and Keras
+export refuse a graph that uses it.

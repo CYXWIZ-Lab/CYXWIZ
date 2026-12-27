@@ -1546,6 +1546,14 @@ int main() {
             FindProperty(automatic_report, "elementwise_affine");
         Check(affine != nullptr && affine->effective_value == "true",
               "LayerNorm should expose its trainable affine setting");
+        const auto* kind = FindProperty(automatic_report, "norm_type");
+        Check(kind != nullptr && kind->effective_value == "layer_norm",
+              "LayerNorm without the setting is a layer norm");
+        norm.parameters["norm_type"] = "rms_norm";
+        const auto rms_report = gui::properties_truth::ResolveNodeTruth(norm);
+        kind = FindProperty(rms_report, "norm_type");
+        Check(kind != nullptr && kind->effective_value == "rms_norm",
+              "LayerNorm shows that it is set to RMS norm");
 
         norm.parameters["normalized_shape"] = "4,-1";
         const auto invalid_report =
