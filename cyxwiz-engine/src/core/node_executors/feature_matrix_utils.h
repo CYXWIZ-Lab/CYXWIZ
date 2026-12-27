@@ -40,21 +40,21 @@ inline std::shared_ptr<arrow::Field> ModelOutputField(
 
 // The mark carried over a step that rebuilt the table: a column of `table`
 // with the name of a marked field of one of `sources` (the step's inputs) is
-// marked again.
+// marked again. `new_outputs` names the columns the step itself adds as a
+// model output (a blend of predictions, TOFIX274 274.4a): they are marked too.
 inline std::shared_ptr<arrow::Table> KeepModelOutputMarks(
     std::shared_ptr<arrow::Table> table,
-    const std::vector<std::shared_ptr<arrow::Schema>>& sources) {
+    const std::vector<std::shared_ptr<arrow::Schema>>& sources,
+    const std::vector<std::string>& new_outputs = {}) {
     if (!table) return table;
     for (int index = 0; index < table->num_columns(); ++index) {
         const std::shared_ptr<arrow::Field> field = table->schema()->field(index);
         if (IsModelOutputField(*field)) continue;
         bool marked = false;
+        for (const auto& name : new_outputs) marked = marked || name == field->name();
         for (const auto& source : sources) {
-            const auto original = source ? source->GetFieldByName(field->name()) : nullptr;
-            if (original && IsModelOutputField(*original)) {
-                marked = true;
-                break;
-            }
+            const auto original = (!marked && source) ? source->GetFieldByName(field->name()) : nullptr;
+            marked = marked || (original && IsModelOutputField(*original));
         }
         if (!marked) continue;
         auto with_mark = table->SetColumn(index, ModelOutputField(field), table->column(index));

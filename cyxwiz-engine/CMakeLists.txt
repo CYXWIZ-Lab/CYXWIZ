@@ -310,6 +310,7 @@ set(ENGINE_SOURCES
     src/core/dashboard/text_words.cpp
     src/core/dashboard/dashboard_session.cpp
     src/core/pipeline_executor.cpp  # Unified Canvas Phase 2: Moved from data_studio
+    src/core/combine_predictions.cpp  # Combine Predictions SQL builder (TOFIX274 274.4a)
     src/core/filter_condition.cpp  # Row Filter condition language (TOFIX129 B-5)
     src/core/dataset_lineage.cpp
     src/core/sql_transform.cpp  # TOFIX101 package C SQL step
@@ -983,6 +984,8 @@ set(ENGINE_HEADERS
     src/core/sparse_feature_dataset_batcher.h
     src/core/duckdb_connector.h
     src/core/pipeline_executor.h  # Unified Canvas Phase 2: Moved from data_studio
+    src/core/combine_predictions.h  # Combine Predictions SQL builder (TOFIX274 274.4a)
+    src/core/sql_identifier.h  # DuckDB identifier quoting shared by the SQL steps
     src/core/node_metadata.h       # Node Browser: node metadata structures
     src/core/node_metadata_registry.h  # Node Browser: metadata registry
     src/core/texture_manager.h
@@ -3510,6 +3513,23 @@ if(WIN32)
 endif()
 set_target_properties(test_fit_on_train_rows PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME fit_on_train_rows COMMAND test_fit_on_train_rows)
+
+# Combine Predictions: the builder's refusals, pipeline runs worked by hand,
+# and the node against pandas (TOFIX274 274.4a).
+add_executable(test_combine_predictions
+    tests/test_combine_predictions.cpp
+    tests/support/stb_image_impl.cpp
+)
+target_link_libraries(test_combine_predictions PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_combine_predictions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_combine_predictions PRIVATE cyxwiz-training-core cyxwiz-backend Arrow::arrow_shared
+    Parquet::parquet_shared duckdb nlohmann_json::nlohmann_json ${OpenCV_LIBS} spdlog::spdlog fmt::fmt)
+target_compile_definitions(test_combine_predictions PRIVATE
+    CYXWIZ_COMBINE_PREDICTIONS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/combine_predictions_pandas.json")
+if(WIN32)
+    target_compile_definitions(test_combine_predictions PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_combine_predictions PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # Fitted state as a graph link (TOFIX253): the State pin, its rules on the
 # canvas and at Compile, and fit on Train / apply to Test in a pipeline run.
@@ -10620,6 +10640,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_cross_validation_time_to_event
     test_cross_validation_cox_model
     test_cross_validation_all_rows
+    test_combine_predictions
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping

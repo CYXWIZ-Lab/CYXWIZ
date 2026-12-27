@@ -2718,6 +2718,35 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"}},
         NodeImplementationStatus::Implemented});
+
+    // A blend of several model steps' predictions (TOFIX274 274.4a): an SQL
+    // step that learns nothing.
+    ParameterDefinition combine_by{"method", "enum", "rank_average",
+        "Rank average: each column's rank inside its group, scaled to 0 .. 1, then the weighted mean of the ranks. "
+        "Mean: the weighted mean of the columns as they are, for predictions on one scale; the group column is not used.",
+        {"rank_average", "mean"}, "", "Combine by", "Method", false, false};
+    combine_by.enum_labels = {"rank average", "mean"};
+    RegisterNode({NodeType::CombinePredictions, NodeCategory::Analytics, "Combine Predictions", ICON_FA_CHART_LINE,
+        {"combine", "blend", "ensemble", "rank average", "mean", "prediction", "risk", "score", "time to event"}, 0, false,
+        "Blends several prediction columns into one",
+        "Blends the prediction columns earlier model steps added (a risk, a score) into one new column, higher = the "
+        "event sooner. Rank average (the default) ranks each column, ties taking their average rank, divides the rank "
+        "by the rows with a value (0 .. 1, as pandas' rank(pct=True)), and writes the weighted mean of the ranks; with "
+        "Rank inside each set, the ranks are taken inside each value of that column. Mean writes the weighted mean of "
+        "the columns as they are. A column listed in Lower means sooner (a predicted time) is turned round first. "
+        "Weights are scaled to sum to 1. A row has no value when one of its prediction columns has none (empty or "
+        "NaN), or when its group value is empty. Rows keep their order and every input column passes through. The "
+        "step learns nothing: it ranks every row of a group, whatever part of a Data Split it is in. The new column "
+        "is marked as a model output, so a later step that picks its features itself leaves it out.", "",
+        {{"Data", PinType::Dataset, true, "Input table with the prediction columns"}},
+        {{"Combined", PinType::Dataset, true, "Input table plus the combined column"}},
+        {{"columns", "string", "", "The columns to blend, comma-separated: each one a risk or score an earlier model step added.", {}, "", "Prediction columns", "Columns", true, false},
+         {"lower_is_sooner", "string", "", "Those of the prediction columns where a lower value means the event sooner (a predicted time, say), comma-separated. They are turned round before blending. Empty = higher means sooner in every column.", {}, "", "Lower means sooner", "Columns", false, false},
+         {"weights", "string", "", "One weight per prediction column, comma-separated, in the same order. Empty = equal weights.", {}, "", "Weights", "Columns", false, false},
+         {"group_col", "string", "", "A column whose values split the rows into groups: ranks are taken inside each group. Empty = one ranking of all rows.", {}, "", "Rank inside each", "Columns", false, false},
+         combine_by,
+         {"output_col", "string", "combined", "Name of the column the blend is written to. Higher = the event sooner.", {}, "", "Combined column", "Output", false, false}},
+        NodeImplementationStatus::Implemented});
 }
 
 void NodeMetadataRegistry::InitializeEvaluationNodes() {

@@ -457,6 +457,8 @@ private:
     bool ExecuteTableCropper(const Node& node, ExecutionContext& ctx);
     bool ExecuteStringManipulation(const Node& node, ExecutionContext& ctx);
     bool ExecuteMathFormula(const Node& node, ExecutionContext& ctx);
+    // Several prediction columns blended into one (TOFIX274 274.4a).
+    bool ExecuteCombinePredictions(const Node& node, ExecutionContext& ctx);
     bool ExecuteRenameColumns(const Node& node, ExecutionContext& ctx);
     bool ExecuteCellExtractor(const Node& node, ExecutionContext& ctx);
     bool ExecuteCellUpdater(const Node& node, ExecutionContext& ctx);
@@ -539,15 +541,20 @@ private:
     };
     // `exact_types`: the SQL step's contract 1; the pipeline's own SQL
     // (FilterRows, GroupBy, ...) takes any type DuckDB reads. Errors are
-    // reported as error_prefix + DuckDB's message.
+    // reported as error_prefix + DuckDB's message. `new_model_outputs`: the
+    // columns the step adds as a model output; a result in memory carries
+    // their mark (a result kept on disk has no marks).
     bool RunStepSql(const Node& node, const std::vector<StepSqlInput>& inputs, const std::string& sql,
-                    const std::string& output_name, bool exact_types, const std::string& error_prefix);
+                    const std::string& output_name, bool exact_types, const std::string& error_prefix,
+                    const std::vector<std::string>& new_model_outputs = {});
     // A result file a step wrote: read back into memory up to the threshold,
     // else registered on disk (D1); false after ReportError. `mark_sources`:
     // the inputs of a step that ran as SQL; a result read back into memory
-    // keeps their model-output marks by column name (feature_matrix_utils.h).
+    // keeps their model-output marks by column name, and marks the columns
+    // named in `new_model_outputs` (feature_matrix_utils.h).
     bool RegisterStepResultFile(const Node& node, const std::string& output_name, const std::string& path,
-                                int64_t rows, const std::vector<std::shared_ptr<arrow::Schema>>& mark_sources = {});
+                                int64_t rows, const std::vector<std::shared_ptr<arrow::Schema>>& mark_sources = {},
+                                const std::vector<std::string>& new_model_outputs = {});
     // A result file's path for this run (cache/pipeline/results).
     std::string NewStepResultPath(const std::string& output_name) const;
     // An operator that streams (TOFIX154 step 4) run over its input one row

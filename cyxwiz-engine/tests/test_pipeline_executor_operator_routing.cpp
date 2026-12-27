@@ -290,6 +290,7 @@ const std::set<std::string>& BadSchemaRoutingCoverageNodeNames() {
         "CellExtractor",
         "CellUpdater",
         "ClassificationMetricsNode",
+        "CombinePredictions",  // test_combine_predictions: missing columns, unknown method
         "ConfusionMatrixNode",
         "Convolution1D",
         "CountVectorizer",

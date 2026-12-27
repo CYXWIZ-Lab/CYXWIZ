@@ -116,6 +116,12 @@
    "generator": "reference/generate_cnn_graph_fixtures.py",
    "generator_sha256": "2ff2e3cf6053f9dccff253b934956bf4ae42397dd54612b4f39b219940d19f43"
   },
+  "combine_predictions_pandas.json": {
+   "fixture_sha256": "9fdf3d90ef21afb7f72efb6d418a91c54af6e56dc1f0a30cfef0c533d9f3baf9",
+   "generator": "reference/generate_combine_predictions_fixtures.py",
+   "generator_sha256": "84ff12671668be56433551e26778e1c2fe232adca51708cec4cc065a3337ab8f",
+   "note": "pandas rank(pct=True), inside groups with groupby, and weighted means on 200 rows with ties, missing values and rows without a group; read by test_combine_predictions"
+  },
   "conv1d_graph_pytorch.json": {
    "fixture_sha256": "7d9b1a2ee5aa5c1fc73fae98954af7a60244a32054f3f0809d5f411b1e7cd79b",
    "generator": "reference/generate_conv1d_graph_fixtures.py",
