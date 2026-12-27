@@ -23,7 +23,7 @@ struct Entry {
     std::string name;            // the key in the file, e.g. "layer1.0.conv1.weight"
     std::vector<size_t> shape;   // as stored (PyTorch layouts: Conv [out, in, kh, kw], Linear [out, in])
     std::string dtype;           // F32, F64, F16, BF16, I64, I32, I16, I8, U8, BOOL
-    // Row-major values as float32 for the float kinds (F32, F64, F16); empty
+    // Row-major values as float32 for the float kinds (F32, F64, F16, BF16); empty
     // for the others, which no layer weight uses (num_batches_tracked is I64).
     std::vector<float> values;
     bool is_float = false;

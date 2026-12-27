@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-27
 related:
   - freeze-layers.md
   - fine-tune-language-models.md
@@ -67,7 +67,7 @@ pickled model, an optimizer, or code) is refused with the reason. Files in
 PyTorch's format from before version 1.6 are read too (torchvision's
 MobileNetV2 file uses it).
 
-Float16 and float64 tensors are converted to float32. Integer tensors (such
+Float16, bfloat16 and float64 tensors are converted to float32. Integer tensors (such
 as BatchNorm's `num_batches_tracked` counter) are not weights and are left
 out. A tensor saved as an expanded view (one stored value repeated) is
 refused; save a plain copy of it.

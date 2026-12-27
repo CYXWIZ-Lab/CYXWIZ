@@ -48,11 +48,12 @@ struct Kind {
     const char* name;
     size_t bytes;
     bool is_float;  // a kind this reader converts to float32
+    bool top_half = false;  // bfloat16: the upper two bytes of a float32
 };
 
 const Kind* KindByName(const std::string& name) {
     static const Kind kinds[] = {
-        {"F32", 4, true}, {"F64", 8, true}, {"F16", 2, true}, {"BF16", 2, false}, {"I64", 8, false},
+        {"F32", 4, true}, {"F64", 8, true}, {"F16", 2, true}, {"BF16", 2, true, true}, {"I64", 8, false},
         {"I32", 4, false}, {"I16", 2, false}, {"I8", 1, false}, {"U8", 1, false}, {"BOOL", 1, false},
         {"U16", 2, false}, {"U32", 4, false}, {"U64", 8, false},
     };
@@ -104,6 +105,12 @@ float ElementAsFloat(const Kind& kind, const uint8_t* bytes) {
     }
     uint16_t half;
     std::memcpy(&half, bytes, 2);
+    if (kind.top_half) {
+        const uint32_t bits = static_cast<uint32_t>(half) << 16;
+        float value;
+        std::memcpy(&value, &bits, 4);
+        return value;
+    }
     return HalfToFloat(half);
 }
 

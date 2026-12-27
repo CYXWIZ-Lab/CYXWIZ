@@ -22,8 +22,11 @@ Files:
   deep.pth              a pickle nested 200,000 levels deep: refused, no stack overflow
   expanded.pth          one stored value shown as a million (stride 0): refused, not expanded
   overlap.safetensors   two entries on the same bytes: refused
+  bfloat16.safetensors  bfloat16 tensors, the type most published language models are stored in, and
+  bfloat16.pth          the same tensors as a state-dict
 
 Run: python generate_weight_file_fixtures.py
+     python generate_weight_file_fixtures.py --only bfloat16   (writes those two, leaves the other files as they are)
 """
 from __future__ import annotations
 
@@ -40,7 +43,7 @@ from safetensors.torch import save_file
 
 DEFAULT_OUTPUT = Path(__file__).resolve().parent.parent / "fixtures" / "weight_files"
 
-DTYPES = {torch.float32: "F32", torch.float64: "F64", torch.float16: "F16", torch.int64: "I64"}
+DTYPES = {torch.float32: "F32", torch.float64: "F64", torch.float16: "F16", torch.bfloat16: "BF16", torch.int64: "I64"}
 
 
 def describe(state: dict[str, torch.Tensor]) -> list[dict[str, Any]]:
@@ -71,11 +74,35 @@ def tiny_state() -> OrderedDict[str, torch.Tensor]:
     return state
 
 
+def write_bfloat16(out: Path, expected: dict[str, Any]) -> None:
+    generator = torch.Generator().manual_seed(28301)
+    state = OrderedDict([
+        # The largest value, the smallest subnormal and normal, a negative zero, and values float16 cannot hold.
+        ("edges", torch.tensor([3.3895313892515355e38, 9.183549615799121e-41, 1.1754943508222875e-38, -0.0, 1e10, -1e-10, 1.0])
+            .to(torch.bfloat16)),
+        ("weight", torch.randn(3, 5, generator=generator).to(torch.bfloat16)),
+    ])
+    save_file(dict(state), str(out / "bfloat16.safetensors"))
+    torch.save(state, out / "bfloat16.pth")
+    header_size = int.from_bytes((out / "bfloat16.safetensors").read_bytes()[:8], "little")
+    header = json.loads((out / "bfloat16.safetensors").read_bytes()[8:8 + header_size])
+    order = sorted((k for k in header if k != "__metadata__"), key=lambda k: header[k]["data_offsets"][0])
+    expected["files"]["bfloat16.safetensors"] = describe({k: state[k] for k in order})
+    expected["files"]["bfloat16.pth"] = describe(state)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    out: Path = parser.parse_args().output
+    parser.add_argument("--only", choices=["bfloat16"])
+    arguments = parser.parse_args()
+    out: Path = arguments.output
     out.mkdir(parents=True, exist_ok=True)
+    if arguments.only:
+        expected = json.loads((out / "expected.json").read_text(encoding="utf-8"))
+        write_bfloat16(out, expected)
+        (out / "expected.json").write_text(json.dumps(expected, indent=1) + "\n", encoding="utf-8")
+        return
     expected: dict[str, Any] = {"generator": "generate_weight_file_fixtures.py", "torch_version": torch.__version__,
                                 "files": {}}
 
@@ -132,6 +159,7 @@ def main() -> None:
                          "b": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
     (out / "overlap.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + bytes(8))
 
+    write_bfloat16(out, expected)
     (out / "expected.json").write_text(json.dumps(expected, indent=1) + "\n", encoding="utf-8")
     sizes = {p.name: p.stat().st_size for p in sorted(out.iterdir())}
     print(f"wrote {out}: {sizes}")

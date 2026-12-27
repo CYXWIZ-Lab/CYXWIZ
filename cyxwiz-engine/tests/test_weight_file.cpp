@@ -111,6 +111,9 @@ int main(int argc, char** argv) {
     // The same dict in the format before PyTorch 1.6 (older published weights use it).
     CheckFile(expected, "legacy.pth", "PyTorch state-dict (format before PyTorch 1.6)");
     CheckFile(expected, "tiny.safetensors", "safetensors");
+    // bfloat16, the type most published language models are stored in
+    CheckFile(expected, "bfloat16.safetensors", "safetensors");
+    CheckFile(expected, "bfloat16.pth", "PyTorch state-dict");
     {
         cyxwiz::weight_file::WeightFile file;
         std::string error;
