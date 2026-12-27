@@ -367,6 +367,43 @@ void CheckExecutor() {
     Check(TrainRowMask(rescaled).size() == 30, "the new rows carry their partition");
     fs::remove_all(dir, ec);
 }
+// A step that fitted the Train rows predicts every row slice by slice
+// (PredictInSlices): a slice holds no more cells than the fit read, and the
+// answers come back in row order across slices and chunks.
+void CheckPredictInSlices() {
+    Check(PredictSliceRows(20000, 5000) == 20000, "a slice of a wide table holds as many rows as the fit");
+    Check(PredictSliceRows(8, 5000) == 838, "a small fit of a wide table gets slices of 4,194,304 cells");
+    Check(PredictSliceRows(8, 1) == 65536 && PredictSliceRows(1000000, 5) == 65536, "no slice passes 65,536 rows");
+    Check(PredictSliceRows(0, 0) == 65536, "no rows and no features still give a slice size");
+
+    // 70,000 rows of one column x = the row number, in two uneven chunks: two
+    // slices (65,536 and 4,464 rows) whose answers are the row numbers.
+    const int64_t rows = 70000, first_chunk = 30001;
+    arrow::DoubleBuilder head, tail;
+    bool appended = true;
+    for (int64_t i = 0; i < rows; ++i)
+        appended = appended && (i < first_chunk ? head : tail).Append(static_cast<double>(i)).ok();
+    std::shared_ptr<arrow::Array> head_chunk, tail_chunk;
+    Check(appended && head.Finish(&head_chunk).ok() && tail.Finish(&tail_chunk).ok(), "build the x column");
+    const std::vector<std::shared_ptr<arrow::ChunkedArray>> columns = {
+        std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{head_chunk, tail_chunk})};
+    const auto table = arrow::Table::Make(arrow::schema({arrow::field("x", arrow::float64())}), columns);
+    std::vector<size_t> slices;
+    const std::vector<std::string> features = {"x"};
+    const auto answers = PredictInSlices<double>(
+        table, features, "test", 8, [&slices](const std::vector<std::vector<double>>& matrix) {
+            slices.push_back(matrix.size());
+            std::vector<double> out;
+            for (const auto& row : matrix) out.push_back(row[0]);
+            return out;
+        });
+    Check(answers.ok(), "predict in slices: " + answers.status().ToString());
+    Check(slices == std::vector<size_t>{65536, 4464}, "70,000 rows of one feature are two slices");
+    bool in_order = answers.ok() && answers->size() == static_cast<size_t>(rows);
+    for (size_t i = 0; in_order && i < answers->size(); ++i) in_order = (*answers)[i] == static_cast<double>(i);
+    Check(in_order, "the answers are in row order across slices and chunks");
+}
+
 // A model step's columns stay marked across a step that runs as SQL (a Row
 // Filter here): DuckDB hands back plain fields, and the run marks the result
 // again by column name, so a model step after the filter still leaves the
@@ -1004,6 +1041,7 @@ int main() {
     CheckLinearSteps();
     CheckSolveAndProjection();
     CheckExecutor();
+    CheckPredictInSlices();
     CheckModelOutputMarkCrossesSqlSteps();
     CheckSplitThatCannotBeMade();
     CheckRemoveDuplicatesAcrossSplit();

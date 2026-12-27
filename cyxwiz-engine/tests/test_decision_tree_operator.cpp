@@ -324,6 +324,49 @@ void TestTrainRows(const fs::path& dir) {
     Check(all_line.rfind("accuracy 1.000 (12 rows)" + dot, 0) == 0,
           "every row unmarked is one part: " + all_line);
     Check(train_only->num_rows() == 8, "the Train rows alone predict their own rows");
+
+    // A column the tree does not read (text here) changes nothing and stays
+    // in the output: only the columns it reads are copied for the fit.
+    {
+        std::vector<std::string> notes(12, "n");
+        auto with_note = PartTable(true, every)->AddColumn(
+            0, arrow::field("note", arrow::utf8()),
+            std::make_shared<arrow::ChunkedArray>(FinishStringArray(notes)));
+        Check(with_note.ok(), "add a text column");
+        std::string note_line;
+        const auto noted = fit(*with_note, dir / "note.json", note_line);
+        Check(note_line == marked_line && noted->schema()->GetFieldIndex("note") == 0 &&
+                  ReadFile(dir / "note.json") == ReadFile(dir / "marked.json"),
+              "a column the tree does not read changes nothing: " + note_line);
+    }
+
+    // Train rows of one class while Validation and Test hold the other: the
+    // error says the one class is in the Train rows. An unmarked table of one
+    // class is refused without those words.
+    {
+        const auto refusal = [&dir](const std::shared_ptr<arrow::Table>& table) {
+            cyxwiz::DecisionTreeClassifierOperator op;
+            std::string error;
+            Check(op.Configure({{"target_col", "label"},
+                                {"model_path", (dir / "one_class.json").string()}},
+                               error),
+                  error);
+            const auto result = op.Apply(table);
+            Check(!result.ok(), "a fit on one class is refused");
+            return result.ok() ? std::string() : result.status().message();
+        };
+        const std::string in_train = refusal(PartTable(true, [](const PartRow& row) {
+            return row.part != 0 || std::string(row.label) == "a";
+        }));
+        Check(in_train.find("at least two classes (in the Train rows)") != std::string::npos,
+              "one class in the Train rows is refused in those words: " + in_train);
+        const std::string plain = refusal(PartTable(false, [](const PartRow& row) {
+            return std::string(row.label) == "a";
+        }));
+        Check(plain.find("at least two classes") != std::string::npos &&
+                  plain.find("Train rows") == std::string::npos,
+              "one class in an unmarked table is refused without naming the Train rows: " + plain);
+    }
 }
 
 } // namespace

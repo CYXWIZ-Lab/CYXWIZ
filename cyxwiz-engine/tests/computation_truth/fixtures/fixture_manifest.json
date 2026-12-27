@@ -567,9 +567,9 @@
    "generator_sha256": "079aee832c7fb114f96a2ca42c8398821eff198a2322d694b639aaab8b672e0e"
   },
   "time_to_event_pytorch_lifelines.json": {
-   "fixture_sha256": "a465deaf50e2d2ac3790c78367b10f1356d8849851d282ddcb9a41686911f10d",
+   "fixture_sha256": "48602a21807346902674b44f4a3d64314788f57603a751df0b8a50e3d1207356",
    "generator": "reference/generate_time_to_event_fixtures.py",
-   "generator_sha256": "bed1372c44f70ea83d9aa74a0944c96659069a5a854b030af7756859059fc83b"
+   "generator_sha256": "2b7ebdc1b0a386bf1a77e34fa5f748d5f445f8c07f9d2a274680c07e6da24686"
   },
   "tiny_tts_pitch_pytorch.json": {
    "fixture_sha256": "53240d9ee36124a992f1c4b4c5d8497cea45551202c64ae223116cd2fcd8c27e",

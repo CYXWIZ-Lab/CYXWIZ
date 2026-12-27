@@ -265,11 +265,6 @@ std::string ToUpperAscii(std::string value) {
     return value;
 }
 
-// Appends the names in a column list (quoted names: core/column_list.h).
-void ParseCommaList(const std::string& value, std::vector<std::string>& out) {
-    for (auto& name : cyxwiz::ParseColumnList(value)) out.push_back(std::move(name));
-}
-
 std::map<std::string, std::string> ParseRenameMapping(const std::string& mapping) {
     std::map<std::string, std::string> result;
     std::stringstream pairs(mapping);

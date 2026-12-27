@@ -187,7 +187,7 @@ likelihood**: scale the features or raise the penalizer.
   [Compare time to event in Explore](../data-studio/time-to-event.md).
 - An empty **Feature columns** leaves out the columns earlier model steps
   added because each such column carries a mark. A step between them that
-  renames or recomputes such a column (in an SQL query, say) makes a new
+  gives such a column another name (in an SQL query, say) makes a new
   column without the mark, and a result too large to stay in memory loses
   the marks; the column then counts as a plain number column: name the
   features in that case.

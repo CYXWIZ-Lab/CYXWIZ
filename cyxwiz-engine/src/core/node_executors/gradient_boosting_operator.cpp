@@ -120,8 +120,10 @@ GradientBoostingClassifierOperator::Apply(
         input, feature_cols_, target_col_, GetName(), resolved_features));
 
     // The rows it learns from: the Train rows when a Data Split marked them
-    // (every row otherwise). It predicts every row.
-    ARROW_ASSIGN_OR_RAISE(const auto train, TrainRowsOf(input));
+    // (every row otherwise), of the columns it reads. It predicts every row.
+    std::vector<std::string> fit_columns = resolved_features;
+    fit_columns.push_back(target_col_);
+    ARROW_ASSIGN_OR_RAISE(auto train, TrainRowsOf(input, fit_columns));
     const bool split = input->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
     if (split && train->num_rows() == 0) {
         return arrow::Status::Invalid(
@@ -182,7 +184,10 @@ GradientBoostingClassifierOperator::Apply(
     std::vector<std::string> class_labels;
     bool numeric_labels = false;
     ARROW_RETURN_NOT_OK(ReadClassificationLabels(
-        train, target_col_, GetName(), labels, class_labels, numeric_labels));
+        train, target_col_, GetName(), labels, class_labels, numeric_labels,
+        split ? " (in the Train rows)" : ""));
+    // The fit holds its matrix and its labels: the copy of the Train rows goes.
+    train.reset();
     if (labels.size() != static_cast<size_t>(n_samples)) {
         return arrow::Status::Invalid(
             "GradientBoostingClassifier: feature/label row mismatch");
@@ -219,7 +224,7 @@ GradientBoostingClassifierOperator::Apply(
     } else {
         std::vector<std::vector<double>>().swap(features);
         ARROW_ASSIGN_OR_RAISE(predictions, PredictInSlices<int>(
-            input, resolved_features, GetName(),
+            input, resolved_features, GetName(), n_samples,
             [&model](const std::vector<std::vector<double>>& rows) {
                 return model.PredictClasses(rows);
             },

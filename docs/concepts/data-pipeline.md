@@ -184,11 +184,15 @@ labels.
 - The mark on a model step's columns lives in the table's column
   descriptions. A step that runs as SQL (**SQL Query**, **Row Filter**,
   **Column Filter**, **Sorter**, **Joiner**, **GroupBy** and the other row
-  and column steps) keeps it on every column that keeps its name; a column
-  it renames or computes is a new column without the mark, and so is every
-  column of a result too large to stay in memory. Such a column counts as a
-  plain number column for the steps after it: name the feature columns
-  there.
+  and column steps) keeps it by column name: a result column with the name
+  of a marked input column is marked, whatever the step did to its values,
+  and a column under a new name is a plain column. So is every column of a
+  result too large to stay in memory. A plain number column counts as a
+  feature for the steps after it: name the feature columns there.
+- Only the classic model steps mark their columns. A cluster id, t-SNE and
+  UMAP coordinates and a forecast step's fitted, residual and forecast
+  columns are not marked: an empty feature list after such a step reads
+  them.
 - PCA, Truncated SVD, Whitening, Linear Solve, Linear Projection and Fill
   Missing pick their columns with their own rule, and training picks
   features with its own: an empty column list there still reads a model
