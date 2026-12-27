@@ -1217,8 +1217,8 @@ void MetricsCollector::CollectAllGPUMetrics(SystemMetrics& metrics) {
             gpu.power_watts = 0.0f;  // Requires SMC access
 
             metrics.gpus.push_back(gpu);
-            spdlog::info("Found GPU: {} ({}), VRAM: {} MB", gpu.name, gpu.vendor,
-                         gpu.vram_total_bytes / (1024 * 1024));
+            spdlog::debug("Found GPU: {} ({}), VRAM: {} MB", gpu.name, gpu.vendor,
+                          gpu.vram_total_bytes / (1024 * 1024));
         }
 
         metrics.gpu_count = static_cast<int>(metrics.gpus.size());

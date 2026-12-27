@@ -99,7 +99,8 @@ struct DeviceAllocationInfo {
     bool is_enabled = true;
     int vram_total_mb = 0;           // Total VRAM in MB (for GPU)
     int vram_allocation_mb = 0;      // Allocated VRAM in MB (for GPU)
-    int cpu_cores_allocation = 0;    // For CPU
+    int cpu_cores_total = 0;         // For CPU
+    int cpu_cores_allocation = 0;
     AllocPriority priority = AllocPriority::Medium;
 };
 
@@ -194,8 +195,8 @@ public:
                                          const std::string& jwt_token);
     DisconnectResult DisconnectFromCentral();
 
-    // Every device of the choice the node works with; empty: nothing chosen yet
-    bool GetAllocations(std::vector<DeviceAllocationInfo>& allocations);
+    // Every device of the node's machine, with what is lent of it, or would be
+    bool GetDevices(std::vector<DeviceAllocationInfo>& devices);
 
     // The node leaves the central server and forgets the sign-in
     bool SignOut();

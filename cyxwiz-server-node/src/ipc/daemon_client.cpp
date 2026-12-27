@@ -841,17 +841,18 @@ SetAllocationsResult DaemonClient::SetAllocations(
     return result;
 }
 
-bool DaemonClient::GetAllocations(std::vector<DeviceAllocationInfo>& allocations) {
+bool DaemonClient::GetDevices(std::vector<DeviceAllocationInfo>& devices) {
     if (!connected_.load() || !stub_) return false;
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(3));
-    GetAllocationsResponse response;
-    if (const auto status = stub_->stub->GetAllocations(&context, GetAllocationsRequest(), &response); !status.ok()) {
+    GetDevicesResponse response;
+    if (const auto status = stub_->stub->GetDevices(&context, GetDevicesRequest(), &response); !status.ok()) {
         spdlog::warn("The node did not say what it lends: {}", status.error_message());
         return false;
     }
-    allocations.clear();
-    for (const auto& alloc : response.allocations()) {
+    devices.clear();
+    for (const auto& device : response.devices()) {
+        const auto& alloc = device.choice();
         DeviceAllocationInfo info;
         info.device_type = alloc.device_type() == DEVICE_TYPE_GPU ? AllocDeviceType::Gpu : AllocDeviceType::Cpu;
         info.device_id = alloc.device_id();
@@ -859,9 +860,10 @@ bool DaemonClient::GetAllocations(std::vector<DeviceAllocationInfo>& allocations
         info.is_enabled = alloc.is_enabled();
         info.vram_total_mb = static_cast<int>(alloc.vram_total_mb());
         info.vram_allocation_mb = static_cast<int>(alloc.vram_allocated_mb());
+        info.cpu_cores_total = alloc.cores_total();
         info.cpu_cores_allocation = alloc.cores_allocated();
         info.priority = static_cast<AllocPriority>(alloc.priority());
-        allocations.push_back(std::move(info));
+        devices.push_back(std::move(info));
     }
     return true;
 }

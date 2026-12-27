@@ -133,6 +133,7 @@ private:
         // From the Central Server's token (TOFIX118 gap 2).
         std::string reservation_id;
         int64_t reservation_expires = 0;  // Unix time
+        int64_t reserved_at = 0;          // when the token was written; Unix time
     };
 
     // Reservation limits (minimal - user paid for time, can use it freely)
@@ -198,8 +199,9 @@ private:
     // device jobs train on and its memory. At the start of a job that was
     // accepted: the device again, for what the owner lends may have changed.
     // Call with jobs_mutex_ held.
+    // `reserved_at`: only needed until the reservation has had a job here.
     Refusal RefusalNow(const cyxwiz::protocol::JobConfig& config, const std::string& reservation_id,
-                       Moment moment) const;
+                       Moment moment, std::int64_t reserved_at = 0) const;
     // Why this session's job stops; no text: it does not.
     cyxwiz::servernode::StopReason WhyStopped(const JobSession& session) const;
     // The token's claims if it is valid for this job on this node.

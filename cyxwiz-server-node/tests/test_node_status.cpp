@@ -53,12 +53,12 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         facts.device_verified = false;
         facts.device.clear();
         text = "No device of this machine passed its check";
-        step = "Run cyxwiz-server-daemon --verify-devices, then restart the node.";
+        step = "Check the devices: cyxwiz-node check-devices";
     }
     SECTION("the device jobs would use is not checked") {
         facts.device_verified = false;
         text = "Fast Card, which has not passed its check";
-        step = "Run cyxwiz-server-daemon --verify-devices, then restart the node.";
+        step = "Check the devices: cyxwiz-node check-devices";
     }
     SECTION("training is switched off") {
         facts.training_allowed = false;
@@ -94,7 +94,7 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         facts.devices_problem = "Old card has not passed this machine's checks.";
         title = "Needs attention";
         text = "Old card has not passed this machine's checks.";
-        step = "Choose again what you lend, then apply it.";
+        step = "Check the devices (cyxwiz-node check-devices), or choose again what you lend.";
     }
     const auto status = StatusOf(facts, kNow);
     CHECK(status.title == title);
@@ -102,6 +102,43 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
     CHECK(Says(status.text, text));
     CHECK_FALSE(Says(status.text, ".."));
     CHECK(status.next_step == step);
+}
+
+TEST_CASE("A paused node says so, also while its server is away", "[node_status]") {
+    auto facts = Working();
+    facts.paused = true;
+    auto status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Paused);
+    CHECK(status.title == "Paused by you");
+    CHECK(status.text == "Nobody can reserve this machine until you resume.");
+    facts.link = {Link::NotAnswering, "", kNow - 60};
+    status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Paused);
+    CHECK(Says(status.text, "does not answer since"));
+
+    facts.link = {Link::Refused, "This node is not registered", kNow};
+    CHECK(StatusOf(facts, kNow).state == NodeState::NeedsAttention);  // what needs its owner comes first
+    facts.link = {};
+    CHECK(StatusOf(facts, kNow).title == "Not set up");
+    facts = Working();
+    facts.paused = true;
+    facts.jobs = 1;
+    status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Training);
+    CHECK(Says(status.text, "nobody else gets in afterwards"));
+}
+
+TEST_CASE("A check of the devices says what it does now", "[node_status]") {
+    auto facts = Working();
+    facts.checking = true;
+    facts.check_step = "Fast Card (OpenCL): 7 of 23 checks";
+    auto status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Checking);
+    CHECK(status.title == "Checking devices");
+    CHECK(Says(status.text, "Now: Fast Card (OpenCL): 7 of 23 checks"));
+    facts.signed_in = false;  // the check needs no account
+    facts.link = {};
+    CHECK(StatusOf(facts, kNow).state == NodeState::Checking);
 }
 
 TEST_CASE("Someone's job comes first", "[node_status]") {

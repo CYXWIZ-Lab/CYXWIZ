@@ -180,6 +180,9 @@ TEST_CASE("A write that failed is done again with the next change, and at the en
         file.Change([](NodeMemory& memory) { memory.node_id = "two"; });
         CHECK_FALSE(file.Saved(std::chrono::milliseconds(200)));
         CHECK(tries == 2);  // and not in a tight loop
+        file.Finish();  // also before a restart, which does not wait for this object's end
+        CHECK(tries == 3);
+        CHECK(file.Saved(std::chrono::milliseconds(0)));
     }
     CHECK(tries == 3);
     CHECK(on_disk.find("two") != std::string::npos);

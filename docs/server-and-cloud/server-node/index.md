@@ -26,12 +26,13 @@ deployed models over HTTP.
 > jobs run without a sandbox. Read [Security notes](../security.md) before
 > you open a node's ports to anyone.
 
-## Two programs
+## Three programs
 
 | Program | What it does |
 | --- | --- |
 | `cyxwiz-server-daemon` | The node itself: runs jobs, talks to the central server and to the Engine, serves deployed models. Runs without a window. |
 | `cyxwiz-server-gui` | The window you use to sign in, choose what to lend, and watch jobs. It controls the daemon over a local connection (`localhost:50054`). |
+| `cyxwiz-node` | The same without a window: commands for a terminal and for scripts. See [Server node commands](commands.md). |
 
 One daemon runs per machine. A second one refuses to start because the
 first already owns the node's ports.
@@ -50,15 +51,17 @@ flowchart LR
 1. **Build** the daemon and the GUI. [Build and install a server node](install.md)
 2. **Check the machine** with `--doctor`, then start the daemon with the
    P2P secret. [Run a server node](run-a-server-node.md)
-3. **Sign in** in the GUI with your CyxWiz account. [Sign in](sign-in.md)
-4. **Choose what to lend** on the **Allocation** page and press **Apply**.
-   The node registers and starts its heartbeat.
+3. **Sign in** in the GUI with your CyxWiz account, or with
+   `cyxwiz-node sign-in`. [Sign in](sign-in.md)
+4. **Choose what to lend** on the **Allocation** page and press **Apply**, or
+   use `cyxwiz-node lend`. The node registers and starts its heartbeat.
 
 ## Pages
 
 - [Server node quick start](quick-start.md): lend a machine and train a first graph on it
 - [Build and install a server node](install.md)
 - [Run a server node](run-a-server-node.md)
+- [Server node commands](commands.md)
 - [Sign in to a server node](sign-in.md)
 - [Server node settings](settings.md)
 - [Server node HTTP API](http-api.md)

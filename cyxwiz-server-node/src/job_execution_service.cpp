@@ -174,6 +174,7 @@ grpc::Status JobExecutionServiceImpl::ConnectToNode(
     conn_info.is_authenticated = true;
     conn_info.reservation_id = claims->reservation_id;
     conn_info.reservation_expires = claims->reservation_expires;
+    conn_info.reserved_at = claims->iat;
 
     {
         std::lock_guard<std::mutex> lock(connections_mutex_);
@@ -316,7 +317,7 @@ std::string JobExecutionServiceImpl::Refusal::Text() const {
 // Engine left. A job counts from the moment it is accepted, for its memory too.
 JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwiz::protocol::JobConfig& config,
                                                                      const std::string& reservation_id,
-                                                                     Moment moment) const {
+                                                                     Moment moment, std::int64_t reserved_at) const {
     const auto refuse = [](std::string reason) {
         return Refusal{cyxwiz::TrainingFailureKind::Refused, std::move(reason)};
     };
@@ -326,6 +327,14 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
         if (node_stops_) return refuse("This node is stopping.");
         if (cyxwiz::servernode::NodeInGroup().load()) return refuse(cyxwiz::servernode::kNodeInGroupRefusal);
         if (!limits.takes_jobs) return refuse(cyxwiz::servernode::kNodeTakesNoJobsRefusal);
+        if (limits.checking_devices) return refuse(cyxwiz::servernode::kNodeChecksDevicesRefusal);
+        if (const auto since = limits.paused_since.load(); since > 0) {
+            const auto known = reservations_.find(reservation_id);
+            const bool has_its_place = known != reservations_.end() && !known->second.expired();
+            if (!has_its_place && (reserved_at == 0 || reserved_at > since)) {
+                return refuse(cyxwiz::servernode::kNodePausedRefusal);
+            }
+        }
         if (const auto problem = cyxwiz::servernode::core::LentProblem(); !problem.empty()) {
             return refuse("This node cannot train now: " + problem);
         }
@@ -483,7 +492,7 @@ grpc::Status JobExecutionServiceImpl::SendJob(
     Refusal refusal;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        refusal = RefusalNow(request->config(), connection.reservation_id, Moment::Accept);
+        refusal = RefusalNow(request->config(), connection.reservation_id, Moment::Accept, connection.reserved_at);
     }
     if (refusal) return refuse(refusal);
 
@@ -524,7 +533,7 @@ grpc::Status JobExecutionServiceImpl::SendJob(
     std::string replaced_run;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        refusal = RefusalNow(request->config(), connection.reservation_id, Moment::Accept);
+        refusal = RefusalNow(request->config(), connection.reservation_id, Moment::Accept, connection.reserved_at);
         if (!refusal) {
             std::erase_if(reservations_, [](const auto& entry) { return entry.second.expired(); });
             auto& latest = reservations_[session->reservation_id];

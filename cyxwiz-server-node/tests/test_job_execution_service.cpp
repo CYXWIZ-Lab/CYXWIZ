@@ -425,7 +425,11 @@ TEST_CASE("JobExecutionService - ConnectToNode", "[p2p][connect]") {
 }
 
 struct RestoreJobLimits {
-    ~RestoreJobLimits() { cyxwiz::servernode::SetJobLimits(true, 2); }
+    ~RestoreJobLimits() {
+        cyxwiz::servernode::SetJobLimits(true, 2);
+        cyxwiz::servernode::JobLimits().paused_since = 0;
+        cyxwiz::servernode::JobLimits().checking_devices = false;
+    }
 };
 
 TEST_CASE("The owner's limits decide which jobs a node takes", "[p2p][job]") {
@@ -473,6 +477,19 @@ TEST_CASE("The owner's limits decide which jobs a node takes", "[p2p][job]") {
     const auto closed = send("limit_c");
     CHECK_FALSE(closed.accepted());
     CHECK(closed.rejection_reason() == cyxwiz::servernode::kNodeTakesNoJobsRefusal);
+
+    cyxwiz::servernode::SetJobLimits(true, 5);
+    auto& limits = cyxwiz::servernode::JobLimits();
+    limits.checking_devices = true;
+    CHECK(send("limit_c").rejection_reason() == cyxwiz::servernode::kNodeChecksDevicesRefusal);
+    limits.checking_devices = false;
+
+    // Paused a minute ago: this reservation is newer. In a minute: it is older
+    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    limits.paused_since = now - 60;
+    CHECK(send("limit_c").rejection_reason() == cyxwiz::servernode::kNodePausedRefusal);
+    limits.paused_since = now + 60;
+    CHECK(send("limit_c").accepted());
 }
 
 TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
@@ -1391,7 +1408,9 @@ TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][
     REQUIRE(update.has_error());
     CHECK(update.error().error_message().find("lent by its owner") != std::string::npos);
 
-    // The reservation goes on, and takes the job once the owner allows it
+    // The reservation goes on, and takes the job once the owner allows it. A
+    // pause is for others: this Engine has its place.
+    cyxwiz::servernode::JobLimits().paused_since = 1;
     core::SetLentPaths({{route->type, route->device_id, false, 1.0}});
     REQUIRE(send_next());
     REQUIRE(end_of("next_job_2"));

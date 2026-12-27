@@ -50,11 +50,16 @@ struct LentChoice {
     std::vector<LentPath> paths;                // on lent devices, the best for training first
     std::vector<std::optional<LentPath>> best;  // for each offered device; empty: not lent
     std::string refusal;                        // why the choice cannot be taken over; empty: it can
+    std::string next_step;                      // and what its owner can do
 };
 
 // This machine's paths as jobs may use them: one that fails the training
 // benchmark, or stops it, is not certified for jobs, though its check passed.
 std::vector<cyxwiz::RouteQualificationRecord> PathsForJobs(const cyxwiz::MachineCapability& machine);
+
+// The offered device behind each path, by its place in `offered`; -1: not known.
+std::vector<int> DevicesBehind(const std::vector<OfferedDevice>& offered,
+                               const std::vector<cyxwiz::RouteQualificationRecord>& routes);
 
 // Which paths a choice of devices opens. A device is known by its name; of
 // several with one name the first is the first path of each backend, and so on.
@@ -79,8 +84,10 @@ struct NodeDeviceMemory {
     int device_id = 0;
     std::uint64_t bytes = 0;
     std::string name;
+    bool gpu = false;
 };
 void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices);
+std::vector<NodeDeviceMemory> GetNodeDeviceMemory();
 std::uint64_t NodeDeviceBytes(cyxwiz::DeviceType type, int device_id);  // 0: not known
 std::string NodeDeviceName(cyxwiz::DeviceType type, int device_id);     // empty: not known
 

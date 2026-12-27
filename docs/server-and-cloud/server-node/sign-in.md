@@ -16,6 +16,10 @@ redirect_from:
   - cyxwiz-server-node/docs/usage/sign-in.md
 ---
 
+On a machine without a desktop, sign in with
+[`cyxwiz-node sign-in`](commands.md): it asks for the same email and password
+and answers with the messages below.
+
 The server node GUI opens on a sign-in card. Signing in links the machine to
 your CyxWiz account so it can be lent to the network; working offline keeps
 it local.

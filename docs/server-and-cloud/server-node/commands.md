@@ -1,0 +1,95 @@
+---
+title: Server node commands
+description: Every command of cyxwiz-node, the program that shows and controls a server node from a terminal or a script, with its options and exit codes.
+type: reference
+area: server-and-cloud
+audience: operator
+status: experimental
+since: 1.0.8
+owner: server-and-cloud
+last_reviewed: 2026-12-27
+related:
+  - run-a-server-node.md
+  - settings.md
+  - sign-in.md
+---
+
+`cyxwiz-node` shows and controls the server node that runs on this machine. It
+does what the window does, without a window: over SSH, on a machine with no
+desktop, and in scripts. It lies beside `cyxwiz-server-daemon` and asks it, so
+the daemon must run; see [Run a server node](run-a-server-node.md).
+
+```powershell
+.\cyxwiz-node.exe status
+```
+
+```text
+Online and free
+  Ready for the next job. People with a CyxWiz account can reserve this machine; the node takes their job by itself.
+
+  Server     cloud.example.com, answers
+  Lending    NVIDIA GeForce RTX 3060, 10,240 MB
+  Last job   Speech commands: Finished (Today 17:05, 31 min)
+```
+
+## From a new machine to the first job
+
+```bash
+./cyxwiz-node check-devices      # some minutes: which devices train correctly, and how fast
+./cyxwiz-node sign-in            # asks for the email and password of your CyxWiz account
+./cyxwiz-node devices            # what the machine has
+./cyxwiz-node lend gpu           # the machine is offered to others from here on
+./cyxwiz-node status
+```
+
+The node remembers all of it: after a restart it goes online by itself.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `status` | How the node is doing, with the reason and the next step, its server, what it lends, and the job that runs or ran last. The states are on [Run a server node](run-a-server-node.md#how-the-node-is-doing). |
+| `devices` | The machine's devices, numbered: whether each passed its check, the way jobs use it, its measured speed, and what you lend of it. |
+| `lend DEVICE` | Lends a device; the others stay as they are. `DEVICE` is its number, `cpu`, `gpu`, or a part of its name. `--memory MB` lends some of a card's memory, `--threads N` some of the processor's threads. Without them the node keeps your last choice, or lends all but a part that it leaves to you. |
+| `lend DEVICE off` | Does not lend it any more. After the last one the node is not offered to others. |
+| `check-devices` | Checks every device: each trains small tests, and the results are compared with known answers. Then it measures the speed of those that passed. It takes some minutes, and the node takes no job meanwhile. It does not begin while a job is there or the machine is reserved. `check-devices --stop` ends it; the earlier results stay. |
+| `pause` | Nobody new gets in. Whoever has the machine reserved goes on to the end of the reservation. The pause survives a restart. |
+| `resume` | Ends the pause. |
+| `jobs` | The last ten jobs, how each ended and why. `--last N` shows as many as you say. |
+| `stop-job [ID]` | Stops the job that runs, with a checkpoint. With several jobs, give the id it prints. |
+| `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors), `--follow` (goes on until Ctrl+C). |
+| `sign-in` | Asks for the email and password and signs the node in. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Only on the node's own machine. |
+| `sign-out` | Signs the node out and takes it out of the list. |
+| `stop` | Ends the node. While a job trains or the machine is reserved it refuses; `--now` ends it all the same, and the job keeps a checkpoint. |
+| `help` | The list of commands. |
+
+## Options for every command
+
+| Option | Meaning |
+| --- | --- |
+| `--json` | The node's whole answer as JSON, for a script. `logs --json` writes one line for each entry. |
+| `--node ADDRESS` | Another address than `localhost:50054`; it matches the daemon's `--ipc-address`. |
+
+An option takes its value after a space or `=`: `--threads 4`, `--threads=4`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done |
+| 1 | The node refused, or it did not work; the reason is on the error output |
+| 2 | The command was written wrongly; nothing was asked |
+| 3 | No node runs at that address |
+
+```bash
+# Nobody new gets in while the backup runs
+./cyxwiz-node pause && ./backup.sh
+./cyxwiz-node resume
+```
+
+## Lending some of the processor
+
+`lend cpu --threads 4` keeps the whole node, with the jobs it trains, to four
+of the processor's threads, on Windows and Linux. The first threads stay yours.
+macOS cannot limit a program's threads, so there the processor is lent whole or
+not at all; the same holds on Windows for a machine with more than 64 threads.

@@ -35,8 +35,7 @@ example graph `examples/server-node/blobs_remote.cyxgraph` on it.
   Engine's machine must reach the node's port 50052.
 - On the node machine: a clone of the repository with the build
   requirements in [INSTALL.md](../../../INSTALL.md) (the release packages
-  contain the Engine only), and its devices verified (**Verify all** in the
-  Engine's **Preferences > Devices** on that machine).
+  contain the Engine only).
 - On the machine you train from: the CyxWiz Engine 1.0.8 or later and the
   repository's `examples/` folder, which holds
   [examples/server-node](../../../examples/server-node/README.md).
@@ -49,7 +48,7 @@ About 15 minutes of reading, plus the build.
 ## 1. Build the node
 
 1. On the node machine, open a terminal at the repository root.
-2. Build the daemon and the GUI:
+2. Build the node's programs:
 
    ```powershell
    .\build.bat --server-node -j 8
@@ -107,8 +106,7 @@ this folder. Every key is on [Server node settings](settings.md).
    ```
 
    Each check prints **OK**, **WARN** or **FAIL**. A FAIL on **Verified
-   routes** means the devices are not verified yet (see **You need**).
-   Optional: run `--benchmark` once, so the node reports a measured speed.
+   routes** means the devices are not checked yet: step 3 does that.
 2. Start the daemon:
 
    ```powershell
@@ -119,15 +117,27 @@ this folder. Every key is on [Server node settings](settings.md).
    "P2P secret read from ...", then "Server Daemon is ready!" with the address
    of each service, and "Press Ctrl+C to shutdown".
    Leave this terminal open.
+3. In a second terminal in the same folder, check the devices, once on a new
+   machine:
+
+   ```powershell
+   .\cyxwiz-node.exe check-devices
+   ```
+
+   Each device trains small tests, and the results are compared with known
+   answers; then its speed is measured. It takes some minutes and ends with
+   the list of devices. You can lend those that say **Checked**.
 
 If the daemon exits, the reason is in its last lines; the common ones are in
 [Run a server node](run-a-server-node.md#if-something-goes-wrong).
 
 ## 4. Sign in and lend the machine
 
-1. In a second terminal in the same folder, start the GUI:
-   `.\cyxwiz-server-gui.exe` (or `./cyxwiz-server-gui`). It needs a desktop:
-   the terminal interface has no sign-in.
+Without a desktop, run `cyxwiz-node sign-in` and then `cyxwiz-node lend gpu`
+(or `lend cpu`); see [Server node commands](commands.md). With one:
+
+1. In the second terminal, start the GUI: `.\cyxwiz-server-gui.exe` (or
+   `./cyxwiz-server-gui`).
 2. On the sign-in card, check that **Signing in to** names your server. Type
    your **Email** and **Password** and click **Sign in**.
 3. The card shows **Signed in**, then **Registering this machine**. When it

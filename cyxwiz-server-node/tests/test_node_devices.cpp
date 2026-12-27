@@ -1,0 +1,225 @@
+// The list of devices that the window and the commands show, the part of the
+// processor that is lent, and the check of the devices while the node runs.
+#include "core/node_devices.h"
+
+#include "core/processor.h"
+#include "device_check.h"
+#include "job_limits.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <random>
+#include <thread>
+
+using namespace cyxwiz::servernode;
+using namespace cyxwiz::servernode::core;
+using cyxwiz::DeviceKind;
+using cyxwiz::DeviceType;
+
+namespace {
+
+cyxwiz::MachineRouteCapability Path(DeviceType type, int id, const std::string& name, DeviceKind kind, bool certified,
+                                    double tokens = 0.0, const std::string& error = "") {
+    cyxwiz::MachineRouteCapability path;
+    path.route.type = type;
+    path.route.device_id = id;
+    path.route.display_name = name;
+    path.route.device_kind = kind;
+    path.route.device_kind_known = true;
+    path.route.certified = certified;
+    if (!certified) path.route.failure.observed_fact = "The result of MatMul was wrong.";
+    if (tokens > 0.0 || !error.empty()) {
+        path.benchmark.emplace();
+        path.benchmark->ok = error.empty();
+        path.benchmark->error = error;
+        path.benchmark->tokens_per_second = tokens;
+        path.benchmark_current = true;
+    }
+    return path;
+}
+
+ChosenDevice Card(const std::string& name, int id = 0, std::uint64_t memory = 8000) {
+    return {true, id, name, false, memory};
+}
+const ChosenDevice kProcessor{false, 0, "Core i5"};
+
+bool Within(std::chrono::seconds limit, const std::function<bool()>& done) {
+    const auto until = std::chrono::steady_clock::now() + limit;
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("Each device says whether it passed, how fast it is and what is lent", "[devices]") {
+    cyxwiz::MachineCapability machine;
+    machine.routes = {Path(DeviceType::CPU, 0, "Intel", DeviceKind::CPU, true, 830.0),
+                      Path(DeviceType::ONEAPI, 0, "Iris Xe", DeviceKind::GPU, true, 8265.0),
+                      Path(DeviceType::OPENCL, 0, "Iris_Xe", DeviceKind::GPU, true, 4333.0)};
+    SECTION("nothing chosen yet: what the node would lend") {
+        const auto devices = DescribeDevices({Card("Iris Xe"), kProcessor}, 8, {}, machine);
+        REQUIRE(devices.size() == 2);
+        CHECK(devices[0].check == NodeDevice::Check::Passed);
+        CHECK(devices[0].path == "OpenCL");  // what jobs take, not the fastest number
+        CHECK(devices[0].tokens_per_second == 4333.0);
+        CHECK_FALSE(devices[0].choice.lent);
+        CHECK(devices[0].choice.memory_lent_mb == 6000);
+        CHECK(devices[1].path == "CPU");
+        CHECK(devices[1].tokens_per_second == 830.0);
+        CHECK(devices[1].threads_total == 8);
+        CHECK(devices[1].choice.cores_lent == (CanLimitThreads() ? 6 : 8));
+    }
+    SECTION("the owner's choice, also for a processor that has another name today") {
+        const std::vector<ChosenDevice> chosen = {{true, 3, "Iris Xe", true, 8000, 2500, 0, 2}, {false, 0, "Old name", true, 0, 0, 4, 1}};
+        const auto devices = DescribeDevices({Card("Iris Xe"), kProcessor}, 8, chosen, machine);
+        CHECK(devices[0].choice.lent);
+        CHECK(devices[0].choice.memory_lent_mb == 2500);
+        CHECK(devices[0].choice.priority == 2);
+        CHECK(devices[0].choice.device_id == 0);  // its number today
+        CHECK(devices[1].choice.lent);
+        CHECK(devices[1].choice.cores_lent == 4);
+        CHECK(devices[1].choice.name == "Core i5");
+    }
+    SECTION("two cards of one name keep their places") {
+        const std::vector<ChosenDevice> chosen = {Card("Iris Xe", 0), {true, 1, "Iris Xe", true, 8000, 1000}};
+        const auto devices = DescribeDevices({Card("Iris Xe", 0), Card("Iris Xe", 1)}, 8, chosen, machine);
+        CHECK_FALSE(devices[0].choice.lent);
+        CHECK(devices[1].choice.lent);
+        CHECK(devices[1].check == NodeDevice::Check::NotChecked);  // the machine has one path only
+    }
+}
+
+TEST_CASE("A device that failed says why", "[devices]") {
+    cyxwiz::MachineCapability machine;
+    SECTION("its check") {
+        machine.routes = {Path(DeviceType::OPENCL, 0, "Card", DeviceKind::GPU, false)};
+        const auto devices = DescribeDevices({Card("Card"), kProcessor}, 8, {}, machine);
+        CHECK(devices[0].check == NodeDevice::Check::Failed);
+        CHECK(devices[0].problem == "The result of MatMul was wrong.");
+        CHECK(devices[0].path.empty());
+        CHECK(devices[1].check == NodeDevice::Check::NotChecked);
+    }
+    SECTION("the training test after it") {
+        machine.routes = {Path(DeviceType::OPENCL, 0, "Card", DeviceKind::GPU, true, 0.0, "It ended with code 5.")};
+        const auto devices = DescribeDevices({Card("Card")}, 8, {}, machine);
+        CHECK(devices[0].check == NodeDevice::Check::Failed);
+        CHECK(devices[0].problem == "It ended with code 5.");
+    }
+    SECTION("not while another way to it works") {
+        machine.routes = {Path(DeviceType::CUDA, 0, "Card", DeviceKind::GPU, false),
+                          Path(DeviceType::OPENCL, 0, "Card", DeviceKind::GPU, true, 100.0)};
+        const auto devices = DescribeDevices({Card("Card")}, 8, {}, machine);
+        CHECK(devices[0].check == NodeDevice::Check::Passed);
+        CHECK(devices[0].problem.empty());
+        CHECK(devices[0].path == "OpenCL");
+    }
+}
+
+TEST_CASE("The node keeps to the threads that are lent", "[processor]") {
+    CHECK_FALSE(ProcessorName().empty());
+    const int all = ProcessorThreads();
+    REQUIRE(all >= 1);
+    if (!CanLimitThreads() || all < 2) {
+        CHECK_FALSE(UseThreads(1).empty());
+        return;
+    }
+    CHECK(UseThreads(1) == "");
+    CHECK(ProcessorThreads() == all);  // the machine has as many as before
+    CHECK(UsedThreads() == 1);
+    CHECK(UseThreads(all - 1) == "");  // more again
+    CHECK(UsedThreads() == all - 1);
+    CHECK(UseThreads(0) == "");
+    CHECK(UsedThreads() == all);
+    CHECK(UseThreads(all + 5) == "");
+    CHECK(UsedThreads() == all);
+}
+
+namespace {
+
+struct Checks {
+    std::filesystem::path folder =
+        std::filesystem::temp_directory_path() / ("cyxwiz-device-check-" + std::to_string(std::random_device{}()));
+    int results = 0;
+    bool kept_out = false;  // no job got in while the new results were taken over
+#ifdef _WIN32
+    DeviceCheck check{std::getenv("ComSpec"), folder / "check.log", [this] { Results(); }};
+    static std::vector<std::string> Shell(const std::string& script) { return {"/d", "/c", script}; }
+    static std::string Wait(int seconds) { return "ping -n " + std::to_string(seconds + 1) + " 127.0.0.1 >nul"; }
+#else
+    DeviceCheck check{"/bin/sh", folder / "check.log", [this] { Results(); }};
+    static std::vector<std::string> Shell(const std::string& script) { return {"-c", script}; }
+    static std::string Wait(int seconds) { return "sleep " + std::to_string(seconds); }
+#endif
+    void Results() {
+        ++results;
+        kept_out = JobLimits().checking_devices;
+    }
+    bool Ends() {
+        return Within(std::chrono::seconds(20), [&] { return !check.Now().running && !JobLimits().checking_devices; });
+    }
+    ~Checks() {
+        check.Stop();
+        Ends();
+        std::error_code ec;
+        std::filesystem::remove_all(folder, ec);
+    }
+};
+std::string MayStart() { return {}; }
+
+}  // namespace
+
+TEST_CASE("The devices are checked while the node runs, and no job gets in", "[device_check]") {
+    Checks run;
+    run.check.SetSteps({Checks::Shell("echo Card: 7 of 23 checks&& " + Checks::Wait(1)), Checks::Shell("echo Card: speed")});
+    CHECK_FALSE(JobLimits().checking_devices);
+    REQUIRE(run.check.Start(MayStart) == "");
+    CHECK(JobLimits().checking_devices);
+    CHECK(run.check.Start(MayStart) == "The devices are being checked already.");
+    CHECK(Within(std::chrono::seconds(10), [&] { return run.check.Now().now == "Card: 7 of 23 checks"; }));
+    REQUIRE(run.Ends());
+    CHECK(run.results == 1);
+    CHECK(run.kept_out);
+    CHECK(run.check.Now().problem.empty());
+    REQUIRE(run.check.Start(MayStart) == "");  // and again
+    REQUIRE(run.Ends());
+    CHECK(run.results == 2);
+}
+
+TEST_CASE("A device check that is not wanted, stopped or broken changes nothing", "[device_check]") {
+    Checks run;
+    SECTION("a job is there") {
+        CHECK(run.check.Start([] { return std::string("A job is on this machine."); }) == "A job is on this machine.");
+        CHECK_FALSE(JobLimits().checking_devices);
+        CHECK_FALSE(run.check.Now().running);
+    }
+    SECTION("stopped") {
+        run.check.SetSteps({Checks::Shell(Checks::Wait(30))});
+        REQUIRE(run.check.Start(MayStart) == "");
+        run.check.Stop();
+        REQUIRE(run.Ends());
+        CHECK(run.check.Now().problem == "The device check was stopped.");
+    }
+    SECTION("it could not check: its own last words") {
+        run.check.SetSteps({Checks::Shell("echo The probe is missing&& exit 2"), Checks::Shell("echo never")});
+        REQUIRE(run.check.Start(MayStart) == "");
+        REQUIRE(run.Ends());
+        CHECK(run.check.Now().problem == "The probe is missing");
+    }
+    CHECK(run.results == 0);
+}
+
+TEST_CASE("No device passed: that is a result too", "[device_check]") {
+    Checks run;
+    run.check.SetSteps({Checks::Shell("exit 1"), Checks::Shell("exit 1")});
+    REQUIRE(run.check.Start(MayStart) == "");
+    REQUIRE(run.Ends());
+    CHECK(run.results == 1);
+    CHECK(run.check.Now().problem.empty());
+}

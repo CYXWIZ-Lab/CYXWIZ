@@ -92,49 +92,53 @@ std::vector<Record> PathsForJobs(const cyxwiz::MachineCapability& machine) {
     return routes;
 }
 
-LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const std::vector<Record>& routes) {
-    LentChoice choice;
-    choice.best.resize(offered.size());
-    const auto refuse = [&](std::string reason) {
-        choice.paths.clear();
-        choice.best.assign(offered.size(), std::nullopt);
-        choice.refusal = std::move(reason);
-        return choice;
-    };
-    if (std::none_of(offered.begin(), offered.end(), [](const OfferedDevice& d) { return d.lent; })) {
-        return refuse("No device is chosen. Choose at least one, or disconnect the node to stop lending.");
-    }
-
-    // Each path's device
-    std::map<const Record*, int> device_of;
+std::vector<int> DevicesBehind(const std::vector<OfferedDevice>& offered, const std::vector<Record>& routes) {
+    std::vector<int> behind(routes.size(), -1);
     std::map<cyxwiz::DeviceType, std::vector<const Record*>> card_paths;
     std::set<std::string> named;
-    for (const auto& route : routes) {
-        if (!OnProcessor(route, offered)) {
-            card_paths[route.type].push_back(&route);
-            named.insert(NameKey(route.display_name));
+    for (size_t r = 0; r < routes.size(); ++r) {
+        if (!OnProcessor(routes[r], offered)) {
+            card_paths[routes[r].type].push_back(&routes[r]);
+            named.insert(NameKey(routes[r].display_name));
             continue;
         }
-        for (size_t d = 0; d < offered.size(); ++d) {
-            if (!offered[d].gpu) device_of.emplace(&route, static_cast<int>(d));
-        }
+        const auto processor = std::find_if(offered.begin(), offered.end(), [](const auto& device) { return !device.gpu; });
+        if (processor != offered.end()) behind[r] = static_cast<int>(processor - offered.begin());
     }
     for (auto& [type, paths] : card_paths) {
         std::sort(paths.begin(), paths.end(),
                   [](const Record* a, const Record* b) { return a->device_id < b->device_id; });
         const auto cards = CardsOf(paths, offered, named);
-        for (size_t p = 0; p < paths.size(); ++p) {
-            if (cards[p] >= 0) device_of.emplace(paths[p], cards[p]);
-        }
+        for (size_t p = 0; p < paths.size(); ++p) behind[static_cast<size_t>(paths[p] - routes.data())] = cards[p];
     }
+    return behind;
+}
+
+LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const std::vector<Record>& routes) {
+    LentChoice choice;
+    choice.best.resize(offered.size());
+    const auto refuse = [&](std::string reason, std::string next_step) {
+        choice.paths.clear();
+        choice.best.assign(offered.size(), std::nullopt);
+        choice.refusal = std::move(reason);
+        choice.next_step = std::move(next_step);
+        return choice;
+    };
+    if (std::none_of(offered.begin(), offered.end(), [](const OfferedDevice& d) { return d.lent; })) {
+        return refuse("No device is chosen.", "Choose at least one, or disconnect the node to stop lending.");
+    }
+
+    const auto device_of = DevicesBehind(offered, routes);
 
     // The checked paths of the lent devices: cards first, then as the Engine
     // recommends them; oneAPI last, for an owner who prefers it.
     std::vector<std::pair<const Record*, int>> open;
-    for (const auto& [route, device] : device_of) {
-        if (route->certified && offered[device].lent) open.emplace_back(route, device);
+    for (size_t r = 0; r < routes.size(); ++r) {
+        if (device_of[r] >= 0 && routes[r].certified && offered[static_cast<size_t>(device_of[r])].lent) {
+            open.emplace_back(&routes[r], device_of[r]);
+        }
     }
-    std::sort(open.begin(), open.end(), [&](const auto& a, const auto& b) {
+    std::stable_sort(open.begin(), open.end(), [&](const auto& a, const auto& b) {
         const bool a_suggested = cyxwiz::SuggestedForTraining(a.first->type);
         if (a_suggested != cyxwiz::SuggestedForTraining(b.first->type)) return a_suggested;
         if (offered[a.second].gpu != offered[b.second].gpu) return offered[a.second].gpu;
@@ -145,7 +149,9 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
         const auto& lent = offered[device];
         LentPath path{route->type, route->device_id, lent.gpu, 1.0};
         if (lent.gpu && lent.memory_total_mb > 0) {
-            if (lent.memory_lent_mb == 0) return refuse("Lend some of the memory of " + lent.name + ", or switch it off.");
+            if (lent.memory_lent_mb == 0) {
+                return refuse("None of the memory of " + lent.name + " is lent.", "Lend some of it, or switch it off.");
+            }
             path.memory_share = std::min(1.0, static_cast<double>(lent.memory_lent_mb) /
                                                   static_cast<double>(lent.memory_total_mb));
         }
@@ -154,8 +160,8 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
     }
     for (size_t d = 0; d < offered.size(); ++d) {
         if (offered[d].lent && !choice.best[d]) {
-            return refuse(offered[d].name + " has not passed this machine's checks, so no job can train on it. "
-                          "Run cyxwiz-server-daemon --verify-devices, then --benchmark, or switch it off.");
+            return refuse(offered[d].name + " has not passed this machine's checks, so no job can train on it.",
+                          "Check it with cyxwiz-node check-devices, or do not lend it.");
         }
     }
     return choice;
@@ -189,6 +195,11 @@ std::string LentProblem() {
 void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_memory = std::move(devices);
+}
+
+std::vector<NodeDeviceMemory> GetNodeDeviceMemory() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_memory;
 }
 
 std::uint64_t NodeDeviceBytes(cyxwiz::DeviceType type, int device_id) {

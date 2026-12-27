@@ -12,15 +12,6 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 
-#ifdef __APPLE__
-#include <sys/sysctl.h>  // for sysctlbyname on macOS
-#include <thread>  // for hardware_concurrency
-#endif
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
 namespace cyxwiz::servernode::gui {
 
 // Color scheme
@@ -47,17 +38,16 @@ AllocationPanel::AllocationPanel() : ServerPanel("Allocation") {
 }
 
 void AllocationPanel::Update() {
-    // Again when a node answers: it may be another one than before, and what it
-    // lends is its own to say. Not over a choice the owner is making.
+    // The node says what the machine has and what it lends. Again when a node
+    // answers: it may be another one than before. Not over a choice the owner is
+    // making.
     const auto now = std::chrono::steady_clock::now();
     const bool node_answers = IsDaemonConnected();
     if (!node_answers) node_answered_ = false;
     if (!devices_initialized_ ||
         (node_answers && !node_answered_ && !allocations_dirty_ && now - last_refresh_ > std::chrono::seconds(2))) {
         last_refresh_ = now;
-        RefreshDeviceList();
-        // Asked again when it did not say: Apply on an empty page would replace the node's choice
-        node_answered_ = LoadAllocations();
+        node_answered_ = LoadDevices();
         devices_initialized_ = true;
     }
 
@@ -85,132 +75,6 @@ void AllocationPanel::Update() {
             is_connected_to_central_ = false;
         }
     }
-}
-
-void AllocationPanel::RefreshDeviceList() {
-    allocations_.clear();
-
-    // Get GPU info from metrics
-    std::vector<core::GPUMetrics> gpus;
-
-    if (IsDaemonConnected()) {
-        auto* daemon = GetDaemonClient();
-        ipc::DaemonStatus status;
-        if (daemon->GetStatus(status)) {
-            // Use the full GPU list from daemon metrics (includes NVIDIA, Intel, AMD)
-            for (const auto& gpu_info : status.metrics.gpus) {
-                core::GPUMetrics gpu;
-                gpu.device_id = gpu_info.device_id;
-                gpu.name = gpu_info.name;
-                gpu.vram_total_bytes = gpu_info.vram_total;
-                gpus.push_back(gpu);
-            }
-        }
-    } else {
-        if (auto* metrics = GetBackend().GetMetricsCollector()) gpus = metrics->GetCurrentMetrics().gpus;
-    }
-
-    // Create GPU allocations
-    for (const auto& gpu : gpus) {
-        ResourceAllocation alloc;
-        alloc.device_type = ResourceAllocation::DeviceType::Gpu;
-        alloc.device_id = gpu.device_id;
-        alloc.device_name = gpu.name;
-        alloc.vram_total_mb = gpu.vram_total_bytes / (1024 * 1024);
-        alloc.vram_reserved_mb = std::min<size_t>(2048, alloc.vram_total_mb / 4); // Reserve 2GB or 25%
-        alloc.vram_allocated_mb = alloc.vram_total_mb - alloc.vram_reserved_mb;
-        alloc.is_enabled = false;
-        allocations_.push_back(alloc);
-    }
-
-    // Create CPU allocation
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo;
-    GetSystemInfo(&sysInfo);
-
-    ResourceAllocation cpu_alloc;
-    cpu_alloc.device_type = ResourceAllocation::DeviceType::Cpu;
-    cpu_alloc.device_id = 0;
-    cpu_alloc.cores_total = sysInfo.dwNumberOfProcessors;
-    cpu_alloc.cores_reserved = std::min(2, cpu_alloc.cores_total / 4);
-    cpu_alloc.cores_allocated = cpu_alloc.cores_total - cpu_alloc.cores_reserved;
-    cpu_alloc.is_enabled = false;
-
-    // Get CPU name
-    HKEY hKey;
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
-                      "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
-                      0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        char cpuName[256] = {0};
-        DWORD bufSize = sizeof(cpuName);
-        if (RegQueryValueExA(hKey, "ProcessorNameString", nullptr, nullptr,
-                            (LPBYTE)cpuName, &bufSize) == ERROR_SUCCESS) {
-            cpu_alloc.device_name = cpuName;
-            // Trim
-            size_t start = cpu_alloc.device_name.find_first_not_of(" ");
-            size_t end = cpu_alloc.device_name.find_last_not_of(" ");
-            if (start != std::string::npos) {
-                cpu_alloc.device_name = cpu_alloc.device_name.substr(start, end - start + 1);
-            }
-        }
-        RegCloseKey(hKey);
-    }
-    if (cpu_alloc.device_name.empty()) {
-        cpu_alloc.device_name = "CPU";
-    }
-
-    allocations_.push_back(cpu_alloc);
-#elif defined(__APPLE__)
-    // macOS CPU allocation
-    ResourceAllocation cpu_alloc;
-    cpu_alloc.device_type = ResourceAllocation::DeviceType::Cpu;
-    cpu_alloc.device_id = 0;
-
-    // Get logical CPU count
-    int logical_cpus = 0;
-    size_t size = sizeof(logical_cpus);
-    if (sysctlbyname("hw.logicalcpu", &logical_cpus, &size, nullptr, 0) == 0) {
-        cpu_alloc.cores_total = logical_cpus;
-    } else {
-        cpu_alloc.cores_total = std::thread::hardware_concurrency();
-        if (cpu_alloc.cores_total == 0) cpu_alloc.cores_total = 1;
-    }
-
-    cpu_alloc.cores_reserved = std::min(2, cpu_alloc.cores_total / 4);
-    cpu_alloc.cores_allocated = cpu_alloc.cores_total - cpu_alloc.cores_reserved;
-    cpu_alloc.is_enabled = false;
-
-    // Get CPU name
-    char cpu_brand[256] = {0};
-    size = sizeof(cpu_brand);
-    if (sysctlbyname("machdep.cpu.brand_string", cpu_brand, &size, nullptr, 0) == 0) {
-        cpu_alloc.device_name = cpu_brand;
-        // Trim whitespace
-        size_t start = cpu_alloc.device_name.find_first_not_of(" ");
-        size_t end = cpu_alloc.device_name.find_last_not_of(" ");
-        if (start != std::string::npos) {
-            cpu_alloc.device_name = cpu_alloc.device_name.substr(start, end - start + 1);
-        }
-    }
-    if (cpu_alloc.device_name.empty()) {
-        cpu_alloc.device_name = "CPU";
-    }
-
-    allocations_.push_back(cpu_alloc);
-#else
-    // Linux/other platforms
-    ResourceAllocation cpu_alloc;
-    cpu_alloc.device_type = ResourceAllocation::DeviceType::Cpu;
-    cpu_alloc.device_id = 0;
-    cpu_alloc.cores_total = std::thread::hardware_concurrency();
-    if (cpu_alloc.cores_total == 0) cpu_alloc.cores_total = 1;
-    cpu_alloc.cores_reserved = std::min(2, cpu_alloc.cores_total / 4);
-    cpu_alloc.cores_allocated = cpu_alloc.cores_total - cpu_alloc.cores_reserved;
-    cpu_alloc.device_name = "CPU";
-    cpu_alloc.is_enabled = false;
-
-    allocations_.push_back(cpu_alloc);
-#endif
 }
 
 void AllocationPanel::Render() {
@@ -263,7 +127,8 @@ void AllocationPanel::RenderGpuAllocations() {
     }
 
     if (!has_gpus) {
-        ImGui::TextColored(AllocColors::TextSecondary, "No GPUs detected");
+        ImGui::TextColored(AllocColors::TextSecondary, node_answered_ ? "No GPUs detected"
+                                                                      : "The node does not run, so there is nothing to lend yet");
     }
 }
 
@@ -368,7 +233,7 @@ void AllocationPanel::RenderCpuAllocation() {
     }
 
     if (!cpu_alloc) {
-        ImGui::TextColored(AllocColors::TextSecondary, "CPU not detected");
+        ImGui::TextColored(AllocColors::TextSecondary, node_answered_ ? "CPU not detected" : "Start the node to lend its processor");
         return;
     }
 
@@ -607,28 +472,27 @@ std::string AllocationPanel::FormatMB(size_t mb) const {
 }
 
 // The choice the node works with, also from before a restart
-bool AllocationPanel::LoadAllocations() {
-    std::vector<ipc::DeviceAllocationInfo> chosen;
-    if (!IsDaemonConnected() || !GetDaemonClient() || !GetDaemonClient()->GetAllocations(chosen)) return false;
-    for (const auto& device : chosen) {
-        const bool gpu = device.device_type == ipc::AllocDeviceType::Gpu;
-        const auto same = [&](const ResourceAllocation& alloc) {
-            return (alloc.device_type == ResourceAllocation::DeviceType::Gpu) == gpu && alloc.device_name == device.device_name;
-        };
-        // Of two cards of one name, the one at its place
-        auto found = std::find_if(allocations_.begin(), allocations_.end(), [&](const ResourceAllocation& alloc) {
-            return same(alloc) && alloc.device_id == device.device_id;
-        });
-        if (found == allocations_.end()) found = std::find_if(allocations_.begin(), allocations_.end(), same);
-        if (found == allocations_.end()) continue;
-        found->is_enabled = device.is_enabled;
-        found->priority = static_cast<int>(device.priority);
-        if (gpu) {
-            found->vram_allocated_mb = std::min<size_t>(static_cast<size_t>(device.vram_allocation_mb),
-                                                        found->vram_total_mb - found->vram_reserved_mb);
+bool AllocationPanel::LoadDevices() {
+    std::vector<ipc::DeviceAllocationInfo> devices;
+    if (!IsDaemonConnected() || !GetDaemonClient() || !GetDaemonClient()->GetDevices(devices)) return false;
+    allocations_.clear();
+    for (const auto& device : devices) {
+        ResourceAllocation alloc;
+        alloc.device_id = device.device_id;
+        alloc.device_name = device.device_name;
+        alloc.is_enabled = device.is_enabled;
+        alloc.priority = static_cast<int>(device.priority);
+        if (device.device_type == ipc::AllocDeviceType::Gpu) {
+            alloc.vram_total_mb = static_cast<size_t>(device.vram_total_mb);
+            alloc.vram_allocated_mb = std::min(static_cast<size_t>(device.vram_allocation_mb), alloc.vram_total_mb);
+            alloc.vram_reserved_mb = std::min({size_t{2048}, alloc.vram_total_mb / 4, alloc.vram_total_mb - alloc.vram_allocated_mb});
         } else {
-            found->cores_allocated = std::min(device.cpu_cores_allocation, found->cores_total - found->cores_reserved);
+            alloc.device_type = ResourceAllocation::DeviceType::Cpu;
+            alloc.cores_total = device.cpu_cores_total;
+            alloc.cores_allocated = std::min(device.cpu_cores_allocation, alloc.cores_total);
+            alloc.cores_reserved = std::min({2, alloc.cores_total / 4, alloc.cores_total - alloc.cores_allocated});
         }
+        allocations_.push_back(std::move(alloc));
     }
     return true;
 }

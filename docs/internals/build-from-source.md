@@ -62,7 +62,8 @@ short path through it.
    ```
 
    `./build.sh --debug --engine -j 4` on Linux and macOS. `--server-node`
-   builds `cyxwiz-server-gui` and `cyxwiz-server-daemon` instead; no flag
+   builds the server node's programs (`cyxwiz-server-daemon`,
+   `cyxwiz-server-gui`, `cyxwiz-node`) instead; no flag
    builds both in Release. The build tree is `build/<platform>-<config>`,
    for example `build/windows-debug`.
 

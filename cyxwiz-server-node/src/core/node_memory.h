@@ -35,6 +35,7 @@ struct NodeMemory {
     std::string node_id;  // empty until a server gave it one
     std::string sign_in;  // the owner's token
     bool takes_part = false;
+    std::int64_t paused_since = 0;  // by its owner, who still lends it (Unix time); 0: not
     std::vector<ChosenDevice> devices;  // in the order the owner sees them
     bool operator==(const NodeMemory&) const = default;
 };
@@ -46,7 +47,7 @@ public:
     using Writer = std::function<std::string(const std::filesystem::path&, const std::string&)>;
     explicit NodeMemoryFile(std::filesystem::path path = {}, Writer write = WriteSecretFileToDisk)
         : path_(std::move(path)), write_(std::move(write)) {}
-    ~NodeMemoryFile();  // writes what is not written yet
+    ~NodeMemoryFile() { Finish(); }
 
     // Reads the file. What another server gave the node is of no use to
     // `server`: only the choice of devices is kept then, in the file after Save().
@@ -61,6 +62,9 @@ public:
     void Change(const std::function<void(NodeMemory&)>& change);
     // Waits until the file holds what is remembered. False: not within `limit`.
     bool Saved(std::chrono::milliseconds limit) const;
+    // The node ends: writes what is not written yet, however long the disk takes.
+    // Before the next node starts, which reads this file.
+    void Finish();
 
 private:
     void Write();

@@ -185,7 +185,7 @@ The first build compiles the libraries through vcpkg, among them gRPC, ONNX Runt
 | --- | --- |
 | `--debug` | Debug instead of the default Release configuration |
 | `--engine` | Build only the Engine (`cyxwiz-engine`) |
-| `--server-node` | Build only the Server Node (`cyxwiz-server-gui`, `cyxwiz-server-daemon`) |
+| `--server-node` | Build only the Server Node (`cyxwiz-server-daemon`, `cyxwiz-server-gui`, `cyxwiz-node`) |
 | `--build-dir PATH` | Use a custom or existing compatible build tree |
 | `--clean` | Delete the build tree first (only when a clean rebuild is needed) |
 | `-j N` | Parallel jobs, for the vcpkg libraries too; without it Windows uses 8 for CyxWiz, Linux/macOS auto-detect, and vcpkg uses every processor |

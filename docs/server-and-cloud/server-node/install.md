@@ -16,8 +16,8 @@ related:
   - ../../install/gpu-packs.md
 ---
 
-Use this to get the two server node programs, `cyxwiz-server-daemon` and
-`cyxwiz-server-gui`, onto a machine you want to lend. The release packages
+Use this to get the three server node programs, `cyxwiz-server-daemon`,
+`cyxwiz-server-gui` and `cyxwiz-node`, onto a machine you want to lend. The release packages
 contain the Engine only; a server node is built from the source tree.
 
 ## Before you start
@@ -25,17 +25,17 @@ contain the Engine only; a server node is built from the source tree.
 - A clone of the repository with its build requirements: a C++20 compiler,
   CMake, vcpkg and ArrayFire. See [INSTALL.md](../../../INSTALL.md) for the
   requirements on each operating system.
-- The machine's devices verified, on this machine. A node refuses training
-  jobs on a compute route that has not passed verification. Install the
-  Engine on the same machine and run **Verify all** in
-  **Preferences > Devices** (or verify with the installer); the node reads
-  the same results file. See [GPU packs](../../install/gpu-packs.md).
+- Some minutes to check the machine's devices after the build: a node refuses
+  training jobs on a compute route that has not passed verification. When the
+  Engine is installed on the same machine and has verified the devices
+  (**Preferences > Devices > Verify all**), the node reads the same results
+  file. See [GPU packs](../../install/gpu-packs.md).
 
 ## Build
 
 1. In a terminal at the repository root, run the wrapper with
-   `--server-node`. It configures the build and builds only the daemon and
-   the GUI:
+   `--server-node`. It configures the build and builds only the node's three
+   programs:
 
    ```powershell
    .\build.bat --server-node -j 8
@@ -102,6 +102,9 @@ the node can take training jobs:
 Then run `--benchmark` once. It measures training throughput on every
 verified route and saves the result; the node reports it when it
 registers, so nodes are ranked by measured speed.
+
+While the node runs, `cyxwiz-node check-devices` does both, and the new results
+count at once; see [Server node commands](commands.md).
 
 ## GPU provider checks
 

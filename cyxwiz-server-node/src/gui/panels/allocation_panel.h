@@ -65,8 +65,7 @@ private:
     void RenderCpuAllocationCard(ResourceAllocation& alloc);
 
     // Helpers
-    void RefreshDeviceList();
-    bool LoadAllocations();  // false: the node did not say
+    bool LoadDevices();  // false: the node did not say
     void ApplyAllocations();
     void DisconnectFromCentral();
     std::string FormatMB(size_t mb) const;

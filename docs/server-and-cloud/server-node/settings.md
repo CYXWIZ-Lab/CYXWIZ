@@ -35,25 +35,29 @@ The sidebar on the left of `cyxwiz-server-gui`:
 
 ## What you lend
 
-**Allocation** lists this machine's graphics cards and its processor. Jobs
-train only on a device that you lend, from the moment you press **Apply**:
+**Allocation** lists this machine's graphics cards and its processor, as the
+node sees them; `cyxwiz-node devices` and `cyxwiz-node lend` show and change
+the same choice. Jobs train only on a device that you lend, from the moment you
+press **Apply**:
 
 - **Which path.** A job takes the path you prefer for this machine
   (**Preferences > Devices** in the Engine) when you lend that device.
   Otherwise it takes the path the Engine would recommend on what you lend: a
   graphics card before the processor, the fastest verified path first.
 - **Only checked devices.** A device that has not passed this machine's
-  device check cannot be lent; **Apply** names it. Run
-  `cyxwiz-server-daemon --verify-devices`, or switch it off. The same goes
-  for a path that fails the training test of `--benchmark`: the check can
-  pass on a driver that then crashes in training.
+  device check cannot be lent; **Apply** names it. Check it with
+  `cyxwiz-node check-devices`, or switch it off. The same goes for a path that
+  fails the training test at the end of that check: small tests can pass on a
+  driver that then crashes in training.
 - **Memory.** A job that needs more of the card's memory than you lend is
   refused before it starts, and the Engine shows why. Jobs share the amount
   from the moment the node takes them, also while their data still arrives. It
   is a check before the start: a job that turns out to need more than it said
   is not stopped.
-- **Cores.** The Engine shows the number to whoever chooses a node. A job is
-  not held to it.
+- **Cores.** The node and the jobs it trains keep to the number of the
+  processor's threads that you lend, on Windows and Linux; see
+  [Lending some of the processor](commands.md#lending-some-of-the-processor).
+  The Engine shows the number to whoever chooses a node.
 
 Press **Apply** again after a change: the central server then shows the new
 devices. A job that is running goes on where it is; one that has not started

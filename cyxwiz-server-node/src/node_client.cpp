@@ -4,6 +4,7 @@
 #include "node_client.h"
 #include "core/backend_manager.h"
 #include "core/grpc_listen.h"
+#include "job_limits.h"
 #include "node_group_state.h"
 #include <cyxwiz/cyxwiz.h>
 #include <spdlog/spdlog.h>
@@ -59,6 +60,17 @@ namespace servernode {
 // HardwareDetector Implementation
 // ============================================================================
 
+namespace {
+
+// Whether somebody new can have this machine now. The central server offers no
+// node that says no; who has it reserved keeps it.
+bool TakesNewJobs() {
+    const auto& limits = JobLimits();
+    return limits.takes_jobs && !limits.checking_devices && limits.paused_since == 0 && core::LentProblem().empty();
+}
+
+}  // namespace
+
 protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_id) {
     protocol::NodeInfo info;
 
@@ -102,7 +114,7 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
     info.set_staked_amount(0.0);
 
     // Status
-    info.set_is_online(true);
+    info.set_is_online(TakesNewJobs());
     info.set_last_heartbeat(
         std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()
@@ -451,7 +463,11 @@ void NodeClient::Keep() {
 }
 
 void NodeClient::Wish(bool takes_part) {
-    if (memory_) memory_->Change([&](core::NodeMemory& memory) { memory.takes_part = takes_part; });
+    if (!memory_) return;
+    memory_->Change([&](core::NodeMemory& memory) {
+        memory.takes_part = takes_part;
+        if (!takes_part) memory.paused_since = 0;
+    });
 }
 
 void NodeClient::SetLink(core::ServerLink::State state, const std::string& reason) {
@@ -596,7 +612,7 @@ bool NodeClient::Register(std::string* refusal) {
                 spdlog::info("  Measured: {:.0f} tokens/s", node_info.compute_score());
             } else {
                 spdlog::warn("No current training benchmark for the path jobs take; others see no speed for this "
-                             "machine (run cyxwiz-server-daemon --benchmark)");
+                             "machine (run cyxwiz-node check-devices)");
             }
             return true;
         } else {
@@ -637,17 +653,25 @@ void NodeClient::StopHeartbeat() {
     if (!heartbeat_thread_.joinable()) return;
     BeatNow();
     heartbeat_thread_.join();
+    std::lock_guard<std::mutex> round(round_mutex_);
+    SayGoodbye();
+}
+
+void NodeClient::SayGoodbye() {
+    if (is_registered_ && Link().state == core::ServerLink::State::Connected) SendHeartbeat(true);
 }
 
 void NodeClient::Disconnect() {
     const bool took_part = takes_part_.exchange(false);  // a round that has not started yet does not
     {
         std::lock_guard<std::mutex> round(round_mutex_);
+        SayGoodbye();
         is_registered_ = false;
         must_register_ = false;
         session_token_.clear();
         SetLink(core::ServerLink::State::NotJoined);
     }
+    JobLimits().paused_since = 0;
     Wish(false);
     if (took_part) spdlog::info("This node takes no part any more");
 }
@@ -665,7 +689,7 @@ bool NodeClient::SignOut() {
     return !memory_ || memory_->Saved(std::chrono::seconds(3));
 }
 
-bool NodeClient::SendHeartbeat() {
+bool NodeClient::SendHeartbeat(bool leaving) {
     if (!is_registered_) {
         return false;
     }
@@ -676,7 +700,7 @@ bool NodeClient::SendHeartbeat() {
     // Add current status
     auto* current_status = request.mutable_current_status();
     current_status->set_node_id(GetNodeId());
-    current_status->set_is_online(true);
+    current_status->set_is_online(!leaving && TakesNewJobs());
     current_status->set_ram_available(HardwareDetector::GetAvailableRAM());
     current_status->set_last_heartbeat(
         std::chrono::duration_cast<std::chrono::seconds>(
@@ -840,7 +864,7 @@ void NodeClient::HeartbeatLoop() {
             online = false;
             const auto link = this->Link();
             const auto now = static_cast<std::int64_t>(std::time(nullptr));
-            if (link.state == Link::NotAnswering && said.Say("away", now)) {
+            if (link.state == Link::NotAnswering && !NodeInGroup() && said.Say("away", now)) {
                 spdlog::warn("{} does not answer ({}). Trying again every {} seconds", server, link.reason,
                              heartbeat_interval_seconds_);
             } else if (link.state == Link::Refused) {
@@ -1107,6 +1131,7 @@ bool NodeClient::ReportReservationEndFromNode(
                 spdlog::info("Reservation end reported. Waiting for engine confirmation.");
                 spdlog::info("  {}", response.message());
             }
+            if (!TakesNewJobs()) BeatNow();  // the server offers it again now, and must not
             return true;
         } else {
             spdlog::error("Reservation end reporting failed: {}",

@@ -46,6 +46,8 @@ grpc::Status NodeServiceImpl::AssignJob(
 
     if (NodeInGroup().load()) return refuse(409, kNodeInGroupRefusal);      // Conflict
     if (!JobLimits().takes_jobs) return refuse(409, kNodeTakesNoJobsRefusal);
+    if (JobLimits().checking_devices) return refuse(409, kNodeChecksDevicesRefusal);
+    if (JobLimits().paused_since > 0) return refuse(409, kNodePausedRefusal);
 
     // Validate job configuration
     std::string validation_error;

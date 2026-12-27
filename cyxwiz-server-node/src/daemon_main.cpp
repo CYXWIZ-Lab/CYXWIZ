@@ -49,6 +49,8 @@
 #include "core/machine_compute_preference.h"
 #include "core/training_benchmark.h"
 #include "group_worker.h"
+#include "core/processor.h"
+#include "device_check.h"
 #include "device_verification.h"
 #include "node_doctor.h"
 #include "node_service.h"
@@ -245,6 +247,35 @@ void ApplyVerifiedProviderChecks(const std::vector<cyxwiz::DeviceInfo>& devices)
     if (!applied.entries.empty()) spdlog::info("{}", applied.OutcomeLine());
 }
 
+// What this machine's device checks found: at the start, and again after a check
+// while the node runs. `devices`: this machine's, found here the first time.
+void LoadDeviceEvidence(std::vector<cyxwiz::DeviceInfo>& devices) {
+    // Route qualification evidence for this machine (the file the Engine
+    // and installer verify into): training jobs run only on qualified routes.
+    const auto qualification =
+        cyxwiz::LoadAndInstallRouteQualificationSnapshot(cyxwiz::GetRouteQualificationCachePath());
+    if (qualification.loaded) {
+        spdlog::info("Route qualification: {} route(s) from matrix {}", qualification.route_count, qualification.matrix_id);
+    } else {
+        spdlog::warn("Route qualification: {} - training jobs will be refused until routes are verified on this machine",
+                     qualification.message);
+    }
+
+    // This machine's preferred verified route and fallback policy (the
+    // Engine's Preferences > Devices), as the Engine applies them.
+    const auto preference = cyxwiz::ApplyMachineComputePreference();
+    if (preference.loaded && preference.config.preferred_route.has_value()) {
+        spdlog::info("Compute preference: {} device {}",
+                     cyxwiz::ExecutionDeviceSelectionBackendName(preference.config.preferred_route->type),
+                     preference.config.preferred_route->last_device_id);
+    } else {
+        spdlog::info("Compute preference: none applied ({})",
+                     preference.message.empty() ? "no preferred route" : preference.message);
+    }
+    if (devices.empty()) devices = cyxwiz::Device::GetAvailableDevices();
+    ApplyVerifiedProviderChecks(devices);
+}
+
 bool LoadVerifiedRoutes(cyxwiz::RouteQualificationSnapshot& snapshot) {
     const auto qualification =
         cyxwiz::LoadAndInstallRouteQualificationSnapshot(cyxwiz::GetRouteQualificationCachePath());
@@ -314,7 +345,7 @@ int RunBenchmarkCommand(const char* argv0) {
         if (backend.rfind("arrayfire_", 0) == 0) backend = backend.substr(10);
         const std::string name = backend + ":" + std::to_string(route.device_id);
         const auto out = work / ("route_" + std::to_string(index++) + ".json");
-        std::cout << "  " << name << " " << route.display_name << " ... " << std::flush;
+        std::cout << "  " << cyxwiz::servernode::DeviceTitle(route.type, route.display_name) << ": speed\n" << std::flush;
         const std::string command = "\"\"" + executable.string() + "\" --benchmark-route=" + name +
                                     " --benchmark-out=\"" + out.string() + "\" > \"" + out.string() +
                                     ".log\" 2>&1\"";
@@ -327,7 +358,7 @@ int RunBenchmarkCommand(const char* argv0) {
         std::string error;
         if (code == 0 && cyxwiz::LoadTrainingBenchmarkResults(out, loaded, error) && loaded.size() == 1) {
             const auto& r = loaded.front();
-            std::cout << fmt::format("{:.0f} tokens/s, {:.1f} ms/step\n", r.tokens_per_second,
+            std::cout << fmt::format("    {}, {:.0f} tokens/s, {:.1f} ms/step\n", name, r.tokens_per_second,
                                      r.step_ms_median);
             results.push_back(r);
             continue;
@@ -344,7 +375,7 @@ int RunBenchmarkCommand(const char* argv0) {
             failed.error = fmt::format("benchmark process ended with code {:#x} (log: {}.log)",
                                        static_cast<unsigned>(code), out.string());
         }
-        std::cout << "failed: " << failed.error << "\n";
+        std::cout << "    " << name << ", failed, " << failed.error << "\n";
         results.push_back(failed);
     }
 
@@ -666,39 +697,13 @@ int main(int argc, char** argv) {
         }
         cyxwiz::servernode::SetJobLimits(node_config.training_enabled, node_config.max_concurrent_jobs);
 
-        // Route qualification evidence for this machine (the file the Engine
-        // and installer verify into): training jobs run only on qualified routes.
+        std::vector<cyxwiz::DeviceInfo> devices;
+        LoadDeviceEvidence(devices);
         {
-            const auto qualification = cyxwiz::LoadAndInstallRouteQualificationSnapshot(
-                cyxwiz::GetRouteQualificationCachePath());
-            if (qualification.loaded) {
-                spdlog::info("Route qualification: {} route(s) from matrix {}", qualification.route_count,
-                             qualification.matrix_id);
-            } else {
-                spdlog::warn("Route qualification: {} - training jobs will be refused until routes are "
-                             "verified on this machine", qualification.message);
-            }
-        }
-
-        // This machine's preferred verified route and fallback policy (the
-        // Engine's Preferences > Devices), as the Engine applies them.
-        {
-            const auto preference = cyxwiz::ApplyMachineComputePreference();
-            if (preference.loaded && preference.config.preferred_route.has_value()) {
-                spdlog::info("Compute preference: {} device {}",
-                             cyxwiz::ExecutionDeviceSelectionBackendName(preference.config.preferred_route->type),
-                             preference.config.preferred_route->last_device_id);
-            } else {
-                spdlog::info("Compute preference: none applied ({})",
-                             preference.message.empty() ? "no preferred route" : preference.message);
-            }
-        }
-        {
-            const auto devices = cyxwiz::Device::GetAvailableDevices();
-            ApplyVerifiedProviderChecks(devices);
             std::vector<cyxwiz::servernode::core::NodeDeviceMemory> memory;
             for (const auto& device : devices) {
-                memory.push_back({device.type, device.device_id, device.memory_total, device.name});
+                memory.push_back({device.type, device.device_id, device.memory_total, device.name,
+                                  device.kind == cyxwiz::DeviceKind::GPU});
             }
             cyxwiz::servernode::core::SetNodeDeviceMemory(std::move(memory));
         }
@@ -758,6 +763,16 @@ int main(int argc, char** argv) {
             g_start_again = again;
             g_shutdown = true;
         });
+
+        // The owner's check of the devices, in programs of their own
+        std::error_code no_temp;
+        cyxwiz::servernode::DeviceCheck device_check(
+            program,
+            (user_dir.empty() ? std::filesystem::temp_directory_path(no_temp) : user_dir) / "device-check.log", [&] {
+                LoadDeviceEvidence(devices);
+                daemon_service->GoOn();
+            });
+        daemon_service->SetDeviceCheck(device_check);
 
         // What was lent before counts again before the first job can come
         daemon_service->GoOn();
@@ -906,6 +921,7 @@ int main(int argc, char** argv) {
         }
 
         spdlog::info("Shutting down gracefully...");
+        device_check.Stop();
 
         if (group_worker) {
             spdlog::info("Leaving the training group...");
@@ -947,5 +963,8 @@ int main(int argc, char** argv) {
     }
 
     cyxwiz::Shutdown();
-    return g_start_again ? StartAgain(program, argv) : 0;
+    if (!g_start_again) return 0;
+    cyxwiz::servernode::core::UseThreads(0);  // the new one inherits a limit, and decides anew
+    node_memory.Finish();                     // and reads this file
+    return StartAgain(program, argv);
 }

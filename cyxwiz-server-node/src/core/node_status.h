@@ -34,6 +34,9 @@ struct NodeFacts {
     std::string devices_problem;  // why what was lent before the start cannot be lent now
     int jobs = 0;                 // that wait, load their data or train
     std::int64_t reserved_until = 0;  // 0: nobody has it reserved
+    bool paused = false;          // by its owner
+    bool checking = false;        // its devices, on its owner's word
+    std::string check_step;       // what the check does now
 };
 
 enum class NodeState {
@@ -43,6 +46,8 @@ enum class NodeState {
     Offline,         // goes on by itself
     Online,          // and free
     Training,        // for someone, or reserved by them
+    Paused,          // by its owner
+    Checking,        // its devices
 };
 
 struct NodeStatus {

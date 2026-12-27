@@ -26,6 +26,7 @@ nlohmann::json ToJson(const NodeMemory& memory) {
             {"node_id", memory.node_id},
             {"sign_in", memory.sign_in},
             {"takes_part", memory.takes_part},
+            {"paused_since", memory.paused_since},
             {"devices", std::move(devices)}};
 }
 
@@ -35,6 +36,7 @@ NodeMemory FromJson(const nlohmann::json& json) {
     memory.node_id = json.value("node_id", "");
     memory.sign_in = json.value("sign_in", "");
     memory.takes_part = json.value("takes_part", false);
+    memory.paused_since = json.value("paused_since", std::int64_t{0});
     for (const auto& item : json.value("devices", nlohmann::json::array())) {
         ChosenDevice device;
         device.gpu = item.value("gpu", false);
@@ -69,7 +71,7 @@ NodeMemory NodeMemoryFile::Load(const std::string& server) {
             spdlog::info("This node belonged to {}; it starts anew at {}", memory_.server, server);
         }
         if (!memory_.server.empty()) ++changes_;
-        memory_ = {server, {}, {}, false, std::move(memory_.devices)};
+        memory_ = {server, {}, {}, false, 0, std::move(memory_.devices)};
     }
     return memory_;
 }
@@ -104,7 +106,7 @@ bool NodeMemoryFile::Saved(std::chrono::milliseconds limit) const {
     return news_.wait_for(lock, limit, [this] { return written_ == changes_; });
 }
 
-NodeMemoryFile::~NodeMemoryFile() {
+void NodeMemoryFile::Finish() {
     // A slow disk can hold up the end of the program: then say why
     if (writer_.joinable() && !Saved(std::chrono::seconds(2))) {
         spdlog::info("Waiting for the disk to take what this node remembers ({})", path_.string());

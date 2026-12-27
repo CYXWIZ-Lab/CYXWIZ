@@ -37,13 +37,29 @@ Arrow IPC file.
 ## Use the config
 
 1. Build the node (`build.bat --server-node` or `./build.sh --server-node`).
-2. In the folder that holds the two programs, make a `config` folder and
-   copy `server_config.yaml` into it. Both programs read
+2. In the folder that holds the programs, make a `config` folder and
+   copy `server_config.yaml` into it. The daemon and its window read
    `./config/server_config.yaml` first.
 3. Replace `<central-server-address>` with your server address, in one of
    the forms on [The server address](../../docs/server-and-cloud/server-address.md).
 4. Save the P2P secret you got from whoever runs the server side as
    `config/p2p.secret`, readable by your user only.
+
+## Lend the machine without a window
+
+With the daemon running, `cyxwiz-node` does it from a terminal, for example
+over SSH:
+
+```bash
+./cyxwiz-node check-devices
+./cyxwiz-node sign-in
+./cyxwiz-node lend cpu
+./cyxwiz-node status
+```
+
+`check-devices` takes some minutes and is needed once.
+[Server node commands](../../docs/server-and-cloud/server-node/commands.md)
+explains each of them.
 
 ## Use the graph
 

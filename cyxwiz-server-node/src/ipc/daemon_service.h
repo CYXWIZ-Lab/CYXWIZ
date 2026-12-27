@@ -14,6 +14,7 @@
 
 namespace cyxwiz::servernode {
 
+class DeviceCheck;
 class JobExecutor;
 class DeploymentManager;
 class NodeClient;
@@ -51,13 +52,16 @@ public:
     ~DaemonServiceImpl();
 
     void SetEndDaemon(EndDaemon end);
+    // Before Start. Without one the devices cannot be checked from here.
+    void SetDeviceCheck(DeviceCheck& check) { device_check_ = &check; }
 
     // How the node is doing now
     core::NodeStatus Status() const;
 
     // After a start and before any port opens, so that no job gets in on another
     // device: lends what was lent before, and offers it when the node took part
-    // then. NodeClient::StartHeartbeat brings it online.
+    // then. NodeClient::StartHeartbeat brings it online. Also after a check of the
+    // devices, which can change what passes and what is fastest.
     void GoOn();
 
     // Start the gRPC server
@@ -131,9 +135,17 @@ public:
         const daemon::SignOutRequest* request,
         daemon::SignOutResponse* response) override;
 
-    grpc::Status GetAllocations(grpc::ServerContext* context,
-        const daemon::GetAllocationsRequest* request,
-        daemon::GetAllocationsResponse* response) override;
+    grpc::Status GetDevices(grpc::ServerContext* context,
+        const daemon::GetDevicesRequest* request,
+        daemon::GetDevicesResponse* response) override;
+
+    grpc::Status CheckDevices(grpc::ServerContext* context,
+        const daemon::CheckDevicesRequest* request,
+        daemon::CheckDevicesResponse* response) override;
+
+    grpc::Status Pause(grpc::ServerContext* context,
+        const daemon::PauseRequest* request,
+        daemon::PauseResponse* response) override;
 
     grpc::Status SetAllocations(grpc::ServerContext* context,
         const cyxwiz::daemon::SetAllocationsRequest* request,
@@ -146,7 +158,11 @@ public:
 private:
     // Jobs train on these devices from here on; in_service: as the central server
     // hears of them. Returns why they cannot be lent; then nothing has changed.
-    std::string Lend(const std::vector<core::ChosenDevice>& chosen, std::vector<DeviceAllocation>& in_service);
+    // `next_step`: what the owner can do about a problem
+    std::string Lend(const std::vector<core::ChosenDevice>& chosen, std::vector<DeviceAllocation>& in_service,
+                     std::string* next_step = nullptr);
+    // The devices this machine has, not chosen yet
+    std::vector<core::ChosenDevice> FindDevices() const;
 
     std::string node_id_;
     StopJob stop_job_;
@@ -156,10 +172,11 @@ private:
     core::NodeMemoryFile& memory_;
     core::MetricsCollector* metrics_;
     core::ConfigManager* config_;
+    DeviceCheck* device_check_ = nullptr;
 
     std::unique_ptr<grpc::Server> server_;
     std::atomic<bool> running_{false};
-    int64_t start_time_;
+    const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 
     EndDaemon end_daemon_;
     std::mutex callback_mutex_;

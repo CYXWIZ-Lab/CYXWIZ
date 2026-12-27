@@ -100,6 +100,7 @@ flowchart TB
 | `pycyxwiz` | pybind11 module over the backend, used by scripts and Python nodes | `cyxwiz-backend/python/` |
 | `cyxwiz-server-daemon` | The worker process: job execution, deployment, inference, HTTP API, IPC | `cyxwiz-server-node/` |
 | `cyxwiz-server-gui` | The operator's front end, a GUI or a terminal UI, talking to the daemon over IPC | `cyxwiz-server-node/` |
+| `cyxwiz-node` | The same for a terminal and for scripts: one command each time | `cyxwiz-server-node/` |
 | `cyxwiz-installer` | Installs the Engine and manages GPU packs | `cmake/CyxWizInstallerTargets.cmake` |
 
 ## Level 3: inside the Engine

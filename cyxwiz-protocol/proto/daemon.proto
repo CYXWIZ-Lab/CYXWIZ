@@ -1,5 +1,5 @@
 // daemon.proto - Server Node daemon management service (IPC)
-// Used for communication between cyxwiz-server-daemon and cyxwiz-server-gui
+// Used between cyxwiz-server-daemon, its window (cyxwiz-server-gui) and its commands (cyxwiz-node)
 
 syntax = "proto3";
 
@@ -38,7 +38,9 @@ service DaemonService {
     // Resource Allocation & Central Server Connection
     rpc SignIn(SignInRequest) returns (SignInResponse);
     rpc SignOut(SignOutRequest) returns (SignOutResponse);
-    rpc GetAllocations(GetAllocationsRequest) returns (GetAllocationsResponse);
+    rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
+    rpc CheckDevices(CheckDevicesRequest) returns (CheckDevicesResponse);
+    rpc Pause(PauseRequest) returns (PauseResponse);
     rpc SetAllocations(SetAllocationsRequest) returns (SetAllocationsResponse);
     rpc DisconnectFromCentral(DisconnectFromCentralRequest) returns (DisconnectFromCentralResponse);
 }
@@ -153,6 +155,8 @@ enum NodeState {
     NODE_STATE_OFFLINE = 4;          // the server does not answer; goes on by itself
     NODE_STATE_ONLINE = 5;           // and free
     NODE_STATE_TRAINING = 6;         // for someone, or reserved by them
+    NODE_STATE_PAUSED = 7;           // by its owner
+    NODE_STATE_CHECKING = 8;         // its devices
 }
 
 message NodeStatus {
@@ -339,6 +343,10 @@ message DeviceAllocation {
 // keeps it over a restart.
 message SignInRequest {
     string jwt_token = 1;
+    // Without a token: the node signs in at its server itself. Only for a
+    // caller on the node's own machine.
+    string email = 2;
+    string password = 3;
 }
 
 message SignInResponse {
@@ -354,12 +362,53 @@ message SignOutResponse {
     string problem = 1;  // signed out, but its file still holds the sign-in; empty: it is gone
 }
 
-// Every device of the last SetAllocations the node took, also from before a
-// restart. Empty: nothing was chosen yet.
-message GetAllocationsRequest {}
+// This machine's devices, cards first: checked, how fast, and lent.
+message GetDevicesRequest {}
 
-message GetAllocationsResponse {
-    repeated DeviceAllocation allocations = 1;
+enum DeviceCheckResult {
+    DEVICE_CHECK_NOT_CHECKED = 0;
+    DEVICE_CHECK_PASSED = 1;
+    DEVICE_CHECK_FAILED = 2;
+}
+
+message NodeDevice {
+    // Its name and what the owner chose, also before a restart; of a device
+    // never chosen what the node would lend.
+    DeviceAllocation choice = 1;
+    DeviceCheckResult check = 2;
+    string problem = 3;              // why the check, or the speed test after it, failed
+    string path = 4;                 // what jobs use it through, for example "OpenCL"; empty: nothing yet
+    double tokens_per_second = 5;    // the standard training test through that path; 0: not measured
+}
+
+message GetDevicesResponse {
+    repeated NodeDevice devices = 1;
+    bool checking = 2;               // a check runs now
+    string check_step = 3;           // and what it does, for example "Card (OpenCL): 7 of 23 checks"
+    string check_problem = 4;        // why the last check left no result
+}
+
+// Checks every device for training, then measures those that passed. Takes some
+// minutes; GetDevices says how far it is. No job gets in meanwhile, and it does
+// not begin while someone has the machine.
+message CheckDevicesRequest {
+    bool stop = 1;                   // ends a check that runs; the earlier results stay
+}
+
+message CheckDevicesResponse {
+    bool success = 1;
+    string error_message = 2;
+}
+
+// Nobody new gets in until the owner resumes, also over a restart. Whoever has
+// the machine reserved goes on to the end.
+message PauseRequest {
+    bool paused = 1;                 // False: resume
+}
+
+message PauseResponse {
+    bool success = 1;
+    string error_message = 2;
 }
 
 // What the owner lends to others from now on, until DisconnectFromCentral. The
@@ -378,7 +427,11 @@ message SetAllocationsResponse {
     string node_id = 4;               // Assigned node ID from Central Server
 }
 
-message DisconnectFromCentralRequest {}
+message DisconnectFromCentralRequest {
+    // The owner's choice from now on, when the last device is switched off;
+    // empty: the choice stays for the next time the machine is lent.
+    repeated DeviceAllocation allocations = 1;
+}
 
 message DisconnectFromCentralResponse {
     bool success = 1;

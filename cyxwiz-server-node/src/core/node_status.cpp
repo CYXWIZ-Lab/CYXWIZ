@@ -82,9 +82,19 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.text += " Your sign-in ran out; the job goes on.";
             status.next_step = "Sign in again.";
         }
+        if (facts.paused) status.text += " You paused this node: nobody else gets in afterwards.";
         return status;
     }
 
+    if (facts.checking) {
+        status.state = NodeState::Checking;
+        status.title = "Checking devices";
+        status.text = "Each device trains small tests and the results are compared with known answers. Jobs only run on "
+                      "devices that pass.";
+        if (!facts.check_step.empty()) status.text += " Now: " + facts.check_step;
+        status.since = 0;
+        return status;
+    }
     if (link.state == Link::SignInNeeded) {
         status.state = NodeState::SignedOut;
         status.title = "Signed out";
@@ -112,18 +122,27 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
                           ? "No device of this machine passed its check yet, so this node refuses every job."
                           : "Jobs would train on " + facts.device +
                                 ", which has not passed its check on this machine. Until then this node refuses them.";
-        // The check's result is read when the node starts
-        status.next_step = "Run cyxwiz-server-daemon --verify-devices, then restart the node.";
+        status.next_step = "Check the devices: cyxwiz-node check-devices";
         return status;
     }
     if (!facts.devices_problem.empty()) {
         status.text = facts.devices_problem;
-        status.next_step = "Choose again what you lend, then apply it.";
+        status.next_step = "Check the devices (cyxwiz-node check-devices), or choose again what you lend.";
         return status;
     }
     if (link.state == Link::Refused) {
         status.text = ServerName(facts.server) + " refused this node: " + Sentence(link.reason);
         status.next_step = "Apply your choice of devices again.";
+        return status;
+    }
+
+    if (facts.paused && link.state != Link::NotJoined) {
+        status.state = NodeState::Paused;
+        status.title = "Paused by you";
+        status.text = "Nobody can reserve this machine until you resume.";
+        if (link.state == Link::NotAnswering) status.text += " " + NotAnswering(facts, now);
+        status.next_step = "Resume when others may use it again.";
+        status.since = 0;
         return status;
     }
 

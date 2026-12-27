@@ -1,0 +1,83 @@
+#include "core/node_devices.h"
+
+#include "core/device_label.h"
+#include "core/lent_devices.h"
+#include "core/processor.h"
+
+#include <algorithm>
+#include <optional>
+
+namespace cyxwiz::servernode::core {
+
+namespace {
+
+// Of several cards with one name, the first of the choice is the first found
+const ChosenDevice* ChoiceFor(const std::vector<ChosenDevice>& found, size_t at, const std::vector<ChosenDevice>& chosen) {
+    const auto same = [&](const ChosenDevice& device) {
+        return device.gpu == found[at].gpu && (!device.gpu || device.name == found[at].name);
+    };
+    auto earlier = std::count_if(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(at), same);
+    for (const auto& device : chosen) {
+        if (same(device) && earlier-- == 0) return &device;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+std::vector<NodeDevice> DescribeDevices(const std::vector<ChosenDevice>& found, int processor_threads,
+                                        const std::vector<ChosenDevice>& chosen,
+                                        const cyxwiz::MachineCapability& machine) {
+    std::vector<NodeDevice> devices;
+    std::vector<OfferedDevice> all;
+    for (size_t i = 0; i < found.size(); ++i) {
+        NodeDevice device;
+        device.choice = found[i];
+        if (!device.choice.gpu) device.threads_total = processor_threads;
+        if (const auto* choice = ChoiceFor(found, i, chosen)) {
+            device.choice.lent = choice->lent;
+            device.choice.memory_lent_mb = choice->memory_lent_mb;
+            device.choice.cores_lent = choice->cores_lent;
+            device.choice.priority = choice->priority;
+        } else if (device.choice.gpu) {
+            const auto total = device.choice.memory_total_mb;
+            device.choice.memory_lent_mb = total - std::min<std::uint64_t>(2048, total / 4);
+        } else {
+            device.choice.cores_lent = processor_threads - (CanLimitThreads() ? std::min(2, processor_threads / 4) : 0);
+        }
+        all.push_back({device.choice.gpu, device.choice.name, false, 0, 0});
+        devices.push_back(std::move(device));
+    }
+
+    const auto routes = PathsForJobs(machine);
+    const auto behind = DevicesBehind(all, routes);
+    std::vector<std::optional<LentPath>> best;  // what jobs would use of each device
+    for (auto& device : all) {
+        device.lent = true;
+        best.push_back(ResolveLentDevices(all, routes).best[best.size()]);
+        device.lent = false;
+    }
+    for (size_t r = 0; r < routes.size(); ++r) {
+        if (behind[r] < 0) continue;
+        auto& device = devices[static_cast<size_t>(behind[r])];
+        const auto& path = machine.routes[r];
+        if (routes[r].certified) {
+            device.check = NodeDevice::Check::Passed;
+            device.problem.clear();
+            const auto& jobs = best[static_cast<size_t>(behind[r])];
+            if (jobs && jobs->type == routes[r].type && jobs->device_id == routes[r].device_id) {
+                device.path = cyxwiz::DeviceTypeLabel(jobs->type);
+                if (path.benchmark && path.benchmark_current && path.benchmark->ok) {
+                    device.tokens_per_second = path.benchmark->tokens_per_second;
+                }
+            }
+        } else if (device.check != NodeDevice::Check::Passed) {
+            device.check = NodeDevice::Check::Failed;
+            const auto& words = path.route.certified && path.benchmark ? path.benchmark->error : path.route.failure.observed_fact;
+            if (device.problem.empty()) device.problem = words;
+        }
+    }
+    return devices;
+}
+
+}  // namespace cyxwiz::servernode::core

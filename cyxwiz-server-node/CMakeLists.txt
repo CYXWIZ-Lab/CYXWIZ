@@ -67,6 +67,11 @@ endif()
 # ========== IPC Sources ==========
 # Daemon service (server-side) - only for daemon
 set(IPC_SERVER_SOURCES
+    src/core/node_devices.cpp
+    src/core/processor.cpp
+    src/core/sign_in_presentation.cpp
+    src/device_check.cpp
+    ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
     src/ipc/daemon_service.cpp
     src/ipc/job_messages.cpp
 )
@@ -75,6 +80,14 @@ set(IPC_SERVER_SOURCES
 set(IPC_CLIENT_SOURCES
     src/core/node_jobs.cpp
     src/ipc/daemon_client.cpp
+    src/ipc/job_messages.cpp
+)
+
+# ========== The commands (cyxwiz-node) ==========
+set(NODE_COMMAND_SOURCES
+    src/cli/node_commands.cpp
+    src/core/node_jobs.cpp
+    src/core/node_status.cpp
     src/ipc/job_messages.cpp
 )
 
@@ -249,6 +262,23 @@ if(CYXWIZ_BUILD_DAEMON)
 
     install(TARGETS cyxwiz-server-daemon RUNTIME DESTINATION bin)
     message(STATUS "Building cyxwiz-server-daemon (headless service)")
+
+    # Its commands for a terminal and for scripts: a small program that asks the
+    # daemon, without the compute libraries
+    add_executable(cyxwiz-node src/cli/node_main.cpp ${NODE_COMMAND_SOURCES})
+    target_include_directories(cyxwiz-node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(cyxwiz-node PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
+        nlohmann_json::nlohmann_json spdlog::spdlog Threads::Threads)
+    if(WIN32)
+        target_compile_definitions(cyxwiz-node PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
+    endif()
+    target_compile_features(cyxwiz-node PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(cyxwiz-node PRIVATE /W4)
+    else()
+        target_compile_options(cyxwiz-node PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    install(TARGETS cyxwiz-node RUNTIME DESTINATION bin)
 endif()
 
 # ========================================
@@ -572,6 +602,27 @@ if(CYXWIZ_BUILD_TESTS)
     target_link_libraries(test_node_status PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
     target_compile_features(test_node_status PRIVATE cxx_std_20)
     add_test(NAME test_node_status COMMAND test_node_status)
+
+    # The commands against a node that answers what the test says
+    add_executable(test_node_commands tests/test_node_commands.cpp ${NODE_COMMAND_SOURCES})
+    target_include_directories(test_node_commands PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_commands PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
+        nlohmann_json::nlohmann_json spdlog::spdlog Threads::Threads Catch2::Catch2 Catch2::Catch2WithMain)
+    if(WIN32)
+        target_compile_definitions(test_node_commands PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
+    endif()
+    target_compile_features(test_node_commands PRIVATE cxx_std_20)
+    add_test(NAME test_node_commands COMMAND test_node_commands)
+
+    # This machine's devices as their owner sees them, and their check
+    add_executable(test_node_devices tests/test_node_devices.cpp
+        src/core/node_devices.cpp src/core/processor.cpp src/core/lent_devices.cpp src/device_check.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp)
+    target_include_directories(test_node_devices PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_devices PRIVATE cyxwiz-training-core cyxwiz-backend spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_devices PRIVATE cxx_std_20)
+    add_test(NAME test_node_devices COMMAND test_node_devices)
 
     # What the daemon answers the window: its state, its jobs, a stop, a restart
     add_executable(test_daemon_service

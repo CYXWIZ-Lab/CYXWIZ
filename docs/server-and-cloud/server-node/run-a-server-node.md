@@ -1,6 +1,6 @@
 ---
 title: Run a server node
-description: Start the server node daemon and GUI, put the machine on the network, set its options, and follow how a reserved job runs.
+description: Start the server node, put the machine on the network from its window or with commands, set its options, and follow how a reserved job runs.
 type: how-to
 area: server-and-cloud
 audience: operator
@@ -10,6 +10,7 @@ owner: server-and-cloud
 last_reviewed: 2026-11-25
 related:
   - install.md
+  - commands.md
   - sign-in.md
   - settings.md
   - ../ports.md
@@ -40,8 +41,8 @@ listed for others to reserve.
   Windows the file must be readable by its owner only. A secret on the
   command line (`--p2p-secret=`) is refused, because every user of the
   machine can read the process list.
-- **A CyxWiz account**: you sign in to it in the GUI, and the node is
-  registered to it.
+- **A CyxWiz account**: you sign in to it in the GUI or with
+  `cyxwiz-node sign-in`, and the node is registered to it.
 
 ## Start the node
 
@@ -70,9 +71,20 @@ listed for others to reserve.
    then on it is listed in the Engine's **Server Connection** window. Jobs
    train only on what you lend: see [What you lend](settings.md#what-you-lend).
 
+Without a desktop, use the commands in place of steps 3 to 5; see
+[Server node commands](commands.md):
+
+```bash
+./cyxwiz-node sign-in
+./cyxwiz-node devices
+./cyxwiz-node lend gpu
+```
+
 You do this once. The node remembers its sign-in and what you lend: after a
 restart it goes online by itself, also without the GUI. **Disconnect** on the
-**Allocation** page takes it out until you press **Apply** again.
+**Allocation** page takes it out until you press **Apply** again. To use the
+machine yourself for a while, `cyxwiz-node pause` keeps new jobs out and
+`cyxwiz-node resume` lets them in again.
 
 On another machine of your network, start the daemon there with the same
 server address and its own copy of the secret file.
@@ -117,8 +129,8 @@ a machine with no desktop, such as a headless Linux node.
 
 The terminal interface has four views: **Dashboard**, **Jobs**, **Settings**
 and **Logs**. Press `1` to `4` (or `Tab`) to switch views, `r` to refresh
-and `q` to quit. It has no sign-in or **Allocation** page: sign in and lend
-the machine from the GUI.
+and `q` to quit. It has no sign-in or **Allocation** page: use
+[`cyxwiz-node`](commands.md) or the GUI for that.
 
 The terminal interface is part of every build of `cyxwiz-server-gui` on
 Windows, Linux and macOS while the CMake option `CYXWIZ_BUILD_TUI` is on
@@ -136,8 +148,10 @@ and in the header of the terminal interface. Hover it in the window (or open
 | Online and free | The central server answers; anyone with an account can reserve the machine | Nothing |
 | Training for someone | A job is here, or someone has the machine reserved, with the time it ends | Nothing; the job goes on also while the server is away |
 | Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
+| Paused by you | You paused it: nobody can reserve it, and it stays yours to resume | `cyxwiz-node resume` when others may use it again |
+| Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; it takes some minutes |
 | Offline | The central server does not answer, with the time since when | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet |
-| Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices with `cyxwiz-server-daemon --verify-devices` and restart the node, change the setting, or **Apply** again |
+| Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices with `cyxwiz-node check-devices`, change the setting, or **Apply** again |
 | Not set up | Signed in, and the machine is not offered to others: nothing lent yet, or **Disconnect** was pressed | Choose what you lend, then **Apply** |
 | Signed out | Nobody signed in, or the sign-in ran out | Sign in |
 
@@ -211,10 +225,13 @@ on, and the Engine shows "The node's owner stopped this job".
 | --- | --- |
 | Engine: "Invalid or expired auth token" | The node's secret differs from the central server's, or the reservation is over. Check the secret file; if the node registered under another id, reserve it again. |
 | The node is not in the Engine's list | Its state says why: see [How the node is doing](#how-the-node-is-doing). |
-| `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-server-daemon --verify-devices` (or Engine **Preferences > Devices**, or the installer). After a graphics driver update the evidence is out of date: verify again. |
-| A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: verify the devices, or choose again what you lend. |
+| `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-node check-devices` while the node runs, `cyxwiz-server-daemon --verify-devices` while it does not (or Engine **Preferences > Devices**, or the installer). After a graphics driver update the evidence is out of date: verify again. |
+| A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: check the devices (`cyxwiz-node check-devices`), or choose again what you lend. |
+| A job is refused "This node's owner has paused it" | Nobody new gets in while the node is paused. Its owner ends that with `cyxwiz-node resume`. |
+| A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |
+| `cyxwiz-node` says "No node runs" | The daemon is not started, or it listens at another address: give it with `--node ADDRESS`. |
 | A job is refused "Device problem" or "Out of memory" | The node's admission check: the job needs more memory than you lend, or its route is not verified. |
-| **Apply** says that a device "has not passed this machine's device check" | Verify it with `cyxwiz-server-daemon --verify-devices` and restart the daemon, or switch the device off. |
+| **Apply** says that a device "has not passed this machine's checks" | Check it with `cyxwiz-node check-devices`, or switch the device off. |
 | A deployed model is not loaded: "the Server Node cannot run extension nodes yet" | The model uses a plugin or Python node the node does not have. Serve it from the Engine instead. |
 | The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |
 | The daemon exits: "--p2p-secret= puts the secret where every user ... can read it" | Write the secret to a file and pass `--p2p-secret-file=PATH`. |

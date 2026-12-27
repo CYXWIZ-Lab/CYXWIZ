@@ -57,6 +57,7 @@ public:
 
     // Where to renew the sign-in token
     void SetAuthApiUrl(const std::string& url) { if (!url.empty()) auth_api_url_ = url; }
+    const std::string& AuthApiUrl() const { return auth_api_url_; }
     ~NodeClient();
 
     // The file with what this node remembers. It takes its id and its sign-in
@@ -83,8 +84,11 @@ public:
     // written now; that is tried on.
     bool SignOut();
 
-    // Send single heartbeat
-    bool SendHeartbeat();
+    // Send single heartbeat. `leaving`: the last one; the central server offers
+    // this node to nobody from then on.
+    bool SendHeartbeat(bool leaving = false);
+    // Whether the node takes new jobs has changed: tell the central server now
+    void BeatNow();
 
     // Update active jobs list
     void SetActiveJobs(const std::vector<std::string>& job_ids);
@@ -198,6 +202,7 @@ private:
     // With round_mutex_ held:
     bool Register(std::string* refusal);
     bool Report();  // registers when that is due, then a heartbeat
+    void SayGoodbye();
     // In the memory file; with no lock held:
     void Keep();                 // id and sign-in
     void Wish(bool takes_part);  // what the owner said, and only then: a node that cannot lend now still has the wish
@@ -245,7 +250,6 @@ private:
     std::condition_variable heartbeat_due_;
     std::mutex heartbeat_due_mutex_;
     bool heartbeat_due_now_ = false;  // heartbeat_due_mutex_
-    void BeatNow();
 
     core::ServerLink link_;  // link_mutex_, taken last
     mutable std::mutex link_mutex_;
