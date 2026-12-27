@@ -758,13 +758,22 @@ int main() {
             const auto table = made ? made->GetArrowTable() : nullptr;
             const auto parts = Doubles(table, cyxwiz::kSplitPartitionColumn);
             // The fit on the result's Train rows, the features read as float32
-            // as the Cox Model reads them.
-            const auto x1 = Doubles(table, "x1"), x2 = Doubles(table, "x2"), x3 = Doubles(table, "x3");
+            // as the Cox Model reads them: kept in float storage, as the step
+            // keeps them. A cast inside the braced list below is not enough:
+            // GCC 11.4 at -O3 drops that rounding (11.5, 12.4 and 13.2 keep
+            // it), and the fit then differs from the step's by about 1e-8.
+            const auto as_read = [](const std::vector<double>& values) {
+                std::vector<float> rounded(values.size());
+                for (size_t i = 0; i < values.size(); ++i) rounded[i] = static_cast<float>(values[i]);
+                return rounded;
+            };
+            const auto x1 = as_read(Doubles(table, "x1")), x2 = as_read(Doubles(table, "x2")),
+                       x3 = as_read(Doubles(table, "x3"));
             const auto times = Doubles(table, "duration"), events = Doubles(table, "event"), risk = Doubles(table, "risk");
             std::vector<std::vector<double>> all_x, train_x;
             std::vector<double> train_t, train_e;
             for (size_t i = 0; i < parts.size() && i < risk.size(); ++i) {
-                all_x.push_back({static_cast<float>(x1[i]), static_cast<float>(x2[i]), static_cast<float>(x3[i])});
+                all_x.push_back({x1[i], x2[i], x3[i]});
                 if (parts[i] != 0.0) continue;
                 train_x.push_back(all_x.back());
                 train_t.push_back(times[i]);
@@ -775,8 +784,9 @@ int main() {
             const cyxwiz::CoxFit fit = cyxwiz::FitCoxModel(train_x, train_t, train_e, options);
             const auto want = fit.success ? cyxwiz::CoxLogPartialHazard(all_x, fit.coef, fit.mean, fit.left_out)
                                           : std::vector<double>{};
-            // The step's risk is that fit's (within the oracle's limit), and
-            // not the fit on every row's (the two are far apart).
+            // The step's risk is that fit's: the same code on the same
+            // numbers, so far inside the oracle's limit. And it is not the
+            // fit on every row's (the two are far apart).
             const cyxwiz::CoxFit every = cyxwiz::FitCoxModel(all_x, times, events, options);
             const auto not_want = every.success ? cyxwiz::CoxLogPartialHazard(all_x, every.coef, every.mean, every.left_out)
                                                 : std::vector<double>{};
@@ -789,7 +799,7 @@ int main() {
             std::snprintf(figures, sizeof(figures), "%.2e from that fit, %.2e from the fit on every row", worst, apart);
             const auto outcome = prepared.outcomes.find(kCoxNode);
             Check(prepared.ok && !parts.empty() && !want.empty() && want.size() == risk.size() &&
-                      not_want.size() == risk.size() && worst <= 1e-6 && apart > 1e-4 && train_x.size() < parts.size() &&
+                      not_want.size() == risk.size() && worst <= 1e-9 && apart > 1e-4 && train_x.size() < parts.size() &&
                       outcome != prepared.outcomes.end() && outcome->second.find("Train C-index") != std::string::npos,
                   "with " + what + ": the rows are marked and the Cox Model fits the " + std::to_string(train_x.size()) +
                       " Train rows of " + std::to_string(parts.size()) + " (its risks are at most " + figures + "; " +
