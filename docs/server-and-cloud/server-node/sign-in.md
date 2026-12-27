@@ -1,6 +1,6 @@
 ---
 title: Sign in to a server node
-description: Sign in a server node with a code, without a password on the machine, or on the GUI's sign-in card; its messages, the CyxWiz server, and how long a sign-in lasts.
+description: Sign in a server node with a code, in its window or in a terminal, without a password on the machine; the messages, the CyxWiz server, and how long a sign-in lasts.
 type: reference
 area: server-and-cloud
 audience: operator
@@ -17,13 +17,42 @@ redirect_from:
 ---
 
 Signing in links the machine to your CyxWiz account so it can be lent to the
-network. In a terminal you do it with a code; the server node GUI opens on a
-sign-in card.
+network. You do it once, with a code that you enter on the website. The node
+signs itself in; its window and its commands only show what it says, so both do
+the same.
+
+## Sign in in the window
+
+While the node is signed out, `cyxwiz-server-gui` shows the sign-in and nothing
+else.
+
+1. Check the line under the button: it names the server the node signs in at,
+   and says whether that answers. **Change** chooses
+   [another one](#change-the-cyxwiz-server).
+2. Click **Sign in**. The website opens, and the window shows a code and how long
+   it is valid.
+3. Sign in to the website if it asks you to, enter the code and click
+   **Continue**. You can also open the address on your phone.
+4. The page shows the machine that asks: its name, system, processor, graphics
+   cards and address. Click **Allow** if it is yours. A few seconds later the
+   window shows the node; when it lends nothing yet, click **Choose what you
+   lend**.
+
+**Copy the code** puts it on the clipboard. **Cancel** ends the waiting, and the
+code signs nobody in after that. So does closing the window.
+
+**Use email and password instead** shows two fields, for a CyxWiz service without
+codes or a website you cannot reach. The password goes to the node on this
+machine and from there to the service; it is not kept, and it is wiped when the
+sign-in is over. A window that shows a node on another machine has no such
+fields, because the way there is not encrypted: use the code.
+**Create an account** and **Forgot password** open the pages of the current
+service's website.
 
 ## Sign in with a code
 
-No password is typed on the machine, so this suits one that you reach over SSH,
-or that has no screen. With the daemon running:
+In a terminal, over SSH or on a machine without a screen, with the daemon
+running:
 
 ```bash
 ./cyxwiz-node sign-in
@@ -55,10 +84,10 @@ account until you remove it from **Devices**.
 | This machine was refused on the website | Somebody clicked **Refuse** | Run the command again, if it was a mistake |
 | The code ran out | Nobody answered in time | Run the command again for a new code |
 | This one counts no more | Somebody ran `sign-in` again on this node, or signed it in or out in another way | Use the newer code, or look at `cyxwiz-node status` |
-| Not signed in | You pressed Ctrl+C. The code signs nobody in after that | Run the command again |
+| Not signed in | You pressed Ctrl+C, or closed the window. The code signs nobody in after that | Run the command again |
 | This node works for an account already | It is signed in and lends its devices | To move it to another account, `cyxwiz-node sign-out` first |
 | Too many codes were asked for | The service limits them for each network address | Wait as long as it says |
-| This CyxWiz service has no codes to sign in with | The service is older, or has no website | The command goes on and asks for your email and password |
+| This CyxWiz service has no codes to sign in with | The service is older, or has no website | The command goes on and asks for your email and password; the window shows its fields for them |
 
 A service that does not answer for a moment does not end the waiting: the node
 asks again until the code has run out. The node does the asking. The command
@@ -66,79 +95,50 @@ only shows the code, so nothing secret passes through it, and you can also run
 it from another machine with `--node`; the page shows which machine you allow.
 
 `cyxwiz-node sign-in --password` asks for your email and password instead, only
-on the node's own machine, and answers with the
-[messages of the card](#messages).
-
-## The card
-
-- **Signing in to `host:port` · Change**: the CyxWiz service this node signs
-  in with. It comes from the node config: `network.cyxwiz_server` (the
-  [server address](../server-address.md)) when set, else
-  `network.auth_api_url` (default `http://127.0.0.1:3002/api`). **Change**
-  opens the **CyxWiz server** dialog (below).
-- **Email** and **Password**. The email is remembered between runs; the
-  password never is, and it is wiped from memory as soon as the request is
-  sent. Enter submits from either field; the eye button shows the password.
-- **Sign in** stays off until both fields have text. While the request runs
-  the fields lock and the button reads "Signing in…".
-- **Create an account** opens the registration page of the current service's
-  website.
-- **Work offline** asks you to confirm what it means: local training only,
-  nothing is lent, no one can reserve the machine, and it does not appear in
-  the node list. Sign in later from **Account** to go online.
-- The line under the card names the daemon version and whether the daemon is
-  connected.
-
-The cursor starts in the empty field: email on a first run, password when
-the email was remembered.
+on the node's own machine, and answers with the [messages below](#messages).
+The window shows the same messages; click **Sign in** again where the table says
+to run the command again.
 
 ## Messages
 
-One message shows at a time, above the fields. It clears when you edit a
-field or press Esc. The service's raw reply never shows; the node's log has
-it.
+After an email and a password. In the window a message stands above the button
+and stays while you type, until the next try. The service's raw reply never
+shows; the node's log has it.
 
 | Message | What happened | What to do |
 | --- | --- | --- |
-| Can't reach the CyxWiz service at `host:port` | No connection, or a timeout | Try again, or **Change** the server |
-| That password doesn't match this email | The service refused the password | Try again, or reset it on the website; a "Caps Lock is on" hint shows when it is |
-| No account with that email | The service knows no such user | Check the spelling, or create an account (link in the message) |
-| Your sign-in expired | The GUI's saved session was no longer accepted when it opened | Sign in again; the node and its jobs are not affected |
-| This node is signed out | The node itself lost its sign-in, with the reason. See [How long a sign-in lasts](#how-long-a-sign-in-lasts) | Sign in again |
+| Can't reach the CyxWiz service at `host:port` | No connection, or a timeout | Try again, or change the server |
+| That password doesn't match this email | The service refused the password | Try again, or reset it on the website |
+| No account with that email | The service knows no such user | Check the spelling, or create an account |
 | The CyxWiz service had a problem | The service failed (HTTP 5xx) | Try again in a moment |
 | This account is suspended / Too many sign-in attempts | The service said so | Contact support, or wait a minute |
+| This node is registered to another account | The node works for one account, and another one signed in | [Sign it out](#sign-out) first, or sign in with the account it has |
+
+A node that lost its sign-in says why in the same place. See
+[How long a sign-in lasts](#how-long-a-sign-in-lasts).
 
 ## Change the CyxWiz server
 
 One address decides where the node signs in and which central server it
-reports to. The **CyxWiz server** dialog shows the address, four examples you
-can click (**This PC** `http://localhost:8000`, **Another PC**, **No front
-door**, **CyxWiz**), what kind of address it is, and a row each for central
-and sign-in saying whether it answers (asked about half a second after you
-stop typing). An address that cannot be used is refused with the reason.
+reports to. **Change**, on the sign-in, opens the **CyxWiz server** dialog. It
+has the address, four examples you can click (**This PC**
+`http://localhost:8000`, **Another PC**, **No front door**, **CyxWiz**), what
+kind of address it is, and a row each for central and sign-in saying whether it
+answers (asked about half a second after you stop typing). An address that cannot
+be used is refused with the reason. For an `https://` server whose certificate
+comes from a private CA, choose that under **Certificate authority (optional)**;
+the rows then say whether the server answers with it.
 
-**Use this server** saves it as `network.cyxwiz_server` in the config file
-the node loaded, so the daemon reports to, and renews the sign-in at, the
-same server after it restarts. **Settings > Network** edits the same address.
-
-## After you sign in
-
-A card shows the steps: **Signed in** (your email; the session is renewed in
-the background), **Registering this machine** (the node puts it on your
-account's list), **Choose what to lend**. Once your account lists the machine
-the card closes after a few seconds and, when the node lends nothing yet, the
-**Allocation** page opens so you can pick devices, memory and cores and press
-**Apply** to go live.
-
-If registering fails, the card says why ("The CyxWiz service didn't accept
-it: …", "couldn't be reached", or that the server node doesn't answer) with
-**Continue to the dashboard**. You stay signed in; the node tries again every
-half minute while it runs.
+**Use this server** has the node save both, as `network.cyxwiz_server` and
+`network.server_ca_file`, in its settings file and start again with them, which
+takes some seconds. The dialog is
+not offered while a job runs, because a restart would end it. **Settings >
+CyxWiz server** changes the same address of a node that is signed in.
 
 ## Your machines on the website
 
 **Devices** in your account on the website lists every machine whose node you
-signed in. The node keeps its entry right by itself, also without the GUI:
+signed in. The node keeps its entry right by itself, also without its window:
 
 | On the page | What it says |
 | --- | --- |
@@ -154,8 +154,7 @@ leaves the network, and says "This machine was removed from its account". To use
 the machine again, sign in on it: it goes online with what it lent before.
 
 If somebody else has the machine now, because you gave it away, lost it or it was
-stolen, change your password too. Removing it ends the node's sign-in, but the
-GUI on it has one of its own.
+stolen, change your password too: the browser on it may be signed in.
 
 ## How long a sign-in lasts
 
@@ -172,7 +171,7 @@ signed in until
 After the last three the sign-in service refuses the node. The node then leaves
 the network and is signed out; its state says why, also after a restart. Sign
 in again and it is back online at once with what it lent. You do not need to
-restart it or press **Apply** again. A removed machine notices within a minute;
+restart it or choose again. A removed machine notices within a minute;
 a changed password at the next renewal, within 12 hours.
 
 A sign-in service that does not answer is no reason to sign out. The node goes
@@ -180,26 +179,20 @@ on with the sign-in it has, which counts for 24 hours, and is renewed when half
 of that has passed. When it runs out before the service answers, the node is
 "Offline", says so, and goes back online by itself.
 
-The GUI hands your sign-in to the daemon when you sign in, and again when you
-press **Apply**. It keeps a session of its own, which it does not renew by
-itself: opened more than 24 hours after you signed in, it asks for your password
-again. The node goes on meanwhile.
-
-A node that works for one account stays with it when somebody else signs in
-to the GUI. A node that waits for a sign-in, or that the central server
-refused, leaves its old account when another one signs in, and is not lent
-until that person presses **Apply**. While the node works for the first account,
-**Apply** under another one ends with "This node is registered to another
-account": sign out with the first one, then sign in with the other. For the
-central server the machine is then a new node, of the new account.
+A node that works for one account stays with it: when somebody else signs in,
+the answer is "This node is registered to another account". Sign it out first,
+then sign in with the other. A node that the central server refused leaves its
+old account when another one signs in: **Use another account**, on the
+**Overview** page, does that. For the central server the machine is then a new
+node, of the new account, and it is not lent until you choose what you lend.
 
 ## Sign out
 
-**Account > Sign Out** signs out both the GUI and the node: the node leaves the
+**Settings > Sign out**, or `cyxwiz-node sign-out`: the node leaves the
 network, forgets the sign-in, and takes the machine off your account's
 **Devices** page. When the sign-in service does not answer at that moment, the
 node does the last part later by itself, also after a restart. What you chose
-to lend stays chosen, and counts again when you sign in and press **Apply**.
+to lend stays chosen for the next sign-in.
 Sign out while the node runs: a node that is stopped keeps its sign-in, and goes
 online with it at the next start. To sign out a machine you cannot reach, remove
 it on the website.
@@ -210,10 +203,10 @@ it finish first, if you can.
 
 ## Where it is kept
 
-- The GUI's session (sign-in, remembered email):
-  `%APPDATA%\CyxWiz\server-node\auth.json` on Windows. This is a sign-in to your
-  account like any other: only a new password ends one that somebody copied.
-- The node's own sign-in and the machine's key: `node.json` in the same folder.
+- The node's sign-in and the machine's key: `node.json` in the node's folder,
+  `%APPDATA%\CyxWiz\server-node` on Windows. The window keeps no sign-in and no
+  password. An earlier window kept a sign-in of its own in `auth.json` beside it;
+  nothing reads that file any more, so delete it.
   See [Where else the node keeps things](settings.md#where-else-the-node-keeps-things).
   Only you can read the file; who has it can act for your account as this
   machine. Removing the machine on the website ends both. The central server and

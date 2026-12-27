@@ -1,13 +1,13 @@
 ---
 title: Server node
-description: What a CyxWiz server node is, its daemon and GUI, and the pages that set one up and run it.
+description: What a CyxWiz server node is, its daemon, window and commands, and the pages that set one up and run it.
 type: landing
 area: server-and-cloud
 audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-27
 related:
   - install.md
   - run-a-server-node.md
@@ -32,7 +32,7 @@ deployed models over HTTP.
 | Program | What it does |
 | --- | --- |
 | `cyxwiz-server-daemon` | The node itself: runs jobs, talks to the central server and to the Engine, serves deployed models. Runs without a window. |
-| `cyxwiz-server-gui` | The window you use to sign in, choose what to lend, and watch jobs. It controls the daemon over a local connection (`localhost:50054`). |
+| `cyxwiz-server-gui` | The window you use to sign in, choose what to lend, and watch jobs. It asks the daemon over a local connection (`localhost:50054`), and can start it. Closing the window does not end the node. |
 | `cyxwiz-node` | The same without a window: commands for a terminal and for scripts. See [Server node commands](commands.md). |
 
 On Windows a fourth file, `cyxwiz-node-starter`, lies beside them: it starts the
@@ -47,17 +47,17 @@ first already owns the node's ports.
 flowchart LR
     A[Build] --> B[--doctor]
     B --> C[Start the daemon]
-    C --> D[Sign in in the GUI]
-    D --> E[Allocation: Apply]
+    C --> D[Sign in]
+    D --> E[Devices: Apply]
     E --> F[Listed for reservation]
 ```
 
-1. **Build** the daemon and the GUI. [Build and install a server node](install.md)
+1. **Build** the node's programs. [Build and install a server node](install.md)
 2. **Check the machine** with `--doctor`, then start the daemon with the
    P2P secret. [Run a server node](run-a-server-node.md)
-3. **Sign in** in the GUI with your CyxWiz account, or with
+3. **Sign in** in the window with your CyxWiz account, or with
    `cyxwiz-node sign-in`. [Sign in](sign-in.md)
-4. **Choose what to lend** on the **Allocation** page and press **Apply**, or
+4. **Choose what to lend** on the **Devices** page and click **Apply**, or
    use `cyxwiz-node lend`. The node registers and starts its heartbeat.
 
 ## Pages

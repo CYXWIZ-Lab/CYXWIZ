@@ -34,7 +34,7 @@ Python, an optional library).
 | --- | --- | --- |
 | Engine tests | 548 | 407 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
-| Server node tests | 23 | 22 |
+| Server node tests | 26 | 25 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -788,11 +788,14 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_node_settings` | Every setting of server_config.yaml is read and saved, one the node does not know is reported, and the log settings do what they say. | yes |
 | `test_node_sign_in` | A running node whose sign-in ran out goes on after its owner signs in again, without a restart. | yes |
 | `test_node_status` | How the node says it is doing: one state, why, and what its owner can do. | yes |
+| `test_node_watch` | The window's questions to its node: none of them holds a frame up, a page that nobody sees asks nothing, and what the owner asks for has its end. | yes |
+| `test_node_window_presentation` | What the node's window shows in each state, from what a node really answers: a laptop with an Intel Iris Xe and an i5-1135G7. | yes |
 | `test_onnx_loader` | Tests for ONNXLoader class in model_loader.cpp Verifies loading, inference, and resource management for ONNX models. | yes |
 | `test_secret_file` | The P2P secret comes from a file kept to its owner, never the command line. | yes |
 | `test_security` | Tests API key management, rate limiting, the Docker wrapper | yes |
-| `test_sign_in_presentation` | The sign-in screen's words and states, checked against the approved mockup. | yes |
+| `test_sign_in_presentation` | Why there was no sign-in, in words that say what happened and what to do next (the service's raw text never shows), and the typed address of a server. | yes |
 | `test_start_with_computer` | How the system starts the node by itself, and how the node hears that it has to end. | yes |
+| `test_window_settings` | What the node's window remembers of its own: how it looks, and what it said once. | yes |
 
 ## Python tests
 

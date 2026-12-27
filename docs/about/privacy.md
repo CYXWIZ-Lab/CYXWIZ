@@ -67,19 +67,20 @@ A plugin you install yourself can do what its code does; see
 
 ## The server node
 
-When you sign in on a server node and press **Apply**, the node sends the
+When you sign in on a server node and choose what you lend, the node sends the
 central server:
 
-- your sign-in (email and password once; then the token, renewed when half of
-  its 24 hours have passed);
+- your sign-in (a code that you enter on the website, or your email and
+  password once; then the token, renewed when half of its 24 hours have
+  passed);
 - its registration: a node name, the number of CPU cores, total and free
   memory, its local network address, each device's model and memory, the
   shares you lend, and its measured benchmark;
 - heartbeats with its status and free memory;
 - the result of each job and the end of each reservation.
 
-After a restart it does so by itself, until you press **Disconnect** or
-**Sign Out**.
+After a restart it does so by itself, until you lend none of its devices or
+sign it out.
 
 Jobs and their data come to the node from the Engine or from CyxCloud and
 are kept in the node's data folder. To serve ONNX models the node uses

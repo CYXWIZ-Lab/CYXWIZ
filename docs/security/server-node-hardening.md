@@ -53,15 +53,16 @@ from the config itself, and outside Windows refuses a file that other users
 can read. Passing the secret on the command line is refused, because every
 user of the machine could read it in the process list.
 
-**Sign-in.** The node's GUI signs in with your CyxWiz account. The password
-is never saved; the session token is kept in the node's session file
-(`%APPDATA%\CyxWiz\server-node\auth.json` on Windows) and renewed in the
-background. The daemon keeps its own copy in `node.json` beside it, so that it
-goes online by itself after a restart. Outside Windows both files are readable
-by their owner only (mode 600); on Windows the rights of the user's profile
+**Sign-in.** The daemon signs itself in with your CyxWiz account: with a code
+that you allow on the website, so that no password is typed on the machine, or
+with an email and a password, which are never saved. It keeps the session token
+in `node.json` (in `%APPDATA%\CyxWiz\server-node` on Windows) and renews it, so
+that it goes online by itself after a restart. The window keeps no sign-in.
+Outside Windows the file is readable by its owner only (mode 600); on Windows the rights of the user's profile
 folder count. The token is not encrypted: whoever can read the profile of the
-user who runs the node can use the sign-in. **Sign Out** while the node runs
-removes it.
+user who runs the node can use the sign-in. **Sign out** while the node runs
+removes it. An earlier window kept a session of its own in `auth.json` beside
+`node.json`: delete that file.
 
 **One daemon per machine.** The daemon takes its ports exclusively and stops
 if another daemon holds them.

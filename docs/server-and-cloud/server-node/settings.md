@@ -1,13 +1,13 @@
 ---
 title: Server node settings
-description: The server node GUI's pages, the Settings tabs, and every key of server_config.yaml with its default.
+description: The settings in the server node's window, what lending a device means, and every key of server_config.yaml with its default.
 type: reference
 area: server-and-cloud
 audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 related:
   - run-a-server-node.md
   - sign-in.md
@@ -15,30 +15,16 @@ related:
   - ../ports.md
 ---
 
-The node reads its settings from `server_config.yaml`; the GUI's
-**Settings** page edits the same file. Command-line options override the
+The node reads its settings from `server_config.yaml`; the window's
+**Settings** page has the node write the same file. Command-line options override the
 file (see [Run a server node](run-a-server-node.md#options)).
-
-## The GUI's pages
-
-The sidebar on the left of `cyxwiz-server-gui`:
-
-| Page | What it shows |
-| --- | --- |
-| **Dashboard** | The system overview: devices, load, jobs, connection |
-| **Hardware** | The detected CPU, GPUs, memory and disks |
-| **Allocation** | What to lend; see [What you lend](#what-you-lend). **Apply** registers the node and starts its heartbeat, and later sends each change; **Retry** sends Apply again after a failure. |
-| **Jobs** | Training jobs on this node |
-| **Settings** | The tabs below |
-| **Logs** | The daemon's log |
-| **Account** | Who is signed in; sign in or out |
 
 ## What you lend
 
-**Allocation** lists this machine's graphics cards and its processor, as the
-node sees them; `cyxwiz-node devices` and `cyxwiz-node lend` show and change
+The **Devices** page lists this machine's graphics cards and its processor, as
+the node sees them; `cyxwiz-node devices` and `cyxwiz-node lend` show and change
 the same choice. Jobs train only on a device that you lend, from the moment you
-press **Apply**:
+click **Apply**:
 
 - **Which path.** A job takes the path you prefer for this machine
   (**Preferences > Devices** in the Engine) when you lend that device.
@@ -56,58 +42,58 @@ press **Apply**:
   from the moment the node takes them, also while their data still arrives. It
   is a check before the start: a job that turns out to need more than it said
   is not stopped.
-- **Cores.** The node and the jobs it trains keep to the number of the
+- **Threads.** The node and the jobs it trains keep to the number of the
   processor's threads that you lend, on Windows and Linux; see
   [Lending some of the processor](commands.md#lending-some-of-the-processor).
   With only a graphics card lent, there is no such limit.
   The Engine shows the number to whoever chooses a node.
 
-Press **Apply** again after a change: the central server then shows the new
-devices. A job that is running goes on where it is; one that has not started
-yet, and the next ones, follow the change. To stop lending, press
-**Disconnect**. The choice counts over a restart. When a device you lent no
+A change on the page counts once you click **Apply**: the central server then
+shows the new devices. A job that is running goes on where it is; one that has
+not started yet, and the next ones, follow the change. To stop lending, untick
+every **Lend it** and click **Apply**; for a while only, **Pause** on the
+**Overview** page is enough. The choice counts over a restart. When a device you lent no
 longer passes its check then, the node says so and takes no job until you
 check the device or choose again.
 
-## Settings tabs
+## The window's settings
 
-**General**: **Node Name** and **Region**, which the Engine's node list
+The window writes no settings file: the node checks a change and saves it in the
+file it was started with, also when that lies in another folder. **Save** and
+**Undo** appear as soon as you change something.
+
+**This machine**: **Name** and **Region**, which the Engine's node list
 shows. Everyone who can list nodes sees them, so leave out anything private.
 Left empty, a node is listed as "CyxWiz-Node-" and the first 8 characters of
-its id, with the region "unknown". The node list shows a new name or region
-once you restart the daemon.
+its id, with the region "unknown".
 
-**Network**:
+**CyxWiz server**:
 
-- **CyxWiz server**: **Server address**, its examples, and whether central
-  and sign-in answer (**Check again**). See
-  [The server address](../server-address.md). Datasets come from the
-  gateway address in each job, so there is no gateway field.
+- **Address**, its examples, and whether central and sign-in answer (**Check
+  again**). See [The server address](../server-address.md). Datasets come from
+  the gateway address in each job, so there is no gateway field.
 - **Certificate authority (optional)**, for an `https://` server whose
   certificate comes from a private CA: **Browse...**, **Clear**, and the
   CA's SHA-256 fingerprint.
-- **Separate addresses (development)**: **Central server** and **Sign-in**,
-  used only while the server address is empty.
-- **This node's own API**: **HTTP API port**.
+- **Separate addresses, for development**: **Central server** and **Accounts
+  service**, used only while the address is empty.
 
-**Remote Connection**: connect this GUI to a daemon on another machine
-(**Daemon Address**, **TLS Security Settings**). Prefer an ssh tunnel to the daemon's IPC
-port; leave **Skip Certificate Verification** off.
+**Jobs**: **Take training jobs**, **Jobs at once**, and the port of the
+[HTTP API](http-api.md) for the models this machine serves. The node follows the
+first two as soon as you save. A job that runs goes on when you turn jobs off;
+only new ones are refused, and the Engine shows why. Jobs that run together share
+the device, so one job at a time is the safe choice for a single graphics card. A
+reservation keeps its place between two of its jobs.
 
-**Training**: **Take training jobs**, and **Jobs at once**. The daemon on
-this machine follows both as soon as you save. A job that runs goes on when
-you turn jobs off; only new ones are refused, and the Engine shows why. Jobs
-that run together share the device, so one job at a time is the safe choice
-for a single graphics card. A reservation keeps its place between two of its
-jobs. What a node lends is set on **Allocation**.
+The name, the region, the addresses, the CA and the port count from the node's
+next start. The page says so and offers **Restart the node**; while a job trains
+it asks first, because a restart ends the job. A sign-in belongs to the server
+that issued it, so saving another server signs the node out of the old one and
+restarts it: sign in at the new one then, and choose what you lend.
 
-**Save changes** writes the config file the node loaded and names it
-("Saved to ..."); **Discard** drops the edits. Saving a new server address
-signs you out of the GUI, because a sign-in belongs to the server that issued
-it. The daemon goes on at the old server until it restarts, and then starts
-anew at the new one: sign in and press **Apply** there.
-The note beside the button says whether the daemon uses the new settings now
-or after it restarts.
+**Account**: **Sign out**. See [Sign out](sign-in.md#sign-out).
+
+**Appearance**: **Dark** or **Light**, for this window only.
 
 ## server_config.yaml
 
@@ -166,10 +152,10 @@ section, which never had an effect.
 
 | What | Where |
 | --- | --- |
-| The GUI's session | `%APPDATA%\CyxWiz\server-node\auth.json` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
-| What the node remembers over a restart: its server, its id there, its sign-in, the machine's key in your account, what you lend and whether it takes part | `node.json` in the same folder |
+| What the node remembers over a restart: its server, its id there, its sign-in, the machine's key in your account, what you lend and whether it takes part | `node.json`, in `%APPDATA%\CyxWiz\server-node` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
+| The window's appearance, and which note it has shown | `window.json` in the same folder |
 | The jobs it had | `jobs.jsonl` in the same folder |
-| The terminal interface's log | `logs/server-node-terminal.log` in the same folder |
+| The log of the window, and of the terminal interface | `logs/server-node-window.log` and `logs/server-node-terminal.log` in the same folder |
 | What the last device check printed, and the speed test after it | `logs/device-check.log` and `logs/device-speed.log` in the same folder |
 | Log, when `logging.file` is empty | `%APPDATA%\CyxWiz\server-node\logs\server-node.log` on Windows, `~/Library/Application Support/CyxWiz/server-node/logs` on macOS, `~/.config/cyxwiz/server-node/logs` on Linux |
 | Dataset files of remote jobs (deleted when the job ends), their models (until five minutes after the reservation) and the checkpoints of unfinished ones (seven days) | `cyxwiz-node` in `CYXWIZ_NODE_DATA_DIR`, else in the system temp folder |

@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.8
 owner: server-and-cloud
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-27
 related:
   - index.md
   - install.md
@@ -137,15 +137,15 @@ Without a desktop, run `cyxwiz-node sign-in`, enter the code that it shows on
 the website and allow the machine; then run `cyxwiz-node lend gpu`
 (or `lend cpu`). See [Server node commands](commands.md). With one:
 
-1. In the second terminal, start the GUI: `.\cyxwiz-server-gui.exe` (or
+1. In the second terminal, start the window: `.\cyxwiz-server-gui.exe` (or
    `./cyxwiz-server-gui`).
-2. On the sign-in card, check that **Signing in to** names your server. Type
-   your **Email** and **Password** and click **Sign in**.
-3. The card shows **Signed in**, then **Registering this machine**. When it
-   is done, your account on the website lists the machine under **Devices**,
-   and the **Allocation** page opens.
-4. On **Allocation**, choose the devices, memory and cores to lend, and
-   click **Apply**.
+2. Check that the line under **Sign in** names your server, and click
+   **Sign in**. The website opens, and the window shows a code.
+3. Enter the code on the website and click **Allow**. A few seconds later the
+   window shows the node, and your account on the website lists the machine
+   under **Devices**.
+4. Click **Choose what you lend**. On **Devices**, tick **Lend it** for a
+   device, type the memory or the threads for jobs, and click **Apply**.
 
 The node registers with the central server and starts its heartbeat. It is
 now listed for reservation. See [Sign in to a server node](sign-in.md) for
@@ -210,7 +210,7 @@ More on the panel and on extending a reservation is in
 1. In the **Server Connection** window, click **Leave node** and confirm.
    The reservation's clock keeps running until its end time.
 2. On the node, press **Ctrl+C** in the daemon's terminal. The log ends with
-   "Server Daemon shutdown complete". Close the GUI.
+   "Server Daemon shutdown complete". Close the window.
 3. Optional: delete the Engine's copy of the table it sent, under the
    project's `.cyxwiz/remote-datasets/` folder (the system temp folder's
    `cyxwiz-remote-datasets` when no project is open).

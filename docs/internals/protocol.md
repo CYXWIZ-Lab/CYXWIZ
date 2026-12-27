@@ -60,7 +60,7 @@ is still pending. A late reply cannot change a newer sign-in.
 | `execution.proto` | `cyxwiz.protocol` | `JobExecutionService` | Server node (`job_execution_service.h`) | Engine (`network/p2p_client.cpp`) |
 | `deployment.proto` | `cyxwiz.protocol` | `DeploymentService` | Server node (`deployment_handler.h`) | Engine (`network/deployment_client.cpp`) |
 | `inference.proto` | `cyxwiz.protocol` | `InferenceService` | Server node (`inference_handler.h`) | Clients of a deployed model |
-| `daemon.proto` | `cyxwiz.daemon` | `DaemonService` | Server node daemon (`ipc/daemon_service.h`) | Server node GUI and TUI (`ipc/daemon_client.cpp`) |
+| `daemon.proto` | `cyxwiz.daemon` | `DaemonService` | Server node daemon (`ipc/daemon_service.h`) | Server node window (`ipc/node_watch.cpp`), commands (`cli/node_commands.cpp`) and terminal interface (`ipc/daemon_client.cpp`) |
 | `datastream.proto` | `cyxcloud.datastream` | `DataStreamService` | CyxCloud gateway | Engine (`network/datastream_client.cpp`) |
 | `cyxcloud_data.proto` | `cyxcloud.data` | `DataService` | CyxCloud gateway | Server node (`cloud_dataset_fetcher.cpp`) |
 | `compute.proto` | `cyxwiz.protocol` | `ComputeService` | none in this repository | none |

@@ -27,7 +27,7 @@ and library entitlements macOS asks for when you hand them to other Macs.
 
 ## Before you start
 
-- The daemon and the GUI built in `build/macos-release/bin/` (see
+- The daemon and the window built in `build/macos-release/bin/` (see
   [Build and install a server node](install.md)).
 
 ## Sign with the script

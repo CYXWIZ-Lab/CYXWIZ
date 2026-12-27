@@ -1,6 +1,6 @@
 ---
 title: Build and install a server node
-description: Build the server node daemon and GUI from source on Windows, Linux or macOS, and prepare the machine to take jobs.
+description: Build the server node's daemon, window and commands from source on Windows, Linux or macOS, and prepare the machine to take jobs.
 type: how-to
 area: server-and-cloud
 audience: operator

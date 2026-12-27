@@ -47,7 +47,8 @@ flowchart TB
 2. **Set up remote logins** with ssh keys only, one key per machine. Use a
    password once to install a key, then do not keep it.
 3. **Point every client at the server side**: the Engine in **Preferences >
-   Servers**, each server node with `--server=` or **Settings > Network**,
+   Servers**, each server node with `--server=` or **Settings > CyxWiz
+   server**,
    the `cyxcloud` CLI with `cyxcloud login --server`. Without a front door
    the server side serves central on 50051, the gateway on 50060 (gRPC) and
    8180 (HTTP), and sign-in on 3002; with one, a single port (8000, or 443
