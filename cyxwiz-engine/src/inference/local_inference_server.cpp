@@ -1391,6 +1391,10 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
         LanguageModelGenerationConfig generation_config;
         generation_config.max_new_tokens = max_new_tokens;
         generation_config.eos_token_id = eos_token_id;
+        // The padding token is never written unless the request lists what to
+        // block itself (an empty list blocks nothing).
+        generation_config.blocked_token_ids =
+            BlockedGenerationTokenIds(static_cast<int64_t>(text_tokenizer_->GetPadId()), eos_token_id);
         generation_config.include_prompt = true;
 
         // Decoding options: the same knobs the training previews have. Greedy
@@ -1433,6 +1437,18 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
             if (request_body.contains("seed") && problem.empty()) {
                 if (!request_body["seed"].is_number_unsigned()) problem = "seed must be an unsigned integer";
                 else seed = static_cast<uint32_t>(request_body["seed"].get<uint64_t>());
+            }
+            if (request_body.contains("blocked_token_ids") && problem.empty()) {
+                const auto& ids = request_body["blocked_token_ids"];
+                if (!ids.is_array() || ids.size() > 64) {
+                    problem = "blocked_token_ids must be an array of at most 64 token IDs";
+                } else {
+                    generation_config.blocked_token_ids.clear();
+                    for (const auto& id : ids) {
+                        if (!id.is_number_unsigned()) { problem = "blocked_token_ids must hold unsigned integers"; break; }
+                        generation_config.blocked_token_ids.push_back(static_cast<int64_t>(id.get<uint64_t>()));
+                    }
+                }
             }
             if (request_body.contains("stop") && problem.empty()) {
                 if (!request_body["stop"].is_array() || request_body["stop"].size() > 8) {
@@ -1495,6 +1511,7 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
             {"generated_token_ids", generated_ids},
             {"new_token_ids", new_token_ids},
             {"eos_token_id", eos_token_id},
+            {"blocked_token_ids", generation_config.blocked_token_ids},
             {"max_new_tokens", max_new_tokens},
             {"decoding", decoding},
             {"stop_reason", LanguageModelGenerationStopReasonName(generation.stop_reason)},
