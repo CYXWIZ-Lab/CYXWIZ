@@ -367,20 +367,6 @@ private:
     // or its preparation.
     void CancelAllRows();
     void ShowTrainingDashboard();
-    // The columns of the table the data steps give the training rows (node
-    // `feeder`'s result), while that result is still the graph's: the feeder
-    // and every step before it unchanged since they ran. Nothing otherwise.
-    // Whether it is current is a parse of the whole pipeline, so it is asked
-    // again only after the graph or the result changed.
-    std::vector<std::string> FoldsPreparedColumns(int feeder);
-    struct FoldsPrepared {
-        int feeder = -1;
-        std::string result;
-        std::weak_ptr<const void> made;
-        uint64_t hash = 0, generation = 0, revision = 0;
-        bool current = false;
-    };
-    FoldsPrepared folds_prepared_;
     // The open graph's model fingerprint (NodeEditor::ModelFingerprint), worked
     // out again only after a change (EditorGraphHash moves with every edit, in
     // every mode, inside a collapsed recipe too): the folds view compares it
