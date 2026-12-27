@@ -1,5 +1,6 @@
 // What the node's window shows in each state, from what a node really answers: a
 // laptop with an Intel Iris Xe and an i5-1135G7.
+#include "core/node_questions.h"
 #include "core/node_status.h"
 #include "core/node_window_presentation.h"
 #include "core/node_words.h"
@@ -454,11 +455,18 @@ TEST_CASE("No node runs", "[window]") {
     CHECK(window.title == "The node is not running");
     CHECK(Labels(window) == Strings{"*Start the node"});
     CHECK(window.lent.empty());
+    REQUIRE(window.start);  // on every page
+    CHECK(window.start->label == "Start");
+    CHECK(window.start->action == NodeAction::StartNode);
+    CHECK(window.start->enabled);
 
     answers.doing = NodeAction::StartNode;
     window = ShowNode(answers, kNow);
     CHECK(Labels(window) == Strings{"*Starting..."});
     CHECK_FALSE(window.actions[0].enabled);
+    REQUIRE(window.start);
+    CHECK(window.start->label == "Starting...");
+    CHECK_FALSE(window.start->enabled);
     answers.doing.reset();
     answers.refusal = "The node has no settings file yet.";
     window = ShowNode(answers, kNow);
@@ -472,6 +480,7 @@ TEST_CASE("No node runs", "[window]") {
     window = ShowNode(answers, kNow);
     CHECK(window.title == "The node does not answer");
     CHECK(window.actions.empty());
+    CHECK_FALSE(window.start);
 
     // One that went away while the window was open: nothing old stays
     auto gone = Laptop(Working());
@@ -488,6 +497,17 @@ TEST_CASE("A restart that the window asked for is no node that went away", "[win
     const auto window = ShowNode(answers, kNow);
     CHECK(window.title == "The node starts again");
     CHECK(window.actions.empty());
+    CHECK_FALSE(window.runs);
+}
+
+TEST_CASE("A node that was told to stop is offered nothing more", "[window]") {
+    auto answers = Laptop(Working());
+    CHECK_FALSE(ShowNode(answers, kNow).start);  // it runs
+    answers.stopping = true;  // it still answers, while it saves a job
+    const auto window = ShowNode(answers, kNow);
+    CHECK(window.title == "The node stops");
+    CHECK(window.actions.empty());
+    CHECK_FALSE(window.start);
     CHECK_FALSE(window.runs);
 }
 
@@ -588,24 +608,38 @@ TEST_CASE("What was not done shows on every page that can ask for it", "[window]
     CHECK(card.notice->text == "The code ran out.");  // the newest thing its owner did
 }
 
-TEST_CASE("Nobody loses a job or a sign-in without a question", "[window]") {
+TEST_CASE("Nobody loses a job, a reservation or a sign-in without a question", "[window]") {
+    using When = StartEntry::When;
     auto facts = Working();
-    auto answers = Laptop(facts);
-    CHECK(AskBeforeRestart(answers).empty());
-    CHECK(AskBeforeOtherServer(answers) ==
+    const auto status = [&] { return StatusOf(facts, kNow); };
+    const std::string cost = "Leaving a reservation early lowers this machine's reputation score at the server";
+    CHECK(AskBeforeRestart(status(), false).empty());
+    CHECK(AskBeforeLendingNothing(status()).empty());
+    CHECK(AskBeforeOtherServer(status(), "cloud.example.com") ==
           "The node signs out of cloud.example.com and starts again. Then you sign in at the new server.");
+    CHECK_FALSE(Says(AskBeforeSignOut(status()), "reputation"));
+    CHECK(AskBeforeStop(status(), When::ByHand) == "Nobody can reserve this machine until the node is started again.");
 
     const auto lost = [&] {
-        Set(answers, facts);
-        return Says(AskBeforeRestart(answers), "Somebody uses this machine now") &&
-               Says(AskBeforeOtherServer(answers), "signs out of cloud.example.com") &&
-               Says(AskBeforeOtherServer(answers), "Somebody uses this machine now");
+        const auto stop = AskBeforeStop(status(), When::ByHand);
+        const auto server = AskBeforeOtherServer(status(), "cloud.example.com");
+        CHECK(Says(stop, "the person who sent the job is told"));
+        CHECK(Says(server, "signs out of cloud.example.com"));
+        for (const auto& question : {stop, server, AskBeforeSignOut(status()), AskBeforeLendingNothing(status())}) {
+            INFO(question);
+            CHECK(Says(question, "Somebody uses this machine now"));
+            CHECK(Says(question, cost));
+        }
+        return Says(AskBeforeRestart(status(), false), "Somebody uses this machine now");
     };
     facts.jobs = 1;
     CHECK(lost());
     facts.jobs = 0;
     facts.reserved_until = kNow + 600;  // the job is still to come
     CHECK(lost());
+    // The server counts a job that ends without a result, and may not miss a node for some seconds
+    CHECK(Says(AskBeforeRestart(status(), true), "It lowers this machine's reputation score"));
+    CHECK(Says(AskBeforeRestart(status(), false), "It can lower this machine's reputation score"));
     facts.reserved_until = 0;
     facts.in_group = true;
     CHECK(lost());
@@ -613,9 +647,21 @@ TEST_CASE("Nobody loses a job or a sign-in without a question", "[window]") {
     facts = Working();
     facts.signed_in = false;
     facts.link = {};
-    Set(answers, facts);
-    CHECK(AskBeforeRestart(answers).empty());
-    CHECK(AskBeforeOtherServer(answers).empty());  // nothing to sign out of
+    CHECK(AskBeforeRestart(status(), false).empty());
+    CHECK(AskBeforeOtherServer(status(), "cloud.example.com").empty());  // nothing to sign out of
+}
+
+TEST_CASE("Who stops the node hears how it comes back", "[window]") {
+    using When = StartEntry::When;
+    auto facts = Working();
+    for (const int jobs : {0, 1}) {
+        facts.jobs = jobs;
+        const auto node = StatusOf(facts, kNow);
+        CHECK_FALSE(Says(AskBeforeStop(node, When::ByHand), "by itself"));
+        CHECK(Says(AskBeforeStop(node, When::WithComputer), "The node also starts by itself with the computer."));
+        CHECK(Says(AskBeforeStop(node, When::AtSignIn), "The node also starts by itself when you sign in"));
+        CHECK(Says(AskBeforeStop(node, {}), "only that one can start it again"));
+    }
 }
 
 TEST_CASE("A sign-in that ended says why", "[window]") {

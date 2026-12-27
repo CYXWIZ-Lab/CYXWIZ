@@ -5,6 +5,7 @@
 #include "core/window_settings.h"
 #include "ipc/node_watch.h"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 
@@ -36,6 +37,8 @@ private:
     bool ready_ = false;     // ImGui and its two halves
     bool drawing_ = false;
     bool frame_colour_due_ = false;  // the look is another one
+    double drawn_at_ = 0.0;
+    std::atomic<bool> answered_{false};  // the node said something
     float scale_ = 0.0f, density_ = 0.0f;
     std::uint32_t heights_ = 0;  // of the cards in the frame before
 };

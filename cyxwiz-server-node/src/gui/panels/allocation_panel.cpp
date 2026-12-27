@@ -1,10 +1,12 @@
 #include "gui/panels/allocation_panel.h"
 
+#include "core/node_questions.h"
 #include "core/node_words.h"
 #include "gui/look.h"
 #include "gui/ui_buttons.h"
 #include "gui/ui_tokens.h"
 #include "gui/ui_widgets.h"
+#include "ipc/job_messages.h"
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +17,8 @@ namespace pb = cyxwiz::daemon;
 namespace ui = cyxwiz::ui;
 
 namespace {
+
+constexpr const char* kNothingDialog = "Lend nothing any more?";
 
 // What stays for the machine itself: 2 GB or a quarter of a card, two threads or a
 // quarter of the processor. Never less than is lent already.
@@ -66,7 +70,13 @@ void AllocationPanel::Render() {
                     apply + Px(8.0f) + undo);
         if (ui::SecondaryButton("Undo", !applying_, nullptr, ui::ButtonSize::Regular, undo)) changed_ = false;
         ImGui::SameLine(0.0f, Px(8.0f));
-        if (ui::PrimaryButton(applying_ ? "Applying..." : "Apply", !applying_, nullptr, ui::ButtonSize::Regular, apply)) Apply();
+        const std::string ending =
+            LendsAny() ? "" : core::AskBeforeLendingNothing(ipc::ReadNodeStatus(answers.status.node()));
+        if (ui::PrimaryButton(applying_ ? "Applying..." : "Apply", !applying_, nullptr, ui::ButtonSize::Regular, apply)) {
+            if (ending.empty()) Apply();
+            else ImGui::OpenPopup(kNothingDialog);
+        }
+        if (Agreed(kNothingDialog, ending.empty() ? "Nobody uses this machine any more." : ending, "Lend nothing")) Apply();
         EndCard();
     }
     if (!said_.empty()) {
@@ -121,6 +131,10 @@ void AllocationPanel::Device(pb::NodeDevice& device, int index) {
     ImGui::PopID();
 }
 
+bool AllocationPanel::LendsAny() const {
+    return std::any_of(devices_.begin(), devices_.end(), [](const auto& one) { return one.choice().is_enabled(); });
+}
+
 void AllocationPanel::Apply() {
     applying_ = true;
     said_.clear();
@@ -132,8 +146,7 @@ void AllocationPanel::Apply() {
         if (!went_wrong_) changed_ = false;
         node_.AskAll();
     };
-    const bool any = std::any_of(devices_.begin(), devices_.end(), [](const auto& one) { return one.choice().is_enabled(); });
-    if (!any) {  // the node takes no part any more
+    if (!LendsAny()) {  // the node takes no part any more
         pb::DisconnectFromCentralRequest leave;
         for (const auto& one : devices_) *leave.add_allocations() = one.choice();
         node_.Ask(&ipc::NodeWatch::Methods::DisconnectFromCentral, leave, std::chrono::seconds(30),

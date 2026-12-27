@@ -66,8 +66,9 @@ void TitleBeside(const std::string& title, float width);
 void WordsBeside(const std::string& words, float width);
 
 // The Engine's question before something that cannot be undone, with the distances of
-// a dialog also from a page that sets its own. True once, when it was agreed to
-bool Agreed(const char* title, const char* question, const char* action);
+// a dialog also from a page that sets its own. True once, when it was agreed to.
+// `danger`: somebody loses something by it.
+bool Agreed(const char* title, const std::string& question, const char* action, bool danger = true);
 
 // A line of text to edit, `width` 0: as wide as there is room. True with every change,
 // so that "Save" shows from the first letter

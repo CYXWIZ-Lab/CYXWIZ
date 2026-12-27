@@ -1,5 +1,6 @@
 #include "gui/panels/job_monitor_panel.h"
 
+#include "core/node_questions.h"
 #include "gui/job_views.h"
 #include "gui/look.h"
 #include "gui/ui_buttons.h"
@@ -75,8 +76,7 @@ void JobMonitorPanel::Render() {
 }
 
 void JobMonitorPanel::StopDialog() {
-    const std::string message = stop_name_ + " ends now. The person who sent it is told that you stopped it.";
-    if (!Agreed(kStopDialog, message.c_str(), "Stop the job")) return;
+    if (!Agreed(kStopDialog, core::AskBeforeStopJob(stop_name_), "Stop the job")) return;
     pb::CancelJobRequest request;
     request.set_job_id(stop_id_);
     node_.Ask(&ipc::NodeWatch::Methods::CancelJob, request, std::chrono::seconds(30),

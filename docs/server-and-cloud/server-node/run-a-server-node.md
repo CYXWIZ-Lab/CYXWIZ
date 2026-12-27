@@ -140,7 +140,8 @@ file keys on [Server node settings](settings.md).
 `cyxwiz-server-gui` shows and controls the node that runs on this machine. You
 can close it at any time: the node goes on in the background, and the window
 shows it again when you open it. The navigation at the left has five pages, and
-at its foot how the node is doing and what the machine is called.
+at its foot how the node is doing and what the machine is called, or **Start**
+while no node runs.
 
 | Page | What it shows |
 | --- | --- |
@@ -151,11 +152,16 @@ at its foot how the node is doing and what the machine is called.
 | **Settings** | See [The window's settings](settings.md#the-windows-settings) |
 
 While the node is signed out, the window shows the [sign-in](sign-in.md) instead.
-While no node runs, it says so and offers **Start the node**. That starts it for
-now, without a window; `cyxwiz-node service on` starts it
+While no node runs, it says so and offers **Start the node**, and **Start** at the
+foot of the navigation from every page. That starts it for now, without a window; `cyxwiz-node service on` starts it
 [with the computer](start-with-the-computer.md) from then on.
 
+**Settings > Stop the node** ends it. The window stays, and starts it again when
+you want. It asks first, and says what is lost when
+[somebody uses the machine](#leaving-a-reservation-early).
+
 A window asks only for what its page shows, and nothing while it is minimised.
+It draws when something changed, so a window that stays open costs next to nothing.
 A node that answers slowly does not hold it up: it shows the last answer and says
 from when that is.
 
@@ -265,6 +271,24 @@ power or the node crashed says "The node ended without
 stopping this job". The list is the file `jobs.jsonl` in the node's user folder,
 beside its log; delete the file while the node is stopped to forget the old
 jobs.
+
+### Leaving a reservation early
+
+A reservation is a promise to the person who made it. You can break it: it is your
+machine. But the central server keeps a reputation score for each machine, people see
+it when they choose one, and it goes down when the node leaves them early. The
+window asks before each of these, and `cyxwiz-node` wants `--now`:
+
+| What you do | The job that runs | The reservation |
+| --- | --- | --- |
+| Stop the node, or change its server | Ends with a checkpoint, and the sender is told | Ends early |
+| Sign out, or lend the last device no more | Goes on to its end | Ends early |
+| Restart the node | Ends with a checkpoint, and the sender is told | Goes on when the node is back before the server missed it, and ends early otherwise |
+| Stop a job | Ends with a checkpoint, and the sender is told | Goes on; the server counts the job as one that did not finish |
+
+These cost nothing, because whoever has the machine keeps it: lending another
+device less, and every change that only counts for the next job. The devices cannot
+be checked before the reservation is over.
 
 **Stop this job** on the **Jobs** page (or `cyxwiz-node stop-job`) stops a job at any point, also while it still
 fetches its data. A job that trained keeps a checkpoint, the reservation goes

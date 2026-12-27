@@ -1,0 +1,69 @@
+#include "core/node_questions.h"
+
+namespace cyxwiz::servernode::core {
+
+namespace {
+
+const std::string kSomebody = "Somebody uses this machine now: a job runs, or it is reserved for one. ";
+const std::string kThatEnds = "That ends, and the person who sent the job is told. ";
+
+}  // namespace
+
+std::string StartsWhen(StartEntry::When when) {
+    if (when == StartEntry::When::WithComputer) return "with the computer";
+    if (when == StartEntry::When::ByHand) return "only by hand";
+#ifdef _WIN32
+    return "when you sign in to Windows";
+#elif defined(__APPLE__)
+    return "when you sign in at this Mac";
+#else
+    return "when you sign in to this computer";
+#endif
+}
+
+std::string ReputationCost(const std::string& act, bool surely) {
+    return act + (surely ? " lowers" : " can lower") +
+           " this machine's reputation score at the server, which people see when they choose a machine.";
+}
+
+// The server hears no more of such a node, and a job needs no server to go on
+std::string CostOfLeaving() { return "A job that runs goes on to the end, and the reservation ends early. " + ReputationCost(); }
+
+std::string AskBeforeStop(const NodeStatus& node, std::optional<StartEntry::When> starts) {
+    std::string words = node.state == NodeState::Training
+                            ? kSomebody + kThatEnds + ReputationCost()
+                            : "Nobody can reserve this machine until the node is started again.";
+    if (!starts) words += " It runs on another computer, and only that one can start it again.";
+    else if (*starts != StartEntry::When::ByHand) words += " The node also starts by itself " + StartsWhen(*starts) + ".";
+    return words;
+}
+
+// The server counts a job that ended without a result at once. A reservation without
+// one goes on when the node is back before the server missed it.
+std::string AskBeforeRestart(const NodeStatus& node, bool has_job) {
+    if (node.state != NodeState::Training) return {};
+    return kSomebody + "A restart ends that, and the person who sent the job is told. " + ReputationCost("It", has_job);
+}
+
+std::string AskBeforeOtherServer(const NodeStatus& node, const std::string& server) {
+    if (node.state == NodeState::SignedOut) return {};
+    return "The node signs out of " + server + " and starts again. " +
+           (node.state == NodeState::Training ? kSomebody + kThatEnds + ReputationCost() + " " : "") +
+           "Then you sign in at the new server.";
+}
+
+std::string AskBeforeSignOut(const NodeStatus& node) {
+    return (node.state == NodeState::Training ? kSomebody + CostOfLeaving() + " " : "") +
+           "Nobody can reserve this machine any more, and it leaves the devices of your account. What you lend stays chosen "
+           "for the next sign-in.";
+}
+
+std::string AskBeforeLendingNothing(const NodeStatus& node) {
+    return node.state == NodeState::Training ? kSomebody + CostOfLeaving() : "";
+}
+
+std::string AskBeforeStopJob(const std::string& job) {
+    return job + " ends now. The person who sent it is told that you stopped it. " + ReputationCost("Stopping somebody's job");
+}
+
+}  // namespace cyxwiz::servernode::core

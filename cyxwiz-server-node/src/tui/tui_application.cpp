@@ -3,6 +3,7 @@
 #include "core/backend_manager.h"
 #include "core/config_manager.h"
 #include "core/metrics_collector.h"
+#include "core/node_questions.h"
 #include "ipc/daemon_client.h"
 
 #include <ftxui/component/component.hpp>
@@ -215,7 +216,7 @@ void TUIApplication::CancelSelectedJob() {
     Ask([this, id = shown_.jobs[selected_job_].id] {
         std::string error;
         const bool stopped = daemon_client_ && daemon_client_->CancelJob(id, error);
-        Say(stopped, stopped         ? "Job " + id.substr(0, 8) + " is stopped"
+        Say(stopped, stopped         ? "Job " + id.substr(0, 8) + " is stopped. " + core::ReputationCost("Stopping somebody's job")
                      : error.empty() ? "The node did not stop the job"
                                      : error);
     });

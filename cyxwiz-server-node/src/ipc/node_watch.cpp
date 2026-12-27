@@ -21,6 +21,8 @@ constexpr auto kStatusLimit = 3s;
 constexpr auto kListLimit = 5s;
 // A slow disk and a first look for the devices take their time
 constexpr auto kStartLimit = 120s;
+// It answers until its jobs have their checkpoints and its file is written
+constexpr auto kStopLimit = 300s;
 // The newest that the overview can show: whatever runs, and the last ones that ended
 constexpr int kJobs = 20;
 
@@ -79,6 +81,7 @@ NodeWatch::NodeWatch(Start start)
 
 NodeWatch::~NodeWatch() {
     if (starting_.joinable()) starting_.join();
+    if (looking_.joinable()) looking_.join();
     std::unique_lock<std::mutex> lock(mutex_);
     for (const auto& question : open_) question->context.TryCancel();
     closed_.wait(lock, [this] { return open_.empty(); });
@@ -131,6 +134,10 @@ void NodeWatch::Update(const Needs& needs) {
         answers_.restarting = false;
         End("The node was to start again and did not. Its log says why.");
     }
+    if (answers_.stopping && now > stop_until_) {
+        answers_.stopping = false;
+        End("The node was told to stop and still answers. Its log says why.");
+    }
     if (!needs.visible) return;
     const auto due = [&](const Due& question) { return !question.asked && now >= question.next; };
     if (due(status_)) AskStatus();
@@ -156,7 +163,7 @@ void NodeWatch::AskStatus() {
                 answers_.answered_at = std::time(nullptr);
                 answers_.status = response;
                 if (again || (before != NodeAnswers::Node::Answers && before != NodeAnswers::Node::Late)) {
-                    answers_.restarting = false;
+                    answers_.restarting = answers_.stopping = false;
                     ++meetings_;
                     answers_.refusal.clear();
                     if (response.node().state() != pb::NODE_STATE_SIGNED_OUT) answers_.sign_out_problem.clear();
@@ -170,6 +177,7 @@ void NodeWatch::AskStatus() {
                 answers_.node = NodeAnswers::Node::Late;
             } else {
                 answers_.node = NodeAnswers::Node::None;
+                answers_.stopping = false;
                 answers_.answered_at = 0;
                 answers_.devices.reset();
                 answers_.jobs.reset();
@@ -252,6 +260,9 @@ void NodeWatch::Do(NodeAction action) {
         case NodeAction::StartNode:
             if (start_.start_node) StartNode();
             return;
+        case NodeAction::StopNode:
+            if (!answers_.stopping) StopNode();
+            return;
         case NodeAction::SignIn:
         case NodeAction::ChooseDevices:
         case NodeAction::OpenSettings:
@@ -273,6 +284,31 @@ void NodeWatch::StartNode() {
             if (!refusal.empty()) return End(refusal);
             if (answers_.doing == NodeAction::StartNode) start_until_ = Clock::now() + kStartLimit;
             AskAll();
+        });
+    });
+}
+
+void NodeWatch::StopNode() {
+    answers_.refusal.clear();
+    answers_.stopping = true;
+    stop_until_ = Clock::now() + kStopLimit;
+    Ask(&Methods::Shutdown, pb::ShutdownRequest(), 10s, [this](const grpc::Status& status, const pb::ShutdownResponse& response) {
+        // One that is gone already is what was asked for
+        if (status.error_code() != grpc::StatusCode::UNAVAILABLE) answers_.refusal = Refusal(status, response);
+        if (!answers_.refusal.empty()) answers_.stopping = false;
+        AskAll();
+    });
+}
+
+void NodeWatch::LookHowItStarts() {
+    if (!start_.starts || looks_) return;
+    if (looking_.joinable()) looking_.join();
+    looks_ = true;
+    looking_ = std::thread([this, look = start_.starts] {
+        const auto starts = look();
+        Later([this, starts] {
+            answers_.starts = starts;
+            looks_ = false;
         });
     });
 }

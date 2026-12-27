@@ -2,11 +2,14 @@
 
 #include "common/server_address.h"
 #include "core/node_options.h"
+#include "core/node_questions.h"
+#include "core/node_status.h"
 #include "core/sign_in_presentation.h"
 #include "gui/look.h"
 #include "gui/ui_buttons.h"
 #include "gui/ui_tokens.h"
 #include "gui/ui_widgets.h"
+#include "ipc/job_messages.h"
 
 #include <google/protobuf/util/message_differencer.h>
 
@@ -23,6 +26,7 @@ namespace {
 constexpr const char* kSignOutDialog = "Sign this machine out?";
 constexpr const char* kRestartDialog = "Restart the node?";
 constexpr const char* kServerDialog = "Change the server?";
+constexpr const char* kStopDialog = "Stop the node?";
 
 float Room() { return ImGui::GetContentRegionAvail().x; }
 
@@ -74,7 +78,7 @@ void SettingsPanel::Render(core::WindowSettings& window) {
     // What is not saved yet stays in view below, wherever the page is scrolled to
     ImGui::BeginChild("##settings", {0.0f, -foot_});
     if (known_) {
-        ImGui::BeginDisabled(saving_ || node_.Answers().restarting);
+        ImGui::BeginDisabled(saving_ || node_.Answers().restarting || node_.Answers().stopping);
         General();
         Server();
         Training();
@@ -84,6 +88,7 @@ void SettingsPanel::Render(core::WindowSettings& window) {
         Gap(12.0f);
         ui::NoticeLine(said_, t.error);
     }
+    if (node == core::NodeAnswers::Node::Answers || node == core::NodeAnswers::Node::Late) ItsProgram();
     Appearance(window);
     ImGui::EndChild();
     const float bottom = ImGui::GetCursorPosY();
@@ -156,14 +161,15 @@ void SettingsPanel::Changes() {
     Gap(18.0f);
     BeginCard("##changes", Room());
     // One that starts again, or does not answer, takes nothing: it is met again first
-    const bool takes = node_.Runs() && !node_.Answers().restarting && !saving_;
+    const auto& answers = node_.Answers();
+    const bool takes = node_.Runs() && !answers.restarting && !answers.stopping && !saving_;
     const char* const first = !changed ? "Restart the node" : saving_ ? "Saving..." : "Save";
     const float save = ui::ButtonWidth(first, ui::ButtonSize::Regular);
     const float back = ui::ButtonWidth("Undo", ui::ButtonSize::Regular), undo = changed ? back + Px(8.0f) : 0.0f;
-    WordsBeside(node_.Answers().restarting ? "The node starts again. This takes some seconds."
-                : changed                  ? "Not saved yet."
-                : saving_                  ? "Saved. The node signs out of the server it had."
-                                           : "Saved. Some of it counts once the node starts again.",
+    WordsBeside(answers.restarting ? "The node starts again. This takes some seconds."
+                : changed          ? "Not saved yet."
+                : saving_          ? "Saved. The node signs out of the server it had."
+                                   : "Saved. Some of it counts once the node starts again.",
                 save + undo);
     if (changed) {
         if (ui::SecondaryButton("Undo", !saving_, nullptr, ui::ButtonSize::Regular, back)) {
@@ -174,16 +180,18 @@ void SettingsPanel::Changes() {
         ImGui::SameLine(0.0f, Px(8.0f));
     }
     // What is lost by it is asked about first
-    const std::string leaving = OtherServer() ? core::AskBeforeOtherServer(node_.Answers()) : "";
-    const std::string ending = core::AskBeforeRestart(node_.Answers());
+    const auto status = ipc::ReadNodeStatus(answers.status.node());
+    const std::string leaving =
+        OtherServer() ? core::AskBeforeOtherServer(status, core::ServerName(answers.status.central_server())) : "";
+    const std::string ending = core::AskBeforeRestart(status, answers.status.active_jobs() > 0);
     if (ui::PrimaryButton(first, takes, nullptr, ui::ButtonSize::Regular, save)) {
         if (changed && leaving.empty()) Save();
         else if (changed) ImGui::OpenPopup(kServerDialog);
         else if (ending.empty()) node_.Restart();
         else ImGui::OpenPopup(kRestartDialog);
     }
-    if (Agreed(kServerDialog, leaving.c_str(), "Change the server")) Save();
-    if (Agreed(kRestartDialog, ending.empty() ? "Nobody uses this machine any more." : ending.c_str(), "Restart")) node_.Restart();
+    if (Agreed(kServerDialog, leaving, "Change the server")) Save();
+    if (Agreed(kRestartDialog, ending.empty() ? "Nobody uses this machine any more." : ending, "Restart")) node_.Restart();
     EndCard();
 }
 
@@ -239,11 +247,28 @@ void SettingsPanel::Account() {
                                           ". Your name, your password and your devices are on the website.");
     Gap(12.0f);
     if (ui::SecondaryButton("Sign out", true, nullptr, ui::ButtonSize::Regular)) ImGui::OpenPopup(kSignOutDialog);
-    if (Agreed(kSignOutDialog,
-               "Nobody can reserve it any more, and it leaves the devices of your account. A job that runs goes on to "
-               "the end. What you lend stays chosen for the next sign-in.",
-               "Sign out")) {
-        node_.SignOut();
+    if (Agreed(kSignOutDialog, core::AskBeforeSignOut(ipc::ReadNodeStatus(status.node())), "Sign out")) node_.SignOut();
+    EndCard();
+}
+
+void SettingsPanel::ItsProgram() {
+    const auto& t = ui::CurrentTokens();
+    const auto& answers = node_.Answers();
+    Gap(18.0f);
+    BeginCard("##program", Room());
+    Say(Face::Title, t.text_bright, "The node");
+    Gap(8.0f);
+    Paragraph(Face::Body, t.text_dim, "It works in the background, also while this window is closed.");
+    Gap(12.0f);
+    if (ui::SecondaryButton(answers.stopping ? "Stopping..." : "Stop the node", !answers.stopping && !answers.restarting && !saving_,
+                            nullptr, ui::ButtonSize::Regular)) {
+        node_.LookHowItStarts();
+        ImGui::OpenPopup(kStopDialog);
+    }
+    const auto status = ipc::ReadNodeStatus(answers.status.node());
+    const auto starts = answers.startable ? std::optional(answers.starts) : std::nullopt;
+    if (Agreed(kStopDialog, core::AskBeforeStop(status, starts), "Stop the node", status.state == core::NodeState::Training)) {
+        node_.Do(core::NodeAction::StopNode);
     }
     EndCard();
 }

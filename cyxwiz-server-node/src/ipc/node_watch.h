@@ -33,6 +33,8 @@ public:
         // Starts the node of this machine; throws std::runtime_error with a sentence. Null: the
         // node at that address is not this machine's to start.
         std::function<void()> start_node;
+        // Whether that one starts by itself; can take a moment
+        std::function<core::StartEntry::When()> starts;
     };
     explicit NodeWatch(Start start);
     ~NodeWatch();  // lets go of every question at once
@@ -54,10 +56,12 @@ public:
     const std::string& Address() const { return start_.address; }
     // How often the node came to answer: another number is a node that may be another one
     int Meetings() const { return meetings_; }
+    // Looks again whether the node starts by itself; Answers() has it soon
+    void LookHowItStarts();
     // Something changed: what is shown is asked for again
     void AskAll() { status_.next = devices_.next = jobs_.next = {}; }
 
-    // What a button of the overview asks the node for. Its end is in Answers().
+    // What a button of the window asks the node for. Its end is in Answers().
     void Do(core::NodeAction action);
 
     // ---- The sign-in. The node does it; the window shows what the node says.
@@ -121,6 +125,7 @@ private:
     void Begin(core::NodeAction action);
     void End(std::string refusal);
     void StartNode();
+    void StopNode();
     void ReadCode(int number, const cyxwiz::daemon::SignInWithCodeUpdate& update);
 
     Start start_;
@@ -140,7 +145,9 @@ private:
     Jobs jobs_known_ = Jobs::None;
     Clock::time_point start_until_{};    // of a start; none: there is none, or it still goes on
     Clock::time_point restart_until_{};  // while it is `restarting`
-    std::thread starting_;
+    Clock::time_point stop_until_{};     // while it is `stopping`
+    std::thread starting_, looking_;
+    bool looks_ = false;  // `looking_` is not done yet
 
     core::SignInNow sign_in_;
     std::shared_ptr<CodeQuestion> code_;

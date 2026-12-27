@@ -15,6 +15,7 @@ public:
 
 private:
     void Device(cyxwiz::daemon::NodeDevice& device, int index);
+    bool LendsAny() const;  // by the choice on the page
     void Apply();
 
     ipc::NodeWatch& node_;

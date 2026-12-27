@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/node_jobs.h"
+#include "core/start_with_computer.h"
 #include "daemon.pb.h"
 
 #include <cstdint>
@@ -20,6 +21,7 @@ enum class WindowTone { Dim, Good, Running, Waiting, Caution, Warning, Bad };
 // What the buttons of the overview do
 enum class NodeAction {
     StartNode,
+    StopNode,
     SignIn,
     ChooseDevices,  // goes to the devices
     CheckDevices,
@@ -41,6 +43,8 @@ struct NodeAnswers {
     Node node = Node::Asked;
     bool startable = true;    // it is this machine's, so that the window can start it
     bool restarting = false;  // the window asked for it, and it is not back yet
+    bool stopping = false;    // the window asked for it, and it still answers
+    StartEntry::When starts = StartEntry::When::ByHand;  // by itself, of a node that is `startable`
     std::int64_t answered_at = 0;  // the last time
     cyxwiz::daemon::GetStatusResponse status;
     std::optional<cyxwiz::daemon::GetDevicesResponse> devices;  // empty: not known yet
@@ -113,6 +117,7 @@ struct NodeWindow {
     std::string title;
     std::string text;
     std::vector<WindowButton> actions;
+    std::optional<WindowButton> start;  // in the navigation, so on every page: no node runs
     std::vector<WindowNotice> notices;
 
     std::string machine;       // its name; can be empty
@@ -132,11 +137,6 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now);
 // What was not done, or only in part. Every page on which the owner can ask for
 // something shows it.
 std::vector<WindowNotice> NotDone(const NodeAnswers& answers);
-
-// What the owner is asked before a restart, and before the node leaves its server;
-// empty: nothing is lost
-std::string AskBeforeRestart(const NodeAnswers& answers);
-std::string AskBeforeOtherServer(const NodeAnswers& answers);
 
 // ---- The sign-in card. The node signs itself in; the window only asks it to.
 

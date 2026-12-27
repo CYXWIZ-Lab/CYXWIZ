@@ -107,6 +107,7 @@ const char* Doing(NodeAction action) {
         case NodeAction::Pause: return "Pausing...";
         case NodeAction::Resume: return "Resuming...";
         case NodeAction::TryNow: return "Asking...";
+        case NodeAction::StopNode:  // the settings page says it
         case NodeAction::SignIn:
         case NodeAction::ChooseDevices:
         case NodeAction::OpenSettings: break;
@@ -227,12 +228,15 @@ EndedJob ShowEndedJob(const NodeJob& job, std::int64_t now) {
 NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     NodeWindow window;
     const auto finish = [&] {
-        for (auto& button : window.actions) {
-            if (!answers.doing) continue;
+        const auto busy = [&](WindowButton& button) {
             if (button.action == *answers.doing) {
                 if (const char* words = Doing(button.action)) button.label = words;
             }
             button.enabled = false;
+        };
+        if (answers.doing) {
+            for (auto& button : window.actions) busy(button);
+            if (window.start) busy(*window.start);
         }
         for (auto& notice : NotDone(answers)) window.notices.push_back(std::move(notice));
         return window;
@@ -241,6 +245,11 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     if (answers.restarting) {
         window.title = "The node starts again";
         window.text = "This takes some seconds. It goes online by itself.";
+        return finish();
+    }
+    if (answers.stopping) {
+        window.title = "The node stops";
+        window.text = "This takes some seconds, and longer while a job is saved.";
         return finish();
     }
     if (answers.node == NodeAnswers::Node::None && !answers.startable) {
@@ -253,8 +262,9 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
         window.title = "The node is not running";
         window.text = "The node works in the background: it lends this machine and trains the jobs. While it is not running, "
                       "nobody can reserve this machine.";
-        window.actions = {Button(NodeAction::StartNode, "Start the node", true,
-                                 "It goes on in the background when you close this window.")};
+        constexpr const char* kGoesOn = "It goes on in the background when you close this window.";
+        window.actions = {Button(NodeAction::StartNode, "Start the node", true, kGoesOn)};
+        window.start = Button(NodeAction::StartNode, "Start", false, kGoesOn);
         return finish();
     }
     if (never_answered) {
@@ -319,22 +329,6 @@ std::vector<WindowNotice> NotDone(const NodeAnswers& answers) {
         if (!words->empty()) notices.push_back({WindowTone::Caution, *words});
     }
     return notices;
-}
-
-std::string AskBeforeRestart(const NodeAnswers& answers) {
-    if (answers.status.node().state() != pb::NODE_STATE_TRAINING) return {};
-    return "Somebody uses this machine now: a job runs, or it is reserved for one. A restart ends that, and the person who "
-           "sent the job is told.";
-}
-
-std::string AskBeforeOtherServer(const NodeAnswers& answers) {
-    const auto& status = answers.status;
-    if (status.node().state() == pb::NODE_STATE_SIGNED_OUT) return {};
-    const std::string leaves = "The node signs out of " + ServerName(status.central_server()) + " and starts again. ";
-    const std::string then = "Then you sign in at the new server.";
-    if (status.node().state() != pb::NODE_STATE_TRAINING) return leaves + then;
-    return leaves + "Somebody uses this machine now: a job runs, or it is reserved for one. That ends, and the person who sent "
-                    "the job is told. " + then;
 }
 
 bool OpensInBrowser(const std::string& address) {

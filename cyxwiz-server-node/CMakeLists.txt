@@ -82,6 +82,7 @@ set(IPC_SERVER_SOURCES
 # Daemon client (client-side) - only for GUI
 set(IPC_CLIENT_SOURCES
     src/core/node_jobs.cpp
+    src/core/node_questions.cpp
     src/core/node_status.cpp
     src/ipc/daemon_client.cpp
     src/ipc/job_messages.cpp
@@ -92,6 +93,7 @@ set(NODE_COMMAND_SOURCES
     src/cli/node_commands.cpp
     src/core/config_manager.cpp
     src/core/node_jobs.cpp
+    src/core/node_questions.cpp
     src/core/node_status.cpp
     src/core/node_words.cpp
     src/core/secret_file.cpp
@@ -650,6 +652,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_node_window_presentation
         tests/test_node_window_presentation.cpp
         src/core/node_jobs.cpp
+        src/core/node_questions.cpp
         src/core/node_status.cpp
         src/core/node_window_presentation.cpp
         src/core/node_words.cpp

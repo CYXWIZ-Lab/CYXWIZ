@@ -291,9 +291,9 @@ void WordsBeside(const std::string& words, float width) {
     ImGui::SetCursorScreenPos({at.x + room - width, at.y});
 }
 
-bool Agreed(const char* title, const char* question, const char* action) {
+bool Agreed(const char* title, const std::string& question, const char* action, bool danger) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {Px(8.0f), Px(8.0f)});
-    const bool agreed = ui::ConfirmDialog(title, question, action, true) == ui::DialogResult::Primary;
+    const bool agreed = ui::ConfirmDialog(title, question.c_str(), action, danger) == ui::DialogResult::Primary;
     ImGui::PopStyleVar();
     return agreed;
 }

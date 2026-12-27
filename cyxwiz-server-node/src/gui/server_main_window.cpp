@@ -136,10 +136,15 @@ void ServerMainWindow::Navigation(const core::NodeWindow& node) {
     Mark(ToneColour(node.tone), 9.0f, Face::Body);
     ImGui::SameLine(0.0f, Px(8.0f));
     SayIn(width - inset - Px(17.0f), Face::Strong, t.text_bright, node.title);
-    if (!node.machine.empty()) {
+    if (!node.machine.empty() || node.start) {
         Gap(3.0f);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + inset + Px(17.0f));
-        SayIn(width - inset - Px(17.0f), Face::Small, t.text_dim, node.machine);
+        if (!node.start) {
+            SayIn(width - inset - Px(17.0f), Face::Small, t.text_dim, node.machine);
+        } else {
+            if (Link(Face::Small, node.start->label, node.start->enabled)) Do(node.start->action);
+            ui::Tooltip(node.start->hint.c_str());
+        }
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();

@@ -11,6 +11,7 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <imgui_internal.h>
 #include <imnodes.h>
 #include <spdlog/spdlog.h>
 #define STB_IMAGE_IMPLEMENTATION
@@ -147,6 +148,7 @@ void ServerApplication::Draw() {
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     glfwSwapBuffers(window_);
+    drawn_at_ = glfwGetTime();
     if (settings_ != before) {
         if (!core::WriteWindowSettings(core::WindowSettingsFile(), settings_)) {
             spdlog::warn("The window could not write what it remembers into {}", core::WindowSettingsFile().string());
@@ -164,7 +166,10 @@ int ServerApplication::Run() {
         spdlog::error("The window could not be opened");
         return 1;
     }
-    start_.wake = [] { glfwPostEmptyEvent(); };
+    start_.wake = [this] {
+        answered_ = true;
+        glfwPostEmptyEvent();
+    };
     node_ = std::make_unique<ipc::NodeWatch>(std::move(start_));
     main_window_ = std::make_unique<ServerMainWindow>(*node_, settings_);
     Draw();
@@ -173,6 +178,7 @@ int ServerApplication::Run() {
     UiWatchdog watchdog;  // says in the log what holds the window up
     watchdog.Start();
     int frames = 3;  // still to draw at once: what a frame changes, the next ones show
+    double used_at = 0.0;
     while (!glfwWindowShouldClose(window_)) {
         watchdog.Frame();
         if (glfwGetWindowAttrib(window_, GLFW_ICONIFIED)) {
@@ -184,14 +190,22 @@ int ServerApplication::Run() {
         if (frames > 0) {
             --frames;
             glfwPollEvents();
-        } else {
-            // A text cursor blinks, and a hint waits for the mouse to rest
-            const double rest = ImGui::GetIO().WantTextInput || ImGui::IsAnyItemHovered() ? 0.05 : 0.25;
-            const double since = glfwGetTime();
-            glfwWaitEventsTimeout(rest);
-            if (glfwGetTime() - since < rest * 0.95) frames = 3;  // something happened
+            Draw();
+            continue;
         }
-        Draw();
+        // A text cursor blinks, and a hint waits for the mouse to rest
+        const bool moves = (ImGui::GetIO().WantTextInput && glfwGetWindowAttrib(window_, GLFW_FOCUSED)) ||
+                           (ImGui::IsAnyItemHovered() && glfwGetTime() - used_at < 2.0);
+        glfwWaitEventsTimeout(moves ? 0.05 : 0.25);
+        const double now = glfwGetTime();
+        if (!ImGui::GetCurrentContext()->InputEventsQueue.empty()) {
+            frames = 3;
+            used_at = now;
+        }
+        // An answer needs one frame, and the times on a page one a second. Else nothing
+        // on the screen would be another, and a node's window is open all day
+        if (answered_.exchange(false) || frames > 0 || moves || now - drawn_at_ >= 1.0) Draw();
+        else main_window_->Update(true);  // asks what is due
     }
     watchdog.Stop();
     glfwHideWindow(window_);  // at once; a question to a server that does not answer ends later

@@ -24,6 +24,7 @@ private:
     void SeparateAddresses();
     void Training();
     void Account();
+    void ItsProgram();
     void Appearance(core::WindowSettings& window);
     void Changes();
     void AskForSettings();

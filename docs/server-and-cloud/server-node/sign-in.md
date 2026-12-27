@@ -194,7 +194,8 @@ node, of the new account, and it is not lent until you choose what you lend.
 ## Sign out
 
 **Settings > Sign out**, or `cyxwiz-node sign-out`: the node leaves the
-network, forgets the sign-in, and takes the machine off your account's
+network, also when somebody has it reserved
+([which lowers its reputation score](run-a-server-node.md#leaving-a-reservation-early)), forgets the sign-in, and takes the machine off your account's
 **Devices** page. When the sign-in service does not answer at that moment, the
 node does the last part later by itself, also after a restart at the same server.
 After a change of the server it cannot: remove the machine on the old server's

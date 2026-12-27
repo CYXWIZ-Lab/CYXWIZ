@@ -51,7 +51,7 @@ click **Apply**:
 A change on the page counts once you click **Apply**: the central server then
 shows the new devices. A job that is running goes on where it is; one that has
 not started yet, and the next ones, follow the change. To stop lending, untick
-every **Lend it** and click **Apply**; for a while only, **Pause** on the
+every **Lend it** and click **Apply**, which asks first while somebody uses the machine; for a while only, **Pause** on the
 **Overview** page is enough. The choice counts over a restart. When a device you lent no
 longer passes its check then, the node says so and takes no job until you
 check the device or choose again.
@@ -94,8 +94,8 @@ reservation keeps its place between two of its jobs.
 
 The name, the region, the addresses, the CA and the port count from the node's
 next start. The page says so and offers **Restart the node**. It asks first while
-somebody uses the machine: a restart ends a job, a reservation and the part in a
-training group.
+somebody uses the machine: a restart ends a job and the part in a training group,
+and it can [end a reservation early](run-a-server-node.md#leaving-a-reservation-early).
 
 A sign-in belongs to the server and the accounts service that gave it. So **Save**
 asks before it changes one of them: the node signs out, leaves your account's
@@ -103,6 +103,12 @@ asks before it changes one of them: the node signs out, leaves your account's
 you lend.
 
 **Account**: **Sign out**. See [Sign out](sign-in.md#sign-out).
+
+**The node**: **Stop the node** ends the node itself, which goes on working when you
+only close the window. It asks first: nobody can reserve the machine until the node
+is started again, and whoever uses it now
+[loses it](run-a-server-node.md#leaving-a-reservation-early). The question also says
+whether the node starts by itself [with the computer](start-with-the-computer.md).
 
 **Appearance**: **Dark** or **Light**, for this window only.
 

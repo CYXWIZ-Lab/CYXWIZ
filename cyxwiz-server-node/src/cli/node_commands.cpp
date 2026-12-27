@@ -1,5 +1,6 @@
 #include "cli/node_commands.h"
 
+#include "core/node_questions.h"
 #include "core/node_status.h"
 #include "core/node_words.h"
 #include "core/path_text.h"
@@ -27,7 +28,7 @@
 namespace cyxwiz::servernode::cli {
 
 namespace pb = cyxwiz::daemon;
-using core::Capital, core::Grouped, core::JobName, core::Outcome, core::Took, core::When;
+using core::Capital, core::Grouped, core::JobName, core::Outcome, core::StartsWhen, core::Took, core::When;
 
 namespace {
 
@@ -45,17 +46,20 @@ Whose it is
                               nothing secret crosses the network
   sign-in --password          Asks for your email and password instead; only on the
                               node's own machine
-  sign-out                    Takes this machine out of your CyxWiz account
+  sign-out [--now]            Takes this machine out of your CyxWiz account; while
+                              somebody uses it only if you add --now
 
 What it lends
   lend DEVICE [--memory MB | --threads N]
-  lend DEVICE off             DEVICE: cpu, gpu, its number in the list, or part of its name
+  lend DEVICE off [--now]     DEVICE: cpu, gpu, its number in the list, or part of its name.
+                              The last one, while somebody uses it, only with --now
   pause, resume               Nobody new gets in while it is paused
   check-devices [--stop]      Checks which devices train correctly, and how fast
 
 What it does
-  stop-job [ID]               Stops the job that runs
-  stop [--now]                Stops the node; with a job only if you add --now
+  stop-job [ID]               Stops the job that runs, which lowers the node's
+                              reputation score
+  stop [--now]                Stops the node; while somebody uses it only if you add --now
   service [on | off]          Starts the node with this computer, or no more. Alone it
                               says how that is
 
@@ -81,10 +85,10 @@ struct Command {
     std::vector<std::string> options;  // of its own, beside --json and --node
 };
 const std::vector<Command> kCommands = {
-    {"status", {}},  {"devices", {}},   {"lend", {"--memory", "--threads"}},
+    {"status", {}},  {"devices", {}},   {"lend", {"--memory", "--threads", "--now"}},
     {"jobs", {"--last"}}, {"logs", {"--last", "--level", "--follow"}},
     {"pause", {}},   {"resume", {}},    {"check-devices", {"--stop"}},
-    {"sign-in", {"--password"}}, {"sign-out", {}}, {"stop-job", {}},
+    {"sign-in", {"--password"}}, {"sign-out", {"--now"}}, {"stop-job", {}},
     {"stop", {"--now"}}, {"service", {}}};
 
 // A mistake of the person who typed: said once, with exit code 2
@@ -203,19 +207,6 @@ std::string NextStep(const pb::NodeStatus& node) {
 }
 
 using Start = core::StartEntry::When;
-
-// For a sentence that begins with "starts", or a line that does
-std::string StartsWhen(Start when) {
-    if (when == Start::WithComputer) return "with the computer";
-    if (when == Start::ByHand) return "only by hand";
-#ifdef _WIN32
-    return "when you sign in to Windows";
-#elif defined(__APPLE__)
-    return "when you sign in at this Mac";
-#else
-    return "when you sign in to this computer";
-#endif
-}
 
 const char* StartsJson(Start when) {
     return when == Start::WithComputer ? "withComputer" : when == Start::AtSignIn ? "atSignIn" : "byHand";
@@ -341,6 +332,7 @@ public:
                                      [](const auto& one) { return one.choice().is_enabled(); });
         if (!any) {
             // The last one: the node takes no part any more
+            LoseNobody(core::CostOfLeaving(), "Lend nothing anyway with: cyxwiz-node lend DEVICE off --now");
             pb::DisconnectFromCentralRequest leave;
             for (const auto& one : answer.devices()) *leave.add_allocations() = one.choice();
             const auto left = Call(&Stub::DisconnectFromCentral, leave, 30);  // the server hears it first
@@ -500,6 +492,7 @@ public:
 
     void SignOut() {
         NoWords();
+        LoseNobody(core::CostOfLeaving(), "Sign out anyway with: cyxwiz-node sign-out --now");
         const auto answer = Call(&Stub::SignOut, pb::SignOutRequest(), 30);
         if (!answer.problem().empty()) throw Refused{answer.problem()};
         if (options_.json) return Json(answer);
@@ -524,15 +517,12 @@ public:
         const auto answer = Call(&Stub::CancelJob, request);
         if (!answer.success()) throw Refused{answer.error_message()};
         if (options_.json) return Json(answer);
-        out_ << "The job stops; the person who sent it is told.\n";
+        out_ << "The job stops; the person who sent it is told. " << core::ReputationCost("Stopping somebody's job") << "\n";
     }
 
     void Stop() {
         NoWords();
-        const auto status = Call(&Stub::GetStatus, pb::GetStatusRequest());
-        if (status.node().state() == pb::NODE_STATE_TRAINING && !options_.now) {
-            throw Refused{status.node().text() + "\nStop it anyway with: cyxwiz-node stop --now"};
-        }
+        LoseNobody(core::ReputationCost(), "Stop it anyway with: cyxwiz-node stop --now");
         const auto answer = Call(&Stub::Shutdown, pb::ShutdownRequest());
         if (!answer.success()) throw Refused{answer.error_message()};
         // It answers until its jobs have their checkpoints and its file is written; a slow disk takes its time
@@ -629,6 +619,14 @@ public:
 
 private:
     using Stub = pb::DaemonService::Stub;
+
+    // What takes the machine from whoever uses it needs --now
+    void LoseNobody(const std::string& cost, const char* how) {
+        if (options_.now) return;
+        const auto node = Call(&Stub::GetStatus, pb::GetStatusRequest()).node();
+        if (node.state() != pb::NODE_STATE_TRAINING) return;
+        throw Refused{node.text() + "\n" + cost + "\n" + how};
+    }
 
     bool OnThisMachine() const {
         const auto host = options_.node.substr(0, options_.node.rfind(':'));

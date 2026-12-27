@@ -557,7 +557,9 @@ TEST_CASE("stop-job takes the one that runs, and asks when there are two", "[com
     CHECK(Ran(&node, {"stop-job"}).err == "No job runs here.\n");
     node.AddJob("Earlier", daemon::JOB_STATUS_COMPLETED);
     node.AddJob("Digits", daemon::JOB_STATUS_RUNNING);
-    CHECK(Ran(&node, {"stop-job"}).code == cli::kDone);
+    const auto done = Ran(&node, {"stop-job"});
+    CHECK(done.code == cli::kDone);
+    Has(done.out, "Stopping somebody's job lowers this machine's reputation score");
     CHECK(node.stopped_job == "job-2");
     node.AddJob("Second", daemon::JOB_STATUS_RUNNING);
     node.stopped_job.clear();
@@ -569,14 +571,29 @@ TEST_CASE("stop-job takes the one that runs, and asks when there are two", "[com
     CHECK(node.stopped_job == "job-3");
 }
 
-TEST_CASE("stop leaves a job alone unless it is told", "[commands]") {
+TEST_CASE("Nobody loses the machine by a command without --now", "[commands]") {
     Node node;
     node.status.mutable_node()->set_state(daemon::NODE_STATE_TRAINING);
     node.status.mutable_node()->set_text("This machine is reserved until 21:40.");
-    const auto refused = Ran(&node, {"stop"});
-    CHECK(refused.code == cli::kRefused);
-    Has(refused.err, "This machine is reserved until 21:40.\n");
+    const std::vector<std::vector<std::string>> all{{"stop"}, {"sign-out"}, {"lend", "gpu", "off"}};
+    for (auto command : all) {
+        const auto refused = Ran(&node, command);
+        INFO(command.front() << ": " << refused.err);
+        CHECK(refused.code == cli::kRefused);
+        Has(refused.err, "This machine is reserved until 21:40.\n");
+        Has(refused.err, "Leaving a reservation early lowers this machine's reputation score");
+        Has(refused.err, "--now\n");
+    }
     CHECK_FALSE(node.gone);
+    CHECK(node.signed_out + node.left == 0);
+    // Another device stays: whoever is here keeps the machine
+    CHECK(Ran(&node, {"lend", "cpu", "--threads", "4"}).code == cli::kDone);
+    CHECK(Ran(&node, {"lend", "gpu", "off"}).code == cli::kDone);
+
+    CHECK(Ran(&node, {"lend", "cpu", "off", "--now"}).code == cli::kDone);
+    CHECK(node.left == 1);
+    CHECK(Ran(&node, {"sign-out", "--now"}).code == cli::kDone);
+    CHECK(node.signed_out == 1);
     const auto stopped = Ran(&node, {"stop", "--now"});
     CHECK(stopped.code == cli::kDone);
     CHECK(stopped.out == "The node has stopped.\n");

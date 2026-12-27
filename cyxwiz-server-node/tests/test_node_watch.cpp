@@ -98,6 +98,12 @@ struct FakeNode final : daemon::DaemonService::Service {
         response->set_success(refusal.empty());
         return grpc::Status::OK;
     }
+    grpc::Status Shutdown(grpc::ServerContext*, const daemon::ShutdownRequest*, daemon::ShutdownResponse* response) override {
+        ++stops;
+        response->set_success(refusal.empty());
+        response->set_error_message(refusal);
+        return grpc::Status::OK;
+    }
     grpc::Status SignOut(grpc::ServerContext*, const daemon::SignOutRequest*, daemon::SignOutResponse* response) override {
         signed_out = true;
         response->set_problem(sign_out_problem);
@@ -135,7 +141,7 @@ struct FakeNode final : daemon::DaemonService::Service {
 
     int port = 0;
     std::unique_ptr<grpc::Server> server;
-    std::atomic<int> statuses{0}, devices{0}, jobs{0}, jobs_limit{-1}, passwords{0}, left{0}, restarts{0};
+    std::atomic<int> statuses{0}, devices{0}, jobs{0}, jobs_limit{-1}, passwords{0}, left{0}, restarts{0}, stops{0};
     std::atomic<std::int64_t> uptime{100};
     std::atomic<bool> paused{false}, signed_out{false}, allowed{false}, no_codes{false}, ends{false};
     std::atomic<std::chrono::milliseconds> slow{0ms}, slow_pause{0ms};
@@ -391,6 +397,73 @@ TEST_CASE("A restart ends with the node that is new", "[node_watch]") {
         REQUIRE(window.Until([&] { return !answers.restarting; }));
         CHECK(window.watch->Meetings() == 2);
     }
+}
+
+TEST_CASE("A stop ends when the node is gone, and it can be started again", "[node_watch]") {
+    std::optional<FakeNode> node(std::in_place);
+    const int port = node->port;
+    std::atomic<int> started{0};
+    Window window({node->Address(), {}, [&] { ++started; }, {}});
+    const auto& answers = window.watch->Answers();
+    REQUIRE(window.Until([&] { return window.watch->Runs(); }));
+
+    SECTION("it refuses") {
+        node->refusal = "no";
+        window.watch->Do(NodeAction::StopNode);
+        REQUIRE(window.Until([&] { return !answers.refusal.empty(); }));
+        CHECK(answers.refusal == "no");
+        CHECK_FALSE(answers.stopping);
+    }
+    SECTION("it goes") {
+        window.watch->Do(NodeAction::StopNode);
+        CHECK(answers.stopping);  // at once
+        window.watch->Do(NodeAction::StopNode);
+        window.For(1200ms);
+        CHECK(answers.stopping);  // it still answers: it saves a job
+        CHECK(node->stops == 1);
+        node.reset();
+        REQUIRE(window.Until([&] { return answers.node == Node::None; }));
+        CHECK_FALSE(answers.stopping);
+        CHECK(answers.refusal.empty());
+
+        window.watch->Do(NodeAction::StartNode);
+        REQUIRE(window.Until([&] { return started > 0; }));
+        node.emplace(port);
+        REQUIRE(window.Until([&] { return window.watch->Runs(); }));
+        CHECK_FALSE(answers.stopping);
+    }
+    SECTION("it had gone before") {
+        node.reset();
+        window.watch->Do(NodeAction::StopNode);
+        REQUIRE(window.Until([&] { return answers.node == Node::None; }));
+        window.For(200ms);
+        CHECK_FALSE(answers.stopping);
+        CHECK(answers.refusal.empty());
+    }
+    SECTION("another one is there before anybody missed it") {
+        window.watch->Do(NodeAction::StopNode);
+        node->uptime = 1;
+        CHECK(window.Until([&] { return !answers.stopping; }));
+    }
+}
+
+TEST_CASE("Whether the node starts by itself is looked up beside the frames", "[node_watch]") {
+    using When = core::StartEntry::When;
+    FakeNode node;
+    std::atomic<int> looked{0};
+    Window window({node.Address(), {}, [] {}, [&] {
+                       ++looked;
+                       std::this_thread::sleep_for(300ms);  // systemd takes its time
+                       return When::AtSignIn;
+                   }});
+    CHECK(window.watch->Answers().starts == When::ByHand);
+    window.watch->LookHowItStarts();
+    window.watch->LookHowItStarts();  // one look at a time
+    REQUIRE(window.Until([&] { return window.watch->Answers().starts == When::AtSignIn; }));
+    CHECK(looked == 1);
+    CHECK(window.longest < 200ms);
+    window.watch->LookHowItStarts();  // the owner can have changed it since
+    CHECK(window.Until([&] { return looked == 2; }));
 }
 
 TEST_CASE("What a sign-out left is said until its owner signs in", "[node_watch]") {
