@@ -2,6 +2,7 @@
 
 #include <grpcpp/grpcpp.h>
 #include <memory>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <condition_variable>
@@ -56,8 +57,10 @@ public:
     }
 
     // Start the P2P server on the specified port (":0" picks a free one;
-    // BoundPort() then says which)
-    bool StartServer(const std::string& listen_address = "0.0.0.0:50052");
+    // BoundPort() then says which). `before_jobs` runs once the port is this
+    // node's own; no job is taken before it is done.
+    bool StartServer(const std::string& listen_address = "0.0.0.0:50052",
+                     const std::function<void()>& before_jobs = {});
 
     // The port the running server listens on; 0 when it is not running.
     int BoundPort() const { return bound_port_; }
@@ -118,6 +121,10 @@ public:
      * checkpoint; its Engine hears who stopped it. False: no such job.
      */
     bool StopForOwner(const std::string& job_id);
+
+    // Deletes the models whose Engine can no longer fetch them: its ticket has
+    // run out. The daemon calls it every minute.
+    void DeleteModelsPastUse(int64_t now = UnixNow());
 
 private:
     // Connection tracking
@@ -203,6 +210,9 @@ private:
     cyxwiz::servernode::StopReason WhyStopped(const JobSession& session) const;
     // The token's claims if it is valid for this job on this node.
     std::optional<cyxwiz::P2PAuthClaims> VerifyAuthToken(const std::string& token, const std::string& job_id);
+    // The reservation a call belongs to, by the ticket the Engine sends with it
+    // or the connection it signed in on; "" when it has neither.
+    std::string CallersReservation(const grpc::ServerContext& context);
     // `only`: nothing is done when the job has another session by now.
     void CleanupJob(const std::string& job_id, const JobSession* only);
     // Its jobs, or only those whose stream never started: another one may still train.
@@ -219,11 +229,11 @@ private:
     void ReportJobComplete(const JobSession& session, const std::string& job_id, bool success, int epochs,
                            const std::map<std::string, double>& metrics);
     void ReportReservationEnd(const std::string& reservation_id, int jobs_completed);
-    std::string SaveDatasetToFile(const std::string& job_id,
-                                  const std::string& dataset_data);
 
     // Checkpoint helpers
     std::string SavePartialModel(const std::string& job_id);
+    // Offers a job's saved model to the reservation that trained it.
+    void KeepModel(const JobSession& session, const std::string& job_id, const std::string& path);
 
     // Server management
     std::unique_ptr<grpc::Server> server_;
@@ -248,7 +258,12 @@ private:
 
     // Completed job weights (for download after job cleanup)
     std::mutex completed_models_mutex_;
-    std::unordered_map<std::string, std::string> completed_model_paths_;  // job_id -> weights_path
+    struct FinishedModel {
+        std::string path;
+        std::string reservation_id;  // the only one that may fetch it
+        int64_t until = 0;           // Unix time its ticket runs out
+    };
+    std::unordered_map<std::string, FinishedModel> completed_models_;  // by job_id
 
     // Node information
     std::string node_id_;  // local id from Initialize; see CurrentNodeId

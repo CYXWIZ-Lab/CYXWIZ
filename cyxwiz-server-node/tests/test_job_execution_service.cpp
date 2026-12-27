@@ -66,6 +66,11 @@ void SetStreamJobId(grpc::ClientContext& context,
     context.AddMetadata("x-job-id", job_id);
 }
 
+// The ticket an Engine sends with every call.
+void SetTicket(grpc::ClientContext& context, const std::string& ticket) {
+    context.AddMetadata("authorization", "Bearer " + ticket);
+}
+
 // The Engine's side of the stream closes; the node ends the reservation on
 // its own deadline (no end signal from the Engine since 2026-10-07).
 bool CloseStream(grpc::ClientReaderWriter<TrainingCommand, TrainingUpdate>* stream) {
@@ -521,10 +526,7 @@ TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
         config->set_epochs(10);
         config->set_batch_size(32);
         config->set_model_definition("{\"layers\": [64, 32, 10]}");
-
-        // Add inline dataset
-        std::string dataset_data(1024, 'D');  // 1KB test data
-        request.set_initial_dataset(dataset_data);
+        config->set_dataset_uri("remote://engine");
 
         SendJobResponse response;
         grpc::ClientContext context;
@@ -538,27 +540,28 @@ TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
         REQUIRE(response.estimated_start_time() > 0);
     }
 
-    SECTION("Send job with dataset URI") {
+    SECTION("A job that names data of the node's computer is refused") {
+        const auto uri = GENERATE(as<std::string>{}, "", "file:///etc/hosts", "file://C:/Users/owner/data.parquet",
+                                  "C:/Users/owner/data.parquet", "http://localhost/data.parquet");
+        const bool beside_the_config = GENERATE(false, true);
+        const bool inline_data = GENERATE(false, true);
         SendJobRequest request;
         request.set_job_id("test_job_005");
-
         auto* config = request.mutable_config();
         config->set_job_id("test_job_005");
         config->set_job_type(JOB_TYPE_TRAINING);
-        config->set_epochs(5);
-        config->set_batch_size(64);
-
-        request.set_dataset_uri("ipfs://QmTest123");
+        if (beside_the_config) request.set_dataset_uri(uri);
+        else config->set_dataset_uri(uri);
+        if (inline_data) request.set_initial_dataset(std::string(1024, 'D'));
 
         SendJobResponse response;
         grpc::ClientContext context;
         SetRpcDeadline(context);
-
-        grpc::Status status = test.stub->SendJob(&context, request, &response);
-
-        REQUIRE(status.ok());
-        REQUIRE(response.status() == STATUS_SUCCESS);
-        REQUIRE(response.accepted());
+        REQUIRE(test.stub->SendJob(&context, request, &response).ok());
+        INFO(uri);
+        CHECK_FALSE(response.accepted());
+        CHECK(response.rejection_reason() ==
+              "This node trains only on data that the Engine sends, not on files of its own computer.");
     }
 
     SECTION("Refused before start when the job does not fit what the owner lends") {
@@ -579,7 +582,7 @@ TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
         config->set_job_id("test_job_007");
         config->set_job_type(JOB_TYPE_TRAINING);
         config->set_estimated_memory(3 * kGigabyte);  // measured by the Engine
-        request.set_dataset_uri("ipfs://QmTest123");
+        request.set_dataset_uri("remote://engine");
 
         SendJobResponse response;
         grpc::ClientContext context;
@@ -609,7 +612,7 @@ TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
         auto* config = request.mutable_config();
         config->set_job_id("test_job_006");
         config->set_job_type(JOB_TYPE_TRAINING);
-        request.set_dataset_uri("ipfs://QmTest123");
+        request.set_dataset_uri("remote://engine");
 
         SendJobResponse response;
         grpc::ClientContext context;
@@ -1221,20 +1224,6 @@ TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
     }
 }
 
-TEST_CASE("The node's owner stops a job before it starts, its data already there", "[p2p][resume]") {
-    JobExecutionServiceTest test;
-    RemoteGraphJob files;
-    auto config = FreshRemoteJob("never_starts", 500, files, kLongEpochs);
-    config.set_dataset_uri("file://" + (files.work / "tokens.parquet").generic_string());
-    REQUIRE(SendJobAs(test, config) == "");
-    REQUIRE(test.service->StopForOwner("never_starts"));
-    EngineStream engine(test, "never_starts");
-    REQUIRE(engine.Until(files, Ended));
-    CHECK(engine.update.error().error_message().find("The node's owner stopped this job") == 0);
-    CHECK(ListedState("never_starts") == "stopped: It was stopped on this node.");
-    CHECK(Listed("never_starts").started_at == 0);
-}
-
 TEST_CASE("Every job counts from the moment it is accepted", "[p2p][job]") {
     namespace core = cyxwiz::servernode::core;
     JobExecutionServiceTest test;
@@ -1250,7 +1239,7 @@ TEST_CASE("Every job counts from the moment it is accepted", "[p2p][job]") {
         config.set_job_type(JOB_TYPE_TRAINING);
         config.set_epochs(1);
         config.set_batch_size(4);
-        config.set_dataset_uri("file:///nowhere.parquet");
+        config.set_dataset_uri("remote://engine");
         config.set_estimated_memory(gigabytes * kGigabyte);
         return config;
     };
@@ -1505,6 +1494,7 @@ TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
 
         grpc::ClientContext context;
         SetRpcDeadline(context);
+        SetTicket(context, GenerateTestJwt("test_job_weights"));
         auto reader = test.stub->DownloadWeights(&context, request);
 
         size_t total_bytes = 0;
@@ -1544,6 +1534,7 @@ TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
 
         grpc::ClientContext context1;
         SetRpcDeadline(context1);
+        SetTicket(context1, GenerateTestJwt("test_job_weights"));
         auto reader1 = test.stub->DownloadWeights(&context1, request1);
 
         WeightsChunk first_chunk;
@@ -1563,6 +1554,7 @@ TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
 
         grpc::ClientContext context2;
         SetRpcDeadline(context2);
+        SetTicket(context2, GenerateTestJwt("test_job_weights"));
         auto reader2 = test.stub->DownloadWeights(&context2, request2);
 
         WeightsChunk second_chunk;
@@ -1573,6 +1565,101 @@ TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
         }
         REQUIRE(reader2->Finish().ok());
     }
+
+    const auto download = [&](const std::string& ticket) {
+        DownloadRequest request;
+        request.set_job_id("test_job_weights");
+        grpc::ClientContext context;
+        SetRpcDeadline(context);
+        if (!ticket.empty()) SetTicket(context, ticket);
+        const auto reader = test.stub->DownloadWeights(&context, request);
+        WeightsChunk chunk;
+        while (reader->Read(&chunk)) {
+        }
+        return reader->Finish().error_code();
+    };
+    SECTION("Only the reservation that trained it gets the model") {
+        CHECK(download("") == grpc::StatusCode::UNAUTHENTICATED);
+        CHECK(download("no ticket") == grpc::StatusCode::UNAUTHENTICATED);
+        CHECK(download(GenerateTestJwt("test_job_weights", "another node")) == grpc::StatusCode::UNAUTHENTICATED);
+        CHECK(download(GenerateTestJwt("test_job_weights", TEST_NODE_ID, -60)) == grpc::StatusCode::UNAUTHENTICATED);
+        CHECK(download(GenerateTestJwt("someone_else")) == grpc::StatusCode::NOT_FOUND);
+        CHECK(download(GenerateTestJwt("test_job_weights")) == grpc::StatusCode::OK);
+    }
+    SECTION("The model leaves the disk once its ticket has run out") {
+        const auto folder = cyxwiz::servernode::NodeJobModelDir("test_job_weights");
+        const auto now = static_cast<std::int64_t>(std::time(nullptr));  // the reservation: an hour
+        test.service->DeleteModelsPastUse(now + 3600);
+        CHECK(std::filesystem::exists(folder));
+        CHECK(download(GenerateTestJwt("test_job_weights")) == grpc::StatusCode::OK);
+        test.service->DeleteModelsPastUse(now + 3600 + 600);
+        CHECK_FALSE(std::filesystem::exists(folder));
+        CHECK(download(GenerateTestJwt("test_job_weights")) == grpc::StatusCode::NOT_FOUND);
+    }
+}
+
+TEST_CASE("Another reservation cannot take a job's stream", "[p2p][streaming]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    REQUIRE(SendJobAs(test, FreshRemoteJob("its_own_stream", 2, files)) == "");
+
+    // Another computer: its own connection, which the node knows an Engine by
+    grpc::ChannelArguments own;
+    own.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+    const auto other = JobExecutionService::NewStub(
+        grpc::CreateCustomChannel("127.0.0.1:" + std::to_string(test.service->BoundPort()),
+                                  grpc::InsecureChannelCredentials(), own));
+    const auto open = [&](const std::string& ticket) {
+        grpc::ClientContext context;
+        SetRpcDeadline(context);
+        SetStreamJobId(context, "its_own_stream");
+        if (!ticket.empty()) SetTicket(context, ticket);
+        const auto stream = other->StreamTrainingMetrics(&context);
+        TrainingUpdate update;
+        CHECK_FALSE(stream->Read(&update));
+        return stream->Finish().error_code();
+    };
+    CHECK(open("") == grpc::StatusCode::UNAUTHENTICATED);
+    CHECK(open(GenerateTestJwt("someone_else")) == grpc::StatusCode::NOT_FOUND);
+
+    // The job still waits for its own Engine, and trains for it
+    CHECK(ListedState("its_own_stream") == "waiting");
+    grpc::Status status;
+    const auto updates = RunAsEngine(test, "its_own_stream", files, status);
+    CHECK(status.ok());
+    CHECK(std::any_of(updates.begin(), updates.end(),
+                      [](const auto& update) { return update.has_complete() && update.complete().success(); }));
+}
+
+TEST_CASE("What jobs leave on the node's disk", "[job][data]") {
+    namespace fs = std::filesystem;
+    using namespace cyxwiz::servernode;
+    // A job's name never leads out of the node's folders
+    for (const char* name : {"../../evil", "..\\..\\evil", "C:/evil", "/evil", ".."}) {
+        CHECK(NodeJobModelDir(name).parent_path() == NodeDataRoot() / "models");
+        CHECK(NodeJobModelDir(name).filename() != "..");
+    }
+
+    const fs::path root = fs::temp_directory_path() / ("cyxwiz_leftovers_" + std::to_string(std::time(nullptr)));
+    const auto now = fs::file_time_type::clock::now();
+    for (const char* folder : {"jobs/a", "models/a", "checkpoints/yesterday", "checkpoints/last_month"}) {
+        fs::create_directories(root / folder / "inside");
+    }
+    fs::last_write_time(root / "checkpoints/yesterday", now - std::chrono::hours(24));
+    fs::last_write_time(root / "checkpoints/last_month", now - std::chrono::hours(24 * 30));
+
+    DeleteLeftoversOfJobs(root, false);  // while jobs may run
+    CHECK(fs::exists(root / "jobs/a"));
+    CHECK(fs::exists(root / "models/a"));
+    CHECK(fs::exists(root / "checkpoints/yesterday/inside"));
+    CHECK_FALSE(fs::exists(root / "checkpoints/last_month"));
+
+    DeleteLeftoversOfJobs(root, true);
+    CHECK_FALSE(fs::exists(root / "jobs"));
+    CHECK_FALSE(fs::exists(root / "models"));
+    CHECK(fs::exists(root / "checkpoints/yesterday/inside"));
+    fs::remove_all(root);
+    DeleteLeftoversOfJobs(root, true);  // no folder yet: nothing to do
 }
 
 TEST_CASE("JobExecutionService - Multiple Concurrent Jobs", "[p2p][concurrent]") {
@@ -1613,6 +1700,7 @@ TEST_CASE("JobExecutionService - Multiple Concurrent Jobs", "[p2p][concurrent]")
             auto* config = job_req.mutable_config();
             config->set_job_id(job_id);
             config->set_job_type(JOB_TYPE_TRAINING);
+            config->set_dataset_uri("remote://engine");
             config->set_epochs(2);
 
             SendJobResponse job_resp;

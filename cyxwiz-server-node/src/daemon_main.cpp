@@ -688,7 +688,11 @@ int main(int argc, char** argv) {
         // What was lent before counts again before the first job can come
         daemon_service->GoOn();
 
-        if (!p2p_service->StartServer(daemon_config.p2p_address)) {
+        // Once the port is this node's own, and before a job can use the folders
+        const auto drop_leftovers = [] {
+            cyxwiz::servernode::DeleteLeftoversOfJobs(cyxwiz::servernode::NodeDataRoot(), true);
+        };
+        if (!p2p_service->StartServer(daemon_config.p2p_address, drop_leftovers)) {
             spdlog::error("Failed to start the job service on {}; is the port in use (another "
                           "cyxwiz-server-daemon already running)?", daemon_config.p2p_address);
             cyxwiz::Shutdown();
@@ -799,7 +803,14 @@ int main(int argc, char** argv) {
         spdlog::info("Press Ctrl+C to shutdown");
 
         // Main loop - wait for shutdown signal
-        while (!g_shutdown) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        for (int tenths = 1; !g_shutdown; ++tenths) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (tenths % 600 == 0) p2p_service->DeleteModelsPastUse();  // every minute
+            if (tenths % 36000 == 0) {                                  // every hour
+                tenths = 0;
+                cyxwiz::servernode::DeleteLeftoversOfJobs(cyxwiz::servernode::NodeDataRoot(), false);
+            }
+        }
 
         spdlog::info("Shutting down gracefully...");
         daemon_service->NodeEnds();

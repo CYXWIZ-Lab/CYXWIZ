@@ -126,7 +126,8 @@ struct GraphJobDatasetPlan {
 // cloud_dataset_file_format.h, shared with the dialog and the browser.
 
 // False with a reason for a graph RunGraphTrainingJob would refuse
-// (preparation steps, subgraphs, unreadable) - checked before anything is sent.
+// (preparation steps, subgraphs, unreadable) and for one that names a file
+// besides its datasets - checked before anything is sent, and by the node.
 bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& plan, std::string& error);
 
 // dataset_name -> the file each Data Input reads on this machine: its

@@ -61,8 +61,8 @@ message NodeCapabilities {
 message SendJobRequest {
   string job_id = 1;
   JobConfig config = 2;
-  bytes initial_dataset = 3;  // Or dataset URI
-  string dataset_uri = 4;     // Alternative to inline data
+  bytes initial_dataset = 3;  // Not read: a job's data comes over the training stream
+  string dataset_uri = 4;     // "remote://engine", unless the config says it
 }
 
 message SendJobResponse {

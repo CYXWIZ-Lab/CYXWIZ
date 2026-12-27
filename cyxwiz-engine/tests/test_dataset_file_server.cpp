@@ -289,6 +289,43 @@ int main() {
               "graph with a preparation step refused: " + error);
     }
 
+    std::cout << "refuses a graph that names a file besides its datasets\n";
+    {
+        const auto plans_with = [&](gui::NodeType type, const char* key, const char* value, std::string& error) {
+            nlohmann::json g = GraphWithTestInput(root);
+            nlohmann::json parameters = nlohmann::json::object();
+            if (*key) parameters[key] = value;
+            bool set = false;
+            for (auto& node : g["nodes"]) {
+                if (node.value("type", -1) != static_cast<int>(type)) continue;
+                node["parameters"].update(parameters);
+                set = true;
+            }
+            if (!set) {
+                g["nodes"].push_back({{"id", 90}, {"type", static_cast<int>(type)}, {"name", "Extra"},
+                                      {"parameters", parameters}});
+            }
+            cyxwiz::GraphJobDatasetPlan plan;
+            error.clear();
+            return cyxwiz::PlanGraphJobDatasets(g.dump(), plan, error);
+        };
+        std::string error;
+        for (const auto& [type, key] : {std::pair{gui::NodeType::Embedding, "weights_file"},
+                                        std::pair{gui::NodeType::Embedding, "embedding_weights_file"},
+                                        std::pair{gui::NodeType::DataLoader, "initialize_from_weights_file"},
+                                        std::pair{gui::NodeType::DataLoader, "initialize_from_checkpoint"},
+                                        std::pair{gui::NodeType::Dense, "some_new_path"}}) {
+            const bool refused = !plans_with(type, key, "C:/Users/owner/secret.bin", error);
+            Check(refused && Contains(error, key) && Contains(error, "gets only the datasets"),
+                  std::string(key) + " refused: " + error);
+            Check(plans_with(type, key, "", error), std::string(key) + " left empty is fine " + error);
+        }
+        const bool output_refused = !plans_with(gui::NodeType::EmbeddingOutput, "", "", error);
+        Check(output_refused && Contains(error, "Embedding Output"), "an output file refused: " + error);
+        Check(plans_with(gui::NodeType::DataLoader, "checkpoint_dir", "checkpoints", error),
+              "a checkpoint folder is fine, the node uses its own " + error);
+    }
+
     std::cout << "resolves each Data Input's file against the project root\n";
     {
         nlohmann::json g = GraphWithTestInput(root);

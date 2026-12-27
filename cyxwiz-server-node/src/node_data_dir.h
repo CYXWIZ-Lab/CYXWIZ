@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <string>
 #include <filesystem>
+#include <vector>
 
 namespace cyxwiz::servernode {
 
@@ -66,6 +68,33 @@ inline std::filesystem::path NodeJobDataDir(const std::string& job_id) {
 // from them.
 inline std::filesystem::path NodeJobCheckpointDir(const std::string& job_id) {
     return NodeDataRoot() / "checkpoints" / NodeJobFolder(job_id);
+}
+
+// A job's trained model, until its Engine can no longer fetch it.
+inline std::filesystem::path NodeJobModelDir(const std::string& job_id) {
+    return NodeDataRoot() / "models" / NodeJobFolder(job_id);
+}
+
+// How long a job that did not finish can still go on from its checkpoints here.
+inline constexpr std::chrono::hours kNodeCheckpointsKept{24 * 7};
+
+// Deletes checkpoints nobody came back for. `starting`: no job runs yet, so
+// what a crash left of fetched data and models belongs to no job any more.
+inline void DeleteLeftoversOfJobs(const std::filesystem::path& root, bool starting) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (starting) {
+        fs::remove_all(root / "jobs", ec);
+        fs::remove_all(root / "models", ec);
+    }
+    const auto oldest = fs::file_time_type::clock::now() - kNodeCheckpointsKept;
+    std::vector<fs::path> old;
+    for (fs::directory_iterator job(root / "checkpoints", ec), end; !ec && job != end; job.increment(ec)) {
+        std::error_code unread;
+        const auto changed = fs::last_write_time(job->path(), unread);
+        if (!unread && changed < oldest) old.push_back(job->path());
+    }
+    for (const auto& folder : old) fs::remove_all(folder, ec);
 }
 
 }  // namespace cyxwiz::servernode

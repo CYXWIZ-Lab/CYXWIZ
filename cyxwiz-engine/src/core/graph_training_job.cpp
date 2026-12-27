@@ -460,11 +460,41 @@ GraphLoopSettings GraphJobLoopSettings(const std::string& graph_json) {
     return GraphCompiler().ReadLoopSettings(graph.nodes, graph.links);
 }
 
+namespace {
+
+// A server node has a job's datasets and nothing else of the user's: any other
+// file a graph names would be one of that computer.
+bool NamesAnotherFile(const GraphDocument& graph, std::string& error) {
+    for (const auto& node : graph.nodes) {
+        if (node.type == gui::NodeType::DataInput) continue;  // its file is the one that is sent
+        if (node.type == gui::NodeType::EmbeddingOutput) {
+            error = "Embedding Output '" + node.name + "' writes its file on the computer that trains, and a server "
+                    "node does not send it back. Remove the node, or train the graph on this computer.";
+            return true;
+        }
+        for (const auto& [key, value] : node.parameters) {
+            // A node keeps checkpoints in its own folder; only an export reads the tag list.
+            if (value.empty() || key == "checkpoint_dir" || key == "tag_vocab_file") continue;
+            if (key != "path" && key != "initialize_from_checkpoint" && !key.ends_with("_path") &&
+                !key.ends_with("_file") && !key.ends_with("_dir") && !key.ends_with("_folder")) {
+                continue;
+            }
+            error = "'" + node.name + "' uses a file (" + key + "). A server node gets only the datasets of a job; "
+                    "clear the setting, or train the graph on this computer.";
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& plan, std::string& error) {
     plan = {};
     GraphDocument graph;
     if (!ParseGraphDocument(graph_json, graph, error)) return false;
     if (FindPreparationNode(graph, error)) return false;
+    if (NamesAnotherFile(graph, error)) return false;
     // Extension nodes run code the remote node does not have (TOFIX125,
     // decision D3): refused before anything is sent.
     for (const auto& node : graph.nodes) {

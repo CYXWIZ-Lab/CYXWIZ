@@ -11,6 +11,7 @@
 #include <chrono>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -86,6 +87,10 @@ public:
         const auto job = metadata.find("x-job-id");
         if (job == metadata.end()) return {grpc::StatusCode::INVALID_ARGUMENT, "missing job"};
         const std::string id(job->second.data(), job->second.size());
+        if (const auto ticket = metadata.find("authorization"); ticket != metadata.end()) {
+            std::lock_guard<std::mutex> lock(ticket_mutex);
+            last_ticket.assign(ticket->second.data(), ticket->second.size());
+        }
         if (id == "eof") return grpc::Status::OK;
         protocol::TrainingUpdate update;
         update.set_job_id(id);
@@ -98,7 +103,27 @@ public:
         while (stream->Read(&command)) {}
         return grpc::Status::OK;
     }
+    std::string LastTicket() {
+        std::lock_guard<std::mutex> lock(ticket_mutex);
+        return last_ticket;
+    }
+
+private:
+    std::mutex ticket_mutex;
+    std::string last_ticket;
 };
+
+// A longer reservation comes with a new ticket: the calls after it carry that one.
+void TestExtension(const std::shared_ptr<grpc::Channel>& channel, TrainingService& node) {
+    network::P2PClient client;
+    Access::Attach(client, channel);
+    Check(client.StartTrainingStream("block"), "training stream start");
+    Check(client.SendReservationExtension("longer"), "the extension reaches the node");
+    client.StopTrainingStream();
+    Check(client.StartTrainingStream("eof"), "the next stream starts");
+    Await([&] { return !client.IsStreaming(); }, "the next stream ends");
+    Check(node.LastTicket() == "Bearer longer", "the next call carries the new ticket");
+}
 
 void TestTraining(const std::shared_ptr<grpc::Channel>& channel) {
     for (const std::string id : {"eof", "fatal"}) {
@@ -272,6 +297,7 @@ int main() {
         Check(server != nullptr, "in-process server startup");
         auto channel = server->InProcessChannel(grpc::ChannelArguments{});
         TestTraining(channel);
+        TestExtension(channel, training);
         TestBatches(channel);
         TestReservations();
         TestReservationShutdown(channel, reservations);

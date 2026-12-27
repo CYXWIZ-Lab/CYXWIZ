@@ -215,8 +215,8 @@ More on the panel and on extending a reservation is in
    project's `.cyxwiz/remote-datasets/` folder (the system temp folder's
    `cyxwiz-remote-datasets` when no project is open).
 
-The node deletes a finished job's dataset files and checkpoints itself. It
-stays signed in and remembers what you lend, so the next start puts it online
+The node deletes a finished job's dataset files and checkpoints itself, and
+its model five minutes after the reservation's end. It stays signed in and remembers what you lend, so the next start puts it online
 by itself. Stop the daemon whenever you are not lending the machine.
 
 ## Next steps

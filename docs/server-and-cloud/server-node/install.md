@@ -58,7 +58,7 @@ contain the Engine only; a server node is built from the source tree.
 ## Prepare the machine
 
 1. **Choose a data folder.** A remote job writes the dataset files it
-   receives, and its resume checkpoints, under `CYXWIZ_NODE_DATA_DIR`, or
+   receives, its model and its resume checkpoints under `CYXWIZ_NODE_DATA_DIR`, or
    under the system temp folder (`cyxwiz-node`) when that is not set. Set
    the variable to a drive with room for your largest datasets.
 2. **Get the P2P secret** from whoever runs the central server you will

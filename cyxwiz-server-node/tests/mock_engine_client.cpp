@@ -80,9 +80,7 @@ public:
             R"({"architecture": "MLP", "layers": [784, 256, 128, 10]})"
         );
 
-        // Add a small mock dataset
-        std::string mock_dataset(10240, 'D');  // 10KB mock data
-        request.set_initial_dataset(mock_dataset);
+        config->set_dataset_uri("remote://engine");
 
         SendJobResponse response;
         grpc::ClientContext context;
