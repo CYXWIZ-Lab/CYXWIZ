@@ -45,6 +45,7 @@ std::vector<NodeDevice> DescribeDevices(const std::vector<ChosenDevice>& found, 
                                         const cyxwiz::MachineCapability& machine) {
     std::vector<NodeDevice> devices;
     std::vector<OfferedDevice> all;
+    const auto in_use = GetLentPaths().value_or(std::vector<LentPath>{});
     for (size_t i = 0; i < found.size(); ++i) {
         NodeDevice device;
         device.choice = found[i];
@@ -54,6 +55,13 @@ std::vector<NodeDevice> DescribeDevices(const std::vector<ChosenDevice>& found, 
             device.choice.memory_lent_mb = choice->memory_lent_mb;
             device.choice.cores_lent = choice->cores_lent;
             device.choice.priority = choice->priority;
+            device.memory_for_jobs_mb = choice->memory_lent_mb;
+            const auto path = std::find_if(in_use.begin(), in_use.end(), [&](const LentPath& one) {
+                return one.gpu && one.device == static_cast<std::size_t>(choice - chosen.data());
+            });
+            if (const auto bytes = path == in_use.end() ? 0 : NodeDeviceBytes(path->type, path->device_id); bytes > 0) {
+                device.memory_for_jobs_mb = std::min(device.memory_for_jobs_mb, bytes / (1024 * 1024));
+            }
         } else if (device.choice.gpu) {
             const auto total = device.choice.memory_total_mb;
             device.choice.memory_lent_mb = total - std::min<std::uint64_t>(2048, total / 4);

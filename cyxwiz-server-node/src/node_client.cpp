@@ -77,7 +77,7 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
     // Basic identification
     info.set_node_id(node_id);
     const auto& settings = core::BackendManager::Instance().GetConfig();
-    info.set_name(settings.node_name.empty() ? "CyxWiz-Node-" + node_id.substr(0, 8) : settings.node_name);
+    info.set_name(settings.node_name);
 
     auto* version = info.mutable_version();
     // Parse version string (e.g., "0.1.0") or use defaults

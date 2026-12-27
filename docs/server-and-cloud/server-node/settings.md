@@ -49,8 +49,10 @@ press **Apply**:
   `cyxwiz-node check-devices`, or switch it off. The same goes for a path that
   fails the training test at the end of that check: small tests can pass on a
   driver that then crashes in training.
-- **Memory.** A job that needs more of the card's memory than you lend is
-  refused before it starts, and the Engine shows why. Jobs share the amount
+- **Memory.** What you lend is the limit: with 4,000 MB a job gets 4,000 MB.
+  A graphics driver can count more memory for a card than jobs can use of it;
+  then the lower number counts, and the node shows that one everywhere. A job
+  that needs more is refused before it starts, and the Engine shows why. Jobs share the amount
   from the moment the node takes them, also while their data still arrives. It
   is a check before the start: a job that turns out to need more than it said
   is not stopped.

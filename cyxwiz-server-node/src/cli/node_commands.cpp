@@ -186,7 +186,7 @@ void PrintTable(std::ostream& out, const std::vector<std::vector<std::string>>& 
 std::string Lent(const pb::NodeDevice& device) {
     const auto& choice = device.choice();
     if (!choice.is_enabled()) return "no";
-    if (choice.device_type() == pb::DEVICE_TYPE_GPU) return Grouped(choice.vram_allocated_mb()) + " MB";
+    if (choice.device_type() == pb::DEVICE_TYPE_GPU) return Grouped(device.memory_for_jobs_mb()) + " MB";
     if (choice.cores_allocated() > 0 && choice.cores_total() > 0) {
         return std::to_string(choice.cores_allocated()) + " of " + std::to_string(choice.cores_total()) + " threads";
     }
@@ -403,7 +403,13 @@ public:
         const auto taken = Call(&Stub::SetAllocations, request, 30);  // the server gets 10 s to answer
         if (!taken.success()) throw Refused{taken.error_message()};
         if (options_.json) return Json(taken);
-        out_ << (off ? "Not lent any more: " + choice.device_name() + "\n" : "") << "Lending " << LentDevices(answer) << "\n";
+        // Asked again: a job can get less than was chosen
+        const auto now = Call(&Stub::GetDevices, pb::GetDevicesRequest());
+        out_ << (off ? "Not lent any more: " + choice.device_name() + "\n" : "") << "Lending " << LentDevices(now) << "\n";
+        if (options_.memory && *at < now.devices_size() &&
+            now.devices(*at).memory_for_jobs_mb() < choice.vram_allocated_mb()) {
+            out_ << "Jobs use it through " << now.devices(*at).path() << ", which has no more.\n";
+        }
         if (!taken.connected_to_central()) out_ << "The node is not online yet; it goes online by itself.\n";
     }
 

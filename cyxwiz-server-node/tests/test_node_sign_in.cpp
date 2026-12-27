@@ -313,6 +313,7 @@ TEST_CASE("A node goes online by itself after a restart", "[sign_in]") {
     CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
     CHECK(node.Link().state == Link::Connected);
     CHECK(central.service.AskedId() == "node-1");
+    CHECK(central.service.Name().empty());  // its owner gave it none: the server makes one of its id
     CHECK(central.service.Devices() == std::vector<std::string>{"Graphics card"});
 
     node.Disconnect();

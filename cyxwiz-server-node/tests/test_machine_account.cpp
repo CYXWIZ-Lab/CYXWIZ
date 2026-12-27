@@ -3,6 +3,7 @@
 #include "fake_accounts.h"
 #include "fake_central.h"
 #include "core/jwt_expiry.h"
+#include "core/lent_devices.h"
 #include "core/node_memory.h"
 #include "job_limits.h"
 #include "machine_account.h"
@@ -338,6 +339,13 @@ TEST_CASE("The account sees what is lent now", "[machine_account]") {
     CHECK(lent()[0]["device_type"] == "gpu");
     node.Lend(4096);
     CHECK(Within(seconds(10), [&] { return lent().size() == 1 && lent()[0]["vram_allocated_mb"] == 4096; }));
+    // Jobs get less of it, and so it says
+    core::SetNodeDeviceMemory({{cyxwiz::DeviceType::OPENCL, 0, std::uint64_t{3000} << 20, "Graphics card", true}});
+    core::SetLentPaths({{cyxwiz::DeviceType::OPENCL, 0, true, 4096}});
+    CHECK(Within(seconds(10), [&] { return lent().size() == 1 && lent()[0]["vram_allocated_mb"] == 3000; }));
+    core::SetLentPaths({});
+    core::SetNodeDeviceMemory({});
+    CHECK(Within(seconds(10), [&] { return lent().size() == 1 && lent()[0]["vram_allocated_mb"] == 4096; }));
     const int updates = net.accounts.updated;
     std::this_thread::sleep_for(milliseconds(800));
     CHECK(net.accounts.updated == updates);  // no news, no call
@@ -404,6 +412,31 @@ TEST_CASE("Another account gets a key of its own", "[machine_account]") {
     const auto machines = net.accounts.Machines();
     REQUIRE(machines.size() == 1);  // ada's list has it no more
     CHECK(machines.begin()->second.owner == "bob");
+}
+
+TEST_CASE("The key of another account's machine renews no sign-in", "[machine_account]") {
+    // Bob signed in, and the service has not taken the machine off ada's list yet
+    Servers net;
+    net.accounts.Add("node-1", {"ada", "ada's key", {}});
+    Node node(net.central, net.accounts);
+    node.memory.Change([](core::NodeMemory& now) {
+        now.machine_id = "node-1";
+        now.machine_key = "ada's key";
+        now.machine_account = "ada";
+    });
+    SECTION("one that is due") {
+        REQUIRE(node.client.SignIn(Token("bob", hours(11), hours(13))));
+        REQUIRE(node.memory.Get().machine_key == "ada's key");  // to take it off her list
+        CHECK(node.client.RefreshAuthTokenIfDue());
+        CHECK(net.accounts.renewed_by_token == 1);
+        CHECK(cyxwiz::JwtSubject(node.client.CurrentToken()) == "bob");
+    }
+    SECTION("one that ran out") {
+        node.client.SetAuthToken(Token("bob", hours(-1), hours(25)));
+        CHECK_FALSE(node.client.RefreshAuthTokenIfDue());
+        CHECK(node.client.NeedsSignIn());
+    }
+    CHECK(net.accounts.renewed_by_key == 0);
 }
 
 TEST_CASE("A new sign-in of the same account gets a new key for the same machine", "[machine_account]") {

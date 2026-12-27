@@ -153,12 +153,14 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
     std::atomic<int> registered{0};
     std::atomic<bool> offered{false};  // what the node said last: others can have it
     std::atomic<std::int64_t> reserved_until{0};  // somebody has the node
+    std::atomic<std::int64_t> card_mb{0};  // what the node lends of its last device
     std::string refuses;  // set before anybody asks
     grpc::Status RegisterNode(grpc::ServerContext*, const cyxwiz::protocol::RegisterNodeRequest* request,
                               cyxwiz::protocol::RegisterNodeResponse* response) override {
         if (!refuses.empty()) return {grpc::StatusCode::PERMISSION_DENIED, refuses};
         ++registered;
         offered = request->info().is_online();
+        for (const auto& device : request->info().devices()) card_mb = device.vram_available() >> 20;
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_node_id("node");
         return grpc::Status::OK;
@@ -330,7 +332,7 @@ TEST_CASE("What the owner lends survives a restart, and so does the node's place
     CHECK(central.registered == 2);
     REQUIRE(core::GetLentPaths());
     CHECK(core::GetLentPaths()->front().type == cyxwiz::DeviceType::OPENCL);
-    CHECK(core::GetLentPaths()->front().memory_share == 0.5);
+    CHECK(core::GetLentPaths()->front().memory_mb == 4000);
 
     std::vector<ipc::DeviceAllocationInfo> lent;
     REQUIRE(daemon.client.GetDevices(lent));
@@ -356,6 +358,30 @@ TEST_CASE("What the owner lends survives a restart, and so does the node's place
     REQUIRE(memory.Saved(std::chrono::minutes(2)));
     CHECK(on_disk().find(token) == std::string::npos);
     CHECK(on_disk().find("Card") != std::string::npos);
+}
+
+TEST_CASE("Everybody hears the same number of the memory that is lent", "[daemon_service]") {
+    Checked machine(true);  // its path has 8000 MB; the driver counts more
+    Central central;
+    core::NodeMemoryFile memory;
+    Daemon daemon(central.Address(), memory);
+    daemon.server.SetAuthToken(Token());
+    const auto lend = [&](int memory_mb) {
+        auto choice = TheCard();
+        choice[0].vram_total_mb = 9000;
+        choice[0].vram_allocation_mb = memory_mb;
+        REQUIRE(daemon.client.SetAllocations(choice, "").success);
+        CHECK(memory.Get().devices.front().memory_lent_mb == static_cast<std::uint64_t>(memory_mb));
+        grpc::ClientContext context;
+        cyxwiz::daemon::GetDevicesResponse devices;
+        REQUIRE(daemon.calls->GetDevices(&context, cyxwiz::daemon::GetDevicesRequest(), &devices).ok());
+        const auto shown = static_cast<std::int64_t>(devices.devices(0).memory_for_jobs_mb());
+        CHECK(core::LentDeviceBytes(cyxwiz::DeviceType::OPENCL, 0) >> 20 == static_cast<std::uint64_t>(shown));
+        CHECK(Within(std::chrono::seconds(10), [&] { return central.card_mb == shown; }));
+        return shown;
+    };
+    CHECK(lend(4000) == 4000);
+    CHECK(lend(8600) == 8000);
 }
 
 TEST_CASE("A paused node is offered to nobody, also after a restart", "[daemon_service]") {

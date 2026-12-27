@@ -65,6 +65,7 @@ public:
             devices.clear();
             for (const auto& device : request->info().devices()) devices.push_back(device.device_name());
             asked_id = request->info().node_id();
+            name = request->info().name();
         }
         ++registrations;
         if (other_owner) return {grpc::StatusCode::PERMISSION_DENIED, "This node is registered to another account"};
@@ -109,6 +110,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return asked_id;
     }
+    std::string Name() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return name;
+    }
     void Accept(const std::string& token) {
         std::lock_guard<std::mutex> lock(mutex_);
         good = token;
@@ -118,6 +123,7 @@ private:
     std::mutex mutex_;
     std::vector<std::string> devices;  // of the last registration
     std::string asked_id;              // and the id it came with
+    std::string name = "none yet";
 };
 
 struct RunningCentral {

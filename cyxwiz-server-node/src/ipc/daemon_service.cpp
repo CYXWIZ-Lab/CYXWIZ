@@ -701,6 +701,7 @@ grpc::Status DaemonServiceImpl::GetDevices(grpc::ServerContext* /*context*/, con
         message->set_problem(device.problem);
         message->set_path(device.path);
         message->set_tokens_per_second(device.tokens_per_second);
+        message->set_memory_for_jobs_mb(device.memory_for_jobs_mb);
     }
     if (device_check_) {
         const auto check = device_check_->Now();

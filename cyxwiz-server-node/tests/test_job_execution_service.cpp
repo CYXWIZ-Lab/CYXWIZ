@@ -589,8 +589,8 @@ TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
         INFO(response.rejection_reason());
         CHECK(response.accepted());
 
-        // The owner lends a quarter of it: 2 GB
-        core::SetLentPaths({{route->type, route->device_id, true, 0.25}});
+        // The owner lends 2 GB of it
+        core::SetLentPaths({{route->type, route->device_id, true, 2048}});
         request.set_job_id("test_job_008");
         config->set_job_id("test_job_008");
         SendJobResponse refused;
@@ -1408,7 +1408,7 @@ TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][
     const auto route = cyxwiz::servernode::NodeJobRoute();
     REQUIRE(route);
     core::SetNodeDeviceMemory({{route->type, route->device_id, 8ull * 1024 * 1024 * 1024}});
-    core::SetLentPaths({{route->type, route->device_id, false, 0.25}});
+    core::SetLentPaths({{route->type, route->device_id, false, 2048}});
     REQUIRE(send_next());
     REQUIRE(end_of("next_job_2"));
     REQUIRE(update.has_error());
@@ -1417,7 +1417,7 @@ TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][
     // The reservation goes on, and takes the job once the owner allows it. A
     // pause is for others: this Engine has its place.
     cyxwiz::servernode::JobLimits().paused_since = 1;
-    core::SetLentPaths({{route->type, route->device_id, false, 1.0}});
+    core::SetLentPaths({{route->type, route->device_id, false}});
     REQUIRE(send_next());
     REQUIRE(end_of("next_job_2"));
     INFO(update.error().error_message());

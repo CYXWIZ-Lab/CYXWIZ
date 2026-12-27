@@ -27,6 +27,7 @@ struct Node final : daemon::DaemonService::Service {
     daemon::ListJobsResponse jobs;
     std::vector<daemon::LogEntry> log, later;
     std::string refusal;       // of whatever is asked next
+    std::uint64_t path_has_mb = 8128;  // of the card's memory
     int checks_left = 0;       // answers until the device check is over
     daemon::SetAllocationsRequest lent;
     daemon::DisconnectFromCentralRequest leaving;
@@ -75,6 +76,7 @@ struct Node final : daemon::DaemonService::Service {
         choice->set_is_enabled(enabled);
         gpu ? choice->set_vram_total_mb(static_cast<std::uint64_t>(total)) : choice->set_cores_total(total);
         gpu ? choice->set_vram_allocated_mb(static_cast<std::uint64_t>(given)) : choice->set_cores_allocated(given);
+        if (gpu) device->set_memory_for_jobs_mb(choice->vram_allocated_mb());
         device->set_check(check);
         device->set_path(path);
         device->set_tokens_per_second(speed);
@@ -124,6 +126,11 @@ struct Node final : daemon::DaemonService::Service {
     grpc::Status SetAllocations(grpc::ServerContext*, const daemon::SetAllocationsRequest* in,
                                 daemon::SetAllocationsResponse* out) override {
         lent = *in;
+        for (int i = 0; refusal.empty() && i < in->allocations_size(); ++i) {
+            auto* device = devices.mutable_devices(i);
+            *device->mutable_choice() = in->allocations(i);
+            device->set_memory_for_jobs_mb(std::min(in->allocations(i).vram_allocated_mb(), path_has_mb));
+        }
         out->set_connected_to_central(true);
         return Answer(out);
     }
@@ -307,6 +314,17 @@ TEST_CASE("lend changes one device and sends the whole choice", "[commands]") {
         CHECK(Ran(&node, {"lend", "iris(r)", "xe", "--memory=2000"}).code == cli::kDone);
         CHECK(node.lent.allocations(0).vram_allocated_mb() == 2000);
         CHECK_FALSE(node.lent.allocations(1).is_enabled());
+    }
+    SECTION("more than jobs can use of it") {
+        node.path_has_mb = 7000;
+        const auto done = Ran(&node, {"lend", "gpu", "--memory", "8000"});
+        CHECK(node.lent.allocations(0).vram_allocated_mb() == 8000);  // the choice, whatever the path has today
+        Has(done.out, "Lending Intel(R) Iris(R) Xe Graphics, 7,000 MB\nJobs use it through OpenCL, which has no more.\n");
+        Has(Ran(&node, {"devices"}).out, "7,000 MB");
+        Has(Ran(&node, {"status"}).out, "7,000 MB");
+        const auto less = Ran(&node, {"lend", "gpu", "--memory", "4000"});
+        Has(less.out, "4,000 MB\n");
+        CHECK(less.out.find("Jobs use it") == std::string::npos);
     }
     SECTION("a number in its name") {
         node.devices.mutable_devices(0)->mutable_choice()->set_device_name("NVIDIA GeForce RTX 3090");

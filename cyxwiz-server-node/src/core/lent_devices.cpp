@@ -146,13 +146,12 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
     });
     for (const auto& [route, device] : open) {
         const auto& lent = offered[device];
-        LentPath path{route->type, route->device_id, lent.gpu, 1.0};
+        LentPath path{route->type, route->device_id, lent.gpu, 0, static_cast<std::size_t>(device)};
         if (lent.gpu && lent.memory_total_mb > 0) {
             if (lent.memory_lent_mb == 0) {
                 return refuse("None of the memory of " + lent.name + " is lent.", "Lend some of it, or switch it off.");
             }
-            path.memory_share = std::min(1.0, static_cast<double>(lent.memory_lent_mb) /
-                                                  static_cast<double>(lent.memory_total_mb));
+            path.memory_mb = lent.memory_lent_mb;
         }
         if (!choice.best[device]) choice.best[device] = path;
         choice.paths.push_back(path);
@@ -221,8 +220,8 @@ std::uint64_t LentDeviceBytes(cyxwiz::DeviceType type, int device_id) {
     const auto bytes = NodeDeviceBytes(type, device_id);
     if (const auto paths = GetLentPaths()) {
         for (const auto& path : *paths) {
-            if (path.type == type && path.device_id == device_id) {
-                return static_cast<std::uint64_t>(static_cast<double>(bytes) * path.memory_share);
+            if (path.type == type && path.device_id == device_id && path.memory_mb > 0) {
+                return std::min(bytes, path.memory_mb * 1024 * 1024);
             }
         }
     }

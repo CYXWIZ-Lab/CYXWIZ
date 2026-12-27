@@ -15,7 +15,7 @@ struct NodeConfig {
     // Node identity. The central server gives the id; the node keeps it in its
     // own file (node_memory.h), not in the settings file.
     std::string node_id;
-    std::string node_name;  // empty: "CyxWiz-Node-" and the start of the id
+    std::string node_name;  // empty: the central server makes one of the id it gives
     std::string region;     // empty: listed as "unknown"
 
     // Network - Server addresses. `cyxwiz_server` is the one server address

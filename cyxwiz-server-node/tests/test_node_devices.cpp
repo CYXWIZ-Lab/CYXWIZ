@@ -60,6 +60,25 @@ bool Within(std::chrono::seconds limit, const std::function<bool()>& done) {
 
 }  // namespace
 
+TEST_CASE("A job gets no more of a card than its path has, and the choice stays", "[devices]") {
+    // Two cards of one name; jobs use the second through OpenCL, or else oneAPI
+    SetNodeDeviceMemory({{DeviceType::OPENCL, 0, std::uint64_t{5000} << 20, "Iris Xe", true},
+                         {DeviceType::OPENCL, 1, std::uint64_t{7000} << 20, "Iris Xe", true},
+                         {DeviceType::ONEAPI, 1, std::uint64_t{6000} << 20, "Iris Xe", true}});
+    const auto both = [](std::uint64_t memory_mb) {
+        return DescribeDevices({Card("Iris Xe", 0), Card("Iris Xe", 1)}, 8,
+                               {{true, 0, "Iris Xe", true, 8000, memory_mb}, {true, 1, "Iris Xe", true, 8000, memory_mb}}, {});
+    };
+    CHECK(both(7800)[1].memory_for_jobs_mb == 7800);  // nothing in use yet
+    SetLentPaths({{DeviceType::OPENCL, 0, true, 7800, 0}, {DeviceType::OPENCL, 1, true, 7800, 1}, {DeviceType::ONEAPI, 1, true, 7800, 1}});
+    CHECK(both(2500)[1].memory_for_jobs_mb == 2500);
+    CHECK(both(7800)[0].memory_for_jobs_mb == 5000);
+    CHECK(both(7800)[1].memory_for_jobs_mb == 7000);
+    CHECK(both(7800)[1].choice.memory_lent_mb == 7800);
+    SetLentPaths({});
+    SetNodeDeviceMemory({});
+}
+
 TEST_CASE("Each device says whether it passed, how fast it is and what is lent", "[devices]") {
     cyxwiz::MachineCapability machine;
     machine.routes = {Path(DeviceType::CPU, 0, "Intel", DeviceKind::CPU, true, 830.0),

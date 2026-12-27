@@ -19,6 +19,9 @@ struct NodeDevice {
     // be lent).
     ChosenDevice choice;
     int threads_total = 0;  // the processor's
+    // What a job gets of a lent card: the memory chosen above, and never more than
+    // the path that jobs use has. A driver can count more than that path can use.
+    std::uint64_t memory_for_jobs_mb = 0;
 
     enum class Check { NotChecked, Passed, Failed };
     Check check = Check::NotChecked;

@@ -417,6 +417,7 @@ message NodeDevice {
     string problem = 3;              // why the check, or the speed test after it, failed
     string path = 4;                 // what jobs use it through, for example "OpenCL"; empty: nothing yet
     double tokens_per_second = 5;    // the standard training test through that path; 0: not measured
+    uint64 memory_for_jobs_mb = 6;   // of a lent card: what is chosen, and never more than that path has
 }
 
 message GetDevicesResponse {

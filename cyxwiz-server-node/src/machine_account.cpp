@@ -332,7 +332,7 @@ nlohmann::json MachineAccount::Describe(const core::NodeMemory& memory) const {
         if (!memory.takes_part || !choice.lent) continue;
         nlohmann::json part = {{"device_type", choice.gpu ? "gpu" : "cpu"}, {"device_id", number}, {"is_enabled", true}};
         if (choice.gpu) {
-            part["vram_allocated_mb"] = choice.memory_lent_mb;
+            part["vram_allocated_mb"] = device.memory_for_jobs_mb;
         } else {
             part["cores_allocated"] = choice.cores_lent > 0 ? std::min(choice.cores_lent, threads) : threads;
         }

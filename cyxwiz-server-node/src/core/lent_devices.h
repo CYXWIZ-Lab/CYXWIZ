@@ -10,6 +10,7 @@
 
 #include <cyxwiz/device_type.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -43,7 +44,8 @@ struct LentPath {
     cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
     int device_id = 0;
     bool gpu = false;
-    double memory_share = 1.0;  // of the device's memory
+    std::uint64_t memory_mb = 0;  // what its owner lends of a card's; 0: no limit
+    std::size_t device = 0;       // its place in the owner's choice
 };
 
 struct LentChoice {
