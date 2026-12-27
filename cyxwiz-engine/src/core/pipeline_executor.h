@@ -538,6 +538,10 @@ private:
     struct StepSqlInput {
         std::string alias;
         std::string dataset;
+        // Only these columns of a table in memory are handed to the query
+        // (such a table is copied into DuckDB; a count over one column need
+        // not copy the rest). Empty: every column.
+        std::vector<std::string> columns = {};
     };
     // `exact_types`: the SQL step's contract 1; the pipeline's own SQL
     // (FilterRows, GroupBy, ...) takes any type DuckDB reads. Errors are

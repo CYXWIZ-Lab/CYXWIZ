@@ -6131,6 +6131,14 @@ bool PipelineExecutor::PrepareStepSqlInputs(const std::vector<StepSqlInput>& inp
         } else if (const auto memory = registry.GetArrowDataset(input.dataset);
                    memory && memory->GetArrowTable()) {
             file.table = memory->GetArrowTable();
+            if (!input.columns.empty()) {
+                std::vector<int> wanted;
+                for (const auto& name : input.columns) {
+                    const int index = file.table->schema()->GetFieldIndex(name);
+                    if (index >= 0) wanted.push_back(index);
+                }
+                if (const auto narrowed = file.table->SelectColumns(wanted); narrowed.ok()) file.table = *narrowed;
+            }
             input_bytes += memory->GetMemoryUsage();
         } else {
             ReportError("input dataset '" + input.dataset + "' is not a table");
@@ -11539,10 +11547,13 @@ bool PipelineExecutor::ExecuteCombinePredictions(const Node& node, ExecutionCont
                         {plan.output_col})) {
             return false;
         }
-        ctx.node_results[node.id] = output_dataset_name;
-
-        const auto summary = FetchStepSql({{result_table, output_dataset_name}}, plan.summary_sql, step + ": ");
+        // The outcome line's counts read the blend and the group column only.
+        std::vector<std::string> counted = {plan.output_col};
+        if (!plan.group_col.empty()) counted.push_back(plan.group_col);
+        const auto summary =
+            FetchStepSql({{result_table, output_dataset_name, counted}}, plan.summary_sql, step + ": ");
         if (!summary) return false;
+        ctx.node_results[node.id] = output_dataset_name;
         const auto count_of = [&summary](const char* name) -> size_t {
             const auto column = summary->GetColumnByName(name);
             if (!column || column->length() != 1) return 0;

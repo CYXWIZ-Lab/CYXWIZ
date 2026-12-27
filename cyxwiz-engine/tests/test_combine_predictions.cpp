@@ -91,6 +91,8 @@ void CheckBuilder() {
     ExpectRefusal({{"columns", "p1, t2"}, {"weights", "1, -0.5"}}, "Weights", "'-0.5' (for column 't2') is below 0",
                   "a negative weight");
     ExpectRefusal({{"columns", "p1, t2"}, {"weights", "0, 0"}}, "Weights", "sum to 0", "weights that sum to 0");
+    ExpectRefusal({{"columns", "p1, t2"}, {"weights", "1e308, 1e308"}}, "Weights", "too large to add up",
+                  "weights whose sum is not a finite number");
     ExpectRefusal({{"columns", "p1"}, {"group_col", "zz"}}, "Rank inside each", "column 'zz' is not in the table",
                   "a missing group column");
     ExpectRefusal({{"columns", "p1"}, {"output_col", " "}}, "Combined column is empty", "", "an empty output name");
@@ -125,6 +127,12 @@ void CheckBuilder() {
         Check(plan.error.empty() && plan.group_col.empty() && plan.method_words == "mean" &&
                   !Contains(plan.sql, "OVER") && !Contains(plan.sql, "__cp_g"),
               "mean ignores the group column, even one the table lacks: " + plan.error + "\n" + plan.sql);
+        // A mean that comes out NaN (an infinite value against its opposite) is no value.
+        Check(Contains(plan.sql, "CAST(CASE WHEN isnan(\n    1 * \"__cp_v0\") THEN NULL ELSE\n    1 * \"__cp_v0\"\n  END AS DOUBLE)"),
+              "a NaN mean is written as no value:\n" + plan.sql);
+        // The method's name in any case, as the run's own check reads it.
+        const auto upper = Plan({{"columns", "p1"}, {"method", " Mean "}});
+        Check(upper.error.empty() && upper.method_words == "mean", "the method is read in any case: " + upper.error);
     }
     // The query of the example: two columns, one group, one lower means
     // sooner, weights 2 and 1 (17 significant digits), rank average.

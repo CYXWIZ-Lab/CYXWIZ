@@ -78,12 +78,19 @@ order, plus the blend as a 64-bit number column.
 - The blend is marked as a model output, as the columns of a model step are:
   a later model step with an empty **Feature columns** leaves it out, and the
   prediction columns the node read keep their marks.
-- With rank average the blend is an order, not a probability or a time: 1 is
-  the row most likely to have the event soonest in its group.
+- With rank average the blend is an order, not a probability or a time: a
+  higher value means sooner, and 1 is reached only by a row that is alone at
+  the top of every column in its group.
+- With mean, a blend that is not a number (an infinite value against its
+  opposite) is written as no value.
 
 ## If something goes wrong
 
-**Prediction columns is empty**: name at least one column.
+**... is missing required parameter 'columns'**, **Prediction columns is
+empty**: name at least one column in **Prediction columns**.
+
+**... method 'x' is not supported**: **Combine by** is `rank_average` or
+`mean`.
 
 **Prediction columns: column 'x' is not in the table**, **is listed twice**,
 **is not numeric**: name each column once, as the input table spells it; a
@@ -93,8 +100,10 @@ prediction column must be a number column.
 only names that are also in **Prediction columns**.
 
 **Weights: 3 weights for 2 prediction columns**, **is not a number**, **is
-below 0**, **the weights sum to 0**: give one weight of 0 or more per
-prediction column, at least one above 0, or leave **Weights** empty.
+below 0**, **the weights sum to 0**, **are too large to add up**: give one
+weight of 0 or more per prediction column, at least one above 0, or leave
+**Weights** empty. Only the weights' shares count: `2, 1` and `200, 100`
+blend the same.
 
 **Rank inside each: column 'x' is not in the table**: name a column of the
 input table, or leave the field empty.

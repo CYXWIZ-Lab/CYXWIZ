@@ -119,7 +119,7 @@
   "combine_predictions_pandas.json": {
    "fixture_sha256": "9fdf3d90ef21afb7f72efb6d418a91c54af6e56dc1f0a30cfef0c533d9f3baf9",
    "generator": "reference/generate_combine_predictions_fixtures.py",
-   "generator_sha256": "84ff12671668be56433551e26778e1c2fe232adca51708cec4cc065a3337ab8f",
+   "generator_sha256": "aad1cde5abcd9ac04aaaeb32d913609929e8c1b74c49e11296cf0506a52ae3f9",
    "note": "pandas rank(pct=True), inside groups with groupby, and weighted means on 200 rows with ties, missing values and rows without a group; read by test_combine_predictions"
   },
   "conv1d_graph_pytorch.json": {

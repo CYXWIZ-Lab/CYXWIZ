@@ -18,7 +18,7 @@ and the group column is not read.
 Cases: rank average inside g with weights 3, 2, 1; one ranking of every row with equal weights; the mean
 with weights 3, 2, 1; rank average of two columns inside g with none turned round.
 
-Run (numpy and pandas, as pinned in requirements.txt):
+Run (pandas as pinned in requirements.txt; numpy comes with it):
   python generate_combine_predictions_fixtures.py
 then record it: python scripts/checks/check_oracle_fixtures.py <repo root> --update combine_predictions_pandas.json
 """

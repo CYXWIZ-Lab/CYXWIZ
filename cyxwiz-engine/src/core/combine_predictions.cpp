@@ -79,8 +79,8 @@ CombinePredictionsPlan PlanCombinePredictions(const std::map<std::string, std::s
                                               const std::string& input, const std::string& result) {
     CombinePredictionsPlan plan;
 
-    // Combine by.
-    std::string method = Trim(Parameter(parameters, "method", ""));
+    // Combine by (in any case, as the run's own check of the value reads it).
+    std::string method = Lower(Trim(Parameter(parameters, "method", "")));
     if (method.empty()) method = "rank_average";
     if (method != "rank_average" && method != "mean") {
         plan.error = "Combine by: unknown method '" + method + "' (rank_average or mean)";
@@ -145,6 +145,10 @@ CombinePredictionsPlan PlanCombinePredictions(const std::map<std::string, std::s
     for (const double weight : weights) weight_sum += weight;
     if (!(weight_sum > 0.0)) {
         plan.error = "Weights: the weights sum to 0; give at least one column a weight above 0";
+        return plan;
+    }
+    if (!std::isfinite(weight_sum)) {
+        plan.error = "Weights: the weights are too large to add up; only their shares count, so use smaller numbers";
         return plan;
     }
 
@@ -235,6 +239,9 @@ CombinePredictionsPlan PlanCombinePredictions(const std::map<std::string, std::s
         blend += (i == 0 ? "\n    " : "\n    + ") + WeightLiteral(weights[i] / weight_sum) + " * " + term;
     }
     if (group_column) blend = "CASE WHEN " + group_helper + " IS NULL THEN NULL ELSE" + blend + "\n  END";
+    // A mean can come out NaN (an infinite value against its opposite, or
+    // under a weight of 0): no value, as a NaN going in. Ranks are finite.
+    if (!ranks) blend = "CASE WHEN isnan(" + blend + ") THEN NULL ELSE" + blend + "\n  END";
 
     std::string excluded = row;
     if (group_column) excluded += ", " + group_helper;
