@@ -765,8 +765,8 @@ bool DaemonClient::Restart(std::string& error) {
 bool DaemonClient::SignIn(const std::string& jwt_token) {
     if (!connected_.load() || !stub_) return false;
 
-    grpc::ClientContext context;
-    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
+    grpc::ClientContext context;  // for another account it ends a talk with the central server first
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(30));
     SignInRequest request;
     request.set_jwt_token(jwt_token);
     SignInResponse response;
@@ -781,8 +781,7 @@ bool DaemonClient::SignIn(const std::string& jwt_token) {
 
 SetAllocationsResult DaemonClient::SetAllocations(
     const std::vector<DeviceAllocationInfo>& allocations,
-    const std::string& jwt_token,
-    bool connect_to_central) {
+    const std::string& jwt_token) {
 
     SetAllocationsResult result;
 
@@ -817,7 +816,6 @@ SetAllocationsResult DaemonClient::SetAllocations(
     }
 
     request.set_jwt_token(jwt_token);
-    request.set_connect_to_central(connect_to_central);
 
     SetAllocationsResponse response;
 
@@ -875,6 +873,7 @@ bool DaemonClient::SignOut() {
     SignOutResponse response;
     const auto status = stub_->stub->SignOut(&context, SignOutRequest(), &response);
     if (!status.ok()) spdlog::warn("The node did not sign out: {}", status.error_message());
+    if (!response.problem().empty()) spdlog::warn("{}", response.problem());
     return status.ok();
 }
 
@@ -886,8 +885,8 @@ DisconnectResult DaemonClient::DisconnectFromCentral() {
         return result;
     }
 
-    grpc::ClientContext context;
-    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
+    grpc::ClientContext context;  // it ends a talk with the central server first
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(30));
 
     DisconnectFromCentralRequest request;
     DisconnectFromCentralResponse response;

@@ -100,8 +100,9 @@ A machine that was off until its sign-in ran out behaves the same: it says
 "Signed out" after the start, and goes online when you sign in.
 
 A node that works for one account stays with it when somebody else signs in
-to the GUI. A node that waits for a sign-in goes offline under its old
-account when another one signs in. The central server keeps the machine with
+to the GUI. A node that waits for a sign-in, or that the central server
+refused, leaves its old account when another one signs in, and is not lent
+until that person presses **Apply**. The central server keeps the machine with
 the account that registered it first: **Apply** under another account ends with
 "This node is registered to another account". Sign in with the first account
 and press **Apply** to bring the node back.
@@ -113,6 +114,10 @@ network, and forgets the sign-in. What you chose to lend stays chosen, and
 counts again when you sign in and press **Apply**. Sign out while the node
 runs: a node that is stopped keeps its sign-in, and goes online with it at the
 next start.
+
+A job that trains on the machine goes on when you sign out, but the node can
+no longer tell the central server how it ended. Let it finish first, if you
+can.
 
 ## Where it is kept
 

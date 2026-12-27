@@ -113,10 +113,7 @@ core::NodeStatus DaemonServiceImpl::Status() const {
         if (facts.device.empty()) facts.device = cyxwiz::ExecutionDeviceSelectionBackendName(route->type);
         facts.device_verified = JobRouteVerified(*route);
     }
-    {
-        std::lock_guard<std::mutex> lock(problem_mutex_);
-        facts.devices_problem = devices_problem_;
-    }
+    if (memory_.Get().takes_part) facts.devices_problem = core::LentProblem();  // else nobody wants them lent
     facts.jobs = static_cast<int>(core::JobsOfThisNode().List(false).size());
     if (reserved_until_) facts.reserved_until = reserved_until_();
     return core::StatusOf(facts, static_cast<std::int64_t>(std::time(nullptr)));
@@ -127,14 +124,14 @@ grpc::Status DaemonServiceImpl::GetStatus(
     const GetStatusRequest* /*request*/,
     GetStatusResponse* response) {
 
-    response->set_node_id(node_id_);
+    response->set_node_id(node_client_ ? node_client_->GetNodeId() : node_id_);
     response->set_version(cyxwiz::GetVersionString());
 
     const auto link = node_client_ ? node_client_->Link().state : core::ServerLink::State::NotJoined;
     response->set_central_server_status(
         link == core::ServerLink::State::SignInNeeded     ? ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED
         : link == core::ServerLink::State::Connected      ? ConnectionStatus::CONNECTION_STATUS_CONNECTED
-        : node_client_ && node_client_->TakesPart()       ? ConnectionStatus::CONNECTION_STATUS_CONNECTING
+        : memory_.Get().takes_part                        ? ConnectionStatus::CONNECTION_STATUS_CONNECTING
                                                           : ConnectionStatus::CONNECTION_STATUS_DISCONNECTED);
 
     if (node_client_) response->set_central_server(node_client_->ServerAddress());
@@ -521,9 +518,12 @@ grpc::Status DaemonServiceImpl::SignIn(
 }
 
 grpc::Status DaemonServiceImpl::SignOut(grpc::ServerContext* /*context*/, const SignOutRequest* /*request*/,
-                                        SignOutResponse* /*response*/) {
+                                        SignOutResponse* response) {
     std::lock_guard<std::mutex> lock(account_mutex_);
-    if (node_client_) node_client_->SignOut();
+    if (node_client_ && !node_client_->SignOut()) {
+        response->set_problem("The node is signed out, but the sign-in is still in its file: the disk does not answer. "
+                              "The node goes on trying to remove it.");
+    }
     return grpc::Status::OK;
 }
 
@@ -577,8 +577,6 @@ std::string DaemonServiceImpl::Lend(const std::vector<core::ChosenDevice>& chose
         device.memory_total = device.vram_total_mb * kMegabyte;
         in_service.push_back(device);
     }
-    std::lock_guard<std::mutex> lock(problem_mutex_);
-    devices_problem_.clear();
     return {};
 }
 
@@ -587,24 +585,18 @@ void DaemonServiceImpl::GoOn() {
     const auto before = memory_.Get();
     if (before.devices.empty()) return;
     std::vector<DeviceAllocation> in_service;
-    const auto problem = Lend(before.devices, in_service);
-    if (!before.takes_part || !node_client_) return;
-    if (problem.empty()) {
+    if (const auto problem = Lend(before.devices, in_service); !problem.empty()) {
+        spdlog::error("This node cannot lend what it lent before: {}", problem);
+        core::SetLentProblem(problem);
+    } else if (before.takes_part && node_client_) {
         node_client_->OfferDevices(in_service);
-        return;
     }
-    spdlog::error("This node cannot lend what it lent before: {}", problem);
-    std::lock_guard<std::mutex> guard(problem_mutex_);
-    devices_problem_ = problem;
 }
 
 grpc::Status DaemonServiceImpl::SetAllocations(
     grpc::ServerContext* /*context*/,
     const SetAllocationsRequest* request,
     SetAllocationsResponse* response) {
-
-    spdlog::info("SetAllocations called with {} allocations, connect_to_central={}",
-                 request->allocations_size(), request->connect_to_central());
 
     std::lock_guard<std::mutex> lock(account_mutex_);
     const auto answer = [&] {
@@ -619,15 +611,14 @@ grpc::Status DaemonServiceImpl::SetAllocations(
         answer();
         return grpc::Status::OK;
     };
-    const bool connect = request->connect_to_central();
-    if (connect && !node_client_) return refuse("NodeClient not initialized");
+    if (!node_client_) return refuse("NodeClient not initialized");
 
     // The sign-in the owner has now, also for a node that takes part: its old
     // one may have run out.
-    if (connect && !request->jwt_token().empty() && !node_client_->SignIn(request->jwt_token())) {
+    if (!request->jwt_token().empty() && !node_client_->SignIn(request->jwt_token())) {
         return refuse("This node is registered to another account. Sign in with that account.");
     }
-    if (connect && !node_client_->HasAuthToken()) return refuse("Sign in before you lend this machine.");
+    if (!node_client_->HasAuthToken()) return refuse("Sign in before you lend this machine.");
 
     // It counts from here on, whether the central server can be reached or not
     std::vector<core::ChosenDevice> chosen;
@@ -640,11 +631,9 @@ grpc::Status DaemonServiceImpl::SetAllocations(
     if (const auto refusal = Lend(chosen, in_service); !refusal.empty()) return refuse(refusal);
     memory_.Change([&](core::NodeMemory& memory) { memory.devices = std::move(chosen); });
 
-    if (connect || (node_client_ && node_client_->TakesPart())) {
-        std::string refusal;
-        node_client_->TakePart(in_service, &refusal);
-        if (!refusal.empty()) return refuse("The central server refused this node: " + refusal);
-    }
+    std::string refusal;
+    node_client_->TakePart(in_service, &refusal);
+    if (!refusal.empty()) return refuse("The central server refused this node: " + refusal);
     response->set_success(true);
     answer();
     return grpc::Status::OK;
@@ -654,8 +643,6 @@ grpc::Status DaemonServiceImpl::DisconnectFromCentral(
     grpc::ServerContext* /*context*/,
     const DisconnectFromCentralRequest* /*request*/,
     DisconnectFromCentralResponse* response) {
-
-    spdlog::info("DisconnectFromCentral called");
 
     if (!node_client_) {
         response->set_success(true);  // Already disconnected

@@ -79,8 +79,9 @@ public:
 
     // The owner lends nothing any more. The sign-in stays.
     void Disconnect();
-    // Disconnect, and forget the sign-in
-    void SignOut();
+    // Disconnect, and forget the sign-in. False: the file with it cannot be
+    // written now; that is tried on.
+    bool SignOut();
 
     // Send single heartbeat
     bool SendHeartbeat();
@@ -114,8 +115,8 @@ public:
     void SetAuthToken(const std::string& token);
     // The owner signed in. A node that takes part goes on under the new sign-in
     // at once. When it belongs to another account, a node in service stays with
-    // its own; one that waits for a sign-in, or was refused, leaves its old
-    // account and is free to be offered anew.
+    // its own; else the node leaves its old account, and what that one wished:
+    // the new owner offers it anew.
     // False: the node kept the account it has.
     bool SignIn(const std::string& token);
     // The sign-in was refused or ran out: the node is offline until the owner
@@ -200,6 +201,7 @@ private:
     // In the memory file; with no lock held:
     void Keep();                 // id and sign-in
     void Wish(bool takes_part);  // what the owner said, and only then: a node that cannot lend now still has the wish
+    void TakeToken(const std::string& token);  // with token_mutex_ held
     void AddAuthMetadata(grpc::ClientContext& context);
     void SignInRefused(const std::string& token, const std::string& reason);
     // A refused sign-in stays the node's state until there is a new one: a

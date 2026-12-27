@@ -1162,7 +1162,7 @@ void MetricsCollector::CollectAllGPUMetrics(SystemMetrics& metrics) {
     metrics.gpus.clear();
 
     try {
-        spdlog::info("Enumerating GPUs via backend Device API...");
+        spdlog::debug("Enumerating GPUs via backend Device API...");
         auto devices = cyxwiz::Device::GetAvailableDevices();
 
         for (const auto& device_info : devices) {
@@ -1222,7 +1222,7 @@ void MetricsCollector::CollectAllGPUMetrics(SystemMetrics& metrics) {
         }
 
         metrics.gpu_count = static_cast<int>(metrics.gpus.size());
-        spdlog::info("GPU enumeration complete: {} GPU(s) found", metrics.gpu_count);
+        spdlog::debug("GPU enumeration complete: {} GPU(s) found", metrics.gpu_count);
     } catch (const std::exception& e) {
         spdlog::warn("Failed to enumerate GPUs via backend: {}", e.what());
         metrics.gpu_count = 0;

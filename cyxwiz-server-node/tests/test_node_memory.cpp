@@ -4,8 +4,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <mutex>
 #include <random>
 #include <thread>
 #include <vector>
@@ -22,6 +27,8 @@ struct TempDir {
         fs::remove_all(path, ec);
     }
 };
+
+constexpr std::chrono::seconds kLong{120};  // a busy disk
 
 NodeMemory Lending(const std::string& server) {
     NodeMemory memory;
@@ -42,8 +49,8 @@ TEST_CASE("The node remembers over a restart", "[node_memory]") {
         NodeMemoryFile file(path);
         CHECK(file.Load("https://one.example") == NodeMemory{"https://one.example", {}, {}, false, {}});
         CHECK_FALSE(fs::exists(path));  // nothing to remember yet
-        CHECK(file.Change([](NodeMemory& memory) { memory = Lending("https://one.example"); }));
-    }
+        file.Change([](NodeMemory& memory) { memory = Lending("https://one.example"); });
+    }  // written when the node ends, at the latest
     NodeMemoryFile file(path);
     CHECK(file.Load("https://one.example") == Lending("https://one.example"));
     CHECK(file.Get() == Lending("https://one.example"));
@@ -64,16 +71,30 @@ TEST_CASE("Another server gets a new node with the same choice of devices", "[no
     CHECK(memory.sign_in.empty());
     CHECK_FALSE(memory.takes_part);
     CHECK(memory.devices == Lending("").devices);
+
+    // The file changes when the node says so, not by reading it
+    const auto text = [&] {
+        std::ifstream in(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    CHECK(text().find("a token") != std::string::npos);
+    file.Save();
+    REQUIRE(file.Saved(kLong));
+    CHECK(text().find("a token") == std::string::npos);
+    CHECK(text().find("https://two.example") != std::string::npos);
+    CHECK(text().find("Graphics card") != std::string::npos);
 }
 
 TEST_CASE("The file is written when something changed, and only then", "[node_memory]") {
     TempDir dir;
     const auto path = dir.path / "node.json";
     NodeMemoryFile file(path);
-    CHECK(file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; }));
+    file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; });
+    REQUIRE(file.Saved(kLong));
     const auto written = fs::last_write_time(path);
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    CHECK(file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; }));
+    file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; });
+    CHECK(file.Saved(kLong));
     CHECK(fs::last_write_time(path) == written);
 }
 
@@ -86,7 +107,8 @@ TEST_CASE("A broken file starts the node anew instead of stopping it", "[node_me
         std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
         NodeMemoryFile file(path);
         CHECK(file.Load("https://one.example") == NodeMemory{"https://one.example", {}, {}, false, {}});
-        CHECK(file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; }));
+        file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; });
+        REQUIRE(file.Saved(kLong));
         CHECK(NodeMemoryFile(path).Load("https://one.example").sign_in == "a token");
     }
 }
@@ -97,22 +119,70 @@ TEST_CASE("A node without a place for its file still works", "[node_memory]") {
     std::ofstream(dir.path / "taken") << "a file, not a folder";
     NodeMemoryFile file(dir.path / "taken" / "node.json");
     file.Load("https://one.example");
-    CHECK_FALSE(file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; }));
+    file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; });
+    CHECK_FALSE(file.Saved(std::chrono::milliseconds(300)));
     CHECK(file.Get().sign_in == "a token");
 
     NodeMemoryFile none;
-    CHECK(none.Change([](NodeMemory& memory) { memory.sign_in = "a token"; }));
+    none.Change([](NodeMemory& memory) { memory.sign_in = "a token"; });
+    CHECK(none.Saved(std::chrono::milliseconds(0)));
     CHECK(none.Get().sign_in == "a token");
 }
 
 TEST_CASE("A device name that is no UTF-8 does not keep the rest from being saved", "[node_memory]") {
     TempDir dir;
     const auto path = dir.path / "node.json";
-    CHECK(NodeMemoryFile(path).Change([](NodeMemory& memory) {
+    NodeMemoryFile(path).Change([](NodeMemory& memory) {
         memory = Lending("https://one.example");
         memory.devices[0].name = "Card \xae";
-    }));
+    });
     CHECK(NodeMemoryFile(path).Load("https://one.example").sign_in == "a token");
+}
+
+TEST_CASE("A disk that stands still holds up nobody, and gets the newest state only", "[node_memory]") {
+    std::mutex mutex;
+    std::condition_variable moves;
+    bool stands = true;
+    std::vector<std::string> written;
+    NodeMemoryFile file("node.json", [&](const fs::path&, const std::string& text) {
+        std::unique_lock<std::mutex> lock(mutex);
+        moves.wait(lock, [&] { return !stands; });
+        written.push_back(text);
+        return std::string();
+    });
+    const auto began = std::chrono::steady_clock::now();
+    for (int i = 0; i < 50; ++i) file.Change([&](NodeMemory& memory) { memory.sign_in = "token " + std::to_string(i); });
+    CHECK(file.Get().sign_in == "token 49");
+    CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(2));
+    CHECK_FALSE(file.Saved(std::chrono::milliseconds(50)));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        stands = false;
+    }
+    moves.notify_all();
+    REQUIRE(file.Saved(std::chrono::seconds(10)));
+    std::lock_guard<std::mutex> lock(mutex);
+    CHECK(written.size() <= 2);  // the one it stood on, and the newest
+    CHECK(written.back().find("token 49") != std::string::npos);
+}
+
+TEST_CASE("A write that failed is done again with the next change, and at the end", "[node_memory]") {
+    std::atomic<int> tries{0};
+    std::string on_disk;
+    {
+        NodeMemoryFile file("node.json", [&](const fs::path&, const std::string& text) {
+            if (++tries <= 2) return std::string("the file is in use");
+            on_disk = text;
+            return std::string();
+        });
+        file.Change([](NodeMemory& memory) { memory.node_id = "one"; });
+        CHECK_FALSE(file.Saved(std::chrono::milliseconds(200)));
+        file.Change([](NodeMemory& memory) { memory.node_id = "two"; });
+        CHECK_FALSE(file.Saved(std::chrono::milliseconds(200)));
+        CHECK(tries == 2);  // and not in a tight loop
+    }
+    CHECK(tries == 3);
+    CHECK(on_disk.find("two") != std::string::npos);
 }
 
 TEST_CASE("Two threads change different things and both stay", "[node_memory]") {
@@ -125,6 +195,7 @@ TEST_CASE("Two threads change different things and both stay", "[node_memory]") 
     });
     for (int i = 0; i < 40; ++i) file.Change([&](NodeMemory& memory) { memory.node_id = "node " + std::to_string(i); });
     signs.join();
+    REQUIRE(file.Saved(kLong));
     const auto memory = NodeMemoryFile(path).Load("https://one.example");
     CHECK(memory.sign_in == "token 39");
     CHECK(memory.node_id == "node 39");

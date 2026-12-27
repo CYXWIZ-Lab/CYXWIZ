@@ -326,6 +326,9 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
         if (node_stops_) return refuse("This node is stopping.");
         if (cyxwiz::servernode::NodeInGroup().load()) return refuse(cyxwiz::servernode::kNodeInGroupRefusal);
         if (!limits.takes_jobs) return refuse(cyxwiz::servernode::kNodeTakesNoJobsRefusal);
+        if (const auto problem = cyxwiz::servernode::core::LentProblem(); !problem.empty()) {
+            return refuse("This node cannot train now: " + problem);
+        }
         if (config.job_id().size() > 128) return refuse("The job's id is longer than 128 characters.");
     }
 

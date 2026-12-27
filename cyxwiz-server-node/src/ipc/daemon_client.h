@@ -191,8 +191,7 @@ public:
     // Hand the owner's new sign-in to the node, so a running node goes on under it.
     bool SignIn(const std::string& jwt_token);
     SetAllocationsResult SetAllocations(const std::vector<DeviceAllocationInfo>& allocations,
-                                         const std::string& jwt_token,
-                                         bool connect_to_central);
+                                         const std::string& jwt_token);
     DisconnectResult DisconnectFromCentral();
 
     // Every device of the choice the node works with; empty: nothing chosen yet

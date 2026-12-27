@@ -66,7 +66,7 @@ private:
 
     // Helpers
     void RefreshDeviceList();
-    void LoadAllocations();
+    bool LoadAllocations();  // false: the node did not say
     void ApplyAllocations();
     void DisconnectFromCentral();
     std::string FormatMB(size_t mb) const;

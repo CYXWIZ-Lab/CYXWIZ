@@ -5,8 +5,12 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,6 +32,15 @@ using namespace cyxwiz::servernode;
 using core::JobPhase;
 
 namespace {
+
+struct TempDir {
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() / ("cyxwiz-daemon-service-" + std::to_string(std::random_device{}()));
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
 
 core::NodeJob Job(const std::string& id) {
     core::NodeJob job;
@@ -92,9 +105,9 @@ struct Daemon {
 struct Central final : cyxwiz::protocol::NodeService::Service {
     int port = 0;
     std::unique_ptr<grpc::Server> server;
-    Central() {
+    explicit Central(int at = 0) {
         grpc::ServerBuilder builder;
-        builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+        builder.AddListeningPort("127.0.0.1:" + std::to_string(at), grpc::InsecureServerCredentials(), &port);
         builder.RegisterService(this);
         server = builder.BuildAndStart();
     }
@@ -192,11 +205,11 @@ TEST_CASE("A node takes part also while its server is away", "[daemon_service]")
 
 namespace {
 
-std::string Token() {
+std::string Token(const std::string& owner = "ada") {
     static int serial = 0;
     const auto now = std::chrono::system_clock::now();
     return jwt::create<jwt::traits::nlohmann_json>()
-        .set_subject("ada")
+        .set_subject(owner)
         .set_id(std::to_string(++serial))
         .set_issued_at(now)
         .set_expires_at(now + std::chrono::hours(24))
@@ -222,15 +235,22 @@ std::vector<ipc::DeviceAllocationInfo> TheCard() {
 TEST_CASE("What the owner lends survives a restart, and so does the node's place", "[daemon_service]") {
     Checked machine(true);
     Central central;
-    core::NodeMemoryFile memory;
+    TempDir dir;
+    const auto file = dir.path / "node.json";
+    const auto token = Token();
+    const auto on_disk = [&] {
+        std::ifstream in(file, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
     {
+        core::NodeMemoryFile memory(file);
         Daemon daemon(central.Address(), memory);
         std::vector<ipc::DeviceAllocationInfo> lent;
         CHECK(daemon.client.GetAllocations(lent));
         CHECK(lent.empty());
-        CHECK(daemon.client.SetAllocations(TheCard(), "", true).message == "Sign in before you lend this machine.");
+        CHECK(daemon.client.SetAllocations(TheCard(), "").message == "Sign in before you lend this machine.");
         CHECK(memory.Get().devices.empty());
-        const auto applied = daemon.client.SetAllocations(TheCard(), Token(), true);
+        const auto applied = daemon.client.SetAllocations(TheCard(), token);
         INFO(applied.message);
         REQUIRE(applied.success);
         CHECK(applied.connected_to_central);
@@ -238,7 +258,9 @@ TEST_CASE("What the owner lends survives a restart, and so does the node's place
         core::SetLentPaths({});
     }
     REQUIRE(central.registered == 1);
+    CHECK(on_disk().find(token) != std::string::npos);
 
+    core::NodeMemoryFile memory(file);
     Daemon daemon(central.Address(), memory);
     ipc::DaemonStatus status;
     daemon.service.GoOn();
@@ -261,26 +283,36 @@ TEST_CASE("What the owner lends survives a restart, and so does the node's place
     CHECK(lent[1].cpu_cores_allocation == 6);
 
     // The sign-in is the node's now: the next choice comes without one
-    CHECK(daemon.client.SetAllocations(TheCard(), "", true).success);
+    CHECK(daemon.client.SetAllocations(TheCard(), "").success);
     CHECK(daemon.client.SignOut());
     REQUIRE(daemon.client.GetStatus(status));
     CHECK(status.node.state == core::NodeState::SignedOut);
     CHECK_FALSE(status.takes_part);
     CHECK(memory.Get().sign_in.empty());
     CHECK(memory.Get().devices.size() == 2);  // still chosen for the next sign-in
+    CHECK(on_disk().find(token) == std::string::npos);
+    CHECK(on_disk().find("Card") != std::string::npos);
 }
 
 TEST_CASE("A choice made while the server is away counts when it is back", "[daemon_service]") {
     Checked machine(true);
+    int port = 0;
+    { port = Central().port; }
     core::NodeMemoryFile memory;
-    Daemon daemon("127.0.0.1:1", memory);
-    const auto applied = daemon.client.SetAllocations(TheCard(), Token(), true);
+    Daemon daemon("127.0.0.1:" + std::to_string(port), memory);
+    const auto applied = daemon.client.SetAllocations(TheCard(), Token());
     CHECK(applied.success);
     CHECK_FALSE(applied.connected_to_central);
     ipc::DaemonStatus status;
     REQUIRE(daemon.client.GetStatus(status));
     CHECK(status.takes_part);
     CHECK(memory.Get().takes_part);
+
+    Central central(port);
+    REQUIRE(central.server);
+    daemon.server.StartHeartbeat(1);
+    CHECK(Within(std::chrono::seconds(20), [&] { return daemon.client.GetStatus(status) && status.connected_to_central; }));
+    CHECK(central.registered == 1);
 }
 
 TEST_CASE("The server's no reaches the owner", "[daemon_service]") {
@@ -289,7 +321,7 @@ TEST_CASE("The server's no reaches the owner", "[daemon_service]") {
     central.refuses = "This node is registered to another account";
     core::NodeMemoryFile memory;
     Daemon daemon(central.Address(), memory);
-    const auto applied = daemon.client.SetAllocations(TheCard(), Token(), true);
+    const auto applied = daemon.client.SetAllocations(TheCard(), Token());
     CHECK_FALSE(applied.success);
     CHECK(applied.message == "The central server refused this node: This node is registered to another account");
 }
@@ -300,7 +332,7 @@ TEST_CASE("A device that no longer passes its check keeps the node from going on
     {
         Checked machine(true);
         Daemon daemon(central.Address(), memory);
-        REQUIRE(daemon.client.SetAllocations(TheCard(), Token(), true).success);
+        REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
     }
     {
         Checked machine(false);  // a new driver, say
@@ -317,12 +349,42 @@ TEST_CASE("A device that no longer passes its check keeps the node from going on
         REQUIRE(daemon.client.SignIn(newer));
         CHECK(memory.Get().sign_in == newer);
         CHECK(memory.Get().takes_part);  // its owner never took it out
+        CHECK_FALSE(core::LentProblem().empty());  // and no job gets in
+        REQUIRE(daemon.client.GetStatus(status));
+        CHECK(status.takes_part);  // so that the window offers to take it out
     }
     Checked machine(true);  // checked again: it goes on by itself
     Daemon daemon(central.Address(), memory);
     daemon.service.GoOn();
     daemon.server.StartHeartbeat(1);
     CHECK(Within(std::chrono::seconds(10), [&] { return central.registered == 2; }));
+}
+
+TEST_CASE("What one account lent is not offered for the next one", "[daemon_service]") {
+    Central central;
+    core::NodeMemoryFile memory;
+    {
+        Checked machine(true);
+        Daemon daemon(central.Address(), memory);
+        REQUIRE(daemon.client.SetAllocations(TheCard(), Token("ada")).success);
+    }
+    const int ada = central.registered;
+    {
+        Checked machine(false);
+        Daemon daemon(central.Address(), memory);
+        daemon.service.GoOn();  // it cannot lend, so ada's node is not in service
+        REQUIRE(daemon.client.SignIn(Token("bob")));
+        CHECK_FALSE(memory.Get().takes_part);
+        ipc::DaemonStatus status;
+        REQUIRE(daemon.client.GetStatus(status));
+        CHECK_FALSE(status.takes_part);
+    }
+    Checked machine(true);
+    Daemon daemon(central.Address(), memory);
+    daemon.service.GoOn();
+    daemon.server.StartHeartbeat(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    CHECK(central.registered == ada);  // bob never lent anything
 }
 
 TEST_CASE("The window reads the node's jobs", "[daemon_service]") {

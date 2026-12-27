@@ -49,18 +49,21 @@ AllocationPanel::AllocationPanel() : ServerPanel("Allocation") {
 void AllocationPanel::Update() {
     // Again when a node answers: it may be another one than before, and what it
     // lends is its own to say. Not over a choice the owner is making.
+    const auto now = std::chrono::steady_clock::now();
     const bool node_answers = IsDaemonConnected();
-    if (!devices_initialized_ || (node_answers && !node_answered_ && !allocations_dirty_)) {
+    if (!node_answers) node_answered_ = false;
+    if (!devices_initialized_ ||
+        (node_answers && !node_answered_ && !allocations_dirty_ && now - last_refresh_ > std::chrono::seconds(2))) {
+        last_refresh_ = now;
         RefreshDeviceList();
-        LoadAllocations();
+        // Asked again when it did not say: Apply on an empty page would replace the node's choice
+        node_answered_ = LoadAllocations();
         devices_initialized_ = true;
     }
-    node_answered_ = node_answers;
 
     FinishCentralCallIfDone();
 
     // Rate-limit daemon status checks to avoid excessive polling
-    auto now = std::chrono::steady_clock::now();
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_check_).count();
 
     // Only check daemon status every kStatusCheckIntervalMs (not every frame)
@@ -604,9 +607,9 @@ std::string AllocationPanel::FormatMB(size_t mb) const {
 }
 
 // The choice the node works with, also from before a restart
-void AllocationPanel::LoadAllocations() {
+bool AllocationPanel::LoadAllocations() {
     std::vector<ipc::DeviceAllocationInfo> chosen;
-    if (!IsDaemonConnected() || !GetDaemonClient() || !GetDaemonClient()->GetAllocations(chosen)) return;
+    if (!IsDaemonConnected() || !GetDaemonClient() || !GetDaemonClient()->GetAllocations(chosen)) return false;
     for (const auto& device : chosen) {
         const bool gpu = device.device_type == ipc::AllocDeviceType::Gpu;
         const auto same = [&](const ResourceAllocation& alloc) {
@@ -627,6 +630,7 @@ void AllocationPanel::LoadAllocations() {
             found->cores_allocated = std::min(device.cpu_cores_allocation, found->cores_total - found->cores_reserved);
         }
     }
+    return true;
 }
 
 void AllocationPanel::ApplyAllocations() {
@@ -673,7 +677,7 @@ void AllocationPanel::ApplyAllocations() {
         [daemon, ipc_allocations = std::move(ipc_allocations), jwt_token = std::move(jwt_token)]() {
             CentralCallOutcome outcome;
             outcome.kind = CentralCallOutcome::Kind::Apply;
-            auto result = daemon->SetAllocations(ipc_allocations, jwt_token, true);
+            auto result = daemon->SetAllocations(ipc_allocations, jwt_token);
             outcome.success = result.success;
             outcome.connected = result.connected_to_central;
             outcome.node_id = result.node_id;
@@ -760,7 +764,7 @@ void AllocationPanel::FinishCentralCallIfDone() {
         connection_failed_ = false;
         is_connected_to_central_ = true;
     } else if (outcome.kind == Kind::Apply && outcome.success) {
-        status_message_ = "Saved. The server does not answer now; the node goes online by itself when it does.";
+        status_message_ = "Saved. The node is not online yet; it goes online by itself.";
         show_retry_button_ = false;
         connection_failed_ = false;
     } else {

@@ -495,6 +495,23 @@ TEST_CASE("A server that says no is not asked every few seconds", "[sign_in]") {
     CHECK(Within(std::chrono::seconds(5), [&] { return central.service.registrations == 2; }));
 }
 
+TEST_CASE("A sign-in the server refuses is not sent every few seconds", "[sign_in]") {
+    RunningCentral central;
+    central.service.Accept("nothing");
+    NodeClient node(central.Address(), "node-1");
+    node.SetAuthApiUrl("http://127.0.0.1:1/api");
+    node.SetAuthToken(Token("ada"));
+    node.OfferDevices({Card()});
+    node.StartHeartbeat(1);
+    REQUIRE(Within(std::chrono::seconds(5), [&] { return central.service.refused == 1; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    CHECK(central.service.refused == 1);
+    const auto fresh = Token("ada");
+    central.service.Accept(fresh);
+    REQUIRE(node.SignIn(fresh));  // at once, not at the end of that minute
+    CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
+}
+
 TEST_CASE("Signing out takes the node out and forgets the sign-in", "[sign_in]") {
     using Link = core::ServerLink::State;
     RunningCentral central;
@@ -509,7 +526,7 @@ TEST_CASE("Signing out takes the node out and forgets the sign-in", "[sign_in]")
     node.StartHeartbeat(1);
     REQUIRE(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
 
-    node.SignOut();
+    CHECK(node.SignOut());
     const int before = central.service.accepted + central.service.refused;
     CHECK_FALSE(node.HasAuthToken());
     CHECK_FALSE(node.TakesPart());
@@ -585,6 +602,11 @@ TEST_CASE("A node in a training group is not offered meanwhile", "[sign_in]") {
         node.StartHeartbeat(1);
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         CHECK(central.service.registrations == 0);
+        std::string refusal;
+        CHECK_FALSE(node.TakePart({Card()}, &refusal));  // its owner applies again meanwhile
+        CHECK(refusal.empty());
+        CHECK(central.service.registrations == 0);
+        CHECK(node.TakesPart());
     }
     CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
 }

@@ -55,8 +55,9 @@ public:
     // How the node is doing now
     core::NodeStatus Status() const;
 
-    // After a start: lends what was lent before it, and goes online when the node
-    // took part then.
+    // After a start and before any port opens, so that no job gets in on another
+    // device: lends what was lent before, and offers it when the node took part
+    // then. NodeClient::StartHeartbeat brings it online.
     void GoOn();
 
     // Start the gRPC server
@@ -165,9 +166,6 @@ private:
 
     // One at a time: signing in, registering and leaving the central server.
     std::mutex account_mutex_;
-
-    std::string devices_problem_;  // why GoOn could not lend; problem_mutex_
-    mutable std::mutex problem_mutex_;
 };
 
 } // namespace ipc

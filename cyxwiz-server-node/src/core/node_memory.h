@@ -3,11 +3,16 @@
 // the window and the commands ask the node.
 #pragma once
 
+#include "core/secret_file.h"
+
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace cyxwiz::servernode::core {
@@ -37,21 +42,38 @@ struct NodeMemory {
 class NodeMemoryFile {
 public:
     // An empty path remembers for this run only (a system without a profile).
-    explicit NodeMemoryFile(std::filesystem::path path = {}) : path_(std::move(path)) {}
+    // `write` returns what went wrong; tests put in a disk of their own.
+    using Writer = std::function<std::string(const std::filesystem::path&, const std::string&)>;
+    explicit NodeMemoryFile(std::filesystem::path path = {}, Writer write = WriteSecretFileToDisk)
+        : path_(std::move(path)), write_(std::move(write)) {}
+    ~NodeMemoryFile();  // writes what is not written yet
 
     // Reads the file. What another server gave the node is of no use to
-    // `server`: only the choice of devices is kept then.
+    // `server`: only the choice of devices is kept then, in the file after Save().
     NodeMemory Load(const std::string& server);
+    // Load alone writes nothing: a second node started by mistake must not
+    // change the first one's file.
+    void Save();
 
     NodeMemory Get() const;
-    // Changes what is remembered, and writes the file when that is news. False:
-    // it could not be written; the change counts for this run.
-    bool Change(const std::function<void(NodeMemory&)>& change);
+    // Changes what is remembered. When that is news, a thread of its own writes
+    // the file: a disk can take a minute, and the heartbeats must not wait for it.
+    void Change(const std::function<void(NodeMemory&)>& change);
+    // Waits until the file holds what is remembered. False: not within `limit`.
+    bool Saved(std::chrono::milliseconds limit) const;
 
 private:
+    void Write();
+
     std::filesystem::path path_;
+    Writer write_;
     mutable std::mutex mutex_;
+    mutable std::condition_variable news_;
     NodeMemory memory_;
+    std::uint64_t changes_ = 0;
+    std::uint64_t written_ = 0;  // the change the file holds
+    bool over_ = false;
+    std::thread writer_;
 };
 
 }  // namespace cyxwiz::servernode::core

@@ -350,7 +350,9 @@ message SignInResponse {
 // stays chosen.
 message SignOutRequest {}
 
-message SignOutResponse {}
+message SignOutResponse {
+    string problem = 1;  // signed out, but its file still holds the sign-in; empty: it is gone
+}
 
 // Every device of the last SetAllocations the node took, also from before a
 // restart. Empty: nothing was chosen yet.
@@ -360,19 +362,19 @@ message GetAllocationsResponse {
     repeated DeviceAllocation allocations = 1;
 }
 
-// What the owner lends. The node keeps it over a restart. With
-// connect_to_central it takes part from then on, until DisconnectFromCentral:
-// it registers by itself whenever the central server has to know it anew.
+// What the owner lends to others from now on, until DisconnectFromCentral. The
+// node keeps it over a restart, and registers by itself whenever the central
+// server has to know it anew.
 message SetAllocationsRequest {
+    reserved 3;
     repeated DeviceAllocation allocations = 1;
     string jwt_token = 2;             // The owner's sign-in; empty: the one the node has
-    bool connect_to_central = 3;      // Lend them to others now
 }
 
 message SetAllocationsResponse {
     bool success = 1;
     string error_message = 2;
-    bool connected_to_central = 3;    // False with success: the server is away; the node goes online when it answers
+    bool connected_to_central = 3;    // False with success: not yet (the server is away, or a training group has the device); it goes online by itself
     string node_id = 4;               // Assigned node ID from Central Server
 }
 

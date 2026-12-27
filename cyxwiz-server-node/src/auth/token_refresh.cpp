@@ -21,8 +21,9 @@ std::optional<std::string> RefreshTokenWithApi(const std::string& api_base_url, 
     try {
         httplib::Client client(scheme + "://" + server);
         cyxwiz::protocol::TrustServer(client);
-        client.set_connection_timeout(10);
-        client.set_read_timeout(30);
+        // The heartbeat waits for this one, and the central server gives a node 30 seconds
+        client.set_connection_timeout(5);
+        client.set_read_timeout(10);
         const httplib::Headers headers = {{"Authorization", "Bearer " + token}};
         auto res = client.Post(base_path + "/auth/refresh", headers, "", "application/json");
         if (!res) {

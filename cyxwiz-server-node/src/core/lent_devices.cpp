@@ -66,6 +66,7 @@ std::vector<int> CardsOf(const std::vector<const Record*>& paths, const std::vec
 
 std::mutex g_mutex;
 std::optional<std::vector<LentPath>> g_paths;
+std::string g_problem;
 std::vector<NodeDeviceMemory> g_memory;
 
 }  // namespace
@@ -162,6 +163,7 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
 
 void SetLentPaths(std::vector<LentPath> paths) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_problem.clear();
     if (paths.empty()) {
         g_paths.reset();
     } else {
@@ -172,6 +174,16 @@ void SetLentPaths(std::vector<LentPath> paths) {
 std::optional<std::vector<LentPath>> GetLentPaths() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_paths;
+}
+
+void SetLentProblem(std::string problem) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_problem = std::move(problem);
+}
+
+std::string LentProblem() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_problem;
 }
 
 void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices) {

@@ -2,6 +2,7 @@
 // GUI/TUI client that connects to the daemon via gRPC IPC
 // (Windows: CMake defines NOMINMAX and WIN32_LEAN_AND_MEAN for this target.)
 
+#include <cyxwiz/engine.h>
 #include <spdlog/sinks/null_sink.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/spdlog.h>
@@ -102,7 +103,9 @@ void LogToFile() {
             // Without a file nothing is kept; the screen matters more
         }
     }
-    spdlog::set_default_logger(std::make_shared<spdlog::logger>("terminal", std::move(sink)));
+    const auto logger = std::make_shared<spdlog::logger>("terminal", std::move(sink));
+    spdlog::set_default_logger(logger);
+    cyxwiz::UseHostLogger(logger);  // the compute library's lines too
 }
 #endif
 
@@ -127,6 +130,10 @@ int main(int argc, char** argv) {
     const char* mode_name = (config.mode == InterfaceMode::GUI) ? "GUI" : "TUI";
     spdlog::info("Interface mode: {}", mode_name);
     spdlog::info("Daemon address: {}", config.daemon_address);
+
+#ifdef CYXWIZ_HAS_TUI
+    if (config.mode == InterfaceMode::TUI) LogToFile();  // the screen is the terminal version's from here on
+#endif
 
     // Initialize BackendManager for standalone/single-process mode
     // This enables metrics collection even when daemon is not connected
@@ -157,7 +164,6 @@ int main(int argc, char** argv) {
 #ifdef CYXWIZ_HAS_TUI
         case InterfaceMode::TUI: {
             spdlog::info("Starting TUI...");
-            LogToFile();  // the screen is the application's now
             cyxwiz::servernode::tui::TUIApplication app(daemon_client);
             app.Run();
             break;

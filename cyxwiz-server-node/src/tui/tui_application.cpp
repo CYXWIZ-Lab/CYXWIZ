@@ -120,7 +120,7 @@ void TUIApplication::NodeLoop() {
     if (daemon_client_) daemon_client_->Connect(daemon_address_);
     std::unique_lock<std::mutex> lock(mutex_);
     while (running_) {
-        while (!asked_.empty()) {
+        while (running_ && !asked_.empty()) {
             const auto task = std::move(asked_.front());
             asked_.pop_front();
             lock.unlock();
@@ -230,7 +230,7 @@ void TUIApplication::TestConnection() {
 }
 
 void TUIApplication::ClearLogs() {
-    cleared_at_ = static_cast<std::int64_t>(std::time(nullptr));
+    if (!shown_.logs.empty()) cleared_at_ = shown_.logs.back().at;  // by the node's clock
     shown_.logs.clear();
     status_message_ = "Logs cleared";
 }
@@ -758,7 +758,7 @@ Component TUIApplication::CreateLogsView() {
 // ============================================================================
 
 bool TUIApplication::HandleGlobalInput(Event event) {
-    if (event == Event::Custom) return false;  // new data, not a key
+    if (event == Event::Custom || event.is_mouse()) return false;  // new data or the mouse, not a key
 
     // Clear messages on any input
     if (!status_message_.empty() || !error_message_.empty()) {

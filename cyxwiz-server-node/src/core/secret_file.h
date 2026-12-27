@@ -20,8 +20,13 @@ SecretFileResult ReadSecretFile(const std::filesystem::path& path);
 
 // Writes `text` to `path` for its owner only: mode 600 outside Windows; there
 // the rights of the folder count, and the profile's are the owner's. It goes to
-// a second file first, which then takes the place of the old one, so a crash or
-// a power cut leaves a whole file. Returns why it failed; empty: it is written.
-std::string WriteSecretFile(const std::filesystem::path& path, const std::string& text);
+// a second file first, which then takes the place of the old one, so a crash
+// leaves a whole file. `to_disk` waits until the disk has it, so a power cut does
+// too; a busy disk can take a minute over that, so not on a thread others wait for.
+// Returns why it failed; empty: it is written.
+std::string WriteSecretFile(const std::filesystem::path& path, const std::string& text, bool to_disk = false);
+inline std::string WriteSecretFileToDisk(const std::filesystem::path& path, const std::string& text) {
+    return WriteSecretFile(path, text, true);
+}
 
 }  // namespace cyxwiz::servernode::core

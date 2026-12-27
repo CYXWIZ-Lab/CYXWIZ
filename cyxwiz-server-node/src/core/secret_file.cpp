@@ -49,7 +49,7 @@ SecretFileResult ReadSecretFile(const std::filesystem::path& path) {
     return result;
 }
 
-std::string WriteSecretFile(const std::filesystem::path& path, const std::string& text) {
+std::string WriteSecretFile(const std::filesystem::path& path, const std::string& text, bool to_disk) {
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
     if (ec) return ec.message();
@@ -61,10 +61,11 @@ std::string WriteSecretFile(const std::filesystem::path& path, const std::string
     if (file == INVALID_HANDLE_VALUE) return failed();
     DWORD written = 0;
     const bool whole = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
-                       written == text.size() && FlushFileBuffers(file);
+                       written == text.size() && (!to_disk || FlushFileBuffers(file));
     std::string error = whole ? "" : failed();
     CloseHandle(file);
-    if (whole && !MoveFileExW(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    const DWORD how = MOVEFILE_REPLACE_EXISTING | (to_disk ? MOVEFILE_WRITE_THROUGH : 0);
+    if (whole && !MoveFileExW(fresh.c_str(), path.c_str(), how)) {
         error = failed();
     }
 #else
@@ -81,7 +82,7 @@ std::string WriteSecretFile(const std::filesystem::path& path, const std::string
             error = failed();
         }
     }
-    if (error.empty() && fsync(file) != 0) error = failed();
+    if (to_disk && error.empty() && fsync(file) != 0) error = failed();
     if (close(file) != 0 && error.empty()) error = failed();
     if (error.empty() && rename(fresh.c_str(), path.c_str()) != 0) error = failed();
 #endif

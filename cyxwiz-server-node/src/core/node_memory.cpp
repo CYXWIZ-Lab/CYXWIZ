@@ -1,7 +1,5 @@
 #include "core/node_memory.h"
 
-#include "core/secret_file.h"
-
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
@@ -70,9 +68,19 @@ NodeMemory NodeMemoryFile::Load(const std::string& server) {
         if (!memory_.node_id.empty() || !memory_.sign_in.empty()) {
             spdlog::info("This node belonged to {}; it starts anew at {}", memory_.server, server);
         }
+        if (!memory_.server.empty()) ++changes_;
         memory_ = {server, {}, {}, false, std::move(memory_.devices)};
     }
     return memory_;
+}
+
+void NodeMemoryFile::Save() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (path_.empty() || written_ == changes_) return;
+        if (!writer_.joinable()) writer_ = std::thread(&NodeMemoryFile::Write, this);
+    }
+    news_.notify_all();
 }
 
 NodeMemory NodeMemoryFile::Get() const {
@@ -80,19 +88,61 @@ NodeMemory NodeMemoryFile::Get() const {
     return memory_;
 }
 
-bool NodeMemoryFile::Change(const std::function<void(NodeMemory&)>& change) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto before = memory_;
-    change(memory_);
-    if (path_.empty() || memory_ == before) return true;
-    // A name that is no UTF-8 must not keep the rest from being saved
-    const auto text = ToJson(memory_).dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
-    const auto error = WriteSecretFile(path_, text);
-    if (!error.empty()) {
-        spdlog::error("{}: {}. After a restart the node needs your sign-in and your choice of devices again.",
-                      path_.string(), error);
+void NodeMemoryFile::Change(const std::function<void(NodeMemory&)>& change) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto before = memory_;
+        change(memory_);
+        if (path_.empty() || memory_ == before) return;
+        ++changes_;
     }
-    return error.empty();
+    Save();
+}
+
+bool NodeMemoryFile::Saved(std::chrono::milliseconds limit) const {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return news_.wait_for(lock, limit, [this] { return written_ == changes_; });
+}
+
+NodeMemoryFile::~NodeMemoryFile() {
+    // A slow disk can hold up the end of the program: then say why
+    if (writer_.joinable() && !Saved(std::chrono::seconds(2))) {
+        spdlog::info("Waiting for the disk to take what this node remembers ({})", path_.string());
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        over_ = true;
+    }
+    news_.notify_all();
+    if (writer_.joinable()) writer_.join();
+}
+
+void NodeMemoryFile::Write() {
+    std::string said;
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (true) {
+        news_.wait(lock, [this] { return over_ || written_ != changes_; });
+        if (written_ == changes_) return;
+        const auto newest = memory_;
+        const auto change = changes_;
+        lock.unlock();
+        // A name that is no UTF-8 must not keep the rest from being saved
+        const auto error = write_(path_, ToJson(newest).dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
+        if (!error.empty() && error != said) {
+            spdlog::error("{}: {}. Until it can be written, the node needs your sign-in and your choice of devices again "
+                          "after a restart.", path_.string(), error);
+        }
+        said = error;
+        lock.lock();
+        if (error.empty()) {
+            written_ = change;
+            news_.notify_all();
+        } else if (over_) {
+            return;
+        } else {
+            news_.wait_for(lock, std::chrono::seconds(60), [&] { return over_ || changes_ != change; });
+        }
+    }
 }
 
 }  // namespace cyxwiz::servernode::core

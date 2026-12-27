@@ -416,15 +416,19 @@ NodeClient::~NodeClient() {
 void NodeClient::SetAuthToken(const std::string& token) {
     {
         std::lock_guard<std::mutex> lock(token_mutex_);
-        auth_token_ = token;
-        needs_sign_in_ = false;
-        refresh_after_ = 0;
-        if (Link().state == core::ServerLink::State::SignInNeeded) {
-            StoreLink(takes_part_ ? core::ServerLink::State::NotAnswering : core::ServerLink::State::NotJoined);
-        }
+        TakeToken(token);
     }
     Keep();
     BeatNow();
+}
+
+void NodeClient::TakeToken(const std::string& token) {
+    auth_token_ = token;
+    needs_sign_in_ = false;
+    refresh_after_ = 0;
+    if (Link().state == core::ServerLink::State::SignInNeeded) {
+        StoreLink(takes_part_ ? core::ServerLink::State::NotAnswering : core::ServerLink::State::NotJoined);
+    }
 }
 
 void NodeClient::RememberIn(core::NodeMemoryFile& memory) {
@@ -489,7 +493,7 @@ bool NodeClient::TakePart(const std::vector<DeviceAllocation>& allocations, std:
         devices_ = allocations;
         must_register_ = true;
         takes_part_ = true;
-        registered = Register(refusal);
+        registered = !NodeInGroup() && Register(refusal);  // in a group the loop does it afterwards
     }
     Keep();
     Wish(true);
@@ -636,7 +640,7 @@ void NodeClient::StopHeartbeat() {
 }
 
 void NodeClient::Disconnect() {
-    takes_part_ = false;  // a round that has not started yet does not
+    const bool took_part = takes_part_.exchange(false);  // a round that has not started yet does not
     {
         std::lock_guard<std::mutex> round(round_mutex_);
         is_registered_ = false;
@@ -645,10 +649,10 @@ void NodeClient::Disconnect() {
         SetLink(core::ServerLink::State::NotJoined);
     }
     Wish(false);
-    spdlog::info("This node takes no part any more");
+    if (took_part) spdlog::info("This node takes no part any more");
 }
 
-void NodeClient::SignOut() {
+bool NodeClient::SignOut() {
     Disconnect();
     {
         std::lock_guard<std::mutex> lock(token_mutex_);
@@ -658,6 +662,7 @@ void NodeClient::SignOut() {
     }
     Keep();
     spdlog::info("Signed out");
+    return !memory_ || memory_->Saved(std::chrono::seconds(3));
 }
 
 bool NodeClient::SendHeartbeat() {
@@ -736,13 +741,15 @@ bool NodeClient::SignIn(const std::string& token) {
     if (cyxwiz::JwtSubject(token) == cyxwiz::JwtSubject(current)) {
         // The app keeps its own copy; the one this node renewed may last longer.
         if (!NeedsSignIn() && cyxwiz::JwtExpiry(token) < cyxwiz::JwtExpiry(current)) return true;
-    } else if (takes_part_) {
-        if (!NeedsSignIn() && Link().state != core::ServerLink::State::Refused) {
-            spdlog::warn("Another account signed in; this node stays with the account it is registered under");
-            return false;
+    } else {
+        if (takes_part_) {
+            if (!NeedsSignIn() && Link().state != core::ServerLink::State::Refused) {
+                spdlog::warn("Another account signed in; this node stays with the account it is registered under");
+                return false;
+            }
+            spdlog::info("Another account signed in; the node leaves the account it could not work for");
         }
-        spdlog::info("Another account signed in; the node leaves the account it could not work for");
-        Disconnect();
+        Disconnect();  // also when only the file says that it took part
     }
     SetAuthToken(token);
     spdlog::info("Signed in{}", takes_part_ ? "; the node goes online" : "");
@@ -782,9 +789,7 @@ bool NodeClient::RefreshAuthTokenIfDue() {
         {
             std::lock_guard<std::mutex> lock(token_mutex_);
             if (auth_token_ != token) return true;  // the owner signed in meanwhile
-            auth_token_ = *fresh;
-            needs_sign_in_ = false;
-            refresh_after_ = 0;
+            TakeToken(*fresh);
         }
         Keep();
         spdlog::info("Sign-in token refreshed ({} min were left)", left / 60);
@@ -830,8 +835,8 @@ void NodeClient::HeartbeatLoop() {
             online = true;
             said.Over();
         } else {
-            // Its owner took it out: that is no lost connection
-            if (online && takes_part_ && connection_lost_callback_) connection_lost_callback_();
+            // Its owner took it out, or a group has it: that is no lost connection
+            if (online && takes_part_ && !NodeInGroup() && connection_lost_callback_) connection_lost_callback_();
             online = false;
             const auto link = this->Link();
             const auto now = static_cast<std::int64_t>(std::time(nullptr));
@@ -841,7 +846,9 @@ void NodeClient::HeartbeatLoop() {
             } else if (link.state == Link::Refused) {
                 if (said.Say(link.reason, now)) spdlog::error("{} refused this node: {}", server, link.reason);
                 pause = std::max(interval, kAfterRefusal);
-            }  // SignInRefused has said the third case
+            } else if (link.state == Link::SignInNeeded) {  // SignInRefused has said it; a new sign-in wakes this
+                pause = std::max(interval, kAfterRefusal);
+            }
         }
 
         std::unique_lock<std::mutex> lock(heartbeat_due_mutex_);

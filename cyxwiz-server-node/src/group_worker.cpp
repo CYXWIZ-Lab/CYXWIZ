@@ -714,6 +714,7 @@ GroupWorker::~GroupWorker() { Stop(); }
 void GroupWorker::Start() {
     if (thread_.joinable()) return;
     stop_.store(false);
+    NodeInGroup().store(true);  // before anything else can offer the device; Run gives it back
     thread_ = std::thread([this] { Run(); });
 }
 
@@ -731,7 +732,6 @@ void GroupWorker::Run() {
     spdlog::info("Group worker: joining the group at {}", options_.coordinator_address);
     // The device is the group's from here to the end of Run.
     struct InGroup {
-        InGroup() { NodeInGroup().store(true); }
         ~InGroup() { NodeInGroup().store(false); }
     } in_group_guard;
     Session session(*this);

@@ -12,8 +12,8 @@ class MetricsCollector;
 class ConfigManager;
 
 struct NodeConfig {
-    // Node identity. The central server gives the id; it is kept in
-    // node_registration.json, not in the settings file.
+    // Node identity. The central server gives the id; the node keeps it in its
+    // own file (node_memory.h), not in the settings file.
     std::string node_id;
     std::string node_name;  // empty: "CyxWiz-Node-" and the start of the id
     std::string region;     // empty: listed as "unknown"

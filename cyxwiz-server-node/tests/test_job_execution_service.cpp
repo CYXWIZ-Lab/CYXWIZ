@@ -1377,6 +1377,11 @@ TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][
     CHECK(update.error().recoverable());
 
     cyxwiz::servernode::SetJobLimits(true, 2);
+    core::SetLentProblem("The card has not passed its check.");
+    REQUIRE(send_next());
+    REQUIRE(end_of("next_job_2"));
+    REQUIRE(update.has_error());
+    CHECK(update.error().error_message() == "This node cannot train now: The card has not passed its check.");
     const auto route = cyxwiz::servernode::NodeJobRoute();
     REQUIRE(route);
     core::SetNodeDeviceMemory({{route->type, route->device_id, 8ull * 1024 * 1024 * 1024}});

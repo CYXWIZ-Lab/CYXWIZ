@@ -720,6 +720,48 @@ int main(int argc, char** argv) {
             node_id
         );
 
+        // The central server, as this node knows it. It goes online once the ports
+        // are its own (StartHeartbeat below).
+        auto node_client = std::make_shared<cyxwiz::servernode::NodeClient>(
+            daemon_config.central_server,
+            node_id
+        );
+        node_client->SetAuthApiUrl(daemon_config.auth_api_url);
+        node_client->RememberIn(node_memory);
+
+        // Set up callback to clear pending jobs when Central Server connection is lost
+        auto* node_service_ptr = node_service.get();
+        node_client->SetConnectionLostCallback([node_service_ptr]() {
+            spdlog::warn("Central Server connection lost - clearing pending P2P jobs");
+            if (node_service_ptr) {
+                node_service_ptr->ClearAllPendingJobs();
+            }
+        });
+
+        // Job outcomes and the reservation end reach the Central Server
+        // through this client (TOFIX118 gap 1).
+        p2p_service->SetNodeClient(node_client);
+
+        // What the window, the terminal and the commands ask
+        auto daemon_service = std::make_unique<cyxwiz::servernode::ipc::DaemonServiceImpl>(
+            node_id,
+            [&p2p_service](const std::string& job_id) { return p2p_service->StopForOwner(job_id); },
+            [&p2p_service] { return p2p_service->ReservedUntil(); },
+            deployment_manager.get(),
+            node_client.get(),
+            node_memory,
+            metrics_collector,
+            backend_config_mgr
+        );
+
+        daemon_service->SetEndDaemon([](bool again) {
+            g_start_again = again;
+            g_shutdown = true;
+        });
+
+        // What was lent before counts again before the first job can come
+        daemon_service->GoOn();
+
         // Create gRPC server for NodeService
         grpc::ServerBuilder node_service_builder;
         cyxwiz::servernode::core::ListenExclusively(node_service_builder,
@@ -789,45 +831,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        // The central server, as this node knows it. It goes online once the ports
-        // are its own (GoOn below).
-        auto node_client = std::make_shared<cyxwiz::servernode::NodeClient>(
-            daemon_config.central_server,
-            node_id
-        );
-        node_client->SetAuthApiUrl(daemon_config.auth_api_url);
-        node_client->RememberIn(node_memory);
-
-        // Set up callback to clear pending jobs when Central Server connection is lost
-        auto* node_service_ptr = node_service.get();
-        node_client->SetConnectionLostCallback([node_service_ptr]() {
-            spdlog::warn("Central Server connection lost - clearing pending P2P jobs");
-            if (node_service_ptr) {
-                node_service_ptr->ClearAllPendingJobs();
-            }
-        });
-
-        // Job outcomes and the reservation end reach the Central Server
-        // through this client (TOFIX118 gap 1).
-        p2p_service->SetNodeClient(node_client);
-
-        // Create and start IPC daemon service (for GUI connections)
-        auto daemon_service = std::make_unique<cyxwiz::servernode::ipc::DaemonServiceImpl>(
-            node_id,
-            [&p2p_service](const std::string& job_id) { return p2p_service->StopForOwner(job_id); },
-            [&p2p_service] { return p2p_service->ReservedUntil(); },
-            deployment_manager.get(),
-            node_client.get(),
-            node_memory,
-            metrics_collector,
-            backend_config_mgr
-        );
-
-        daemon_service->SetEndDaemon([](bool again) {
-            g_start_again = again;
-            g_shutdown = true;
-        });
-
+        // For the window, the terminal and the commands
         if (!daemon_service->Start(daemon_config.ipc_address)) {
             spdlog::error("Failed to start IPC daemon service");
             stop_model_services();
@@ -842,6 +846,7 @@ int main(int argc, char** argv) {
         if (!user_dir.empty()) {
             cyxwiz::servernode::core::JobsOfThisNode().KeepHistoryIn(user_dir / "jobs.jsonl");
         }
+        node_memory.Save();
 
         spdlog::info("========================================");
         spdlog::info("Server Daemon is ready!");
@@ -891,7 +896,6 @@ int main(int argc, char** argv) {
         }
 
         // Online by itself, when it was before this start
-        daemon_service->GoOn();
         node_client->StartHeartbeat();
 
         spdlog::info("Press Ctrl+C to shutdown");
@@ -912,8 +916,6 @@ int main(int argc, char** argv) {
         spdlog::info("Stopping IPC daemon service...");
         daemon_service->Stop();
 
-        node_client->StopHeartbeat();  // it tells the node service, which ends below
-
         spdlog::info("Stopping the model services...");
         stop_model_services();
 
@@ -928,6 +930,10 @@ int main(int argc, char** argv) {
         spdlog::info("Stopping the jobs that still run...");
         job_executor->StopAllWithCheckpoint();
         cyxwiz::servernode::core::JobsOfThisNode().NodeStops();  // those that never ran
+
+        // After the jobs: a server that hangs can hold it up, and their checkpoints
+        // must not wait for that
+        node_client->StopHeartbeat();
 
         spdlog::info("Shutting down BackendManager (stops MetricsCollector)...");
         backend.Shutdown();

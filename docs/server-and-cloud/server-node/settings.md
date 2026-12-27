@@ -57,8 +57,10 @@ train only on a device that you lend, from the moment you press **Apply**:
 
 Press **Apply** again after a change: the central server then shows the new
 devices. A job that is running goes on where it is; one that has not started
-yet, and the next ones, follow the change. To stop lending, press **Disconnect**. The daemon forgets the choice
-when it stops: press **Apply** after a restart.
+yet, and the next ones, follow the change. To stop lending, press
+**Disconnect**. The choice counts over a restart. When a device you lent no
+longer passes its check then, the node says so and takes no job until you
+check the device or choose again.
 
 ## Settings tabs
 
@@ -66,7 +68,7 @@ when it stops: press **Apply** after a restart.
 shows. Everyone who can list nodes sees them, so leave out anything private.
 Left empty, a node is listed as "CyxWiz-Node-" and the first 8 characters of
 its id, with the region "unknown". The node list shows a new name or region
-once you restart the daemon and press **Apply** on **Allocation**.
+once you restart the daemon.
 
 **Network**:
 
@@ -96,7 +98,9 @@ jobs. What a node lends is set on **Allocation**.
 
 **Save changes** writes the config file the node loaded and names it
 ("Saved to ..."); **Discard** drops the edits. Saving a new server address
-signs the node out, because a sign-in belongs to the server that issued it.
+signs you out of the GUI, because a sign-in belongs to the server that issued
+it. The daemon goes on at the old server until it restarts, and then starts
+anew at the new one: sign in and press **Apply** there.
 The note beside the button says whether the daemon uses the new settings now
 or after it restarts.
 

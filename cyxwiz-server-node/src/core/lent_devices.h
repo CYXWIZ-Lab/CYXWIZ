@@ -66,6 +66,12 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered,
 void SetLentPaths(std::vector<LentPath> paths);
 std::optional<std::vector<LentPath>> GetLentPaths();
 
+// Why what the owner lent before cannot be lent now. No job gets in meanwhile:
+// it would train on a device its owner did not lend. Empty: nothing is in the
+// way. SetLentPaths clears it.
+void SetLentProblem(std::string problem);
+std::string LentProblem();
+
 // The memory of this machine's devices, read once at start: reading it again
 // could switch the backend under a running job.
 struct NodeDeviceMemory {
