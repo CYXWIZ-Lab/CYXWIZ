@@ -241,10 +241,10 @@ DecisionTreeClassifierOperator::Apply(
     }
     spdlog::info(
         "DecisionTreeClassifier: fit {} {}rows x {} features, classes={}, "
-        "nodes={}, depth={}, criterion={}; predicted {} rows",
+        "nodes={}, depth={}, criterion={}; predicted {} rows: {}",
         n_samples, split ? "Train " : "", resolved_features.size(),
         class_labels.size(), model.Nodes().size(), model.MaxDepth(),
-        options_.criterion, n_rows);
+        options_.criterion, n_rows, accuracy);
 
     report_progress("Appending predictions",
                     "Appending DecisionTree predictions",
