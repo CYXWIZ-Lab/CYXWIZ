@@ -17,6 +17,7 @@
 #include "core/path_text.h"
 #include "core/secret_file.h"
 #include "core/start_with_computer.h"
+#include "core/stay_awake.h"
 #include "common/server_address.h"
 #include <spdlog/spdlog.h>
 #include <iostream>
@@ -811,9 +812,25 @@ int main(int argc, char** argv) {
 
         spdlog::info("Press Ctrl+C to shutdown");
 
+        // Awake while others may use it, on the cable only; a paused node may sleep
+        cyxwiz::servernode::core::StayAwake stay_awake;
+        auto keep_awake = [&, refused = false]() mutable {
+            using namespace cyxwiz::servernode::core;
+            const bool needed = !OnBattery() && HasToStayAwake(daemon_service->Status().state);
+            if (needed == stay_awake.On() || (needed && refused)) return;
+            refused = !stay_awake.Set(needed);
+            if (refused) {
+                spdlog::warn("This system does not let the node keep the computer awake. A node on a sleeping computer is "
+                             "offline: switch automatic sleep off in the system's settings.");
+            } else {
+                spdlog::info(needed ? "This computer stays awake while it is lent" : "This computer may go to sleep again");
+            }
+        };
+
         // Main loop - wait for shutdown signal
         for (int tenths = 1; !g_shutdown; ++tenths) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (tenths % 50 == 0) keep_awake();
             if (tenths % 600 == 0) p2p_service->DeleteModelsPastUse();  // every minute
             if (tenths % 36000 == 0) {                                  // every hour
                 tenths = 0;

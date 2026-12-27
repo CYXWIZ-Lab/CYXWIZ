@@ -8,6 +8,7 @@
 #include "core/path_text.h"
 #include "core/processor.h"
 #include "core/sign_in_presentation.h"
+#include "core/stay_awake.h"
 #include "device_check.h"
 #include "ipc/job_messages.h"
 #include "machine_account.h"
@@ -128,6 +129,7 @@ core::NodeStatus DaemonServiceImpl::Status() const {
     facts.jobs = static_cast<int>(core::JobsOfThisNode().List(false).size());
     facts.reserved_until = HeldUntil(false);
     facts.paused = JobLimits().paused_since > 0;
+    facts.on_battery = core::OnBattery();
     if (device_check_) {
         const auto check = device_check_->Now();
         facts.checking = check.running;

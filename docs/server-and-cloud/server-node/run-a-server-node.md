@@ -88,9 +88,17 @@ You do this once. The node remembers its sign-in and what you lend: after a
 restart it goes online by itself, also without the GUI and after weeks off.
 [How long a sign-in lasts](sign-in.md#how-long-a-sign-in-lasts) names what ends
 it. **Disconnect** on the
-**Allocation** page takes it out until you press **Apply** again. To use the
-machine yourself for a while, `cyxwiz-node pause` keeps new jobs out and
-`cyxwiz-node resume` lets them in again.
+**Allocation** page takes it out until you press **Apply** again.
+
+The window only shows the node and steers it: close it, and the node goes on.
+The daemon is the node. When you started it in a console window, that one has
+to stay open; started [with the computer](start-with-the-computer.md), it needs
+no window at all. The node also
+[keeps the computer awake](start-with-the-computer.md#the-computer-stays-awake)
+while it is on its cable.
+
+To use the machine yourself for a while, `cyxwiz-node pause` keeps new jobs out
+and `cyxwiz-node resume` lets them in again.
 
 `cyxwiz-node service on` starts the node with the computer from then on: see
 [Start the server node with the computer](start-with-the-computer.md).
@@ -242,6 +250,7 @@ on, and the Engine shows "The node's owner stopped this job".
 | **Apply** says that a device "has not passed this machine's checks" | Check it with `cyxwiz-node check-devices`, or switch the device off. |
 | A deployed model is not loaded: "the Server Node cannot run extension nodes yet" | The model uses a plugin or Python node the node does not have. Serve it from the Engine instead. |
 | The daemon exits: "... cannot be read, for the reason above" | The settings file has a fault; the line before names the place. The node does not start with other settings than yours. |
+| The node goes offline when nobody uses the computer | The computer went to sleep. The node [keeps it awake](start-with-the-computer.md#the-computer-stays-awake) on its cable only; a closed lid still sends it to sleep. |
 | The node should start with the computer and does not | `cyxwiz-node service` says what is wrong with the entry; the [log](start-with-the-computer.md#when-the-node-cannot-start) says why a node ended. |
 | The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |
 | The daemon exits: "--p2p-secret= puts the secret where every user ... can read it" | Write the secret to a file and pass `--p2p-secret-file=PATH`. |

@@ -39,6 +39,9 @@ std::string NotAnswering(const NodeFacts& facts, std::int64_t now) {
     return text + ".";
 }
 
+// The computer is not kept awake on its battery
+constexpr const char* kPlugIn = "Plug this computer in: on its battery it may go to sleep, and the node is then offline.";
+
 }  // namespace
 
 std::string ClockTime(std::int64_t at, std::int64_t now) {
@@ -59,6 +62,12 @@ std::string ServerName(const std::string& address) {
     return name.empty() ? "The server" : name;
 }
 
+bool HasToStayAwake(NodeState state) {
+    // Offline: asleep it would not notice that the server answers again
+    return state == NodeState::Online || state == NodeState::Training || state == NodeState::Offline ||
+           state == NodeState::Checking;
+}
+
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     using Link = ServerLink::State;
     const auto& link = facts.link;
@@ -70,6 +79,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         status.title = "Training in a group";
         status.text = "This machine belongs to a training group and takes no other jobs until the group ends.";
         status.since = 0;
+        if (facts.on_battery) status.next_step = kPlugIn;
         return status;
     }
     // Someone's job goes on whatever happens to the server, so it comes first
@@ -93,6 +103,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.next_step = "Sign in again.";
         }
         if (facts.paused) status.text += " You paused this node: nobody else gets in afterwards.";
+        if (facts.on_battery && status.next_step.empty()) status.next_step = kPlugIn;
         return status;
     }
 
@@ -171,6 +182,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.title = "Online and free";
             status.text = "Ready for the next job. People with a CyxWiz account can reserve this machine; the node takes "
                           "their job by itself.";
+            if (facts.on_battery) status.next_step = kPlugIn;
             break;
         default:
             status.state = NodeState::NotSetUp;

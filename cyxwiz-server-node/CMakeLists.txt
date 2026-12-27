@@ -56,8 +56,9 @@ set(SHARED_CORE_SOURCES
 )
 
 # Every target that compiles SHARED_CORE_SOURCES links these: on macOS the
-# metrics collector reads GPU use through IOKit.
-set(SHARED_CORE_PLATFORM_LIBS)
+# metrics collector reads GPU use through IOKit. stay_awake.cpp needs them too, and
+# on Linux the functions that open a library.
+set(SHARED_CORE_PLATFORM_LIBS ${CMAKE_DL_LIBS})
 if(APPLE)
     find_library(COREFOUNDATION_LIBRARY CoreFoundation REQUIRED)
     find_library(IOKIT_LIBRARY IOKit REQUIRED)
@@ -72,6 +73,7 @@ set(IPC_SERVER_SOURCES
     src/core/sign_in_presentation.cpp
     src/device_check.cpp
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
+    src/core/stay_awake.cpp
     src/ipc/daemon_service.cpp
     src/ipc/job_messages.cpp
     src/machine_account.cpp
@@ -225,7 +227,7 @@ if(CYXWIZ_BUILD_DAEMON)
     elseif(APPLE)
         target_link_libraries(cyxwiz-server-daemon PRIVATE util pthread ${SHARED_CORE_PLATFORM_LIBS})
     else()
-        target_link_libraries(cyxwiz-server-daemon PRIVATE util pthread)
+        target_link_libraries(cyxwiz-server-daemon PRIVATE util pthread ${SHARED_CORE_PLATFORM_LIBS})
     endif()
 
     # ONNX Runtime linkage
@@ -650,6 +652,16 @@ if(CYXWIZ_BUILD_TESTS)
         add_dependencies(test_start_with_computer cyxwiz-node-starter)
     endif()
     add_test(NAME test_start_with_computer COMMAND test_start_with_computer)
+
+    # That the computer does not go to sleep under a job
+    add_executable(test_stay_awake tests/test_stay_awake.cpp src/core/stay_awake.cpp)
+    target_include_directories(test_stay_awake PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_stay_awake PRIVATE Catch2::Catch2 Catch2::Catch2WithMain ${SHARED_CORE_PLATFORM_LIBS})
+    if(WIN32)
+        target_link_libraries(test_stay_awake PRIVATE PowrProf)
+    endif()
+    target_compile_features(test_stay_awake PRIVATE cxx_std_20)
+    add_test(NAME test_stay_awake COMMAND test_stay_awake)
 
     # This machine's devices as their owner sees them, and their check
     add_executable(test_node_devices tests/test_node_devices.cpp
