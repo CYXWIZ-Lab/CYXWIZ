@@ -87,23 +87,14 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
 DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest& request) {
     DebugSample sample;
     auto& registry = DataRegistry::Instance();
-    std::string dataset = config.dataset_name;
-    if (config.training_data_needs_pipeline_run && request.nodes && request.links) {
-        const int feeder = TrainingInputFeeder(*request.nodes, *request.links);
-        if (feeder >= 0) {
-            const auto prepared = PrepareStepResult(*request.nodes, *request.links, feeder, registry, request.roots,
-                                                    request.cache_config, request.stop);
-            if (prepared.cancelled) {
-                sample.unavailable = "stopped while the data steps ran";
-                return sample;
-            }
-            if (!prepared.ok) {
-                sample.unavailable = "the data steps before the Data Split failed: " + prepared.error;
-                return sample;
-            }
-            dataset = prepared.dataset;
-        }
-    }
+    const auto source_name = config.dataset_name;
+    sample.unavailable = PrepareDebugTable(config, request);
+    if (!sample.ok()) return sample;
+    const auto& dataset = config.dataset_name;
+    const auto& label = config.dataset_roles.train.label_column;
+    // Keep the cache key for model construction. Identify the text source
+    // and actual input width in the user-facing sample description.
+    const bool prepared_text = config.preprocessing_domain == PreprocessingDomain::Text && source_name != dataset;
     // In memory, on disk (Parquet) or sparse features, as Train picks them.
     const auto table = registry.GetArrowDataset(dataset);
     const auto disk = table ? nullptr : registry.GetParquetBackedDataset(dataset);
@@ -112,28 +103,17 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         sample.unavailable = "'" + dataset + "' is not a loaded table";
         return sample;
     }
-    std::string label = config.dataset_roles.train.label_column;
-    if (label.empty() && request.nodes)
-        label = FindGraphLabelColumn(*request.nodes, config.dataset_name, config.data_source_node_id);
-    const RuntimeLabelColumn runtime_label = ResolveRuntimeLabelColumn(dataset, label, config, request.nodes);
-    if (!runtime_label.error.empty()) {
-        sample.unavailable = runtime_label.error;
-        return sample;
-    }
-    label = runtime_label.column;
-    ReconcileRuntimeDatasetTarget(config, label, dataset);
-    ReconcileRuntimeTabularFeatureWidth(dataset, label, config);
     TrainingBatcherSet set;
     if (table) {
         set = BuildArrowTrainingBatchers(config, table, label, 1);
+        if (set.arrow_train && config.preprocessing_domain == PreprocessingDomain::Text) {
+            config.input_size = set.arrow_train->FeatureCount();
+            config.input_shape = {config.input_size};
+        }
     } else if (disk) {
         set = BuildParquetTrainingBatchers(config, disk, label, 1);
     } else {
         // Sparse features train through the resolved partitions (TabularLoader).
-        if (!config.dataset_roles.train.IsSupplied()) {
-            config.dataset_roles.train.dataset_name = dataset;
-            config.dataset_roles.train.label_column = sparse->GetLabelName();
-        }
         ResolvedTabularDatasets datasets;
         datasets.train_sparse = sparse;
         auto built = BuildResolvedTabularTrainingBatchers(config, datasets, 1);
@@ -150,8 +130,12 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
                                     set.arrow_train->PartitionRowCount(), set.arrow_val->PartitionRowCount(),
                                     set.arrow_test->PartitionRowCount(), {}};
         }
+        const auto description = prepared_text
+            ? (source_name.empty() ? std::string("prepared text") : source_name) + " (" +
+                  std::to_string(set.arrow_val->FeatureCount()) + " prepared features)"
+            : dataset;
         sample = Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()}, request,
-                      "row", dataset, std::move(split));
+                      "row", description, std::move(split));
     } else if (set.parquet_val)
         sample = Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
                       request, "row", dataset);
@@ -165,6 +149,38 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
 }
 
 }  // namespace
+
+std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRequest& request) {
+    auto& registry = DataRegistry::Instance();
+    const bool text = config.preprocessing_domain == PreprocessingDomain::Text;
+    auto dataset = config.dataset_name;
+    // Text steps can produce token columns even when the general pipeline
+    // flag is false. Always follow the graph feeder in that case, as Train does.
+    if ((config.training_data_needs_pipeline_run || text) && request.nodes && request.links) {
+        const int feeder = TrainingInputFeeder(*request.nodes, *request.links);
+        if (feeder >= 0) {
+            const auto prepared = PrepareStepResult(*request.nodes, *request.links, feeder, registry, request.roots,
+                                                    request.cache_config, request.stop);
+            if (prepared.cancelled) return "stopped while the data steps ran";
+            if (!prepared.ok) return "the data steps before the Data Split failed: " + prepared.error;
+            dataset = prepared.dataset;
+        }
+        if (text && dataset == config.dataset_name && !registry.IsSparseFeatureDataset(dataset))
+            return "Text reaches the model untokenized. Add a tokenizer or vectorizer.";
+    }
+    auto& train = config.dataset_roles.train;
+    auto label = train.label_column;
+    if (label.empty() && request.nodes)
+        label = FindGraphLabelColumn(*request.nodes, config.dataset_name, config.data_source_node_id);
+    const auto resolved = ResolveRuntimeLabelColumn(dataset, label, config, request.nodes);
+    if (!resolved.error.empty()) return resolved.error;
+    ReconcileRuntimeDatasetTarget(config, resolved.column, dataset);
+    ReconcileRuntimeTabularFeatureWidth(dataset, resolved.column, config);
+    config.dataset_name = dataset;
+    train.dataset_name = dataset;
+    train.label_column = resolved.column;
+    return {};
+}
 
 DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequest& request) {
     DebugSample sample;
@@ -221,7 +237,8 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             return sample;
         }
         if (registry.GetArrowDataset(config.dataset_name) || registry.GetParquetBackedDataset(config.dataset_name) ||
-            registry.GetSparseFeatureDataset(config.dataset_name) || config.training_data_needs_pipeline_run)
+            registry.GetSparseFeatureDataset(config.dataset_name) || config.training_data_needs_pipeline_run ||
+            config.preprocessing_domain == PreprocessingDomain::Text)
             return TableSample(config, request);
         sample.unavailable = config.dataset_name.empty()
                                  ? "the graph's data is not loaded"

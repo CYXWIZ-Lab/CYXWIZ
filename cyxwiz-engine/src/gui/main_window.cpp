@@ -1091,22 +1091,24 @@ MainWindow::MainWindow()
         // first with Train's loads, then starts (PollDataInputLoads).
         studio_debugger_panel_->SetRunWaitCallback(
             [this](cyxwiz::StudioDebuggerRunMode mode, int sample_index,
-                   int explain_node_id) -> std::optional<std::string> {
+                   int explain_node_id, int target, bool pipeline) -> std::optional<std::string> {
                 if (!node_editor_ || mode == cyxwiz::StudioDebuggerRunMode::RuntimeTrace) return std::nullopt;
                 const std::string loading = StartDataInputLoads(node_editor_->GetNodes(), node_editor_->GetLinks());
                 if (loading.empty()) return std::nullopt;
                 spdlog::info("Studio Debugger: loading {} first; the run starts when it is loaded", loading);
-                debug_run_after_loads_ = DebugRunAfterLoads{mode, sample_index, explain_node_id};
+                debug_run_after_loads_ = DebugRunAfterLoads{mode, sample_index, explain_node_id, target, pipeline};
                 return "Loading " + loading + " first; the run starts when it is loaded.";
             });
         // One run path for the panel's Run, F6 and Explain Node: the graph is
         // frozen here on the UI thread and the run executes on a worker.
         studio_debugger_panel_->SetRunDebugCallback([this](cyxwiz::StudioDebuggerRunMode mode,
                                                            int sample_index,
-                                                           int explain_node_id) {
+                                                           int explain_node_id, int target, bool pipeline) {
             std::vector<MLNode> nodes;
             std::vector<NodeLink> links;
             cyxwiz::StudioDebuggerRunInputs inputs;
+            inputs.smoke_target = target;
+            inputs.check_pipeline = pipeline;
             inputs.project_root = cyxwiz::ProjectManager::Instance().GetProjectRoot();
             inputs.rebuild_prepared_data =
                 studio_debugger_panel_->ConsumeRebuildPreparedDataRequest();
@@ -1243,19 +1245,6 @@ MainWindow::MainWindow()
                                   cyxwiz::studio_toolbar::LocalDebugCurrent(local_debug_));
         };
         studio_debugger_panel_->SetCanvasLinks(std::move(links));
-        studio_debugger_panel_->SetGraphDomainCallback([this]() -> std::string {
-            if (!node_editor_) {
-                return {};
-            }
-            try {
-                cyxwiz::GraphCompiler compiler;
-                const auto config = compiler.Compile(node_editor_->GetNodes(),
-                                                     node_editor_->GetLinks());
-                return cyxwiz::StudioDebuggerDomainLabel(config.preprocessing_domain);
-            } catch (const std::exception&) {
-                return {};
-            }
-        });
         node_editor_->SetHoverEvidence([this](const MLNode& node, const NodePin* pin,
                                                cyxwiz::studio_hover::Evidence& evidence) {
             if (studio_debugger_panel_)
@@ -3883,7 +3872,8 @@ void MainWindow::PollDataInputLoads() {
         debugger_not_started("training started on this data; run again when it ends.");
         StartTrainingFromGraph(nodes, links);
     } else if (debug_run && studio_debugger_panel_) {
-        studio_debugger_panel_->StartRun(debug_run->mode, debug_run->sample_index, debug_run->explain_node_id);
+        studio_debugger_panel_->StartRun(debug_run->mode, debug_run->sample_index, debug_run->explain_node_id,
+                                         debug_run->smoke_target, debug_run->check_pipeline);
     }
 }
 
@@ -4739,7 +4729,11 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     // once Compile reports the graph's data domain.
     cyxwiz::SmokeCapability planned_smoke;
     planned_smoke.supported = true;
-    session.steps = cyxwiz::PlanStudioDebuggerSteps(mode, planned_smoke);
+    const bool pipeline = inputs && inputs->check_pipeline && explain_node_id < 0 &&
+        mode == cyxwiz::StudioDebuggerRunMode::Preflight;
+    const int target = inputs ? std::clamp(inputs->smoke_target, 1, 128) : 100;
+    session.smoke_result.requested_samples = target;
+    session.steps = cyxwiz::PlanStudioDebuggerSteps(mode, planned_smoke, pipeline);
     bool stopped = false;
     auto step_started = std::chrono::steady_clock::now();
     auto find_step = [&session](const char* id) -> cyxwiz::StudioDebuggerStep* {
@@ -4839,7 +4833,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     }
     session.run_id = MakeDebuggerRunId(session.graph_hash);
     const bool run_full = mode == cyxwiz::StudioDebuggerRunMode::FullWorkflow;
-    const bool run_local_debug = run_full || mode == cyxwiz::StudioDebuggerRunMode::LocalDebug;
+    bool run_local_debug = run_full || mode == cyxwiz::StudioDebuggerRunMode::LocalDebug;
     const bool run_smoke = run_full || mode == cyxwiz::StudioDebuggerRunMode::SmokeRun;
     const bool run_runtime = run_full || mode == cyxwiz::StudioDebuggerRunMode::RuntimeTrace;
 
@@ -4872,8 +4866,8 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
             }
         }
     }
-    session.sample_summary = std::string("Studio Debugger mode: ") + mode_name +
-        " | sample " + std::to_string(selected_sample_index);
+    session.sample_summary = run_local_debug ? "Local Debug item " + std::to_string(selected_sample_index)
+                                             : cyxwiz::DebuggerRunScope(session);
     // tofix96: training evidence is this run's execution truth only while
     // that training is live. A finished run is shown as historical and does
     // not feed this run's execution summary, analyzers or recommendations
@@ -5028,17 +5022,18 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         record.summary.graph_hash = session.graph_hash;
         record.summary.studio_graph = session.studio_graph;
         record.summary.success = session.success;
-        record.summary.summary = session.failure_summary.empty()
-            ? std::string(cyxwiz::StudioDebuggerRunModeLabel(session.mode)) + ": " +
-                  cyxwiz::StudioDebuggerOutcomeLabel(session.outcome)
-            : session.failure_summary;
+        record.summary.summary = cyxwiz::DebuggerRunScope(session) + ": " +
+            cyxwiz::StudioDebuggerOutcomeLabel(session.outcome);
+        if (!session.failure_summary.empty()) record.summary.summary += " · " + session.failure_summary;
         record.summary.execution = session.execution;
         record.replay_capsule = replay_capsule;
         record.issues = session.issues;
         record.traces = session.traces;
         record.studio_events = session.studio_events;
         record.recommendations = session.recommendations;
-        cyxwiz::DebugRunStore::Save(record);
+        if (cyxwiz::DebugRunStore::Save(record) && !session.smoke_result.images.empty() &&
+            !session.smoke_result.SaveGallery(session.run_id))
+            spdlog::warn("Studio Debugger: could not save first-batch previews for {}", session.run_id);
         // The panel refreshes history using the active project on completion.
     };
 
@@ -5063,18 +5058,10 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         session.recommendations = recommendation_engine.Build(
             session.traces, session.issues, session.smoke_result,
             crash_evidence(), training_evidence());
-        const bool has_runtime_evidence =
-            session.training_trace.available || !session.last_run.run_id.empty();
-        end_step("runtime",
-                 has_runtime_evidence ? cyxwiz::StudioDebuggerStepState::Passed
-                                      : cyxwiz::StudioDebuggerStepState::Warning,
-                 has_runtime_evidence
-                     ? (session.training_trace_historical
-                            ? "Loaded historical training evidence."
-                            : "Loaded runtime evidence.")
-                     : "No training trace or crash heartbeat was found.");
-        session.graph_summary =
-            "Runtime Trace loaded crash heartbeat and training trace without executing graph debug.";
+        const auto runtime = cyxwiz::RuntimeCoverage(session.training_trace, session.training_trace_historical,
+                                                      !session.last_run.run_id.empty());
+        end_step("runtime", runtime.state, runtime.detail);
+        session.graph_summary = runtime.detail;
         save_session();
         return true;
     }
@@ -5121,7 +5108,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         debug_session,
         &config,
         session.execution,
-        run_smoke ? 100 : 0);
+        run_smoke ? target : 0);
 
     cyxwiz::DebugTraceRecord compile_trace = cyxwiz::DebugNodeTraceContract::Make(
         run_id,
@@ -5231,14 +5218,21 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     }
     session.studio_events.push_back({
         run_id, NowLocalTimestampForDebugStore(), session.graph_hash, -1,
-        "Compile", "passed", "Compile gate passed before Local Debug."
+        "Compile", "passed", "Graph compiled."
     });
     end_step("compile", cyxwiz::StudioDebuggerStepState::Passed,
              std::to_string(config.layers.size()) + " layers, " +
                  session.graph_domain + " data");
     // Smoke capability from the compiled domain, before Smoke is dispatched.
     const cyxwiz::SmokeCapability smoke_capability =
-        cyxwiz::EvaluateSmokeCapability(session.graph_domain);
+        cyxwiz::CompiledSmokeCapability(config);
+    if (run_local_debug && !smoke_capability.local_supported) {
+        auto* local = find_step("local_debug");
+        local->state = cyxwiz::StudioDebuggerStepState::Unsupported;
+        local->detail = cyxwiz::OneLossFeatureRefusal(config, "Local Debug");
+        local->required = !run_full;
+        run_local_debug = false;
+    }
     if (auto* smoke_step = find_step("smoke"); smoke_step && !smoke_capability.supported) {
         smoke_step->state = cyxwiz::StudioDebuggerStepState::Unsupported;
         smoke_step->detail = smoke_capability.reason + " " + smoke_capability.alternative;
@@ -5300,7 +5294,66 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
              session.preflight.ready ? std::string{}
                                      : "Preflight reported blocking issues.");
 
-    if (mode == cyxwiz::StudioDebuggerRunMode::Preflight) {
+    if (stop_requested()) return finish_stopped();
+    // The prepared-data cache and project folders Train uses: Smoke Run and
+    // Local Debug's picked sample run the data steps with them.
+    auto step_cache_config = GraphMaterializationCacheConfig(inputs ? inputs->project_root : std::filesystem::path{});
+    if (inputs && inputs->rebuild_prepared_data) {
+        step_cache_config.mode = cyxwiz::MaterializationCacheMode::Rebuild;
+    }
+    cyxwiz::StepRunRoots step_roots;
+    {
+        auto& project = cyxwiz::ProjectManager::Instance();
+        step_roots = {inputs ? inputs->project_root.string() : project.GetProjectRoot(),
+                      project.GetArtifactsPath(), project.GetExportsPath(), project.GetIngestionCachePath()};
+    }
+
+    const auto run_batches = [&](bool prepare_only) {
+        const char* id = prepare_only ? "pipeline" : "smoke";
+        const char* phase = prepare_only ? "DataPipeline" : "SmokeRun";
+        begin_step(id);
+        cyxwiz::SmokeRunOptions options;
+        options.cache_config = step_cache_config;
+        options.roots = step_roots;
+        options.pipeline_only = prepare_only;
+        options.should_stop = stop_requested;
+        cyxwiz::SmokeRunResult result;
+        try {
+            result = cyxwiz::SmokeRunExecutor{}.Run(config, nodes, links, run_id, target, options);
+        } catch (const std::exception& e) {
+            result.supported = true;
+            result.requested_samples = target;
+            result.stopped = stop_requested();
+            result.summary = result.stopped ? "Stopped during preparation." : e.what();
+            if (!result.stopped) result.issues.push_back({cyxwiz::IssueLevel::Error, config.data_source_node_id,
+                phase, result.summary, cyxwiz::errors::Training::TrainingExecutionFailed});
+        }
+        session.traces.insert(session.traces.end(), std::make_move_iterator(result.traces.begin()),
+                              std::make_move_iterator(result.traces.end()));
+        result.traces.clear();
+        session.issues.insert(session.issues.end(), result.issues.begin(), result.issues.end());
+        using State = cyxwiz::StudioDebuggerStepState;
+        const auto state = result.stopped ? State::Stopped : !result.supported ? State::Unsupported :
+                           result.success ? State::Passed : State::Failed;
+        session.studio_events.push_back({run_id, NowLocalTimestampForDebugStore(), session.graph_hash,
+            config.data_source_node_id, phase, cyxwiz::StudioDebuggerStepStateKey(state), result.summary});
+        end_step(id, state, result.summary);
+        if (!prepare_only) session.smoke_result = std::move(result);
+    };
+    if (pipeline && session.preflight.ready) run_batches(true);
+    if (!session.preflight.ready || mode == cyxwiz::StudioDebuggerRunMode::Preflight) {
+        if (!session.preflight.ready) {
+            for (auto& step : session.steps) {
+                if (step.state == cyxwiz::StudioDebuggerStepState::Pending && step.id != "runtime")
+                    step.detail = "Blocked by Preflight.";
+            }
+            if (run_runtime) {
+                begin_step("runtime");
+                const auto runtime = cyxwiz::RuntimeCoverage(session.training_trace, session.training_trace_historical,
+                                                              !session.last_run.run_id.empty());
+                end_step("runtime", runtime.state, runtime.detail);
+            }
+        }
         session.failure_summary = session.preflight.ready ? "" : "Preflight reported issues.";
         append_training_stall_analysis(&config);
         cyxwiz::DebugRecommendationEngine recommendation_engine;
@@ -5345,78 +5398,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     };
     // Local Debug observes the split when it prepares the selected sample.
     if (run_smoke && !run_local_debug) trace_preprocessing(nullptr);
-    // The prepared-data cache and project folders Train uses: Smoke Run and
-    // Local Debug's picked sample run the data steps with them.
-    auto step_cache_config = GraphMaterializationCacheConfig(inputs ? inputs->project_root : std::filesystem::path{});
-    if (inputs && inputs->rebuild_prepared_data) {
-        step_cache_config.mode = cyxwiz::MaterializationCacheMode::Rebuild;
-    }
-    cyxwiz::StepRunRoots step_roots;
-    {
-        auto& project = cyxwiz::ProjectManager::Instance();
-        step_roots = {inputs ? inputs->project_root.string() : project.GetProjectRoot(),
-                      project.GetArtifactsPath(), project.GetExportsPath(), project.GetIngestionCachePath()};
-    }
-    if (run_smoke && !smoke_capability.supported) {
-        session.studio_events.push_back({
-            run_id, NowLocalTimestampForDebugStore(), session.graph_hash, -1,
-            "SmokeRun", "unsupported", smoke_capability.reason
-        });
-    } else if (run_smoke) {
-        begin_step("smoke");
-        cyxwiz::SmokeRunExecutor smoke_executor;
-        cyxwiz::SmokeRunOptions smoke_options;
-        smoke_options.cache_config = step_cache_config;
-        smoke_options.roots = step_roots;
-        smoke_options.should_stop = [&stop_requested]() { return stop_requested(); };
-        try {
-            session.smoke_result = smoke_executor.RunTextSmoke(
-                config, nodes, links, run_id, 100, smoke_options);
-        } catch (const std::exception& e) {
-            // A Smoke failure is this step's result; the run still finishes
-            // and is saved.
-            session.smoke_result = {};
-            session.smoke_result.supported = true;
-            session.smoke_result.summary = std::string("Smoke Run threw: ") + e.what();
-            session.smoke_result.issues.push_back({
-                cyxwiz::IssueLevel::Error, -1, "SmokeRun", session.smoke_result.summary,
-                cyxwiz::errors::Training::TrainingExecutionFailed});
-        }
-        session.traces.insert(session.traces.end(),
-                              std::make_move_iterator(session.smoke_result.traces.begin()),
-                              std::make_move_iterator(session.smoke_result.traces.end()));
-        if (session.smoke_result.stopped) {
-            session.studio_events.push_back({
-                run_id, NowLocalTimestampForDebugStore(), session.graph_hash, -1,
-                "SmokeRun", "stopped", session.smoke_result.summary
-            });
-        } else if (session.smoke_result.supported) {
-            session.studio_events.push_back({
-                run_id, NowLocalTimestampForDebugStore(), session.graph_hash, -1,
-                "SmokeRun", session.smoke_result.success ? "passed" : "failed",
-                session.smoke_result.summary
-            });
-        } else {
-            session.studio_events.push_back({
-                run_id, NowLocalTimestampForDebugStore(), session.graph_hash, -1,
-                "SmokeRun", "unsupported", session.smoke_result.summary
-            });
-        }
-        if (!session.smoke_result.issues.empty()) {
-            session.issues.insert(session.issues.end(),
-                                  session.smoke_result.issues.begin(),
-                                  session.smoke_result.issues.end());
-        }
-        end_step("smoke",
-                 session.smoke_result.stopped
-                     ? cyxwiz::StudioDebuggerStepState::Stopped
-                 : !session.smoke_result.supported
-                     ? cyxwiz::StudioDebuggerStepState::Unsupported
-                     : (session.smoke_result.success
-                            ? cyxwiz::StudioDebuggerStepState::Passed
-                            : cyxwiz::StudioDebuggerStepState::Failed),
-                 session.smoke_result.summary);
-    }
+    if (run_smoke && smoke_capability.supported) run_batches(false);
     if (run_local_debug && stop_requested()) {
         return finish_stopped();
     }
@@ -5444,6 +5426,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         sample_request.cache_config = step_cache_config;
         sample_request.stop = [&stop_requested]() { return stop_requested(); };
         const auto sample = cyxwiz::MakeDebugSample(debug_config, sample_request);
+        if (stop_requested()) return finish_stopped();
         trace_preprocessing(sample.table_split ? &*sample.table_split : nullptr);
         cyxwiz::DebugExecutor exe(sample.ok() ? debug_config : config);
         if (sample.ok() && sample.named_sample) {
@@ -5481,8 +5464,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         // Name what actually ran: the picked item and its split part, or the
         // synthetic stand-in.
         if (!session.debug_result.input_description.empty()) {
-            session.sample_summary = std::string("Studio Debugger mode: ") + mode_name + " | " +
-                session.debug_result.input_description;
+            session.sample_summary = "Local Debug · " + session.debug_result.input_description;
         }
         if (!sample.ok()) {
             session.debug_result.issues.push_back(
@@ -5934,17 +5916,9 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
 
     if (run_runtime) {
         begin_step("runtime");
-        const bool live_evidence =
-            session.training_trace.available && !session.training_trace_historical;
-        end_step("runtime",
-                 live_evidence ? cyxwiz::StudioDebuggerStepState::Passed
-                               : cyxwiz::StudioDebuggerStepState::Skipped,
-                 live_evidence
-                     ? "Live training " + session.training_trace.run_id
-                     : (session.training_trace.available
-                            ? "Only historical training evidence (" +
-                                  session.training_trace.run_id + "); shown in Runtime."
-                            : "No training is running."));
+        const auto runtime = cyxwiz::RuntimeCoverage(session.training_trace, session.training_trace_historical,
+                                                      !session.last_run.run_id.empty());
+        end_step("runtime", runtime.state, runtime.detail);
     }
     cyxwiz::DebugSlowPathLocalTimings local_timings;
     if (session.has_debug_result) {

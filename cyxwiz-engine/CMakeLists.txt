@@ -800,6 +800,7 @@ set(ENGINE_SOURCES
     src/gui/model_images.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
+    src/gui/panels/studio_debugger_run_view.cpp
     src/gui/panels/studio_debugger_runtime.cpp
     src/gui/panels/studio_debugger_replay.cpp
     src/gui/panels/studio_debugger_sample_trace.cpp

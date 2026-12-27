@@ -41,7 +41,8 @@ enum class StudioDebuggerOutcome {
     NeedsAttention,
     Failed,
     Stopped,
-    Unsupported
+    Unsupported,
+    Partial
 };
 
 enum class StudioDebuggerStepState {
@@ -89,6 +90,8 @@ struct StudioDebuggerRunInputs {
     std::filesystem::path project_root;
     // Re-prepare the data instead of reusing the cache (one run).
     bool rebuild_prepared_data = false;
+    int smoke_target = 100;
+    bool check_pipeline = false;
     // The debugger's layer capture settings when the run started (TOFIX178
     // 6.2d); empty = the user's defaults.
     std::optional<core::StudioDebuggerConfig> capture_settings;

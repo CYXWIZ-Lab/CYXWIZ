@@ -36,12 +36,18 @@ struct SmokeCapability {
     bool supported = false;
     std::string reason;       // why not, when unsupported
     std::string alternative;  // what to use instead
+    bool image_pipeline = false;
+    bool local_supported = true;
+    int batch_size = 0;
 };
 SmokeCapability EvaluateSmokeCapability(const std::string& graph_domain);
+SmokeCapability CompiledSmokeCapability(const TrainingConfiguration& config);
+StudioDebuggerStep RuntimeCoverage(const TrainingTraceSummary& trace, bool historical, bool heartbeat);
+std::string DebuggerRunScope(const StudioDebuggerSnapshot& session);
 
 // Steps a mode runs, in order, with which of them decide the outcome.
 std::vector<StudioDebuggerStep> PlanStudioDebuggerSteps(
-    StudioDebuggerRunMode mode, const SmokeCapability& smoke);
+    StudioDebuggerRunMode mode, const SmokeCapability& smoke, bool pipeline = false);
 
 // Outcome from explicit per-step requirements (tofix96): a required failure
 // wins, stop is kept, unsupported-only runs are Unsupported, warnings make it

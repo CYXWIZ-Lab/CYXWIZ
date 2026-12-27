@@ -81,6 +81,10 @@ struct DebugSampleRequest {
     std::function<bool()> stop;
 };
 
+// Resolve the graph's prepared input and target for both Smoke and Local.
+// Returns the reason if preparation failed. The caller owns a debug-only config.
+std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRequest& request);
+
 // `config` is reconciled to the data the sample comes from as Train
 // reconciles it (label column, target, input width), so the model Local Debug
 // builds from it reads the sample.

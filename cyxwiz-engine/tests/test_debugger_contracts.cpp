@@ -3576,7 +3576,7 @@ void TestRecommendationContract() {
         "smoke_run",
         "SmokeRunExecutor",
         "cyxwiz-engine/src/core/smoke_run_executor.cpp",
-        "cyxwiz::SmokeRunExecutor::RunTextSmoke");
+        "cyxwiz::SmokeRunExecutor::Run");
     loss.payload["predictions_have_non_finite"] = true;
     loss.payload["loss"] = std::numeric_limits<double>::quiet_NaN();
     Check(cyxwiz::DebugNodeTraceContract::IsNodeTrace(loss),
@@ -3600,7 +3600,7 @@ void TestRecommendationContract() {
         "smoke_run",
         "SmokeRunExecutor",
         "cyxwiz-engine/src/core/smoke_run_executor.cpp",
-        "cyxwiz::SmokeRunExecutor::RunTextSmoke");
+        "cyxwiz::SmokeRunExecutor::Run");
     backward.payload["gradient_tensor_count"] = 0;
     backward.payload["zero_gradient_tensor_count"] = 0;
     Check(cyxwiz::DebugNodeTraceContract::IsNodeTrace(backward),
@@ -3626,7 +3626,7 @@ void TestRecommendationContract() {
         "smoke_run",
         "SmokeRunExecutor",
         "cyxwiz-engine/src/core/smoke_run_executor.cpp",
-        "cyxwiz::SmokeRunExecutor::RunTextSmoke");
+        "cyxwiz::SmokeRunExecutor::Run");
     zero_backward.payload["gradient_tensor_count"] = 3;
     zero_backward.payload["zero_gradient_tensor_count"] = 3;
     Check(cyxwiz::DebugNodeTraceContract::IsNodeTrace(zero_backward),
@@ -4070,6 +4070,14 @@ void TestRecommendationContract() {
         last_run,
         training_trace);
 
+    smoke.stopped = true;
+    Check(!HasRecommendation(engine.Build({}, {}, smoke, last_run, training_trace), "Smoke Run needs attention"),
+          "a cancelled batch check should not be diagnosed as a failed model");
+    smoke.stopped = false;
+    smoke.success = true;
+    Check(!HasRecommendation(engine.Build({}, {}, smoke, last_run, training_trace), "Low initial smoke accuracy"),
+          "an unmeasured accuracy should not be diagnosed as zero");
+
     Check(HasRecommendation(recs, "High unknown-token ratio"),
           "high unknown-token ratio should produce recommendation");
     Check(HasRecommendation(recs, "Text sample was truncated"),
@@ -4156,7 +4164,7 @@ void TestSmokeRunResultValueContract() {
 
     result.supported = true;
     result.success = false;
-    result.summary = "Smoke Run currently supports text graphs in this slice.";
+    result.summary = "Sequence Batcher needs window and token masks that Smoke Run cannot verify.";
     result.issues.push_back({
         cyxwiz::IssueLevel::Error,
         -1,

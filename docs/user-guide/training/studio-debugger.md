@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-27
 related:
   - layer-capture.md
   - inspect-layers.md
@@ -45,21 +45,44 @@ and [watch tensors and pause training](../../tutorials/studio-debugger-watches.m
    [Which sample runs](#which-sample-runs).
 4. Optional: turn on **Layer capture** to keep what every layer held. See
    [Capture what every layer holds](layer-capture.md).
-5. Select **Run**. The steps show in a card as they run, each marked when
-   it ends, with its time. **Stop** ends the run after the current step;
-   steps already finished keep their results, and the run is saved as
-   *Stopped* so you can read it.
+5. Select **Run**. The step strip tracks progress. Each step is marked when
+   it ends. **Stop** requests a stop after the current step and the debugger saves the run.
+   Completed steps keep their results.
 6. Read the result in the debugger's sections (next section). When Local
    Debug passed on the graph as it is now, select **Train** (F5) under the
    status line to start training.
 
 | Mode | What it does |
 | --- | --- |
-| **Full Workflow** | Compile, Preflight, Smoke Run and Local Debug in turn, and collects runtime evidence. Every required step must pass; a Smoke Run the graph does not support is skipped, not failed. |
-| **Preflight** | Compiles the graph and checks the dataset, preprocessing, shapes, loss and training readiness, without running the model. |
-| **Local Debug** | Compiles and checks the graph, then uses the selected compute device to run the picked sample through forward, loss, backward, gradient and optimizer checks. Timings are wall-clock times on the host, not device kernel times. |
-| **Smoke Run** | Runs preprocessing and a short real-data training sample. Text graphs only; for other graphs the mode reads *(not for this graph)* and its tooltip says why. |
-| **Runtime Trace** | Reads the latest training trace (status, warnings, transfers, synchronisations, fallbacks) and crash evidence. It does not run the graph. |
+| **Full Workflow** | Compiles and checks the graph once, runs supported Smoke and Local checks and inspects runtime evidence. A blocked Preflight prevents model execution. |
+| **Preflight** | Checks configuration, shapes and loss. On images, optional **Data Pipeline Check** prepares one Train batch and stops before the model. Preparation can decode and cache the dataset. |
+| **Local Debug** | Checks the selected item, activations, loss, gradients and optimizer on the selected device. Timings measure elapsed host time. Check the sample source for synthetic input. |
+| **Smoke Run** | Uses real Train batches with a temporary model and optimizer on supported image, audio, tabular and prepared text graphs. |
+| **Runtime Trace** | Inspects existing training events, transfers, synchronizations, fallbacks and crash evidence without running the graph. |
+
+Hover or focus a mode for help. The information icon keeps the explanation
+open. **Partial coverage** means a check was unavailable or runtime evidence
+was limited. Inspect the step details to see which checks ran.
+
+### Check a few training batches
+
+1. Choose **Smoke Run**. In **Training subset**, set **Sample target** from 1 to 128
+   (default 100). The debugger uses the graph's batch size up to 32.
+2. Select **Run**. The debugger reads whole batches from the Train split,
+   leaving Validation and Test out. The last batch may be short or omitted
+   according to **Drop last**. The **Up to** count assumes enough Train rows.
+3. In **Overview**, select a step or batch. **Inspector** shows its result,
+   including the input shape, host times, loss and gradients when available.
+   **Open in Data** shows batch details. For supported image classifiers,
+   select **All** or **Misclassified** to inspect first-batch predictions.
+   **Smoke Run** and the Smoke step in **Full Workflow** save up to 32
+   source thumbnails with row numbers, filenames, labels and class
+   probabilities. The longest side is at most 180 pixels. Keep the local
+   run folder private if those images are sensitive.
+4. In **Saved runs**, find the mode and target or Preflight scope. Opening
+   an earlier result restores its recorded evidence. The gallery uses
+   saved pixels without reopening source paths. If the gallery is missing
+   or damaged, the batch measurements remain available.
 
 ## Which sample runs
 
@@ -73,7 +96,10 @@ numbers every run. The stepper is locked while a run is active.
 
 The Overview's **Sample** line names what ran and its part of the split,
 for example *row 7 of blobs, test* or *image 5 of cat_dog, train*. Images,
-tables in memory or on disk, sparse features and audio work this way. Token
+tables in memory or on disk, sparse features and audio work this way.
+For a text classifier with a tokenizer before **Data Split**, the selected
+row comes from the prepared table. Local Debug uses the token width,
+target column and split produced by the graph. Token
 tagging sequences and data loaded through the older dataset path run a
 synthetic sample instead; the Sample line then says *a synthetic sample
 (seed 1337)* and a warning gives the reason. Data that a reopened project
@@ -100,7 +126,7 @@ In narrow panels, use the list and inspector buttons to switch panes.
 | Section | Views | What you read there |
 | --- | --- | --- |
 | **Overview** | **Summary**, **Runs**, **Compare** | Review outcomes, inspect [snapshots](layer-capture.md#training-runs-and-their-snapshots), [compare saved values](../../tutorials/studio-debugger-differences.md) or [follow backward history](../../tutorials/studio-debugger-backward.md). |
-| **Data** | One view | The first prepared batch when a Smoke Run stored one. |
+| **Data** | One view | Prepared image batch or per-batch Smoke Run evidence. |
 | **Model** | **Layers**, **Construction**, **Shape comparison**, **Graph path**, **Recorded tensor** | Inspect [layer values](inspect-layers.md) or follow a saved graph. **Recorded tensor** opens values from a training capture. Construction and shape comparison use the local trace. |
 | **Training** | **Loss & metrics**, **Gradients**, **Local debug** | Pick an epoch on a saved training curve and inspect its captured parameter gradients. Choose **Local debug** for the single sample’s gradient health and loss calculation. |
 | **Runtime** | **Execution**, **Timeline**, **Data Loader**, **Data preparation**, **Backend**, **Tensors**, **Memory**, **Crash**, **Breakpoints**, **Watches** | Check worker activity, device placement, timing, memory and crash evidence. Pause local training or scan saved outputs. |
@@ -179,8 +205,10 @@ opens:
 
 - **Run is disabled, "The graph editor is not available"**: no graph is
   open on the canvas. Open or create one.
-- **Run is disabled in Smoke Run**: the graph is not a text graph. Pick
-  **Local Debug** or **Full Workflow**.
+- **Smoke Run** can be unavailable when the graph needs chronological
+  windows, **Sequence Batcher**, named input parts, multiple losses or
+  complete Cox risk sets. Read the mode explanation and use **Preflight**.
+  Use **Train** for joint optimization of multiple losses.
 - **The Sample line says "a synthetic sample"**: the data cannot hand over
   one item by number (token tagging, the older dataset path). The run still
   checks shapes and gradients, on generated values.

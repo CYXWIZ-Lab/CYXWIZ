@@ -108,11 +108,24 @@ RunRow TrainingRunRow(const std::string& run_id, const std::optional<TrainingRun
 RunRow DebugRunRow(const DebugRunStoreSummary& run) {
     RunRow row;
     row.run_id = run.run_id;
-    row.kind = "Local Debug";
+    row.kind = "Debugger";
+    // Saved summaries use "<mode> [scope]: <outcome>". Older errors can
+    // contain arbitrary text, so only treat known prefixes as mode names.
+    for (const char* mode : {"Local Debug", "Smoke Run", "Full Workflow", "Runtime Trace", "Preflight"}) {
+        if (run.summary.starts_with(mode)) {
+            row.kind = mode;
+            break;
+        }
+    }
     row.title = run.run_id;
     row.when = WhenFromRunId(run.run_id);  // the same clock as training runs, so both sort together
     if (row.when.empty()) row.when = run.timestamp;
-    row.detail = std::string(run.success ? "Passed" : "Needs attention") +
+    const auto split = run.summary.find(": ");
+    std::string verdict = run.success ? "Passed" : "Needs attention";
+    if (row.kind != "Debugger" && split != std::string::npos && split >= row.kind.size()) {
+        verdict = run.summary.substr(split + 2) + run.summary.substr(row.kind.size(), split - row.kind.size());
+    }
+    row.detail = verdict +
                  (run.issue_count ? kDot + std::to_string(run.issue_count) + (run.issue_count == 1 ? " issue" : " issues")
                                   : "");
     const auto add = [&row](std::string key, std::string value) {

@@ -77,16 +77,15 @@ public:
     // graph); the returned function runs on a worker and reports through the
     // control it is given.
     using RunDebugCallback = std::function<std::function<StudioDebuggerSnapshot(
-        const StudioDebuggerRunControl&)>(StudioDebuggerRunMode, int sample_index, int explain_node_id)>;
+        const StudioDebuggerRunControl&)>(StudioDebuggerRunMode, int sample_index, int explain_node_id,
+                                   int smoke_target, bool check_pipeline)>;
     using RunCompletedCallback = std::function<void(const StudioDebuggerSnapshot&)>;
     using FocusNodeCallback = std::function<void(int)>;
-    // The current graph's compiled data domain, for Smoke capability.
-    using GraphDomainCallback = std::function<std::string()>;
-
     // Asked on the UI thread before a run starts: a message when the run
     // waits (its data loads first, as for Train) and is started again later.
     using RunWaitCallback =
-        std::function<std::optional<std::string>(StudioDebuggerRunMode, int sample_index, int explain_node_id)>;
+        std::function<std::optional<std::string>(StudioDebuggerRunMode, int sample_index, int explain_node_id,
+                                   int smoke_target, bool check_pipeline)>;
 
     void SetRunDebugCallback(RunDebugCallback callback) { run_debug_callback_ = std::move(callback); }
     // Items from the graph's data, prepared as validation sees them, in the
@@ -131,7 +130,6 @@ public:
     void RefreshMarkerAfterInputLoad();
     std::shared_ptr<StudioLiveDebug> PrepareLiveDebug(const StudioRecording& graph);
     void SetFocusNodeCallback(FocusNodeCallback callback) { focus_node_callback_ = std::move(callback); }
-    void SetGraphDomainCallback(GraphDomainCallback callback) { graph_domain_callback_ = std::move(callback); }
     // The way back to the canvas and on to training (TOFIX178 UI-1): the
     // canvas, its compile report, and Train once Local Debug passed on the
     // graph as it is now.
@@ -146,7 +144,8 @@ public:
     void SetCanvasLinks(CanvasLinks links) { canvas_links_ = std::move(links); }
 
     // One run path for Run, F6 and Explain Node. False if a run is active.
-    bool StartRun(StudioDebuggerRunMode mode, int sample_index, int explain_node_id = -1);
+    bool StartRun(StudioDebuggerRunMode mode, int sample_index, int explain_node_id = -1,
+                  int saved_target = 0, bool saved_pipeline = false);
     void RequestStop();
     bool IsRunning() const { return run_in_progress_; }
     // The sample the debugger runs on (Local Debug, training layer snapshots).
@@ -269,7 +268,17 @@ private:
     void RenderRunningBoard();
     void RenderSessionStatusStrip();
     void RenderSampleStepper();
-    void RenderSummaryCards();
+    struct RunView;
+    std::shared_ptr<RunView> run_view_;
+    void RestoreRunView();
+    void ShowRunPlan();
+    void RenderRunOutline();
+    bool RenderRunInspectorDetails();
+    void RenderRunSteps(const std::vector<StudioDebuggerStep>& steps);
+    void RenderTrainingSubset(bool recorded);
+    void RenderRunGallery();
+    void RenderRunReadiness(bool recorded);
+    bool RenderRunSummary();
     void RenderInspectorHeader();
     // Rebuilds the graph layout and per-node / per-section status only when
     // the shown run changes, not every frame.
@@ -391,7 +400,6 @@ private:
     RunCompletedCallback run_completed_callback_;
     FocusNodeCallback focus_node_callback_;
     CanvasLinks canvas_links_;
-    GraphDomainCallback graph_domain_callback_;
     std::shared_ptr<AsyncRunState> pending_run_state_;
     uint64_t pending_task_id_ = 0;
     std::shared_ptr<AsyncLoadState> pending_load_state_;
@@ -454,6 +462,10 @@ private:
     std::chrono::steady_clock::time_point run_started_{};
     int pending_explain_node_id_ = -1;
     SmokeCapability smoke_capability_;
+    int smoke_target_ = 100;
+    int smoke_batch_ = 1;
+    bool check_pipeline_ = false;
+    void RenderRunControls(bool running);
     bool smoke_capability_known_ = false;
 
     // View model for the shown run (see RebuildViewModelIfNeeded).

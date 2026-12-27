@@ -59,7 +59,7 @@ void TestModeAndStateKeysRoundTrip() {
     for (auto outcome : {StudioDebuggerOutcome::NotStarted, StudioDebuggerOutcome::Running,
                          StudioDebuggerOutcome::Passed, StudioDebuggerOutcome::NeedsAttention,
                          StudioDebuggerOutcome::Failed, StudioDebuggerOutcome::Stopped,
-                         StudioDebuggerOutcome::Unsupported}) {
+                         StudioDebuggerOutcome::Unsupported, StudioDebuggerOutcome::Partial}) {
         StudioDebuggerOutcome parsed = StudioDebuggerOutcome::NotStarted;
         Check(ParseStudioDebuggerOutcomeKey(StudioDebuggerOutcomeKey(outcome), parsed) && parsed == outcome,
               std::string("outcome key round trip: ") + StudioDebuggerOutcomeLabel(outcome));
@@ -84,34 +84,56 @@ void TestSmokeCapabilityBeforeDispatch() {
     const auto text = EvaluateSmokeCapability("Text");
     Check(text.supported, "text graphs support Smoke Run");
     const auto tabular = EvaluateSmokeCapability("Tabular");
-    Check(!tabular.supported, "tabular graphs do not support Smoke Run");
-    Check(tabular.reason.find("Tabular") != std::string::npos, "reason names the graph's domain");
-    Check(!tabular.alternative.empty(), "an alternative is offered");
+    Check(tabular.supported && EvaluateSmokeCapability("Audio").supported, "table and audio enabled");
+    TrainingConfiguration graph;
+    graph.preprocessing_domain = PreprocessingDomain::Image;
+    graph.batch_size = 64;
+    const auto image = CompiledSmokeCapability(graph);
+    Check(image.supported && image.image_pipeline && image.batch_size == 32, "image Train batches bounded");
+    graph.losses.resize(2);
+    const auto heads = CompiledSmokeCapability(graph);
+    Check(!heads.supported && !heads.local_supported && heads.image_pipeline, "pipeline independent of head count");
+    graph.losses.clear();
+    graph.sequence_batch.enabled = true;
+    Check(!CompiledSmokeCapability(graph).supported, "sequence masks not supported");
+    graph.sequence_batch.enabled = false;
+    graph.is_time_series = true;
+    Check(!CompiledSmokeCapability(graph).supported, "window membership required");
     Check(!EvaluateSmokeCapability("").supported, "unknown domain is not supported");
+    TrainingTraceSummary summary;
+    summary.available = true;
+    Check(RuntimeCoverage(summary, false, false).state == StudioDebuggerStepState::Warning, "metrics alone are partial");
+    summary.recent_events.resize(1);
+    Check(RuntimeCoverage(summary, false, false).state == StudioDebuggerStepState::Passed, "live events");
+    Check(RuntimeCoverage(summary, true, false).state == StudioDebuggerStepState::Warning, "historical events");
 }
 
 void TestStepPlans() {
-    const auto tabular = EvaluateSmokeCapability("Tabular");
-    const auto full = PlanStudioDebuggerSteps(StudioDebuggerRunMode::FullWorkflow, tabular);
+    const auto windows = EvaluateSmokeCapability("Time series");
+    Check(PlanStudioDebuggerSteps(StudioDebuggerRunMode::Preflight, windows).size() == 2, "configuration only");
+    const auto image = EvaluateSmokeCapability("Image");
+    const auto check = PlanStudioDebuggerSteps(StudioDebuggerRunMode::Preflight, image, true);
+    Check(check.size() == 3 && check.back().id == "pipeline" && check.back().required, "one-batch preflight");
+    const auto full = PlanStudioDebuggerSteps(StudioDebuggerRunMode::FullWorkflow, windows);
     Check(full.size() == 5, "Full Workflow has five steps");
     bool smoke_found = false;
     for (const auto& step : full) {
         if (step.id == "smoke") {
             smoke_found = true;
-            Check(step.state == StudioDebuggerStepState::Unsupported, "tabular smoke step pre-marked unsupported");
+            Check(step.state == StudioDebuggerStepState::Unsupported, "window smoke step pre-marked unsupported");
             Check(!step.required, "unsupported smoke step is optional in Full Workflow");
         }
         if (step.id == "runtime") Check(!step.required, "runtime evidence is optional in Full Workflow");
     }
     Check(smoke_found, "Full Workflow plans a smoke step");
 
-    const auto smoke_only = PlanStudioDebuggerSteps(StudioDebuggerRunMode::SmokeRun, tabular);
+    const auto smoke_only = PlanStudioDebuggerSteps(StudioDebuggerRunMode::SmokeRun, windows);
     Check(smoke_only.back().id == "smoke" && smoke_only.back().required,
           "Smoke Run mode keeps smoke required");
     Check(AggregateStudioDebuggerOutcome(smoke_only, false, false) == StudioDebuggerOutcome::Unsupported,
-          "Smoke Run on tabular graph is Unsupported before running");
+          "Smoke Run on window graph is Unsupported before running");
 
-    const auto runtime = PlanStudioDebuggerSteps(StudioDebuggerRunMode::RuntimeTrace, tabular);
+    const auto runtime = PlanStudioDebuggerSteps(StudioDebuggerRunMode::RuntimeTrace, windows);
     Check(runtime.size() == 1 && runtime[0].required, "Runtime Trace requires runtime evidence");
 }
 
@@ -133,8 +155,8 @@ void TestOutcomeAggregation() {
               StudioDebuggerOutcome::NeedsAttention,
           "optional failure -> Needs attention");
     Check(AggregateStudioDebuggerOutcome({MakeStep("a", S::Passed), MakeStep("b", S::Unsupported, false)}, false, false) ==
-              StudioDebuggerOutcome::Passed,
-          "optional unsupported step does not block Passed");
+              StudioDebuggerOutcome::Partial,
+          "optional unsupported step limits coverage");
     Check(AggregateStudioDebuggerOutcome({MakeStep("a", S::Passed), MakeStep("b", S::Warning)}, false, false) ==
               StudioDebuggerOutcome::NeedsAttention,
           "warning step -> Needs attention");
@@ -384,16 +406,28 @@ void TestNodeAggregation() {
 void TestRunSummaryRoundTrip() {
     auto original = OwnerMachineSnapshot();
     original.training_trace_historical = true;
-    original.steps[2].detail = "Smoke Run supports text graphs only";
+    original.steps[2].detail = "Train samples";
+    original.smoke_result.requested_samples = 77;
+    original.smoke_result.train_samples = 336;
     const auto trace = BuildStudioDebuggerRunSummaryTrace(original);
     Check(trace.phase == "RunSummary" && trace.role == DebugTraceRole::StudioEvent, "summary trace identity");
     Check(trace.status == "needs_attention", "summary trace status");
 
     StudioDebuggerSnapshot restored;
+    restored.failure_summary = "Full Workflow · Partial coverage";
     restored.traces.push_back(trace);
     Check(ApplyStudioDebuggerRunSummaryTrace(restored), "summary trace applied");
     Check(restored.mode == original.mode, "mode restored");
     Check(restored.outcome == original.outcome, "outcome restored");
+    Check(restored.failure_summary.empty(), "a saved list caption is not a failure message");
+    auto failed = original;
+    failed.failure_summary = "Sample could not be prepared";
+    StudioDebuggerSnapshot failure;
+    failure.traces.push_back(BuildStudioDebuggerRunSummaryTrace(failed));
+    Check(ApplyStudioDebuggerRunSummaryTrace(failure) && failure.failure_summary == failed.failure_summary,
+          "restore a recorded failure reason");
+    Check(restored.smoke_result.requested_samples == 77 && restored.smoke_result.train_samples == 336,
+          "saved Train count and target preserved");
     Check(restored.graph_domain == "Tabular", "domain restored");
     Check(restored.duration_seconds == 18.4, "duration restored");
     Check(restored.training_trace_historical, "provenance restored");
@@ -420,7 +454,11 @@ void TestRunSummaryRoundTrip() {
     detailed.smoke_result.samples_seen = 128;
     detailed.smoke_result.batches_seen = 4;
     detailed.smoke_result.average_loss = 1.94859f;
+    detailed.smoke_result.images.emplace_back().source = "private-image.jpg";
     detailed.has_debug_result = true;
+    detailed.debug_result.input_description = "Train sample 17";
+    detailed.debug_result.params_with_grad = 5;
+    detailed.debug_result.params_missing_grad = 1;
     detailed.debug_result.success = true;
     detailed.debug_result.reached = DebugStage::Complete;
     detailed.debug_result.forward_total_ms = 1.5f;
@@ -429,6 +467,11 @@ void TestRunSummaryRoundTrip() {
     reloaded.traces.push_back(BuildStudioDebuggerRunSummaryTrace(detailed));
     Check(ApplyStudioDebuggerRunSummaryTrace(reloaded), "detailed summary applied");
     Check(reloaded.graph_summary == "Layers: 7", "graph summary restored");
+    Check(reloaded.debug_result.input_description == "Train sample 17" &&
+          reloaded.debug_result.params_with_grad == 5 && reloaded.debug_result.params_missing_grad == 1,
+          "local step input and gradient coverage survive reopening");
+    Check(reloaded.smoke_result.images.empty() && reloaded.traces.front().payload.dump().find("private-image.jpg") == std::string::npos,
+          "saved run does not retain image paths from the live gallery");
     Check(reloaded.sample_summary == detailed.sample_summary, "sample summary restored");
     Check(reloaded.preflight.ready && reloaded.preflight.summary == "Preflight ready" &&
               reloaded.preflight.issues.size() == 1 &&

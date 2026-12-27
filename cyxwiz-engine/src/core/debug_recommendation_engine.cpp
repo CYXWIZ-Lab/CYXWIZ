@@ -1,5 +1,6 @@
 #include "debug_recommendation_engine.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace cyxwiz {
@@ -339,13 +340,16 @@ std::vector<DebugRecommendation> DebugRecommendationEngine::Build(
         }
     }
 
-    if (smoke_result.supported) {
+    if (smoke_result.supported && !smoke_result.stopped) {
         if (!smoke_result.success) {
             Add(out, DebugRecommendationSeverity::Warning, -1,
                 "Smoke Run", "Smoke Run needs attention",
                 smoke_result.summary,
                 "Do not start full training until the Smoke Run passes on real data.");
-        } else if (smoke_result.last_accuracy < 0.15f) {
+        } else if (smoke_result.last_accuracy < 0.15f &&
+                   std::any_of(traces.begin(), traces.end(), [](const DebugTraceRecord& t) {
+                       return t.phase == "SmokeRun.Loss" && t.payload.contains("accuracy");
+                   })) {
             Add(out, DebugRecommendationSeverity::Info, -1,
                 "Smoke Run", "Low initial smoke accuracy",
                 "Initial accuracy is low, which can be normal before training but is worth tracking.",

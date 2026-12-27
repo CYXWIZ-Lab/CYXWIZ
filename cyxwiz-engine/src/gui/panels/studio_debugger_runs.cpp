@@ -440,7 +440,8 @@ void StudioDebuggerPanel::RenderRunInspector() {
         return;
     }
     const auto& id = training ? shown_training_run_ : session_.run_id;
-    Wrapped(DebuggerBright(), training ? "Training history" : id == current_run_id_ ? "Current Local Debug" : "Saved Local Debug");
+    Wrapped(DebuggerBright(), training ? "Training history" :
+        std::string(id == current_run_id_ ? "Current " : "Saved ") + DebuggerRunScope(session_));
     Wrapped(DebuggerMuted(), studio_compare::Origin(Recording().project, StudioProjectKey(ProjectManager::Instance().GetProjectRoot())));
     const auto when = ts::WhenFromRunId(id);
     if (!when.empty()) Wrapped(DebuggerText(), when);

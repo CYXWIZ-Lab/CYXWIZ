@@ -1,5 +1,6 @@
 #include "../../core/runtime_timeline_layout.h"
 #include "studio_debugger_panel.h"
+#include "../../core/live_graph_compile.h"
 #include "../../core/studio_recording.h"
 #include "../../core/studio_compare_presentation.h"
 #include "../../core/project_manager.h"
@@ -390,7 +391,7 @@ void RenderBatchInspection(const DebugTraceRecord& trace,
     if (include_separator) {
         ImGui::Separator();
     }
-    ImGui::Text("First bounded Smoke Run batch");
+    ImGui::TextUnformatted("First batch details");
     ImGui::TextDisabled(
         "Debug-only evidence; normal training does not perform this inspection pass.");
 
@@ -687,12 +688,18 @@ void StudioDebuggerPanel::SetSession(StudioDebuggerSnapshot session) {
     current_run_id_ = session_.run_id;
     history_loaded_ = false;
     RequestRunHistoryRefresh();
-    if (!session_.graph_domain.empty()) {
-        smoke_capability_ = EvaluateSmokeCapability(session_.graph_domain);
-        smoke_capability_known_ = true;
-    }
+    RestoreRunView();
     has_session_ = true;
+    RebuildViewModelIfNeeded();
     selected_trace_index_ = session_.debug_result.layer_traces.empty() ? -1 : 0;
+    for (const auto& trace : session_.traces) {
+        if ((trace.phase == "DataPipeline" || trace.phase == "SmokeRun") &&
+            trace.status == "failed" && trace.node_id >= 0) {
+            SelectGraphNode(trace.node_id);
+            show_inspector_ = true;
+            break;
+        }
+    }
     run_comparison_trace_.reset();
     run_comparison_baseline_id_.clear();
     run_comparison_current_id_.clear();
@@ -700,22 +707,26 @@ void StudioDebuggerPanel::SetSession(StudioDebuggerSnapshot session) {
 
 bool StudioDebuggerPanel::StartRun(StudioDebuggerRunMode mode,
                                    int sample_index,
-                                   int explain_node_id) {
+                                   int explain_node_id, int saved_target, bool saved_pipeline) {
     if (run_in_progress_ || load_in_progress_ || !run_debug_callback_) {
         return false;
     }
+    RefreshSmokeCapability();
+    const int target = saved_target > 0 ? saved_target : smoke_target_;
+    const bool pipeline = mode == StudioDebuggerRunMode::Preflight && explain_node_id < 0 &&
+        (saved_target > 0 ? saved_pipeline : check_pipeline_ && smoke_capability_.image_pipeline);
     if (run_wait_callback_) {
-        if (auto waiting = run_wait_callback_(mode, sample_index, explain_node_id)) {
+        if (auto waiting = run_wait_callback_(mode, sample_index, explain_node_id, target, pipeline)) {
             run_status_message_ = std::move(*waiting);
             return true;
         }
     }
     auto task = std::make_shared<std::function<StudioDebuggerSnapshot(
         const StudioDebuggerRunControl&)>>(
-        run_debug_callback_(mode, sample_index, explain_node_id));
+        run_debug_callback_(mode, sample_index, explain_node_id, target, pipeline));
     auto state = std::make_shared<AsyncRunState>();
     state->steps = PlanStudioDebuggerSteps(
-        mode, smoke_capability_known_ ? smoke_capability_ : SmokeCapability{true, {}, {}});
+        mode, smoke_capability_known_ ? smoke_capability_ : SmokeCapability{true, {}, {}}, pipeline);
     pending_run_state_ = state;
     running_mode_ = mode;
     if (explain_node_id < 0) {
@@ -803,12 +814,9 @@ void StudioDebuggerPanel::PollRunProgress() {
 }
 
 void StudioDebuggerPanel::RefreshSmokeCapability() {
-    if (!graph_domain_callback_) {
-        return;
-    }
-    const std::string domain = graph_domain_callback_();
-    smoke_capability_ = EvaluateSmokeCapability(domain);
-    smoke_capability_known_ = !domain.empty();
+    const auto* config = live_compile_ && live_compile_->UpToDate() ? live_compile_->Config() : nullptr;
+    smoke_capability_known_ = config != nullptr;
+    smoke_capability_ = config ? CompiledSmokeCapability(*config) : SmokeCapability{};
 }
 
 bool StudioDebuggerPanel::RecordingBusy() const {
@@ -839,9 +847,11 @@ void StudioDebuggerPanel::EnsureHistory() {
         auto rows = std::move(session_.run_history);
         if (parked_latest_) {
             session_ = std::move(*parked_latest_);
+            RestoreRunView();
             parked_latest_.reset();
         } else {
             session_ = {};
+            run_view_.reset();
             has_session_ = false;
         }
         session_.run_history = std::move(rows);
@@ -1009,6 +1019,7 @@ void StudioDebuggerPanel::Clear() {
     ++layer_capture_id_;
     training_trace_revision_ = 0;
     session_ = StudioDebuggerSnapshot{};
+    run_view_.reset();
     parked_latest_.reset();
     has_session_ = false;
     current_run_id_.clear();
@@ -1332,6 +1343,7 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
     if (run_id == current_run_id_ && parked_latest_) {
         auto history = std::move(session_.run_history);
         session_ = std::move(*parked_latest_);
+        RestoreRunView();
         parked_latest_.reset();
         if (!history.empty()) {
             session_.run_history = std::move(history);
@@ -1367,6 +1379,8 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
                 loaded.outcome = loaded.success ? StudioDebuggerOutcome::Passed
                                                 : StudioDebuggerOutcome::Failed;
             }
+            if (loaded.smoke_result.batches_seen > 0 && loaded.run_id == run_id)
+                loaded.smoke_result.LoadGallery(run_id);
             state->result = std::move(loaded);
         },
         nullptr,
@@ -1383,6 +1397,7 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
                 parked_latest_ = std::move(session_);
             }
             session_ = std::move(*state->result);
+            RestoreRunView();
             history_loaded_ = false;
             RequestRunHistoryRefresh();
             has_session_ = true;
@@ -1663,7 +1678,7 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
 
 namespace {
 void DrawTrainingProgress(const TrainingTraceSummary& trace) {
-    ImGui::TextWrapped("Epoch %d  |  %s  |  %s", trace.latest_epoch,
+    ImGui::TextWrapped("Epoch %d    %s    %s", trace.latest_epoch,
                        DebuggerBatchLabel(trace).c_str(), trace.latest_stage.c_str());
     if (trace.latest_loss != 0 || trace.latest_accuracy != 0 ||
         (!trace.recent_events.empty() && !trace.recent_events.back().metric_scope.empty()))
@@ -1708,34 +1723,16 @@ void StudioDebuggerPanel::RenderLiveTrainingStatus() {
 }
 
 void StudioDebuggerPanel::RenderOverview() {
-    if (!has_session_) {
-        ImGui::TextWrapped("Choose a mode and press Run to check this graph before training.");
+    if (!RenderRunSummary()) {
         RenderLiveTrainingStatus();
         return;
     }
-
-    RenderSummaryCards();
-    ImGui::Spacing();
-
-    if (!session_.success && !session_.failure_summary.empty()) {
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(DebuggerDanger(), "%s", session_.failure_summary.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::Spacing();
+    if (ImGui::CollapsingHeader("Graph trace")) {
+        ImGui::TextWrapped("Select a node to inspect its recorded activity.");
+        const float graph_height = std::clamp(view_graph_layout_.height + 36.0f, 120.0f, 420.0f);
+        RenderGraphTraceView(graph_height);
     }
-
-    ImGui::PushStyleColor(ImGuiCol_Text, DebuggerBright());
-    ImGui::TextUnformatted("Graph trace");
-    ImGui::PopStyleColor();
-    ImGui::SameLine();
-    ImGui::TextColored(DebuggerMuted(), view_graph_layout_.from_canvas
-                                            ? "laid out like your canvas · click a node to inspect"
-                                            : "click a node to inspect");
-    const float graph_height = std::clamp(view_graph_layout_.height + 36.0f, 120.0f, 420.0f);
-    RenderGraphTraceView(graph_height);
-
     ImGui::Spacing();
-    ImGui::TextColored(DebuggerMuted(), "Sample: %s", session_.sample_summary.c_str());
     RenderLiveTrainingStatus();
 
     if (!session_.preflight.summary.empty()) {
@@ -1751,123 +1748,6 @@ void StudioDebuggerPanel::RenderOverview() {
             ImGui::TextWrapped("%s", session_.graph_summary.c_str());
         }
     }
-}
-
-void StudioDebuggerPanel::RenderSummaryCards() {
-    struct Card {
-        std::string title;
-        std::string value;
-        std::string detail;
-        DebuggerTone tone = DebuggerTone::Neutral;
-    };
-    const auto step_state = [this](const char* id) -> const StudioDebuggerStep* {
-        for (const auto& step : session_.steps) {
-            if (step.id == id) return &step;
-        }
-        return nullptr;
-    };
-    std::vector<Card> cards;
-    {
-        Card card;
-        card.title = "Graph";
-        card.value = std::to_string(session_.node_count) + " nodes · " +
-            std::to_string(session_.link_count) + " links";
-        char hash[32];
-        std::snprintf(hash, sizeof(hash), "0x%016llx",
-                      static_cast<unsigned long long>(session_.graph_hash));
-        card.detail = session_.graph_domain.empty() ? std::string(hash)
-                                                    : session_.graph_domain + " data · " + hash;
-        cards.push_back(card);
-    }
-    const auto add_step_card = [&](const char* id, const char* title, std::string detail) {
-        Card card;
-        card.title = title;
-        if (const auto* step = step_state(id)) {
-            card.value = StudioDebuggerStepStateLabel(step->state);
-            card.tone = StudioDebuggerStepStateTone(step->state);
-            if (detail.empty()) detail = step->detail;
-        } else {
-            card.value = "Not in this mode";
-            card.tone = DebuggerTone::Muted;
-        }
-        card.detail = std::move(detail);
-        cards.push_back(card);
-    };
-    {
-        std::string detail;
-        if (!session_.preflight.summary.empty()) {
-            detail = session_.preflight.ready ? "Ready" : "Blocked";
-            if (!session_.preflight.issues.empty()) {
-                detail += " · " + std::to_string(session_.preflight.issues.size()) + " findings";
-            }
-        }
-        add_step_card("preflight", "Preflight", detail);
-    }
-    {
-        std::string detail;
-        if (session_.smoke_result.supported && session_.smoke_result.batches_seen > 0) {
-            char text[128];
-            std::snprintf(text, sizeof(text), "%d samples · %d batches · loss %.4f",
-                          session_.smoke_result.samples_seen, session_.smoke_result.batches_seen,
-                          session_.smoke_result.average_loss);
-            detail = text;
-        }
-        add_step_card("smoke", "Smoke Run", detail);
-    }
-    {
-        std::string detail;
-        if (session_.has_debug_result) {
-            char text[128];
-            std::snprintf(text, sizeof(text), "forward %.1f ms · backward %.1f ms",
-                          session_.debug_result.forward_total_ms,
-                          session_.debug_result.backward_total_ms);
-            detail = text;
-        }
-        add_step_card("local_debug", "Local Debug", detail);
-    }
-    if (session_.mode == StudioDebuggerRunMode::RuntimeTrace) {
-        cards.resize(1);
-        add_step_card("runtime", "Runtime evidence", {});
-    }
-
-    const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float available = ImGui::GetContentRegionAvail().x;
-    const int columns = std::clamp(static_cast<int>((available + spacing) / (200.0f + spacing)), 1,
-                                   static_cast<int>(cards.size()));
-    if (!ImGui::BeginTable("StudioDebuggerSummaryCards", columns,
-                           ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings |
-                               ImGuiTableFlags_NoPadOuterX)) {
-        return;
-    }
-    for (size_t i = 0; i < cards.size(); ++i) {
-        if (i % static_cast<size_t>(columns) == 0) {
-            ImGui::TableNextRow();
-        }
-        ImGui::TableSetColumnIndex(static_cast<int>(i % static_cast<size_t>(columns)));
-        const auto& card = cards[i];
-        ImGui::PushID(static_cast<int>(i));
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, DebuggerPanelBg());
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
-        ImGui::BeginChild("card", ImVec2(0.0f, 0.0f),
-                          ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-        ImGui::TextColored(DebuggerMuted(), "%s", card.title.c_str());
-        ImGui::PushStyleColor(ImGuiCol_Text, card.tone == DebuggerTone::Neutral
-                                                 ? DebuggerBright()
-                                                 : DebuggerToneColor(card.tone));
-        ImGui::TextUnformatted(card.value.c_str());
-        ImGui::PopStyleColor();
-        if (!card.detail.empty()) {
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextColored(DebuggerFaint(), "%s", card.detail.c_str());
-            ImGui::PopTextWrapPos();
-        }
-        ImGui::EndChild();
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor();
-        ImGui::PopID();
-    }
-    ImGui::EndTable();
 }
 
 void StudioDebuggerPanel::RebuildViewModelIfNeeded() {
@@ -3546,28 +3426,83 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
 }
 
 void StudioDebuggerPanel::RenderBatchInspector() {
-    ImGui::Text("Batch Inspector");
-    ImGui::BeginChild("StudioDebuggerBatchInspector", ImVec2(0, 0), false,
-                      ImGuiWindowFlags_HorizontalScrollbar);
-
-    const auto batch = std::find_if(
-        session_.traces.begin(), session_.traces.end(),
-        [](const DebugTraceRecord& trace) {
-            return trace.phase == "SmokeRun.BatchInput" &&
-                   JsonBool(trace.payload, "batch_inspector", false);
-        });
-    if (batch == session_.traces.end()) {
-        ImGui::TextDisabled(
-            "No bounded first-batch inspection is stored for this run.");
-        ImGui::TextDisabled(
-            "Run Smoke Run or Full Workflow with an active dataset.");
-        ImGui::TextDisabled(
-            "Normal training does not enable this debug-only inspection pass.");
+    ImGui::BeginChild("StudioDebuggerBatchInspector");
+    std::vector<const DebugTraceRecord*> batches;
+    for (const auto& trace : session_.traces)
+        if (trace.phase == "SmokeRun.BatchInput" || trace.phase == "DataPipeline.BatchInput") batches.push_back(&trace);
+    const auto pipeline = std::find_if(session_.steps.begin(), session_.steps.end(),
+        [](const auto& step) { return step.id == "pipeline"; });
+    if (pipeline != session_.steps.end()) {
+        const auto failure = std::find_if(session_.traces.begin(), session_.traces.end(),
+            [](const auto& t) { return t.phase == "DataPipeline" && t.status == "failed"; });
+        const bool done = pipeline->state == StudioDebuggerStepState::Passed;
+        const auto failed = failure == session_.traces.end() ? std::string{} : JsonString(failure->payload, "stage");
+        bool reached = done || !failed.empty();
+        ImGui::TextUnformatted("Data Pipeline Check");
+        for (const char* stage : {"Read and split", "Decode and transform", "Build batch"}) {
+            const bool error = failed == stage;
+            ImGui::PushTextWrapPos(0.f);
+            ImGui::TextColored(error ? DebuggerDanger() : reached ? DebuggerSuccess() : DebuggerMuted(),
+                               "%s    %s", error ? "Failed" : reached ? "Passed" : "Not run", stage);
+            ImGui::PopTextWrapPos();
+            if (error) reached = false;
+        }
+        ImGui::TextWrapped("%s", pipeline->detail.c_str());
+        if (failure != session_.traces.end() && failure->node_id >= 0 && ui::LinkButton("Inspect Data Input")) {
+            SelectGraphNode(failure->node_id);
+            show_inspector_ = true;
+            compact_pane_ = CompactPane::Inspector;
+        }
+        if (batches.empty()) {
+            ImGui::EndChild();
+            return;
+        }
+    }
+    if (batches.empty()) {
+        ImGui::TextWrapped("No Train batch was captured. Run Data Pipeline Check on images or use Smoke Run.");
         ImGui::EndChild();
         return;
     }
-
-    RenderBatchInspection(*batch, false);
+    smoke_batch_ = std::clamp(smoke_batch_, 1, static_cast<int>(batches.size()));
+    const auto label = [&](int i) {
+        return "Batch " + std::to_string(i) + " of " + std::to_string(batches.size()) + "    " +
+            std::to_string(static_cast<int>(JsonNumber(batches[i-1]->payload, "samples"))) + " samples";
+    };
+    ImGui::SetNextItemWidth(std::min(265.f, ImGui::GetContentRegionAvail().x));
+    if (ImGui::BeginCombo("##trainBatch", label(smoke_batch_).c_str())) {
+        for (int i = 1; i <= static_cast<int>(batches.size()); ++i)
+            if (ImGui::Selectable(label(i).c_str(), i == smoke_batch_)) smoke_batch_ = i;
+        ImGui::EndCombo();
+    }
+    const auto& batch = *batches[smoke_batch_-1];
+    ImGui::TextWrapped("Input    %s     Target    %s", FormatShape(batch.input_shape).c_str(),
+                       FormatShape(batch.output_shape).c_str());
+    if (batch.phase == "DataPipeline.BatchInput") {
+        ImGui::TextWrapped("Train batch prepared. No model or optimizer was run.");
+    } else {
+        ImGui::TextDisabled("Host time");
+        ImGui::TextWrapped("Batch preparation    %.2f ms", batch.duration_ms);
+        for (const auto& trace : session_.traces) {
+            if (trace.phase != "SmokeRun.Loss" && trace.phase != "SmokeRun.Backward") continue;
+            if (JsonNumber(trace.payload, "batch") != smoke_batch_) continue;
+            if (trace.phase == "SmokeRun.Loss") {
+                ImGui::TextWrapped("Forward    %.2f ms", JsonNumber(trace.payload, "forward_duration_ms"));
+                ImGui::TextWrapped("Loss    %.2f ms    %s", trace.duration_ms, trace.status.c_str());
+                if (trace.payload.contains("loss") && trace.payload["loss"].is_number())
+                    ImGui::TextWrapped("Batch loss    %.6g", JsonNumber(trace.payload, "loss"));
+            } else {
+                ImGui::TextWrapped("Backward    %.2f ms    %s", trace.duration_ms, trace.status.c_str());
+                ImGui::TextWrapped("%.0f gradients    %.0f zero    Max norm %.5g",
+                    JsonNumber(trace.payload, "gradient_tensor_count"), JsonNumber(trace.payload, "zero_gradient_tensor_count"),
+                    JsonNumber(trace.payload, "max_gradient_l2_norm"));
+                if (trace.payload.contains("optimizer_step_duration_ms"))
+                    ImGui::TextWrapped("Optimizer    %.2f ms", JsonNumber(trace.payload, "optimizer_step_duration_ms"));
+                else ImGui::TextDisabled("Optimizer timing unavailable");
+            }
+        }
+    }
+    if (JsonBool(batch.payload, "batch_inspector", false)) RenderBatchInspection(batch, false);
+    else ImGui::TextWrapped("Individual row details are collected for the first batch only.");
     ImGui::EndChild();
 }
 

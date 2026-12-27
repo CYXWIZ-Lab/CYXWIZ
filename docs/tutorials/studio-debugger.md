@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-27
 related:
   - studio-debugger-differences.md
   - studio-debugger-backward.md
@@ -46,16 +46,21 @@ the screenshots show epoch 60. Your values can differ.
 
 ## 2. Check one digit before training
 
-1. Set **Sample** to `0`. Open **Layer capture** and choose
+1. Choose **Full Workflow** and set **Sample** to `0`.
+   Open **Layer capture** and choose
    **Training, every N epochs**. Set the interval to `1`.
 2. Select **A batch of 8**. Keep activations, parameters and gradients
    enabled. These settings also enable capture for Local Debug.
-3. Choose **Full Workflow** and select **Run**. It compiles the graph,
-   runs preflight and Local Debug, and collects runtime evidence.
-   Expect **Smoke Run** to be skipped here. That step supports text graphs.
-4. Open **Data**. Expect no stored first batch because the graph skipped
-   the smoke test. In **Model > Construction**
-   and **Shape comparison**, check the model the engine built.
+3. In **Training subset**, leave **Sample target** at `100` and select **Run**.
+   The debugger checks the graph, tries real Train batches on a temporary
+   model, checks the selected digit with **Local Debug** and looks for
+   runtime events. **Partial coverage** can mean no live training events
+   were available. Read the individual steps in **Overview**.
+4. In **Training subset**, select a batch to see shapes, loss and gradients
+   in **Inspector**. Compare the first and last batches. **Sample target** is
+   a sample budget for **Smoke Run**. **Sample** chooses the digit for
+   **Local Debug**. In **Model > Construction** and **Shape comparison**,
+   check the model the engine built.
 5. In **Training > Local debug**, check **Loss and metrics** for the
    sample's loss, then **Gradient health** for how the backward pass went.
 6. On the canvas, open **Debug** on **Train/Val/Test Split**. Find the partition
@@ -66,6 +71,96 @@ If a step fails, read **Issues** and **Fixes** in the inspector. On the
 canvas, right-click the affected node and choose **Explain in Studio Debugger**
 to check it with Preflight. After a correction, repeat **Local Debug**
 on the same sample.
+
+### Try one mode at a time
+
+Hover over each mode or select the information icon beside the chooser
+to see what it checks. To repeat the batch test by itself, choose
+**Smoke Run**, enter `33` in **Sample target** and select **Run**. With batches
+of 32 and enough Train rows, you get 64 rows. Open **Saved runs** and
+compare the target and result with your **Full Workflow** run.
+
+Select a step in the strip to read its result in **Inspector**. Select a
+node in **Graph outline** to see its findings. Expand **Graph trace** to
+see the connections. On a narrow panel, switch between **Workspace**,
+**Outline** and **Inspector**.
+
+For example, the spoken-digit graph uses batches of 16. With a target
+of 100 and 320 available training clips, the debugger checks seven
+batches. Select **Batch 7**. Its input has 16 clips, 32 frames and 40
+features per frame. Each clip has ten class scores. Select **Workspace**
+to return to the split and batch choices.
+
+![Compact CUDA inspector showing the last of seven spoken-digit batches, tensor shapes, loss, gradients and host timings](images/studio-debugger-batch-1.0.8.jpg)
+
+### Check a review with Local Debug
+
+Open **Review Sentiment Classifier** and select **Local Debug**. Set
+**Sample** to `7` and select **Run**. Read the input description in the
+**Local Debug** card. It should name the prepared row and its split. With
+a batch capture, the description lists a range and the first row's split.
+
+The tokenizer converts the sentence to token IDs. **Local Debug** uses the
+graph's prepared features and the matching sentiment label. Choose
+**Inspect layers** to follow the input through the embedding and classifier.
+Under **Full Workflow**, the Smoke step checks Train batches while Local
+Debug still starts at the row you chose. A validation or test row can be
+inspected without adding it to Train.
+
+![Full Workflow showing four training batches and a separate Local Debug capture starting at Test row 7](images/studio-debugger-sentiment-1.0.8.jpg)
+
+In this example, **Local Debug** shows rows 7–14 of `review_sentences`
+and 48 prepared features per row. The first review belongs to Test.
+The **Smoke** step checked 128 of the 2,400 Train rows. Both steps passed.
+The **Runtime** step has historical events only, which explains the
+**Partial coverage** result.
+
+### Reopen an image prediction
+
+For an image graph, choose **Preflight**. In **Data Pipeline Check**, turn
+on **Include in run** and select **Run**. Check the image shape in **Data**.
+This check prepares one Train batch and stops before the first layer.
+The digit example reads a table, so the image option stays hidden.
+
+On a supported image classifier, run **Smoke Run**. Compare the split
+bar with **Checked examples**. For example, 48 Train images, 6 validation
+images and 6 test images give two Train batches of 32 and 16 when the
+target is 100, batch size is 32 and **Drop last** is off. Select **Batch 2**
+to check the shorter input shape.
+
+For class-index labels and multiclass predictions, **Training images**
+shows the first batch. Select **Misclassified** and click a thumbnail.
+Compare **Label** with **Predicted** and check the class probabilities.
+The thumbnail shows the source before transforms. The scores come from
+the model's transformed input.
+
+Note the run ID and row number. Restart the engine, reopen the same
+project and choose that ID in **Saved runs**. Under **Training images**,
+select the same row and compare its scores. The debugger reads a saved
+preview and the original prediction, so this works even if the source
+image has moved. Older recordings without previews keep their batch
+measurements. Run **Smoke Run** again to capture a new gallery.
+
+New image recordings can contain recognizable pictures. Treat the local
+run folder as dataset material when sharing or backing it up.
+
+![Smoke Run with 48 Train images, two batches and the selected dog's class probabilities in Inspector](images/studio-debugger-run-modes-1.0.8.jpg)
+
+In this run, the image in row 53 is a dog. The temporary model gave
+the cat class 57.78%. **Passed** means that the training checks ran
+successfully. To judge the trained model, check the validation and test
+metrics after training.
+
+![Reopened Smoke results in Full Workflow with the Misclassified filter and the stored probabilities for dog image 40](images/studio-debugger-saved-images-1.0.8.jpg)
+
+This second recording shows **Saved previews before transforms**.
+With **Misclassified** selected, row 40 still shows the original dog's
+thumbnail and the 65.13% score for cat. Select **Return to Batch 1**
+to go back to the measurements for that batch.
+
+Choose **Runtime Trace** to inspect available events without starting
+another model step. See [the run modes](../user-guide/training/studio-debugger.md)
+for supported sources and limits.
 
 ## 3. Record training and compare epochs
 

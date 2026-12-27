@@ -1,5 +1,8 @@
 #include "../src/core/arrow_dataset.h"
 #include "role_transform_test_util.h"
+#include "../src/core/debug_sample_source.h"
+#include "computation_truth/test_device_selection.h"
+#include <algorithm>
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/model_builder.h"
@@ -169,6 +172,39 @@ void CheckPreparedTextSplit(const std::filesystem::path& dir) {
     cache.mode = cyxwiz::MaterializationCacheMode::Auto;
     split.parameters["seed"] = "73";
     Check(prepare(true) == first, "a different seed cannot overwrite the first split");
+    // The compiler can leave the general preparation flag off for text.
+    // Local Debug must still select the requested tokenized row, in file order.
+    const std::vector<gui::MLNode> nodes = {split, tokenizer, source};
+    const char* parts[] = {"train", "validation", "test"};
+    for (int role = 0; role < 3; ++role) {
+        auto config = MakeTrainingConfig(dir);
+        config.dataset_name = dataset_name;
+        config.dataset_roles.train.label_column = "origin";
+        config.dataset_roles.train.dataset_name = dataset_name;
+        config.data_source_node_id = source.id;
+        config.data_split_node_id = split.id;
+        config.has_data_split = true;
+        config.training_data_needs_pipeline_run = false;
+        config.input_size = 1;
+        config.input_shape = {1};
+        cyxwiz::DebugSampleRequest request;
+        request.nodes = &nodes;
+        request.links = &links;
+        request.cache_config = cache;
+        request.index = static_cast<size_t>(std::find(first.begin(), first.end(), role) - first.begin());
+        const auto sample = cyxwiz::MakeDebugSample(config, request);
+        Check(sample.ok(), "Local Debug on prepared text: " + sample.unavailable);
+        Check(config.dataset_name != dataset_name && config.dataset_roles.train.label_column == "y" &&
+              config.input_size == 4 && sample.features.Shape() == std::vector<size_t>{1, 4},
+              "use the prepared token width and renamed target");
+        Check(sample.description.find(dataset_name + " (4 prepared features)") != std::string::npos,
+              "name the graph source and feature width in the sample description");
+        Check(sample.item_indices == std::vector<size_t>{request.index} && sample.table_split &&
+              sample.table_split->selected_part == parts[role] && sample.table_split->train == 40 &&
+              sample.table_split->validation == 5 && sample.table_split->test == 5,
+              "report the original selected row and real prepared split for " + std::string(parts[role]));
+        registry.UnregisterTabularDataset(config.dataset_name);
+    }
     registry.UnregisterTabularDataset(dataset_name);
 }
 
@@ -180,6 +216,7 @@ int main() {
         "cyxwiz_text_arrow_training_launch";
     std::filesystem::create_directories(work_dir);
     std::filesystem::current_path(work_dir);
+    Check(cyxwiz::test::SelectTestDeviceFromEnvironment(), "requested device");
     CheckPreparedTextSplit(work_dir);
 
     // The step before training runs in the pipeline run (TOFIX178 S0-e),
