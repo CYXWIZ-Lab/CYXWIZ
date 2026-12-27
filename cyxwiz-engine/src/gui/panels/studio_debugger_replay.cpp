@@ -290,11 +290,7 @@ void StudioDebuggerPanel::RenderSavedPath() {
         ImGui::TextDisabled("%s %d", input ? "From pin" : "To pin", input ? edge[1] : edge[3]);
         SameLineIfFits(140.f);
         if (ui::LinkButton((peer->name + " #" + std::to_string(peer->id)).c_str())) {
-            recorded_node_ = peer->id;
-            center_recording_ = true;
-            replay_.missing = true;
-            if (layer_capture_) for (size_t i = 0; i < layer_capture_->Layers().size(); ++i)
-                if (layer_capture_->Layers()[i].node_id == peer->id) { PickLayer(i); break; }
+            SelectRecordedGraphNode(peer->id);
         }
         ImGui::PopID();
     }
@@ -348,8 +344,9 @@ void StudioDebuggerPanel::RenderRecordedPreview(size_t index) {
 
 bool StudioDebuggerPanel::ViewingCaptureHistory() const {
     if (shown_training_run_.empty()) return false;
+    const int view = section_view_[static_cast<int>(active_section_)];
     return active_section_ == StudioDebuggerSection::Replay ||
-           (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 9) ||
+           (active_section_ == StudioDebuggerSection::Runtime && (view == 2 || view == 9)) ||
            (active_section_ == StudioDebuggerSection::Training && section_view_[static_cast<int>(active_section_)] != 2) ||
            (active_section_ == StudioDebuggerSection::Model &&
             (section_view_[static_cast<int>(active_section_)] == 0 ||

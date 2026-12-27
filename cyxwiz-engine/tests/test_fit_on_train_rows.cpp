@@ -861,6 +861,16 @@ void CheckGraphSplitPolicy() {
     split.parameters["stratified"] = "false";
     split.parameters["shuffle"] = "false";
     Check(!TrainingSplitPolicyOf({source, split, loader, loss}, links), "ordered input keeps row order");
+    const std::vector<gui::NodeLink> fitting = {{1,9,94,2,21}, {2,2,24,3,31}, {3,3,34,4,41}, {4,4,44,5,51}};
+    auto fill = node(2,NodeType::FillMissingValues);
+    const auto ordered = TrainingSplitPolicyOf({source, fill, split, loader, loss}, fitting);
+    Check(ordered && !ordered->shuffle && !ordered->stratified && ordered->training_input == 9,
+          "mark ordered partitions before fitting the replacement");
+    fill.parameters["operation_mode"] = "transform_only";
+    Check(!TrainingSplitPolicyOf({source, fill, split, loader, loss}, fitting),
+          "no new fit when applying saved state");
+    Check(!TrainingSplitPolicyOf({source, tokenizer, split, loader, loss}, links),
+          "a disconnected fitting node cannot change the ordered split");
     split.parameters["shuffle"] = "true";
     const auto shuffled = TrainingSplitPolicyOf({source, split, loader, loss}, links);
     Check(shuffled && shuffled->shuffle && !shuffled->stratified, "explicit shuffle without labels");

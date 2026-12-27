@@ -5,6 +5,7 @@
 // Overview > Compare. The wording comes from training_snapshots_presentation.
 
 #include "studio_debugger_panel.h"
+#include "../../core/debug_preparation.h"
 #include "studio_debugger_difference_inspector.h"
 #include "studio_debugger_colors.h"
 #include "studio_debugger_widgets.h"
@@ -70,11 +71,13 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
     layer_capture_listed_ = false;
     selected_layer_ = 0;
     shown_training_record_.reset();
+    training_preparation_.reset();
     shown_training_captures_.clear();
     shown_training_read_ = false;
     shown_training_facts_ = {};
     struct Loaded {
         std::optional<TrainingRunRecord> record;
+        std::shared_ptr<debug_prep::History> preparation;
         std::vector<LayerCaptureInfo> captures;
     };
     auto loaded = std::make_shared<Loaded>();
@@ -82,6 +85,8 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
         "Studio Debugger: read a training run",
         [loaded, run_id](LambdaTask&) {
             loaded->record = LoadTrainingRunRecord(run_id);
+            if (loaded->record && !loaded->record->studio_graph.empty())
+                loaded->preparation = debug_prep::Load(run_id, StudioRecording::Decode(loaded->record->studio_graph).revision, true);
             loaded->captures = ListLayerCaptureInfo(run_id);
         },
         nullptr,
@@ -89,6 +94,7 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
             if (shown_training_run_ != run_id) return;  // another run is shown now
             recording_.reset();
             shown_training_record_ = loaded->record;
+            training_preparation_ = std::move(loaded->preparation);
             shown_training_captures_ = loaded->captures;
             shown_training_read_ = true;
             if (!ok || (!loaded->record && loaded->captures.empty())) {
@@ -197,6 +203,28 @@ void StudioDebuggerPanel::ReadCanvasEvidence(int id, int pin, bool input, studio
     }
 }
 
+void StudioDebuggerPanel::SelectRecordedGraphNode(int id) {
+    recorded_node_ = id;
+    center_recording_ = true;
+    replay_.playing = false;
+    if (shown_training_run_.empty()) {
+        SelectGraphNode(id);
+        MatchTraceLayer();
+        return;
+    }
+    // A pipeline node can have graph evidence without a model call.
+    // Keep that selection even when a snapshot is still loading.
+    layer_keep_node_.reset();
+    replay_.missing = true;
+    if (!layer_capture_) return;
+    const auto& layers = layer_capture_->Layers();
+    for (size_t i = 0; i < layers.size(); ++i) {
+        if (layers[i].node_id != id) continue;
+        PickLayer(i);
+        break;
+    }
+}
+
 void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
     const auto& graph = Recording();
     if (graph.nodes.empty()) {
@@ -213,17 +241,6 @@ void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
     Wrapped(match.allowed ? DebuggerSuccess() : DebuggerWarning(),
             (match.allowed ? "Link available    " : "Reference only    ") + match.reason);
     const auto label = [](const RecordedNode& n) { return n.name + " #" + std::to_string(n.id); };
-    const auto select = [&](int id) {
-        recorded_node_ = id;
-        center_recording_ = true;
-        replay_.playing = false;
-        if (!training) { SelectGraphNode(id); MatchTraceLayer(); }
-        else if (layer_capture_) {
-            replay_.missing = true;
-            for (size_t i = 0; i < layer_capture_->Layers().size(); ++i)
-                if (layer_capture_->Layers()[i].node_id == id) { PickLayer(i); break; }
-        }
-    };
     const auto describe = [&](const RecordedEdge& e) {
         const auto* a = graph.Find(e[0]);
         const auto* b = graph.Find(e[2]);
@@ -233,12 +250,12 @@ void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
     if (!match.changed.empty()) {
         const auto& edge = match.changed.front();
         Wrapped(DebuggerWarning(), "Changed connection  |  " + describe(edge));
-        if (graph.Find(edge[2]) && ui::LinkButton("Inspect changed input")) select(edge[2]);
+        if (graph.Find(edge[2]) && ui::LinkButton("Inspect changed input")) SelectRecordedGraphNode(edge[2]);
     }
     ImGui::SetNextItemWidth(std::min(225.f, ImGui::GetContentRegionAvail().x));
     if (ImGui::BeginCombo("##recordedNode", label(*graph.Find(recorded_node_)).c_str())) {
         for (const auto& node : graph.nodes)
-            if (ImGui::Selectable(label(node).c_str(), node.id == recorded_node_)) select(node.id);
+            if (ImGui::Selectable(label(node).c_str(), node.id == recorded_node_)) SelectRecordedGraphNode(node.id);
         ImGui::EndCombo();
     }
     SameLineIfFits(134.f);
@@ -299,7 +316,7 @@ void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
         const ImVec2 p = points.at(n.id), end(p.x+w, p.y+h);
         ImGui::SetCursorScreenPos(p);
         ImGui::PushID(n.id);
-        if (ImGui::InvisibleButton("##recorded", {w,h})) select(n.id);
+        if (ImGui::InvisibleButton("##recorded", {w,h})) SelectRecordedGraphNode(n.id);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s  |  Inspect recorded pins", label(n).c_str());
         draw->AddRectFilled(p, end, DebuggerU32(DebuggerPanelBg()), 5.f);
         const bool selected = n.id == recorded_node_;
@@ -350,7 +367,7 @@ void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
         if (ui::GhostButton("Inspect recording")) {
             SelectSection(StudioDebuggerSection::Replay);
             replay_.reference = true;
-            select(recorded_node_);
+            SelectRecordedGraphNode(recorded_node_);
         }
     }
 }

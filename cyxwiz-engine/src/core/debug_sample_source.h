@@ -21,6 +21,7 @@
 
 namespace cyxwiz {
 
+namespace debug_prep { struct History; }
 struct LabelPolicy;  // label_policy.h
 
 struct Batch;
@@ -79,6 +80,7 @@ struct DebugSampleRequest {
     MaterializationCacheConfig cache_config;
     // Polled while the data is prepared (true stops).
     std::function<bool()> stop;
+    debug_prep::History* preparation = nullptr;  // optional, owned by the debugger run
 };
 
 // Resolve the graph's prepared input and target for both Smoke and Local.

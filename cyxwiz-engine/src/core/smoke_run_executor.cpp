@@ -5,6 +5,7 @@
 #include "classification_decision.h"
 
 #include "data_registry.h"
+#include "arrow_dataset.h"
 #include "audio_dataset_batcher.h"
 #include "image_batchers.h"
 #include "image_pipeline_preview.h"
@@ -15,6 +16,8 @@
 #include "training_executor.h"
 #include "debug_batch_inspector.h"
 #include "debug_sample_source.h"
+#include "debug_preparation.h"
+#include "normalize_from_training.h"
 #include "debug_numerics.h"
 #include "error_codes.h"
 #include "graph_training_prep.h"
@@ -100,6 +103,7 @@ TrainingBatcherSet TableBatchers(TrainingConfiguration& config, const std::vecto
     request.roots = options.roots;
     request.cache_config = options.cache_config;
     request.stop = options.should_stop;
+    request.preparation = options.preparation;
     if (const auto reason = PrepareDebugTable(config, request); !reason.empty()) throw std::runtime_error(reason);
     config.prefetch_factor = 0;  // Do not read ahead past the requested batches.
     const auto& name = config.dataset_name;
@@ -268,6 +272,9 @@ SmokeRunResult SmokeRunExecutor::Run(
         auto& registry = DataRegistry::Instance();
         const int batch_size = capability.batch_size;
         std::shared_ptr<IBatcher> metric_source;
+        std::shared_ptr<IBatcher> history_validation, history_test;
+        const auto original_table = options.preparation && config.preprocessing_domain == PreprocessingDomain::Tabular
+                                        ? registry.GetArrowDataset(config.dataset_name) : nullptr;
         std::shared_ptr<IBatcher> batcher;
         std::string batcher_source;
         std::shared_ptr<ImageDatasetBatcher> images;
@@ -303,6 +310,10 @@ SmokeRunResult SmokeRunExecutor::Run(
             test_samples = set.num_test_samples;
             auto roles = TakeRoleBatchers(std::move(set));
             label_policy = roles.labels;
+            if (original_table && config.metric_sampling == MetricSampling::None) {
+                history_validation = std::move(roles.dev);
+                history_test = std::move(roles.test);
+            }
             batcher = std::move(roles.train);
             batcher_source = config.preprocessing_domain == PreprocessingDomain::Text ? "Prepared text" : "Training table";
         }
@@ -312,7 +323,20 @@ SmokeRunResult SmokeRunExecutor::Run(
         batcher->PrepareData(stop_requested);
         if (stop_requested()) throw std::runtime_error("Stopped.");
         config.fitted_steps = batcher->PrepareFittedSteps({}, true, stop_requested);
+        if (!media && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
+            auto& pre = config.preprocessing;
+            std::string why;
+            if (!pre.norm_measured && !MeasureNormalizationOnTrain(*batcher, pre, why))
+                throw std::runtime_error("Could not measure Normalize on Train. " + why);
+            ApplyNormalization(pre, *batcher);
+        }
         result.train_samples = batcher->GetNumSamples();
+        if (auto* h = options.preparation) {
+            if (h->origin.empty()) h->origin = "Batch preparation";
+            h->source = source;
+            h->stages.push_back({source, batcher_source, "Ready", static_cast<int64_t>(result.train_samples)});
+            if (h->stages.size() > debug_prep::kEvents) h->stages.erase(h->stages.begin());
+        }
         const auto record_split = [&](DebugTraceRecord& record) {
             auto& p = record.payload;
             p["train_samples"] = result.train_samples;
@@ -422,6 +446,27 @@ SmokeRunResult SmokeRunExecutor::Run(
             const Batch& batch = *step.batch;
             const float fetch_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - fetch_start).count();
+
+            // Smoke has its own selection. Follow the first observed draw, never
+            // the toolbar's Local Debug row or a guessed source ordinal.
+            if (batch_index == 1 && history_validation && history_test && !batch.row_ids.empty() &&
+                batch.row_ids.front() >= 0) {
+                try {
+                    DebugSampleRequest selected;
+                    selected.nodes = &nodes;
+                    selected.links = &links;
+                    selected.index = static_cast<size_t>(batch.row_ids.front());
+                    selected.stop = options.should_stop;
+                    auto prepared = registry.GetArrowDataset(config.dataset_name);
+                    debug_prep::CaptureTable(*options.preparation, selected, config, original_table->GetArrowTable(),
+                                             prepared ? prepared->GetArrowTable() : nullptr, *batcher,
+                                             *history_validation, *history_test);
+                } catch (const std::exception&) {
+                    options.preparation->reason = "The first Smoke row could not be inspected.";
+                }
+                history_validation.reset();
+                history_test.reset();
+            }
 
             result.samples_seen += static_cast<int>(batch.size);
             result.batches_seen++;

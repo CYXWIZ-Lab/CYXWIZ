@@ -354,6 +354,7 @@ set(ENGINE_SOURCES
     src/core/training_difference.cpp
     src/core/sample_trace_presentation.cpp
     src/core/debug_sample_source.cpp
+    src/core/debug_preparation.cpp
     src/core/debug_numerics.cpp
     src/core/debug_batch_inspector.cpp
     src/core/debug_node_inspector.cpp
@@ -800,6 +801,7 @@ set(ENGINE_SOURCES
     src/gui/model_images.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
+    src/gui/panels/studio_debugger_preparation.cpp
     src/gui/panels/studio_debugger_run_view.cpp
     src/gui/panels/studio_debugger_runtime.cpp
     src/gui/panels/studio_debugger_replay.cpp

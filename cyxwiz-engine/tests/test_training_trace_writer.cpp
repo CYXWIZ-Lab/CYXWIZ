@@ -132,9 +132,24 @@ void CheckTraceCursor(TrainingTraceCollector& collector) {
     Check(first && first->run_id == "preparation" && !collector.SnapshotIfChanged(cursor),
           "unchanged refresh skips the history even with persistence off");
     Check(collector.SnapshotIfChanged(other).has_value(), "independent debugger readers");
+    const auto origin = collector.RunStartedNs();
+    TrainingTraceEvent event;
+    event.metric_scope = "materialization";
+    event.stage = "Cache hit";
+    event.node_id = -1;
+    collector.RecordTaskEvent(event, std::nullopt);
+    collector.RecordTaskProgress(4,"Catalog","Loading",0.2f,"background");
+    Check(collector.Snapshot().materialization_events.empty(), "exclude unrelated and unscoped tasks");
+    collector.RecordTaskEvent(event, origin);
     Check(collector.ContinueRun("canonical"), "rename preparation");
     const auto renamed = collector.SnapshotIfChanged(cursor);
     Check(renamed && renamed->run_id == "canonical", "rename advances the cursor");
+    Check(renamed->materialization_events.size() == 1 &&
+          renamed->materialization_events.front().run_id == "canonical" &&
+          renamed->materialization_events.front().stage == "Cache hit",
+          "adopt only the matching run-level handoff");
+    collector.RecordTaskEvent(event, origin - 1);
+    Check(collector.Snapshot().materialization_events.size() == 1, "discard a delayed handoff");
     collector.RecordNamedTiming("stage", 1.0f);
     Check(collector.SnapshotIfChanged(cursor).has_value(), "named timing without an event");
     collector.ResetTimings();

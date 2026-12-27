@@ -1,5 +1,6 @@
 #include "../../core/runtime_timeline_layout.h"
 #include "studio_debugger_panel.h"
+#include "../../core/debug_preparation.h"
 #include "../../core/live_graph_compile.h"
 #include "../../core/studio_recording.h"
 #include "../../core/studio_compare_presentation.h"
@@ -1365,6 +1366,7 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
             StudioDebuggerSnapshot loaded;
             loaded.run_id = record->summary.run_id;
             loaded.graph_hash = record->summary.graph_hash;
+            if (loaded.run_id == run_id) loaded.preparation = debug_prep::Load(run_id, loaded.graph_hash);
             loaded.studio_graph = record->summary.studio_graph;
             loaded.success = record->summary.success;
             loaded.failure_summary = record->summary.success ? "" : record->summary.summary;
@@ -2212,19 +2214,34 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
 void StudioDebuggerPanel::RenderMaterializationTrace(
     const TrainingTraceSummary& trace) {
     ImGui::Spacing();
-    ImGui::Text("Materialization Breakdown");
-    ImGui::BeginChild("StudioDebuggerMaterializationTrace",
-                      ImVec2(0, 0),
-                      false,
-                      ImGuiWindowFlags_HorizontalScrollbar);
-
-    if (trace.materialization_events.empty()) {
-        ImGui::TextDisabled(
-            "No materializer stage breakdown captured for this run.");
-        ImGui::EndChild();
+    if (trace.materialization_events.empty()) return;
+    if (ImGui::GetContentRegionAvail().x < 790.f) {
+        const auto& records = trace.materialization_events;
+        for (size_t i = records.size() > 64 ? records.size() - 64 : 0; i < records.size(); ++i) {
+            const auto& e = records[i];
+            ImGui::TextWrapped("%s · %s · %.0f%%", e.stage.c_str(), e.status.c_str(), 100.f * e.task_progress);
+            if (e.node_id >= 0) ImGui::TextWrapped("%s #%d", e.node_name.c_str(), e.node_id);
+            if (e.total_items || e.processed_items)
+                ImGui::TextWrapped("Work  %llu of %llu", (unsigned long long)e.processed_items, (unsigned long long)e.total_items);
+            const auto memory = [](const char* name, uint64_t bytes) {
+                if (bytes) ImGui::TextWrapped("%s  %s", name, FormatBytesCompact(bytes).c_str());
+            };
+            memory("Estimate", e.estimated_memory_bytes);
+            memory("Available RAM", e.available_memory_bytes);
+            memory("Safe budget", e.safe_memory_budget_bytes);
+            if (e.process_memory_detected) {
+                memory("Resident RAM", e.process_resident_memory_bytes);
+                memory("Resident growth", e.process_resident_growth_bytes);
+                memory(e.process_private_memory_name.empty() ? "Private memory" : e.process_private_memory_name.c_str(),
+                       e.process_private_memory_bytes);
+            }
+            if (!e.memory_risk_level.empty()) ImGui::TextWrapped("Memory risk  %s", e.memory_risk_level.c_str());
+            ImGui::TextWrapped("%s", e.message.c_str());
+            ImGui::Separator();
+        }
+        ImGui::TextWrapped("ArrayFire device allocations are reported separately under Memory.");
         return;
     }
-
     const auto& latest = trace.materialization_events.back();
     ImGui::Text("Latest stage: %s",
                 latest.task_stage.empty()
@@ -2275,10 +2292,6 @@ void StudioDebuggerPanel::RenderMaterializationTrace(
     }
 
     ImGui::Separator();
-    ImGui::TextDisabled(
-        "Generic materializer truth: source read -> parse/feature extraction -> "
-        "statistics/planning -> output matrix/table construction -> Arrow dataset.");
-
     if (ImGui::BeginTable("StudioDebuggerMaterializationStages",
                           7,
                           ImGuiTableFlags_RowBg |
@@ -2366,7 +2379,6 @@ void StudioDebuggerPanel::RenderMaterializationTrace(
         ImGui::EndTable();
     }
 
-    ImGui::EndChild();
 }
 
 void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trace) {
@@ -4557,8 +4569,45 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
         }
         const bool semantic_text_trace = trace.dtype == "text" &&
             JsonString(trace.payload, "backend") == "TextPreprocessing";
-        if (trace.phase == "DataSplit" && JsonHas(trace.payload, "selected_part")) {
-            ImGui::TextWrapped("%s", JsonString(trace.payload, "message").c_str());
+        const bool row_trace = trace.dtype == "rows" && trace.role == DebugTraceRole::PreprocessingOutput &&
+            (trace.phase == "DataSplit" || trace.phase == "FillMissing" || trace.phase == "Normalize");
+        if (row_trace) {
+            ImGui::Separator();
+            ImGui::TextUnformatted("Data preparation");
+            const auto& history = session_.preparation;
+            if (const auto* row = history ? history->At(history->selected) : nullptr) {
+                ImGui::TextWrapped("Recorded row %zu    %s", history->selected, debug_prep::Part(row->part));
+                if (trace.phase == "DataSplit") {
+                    ImGui::TextWrapped("Train %zu    Validation %zu    Test %zu",
+                                       history->train, history->validation, history->test);
+                } else if (trace.phase == "FillMissing") {
+                    ImGui::TextWrapped("Strategy    %s", history->strategy.c_str());
+                    bool filled = false;
+                    for (size_t j = 0; j < history->columns.size(); ++j) {
+                        if (!row->missing[j]) continue;
+                        ImGui::TextWrapped("%s    Missing to %.8g", history->columns[j].name.c_str(), row->values[j]);
+                        filled = true;
+                    }
+                    if (!filled) ImGui::TextWrapped("No missing values in the recorded features of this row.");
+                } else if (history->fitted) {
+                    ImGui::TextWrapped("Normalization fitted on %zu Train rows.", history->fitted);
+                } else {
+                    ImGui::TextWrapped("Normalization uses configured parameters.");
+                }
+                if (ui::LinkButton("Open row history")) {
+                    SelectSection(StudioDebuggerSection::Runtime);
+                    section_view_[int(StudioDebuggerSection::Runtime)] = 2;
+                    preparation_run_ = session_.run_id + "/ready";
+                    preparation_filter_ = -1;
+                    preparation_row_ = history->selected;
+                    preparation_step_ = trace.phase == "DataSplit" ? 1 : trace.phase == "FillMissing" ? 2 : 4;
+                    if (preparation_column_ < 0 || size_t(preparation_column_) >= history->columns.size())
+                        preparation_column_ = 0;
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect this step for the original recorded row.");
+            } else {
+                ImGui::TextWrapped("%s", JsonString(trace.payload, "message").c_str());
+            }
         } else if (semantic_text_trace && trace.phase == "TextTokenizer") {
             ImGui::Text("Input: raw text (tensor shape not applicable)");
             ImGui::Text("Output: %.0f tokens",
@@ -4581,10 +4630,10 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
             ImGui::Text("Input: %s", FormatShape(trace.input_shape).c_str());
             ImGui::Text("Output: %s", FormatShape(trace.output_shape).c_str());
         }
-        if (!trace.dtype.empty()) {
+        if (!row_trace && !trace.dtype.empty()) {
             ImGui::Text("DType: %s", trace.dtype.c_str());
         }
-        ImGui::Text("Duration: %.2f ms", trace.duration_ms);
+        if (!row_trace || trace.duration_ms > 0) ImGui::Text("Duration: %.2f ms", trace.duration_ms);
 
         if (trace.phase == "NodeExplanation") {
             ImGui::Separator();
@@ -4995,7 +5044,7 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
         }
 
         RenderTraceDiagnosis(trace);
-        RenderTextPayloadInspector(trace);
+        if (!row_trace) RenderTextPayloadInspector(trace);
         RenderBatchInspection(trace);
         RenderSlowPathInspection(trace);
 

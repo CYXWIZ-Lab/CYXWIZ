@@ -21,9 +21,8 @@ namespace cyxwiz {
 // with partition 1 / 2, so the Training branch's steps (fitted on the Train
 // rows) transform them as well; a supplied role's share is 0. None when the
 // graph has no Data Split, is a time series (its own split marks rows),
-// neither shuffles nor stratifies and supplies no input (the rows keep their
-// order), or supplies an input while the Training branch has more than one
-// Data Input.
+// or has a simple ordered split without a fitted step on one source.
+// Supplied roles also require a unique training input.
 struct TrainingSplitPolicy {
     std::string label_column;
     float train = 0.8f;

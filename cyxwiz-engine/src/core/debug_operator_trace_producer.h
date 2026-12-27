@@ -10,6 +10,7 @@
 
 namespace cyxwiz {
 
+namespace debug_prep { struct History; }
 struct DebugTableSplit;
 
 class DebugOperatorTraceProducer {
@@ -22,7 +23,8 @@ public:
         const std::string& source_dataset_name = {},
         size_t selected_sample_index = 0,
         size_t max_debug_rows = 32,
-        const DebugTableSplit* split = nullptr) const;
+        const DebugTableSplit* split = nullptr,
+        const debug_prep::History* preparation = nullptr) const;
 
 private:
     std::vector<DebugTraceRecord> TraceTextTokenizer(

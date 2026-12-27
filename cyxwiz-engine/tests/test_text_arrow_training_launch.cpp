@@ -1,6 +1,10 @@
 #include "../src/core/arrow_dataset.h"
 #include "role_transform_test_util.h"
 #include "../src/core/debug_sample_source.h"
+#include "../src/core/debug_preparation.h"
+#include "../src/core/smoke_run_executor.h"
+#include "../src/core/debug_run_paths.h"
+#include "../src/core/debug_operator_trace_producer.h"
 #include "computation_truth/test_device_selection.h"
 #include <algorithm>
 #include "../src/core/dataset_batcher.h"
@@ -113,6 +117,125 @@ cyxwiz::TrainingConfiguration MakeTrainingConfig(
     return config;
 }
 
+void CheckPreparedNumericRows(const std::filesystem::path& dir) {
+    using namespace cyxwiz;
+    const ScopedDebugRunRootOverrideForTesting sandbox(dir / "f6_runs");
+    const auto csv = dir / "f6.csv";
+    {
+        std::ofstream file(csv);
+        file << "x,constant,label\n";
+        for (int i = 0; i < 50; ++i) {
+            if (i != 0 && i != 47) file << (i < 40 ? i : i + 1000);
+            file << ",3," << i % 2 << "\n";
+        }
+    }
+    const std::string name = "prepare_numeric";
+    auto source = MakeDataInputNode(csv);
+    source.parameters["dataset_name"] = name;
+    auto fill = MakeTokenizerNode();
+    fill.name = "Replace missing";
+    fill.type = gui::NodeType::FillMissingValues;
+    fill.parameters = {{"strategy", "mean"}, {"columns", "x"}, {"label_col", "label"}};
+    gui::MLNode split{};
+    split.type = gui::NodeType::DataSplit;
+    split.id = 3;
+    split.name = "Split";
+    split.inputs = {{31, gui::PinType::Dataset, "Training Dataset", true}};
+    split.parameters = {{"stratified", "false"}, {"shuffle", "false"}, {"seed", "61"},
+                        {"train_ratio", "0.8"},  {"val_ratio", "0.1"}, {"test_ratio", "0.1"}};
+    gui::MLNode loader{}, norm{};
+    loader.id = 4;
+    loader.type = gui::NodeType::DataLoader;
+    norm.id = 5;
+    norm.type = gui::NodeType::Normalize;
+    std::vector<gui::MLNode> nodes = {split, source, loader, fill, norm};
+    std::vector<gui::NodeLink> links = {{1, 1, 0, 2, 0}, {2, 2, 0, 3, 31}, {3, 3, 0, 4, 0}, {4, 4, 0, 5, 0}};
+    auto& registry = DataRegistry::Instance();
+    Check(registry.LoadTabularCSV(csv.string(), name, true, ',', 0, 0, false) ==
+              DataRegistry::TabularLoadBackend::InMemory,
+          "numeric source");
+    DebugSampleRequest req;
+    req.nodes = &nodes;
+    req.links = &links;
+    req.cache_config.cache_root = dir / "f6_cache";
+    req.roots.artifacts = (dir / "f6_artifacts").string();
+    req.cache_config.mode = MaterializationCacheMode::Rebuild;
+    for (size_t index : {0u, 42u, 47u}) {
+        auto config = MakeTrainingConfig(dir);
+        config.preprocessing_domain = PreprocessingDomain::Tabular;
+        config.train_ratio = 0.8f;
+        config.val_ratio = config.test_ratio = 0.1f;
+        config.split_seed = 61;
+        config.training_data_needs_pipeline_run = true;
+        config.dataset_name = config.dataset_roles.train.dataset_name = name;
+        config.dataset_roles.train.label_column = "label";
+        config.has_data_split = true;
+        config.data_source_node_id = 1;
+        config.data_split_node_id = 3;
+        config.input_size = 2;
+        config.input_shape = {2};
+        auto& pre = config.preprocessing;
+        pre.has_normalization = true;
+        pre.norm_statistics = "training";
+        pre.norm_per_column = true;
+        pre.norm_node_id = 5;
+        req.index = index;
+        debug_prep::History h;
+        req.preparation = &h;
+        if (index == 47) {
+            // Smoke uses an actual Train batch, independent of the Local sample selector.
+            auto smoke_config = config;
+            smoke_config.batch_size = 8;
+            SmokeRunOptions options;
+            options.cache_config = req.cache_config;
+            options.roots = req.roots;
+            options.preparation = &h;
+            const auto smoke = SmokeRunExecutor{}.Run(smoke_config, nodes, links, "numeric-smoke", 8, options);
+            Check(smoke.success && smoke.batches_seen == 1, "numeric Smoke Run: " + smoke.summary);
+            Check(h.Valid() && h.At(h.selected) && h.At(h.selected)->part == 0 && h.fitted == 40 && h.selected < 40 &&
+                      h.columns.front().normalized && std::abs(h.columns.front().mean - 20) < 1e-5,
+                  "Smoke uses an observed Train row and measured normalization");
+        }
+        auto sample = MakeDebugSample(config, req);
+        Check(sample.ok() && sample.table_split.has_value(), "numeric Local Debug " + sample.unavailable);
+        Check(h.Valid() && h.mapped && h.columns.size() == 2 && h.whole && h.At(index),
+              "mapped, numeric features only: " + h.reason);
+        Check(h.origin == (index == 0 ? "Prepared" : "Cache hit") && h.stages.empty() == (index == 42),
+              "distinguish step execution from a cache hit: " + h.origin);
+        Check(h.fill == 2 && h.split == 3 && h.normalize == 5 && h.loader == 4 && h.source == 1,
+              "record node identities from graph edges");
+        Check(h.Filter(3) == std::vector<size_t>{0, 47} && h.Filter(0).size() == 40 && h.Filter(1).size() == 5 &&
+                  h.Filter(2).size() == 5 && !h.At(50),
+              "actual membership and empty rows");
+        const auto& feature = h.columns.front();
+        Check(feature.name == "x" && feature.normalized && feature.contributors == 39 && h.fitted == 40 &&
+                  feature.missing == 1 && std::abs(feature.fill - 20.) < 1e-5 && std::abs(feature.mean - 20.) < 1e-5 &&
+                  std::abs(feature.deviation - std::sqrt(123.5)) < 1e-4,
+              "Train-only fit and population deviation");
+        Check(std::abs(h.At(47)->values[0] - 20.) < 1e-5 && h.columns.back().deviation == 1.,
+              "held-out missing cell uses training mean and constant retains unit deviation");
+        const auto expected = (h.At(index)->values[0] - feature.mean) / feature.deviation;
+        Check(std::abs(double(sample.features.Data<float>()[0]) - expected) < 1e-4,
+              "the model receives the normalized row");
+        auto traces = DebugOperatorTraceProducer{}.TracePreprocessingGraph(
+            "f6", nodes, links, registry.GetArrowDataset(name)->GetArrowTable(), name, index, 1, &*sample.table_split,
+            &h);
+        Check(traces.size() == 2 && traces[0].status == "ok" && traces[1].status == "ok",
+              "Fill and Split node debug use actual preparation");
+        Check(debug_prep::Save(h, "numeric-test", 37), "save row history");
+        const auto recovered = debug_prep::Load("numeric-test", 37);
+        Check(recovered && recovered->selected == index && recovered->At(index)->values == h.At(index)->values &&
+                  !debug_prep::Load("numeric-test", 38) && !debug_prep::Load("../numeric-test", 37),
+              "run, path and graph identity guard");
+        auto invalid = h;
+        invalid.rows.front().values.clear();
+        Check(!invalid.Valid() && !debug_prep::Save(invalid, "bad-record", 37), "reject inconsistent row shape");
+        registry.UnregisterTabularDataset(config.dataset_name);
+        req.cache_config.mode = MaterializationCacheMode::Auto;
+    }
+    registry.UnregisterTabularDataset(name);
+}
+
 void CheckPreparedTextSplit(const std::filesystem::path& dir) {
     const auto csv = dir / "sources.csv";
     {
@@ -217,6 +340,7 @@ int main() {
     std::filesystem::create_directories(work_dir);
     std::filesystem::current_path(work_dir);
     Check(cyxwiz::test::SelectTestDeviceFromEnvironment(), "requested device");
+    CheckPreparedNumericRows(work_dir);
     CheckPreparedTextSplit(work_dir);
 
     // The step before training runs in the pipeline run (TOFIX178 S0-e),

@@ -7,6 +7,7 @@
 // run in a pipeline run of their own - the same engine as Execute Pipeline.
 
 #include "graph_model.h"
+#include "pipeline_node_run_facts.h"
 #include "materialization_cache.h"
 #include "materialization_memory_types.h"
 #include "training_split_policy.h"
@@ -55,6 +56,7 @@ struct PreparedStepResult {
     std::string error;
     bool from_disk = false;
     bool ran = false;  // the steps ran here
+    std::map<int, PipelineNodeRunFacts> observations;  // Only for a requested debugger capture.
 };
 
 // The result of `node` (and every step before it): from disk when kept there,
@@ -70,7 +72,8 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
                              const MaterializationCacheConfig& cache_config,
                              const std::function<bool()>& cancelled = {},
                              const std::function<void(float, const std::string&)>& progress = {},
-                             PipelineExecutor* keep_owner = nullptr);
+                             PipelineExecutor* keep_owner = nullptr,
+                             bool capture_steps = false);
 
 struct StepMemoryEstimate {
     bool available = false;  // the step published an estimate

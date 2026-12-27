@@ -444,14 +444,10 @@ void StudioDebuggerPanel::RefreshLayerCaptureSource() {
             } else if (shown_training_run_.empty()) {
                 MatchTraceLayer();
             } else if (layer_capture_ && !layer_capture_->Layers().empty()) {
-                if (recorded_node_ >= 0 && replay_.reference) {
-                    replay_.missing = true;
-                    for (size_t i = 0; i < layer_capture_->Layers().size(); ++i) {
-                        if (layer_capture_->Layers()[i].node_id == recorded_node_) {
-                            PickLayer(i);
-                            break;
-                        }
-                    }
+                const bool graph_path = active_section_ == StudioDebuggerSection::Model &&
+                                        section_view_[int(StudioDebuggerSection::Model)] == 3;
+                if (recorded_node_ >= 0 && (replay_.reference || graph_path || replay_.missing)) {
+                    SelectRecordedGraphNode(recorded_node_);
                 } else {
                     PickLayer(0);
                 }

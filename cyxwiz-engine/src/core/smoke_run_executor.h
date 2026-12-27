@@ -12,6 +12,7 @@
 
 namespace cyxwiz {
 
+namespace debug_prep { struct History; }
 struct PreviewPicture;
 
 // Only a display name and a bounded preview survive capture. Neither the
@@ -57,6 +58,7 @@ struct SmokeRunOptions {
     bool pipeline_only = false;
     // Checked during materialization and between batches.
     std::function<bool()> should_stop;
+    debug_prep::History* preparation = nullptr;
 };
 
 class SmokeRunExecutor {

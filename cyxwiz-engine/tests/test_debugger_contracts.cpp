@@ -2734,6 +2734,18 @@ void TestDataSplitTrace() {
                   payload.at("train_rows") == 7 && payload.at("validation_rows") == 2 &&
                   payload.at("test_rows") == 1, "trace the original partitions independently of preview and balancing");
 
+        // F6: missing operator detail must not erase independent membership
+        // observed by the real batcher on a row-preserving path.
+        auto fill = MakeNode(4, gui::NodeType::FillMissingValues, "Fill");
+        auto to_fill = in, to_split = in;
+        to_fill.to_node = to_split.from_node = fill.id;
+        const auto downstream = producer.TracePreprocessingGraph(
+            "split-run", {data, fill, split, loader}, {to_fill, to_split, out}, table,
+            name, row, 1, &*sample.table_split);
+        Check(downstream.size() == 2 && downstream.front().status == "warning" &&
+                  downstream.back().node_id == split.id && downstream.back().status == "ok" &&
+                  downstream.back().payload.at("selected_part") == names[parts[row]],
+              "F6: preserve observed membership after Fill even without a captured output");
         auto wrong = *sample.table_split;
         Check(trace(row, nullptr).status == "warning" && trace(row + 1, &wrong).status == "warning",
               "never infer an unobserved row");

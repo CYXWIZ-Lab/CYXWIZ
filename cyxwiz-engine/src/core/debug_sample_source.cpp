@@ -1,4 +1,10 @@
 #include "debug_sample_source.h"
+#include "arrow_dataset.h"
+#include "debug_preparation.h"
+#include "normalize_from_training.h"
+#include "studio_live_debug.h"
+#include "training_trace_collector.h"
+#include <spdlog/spdlog.h>
 
 #include "audio_dataset_batcher.h"
 #include "data_registry.h"
@@ -88,6 +94,7 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
     DebugSample sample;
     auto& registry = DataRegistry::Instance();
     const auto source_name = config.dataset_name;
+    const auto source_table = request.preparation ? registry.GetArrowDataset(source_name) : nullptr;
     sample.unavailable = PrepareDebugTable(config, request);
     if (!sample.ok()) return sample;
     const auto& dataset = config.dataset_name;
@@ -124,6 +131,15 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         set = std::move(built.batchers);
     }
     if (set.arrow_val) {
+        auto& pre = config.preprocessing;
+        if (set.arrow_train && pre.has_normalization && pre.norm_statistics == "training") {
+            std::string why;
+            if (!pre.norm_measured && !MeasureNormalizationOnTrain(*set.arrow_train, pre, why)) {
+                sample.unavailable = "Could not measure Normalize on Train. " + why;
+                return sample;
+            }
+            ApplyNormalization(pre, *set.arrow_val);
+        }
         std::optional<DebugTableSplit> split;
         if (config.has_data_split && set.arrow_train && set.arrow_test) {
             split = DebugTableSplit{config.data_split_node_id, config.data_source_node_id, request.index,
@@ -136,6 +152,15 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
             : dataset;
         sample = Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()}, request,
                       "row", description, std::move(split));
+        if (request.preparation && sample.ok() && table && set.arrow_train && set.arrow_test) {
+            try {
+                debug_prep::CaptureTable(*request.preparation, request, config,
+                    source_table ? source_table->GetArrowTable() : nullptr, table->GetArrowTable(),
+                    *set.arrow_train, *set.arrow_val, *set.arrow_test);
+            } catch (const std::exception&) {
+                request.preparation->reason = "The row could not be inspected.";
+            }
+        }
     } else if (set.parquet_val)
         sample = Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
                       request, "row", dataset);
@@ -154,13 +179,24 @@ std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRe
     auto& registry = DataRegistry::Instance();
     const bool text = config.preprocessing_domain == PreprocessingDomain::Text;
     auto dataset = config.dataset_name;
+    if (request.preparation) {
+        // Full Workflow can inspect multiple batches and then the selected
+        // Local Debug row. Keep earlier observations, never reuse its row values.
+        auto stages = std::move(request.preparation->stages);
+        *request.preparation = {};
+        request.preparation->stages = std::move(stages);
+        request.preparation->source = config.data_source_node_id;
+        request.preparation->origin = "Direct input";
+    }
     // Text steps can produce token columns even when the general pipeline
     // flag is false. Always follow the graph feeder in that case, as Train does.
     if ((config.training_data_needs_pipeline_run || text) && request.nodes && request.links) {
         const int feeder = TrainingInputFeeder(*request.nodes, *request.links);
         if (feeder >= 0) {
             const auto prepared = PrepareStepResult(*request.nodes, *request.links, feeder, registry, request.roots,
-                                                    request.cache_config, request.stop);
+                                                    request.cache_config, request.stop, {}, nullptr,
+                                                    request.preparation != nullptr);
+            if (request.preparation) debug_prep::ObserveSteps(*request.preparation, prepared, request);
             if (prepared.cancelled) return "stopped while the data steps ran";
             if (!prepared.ok) return "the data steps before the Data Split failed: " + prepared.error;
             dataset = prepared.dataset;
@@ -247,6 +283,39 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
         sample.unavailable = e.what();
     }
     return sample;
+}
+
+void debug_prep::BindTraining(StudioLiveDebug& live, const DebugSampleRequest& graph,
+                              const std::string& input, uint64_t revision) {
+    if (!graph.nodes || !graph.links) return;
+    live.on_prepared = [nodes = *graph.nodes, links = *graph.links, row = graph.index, input, revision](
+        const std::string& run, const TrainingConfiguration& config,
+        IBatcher* train, IBatcher* validation, IBatcher* test) {
+        auto h = std::make_shared<History>();
+        h->origin = "Training input";
+        const auto trace = TrainingTraceCollector::Instance().Snapshot();
+        if (trace.run_id == run) {
+            for (const auto& event : trace.materialization_events) {
+                if (event.metric_scope == "materialization") h->origin = event.stage;
+                h->stages.push_back({event.node_id, event.stage, event.status});
+                if (h->stages.size() > kEvents) h->stages.erase(h->stages.begin());
+            }
+        }
+        if (train && validation && test) {
+            auto& registry = DataRegistry::Instance();
+            const auto source = registry.GetArrowDataset(input);
+            const auto result = registry.GetArrowDataset(config.dataset_name);
+            DebugSampleRequest request;
+            request.index = row;
+            request.nodes = &nodes;
+            request.links = &links;
+            CaptureTable(*h, request, config,
+                         source ? source->GetArrowTable() : nullptr, result ? result->GetArrowTable() : nullptr,
+                         *train, *validation, *test);
+        } else h->reason = "This training source has no shared row history.";
+        if (!Save(*h, run, revision, true)) spdlog::warn("Studio Debugger: could not save preparation for {}", run);
+        return h;
+    };
 }
 
 }  // namespace cyxwiz

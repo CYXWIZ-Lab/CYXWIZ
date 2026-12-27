@@ -1289,7 +1289,8 @@ void TrainingTraceCollector::RecordTaskEvent(TrainingTraceEvent event,
     PopulateMemorySnapshot(event);
     event.sequence = ++next_sequence_;
 
-    if (event.node_id >= 0) {
+    // Only explicitly scoped run-level preparation may omit a node.
+    if (event.node_id >= 0 || (trace_start && event.metric_scope == "materialization")) {
         materialization_events_.push_back(event);
         while (materialization_events_.size() > settings_.max_recent_events) {
             materialization_events_.pop_front();

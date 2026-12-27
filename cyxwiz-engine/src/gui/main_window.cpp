@@ -143,6 +143,7 @@
 #include "../core/graph_compiler.h"
 #include "../core/debug_executor.h"
 #include "../core/debug_sample_source.h"
+#include "../core/debug_preparation.h"
 #include "../core/layer_capture.h"
 #include "../core/spatial_batch_layout.h"
 #include "../core/spatial_sequential_head.h"
@@ -4358,6 +4359,13 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                     if (frozen.revision == current_graph_hash) {
                         plan.studio_graph = frozen.Encode();
                         plan.live = studio_debugger_panel_->PrepareLiveDebug(frozen);
+                        if (plan.live) {
+                            cyxwiz::DebugSampleRequest selection;
+                            selection.nodes = &nodes;
+                            selection.links = &links;
+                            selection.index = static_cast<size_t>(std::max(0, studio_debugger_panel_->SelectedSampleIndex()));
+                            cyxwiz::debug_prep::BindTraining(*plan.live, selection, config.dataset_name, frozen.revision);
+                        }
                     }
                 }
                 plan.keep = config.keep_resume_checkpoints;
@@ -5031,9 +5039,13 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         record.traces = session.traces;
         record.studio_events = session.studio_events;
         record.recommendations = session.recommendations;
-        if (cyxwiz::DebugRunStore::Save(record) && !session.smoke_result.images.empty() &&
-            !session.smoke_result.SaveGallery(session.run_id))
-            spdlog::warn("Studio Debugger: could not save first-batch previews for {}", session.run_id);
+        if (cyxwiz::DebugRunStore::Save(record)) {
+            if (session.preparation && !session.preparation->origin.empty() &&
+                !cyxwiz::debug_prep::Save(*session.preparation, session.run_id, session.graph_hash))
+                spdlog::warn("Studio Debugger: could not save preparation for {}", session.run_id);
+            if (!session.smoke_result.images.empty() && !session.smoke_result.SaveGallery(session.run_id))
+                spdlog::warn("Studio Debugger: could not save first-batch previews for {}", session.run_id);
+        }
         // The panel refreshes history using the active project on completion.
     };
 
@@ -5308,6 +5320,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                       project.GetArtifactsPath(), project.GetExportsPath(), project.GetIngestionCachePath()};
     }
 
+    session.preparation = std::make_shared<cyxwiz::debug_prep::History>();
     const auto run_batches = [&](bool prepare_only) {
         const char* id = prepare_only ? "pipeline" : "smoke";
         const char* phase = prepare_only ? "DataPipeline" : "SmokeRun";
@@ -5316,6 +5329,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         options.cache_config = step_cache_config;
         options.roots = step_roots;
         options.pipeline_only = prepare_only;
+        options.preparation = session.preparation.get();
         options.should_stop = stop_requested;
         cyxwiz::SmokeRunResult result;
         try {
@@ -5381,7 +5395,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 links,
                 arrow_dataset->GetArrowTable(),
                 config.dataset_name,
-                selected_sample_index, 32, split);
+                selected_sample_index, 32, split, session.preparation.get());
             const bool has_operator_traces = !operator_traces.empty();
             session.traces.insert(
                 session.traces.end(),
@@ -5424,10 +5438,22 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         sample_request.links = &links;
         sample_request.roots = step_roots;
         sample_request.cache_config = step_cache_config;
+        sample_request.preparation = session.preparation.get();
         sample_request.stop = [&stop_requested]() { return stop_requested(); };
         const auto sample = cyxwiz::MakeDebugSample(debug_config, sample_request);
         if (stop_requested()) return finish_stopped();
         trace_preprocessing(sample.table_split ? &*sample.table_split : nullptr);
+        const auto& prep = *session.preparation;
+        if (prep.normalize >= 0 && prep.At(selected_sample_index) &&
+            std::any_of(prep.columns.begin(), prep.columns.end(), [](const auto& column) { return column.normalized; })) {
+            auto trace = cyxwiz::DebugNodeTraceContract::Make(
+                run_id, prep.normalize, debug_config.preprocessing.norm_node_name, "Normalize", "Normalize",
+                cyxwiz::DebugTraceRole::PreprocessingOutput, {}, {}, "rows", "Validation batcher", "ok");
+            trace.payload["selected_sample_index"] = selected_sample_index;
+            trace.payload["fit_rows"] = prep.fitted;
+            trace.payload["message"] = "Inspect normalization, scale and offset in Runtime > Data preparation.";
+            session.traces.push_back(std::move(trace));
+        }
         cyxwiz::DebugExecutor exe(sample.ok() ? debug_config : config);
         if (sample.ok() && sample.named_sample) {
             exe.SetNamedSample(sample.named_sample, sample.description);

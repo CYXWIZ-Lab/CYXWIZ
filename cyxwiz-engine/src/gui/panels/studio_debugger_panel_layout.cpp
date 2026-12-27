@@ -333,8 +333,9 @@ void StudioDebuggerPanel::RenderToolbar() {
             const std::string title = "Training  " + row.when + "  #" + suffix;
             if (ImGui::Selectable(title.c_str(), row.run_id == shown_training_run_)) {
                 ShowTrainingRun(row.run_id);
+                const int view = section_view_[static_cast<int>(active_section_)];
                 if (active_section_ != StudioDebuggerSection::Replay &&
-                    !(active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)]==9)) {
+                    !(active_section_ == StudioDebuggerSection::Runtime && (view == 2 || view == 9))) {
                     SelectSection(StudioDebuggerSection::Model);
                     section_view_[static_cast<int>(active_section_)] = 0;
                 }
@@ -461,8 +462,13 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
     if (!shown_training_run_.empty())
         ImGui::TextWrapped("Showing debugger evidence for %s. Return to Replay for the selected training recording.",
                            session_.run_id.empty() ? "the current session" : session_.run_id.c_str());
-    const auto line = BuildStudioDebuggerStatusLine(
+    auto line = BuildStudioDebuggerStatusLine(
         session_, has_session_, run_in_progress_, running_step_, running_progress_);
+    // Historical events from another training run are not the source of local row evidence.
+    if (active_section_ == StudioDebuggerSection::Runtime && section_view_[int(active_section_)] == 2 &&
+        session_.training_trace_historical && session_.mode != StudioDebuggerRunMode::RuntimeTrace) {
+        line.provenance.clear();
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 4.0f));
     const bool summary = !run_in_progress_ && active_section_ == StudioDebuggerSection::Overview && section_view_[0] == 0;
     if (!summary) {
@@ -660,6 +666,30 @@ void StudioDebuggerPanel::RenderDebuggerOutline() {
                 compact_pane_ = CompactPane::Workspace;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect captured module %zu without advancing training", c.module);
+            ImGui::PopID();
+        }
+        return;
+    }
+    if (ViewingCaptureHistory() && active_section_ == StudioDebuggerSection::Runtime &&
+        section_view_[int(active_section_)] == 2) {
+        // This view only needs graph metadata. Do not load a tensor snapshot or
+        // fall back to the current debugger graph when a training run is selected.
+        ImGui::TextColored(DebuggerBright(), ICON_FA_LIST "  Recorded graph");
+        if (!shown_training_read_) {
+            ImGui::TextWrapped("Reading training history...");
+            return;
+        }
+        const auto& graph = Recording();
+        if (graph.nodes.empty()) ImGui::TextWrapped("No graph was saved with this training run.");
+        for (const auto& node : graph.nodes) {
+            ImGui::PushID(node.id);
+            const auto label = node.name + "  #" + std::to_string(node.id);
+            if (ImGui::Selectable(label.c_str(), node.id == recorded_node_)) {
+                SelectRecordedGraphNode(node.id);
+                SelectSection(StudioDebuggerSection::Model);
+                section_view_[int(StudioDebuggerSection::Model)] = 3;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect this node in the recorded graph path");
             ImGui::PopID();
         }
         return;
@@ -935,7 +965,7 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
             constexpr int order[] = {0,1,8,2,3,4,5,6,7,9};
             constexpr const char* tips[] = {
                 "Inspect training status and reported stages", "Filter events and zoom into a thread",
-                "Inspect materialization, estimates and memory budgets", "Compare measured operations with compiler decisions",
+                "Follow a recorded row through its split, missing values and normalization. Inspect preparation time and memory.", "Compare measured operations with compiler decisions",
                 "Inspect tensor origins and consumers", "Compare allocated and locked memory",
                 "Inspect the last run and its recovery evidence", "Pause training on a matching call",
                 "Inspect conversion threads and the prefetch queue", "Pin and compare captured outputs"
@@ -964,7 +994,6 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
                 timed_only_ = false;
                 timeline_zoom_.reset();
             }
-            if (view == 2 && ui::LinkButton("Inspect Data Loader requests")) view = 8;
             switch (view) {
                 case 0: RenderTrainingTrace(); break;
                 case 1:
@@ -976,7 +1005,7 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
                     RenderLayerTimingBreakdown(session_.training_trace);
                     ImGui::EndChild();
                     break;
-                case 2: RenderMaterializationTrace(session_.training_trace); break;
+                case 2: RenderPreparation(false); break;
                 case 3: RenderBackendDecisionAudit(); break;
                 case 4: RenderTensorLifecycle(); break;
                 case 5: RenderMemoryTrace(session_.training_trace); break;
@@ -1012,6 +1041,11 @@ void StudioDebuggerPanel::RenderCanvasFindings(int node_id, uint64_t graph_hash)
     int seen = 0;
     for (const auto& trace : session_.traces) {
         if (trace.node_id != node_id) continue;
+        if ((trace.phase == "FillMissing" || trace.phase == "Normalize") && trace.payload.contains("message")) {
+            ImGui::TextWrapped("%s", trace.payload.value("message", "").c_str());
+            ++seen;
+            continue;
+        }
         if (trace.phase == "DataSplit" && trace.payload.contains("selected_part")) {
             ImGui::TextWrapped("%s", trace.payload.value("message", "").c_str());
             ++seen;
@@ -1071,6 +1105,10 @@ void StudioDebuggerPanel::RenderInspectorHeader() {
 
 void StudioDebuggerPanel::RenderInspectorPane() {
     const int evidence_view = section_view_[static_cast<int>(active_section_)];
+    if (active_section_ == StudioDebuggerSection::Runtime && evidence_view == 2) {
+        RenderPreparation(true);
+        return;
+    }
     if (active_section_ == StudioDebuggerSection::Diagnostics ||
         (active_section_ == StudioDebuggerSection::Runtime &&
         (evidence_view == 0 || evidence_view == 1 || evidence_view == 5 || evidence_view >= 8))) {
@@ -1149,6 +1187,13 @@ void StudioDebuggerPanel::RenderInspectorPane() {
             ImGui::TextWrapped("%s", shown_training_run_.c_str());
             ImGui::TextWrapped("Epoch %d", replay_.epoch);
             if (ui::SecondaryButton("Return to replay")) SelectSection(StudioDebuggerSection::Replay);
+            return;
+        }
+        if (active_section_ == StudioDebuggerSection::Model && evidence_view == 3 && replay_.missing) {
+            if (const auto* node = Recording().Find(recorded_node_))
+                ImGui::TextWrapped("%s  #%d", node->name.c_str(), node->id);
+            ImGui::TextWrapped("%s", layer_capture_loading_ ? "Reading the saved snapshot..." :
+                               "Graph links only. No layer record for this node in the selected snapshot.");
             return;
         }
         if (active_section_ == StudioDebuggerSection::Model && RenderLayersInspector()) return;

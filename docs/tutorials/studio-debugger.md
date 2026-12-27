@@ -162,6 +162,58 @@ Choose **Runtime Trace** to inspect available events without starting
 another model step. See [the run modes](../user-guide/training/studio-debugger.md)
 for supported sources and limits.
 
+### Follow a missing value through a table
+
+For this optional exercise, use a copy of a numeric classification table.
+Give it three numeric inputs and a label. Leave one input blank in row 0.
+Connect **Data Input**, **Missing Value**, **Data Split**, **Data Loader**
+and **Normalize** in that order, then connect your classifier. Choose a
+mean fill for the affected feature and set Normalize to measure each
+column on the training rows.
+
+1. Set **Sample** to 0 and run **Local Debug**. Open **Runtime > Data
+   preparation**. Check the recording ID and the source row. Row numbers
+   start at zero.
+2. Choose **Data Split**. Check which partition owns row 0 and how many
+   rows went to Train, Validation and Test. The engine assigns membership
+   before fitting the mean, even when the fill node appears first on the
+   canvas.
+3. Choose **Fill missing**, then the affected column. **Before** should
+   say **Missing**. Compare **After** with the fill value in **Inspector**.
+   Use **Missing values** to visit the other recorded blanks. Select a
+   column that had a value and check that it passed through unchanged.
+4. Choose **Normalize**. Check the mean, standard deviation, scale and
+   offset. Multiply the prepared input by the scale and add the offset
+   to reproduce the displayed result. This is a calculation from the
+   fitted parameters. Use the tensor capture for the model's actual
+   floating-point output.
+5. Expand **Materialization details**. A **Cache hit** means the engine
+   reused prepared data. Earlier preparation time belongs to the run that
+   built the table. Open **Saved runs** and select the original recording
+   to inspect its steps.
+
+On a supported numeric table, **Smoke Run** starts the history at the
+first row actually drawn for its first batch. **Local Debug** uses the
+toolbar sample. In **Full Workflow**, check the row number again after
+the Local Debug step. The two selections can differ.
+
+In a synthetic example with 1,500 rows, Train had 1,050 rows and three
+blanks in one feature. The other 1,047 Train values averaged 0.01067116.
+The mean across all nonempty rows was 0.01050401. Seeing the first
+number in the filled cell helped verify that held-out rows did not
+influence the fit.
+
+![Row zero shows a missing x2 replaced with 0.010671156 and the Train distribution](images/studio-debugger-preparation-1.0.8.jpg)
+
+In the same example, press the right arrow in **All rows** to reach
+row 1. This row belongs to Validation. Select **Normalize** and **x2**.
+The Inspector still reports 1,050 Train rows for the fit. Its scale and
+offset transform 1.087 into approximately 1.0841544.
+
+![Normalize Inspector for a validation row using statistics fitted on Train](images/studio-debugger-normalize-1.0.8.jpg)
+
+Return to the digit graph before continuing.
+
 ## 3. Record training and compare epochs
 
 1. On the unchanged graph, start **Train** with **F5**. Wait for completion.

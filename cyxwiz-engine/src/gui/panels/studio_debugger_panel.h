@@ -323,7 +323,12 @@ private:
     void RenderGraphTraceView(float height = 0.0f);
     void RenderLastRun();
     void RenderTrainingTrace();
+    void RenderPreparation(bool inspector);
     void RenderMaterializationTrace(const TrainingTraceSummary& trace);
+    std::string preparation_run_;
+    std::shared_ptr<debug_prep::History> training_preparation_;
+    size_t preparation_row_ = 0;
+    int preparation_step_ = 0, preparation_column_ = 0, preparation_filter_ = -1;
     void RenderRuntimeTimeline(const TrainingTraceSummary& trace);
     void RenderMemoryTrace(const TrainingTraceSummary& trace);
     void RenderBatchInspector();
@@ -420,6 +425,7 @@ private:
     const StudioRecording& Recording() const;
     bool CanFocusRecorded(int id) const;
     void RenderRecordedGraph(bool replay);
+    void SelectRecordedGraphNode(int id);
     LiveMarker marker_;
     struct WatchSet {
         std::map<std::string, WatchRule> pins;

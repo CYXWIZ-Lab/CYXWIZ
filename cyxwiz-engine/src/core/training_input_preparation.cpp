@@ -1,6 +1,7 @@
 #include "training_input_preparation.h"
 #include "training_input_graph.h"
 #include "graph_label_column.h"
+#include "fitted_state_link.h"
 
 #include "materialization_memory_guard.h"
 #include "node_executors/pipeline_operator_factory.h"
@@ -132,7 +133,16 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         policy.train = std::max(0.0f, 1.0f - policy.val - policy.test);
         return policy;
     }
-    if (!policy.stratified && !policy.shuffle) return std::nullopt;
+    if (!policy.stratified && !policy.shuffle) {
+        // Ordered data can wait for the batcher to split it only if no
+        // preceding step learns from the rows. Otherwise mark the very
+        // same ordered shares before fitting and include them in the cache key.
+        const bool learns = std::any_of(nodes.begin(), nodes.end(), [&](const auto& n) {
+            return (n.id == feeder || ancestors.count(n.id)) && IsFitCapableNode(n.type) &&
+                   !IsTransformOnly(n.parameters);
+        });
+        if (source_count != 1 || !learns) return std::nullopt;
+    }
     return policy;
 }
 

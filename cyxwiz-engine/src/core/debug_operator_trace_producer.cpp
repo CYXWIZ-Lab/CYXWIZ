@@ -3,6 +3,7 @@
 #include "debug_graph_trace_executor.h"
 #include "debug_operator_trace_adapter.h"
 #include "debug_sample_source.h"
+#include "debug_preparation.h"
 #include "error_codes.h"
 #include "node_executors/text_tokenizer_operator.h"
 
@@ -510,7 +511,8 @@ DebugOperatorTraceProducer::TracePreprocessingGraph(
     const std::string& source_dataset_name,
     size_t selected_sample_index,
     size_t max_debug_rows,
-    const DebugTableSplit* split) const {
+    const DebugTableSplit* split,
+    const debug_prep::History* preparation) const {
     std::vector<DebugTraceRecord> traces;
     const DebugTableWindow debug_window = BuildDebugTableWindow(
         source_table, selected_sample_index, max_debug_rows);
@@ -632,6 +634,32 @@ DebugOperatorTraceProducer::TracePreprocessingGraph(
                 continue;
             }
 
+            if (child->type == gui::NodeType::FillMissingValues && split &&
+                split->source_node_id == data_input->id && split->selected_index == selected_sample_index) {
+                // Follow only the row-preserving edge into the observed Split.
+                // Never pass a raw table off as the output of a missing operator.
+                const auto next = DownstreamNodes(child->id, nodes, links);
+                if (next.size() == 1 && next.front()->id == split->node_id &&
+                    next.front()->type == gui::NodeType::DataSplit &&
+                    std::count_if(links.begin(), links.end(), [&](const auto& e) {
+                        return e.to_node == child->id;
+                    }) == 1) {
+                    queue.push(child->id);
+                    if (preparation && preparation->mapped && preparation->fill == child->id &&
+                        preparation->source == data_input->id && preparation->split == split->node_id &&
+                        preparation->At(selected_sample_index)) {
+                        auto trace = DebugNodeTraceContract::Make(run_id, child->id, child->name,
+                            "FillMissingValues", "FillMissing", DebugTraceRole::PreprocessingOutput,
+                            {}, {}, "rows", "Prepared table", "ok");
+                        trace.payload["success"] = true;
+                        trace.payload["message"] = "Selected row " + std::to_string(selected_sample_index) +
+                            " · Inspect before and after values in Runtime > Data preparation.";
+                        AnnotateTraceWindow(trace, debug_window, source_dataset_name, data_input);
+                        traces.push_back(std::move(trace));
+                        continue;
+                    }
+                }
+            }
             if (!IsFoldedTextConfigNode(child->type)) {
                 auto warning = BuildWarningTrace(
                     run_id,

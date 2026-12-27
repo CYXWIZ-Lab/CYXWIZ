@@ -107,6 +107,7 @@ struct StudioDebuggerSampleFacts {
     std::string output_rule;               // layer_view::OutputRuleKey; empty when unknown
 };
 
+namespace debug_prep { struct History; }
 struct StudioDebuggerSnapshot {
     bool success = false;
     bool has_debug_result = false;
@@ -131,6 +132,7 @@ struct StudioDebuggerSnapshot {
     std::string preflight_summary;
     std::string sample_summary = "Synthetic sample 0 (POC)";
     StudioDebuggerSampleFacts sample_facts;
+    std::shared_ptr<debug_prep::History> preparation;
     std::vector<StudioDebuggerNodeGroup> node_groups;  // the canvas groups when the run started
     std::string failure_summary;
 

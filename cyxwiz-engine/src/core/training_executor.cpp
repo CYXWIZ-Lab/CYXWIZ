@@ -1341,6 +1341,16 @@ void TrainingExecutor::Train(
     const sample_trace::Sources trace_sources{roles.train.get(), roles.dev.get(), roles.test.get()};
     const bool trace_enabled = studio_live_ && studio_live_->record_history &&
                                (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save);
+    const bool capture_input = trace_enabled || (layer_snapshot_schedule_ && layer_snapshot_schedule_->save);
+    if (capture_input && studio_live_ && studio_live_->on_prepared) {
+        try {
+            auto observe = std::move(studio_live_->on_prepared);
+            studio_live_->SetPreparation(observe(training_run_id, config_, active_train_ibatcher,
+                                                   active_val_ibatcher, active_test_ibatcher));
+        } catch (const std::exception&) {
+            spdlog::warn("Studio Debugger: preparation history unavailable");
+        }
+    }
     if (trace_enabled) {
         trace_facts.available = true;
         trace_facts.seed = config_.split_seed;

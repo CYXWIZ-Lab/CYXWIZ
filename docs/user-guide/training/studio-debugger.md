@@ -138,6 +138,51 @@ shows the selected trace, node or item. **Issues** and **Fixes** list
 findings and recommended changes. Runtime and Diagnostics show details
 for the selected event or watch.
 
+### Inspect data preparation
+
+Open **Runtime > Data preparation** after **Local Debug** or **Full Workflow**.
+Select a recorded row by number and press Enter. Use the arrows to move
+within **All rows**, **Train**, **Validation**, **Test** or **Missing values**.
+The selector reads saved evidence. To capture a row outside the recorded
+window, set **Sample** on the debugger toolbar and run Local Debug again.
+
+- **Rows** lists numeric model inputs. **Data Split** reports membership
+  before sampling or class balancing.
+- **Fill missing** compares the source and prepared table. Select a column
+  for its observed replacement and the distribution of its nonempty Train
+  values. A partial window describes only the recorded rows.
+- **Normalize** shows the column parameters and the calculated output.
+  With training statistics, Local Debug measures the Train portion even
+  when the selected row belongs to Validation or Test.
+- **Node Debug** opens the recorded node in the graph path. For a Local
+  Debug capture, the Inspector shows its row evidence. **Open row history**
+  returns to the original sample. A saved training graph may have links
+  for a preparation step without a layer tensor. The graph path identifies
+  that condition. Canvas navigation requires the same project and graph.
+- **Materialization details** distinguishes direct input, executed steps
+  and cache reuse. When the runtime trace matches this training run,
+  **Data Loader** opens its requests. **Sample Trace** opens the sample
+  history of a saved training recording.
+
+To preserve training evidence, enable saved layer captures or record
+backward history before starting training. Select the training recording
+in **Saved runs** to inspect it after the run ends. A Local Debug or
+Smoke Run ID identifies that separate check. On tabular Smoke runs
+with verified row IDs, the initial selection is the first Train draw.
+After Local Debug, the selection follows **Sample** again.
+
+Row comparisons require a shared in-memory table and an unambiguous path
+through a direct input or one fill step. A join, sort, unverified mapping
+or unsupported source can still have stage evidence. A missing recording
+does not imply that preparation failed. Existing runs without this
+attachment cannot reconstruct values from the open canvas.
+
+New local recordings keep a separate file of numeric feature values in
+the run folder. Treat that folder as sensitive. Capture retains up to
+2,048 rows, 128 feature columns and 8,192 cells, centered on the selected
+row when possible. The file stays outside exported trace payloads.
+See the [missing-value walkthrough](../../tutorials/studio-debugger.md#follow-a-missing-value-through-a-table).
+
 ## Choose a recording to compare
 
 Open **Overview > Compare**. With no selection, choose **Inspect latest**
