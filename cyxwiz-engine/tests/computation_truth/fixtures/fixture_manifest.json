@@ -149,6 +149,12 @@
    "generator_sha256": "65db413b7ef853490a14bde06a55c328d62f9d84f02cac7b224d3e56e69e8308",
    "note": "reads the rows and repeat 1's folds from cross_validation_time_to_event.json (re-run this generator when that fixture changes); lifelines CoxPHFitter per fold (penalizer 0 and 0.1, Efron) on float32-rounded features, held-out concordance_index plain and per variant; one fold with a column left out. test_cross_validation_cox_model: each fold's C-index within 1e-6, coefficients within 1e-6 + 1e-6 |reference|. all_rows: one fit on every row outside repeat 1's fold 5 (penalizer 0.1), that fold scored as the test rows; test_cross_validation_all_rows: the fit on all rows' coefficients within 1e-6 + 1e-6 |reference|, the test rows' C-index (plain and per variant) within 1e-6, counts exact. lifelines_k_fold is a sanity figure only (its own folds), not compared."
   },
+  "cross_validation_model_steps.json": {
+   "fixture_sha256": "ba96e2b935fa8cb1ce48c1ce33ad14220786826f1f61a825a1838a63f3b5cb79",
+   "generator": "reference/generate_cross_validation_model_steps_fixtures.py",
+   "generator_sha256": "9e0d38024e4a5c052543a4596b81f4a94afe83b03c4fd1fc3932bb0e990b9acf",
+   "note": "each fold's score of six graphs that fit model steps on 300 rows with five given folds: lifelines, xgboost survival:cox, pandas, scikit-learn; helpers from generate_time_to_event_fixtures.py and generate_gradient_boosting_time_to_event_fixtures.py; read by test_cross_validation_model_steps"
+  },
   "cross_validation_pytorch.json": {
    "fixture_sha256": "41f5abc4fd2e8733006ec0e3b216215bbf633d6828c4ea260a7c696d7be4a917",
    "generator": "reference/generate_cross_validation_fixtures.py",

@@ -7,7 +7,6 @@
 #include "data_registry.h"
 #include "graph_topology_utils.h"
 #include "label_policy.h"
-#include "node_executors/tree_classification_utils.h"
 #include "normalize_from_training.h"
 #include "prepared_data_cache.h"
 #include "process_id.h"
@@ -15,10 +14,12 @@
 #include "split_partitioning.h"
 #include "test_dataset_selection.h"
 #include "test_executor.h"
+#include "test_predictions_metrics.h"
 #include "time_to_event_target.h"
 #include "training_batcher_setup.h"
 #include "training_executor.h"
 #include "training_input_graph.h"
+#include "cyxwiz/model_evaluation.h"
 #include "cyxwiz/portable_random.h"
 
 #include <arrow/api.h>
@@ -880,29 +881,6 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
 }
 }  // namespace
 
-std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>& nodes,
-                                                 const std::vector<gui::NodeLink>& links) {
-    // A graph that trains (a loss) refits its Cox Model per fold as it trains.
-    const std::vector<const gui::MLNode*> models = training_input::FittedCoxModels(nodes, links);
-    if (models.empty()) return std::nullopt;
-    // As the Cox Model reads them (spaces trimmed).
-    const auto param = [](const gui::MLNode& node, const char* key) {
-        const auto it = node.parameters.find(key);
-        return it == node.parameters.end() ? std::string() : TrimAscii(it->second);
-    };
-    const gui::MLNode& model = *models.front();
-    FittedModelStep step;
-    step.node = model.id;
-    step.name = model.name;
-    step.time_column = param(model, "target_col");
-    step.event_column = param(model, "event_column");
-    if (const std::string risk = param(model, "prediction_col"); !risk.empty()) step.risk_column = risk;
-    if (models.size() > 1)
-        step.refusal = "the Data Split's training rows come through " + std::to_string(models.size()) +
-                       " Cox Models, and cross-validation scores the risk of one: keep one Cox Model before the Data Split";
-    return step;
-}
-
 std::optional<FoldsReadGraph> FoldsGraphWithoutTestInput(const std::vector<gui::MLNode>& nodes,
                                                          const std::vector<gui::NodeLink>& links) {
     if (!FittedModelStepOf(nodes, links)) return std::nullopt;
@@ -916,16 +894,203 @@ std::optional<FoldsReadGraph> FoldsGraphWithoutTestInput(const std::vector<gui::
     return read;
 }
 
-std::string FittedFoldEventsColumn(const arrow::Table& table, const FittedModelStep& step, const gui::MLNode& source) {
-    const auto has = [&table](const std::string& column) {
-        return !column.empty() && table.schema()->GetFieldIndex(column) >= 0;
+std::string FittedFoldSharesColumn(const arrow::Table& table, const FittedModelStep& step, const gui::MLNode& source) {
+    // The model's own column when the table has it, else the Data Input's.
+    const auto first_held = [&table](const std::string& model, const std::string& input) {
+        for (const std::string* column : {&model, &input})
+            if (!column->empty() && table.schema()->GetFieldIndex(*column) >= 0) return *column;
+        return std::string();
     };
-    if (has(step.event_column)) return step.event_column;
-    const std::string own = training_input::EventColumnOf(source, nullptr);
-    return has(own) ? own : std::string();
+    switch (step.kind) {
+        case CrossValidationTarget::TimeToEvent:
+            return first_held(step.event_column, training_input::EventColumnOf(source, nullptr));
+        case CrossValidationTarget::Classes: {
+            const auto label = source.parameters.find("label_column");
+            return first_held(step.target_column, label == source.parameters.end() ? std::string() : label->second);
+        }
+        case CrossValidationTarget::Numbers:
+            break;
+    }
+    return {};
 }
 
 namespace {
+
+// Why the graph's answer cannot be scored before anything runs: the rule's own
+// refusal, or a column a model step does not name, said as what to do.
+std::string FittedStepRefusal(const FittedModelStep& step) {
+    if (!step.refusal.empty()) return step.refusal;
+    for (const auto& member : step.members) {
+        const auto unset = [&member](const std::string& column, const std::string& field) {
+            return "'" + member.name + "' names no " + column + " column: choose the " + field + " column in the " +
+                   member.model;
+        };
+        const bool time_to_event = member.kind == CrossValidationTarget::TimeToEvent;
+        if (member.target_column.empty())
+            return time_to_event ? unset("time", "Time") : unset("target", "Target");
+        if (time_to_event && member.event_column.empty()) return unset("event", "Event");
+    }
+    return "";
+}
+
+// The first score of a kind, as the texts name it.
+const char* ScoreName(CrossValidationTarget kind) {
+    return kind == CrossValidationTarget::TimeToEvent ? "C-index"
+           : kind == CrossValidationTarget::Numbers   ? "MAE"
+                                                      : "accuracy";
+}
+
+// A strata column asked for with a model that gives no C-index.
+std::string StrataRefusal(const FittedModelStep& step, const std::string& strata_column) {
+    if (strata_column.empty() || step.kind == CrossValidationTarget::TimeToEvent) return "";
+    return "the strata column '" + strata_column + "' is for the C-index of a time-to-event model, and this graph is "
+           "scored by its " + ScoreName(step.kind) + ": turn By strata off";
+}
+
+// A column the scoring reads that the steps' table lacks, or holds more than
+// once (two steps that wrote one name): the answer's, then the target's (its
+// time and event).
+std::string MissingColumnRefusal(const arrow::Table& table, const FittedModelStep& step) {
+    const FittedModelWords words = step.Words();
+    const std::string model = "the " + words.fitted + (words.several ? "' " : "'s ");
+    const bool time_to_event = step.kind == CrossValidationTarget::TimeToEvent;
+    std::vector<std::pair<std::string, std::string>> read;  // whose column, and its name
+    read.emplace_back(step.IsBlend() ? "the Combine Predictions node's combined"
+                                     : model + (time_to_event ? "risk" : "prediction"),
+                      step.risk_column);
+    if (time_to_event) {
+        read.emplace_back(model + "time", step.time_column);
+        read.emplace_back(model + "event", step.event_column);
+    } else {
+        read.emplace_back(model + "target", step.target_column);
+    }
+    for (const auto& [whose, column] : read) {
+        const size_t found = table.schema()->GetAllFieldIndices(column).size();
+        if (found == 0) return whose + " column '" + column + "' is not in the data steps' table";
+        if (found > 1)
+            return whose + " column '" + column + "' is in the data steps' table " + std::to_string(found) +
+                   " times: give each step's column a name of its own";
+    }
+    return "";
+}
+
+// The one scoring of a fitted model's answer (a fold's held-out rows, the test
+// rows of a fit on all rows): `rows` of the steps' table, by the answer's
+// kind. Every row is scored: one the score cannot read (no label, number,
+// time, event or answer: the model steps check their training rows only) is
+// refused with the count, `whose` naming the rows ("its 60 held-out rows").
+// Time to event: the C-index, inside each group of `strata_column` when set;
+// none (and no error) when the rows have no pair to compare. False with
+// `error` when there is no score.
+bool ScoreFittedRows(const arrow::Table& table, const std::vector<int64_t>& rows, const FittedModelStep& step,
+                     const std::string& strata_column, const std::string& whose, CrossValidationScores& scores,
+                     std::string& error) {
+    const auto refuse = [&](int64_t count, const std::string& lacks, const char* answer) {
+        error = std::to_string(count) + " of " + whose + " have " + lacks + ", or no " +
+                (step.IsBlend() ? "combined value (a feature, a blended column or a group with no value)"
+                                : std::string(answer) + " (a feature with no value)") +
+                ": fill or drop them before the " + step.Words().fitted;
+        return false;
+    };
+    const auto numbers = [&](const std::string& column) {
+        std::vector<double> values(rows.size(), NAN);
+        ColumnNumbersAt(*table.GetColumnByName(column), 0, rows, values);
+        return values;
+    };
+    switch (step.kind) {
+        case CrossValidationTarget::TimeToEvent: {
+            const std::vector<double> times = numbers(step.time_column), events = numbers(step.event_column),
+                                      risks = numbers(step.risk_column);
+            std::vector<std::string> strata;
+            if (!strata_column.empty()) {
+                strata.assign(rows.size(), std::string());
+                ColumnTextAt(*table.GetColumnByName(strata_column), 0, rows, strata);
+            }
+            int64_t unreadable = 0;
+            for (size_t i = 0; i < rows.size(); ++i)
+                if (!(times[i] > 0.0) || !std::isfinite(times[i]) || (events[i] != 0.0 && events[i] != 1.0) ||
+                    !std::isfinite(risks[i]))
+                    ++unreadable;
+            if (unreadable > 0) return refuse(unreadable, "no time above 0, no event of 0 or 1", "risk");
+            const ConcordanceResult c = ConcordanceIndex(times, events, risks, strata);
+            scores.c_index = c.index;
+            scores.c_index_text = DescribeConcordance(c);
+            scores.strata = c.strata;
+            scores.events = static_cast<int64_t>(c.events);
+            return true;
+        }
+        case CrossValidationTarget::Classes: {
+            // Test's own count, over the classes of every row of the table.
+            PredictionColumns columns;
+            columns.truth = step.target_column;
+            columns.predicted = step.risk_column;
+            columns.rows = rows;
+            TestingMetrics metrics;
+            int64_t left_out = 0;
+            const bool read = MetricsFromColumns(table, columns, metrics, left_out, error);
+            if (left_out > 0) return refuse(left_out, "no label in '" + step.target_column + "'", "predicted class");
+            if (!read) return false;
+            scores = ScoresFrom(metrics);
+            return true;
+        }
+        case CrossValidationTarget::Numbers: {
+            const std::vector<double> truth = numbers(step.target_column), predicted = numbers(step.risk_column);
+            int64_t unreadable = 0;
+            for (size_t i = 0; i < rows.size(); ++i)
+                if (!std::isfinite(truth[i]) || !std::isfinite(predicted[i])) ++unreadable;
+            if (unreadable > 0) return refuse(unreadable, "no number in '" + step.target_column + "'", "predicted number");
+            const RegressionMetrics m = ModelEvaluation::ComputeRegressionMetrics(truth, predicted);
+            if (!m.success) {
+                error = m.error_message;
+                return false;
+            }
+            scores.mae = m.mae;
+            scores.rmse = m.rmse;
+            // As Test says it: numbers that do not vary have no R-squared.
+            const bool vary = std::any_of(truth.begin(), truth.end(), [&truth](double v) { return v != truth.front(); });
+            scores.r2 = vary ? m.r_squared : NAN;
+            return true;
+        }
+    }
+    return false;
+}
+
+// What the fits said of their rows: the columns each Cox Model behind the
+// answer left out, for a blend under its step's name.
+std::string FitNote(const FittedModelStep& step, const std::map<int, std::string>& outcomes) {
+    std::string note;
+    for (const auto& member : step.members) {
+        const auto outcome = outcomes.find(member.node);
+        const std::string part = outcome == outcomes.end() ? std::string() : CoxLeftOutPart(outcome->second);
+        if (part.empty()) continue;
+        if (!note.empty()) note += "; ";
+        if (step.IsBlend()) note += "'" + member.name + "': ";
+        note += part;
+    }
+    return note;
+}
+
+// For the log: "C-index 0.643", "accuracy 0.9333, macro F1 0.9331", "MAE 1.2,
+// RMSE 1.6, R-squared 0.81"; "C-index -" without scores.
+std::string ScoresText(CrossValidationTarget kind, const CrossValidationScores* scores) {
+    if (!scores) return std::string(ScoreName(kind)) + " -";
+    if (kind == CrossValidationTarget::TimeToEvent) return "C-index " + scores->c_index_text;
+    char text[128];
+    if (kind == CrossValidationTarget::Classes) {
+        std::snprintf(text, sizeof(text), "accuracy %.4f, macro F1 %.4f", scores->accuracy, scores->macro_f1);
+        return text;
+    }
+    std::snprintf(text, sizeof(text), "MAE %.6g, RMSE %.6g, R-squared ", scores->mae, scores->rmse);
+    std::string line = text;
+    if (!std::isfinite(scores->r2)) return line + "not defined";
+    std::snprintf(text, sizeof(text), "%.4f", scores->r2);
+    return line + text;
+}
+
+// What was fitted, for the log: the step, or a blend's model steps.
+std::string FittedInLog(const FittedModelStep& step) {
+    return (step.IsBlend() ? "the model steps of '" : "'") + step.name + "'";
+}
 
 // The fitted-model cross-validation (see RunFittedModelCrossValidation).
 CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const CrossValidationSettings& settings,
@@ -943,25 +1108,32 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     };
     const auto step = FittedModelStepOf(graph.nodes, graph.links);
     if (!step)
-        return fail("cross-validation without training needs a graph whose Data Split's training rows come through a "
-                    "Cox Model and that has no loss; a graph with a loss trains each fold (Train's own checks)");
-    if (!step->refusal.empty()) return fail(step->refusal);
-    // An unset column, said as what to do.
-    if (step->time_column.empty())
-        return fail("'" + step->name + "' names no time column: choose the Time column in the Cox Model");
-    if (step->event_column.empty())
-        return fail("'" + step->name + "' names no event column: choose the Event column in the Cox Model");
-    result.target = step->time_column;
+        return fail(std::string("cross-validation without training needs a graph whose Data Split's training rows come "
+                                "through a model step it can fit (") +
+                    kFittedModelNames +
+                    ") and that has no loss; a graph with a loss trains each fold (Train's own checks)");
+    const bool time_to_event = step->kind == CrossValidationTarget::TimeToEvent;
+    const FittedModelWords words = step->Words();
+    result.kind = step->kind;
+    result.words = words;
+    if (const std::string refusal = FittedStepRefusal(*step); !refusal.empty()) return fail(refusal);
+    result.target = time_to_event ? step->time_column : step->target_column;
     if (const std::string refusal = FoldSettingsRefusal(settings); !refusal.empty()) return fail(refusal);
+    const std::string this_model = "this graph's " + words.fitted + " ";
     if (!settings.train_shares.empty())
-        return fail("the learning curve trains each fold on shares of its training rows and scores accuracy or MAE; "
-                    "this graph's Cox Model is fitted, not trained, and scored by its C-index. Use Cross-validation, "
-                    "which scores each fold by its C-index");
+        return fail("the learning curve trains each fold on shares of its training rows and scores accuracy or MAE; " +
+                    this_model + words.Is() + " fitted, not trained, and " +
+                    (step->IsBlend() ? "'" + words.blend + "' is " : std::string()) + "scored by its " +
+                    ScoreName(step->kind) + ". Use Cross-validation, which scores each fold by its " +
+                    ScoreName(step->kind));
     if (settings.validation_part == ValidationPart::On)
-        return fail("a validation part picks the best epoch, and this graph's Cox Model is fitted in one go (no epochs): "
-                    "turn the validation part off");
+        return fail("a validation part picks the best epoch, and " + this_model + words.Is() +
+                    " fitted in one go (no epochs): turn the validation part off");
     if (!settings.validation_rows_of_fold.empty())
-        return fail("given validation parts need a validation part, and this graph's Cox Model has no epochs to pick");
+        return fail("given validation parts need a validation part, and " + this_model + words.Has() +
+                    " no epochs to pick");
+    result.strata_column = settings.strata_column.value_or(std::string());
+    if (const std::string refusal = StrataRefusal(*step, result.strata_column); !refusal.empty()) return fail(refusal);
 
     // The training input: one Data Input, its table in memory.
     const int feeder = TrainingInputFeeder(graph.nodes, graph.links);
@@ -975,23 +1147,35 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
                     "when it is kept on disk), then run again");
     const std::shared_ptr<arrow::Table> table = dataset->GetArrowTable();
     const std::string& event_column = step->event_column;
-    // The source's rows are marked for the folds, so only the event column
-    // is read here (the folds' event shares and counts); the time and strata
-    // columns are read from each fold's table, which a step may have made.
-    // An event column the steps make: the folds keep the shares of the Data
-    // Input's own event column (as the pipeline run marks the split), else
-    // none, and each fold counts its own events.
-    const bool events_at_source = table->GetColumnByName(event_column) != nullptr;
-    const std::string strata_events_column = FittedFoldEventsColumn(*table, *step, *source);
-    if (!events_at_source && strata_events_column.empty())
-        spdlog::warn("Cross-validation of '{}': the event column '{}' is made by the data steps, not in the Data Input: "
-                     "the folds are not stratified, and each fold's events are counted after its steps",
-                     source->name, event_column);
-    else if (!events_at_source)
-        spdlog::info("Cross-validation of '{}': the event column '{}' is made by the data steps: the folds keep the "
-                     "shares of the Data Input's event column '{}', and each fold's events are counted after its steps",
-                     source->name, event_column, strata_events_column);
-    result.strata_column = settings.strata_column.value_or(std::string());
+    // The source's rows are marked for the folds, so only the column whose
+    // shares they keep is read here (the event, with its counts, or the class
+    // label); the others are read from each fold's table, which a step may
+    // have made. An event column the steps make: the folds keep the shares of
+    // the Data Input's own event column (as the pipeline run marks the split),
+    // else none, and each fold counts its own events. A target the steps make:
+    // the shares of the Data Input's own label column, else none.
+    const bool events_at_source = time_to_event && table->GetColumnByName(event_column) != nullptr;
+    const std::string shares_column = FittedFoldSharesColumn(*table, *step, *source);
+    if (time_to_event) {
+        if (!events_at_source && shares_column.empty())
+            spdlog::warn("Cross-validation of '{}': the event column '{}' is made by the data steps, not in the Data "
+                         "Input: the folds are not stratified, and each fold's events are counted after its steps",
+                         source->name, event_column);
+        else if (!events_at_source)
+            spdlog::info("Cross-validation of '{}': the event column '{}' is made by the data steps: the folds keep the "
+                         "shares of the Data Input's event column '{}', and each fold's events are counted after its "
+                         "steps",
+                         source->name, event_column, shares_column);
+    } else if (step->kind == CrossValidationTarget::Classes && settings.stratified) {
+        if (shares_column.empty())
+            spdlog::warn("Cross-validation of '{}': the target column '{}' is made by the data steps, not in the Data "
+                         "Input: the folds are not stratified",
+                         source->name, step->target_column);
+        else if (shares_column != step->target_column)
+            spdlog::info("Cross-validation of '{}': the target column '{}' is made by the data steps: the folds keep the "
+                         "shares of the Data Input's label column '{}'",
+                         source->name, step->target_column, shares_column);
+    }
 
     // The graph's split (a Data Split that keeps its rows' order too) with the
     // fold block; a supplied Test input stays out of every fold.
@@ -1017,7 +1201,7 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     fold_plan.seed = settings.seed;
     fold_plan.given_folds = settings.fold_of_row;
     const TrainingSplitPolicy policy =
-        FoldBlockPolicy(*own, fold_plan, settings.stratified ? strata_events_column : std::string(), std::string());
+        FoldBlockPolicy(*own, fold_plan, settings.stratified ? shares_column : std::string(), std::string());
 
     // Each repeat's folds of the source rows, before any fold runs: the rows
     // used, the graph's test rows left out and (an event column in the
@@ -1077,8 +1261,8 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
             progress.kind = result.kind;
             if (callbacks.on_progress) callbacks.on_progress(progress);
 
-            // The fold's steps, with its marks: the Cox Model fits its
-            // training rows (marked 0) and gives every row its risk.
+            // The fold's steps, with its marks: the model steps fit its
+            // training rows (marked 0) and give every row their answer.
             const RemoveAfter fold_step_files{scratch / ("steps_" + std::to_string(run_number))};
             RegisteredUntilEnd made_here;
             const FoldStepsRun ran =
@@ -1090,11 +1274,8 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
             if (!ran.error.empty()) return fail(which + ": " + ran.error);
             const std::shared_ptr<arrow::Table>& fold_table = ran.table;
             const std::vector<int8_t>& marks = ran.marks;
-            for (const auto& [column, role] : {std::pair{step->risk_column, "risk"}, std::pair{step->time_column, "time"},
-                                               std::pair{event_column, "event"}})
-                if (!fold_table->GetColumnByName(column))
-                    return fail(which + ": the Cox Model's " + role + " column '" + column +
-                                "' is not in the data steps' table");
+            if (const std::string refusal = MissingColumnRefusal(*fold_table, *step); !refusal.empty())
+                return fail(which + ": " + refusal);
             if (!result.strata_column.empty() && !fold_table->GetColumnByName(result.strata_column))
                 return fail(which + ": the Cross-Validation strata column '" + result.strata_column +
                             "' is not a column of the data steps' table: pick one of its columns, or turn By strata off");
@@ -1106,53 +1287,29 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
             if (training.empty() || held_out.empty())
                 return fail(which + " has no rows to " + (training.empty() ? "fit on" : "score"));
 
-            // The held-out rows' C-index (inside the strata when asked).
-            std::vector<double> times(held_out.size(), NAN), held_events(held_out.size(), NAN), risks(held_out.size(), NAN);
-            std::vector<std::string> strata;
-            ColumnNumbersAt(*fold_table->GetColumnByName(step->time_column), 0, held_out, times);
-            ColumnNumbersAt(*fold_table->GetColumnByName(event_column), 0, held_out, held_events);
-            ColumnNumbersAt(*fold_table->GetColumnByName(step->risk_column), 0, held_out, risks);
-            if (!result.strata_column.empty()) {
-                strata.assign(held_out.size(), std::string());
-                ColumnTextAt(*fold_table->GetColumnByName(result.strata_column), 0, held_out, strata);
-            }
-            // Every held-out row is scored: one the C-index cannot read is refused
-            // (the Cox Model checks its training rows only).
-            size_t unreadable = 0;
-            for (size_t i = 0; i < held_out.size(); ++i)
-                if (!(times[i] > 0.0) || !std::isfinite(times[i]) || (held_events[i] != 0.0 && held_events[i] != 1.0) ||
-                    !std::isfinite(risks[i]))
-                    ++unreadable;
-            if (unreadable > 0)
-                return fail(which + ": " + std::to_string(unreadable) + " of its " + std::to_string(held_out.size()) +
-                            " held-out rows have no time above 0, no event of 0 or 1, or no risk (a feature with no "
-                            "value): fill or drop them before the Cox Model");
-            // An event column the steps made: the fold's own events, counted
-            // here (too few: refused, M7).
-            if (!events_at_source) {
-                const auto held_event_count =
-                    static_cast<int64_t>(std::count(held_events.begin(), held_events.end(), 1.0));
-                if (r == 0) result.events += held_event_count;
-                if (const std::string too_few = TooFewEventsReason(settings.folds, held_event_count); !too_few.empty())
-                    return fail(which + ": " + too_few);
-            }
-            const ConcordanceResult c = ConcordanceIndex(times, held_events, risks, strata);
-            if (!c.index)
-                return fail(which + ": its held-out rows have no pair of rows to compare, so their C-index is not defined: "
-                                    "use fewer folds");
             CrossValidationRun run;
             run.fold = k + 1;
             run.repeat = r + 1;
             run.train_rows = static_cast<int64_t>(training.size());
             run.val_rows = static_cast<int64_t>(held_out.size());
-            run.val.c_index = c.index;
-            run.val.c_index_text = DescribeConcordance(c);
-            run.val.strata = c.strata;
-            run.val.events = static_cast<int64_t>(c.events);
-            if (const auto outcome = ran.outcomes.find(step->node); outcome != ran.outcomes.end())
-                run.note = CoxLeftOutPart(outcome->second);
+            std::string error;
+            if (!ScoreFittedRows(*fold_table, held_out, *step, result.strata_column,
+                                 "its " + std::to_string(held_out.size()) + " held-out rows", run.val, error))
+                return fail(which + ": " + error);
+            if (time_to_event) {
+                // An event column the steps made: the fold's own events, counted
+                // here (too few: refused, M7).
+                if (!events_at_source) {
+                    if (r == 0) result.events += run.val.events;
+                    if (const std::string too_few = TooFewEventsReason(settings.folds, run.val.events); !too_few.empty())
+                        return fail(which + ": " + too_few);
+                }
+                if (!run.val.c_index)
+                    return fail(which + ": its held-out rows have no pair of rows to compare, so their C-index is not "
+                                        "defined: use fewer folds");
+            }
+            run.note = FitNote(*step, ran.outcomes);
             if (callbacks.on_fold_data) {
-                std::string error;
                 CrossValidationFoldData data;
                 data.fold = run.fold;
                 data.repeat = run.repeat;
@@ -1160,13 +1317,13 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
                 data.held_out = data.train ? TakeRows(fold_table, held_out, error) : nullptr;
                 if (!data.train || !data.held_out) return fail(which + ": " + error);
                 data.trained_rows = run.train_rows;
-                data.scored_rows = static_cast<int64_t>(c.rows);
+                data.scored_rows = run.val_rows;
                 callbacks.on_fold_data(data);
             }
             run.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count();
-            spdlog::info("Cross-validation {} of {} (repeat {} of {}): '{}' fitted on {} rows, {} held-out rows, C-index {}{}",
-                         which, settings.folds, run.repeat, settings.repeats, step->name, run.train_rows, run.val_rows,
-                         run.val.c_index_text, run.note.empty() ? std::string() : "; " + run.note);
+            spdlog::info("Cross-validation {} of {} (repeat {} of {}): {} fitted on {} rows, {} held-out rows, {}{}", which,
+                         settings.folds, run.repeat, settings.repeats, FittedInLog(*step), run.train_rows, run.val_rows,
+                         ScoresText(step->kind, &run.val), run.note.empty() ? std::string() : "; " + run.note);
             if (callbacks.on_run) callbacks.on_run(run);
             result.runs.push_back(std::move(run));
             where.clear();
@@ -1188,6 +1345,10 @@ CrossValidationOutcome RunFittedModelCrossValidation(const CrossValidationGraph&
     const auto failed = [&](const std::string& what) {
         CrossValidationOutcome out;
         out.kind = CrossValidationTarget::TimeToEvent;
+        if (const auto step = FittedModelStepOf(graph.nodes, graph.links)) {
+            out.kind = step->kind;
+            out.words = step->Words();
+        }
         out.fitted = true;
         out.folds = settings.folds;
         out.repeats = settings.repeats;
@@ -1311,13 +1472,14 @@ AllRowsFit FitFittedModelOnAllRows(const CrossValidationGraph& graph, const std:
     };
     try {
         const auto step = FittedModelStepOf(graph.nodes, graph.links);
-        if (!step) return fail("fitting on all rows needs a graph whose Data Split's training rows come through a Cox "
-                               "Model and that has no loss");
-        if (!step->refusal.empty()) return fail(step->refusal);
-        if (step->time_column.empty())
-            return fail("'" + step->name + "' names no time column: choose the Time column in the Cox Model");
-        if (step->event_column.empty())
-            return fail("'" + step->name + "' names no event column: choose the Event column in the Cox Model");
+        if (!step)
+            return fail(std::string("fitting on all rows needs a graph whose Data Split's training rows come through a "
+                                    "model step it can fit (") +
+                        kFittedModelNames + ") and that has no loss");
+        out.kind = step->kind;
+        out.words = step->Words();
+        if (const std::string refusal = FittedStepRefusal(*step); !refusal.empty()) return fail(refusal);
+        if (const std::string refusal = StrataRefusal(*step, strata_column); !refusal.empty()) return fail(refusal);
         const int feeder = TrainingInputFeeder(graph.nodes, graph.links);
         const gui::MLNode* source = nullptr;
         if (std::string error; !OneTrainingSource(graph.nodes, graph.links, feeder, source, error)) return fail(error);
@@ -1338,11 +1500,7 @@ AllRowsFit FitFittedModelOnAllRows(const CrossValidationGraph& graph, const std:
         }
         if (!ran.error.empty()) return fail(ran.error);
         const std::shared_ptr<arrow::Table>& table = ran.table;
-        for (const auto& [column, role] : {std::pair{step->risk_column, "risk"}, std::pair{step->time_column, "time"},
-                                           std::pair{step->event_column, "event"}})
-            if (!table->GetColumnByName(column))
-                return fail("the Cox Model's " + std::string(role) + " column '" + column +
-                            "' is not in the data steps' table");
+        if (const std::string refusal = MissingColumnRefusal(*table, *step); !refusal.empty()) return fail(refusal);
         if (!strata_column.empty() && !table->GetColumnByName(strata_column))
             return fail("the strata column '" + strata_column + "' is not a column of the data steps' table");
         std::vector<int64_t> pool, test;
@@ -1351,44 +1509,31 @@ AllRowsFit FitFittedModelOnAllRows(const CrossValidationGraph& graph, const std:
             else if (ran.marks[row] == kFoldHeldOut) test.push_back(static_cast<int64_t>(row));
         }
         if (pool.empty()) return fail("the graph's split leaves no rows to fit on");
-        std::vector<double> pool_events(pool.size(), NAN);
-        ColumnNumbersAt(*table->GetColumnByName(step->event_column), 0, pool, pool_events);
         out.rows = static_cast<int64_t>(pool.size());
-        out.events = static_cast<int64_t>(std::count(pool_events.begin(), pool_events.end(), 1.0));
+        if (step->kind == CrossValidationTarget::TimeToEvent) {
+            std::vector<double> pool_events(pool.size(), NAN);
+            ColumnNumbersAt(*table->GetColumnByName(step->event_column), 0, pool, pool_events);
+            out.events = static_cast<int64_t>(std::count(pool_events.begin(), pool_events.end(), 1.0));
+        }
         out.test_rows = static_cast<int64_t>(test.size());
         if (!test.empty()) {
-            // The test rows' C-index (inside the strata when asked), read as
-            // a fold's held-out rows are.
-            std::vector<double> times(test.size(), NAN), events(test.size(), NAN), risks(test.size(), NAN);
-            std::vector<std::string> strata;
-            ColumnNumbersAt(*table->GetColumnByName(step->time_column), 0, test, times);
-            ColumnNumbersAt(*table->GetColumnByName(step->event_column), 0, test, events);
-            ColumnNumbersAt(*table->GetColumnByName(step->risk_column), 0, test, risks);
-            if (!strata_column.empty()) {
-                strata.assign(test.size(), std::string());
-                ColumnTextAt(*table->GetColumnByName(strata_column), 0, test, strata);
-            }
-            size_t unreadable = 0;
-            for (size_t i = 0; i < test.size(); ++i)
-                if (!(times[i] > 0.0) || !std::isfinite(times[i]) || (events[i] != 0.0 && events[i] != 1.0) ||
-                    !std::isfinite(risks[i]))
-                    ++unreadable;
-            if (unreadable > 0)
-                return fail(std::to_string(unreadable) + " of the " + std::to_string(test.size()) +
-                            " test rows have no time above 0, no event of 0 or 1, or no risk (a feature with no "
-                            "value): fill or drop them before the Cox Model");
-            const ConcordanceResult c = ConcordanceIndex(times, events, risks, strata);
-            out.test_events = static_cast<int64_t>(c.events);
-            out.test_c_index = c.index;
-            out.test_c_index_text = DescribeConcordance(c);
-            out.strata = c.strata;
+            // The test rows, read as a fold's held-out rows are.
+            std::string error;
+            if (!ScoreFittedRows(*table, test, *step, strata_column, "the " + std::to_string(test.size()) + " test rows",
+                                 out.test, error))
+                return fail(error);
+            out.test_events = out.test.events;
+            out.test_c_index = out.test.c_index;
+            out.test_c_index_text = out.test.c_index_text;
+            out.strata = out.test.strata;
         }
-        if (const auto outcome = ran.outcomes.find(step->node); outcome != ran.outcomes.end())
-            out.note = CoxLeftOutPart(outcome->second);
+        out.note = FitNote(*step, ran.outcomes);
         out.table = table;
         out.ok = true;
-        spdlog::info("Fit on all rows: '{}' fitted on {} rows ({} events); {} test rows, C-index {}{}", step->name,
-                     out.rows, out.events, out.test_rows, out.test_rows > 0 ? out.test_c_index_text : std::string("-"),
+        spdlog::info("Fit on all rows: {} fitted on {} rows{}; {} test rows, {}{}", FittedInLog(*step), out.rows,
+                     step->kind == CrossValidationTarget::TimeToEvent ? " (" + std::to_string(out.events) + " events)"
+                                                                      : std::string(),
+                     out.test_rows, ScoresText(step->kind, test.empty() ? nullptr : &out.test),
                      out.note.empty() ? std::string() : "; " + out.note);
         return out;
     } catch (const std::exception& e) {
@@ -1440,6 +1585,8 @@ std::vector<OutcomeColumn> OutcomeColumns(const CrossValidationOutcome& o) {
             [&](const CrossValidationRun& r) { return numbers ? (r.*part).mae : (r.*part).accuracy; });
         add(prefix + (numbers ? "rmse" : "macro_f1"), false,
             [&](const CrossValidationRun& r) { return numbers ? (r.*part).rmse : (r.*part).macro_f1; });
+        // A fitted classifier gives a label, not probabilities: no loss.
+        if (!numbers && o.fitted) return;
         add(prefix + (numbers ? "r2" : "loss"), false,
             [&](const CrossValidationRun& r) { return numbers ? (r.*part).r2 : (r.*part).loss; });
     };

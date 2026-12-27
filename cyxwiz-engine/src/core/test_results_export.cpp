@@ -162,7 +162,7 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
             out << "\nPredictions\nIndex," << (by_dataset ? "Dataset row," : "") << "Predicted,Actual,Correct,Confidence\n";
             for (size_t i = 0; i < samples; ++i) {
                 out << i << ",";
-                if (by_dataset) out << m.row_ids[i] + 1 << ",";
+                if (by_dataset) out << DatasetRowNumber(m.row_ids[i]) << ",";
                 out << Field(test_report::ClassName(m, m.predictions[i])) << ","
                     << Field(test_report::ClassName(m, m.ground_truth[i])) << ","
                     << (m.predictions[i] == m.ground_truth[i] ? "yes" : "no") << ","
@@ -184,7 +184,7 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
         out << "\n";
         for (size_t i = 0; i < rows; ++i) {
             out << i;
-            if (by_dataset) out << "," << m.row_ids[i] + 1;
+            if (by_dataset) out << "," << DatasetRowNumber(m.row_ids[i]);
             for (size_t k = 0; k < width; ++k) {
                 const float y = m.regression_truth[i * width + k], p = m.regression_predictions[i * width + k];
                 out << "," << y << "," << p << "," << (p - y);
@@ -198,7 +198,7 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
         out << "\nRows\nIndex" << (by_dataset ? ",Dataset row" : "") << ",Risk\n";
         for (size_t i = 0; i < m.risks.size(); ++i) {
             out << i;
-            if (by_dataset) out << "," << m.row_ids[i] + 1;
+            if (by_dataset) out << "," << DatasetRowNumber(m.row_ids[i]);
             out << "," << RiskText(m.risks[i]) << "\n";
         }
     }
@@ -232,7 +232,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
         nlohmann::json out_rows = nlohmann::json::array();
         for (size_t i = 0; i < m.risks.size(); ++i) {
             nlohmann::json row = {{"risk", RiskNumber(m.risks[i])}};
-            if (m.row_ids.size() == m.risks.size()) row["dataset_row"] = m.row_ids[i] + 1;
+            if (m.row_ids.size() == m.risks.size()) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
             out_rows.push_back(std::move(row));
         }
         j["rows"] = out_rows;
@@ -250,7 +250,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
                                                 m.regression_truth.begin() + static_cast<std::ptrdiff_t>((i + 1) * width))},
                     {"predicted", std::vector<float>(m.regression_predictions.begin() + static_cast<std::ptrdiff_t>(i * width),
                                                      m.regression_predictions.begin() + static_cast<std::ptrdiff_t>((i + 1) * width))}};
-                if (m.row_ids.size() == rows) row["dataset_row"] = m.row_ids[i] + 1;
+                if (m.row_ids.size() == rows) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
                 out_rows.push_back(std::move(row));
             }
             j["rows"] = out_rows;
@@ -299,7 +299,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
             nlohmann::json p = {{"predicted", m.predictions[i]},
                                 {"actual", m.ground_truth[i]},
                                 {"confidence", i < m.confidences.size() ? m.confidences[i] : 0.0f}};
-            if (m.row_ids.size() == samples) p["dataset_row"] = m.row_ids[i] + 1;
+            if (m.row_ids.size() == samples) p["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
             predictions.push_back(std::move(p));
         }
         j["predictions"] = predictions;

@@ -6,6 +6,7 @@
 // its refusals in words. Its L1 share (TOFIX274 274.3): refused outside 0..1,
 // the zeroed coefficients on the outcome line and as nulls in Coefficients,
 // saved with the model, and a row with no value in a zeroed feature scored.
+// Two steps in a row need two prediction column names (TOFIX274 274.2c).
 
 #include "../src/core/node_executors/classic_model_predictor_operator.h"
 #include "../src/core/node_executors/cox_model_operator.h"
@@ -920,6 +921,110 @@ void CheckEveryModelMarksItsColumns(const fs::path& dir) {
     }
 }
 
+// Two model steps in a row need two names for their answers (TOFIX274
+// 274.2c): each kind of step refuses a prediction column its input has, all in
+// the same words (a risk in its own), and before it looks for its features or
+// its target, so a taken name costs no fit. Under a name of its own it runs.
+void CheckTwoStepsNeedTwoNames(const fs::path& dir) {
+    const std::string taken_risk = "the risk column 'answer' is already in the table";
+    const auto chain = [](const std::string& name, cyxwiz::IPipelineOperator& op, std::map<std::string, std::string> params,
+                          const std::shared_ptr<arrow::Table>& input,
+                          const std::string& words = "prediction column 'answer' already exists") {
+        const auto run = [&](const std::string& column, const std::shared_ptr<arrow::Table>& rows) {
+            params["prediction_col"] = column;
+            std::string error;
+            Check(op.Configure(params, error), name + " configures: " + error);
+            return op.Apply(rows);
+        };
+        const auto first = run("answer", input);
+        Check(first.ok(), name + " adds its answer: " + first.status().ToString());
+        const std::shared_ptr<arrow::Table> once = *first;
+        const auto again = run("answer", once);
+        Check(!again.ok() && again.status().message().find(words) != std::string::npos,
+              name + " refuses the same name a second time: " + again.status().ToString());
+        const auto answer_alone = once->SelectColumns({once->schema()->GetFieldIndex("answer")});
+        Check(answer_alone.ok(), name + ": the answer's column alone");
+        const auto early = run("answer", *answer_alone);
+        Check(!early.ok() && early.status().message().find(words) != std::string::npos,
+              name + " says so before it misses its other columns: " + early.status().ToString());
+        // Two columns of the name already: Arrow's own lookup finds neither.
+        const int at = once->schema()->GetFieldIndex("answer");
+        const auto twice = once->AddColumn(once->num_columns(), once->schema()->field(at), once->column(at));
+        Check(twice.ok(), name + ": the answer's column twice");
+        const auto third = run("answer", *twice);
+        Check(!third.ok() && third.status().message().find("answer") != std::string::npos,
+              name + " refuses a name the table has twice: " + third.status().ToString());
+        const auto second = run("answer_2", once);
+        Check(second.ok() && (*second)->GetColumnByName("answer") && (*second)->GetColumnByName("answer_2"),
+              name + " runs a second time under a name of its own: " + second.status().ToString());
+    };
+    const auto text = TextLabelTable();
+    const auto numbers = NumericLabelTable();
+    const auto timed = TimeToEventTable(false);
+    const fs::path nb_path = dir / "chain_nb.cyxclassic.json";
+    const fs::path tree_path = dir / "chain_tree.json";
+    const fs::path linear_path = dir / "chain_linear.json";
+    {
+        cyxwiz::NaiveBayesClassifierOperator op;
+        chain("Naive Bayes", op, {{"target_col", "animal"}, {"model_path", nb_path.string()}}, text);
+    }
+    {
+        cyxwiz::KNNClassifierOperator op;
+        chain("KNN", op, {{"target_col", "animal"}, {"n_neighbors", "3"}}, text);
+    }
+    {
+        cyxwiz::LogisticRegressionOperator op;
+        chain("Logistic Regression", op, {{"target_col", "animal"}}, text);
+    }
+    {
+        cyxwiz::SVMClassifierOperator op;
+        chain("SVM classifier", op, {{"target_col", "animal"}, {"kernel", "linear"}}, text);
+    }
+    {
+        cyxwiz::SVMRegressorOperator op;
+        chain("SVM regressor", op, {{"target_col", "label"}, {"kernel", "linear"}}, numbers);
+    }
+    {
+        cyxwiz::DecisionTreeClassifierOperator op;
+        chain("Decision Tree", op, {{"target_col", "animal"}, {"model_path", tree_path.string()}}, text);
+    }
+    {
+        cyxwiz::RandomForestClassifierOperator op;
+        chain("Random Forest", op, {{"target_col", "animal"}, {"n_estimators", "5"}}, text);
+    }
+    {
+        cyxwiz::GradientBoostingClassifierOperator op;
+        chain("Gradient Boosting (classes)", op, {{"target_col", "animal"}, {"n_estimators", "5"}}, text);
+        chain("Gradient Boosting (numbers)", op, {{"target_col", "label"}, {"objective", "numbers"}, {"n_estimators", "5"}},
+              numbers);
+        chain("Gradient Boosting (time to event)", op,
+              {{"target_col", "duration"}, {"event_column", "event"}, {"objective", "time_to_event"}, {"n_estimators", "5"}},
+              timed, taken_risk);
+    }
+    {
+        cyxwiz::CoxModelOperator op;
+        chain("Cox Model", op, {{"target_col", "duration"}, {"event_column", "event"}}, timed, taken_risk);
+    }
+    {
+        cyxwiz::ClassicModelPredictorOperator op;
+        chain("Classic Model Predictor", op, {{"model_path", nb_path.string()}}, ScoringTable(text, "animal"));
+    }
+    {
+        cyxwiz::TreeModelPredictorOperator op;
+        chain("Tree Model Predictor", op, {{"model_path", tree_path.string()}}, ScoringTable(text, "animal"));
+    }
+    {
+        cyxwiz::LinearRegressionOperator fitted;
+        std::string error;
+        Check(fitted.Configure({{"target_col", "label"}, {"feature_cols", "x"}, {"model_path", linear_path.string()}}, error),
+              "Linear Regression configures: " + error);
+        const auto trained = fitted.Apply(numbers);
+        Check(trained.ok(), "Linear Regression saves its model: " + trained.status().ToString());
+        cyxwiz::RegressionModelPredictorOperator op;
+        chain("Regression Model Predictor", op, {{"model_path", linear_path.string()}}, ScoringTable(numbers, "label"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -941,6 +1046,7 @@ int main() {
     CheckCoxNotConverged();
     CheckModelOutputsAreNotFeatures(dir);
     CheckEveryModelMarksItsColumns(dir);
+    CheckTwoStepsNeedTwoNames(dir);
     fs::remove_all(dir);
     std::cout << "classic ML operator tests passed\n";
     return 0;

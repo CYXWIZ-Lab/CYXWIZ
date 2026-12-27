@@ -20,6 +20,9 @@
 //    is stratified by that label, not the Cox Model's event; its own Event
 //    column, when set, by that column. A Label Column that is the Cox
 //    Model's time column is not a class label: by the event.
+//  - The same rule for the other model steps (TOFIX274 274.2c): a time to
+//    event and a blend of risks by the event, classes and numbers by the
+//    model's target when nothing names a label.
 //  - A Rename step makes the Cox Model's event from the source's 'status'
 //    (the Data Input's Event column): the graph's split and the folds keep
 //    the shares of 'status'.
@@ -32,11 +35,13 @@
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/concordance_index.h"
 #include "../src/core/cox_model.h"
+#include "../src/core/cross_validation_folds.h"
 #include "../src/core/cross_validation_presentation.h"
 #include "../src/core/cross_validation_runner.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/node_executors/training_evaluation_operator.h"
+#include "../src/core/speaker_layers.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/training_input_preparation.h"
 
@@ -54,9 +59,11 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef CYXWIZ_CROSS_VALIDATION_COX_FIXTURE
@@ -164,7 +171,8 @@ nlohmann::json StepsGraph(const std::string& dataset, const std::vector<Step>& s
     nodes.push_back({{"id", id}, {"type", static_cast<int>(gui::NodeType::DataSplit)}, {"name", "Split"}, {"parameters", split}});
     links.push_back({{"id", id - 1}, {"from_node", id - 1}, {"from_pin", 100 + id}, {"from_pin_index", 0}, {"to_node", id},
                      {"to_pin", 200 + id}, {"to_pin_index", 0}, {"link_type", 0}});
-    return {{"version", "1.0"}, {"data_boundary_version", 2}, {"nodes", nodes}, {"links", links}};
+    return {{"version", "1.0"}, {"data_boundary_version", 2}, {"classical_tree_table_contract_version", 2},
+            {"nodes", nodes}, {"links", links}};
 }
 
 Step CoxStep(const std::string& features, double penalizer, const std::string& model_path = "") {
@@ -684,6 +692,116 @@ int main() {
         Check(time_policy && time_policy->stratify_column == "event",
               "a Data Split whose label is the Cox Model's time column keeps the event shares" +
                   (time_policy ? " (stratified by '" + time_policy->stratify_column + "')" : std::string()));
+    }
+    std::cout << "The stratified Data Split of the other model steps, and of a blend\n";
+    {
+        // The same rule for every fitted model step (TOFIX274 274.2c). The
+        // Data Input names no label and no event unless a case says so.
+        const auto graph_of = [](const std::vector<Step>& steps, const nlohmann::json& input) {
+            auto graph = StepsGraph("cox_rows", steps, {{"stratified", "true"}, {"seed", "42"}});
+            auto& source = graph["nodes"][0]["parameters"];
+            source.erase("label_column");
+            source.erase("event_column");
+            source.update(input);
+            return graph;
+        };
+        const auto policy_of = [](const nlohmann::json& graph) {
+            const auto document = Parse(graph);
+            return cyxwiz::TrainingSplitPolicyOf(document.nodes, document.links);
+        };
+        const auto said = [](const std::optional<cyxwiz::TrainingSplitPolicy>& policy) {
+            return policy ? " (label '" + policy->label_column + "', event '" + policy->stratify_column + "'" +
+                                (policy->continuous_target ? ", by quantile bins)" : ")")
+                          : std::string(" (no policy)");
+        };
+        const auto trees = [](const std::string& objective, const std::string& target) {
+            nlohmann::json p = {{"objective", objective}, {"target_col", target}, {"feature_cols", "x1,x2"},
+                                {"prediction_col", "answer"}};
+            if (objective == "time_to_event") p["event_column"] = "event";
+            return Step{gui::NodeType::GradientBoostingClassifier, "Trees", p};
+        };
+        const Step tree{gui::NodeType::DecisionTreeClassifier, "Tree",
+                        {{"target_col", "group"}, {"feature_cols", "x1,x2"}, {"prediction_col", "answer"}}};
+        const Step neighbours{gui::NodeType::KNNClassifier, "Neighbours",
+                              {{"target_col", "group"}, {"feature_cols", "x1,x2"}, {"prediction_col", "answer"}}};
+        const Step blend{gui::NodeType::CombinePredictions, "Blend", {{"columns", "risk, answer"}, {"output_col", "mix"}}};
+        const nlohmann::json none = nlohmann::json::object();
+
+        const auto by_event = [&](const std::vector<Step>& steps, const std::string& what) {
+            const auto policy = policy_of(graph_of(steps, none));
+            Check(policy && policy->stratified && policy->stratify_column == "event" && !policy->continuous_target,
+                  what + " keeps each part's share of events" + said(policy));
+        };
+        by_event({trees("time_to_event", "duration")}, "Gradient Boosting with a time to event");
+        by_event({CoxStep("x1,x2,x3", 0.1), trees("time_to_event", "duration"), blend}, "a blend of two risks");
+        const auto by_label = [&](const std::vector<Step>& steps, const nlohmann::json& input, const std::string& label,
+                                  bool bins, const std::string& what) {
+            const auto policy = policy_of(graph_of(steps, input));
+            Check(policy && policy->stratified && policy->stratify_column.empty() && policy->label_column == label &&
+                      policy->continuous_target == bins,
+                  what + said(policy));
+        };
+        by_label({trees("classes", "group")}, none, "group", false, "Gradient Boosting with classes keeps its target's shares");
+        by_label({tree}, none, "group", false, "a Decision Tree keeps its target's shares");
+        by_label({trees("numbers", "x3")}, none, "x3", true, "Gradient Boosting with numbers keeps its target's quantile bins");
+        by_label({tree}, {{"label_column", "variant"}}, "variant", false, "a label the Data Input names wins");
+        by_label({trees("numbers", "x3")}, {{"label_column", "variant"}}, "variant", false,
+                 "and wins over the target of a model of numbers");
+        by_label({neighbours}, none, "", false, "a step that learns from every row gives the split no label");
+
+        // The model's target is no choice of the Data Split's: a source column
+        // the rule cannot read (a step after it makes it a number) leaves the
+        // rows unstratified and does not stop the run.
+        const auto text_rows = [] {
+            arrow::StringBuilder text;
+            arrow::DoubleBuilder number;
+            for (int i = 0; i < 40; ++i) {
+                Check(text.Append(std::to_string(i) + " kg").ok() && number.Append(i).ok(), "a row is added");
+            }
+            return arrow::Table::Make(arrow::schema({arrow::field("weight", arrow::utf8()), arrow::field("x3", arrow::float64())}),
+                                      {*text.Finish(), *number.Finish()});
+        }();
+        const auto marks = [&](const cyxwiz::TrainingSplitPolicy& policy) {
+            const auto split = cyxwiz::SplitOptionsOf(policy, *text_rows, "Test");
+            return std::pair{split.stratified, cyxwiz::AddSplitPartitionColumn(text_rows, split).ok()};
+        };
+        const auto by_model = policy_of(graph_of({trees("numbers", "weight")}, none));
+        Check(by_model && by_model->shares_by_model && marks(*by_model) == std::pair{false, true},
+              "a numbers target that is text at the source leaves the split unstratified" + said(by_model));
+        const auto read = policy_of(graph_of({trees("numbers", "x3")}, none));
+        Check(read && marks(*read) == std::pair{true, true}, "one that is a number there is kept by its quantile bins" + said(read));
+        const auto kept = cyxwiz::TrainingSplitPolicyFromJson({{"training_split", cyxwiz::TrainingSplitPolicyJson(*by_model)}});
+        Check(kept && kept->shares_by_model && kept->continuous_target, "the pipeline's own copy of the policy says so too");
+        auto asked = *by_model;
+        asked.shares_by_model = false;
+        Check(marks(asked) == std::pair{true, false}, "a label somebody named is refused as before when it cannot be read");
+        // The same for an event only the model step names; one the Data Input
+        // names too is asked for by the user.
+        const auto event = policy_of(graph_of({trees("time_to_event", "duration")}, none));
+        const auto named_event = policy_of(graph_of({trees("time_to_event", "duration")}, {{"event_column", "event"}}));
+        const auto other_event = policy_of(graph_of({trees("time_to_event", "duration")}, {{"event_column", "died"}}));
+        Check(event && event->shares_by_model && named_event && !named_event->shares_by_model &&
+                  named_event->stratify_column == "event" && other_event && !other_event->shares_by_model &&
+                  other_event->stratify_fallback_column == "died",
+              "an event the Data Input names is not the model's alone" + said(named_event));
+        // Parts of whole classes ask for a label of their own.
+        auto whole = graph_of({trees("numbers", "x3")}, none);
+        whole["nodes"][2]["parameters"][cyxwiz::kSplitPartsOfParameter] = cyxwiz::kSplitPartsOfClasses;
+        const auto parts = policy_of(whole);
+        Check(parts && parts->whole_classes && parts->label_column.empty(),
+              "parts of whole classes do not take the model's target as their classes" + said(parts));
+
+        auto named = graph_of({tree}, none);
+        named["nodes"][2]["parameters"]["label_column"] = "variant";
+        const auto own = policy_of(named);
+        Check(own && own->stratify_column.empty() && own->label_column == "variant" && !own->continuous_target,
+              "a label the Data Split names wins" + said(own));
+        auto trains = graph_of({tree}, none);
+        trains["nodes"].push_back({{"id", 10}, {"type", static_cast<int>(gui::NodeType::CrossEntropyLoss)}, {"name", "Loss"},
+                                   {"parameters", none}});
+        const auto trained = policy_of(trains);
+        Check(trained && trained->stratify_column.empty() && trained->label_column.empty() && !trained->continuous_target,
+              "a graph that trains is split as before: the tree before its Data Split names no label" + said(trained));
     }
     std::cout << "Columns the steps rename: the Data Input's Event column keeps the shares\n";
     {

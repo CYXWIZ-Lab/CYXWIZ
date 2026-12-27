@@ -10126,7 +10126,7 @@ int main(int argc, char** argv) {
         R"("source_type":"file","file_path":")" + JsonEscapePath(csv_path.string()) +
         R"(","type":"csv","has_header":"true"}},)"
         R"({"id":119,"type":"GroupBy","name":"GroupMulti","parameters":{)"
-        R"("group_columns":"x","aggregations":"COUNT(*) AS count_rows, SUM(y) AS total_y"}})"
+        R"("group_columns":"x","aggregations":"COUNT(*) AS count_rows, SUM(y), SUM(y) AS total_y"}})"
         R"(],"links":[{"start_node":118,"end_node":119}]})";
 
     cyxwiz::PipelineExecutor group_by_multi_agg_executor;
@@ -10139,6 +10139,14 @@ int main(int argc, char** argv) {
     Check(grouped_multi_table != nullptr, "GroupBy multi-agg output table exists");
     Check(grouped_multi_table->schema()->GetFieldIndex("total_y") >= 0,
           "GroupBy should preserve SUM aggregation alias");
+    // Whole numbers sum to a whole number, not to text, under the same name
+    // with or without an alias.
+    for (const char* name : {"total_y", "sum(y)"}) {
+        const auto sum = grouped_multi_table->schema()->GetFieldByName(name);
+        Check(sum && sum->type()->id() == arrow::Type::INT64,
+              std::string("GroupBy SUM of whole numbers should be a whole number: ") + name + " is " +
+                  (sum ? sum->type()->ToString() : "missing"));
+    }
 
     const std::string missing_group_column_json =
         R"({"nodes":[)"

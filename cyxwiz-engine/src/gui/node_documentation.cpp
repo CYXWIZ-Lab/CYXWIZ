@@ -1,5 +1,6 @@
 #include "node_documentation.h"
 #include "../core/node_metadata_registry.h"
+#include "../core/parameter_visibility.h"
 #include "ui_tokens.h"
 #include <imgui.h>
 
@@ -78,9 +79,16 @@ void NodeDocumentationManager::RenderTooltip(const cyxwiz::NodeMetadata* metadat
                 ? param.name
                 : param.display_name;
             ImGui::Bullet();
-            ImGui::Text("%s%s", label.c_str(), param.required ? " *" : "");
+            // A field that follows another one is required only when it is
+            // shown, so no star: the words say when (TOFIX274).
+            const std::string when = cyxwiz::ParameterShownWhen(metadata->type, param.name);
+            ImGui::Text("%s%s", label.c_str(), param.required && when.empty() ? " *" : "");
             ImGui::SameLine();
-            ImGui::TextDisabled("- %s", param.description.c_str());
+            if (when.empty())
+                ImGui::TextDisabled("- %s", param.description.c_str());
+            else
+                ImGui::TextDisabled("- %s Shown when %s%s.", param.description.c_str(), when.c_str(),
+                                    param.required ? ", and required then" : "");
         }
     } else if (doc && !doc->parameters.empty()) {
         ImGui::Spacing();

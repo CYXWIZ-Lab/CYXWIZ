@@ -4010,7 +4010,7 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
     marked_launch_ = MarkedLaunch{view->IsLearningCurve() ? "Learning curve" : "Cross-validation",
                                   MakeFoldsDispatch(launch), stop_view};
     // A graph that trains nothing and whose Data Split's rows come through a
-    // Cox Model: after the data loads, its folds run the data steps alone,
+    // model step: after the data loads, its folds run the data steps alone,
     // with no compile gate (TOFIX272 272.3). They read the graph as it is
     // after the loads: loading a Data Input can rename its dataset.
     if (cyxwiz::FittedModelStepOf(graph.nodes, graph.links))
@@ -4077,7 +4077,10 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     if (!node_editor_) return {};
     const auto& nodes = node_editor_->GetNodes();
     cyxwiz::folds_view::GraphTarget target = cyxwiz::folds_view::GraphTargetOf(nodes, node_editor_->GetLinks());
-    if (target.kind != cyxwiz::CrossValidationTarget::TimeToEvent) return target;
+    // Time to event reads the table's events and strata; a step that fits
+    // classes, the column whose shares its folds keep.
+    const bool fitted_classes = target.fitted && target.kind == cyxwiz::CrossValidationTarget::Classes;
+    if (target.kind != cyxwiz::CrossValidationTarget::TimeToEvent && !fitted_classes) return target;
     // The table of the Data Input the training rows come from (a Test input
     // on the Data Split is not it), as the folds read it, when it is in
     // memory, and its event column (the Data Split's wins, as at compile).
@@ -4092,13 +4095,17 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
         const auto it = n.parameters.find(key);
         return it == n.parameters.end() ? std::string() : it->second;
     };
-    // A fitted-model graph's: its Cox Model's.
+    // A fitted-model graph's: its model step's.
     const std::string event_column =
         target.fitted ? target.fitted->event_column : cyxwiz::training_input::EventColumnOf(*input, split);
     std::string dataset_name = param(*input, "dataset_name");
     if (dataset_name.empty()) dataset_name = param(*input, "dataset");
     const auto dataset = dataset_name.empty() ? nullptr : cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
+    if (fitted_classes) {
+        if (table) target.fold_events_column = cyxwiz::FittedFoldSharesColumn(*table, *target.fitted, *input);
+        return target;
+    }
     if (event_column.empty()) return target;
     // The strata choices. The folds read the strata from the table the data
     // steps give, so that table's columns while its last run stands: the
@@ -4123,7 +4130,7 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
         target.columns = cyxwiz::folds_view::StrataChoices({}, prepared, not_strata);
         return target;
     }
-    if (target.fitted) target.fold_events_column = cyxwiz::FittedFoldEventsColumn(*table, *target.fitted, *input);
+    if (target.fitted) target.fold_events_column = cyxwiz::FittedFoldSharesColumn(*table, *target.fitted, *input);
     if (folds_event_count_.dataset != dataset_name || folds_event_count_.table.lock() != table ||
         folds_event_count_.event_column != event_column) {
         folds_event_count_ = {dataset_name, table, event_column, -1, {}};
@@ -4404,7 +4411,7 @@ std::string MainWindow::StartTrainOnAllRows(std::shared_ptr<cyxwiz::FoldsView> v
     const std::vector<MLNode> nodes = node_editor_->GetNodes();
     const std::vector<NodeLink> links = node_editor_->GetLinks();
     // A graph that trains nothing: after Train's data loads (as its folds
-    // ran), its Cox Model is fitted once on the pool, on a task.
+    // ran), its model steps are fitted once on the pool, on a task.
     if (cyxwiz::FittedModelStepOf(nodes, links)) {
         const auto not_started = [weak](const std::string& why) {
             if (const auto v = weak.lock()) v->AllRowsNotStarted(why);
@@ -4760,8 +4767,8 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         launch_waiting = true;
         return;
     }
-    // A graph that trains nothing (a cross-validation of the Cox Model before
-    // its Data Split): nothing to compile, no table to prepare up front. Its
+    // A graph that trains nothing (a cross-validation of the model steps
+    // before its Data Split): nothing to compile, no table to prepare up front. Its
     // folds run the data steps each on their own task, each step under the
     // pipeline run's own data checks and memory guard.
     if (marked && marked->without_training) {

@@ -47,6 +47,26 @@ bool ParameterShownFor(gui::NodeType type, const std::string& parameter,
     return true;
 }
 
+std::string ParameterShownWhen(gui::NodeType type, const std::string& parameter) {
+    auto& registry = NodeMetadataRegistry::Instance();
+    registry.Initialize();
+    const NodeMetadata* metadata = registry.GetMetadata(type);
+    for (const auto& rule : ParameterFollowRules()) {
+        if (rule.type != type || rule.label || parameter != rule.parameter || !metadata) continue;
+        for (const auto& leader : metadata->parameters) {
+            if (leader.name != rule.follows) continue;
+            std::string choices;
+            for (const auto& value : rule.values) {
+                const auto at = std::find(leader.enum_values.begin(), leader.enum_values.end(), value) - leader.enum_values.begin();
+                const bool named = static_cast<size_t>(at) < leader.enum_labels.size();
+                choices += (choices.empty() ? "" : " or ") + (named ? leader.enum_labels[static_cast<size_t>(at)] : value);
+            }
+            return (leader.display_name.empty() ? leader.name : leader.display_name) + " is " + choices;
+        }
+    }
+    return {};
+}
+
 std::map<std::string, std::string> ShownParameters(gui::NodeType type,
                                                    const std::map<std::string, std::string>& parameters) {
     auto shown = parameters;

@@ -1,8 +1,12 @@
 #include "test_predictions_table.h"
 
+#include "arrow_number.h"
+
 #include <arrow/api.h>
 #include <arrow/util/key_value_metadata.h>
 
+#include <cmath>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -149,6 +153,33 @@ std::shared_ptr<arrow::Table> BuildRegressionPredictionsTable(const std::vector<
     return MakeTable(source, {}, std::move(fields), columns);
 }
 
+
+// A column of whole numbers (a class index, a row id); false when it is not a
+// number column, has a missing value or a fraction.
+bool ReadPredictionIntegers(const arrow::Table& table, const std::string& name, std::vector<int64_t>& out) {
+    const auto column = table.GetColumnByName(name);
+    if (!column || !IsArrowNumber(column->type()->id()) || column->length() != table.num_rows()) return false;
+    out.clear();
+    out.reserve(static_cast<size_t>(column->length()));
+    for (const auto& chunk : column->chunks()) {
+        for (int64_t i = 0; i < chunk->length(); ++i) {
+            if (chunk->IsNull(i)) return false;
+            // A double cannot preserve every integer above 2^53.
+            if (chunk->type_id() == arrow::Type::INT64) {
+                out.push_back(static_cast<const arrow::Int64Array&>(*chunk).Value(i));
+            } else if (chunk->type_id() == arrow::Type::UINT64) {
+                const auto id = static_cast<const arrow::UInt64Array&>(*chunk).Value(i);
+                if (id > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) return false;
+                out.push_back(static_cast<int64_t>(id));
+            } else {
+                const double v = ArrowNumberAt(*chunk, i);
+                if (!std::isfinite(v) || v < -0x1p63 || v >= 0x1p63 || v != std::floor(v)) return false;
+                out.push_back(static_cast<int64_t>(v));
+            }
+        }
+    }
+    return true;
+}
 
 uint64_t TestPredictionsModelSerial(const arrow::Table& table) {
     const auto metadata = table.schema()->metadata();

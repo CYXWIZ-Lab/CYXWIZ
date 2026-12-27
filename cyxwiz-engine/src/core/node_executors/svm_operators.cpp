@@ -134,7 +134,7 @@ bool SVMRegressorOperator::Configure(const std::map<std::string, std::string>& p
 
 arrow::Result<std::shared_ptr<arrow::Table>> SVMRegressorOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
     if (!input) return arrow::Status::Invalid(GetName() + ": input table is null");
-    ARROW_RETURN_NOT_OK(CheckNumericPredictionColumn(*input, columns_.prediction_col, GetName()));
+    ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, columns_.prediction_col, GetName()));
     std::vector<std::string> features;
     ARROW_RETURN_NOT_OK(ResolveFeatureColumns(input, columns_.feature_cols, columns_.target_col, GetName(), features));
     ClassicMatrix x;

@@ -7,11 +7,16 @@
 #include "dataset_contract.h"
 #include "test_executor.h"
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace cyxwiz {
+
+// Zero-based source IDs are non-negative. The last signed ID needs an
+// unsigned result when displayed or exported as a one-based row number.
+inline uint64_t DatasetRowNumber(int64_t id) { return static_cast<uint64_t>(id) + 1; }
 
 // Overview, per-class metrics (with found / false alarms / missed), the
 // confusion matrix with class names, and each prediction.

@@ -1973,6 +1973,8 @@ bool PipelineStepLearnsFromEveryRow(gui::NodeType type) {
         case NodeType::DBSCANCluster:
         case NodeType::HierarchicalCluster:
         case NodeType::GMMCluster:
+        case NodeType::TSNENode:
+        case NodeType::UMAPNode:
         case NodeType::LinearRegressionNode:
         case NodeType::PolynomialRegressionNode:
         case NodeType::NaiveBayesClassifier:

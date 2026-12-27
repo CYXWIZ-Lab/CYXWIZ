@@ -17,7 +17,7 @@ related:
 
 Gradient Boosted Trees that learn a class, a number or a time to event.
 
-Fits boosted regression trees: with the objective Classes one tree per class each round, one against the rest, and the class with the largest score is the prediction; with Numbers one tree each round on the squared error, and the prediction is a number; with Time to event one tree each round on the Cox partial likelihood (Breslow ties, as xgboost's survival:cox), and the prediction is the row's risk, higher = the event sooner. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy (Classes), the RMSE (Numbers) or the C-index (Time to event) of the Train rows and of the Validation and Test rows, and the number of rounds.
+Fits boosted regression trees: with the objective Classes one tree per class each round, one against the rest, and the class with the largest score is the prediction; with Numbers one tree each round on the squared error, and the prediction is a number; with Time to event one tree each round on the Cox partial likelihood (Breslow ties, as xgboost's survival:cox), and the prediction is the row's risk, higher = the event sooner. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy (Classes), the RMSE (Numbers) or the C-index (Time to event) of the Train rows and of the Validation and Test rows, and the number of rounds. Train > Cross-validate scores a graph that trains nothing (rows -> Gradient Boosting -> Data Split): each fold fits the trees on its own training rows and is scored by the rows it holds out, with their accuracy and macro F1 (Classes), their MAE, RMSE and R-squared (Numbers) or their C-index (Time to event).
 
 | | |
 | --- | --- |
@@ -47,7 +47,7 @@ Fits boosted regression trees: with the objective Classes one tree per class eac
 | Columns | Target column | `target_col` | Text | (empty) |   | The run | The column to learn: a class label (classes), a number (numbers) or the time (time to event). Reads Time column when Objective is time to event. Required. |
 | Columns | Event column | `event_column` | Text | (empty) |   | The run | 1 = the event happened at that time, 0 = censored (no event yet when follow-up ended). Used with the time-to-event objective. Shown when Objective is time to event. Required. |
 | Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated number columns; empty uses every number column except the target (the time and the event) and the columns earlier model steps added. |
-| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. Reads Risk column when Objective is time to event. |
+| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column; it must be a new one, so two model steps in a row need two names. Reads Risk column when Objective is time to event. |
 | Trees | Rounds | `n_estimators` | Integer | `100` | `1-2147483647` | The run | Number of boosting rounds. |
 | Trees | Learning rate | `learning_rate` | Number | `0.1` |   | The run | Positive shrinkage applied to each boosting round. |
 | Trees | Max depth | `max_depth` | Integer | `3` | `1-2147483647` | The run | Maximum depth of each regression tree. |

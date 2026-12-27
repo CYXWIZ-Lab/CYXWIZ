@@ -156,8 +156,8 @@ std::string OutcomeCsv(const CrossValidationOutcome& outcome);
 // settings row before a run): the target's kind (a Cox Loss: time to event;
 // MSE, L1, Smooth L1 or Huber: numbers; else classes), the Cox Loss's strata
 // column, the validation part's share and the Data Split's test share. A
-// graph that trains nothing and whose Data Split's rows come through a Cox
-// Model is time to event too, `fitted` (FittedModelStepOf: no epochs, so no
+// graph that trains nothing and whose Data Split's rows come through a model
+// step is of that step's kind, `fitted` (FittedModelStepOf: no epochs, so no
 // validation part). MainWindow adds the strata choices and the training
 // table's events (time to event), when the table is in memory.
 struct GraphTarget {
@@ -170,15 +170,20 @@ struct GraphTarget {
     double split_test = 0.0;        // the Data Split's test share of all rows
     std::vector<std::string> columns;   // the strata choices (StrataChoices)
     std::optional<int64_t> events;      // events among the rows the folds would use
-    std::optional<FittedModelStep> fitted;  // the Cox Model the folds fit, for a graph that trains nothing
-    // For a graph that trains nothing: the column the folds keep the event
-    // shares of, read from the Data Input's table (FittedFoldEventsColumn);
-    // "" when the data steps make the event and the Data Input's rows hold no
-    // event column of their own. Unset while the table is not loaded (the
-    // line then says the shares are kept if the rows hold an event column).
+    std::optional<FittedModelStep> fitted;  // the model step the folds fit and score, for a graph that trains nothing
+    // For a graph that trains nothing: the column whose shares the folds
+    // keep, the event's or the class label's, read from the Data Input's
+    // table (FittedFoldSharesColumn); "" when the data steps make it and the
+    // Data Input's rows hold none of their own. Unset while the table is not
+    // loaded (the line then says the shares are kept if the rows hold one).
     std::optional<std::string> fold_events_column;
 };
 GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
+// The view's opening sentence for a graph that trains nothing: what each fold
+// fits and is scored by, or why the graph's answer cannot be scored (the
+// step's refusal).
+std::string FittedFoldsSentence(const FittedModelStep& step);
 
 // The Strata column picker's choices: the columns of the table the data
 // steps give (`prepared`, known once the steps ran; the folds read the
@@ -201,7 +206,7 @@ std::string NodeSettingsLine(const std::string& node_name, const CrossValidation
 // Train on all rows (TOFIX272 272.4, approved mockup): after a finished
 // cross-validation of the open graph, the graph trains once on the rows the
 // folds used (no validation part) and keeps its test rows for Test; a graph
-// that trains nothing fits its Cox Model once on them instead.
+// that trains nothing fits its model steps once on them instead.
 
 // What the card's Train (or Fit) asks for: the epochs (a graph that trains),
 // and the strata column a fitted graph's test rows are scored inside (the
@@ -253,7 +258,7 @@ AllRowsCard BuildAllRowsCard(const CrossValidationOutcome& outcome);
 std::string AllRowsStartedLine(const CrossValidationOutcome& outcome, int64_t train_rows, int64_t test_rows,
                                int epochs);
 
-// The line once a fit on all rows ended: the pool, and its C-index on the
+// The line once a fit on all rows ended: the pool, and its scores on the
 // graph's test rows (or why there is none, or why it failed).
 struct AllRowsFitLine {
     std::string text;

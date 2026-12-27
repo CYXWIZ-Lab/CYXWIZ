@@ -318,16 +318,30 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         m.regression_truth.size() == m.regression_predictions.size()) {
         const size_t width = static_cast<size_t>(m.regression_width);
         const size_t rows = m.regression_truth.size() / width;
-        std::vector<double> row_error(rows, 0.0);
+        // Keep rows with no measured targets last. NaN in the sort
+        // comparison would also break the ordering of measured rows.
+        std::vector<double> row_error(rows, -1.0);
         double bias = 0.0;
-        for (size_t i = 0; i < rows * width; ++i) {
-            const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
-            bias += e;
-            row_error[i / width] += std::abs(e) / static_cast<double>(width);
+        size_t measured = 0;
+        for (size_t row = 0; row < rows; ++row) {
+            double absolute = 0.0;
+            size_t count = 0;
+            for (size_t target = 0; target < width; ++target) {
+                const size_t i = row * width + target;
+                const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
+                if (!std::isfinite(e)) continue;
+                bias += e;
+                absolute += std::abs(e);
+                ++count;
+            }
+            if (count) row_error[row] = absolute / static_cast<double>(count);
+            measured += count;
         }
-        bias /= static_cast<double>(rows * width);
-        v.facts.emplace_back("Bias", (bias >= 0.0 ? "+" : "") + Fixed(bias, 4) +
-                                         (bias > 0.0 ? " (predicts high)" : bias < 0.0 ? " (predicts low)" : ""));
+        if (measured) {
+            bias /= static_cast<double>(measured);
+            v.facts.emplace_back("Bias", (bias >= 0.0 ? "+" : "") + Fixed(bias, 4) +
+                                             (bias > 0.0 ? " (predicts high)" : bias < 0.0 ? " (predicts low)" : ""));
+        }
         v.largest_errors.resize(rows);
         for (size_t i = 0; i < rows; ++i) v.largest_errors[i] = static_cast<int>(i);
         std::stable_sort(v.largest_errors.begin(), v.largest_errors.end(),
