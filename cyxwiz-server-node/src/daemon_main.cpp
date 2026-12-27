@@ -829,6 +829,7 @@ int main(int argc, char** argv) {
             if (now - last > std::chrono::seconds(30)) {  // it slept: Windows ends the request when its user sends it to sleep
                 stay_awake.Set(false);
                 refused = false;
+                daemon_service->WasAsleep();
             }
             last = now;
             const bool needed = !OnBattery() && HasToStayAwake(daemon_service->Status().state);
