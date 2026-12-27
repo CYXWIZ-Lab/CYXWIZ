@@ -399,7 +399,7 @@ int RunDoctorCommand(const DaemonConfig& config) {
 std::string UnknownOption(const std::string& word) {
     const std::string name = word.substr(0, word.find('='));
     const bool plain = name.size() > 2 && name.rfind("--", 0) == 0 &&
-                       name.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") == std::string::npos;
+                       name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos;
     return plain ? "This node has no option " + name : "One of the words this node was started with is no option";
 }
 
