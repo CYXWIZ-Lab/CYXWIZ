@@ -1,8 +1,11 @@
 #include "../src/core/formats/cyxmodel_archive.h"
 #include "../src/core/formats/cyxmodel_format.h"
+#include "../src/core/formats/half_precision.h"
 #include "../src/core/model_converter.h"
 #include <cyxwiz/utilities.h>
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -176,6 +179,40 @@ int main(int argc,char** argv) {
         Check(probe.valid && probe.layer_shapes.size()==weights.size() && probed_graph==graph,"facts and graph without the weights");
         Check(!format.Probe(bad.string(),nullptr,true).valid,"a full check accepted a damaged weight");
         Check(!format.Extract(bad.string(),manifest,graph,config,nullptr,loaded,loaded_shapes,nullptr,{}),"a damaged weight was loaded");
+        // 16 bits: every value of both types, there and back, and against their definition
+        for (const auto half : {TensorDType::BFloat16,TensorDType::Float16}) {
+            for (uint32_t value=0;value<65536;++value) {
+                const uint32_t bits=half_precision::Float32Of(static_cast<uint16_t>(value),half);
+                const auto back=half==TensorDType::BFloat16 ? half_precision::BFloat16Of(bits) : half_precision::Float16Of(bits);
+                Check(back && *back==value,"a 16-bit value changed: "+std::to_string(value));
+                const int exponent=(value>>10)&31, fraction=value&1023;
+                if (half==TensorDType::BFloat16 || exponent==31) continue;
+                float number; std::memcpy(&number,&bits,4);
+                const double defined=(value&32768 ? -1.0 : 1.0)*
+                    (exponent ? std::ldexp(1024.0+fraction,exponent-25) : std::ldexp(static_cast<double>(fraction),-24));
+                Check(number==defined,"a Float16 is not its definition: "+std::to_string(value));
+            }
+        }
+        // A model whose weights all fit is stored in 16 bits and comes back in Float32, bit for bit
+        const auto floats=[](std::vector<float> values) {
+            std::vector<uint8_t> bytes(values.size()*4);
+            std::memcpy(bytes.data(),values.data(),bytes.size());
+            return bytes;
+        };
+        const std::map<std::string,std::vector<int64_t>> two_shapes={{"a",{2}},{"b",{2}}};
+        const auto stored=[&](const std::vector<float>& a,const std::vector<float>& b) {
+            const std::map<std::string,std::vector<uint8_t>> two={{"a",floats(a)},{"b",floats(b)}};
+            const auto file=root/"half.cyxmodel";
+            Check(format.Create(file.string(),manifest,graph,config,nullptr,two,two_shapes,nullptr,{}),format.GetLastError());
+            Check(format.Extract(file.string(),manifest,graph,config,nullptr,loaded,loaded_shapes,nullptr,{},&loaded_dtypes),format.GetLastError());
+            Check(loaded==two && loaded_dtypes.at("a")==TensorDType::Float32 && loaded_dtypes.at("b")==TensorDType::Float32,
+                  "a weight changed in its package");
+            return nlohmann::json::parse(CyxModelArchive::Read(file).at("weights/manifest.json")).at("tensors").at(0).at("dtype").get<int>();
+        };
+        Check(stored({1.5f,-0.0f},{131072.0f,0.0f})==static_cast<int>(TensorDType::BFloat16),"values of BFloat16");
+        Check(stored({1.0009765625f,-65504.0f},{0.0f,5.9604644775390625e-08f})==static_cast<int>(TensorDType::Float16),"values of Float16");
+        Check(stored({0.1f,1.0f},{0.0f,0.0f})==static_cast<int>(TensorDType::Float32),
+              "one weight that does not fit keeps the whole package in Float32");
         const auto before_compress=Bytes(typed);
         options.compress=true;
         Check(!format.Create(typed.string(),manifest,graph,config,nullptr,weights,shapes,nullptr,options,&dtypes),"unimplemented compression must reject");

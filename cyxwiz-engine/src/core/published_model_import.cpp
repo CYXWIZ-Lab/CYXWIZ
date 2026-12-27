@@ -115,6 +115,7 @@ void Look(PublishedModel& model, uint64_t largest_package) {
         kinds.insert(entry.dtype);
     }
     model.tensors = file.entries.size();
+    if (kinds == std::set<std::string>{"BF16"} || kinds == std::set<std::string>{"F16"}) model.bytes_a_weight = 2;
     std::string types;
     for (const auto& kind : kinds) types += (types.empty() ? "" : ", ") + kind;
     model.facts.emplace_back("Parameters", Count(model.parameters));
@@ -160,9 +161,9 @@ void Look(PublishedModel& model, uint64_t largest_package) {
         model.longest_context = Number(loader, "max_sequence_length");
     model.facts.emplace_back("Chat format", ChatFormat(graph));
     const bool tokenizer = add_files();
-    if (model.WeightBytes() > largest_package) {
+    if (model.PackageBytes() > largest_package) {
         model.problem = "This model is too large for a package.";
-        model.remedy = "Its weights take " + FormatCompiledBytes(model.WeightBytes()) + " in Float32, and a .cyxmodel holds at most " +
+        model.remedy = "Its weights take " + FormatCompiledBytes(model.PackageBytes()) + ", and a .cyxmodel holds at most " +
                        FormatCompiledBytes(largest_package) + ".";
         return;
     }

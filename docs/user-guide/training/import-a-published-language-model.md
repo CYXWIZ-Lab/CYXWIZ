@@ -129,16 +129,16 @@ Two groups of settings are added to those of `config.json`:
 | *Weights only (safetensors)* | There is no `config.json` with a `model_type` beside the weights. Download it into the same folder and pick the file again |
 | *tokenizer.json is missing.* | Download it into the same folder. The window looks again by itself |
 | *The weights are in several files, and this is one of them.* | Save the model as one `.safetensors` file with its own library first |
-| *This model is too large for a package.* | Choose a smaller model of the same family, up to about 530 million parameters |
+| *This model is too large for a package.* | Choose a smaller model of the same family, up to about one billion 16-bit parameters |
 | *No model layout builds a model of the type ...* | Add a layout for the family |
 | The chat format is *none, it continues a text* | The model is not a chat model, or its format is not one the Engine knows. Set the template in the **LM Generation** panel |
 | The replies are poor | Small models make mistakes. Compare with the model's own page before you blame the import |
 
 ## Limits
 
-- The package holds the weights in Float32, so it is about twice the size of a
-  16-bit download. A package holds at most 2 GB, which is about 530 million
-  parameters.
+- The package holds a 16-bit download in 16 bits, with no value changed. Once
+  loaded the weights are in Float32 and take twice as much. A package holds at
+  most 2 GB, which is about one billion 16-bit parameters.
 - **Cancel** takes effect between two steps.
 - Quantized weights are not read.
 

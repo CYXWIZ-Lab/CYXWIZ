@@ -279,7 +279,8 @@ void ImportDialog::RenderPublished() {
     ImGui::Spacing();
     const std::string weights = FormatCompiledBytes(published_.WeightBytes());
     ImGui::TextColored(t.text_dim, "Memory when loaded: %s for the weights, up to %s for a full chat. The package is about %s on disk.",
-                       weights.c_str(), FormatCompiledBytes(published_.cache_bytes_per_token * context_).c_str(), weights.c_str());
+                       weights.c_str(), FormatCompiledBytes(published_.cache_bytes_per_token * context_).c_str(),
+                       FormatCompiledBytes(published_.PackageBytes()).c_str());
     for (const auto& note : published_.notes) ImGui::TextColored(t.warning, "%s", note.c_str());
     std::error_code ec;
     if (std::filesystem::exists(PackagePath(), ec))

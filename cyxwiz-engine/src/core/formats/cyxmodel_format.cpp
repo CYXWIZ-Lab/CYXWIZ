@@ -1,7 +1,10 @@
 #include "cyxmodel_format.h"
 #include "cyxmodel_archive.h"
+#include "half_precision.h"
 #include "../path_text.h"
 #include <cyxwiz/tokenizer.h>
+#include <algorithm>
+#include <optional>
 #include <set>
 #include <limits>
 #include <spdlog/spdlog.h>
@@ -348,6 +351,7 @@ size_t TensorPayloadBytes(const std::vector<int64_t>& shape, TensorDType dtype) 
         case TensorDType::Float32: case TensorDType::Int32: bytes=4; break;
         case TensorDType::Float64: case TensorDType::Int64: bytes=8; break;
         case TensorDType::UInt8: bytes=1; break;
+        case TensorDType::Float16: case TensorDType::BFloat16: bytes=2; break;
         default: throw std::runtime_error("Unsupported native tensor dtype");
     }
     if (shape.size()>8) throw std::runtime_error("Unsupported tensor rank");
@@ -492,14 +496,31 @@ bool CyxModelFormat::Create(
     weights_manifest.tensors.reserve(weights.size());
     size_t total_bytes = 0;
 
+    // In 16 bits when every weight of the model fits them, as a published
+    // model's do. One rule for the whole package, not for each tensor: the
+    // zero biases of a trained model fit too, and its package has to stay one
+    // that older versions and Server Nodes read.
+    const auto type_of = [&](const std::string& name) {
+        return weight_dtypes ? weight_dtypes->at(name) : TensorDType::Float32;
+    };
+    std::optional<TensorDType> halves;
+    for (const TensorDType to : {TensorDType::BFloat16, TensorDType::Float16})
+        if (!halves && !weights.empty() && std::all_of(weights.begin(), weights.end(), [&](const auto& weight) {
+                return type_of(weight.first) != TensorDType::Float32 || half_precision::Fits(weight.second, to);
+            }))
+            halves = to;
+
     for (const auto& [name, data] : weights) {
         auto& meta = weights_manifest.tensors.emplace_back();
         meta.name = name;
         if (auto it = weight_shapes.find(name); it != weight_shapes.end()) {
             meta.shape = it->second;
         }
-        meta.dtype = weight_dtypes ? weight_dtypes->at(name) : TensorDType::Float32;
-        auto serialized = SerializeTensorWithHeader(data, meta.shape, meta.dtype);
+        meta.dtype = type_of(name);
+        const bool narrow = halves && meta.dtype == TensorDType::Float32;
+        if (narrow) meta.dtype = *halves;
+        auto serialized =
+            SerializeTensorWithHeader(narrow ? *half_precision::Narrow(data, *halves) : data, meta.shape, meta.dtype);
         meta.size_bytes = serialized.size();
         total_bytes += meta.size_bytes;
 
@@ -804,6 +825,10 @@ bool CyxModelFormat::Extract(
                 if (DeserializeTensorWithHeader(tensor_it->second, tensor_data, shape, dtype)) {
                     if (shape != meta.shape || dtype != meta.dtype || meta.size_bytes != tensor_it->second.size()) {
                         last_error_="Tensor inventory/header mismatch: "+meta.name; return false;
+                    }
+                    if (dtype == TensorDType::Float16 || dtype == TensorDType::BFloat16) {
+                        tensor_data = half_precision::Widen(tensor_data, dtype);  // the Engine computes in Float32
+                        dtype = TensorDType::Float32;
                     }
                     weights[meta.name] = std::move(tensor_data);
                     weight_shapes[meta.name] = std::move(shape);

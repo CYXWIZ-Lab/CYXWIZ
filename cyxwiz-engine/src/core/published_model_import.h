@@ -35,7 +35,10 @@ struct PublishedModel {
     size_t longest_context = 0;           // tokens
     uint64_t cache_bytes_per_token = 0;   // a chat's keys and values
 
-    uint64_t WeightBytes() const { return parameters * sizeof(float); }
+    size_t bytes_a_weight = sizeof(float);  // in a package: 2 when the file is in one 16-bit type
+
+    uint64_t WeightBytes() const { return parameters * sizeof(float); }  // once loaded
+    uint64_t PackageBytes() const { return parameters * bytes_a_weight; }
 };
 
 // Reads the settings and the file's names and shapes, not its values: whether
