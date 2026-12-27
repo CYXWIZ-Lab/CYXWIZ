@@ -7230,6 +7230,20 @@ set_target_properties(test_computation_truth_time_to_event PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: the Cox Model's L1 share (TOFIX274 274.3) =====
+# FitCoxModel with an L1 part (core/cox_model.cpp, plain C++, nothing else
+# linked) against the test's own partial likelihood and gradient (Efron,
+# Breslow): optimality to 1e-8, a proximal gradient solver within 1e-6, exact
+# zeros, L1 share 0 the same fit as the setting left out, the non-zero set's
+# standard errors.
+add_executable(test_cox_model_l1 tests/test_cox_model_l1.cpp src/core/cox_model.cpp)
+target_include_directories(test_cox_model_l1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_cox_model_l1 PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_cox_model_l1 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME cox_model_l1 COMMAND test_cox_model_l1)
+
 # ===== Test: the Conv1D section's windows reading each row's length (TOFIX251 251.10b) =====
 # Conv1DModule (dilation, groups), MaxPool1DModule, AvgPool1DModule and the
 # section's closing SequencePoolModule on padded [L,C,N] batches, against

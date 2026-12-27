@@ -853,7 +853,7 @@ int main() {
             const auto project_before = Listing(work / "project");
             std::vector<std::string> features;
             for (const auto& f : want.at("features")) features.push_back(f.get<std::string>());
-            for (const std::string strata : {std::string(), cox.at("strata_column").get<std::string>()}) {
+            for (const std::string& strata : {std::string(), cox.at("strata_column").get<std::string>()}) {
                 const auto fit = cyxwiz::FitFittedModelOnAllRows(graph, strata);
                 const std::string mode = strata.empty() ? "plain" : "inside the strata of " + strata;
                 Check(fit.ok && fit.rows == want.at("pool_rows").get<int64_t>() &&

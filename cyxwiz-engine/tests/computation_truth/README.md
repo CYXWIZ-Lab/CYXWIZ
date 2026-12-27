@@ -735,6 +735,17 @@ Initial target cases:
 - Verifies Harrell's C-index against lifelines `concordance_index(T, -risk,
   E)` within 1e-12: ties in time and risk, heavy censoring, equal risks, two
   strata (the mean of each stratum's) and a stratum without a comparable pair.
+- Verifies the Cox model's fit (`FitCoxModel`, core/cox_model.h) against
+  lifelines `CoxPHFitter(penalizer, l1_ratio)` with Efron's ties, and with
+  Breslow's ties against a torch Newton on the same objective, within
+  1e-7 + 1e-6 |reference|: coefficients, standard errors, p-values, the
+  penalised log-likelihood and each row's log partial hazard. With an L1
+  share (one table of 400 rows at four settings): the coefficients lifelines
+  leaves near 0 (it smooths the absolute value) are exactly 0 and have no
+  standard error; the others, their standard errors and the penalised
+  log-likelihood match. lifelines' penalty is what its code computes,
+  rows x penalizer x (L1 share x |b| + 0.5 x (1 - L1 share) x b^2); its
+  documentation writes the half on both parts.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
 
 `test_computation_truth_text_vectorizers`
