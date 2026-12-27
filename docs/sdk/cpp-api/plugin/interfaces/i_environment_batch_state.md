@@ -26,5 +26,5 @@ Plugin SDK header; [every header](../../index.md).
 `class cyxwiz::plugin::IEnvironmentBatchState`
 
 - `virtual bool CanSaveState() const`: False: this batch cannot (something in it is not saved), and it is not asked for its state. Asked once, when the batch is made.
-- `virtual bool SaveState(std::vector<uint8_t>& state) = 0`: After a Reset or a Step that returned true: every copy as it is now. False: IEnvironmentBatch::LastError says why.
-- `virtual bool RestoreState(const uint8_t* state, size_t size) = 0`: Bytes SaveState gave, for a batch made with the same environment, settings and count; this batch may be new or already stepped. True: every copy goes on as the saved one would have, so the next Step gives the numbers it would have given. False (LastError says why): the batch is Reset before it is stepped again.
+- `virtual bool SaveState(std::vector<uint8_t>& state) = 0`: After a Reset, a Step, a RestartCopies or a RestoreState that returned true: every copy as it is now, in at least one byte (the Engine counts a save without bytes as failed). False: IEnvironmentBatch::LastError says why.
+- `virtual bool RestoreState(const uint8_t* state, size_t size) = 0`: Bytes SaveState gave (never none), for a batch made with the same environment, settings and count; this batch may be new or already stepped. They are the Engine's: read them during the call only. True: every copy goes on as the saved one would have, so the next Step gives the numbers it would have given. False (LastError says why): the batch is Reset before it is stepped again.

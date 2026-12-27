@@ -83,12 +83,17 @@ public:
     // The copies in the middle of their episodes, as bytes of the plugin's own
     // (plugin/environment_state_api.h), for a training that goes on later.
     // CanSaveState: the plugin offers it and the task has no Python terms,
-    // whose code may remember what no one can save. SaveState: after a Reset
-    // or a Step that returned true. RestoreState: bytes SaveState gave for a
-    // batch of the same key, settings and count; the next Step then gives
-    // what the saved batch's would have. False with the reason: the copies
-    // are in no known state, and every call but Reset is refused until one
-    // returned true.
+    // whose code may remember what no one can save. SaveState: after a
+    // Reset, a Step, a RestartCopies or a RestoreState that returned true.
+    // False with the reason: the plugin's, or that it gave no bytes, a piece
+    // at no address or more than kMaxStateBytes. Nothing is refused after
+    // it. RestoreState: bytes SaveState gave for a batch of the same key,
+    // settings and count; the next Step then gives what the saved batch's
+    // would have. False with the reason. Without bytes the plugin is not
+    // asked and the copies are as they were. Else they are in no known
+    // state: Step, RestartCopies, ReadQuantities and SaveState are refused
+    // until a Reset returned true (the view's calls and Stats still reach
+    // the plugin).
     static constexpr uint64_t kMaxStateBytes = uint64_t{1} << 30;
     bool CanSaveState() const { return state_.save != nullptr && !terms_; }
     bool SaveState(std::vector<uint8_t>& state, std::string& error);

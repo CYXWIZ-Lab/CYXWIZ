@@ -47,9 +47,9 @@ each copy, its random numbers, its ground, thrown objects and factors, and the
 curriculum. A run that is resumed takes them back and steps to the same
 numbers as a run that was never stopped
 ([Resume a run](rl_training.md#resume-a-run)). Copies saved by another
-version of the plugin or of MuJoCo, with other settings, or in a model file of
-another size are not taken back: the run then starts new episodes and says
-why. A model that turns on MuJoCo's sleeping bodies or its IPC flex contacts,
+version of MuJoCo, by a version of the plugin that keeps them in another
+layout, with other settings, or in a model file of another size are not taken
+back: the run then starts new episodes and says why. A model that turns on MuJoCo's sleeping bodies or its IPC flex contacts,
 or that uses MuJoCo plugins, does not save its copies.
 
 Settings (every one is checked: a word where a number belongs, a value under

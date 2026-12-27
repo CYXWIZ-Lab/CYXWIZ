@@ -66,9 +66,11 @@ public:
     //
     // Not offered (CanSaveState) for a model that puts bodies to sleep, uses
     // the IPC contact mode or has MuJoCo plugins: they keep more than the
-    // state functions give. Refused: bytes of another version of this plugin
-    // or of MuJoCo, of a batch with another count or other settings (the
-    // threads aside), of a model of another size, or damaged. The batch is
+    // state functions give. Refused: bytes in another layout (a version of
+    // this plugin that keeps other things for a copy), of another version of
+    // MuJoCo, of a batch with another count or other settings (the threads
+    // aside), of a model of another size, or damaged (a sum that is not
+    // theirs, or a number MuJoCo's state never holds). The batch is
     // then as it was (only when MuJoCo runs out of memory part-way it waits
     // for a Reset). A model file whose numbers were changed since, with its
     // sizes as they were, is not told apart: the copies go on in it.

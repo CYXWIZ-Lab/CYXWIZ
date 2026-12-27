@@ -25,7 +25,7 @@ Plugin SDK header; [every header](../index.md).
 
 `struct CyxwizBytes`
 
-Where a function puts bytes that are not text: as CyxwizText. It calls write(to, bytes, size) once or several times and the pieces are joined. The receiver copies during the call, so no memory ever has to be freed by the other side.
+Where a function puts bytes that are not text: as CyxwizText. It calls write(to, bytes, size) once or several times and the pieces are joined. The receiver copies during the call, so no memory ever has to be freed by the other side. A CyxwizBytes lives until the function it was given to returns: keep neither it nor its `to`. A piece of size 0 adds nothing. A piece with a size at address null is a mistake, and the Engine counts the call as failed.
 
 - `void* to`
 - `void (*write)(void* to, const uint8_t* bytes, uint64_t size)`
@@ -37,8 +37,8 @@ Where a function puts bytes that are not text: as CyxwizText. It calls write(to,
 A batch's state functions. They are called with the batch's `self`, by the thread that steps it, between steps, and return one of the CYXWIZ_\* results. No function is null.
 
 - `uint64_t size`: bytes of this struct the plugin has
-- `int32_t (*save)(void* self, const CyxwizBytes* bytes, const CyxwizText* text)`: After a reset or a step that was done: every copy as it is now, in bytes that only this plugin reads. What the plugin's view shows (the shown copy, its label) is not part of them.
-- `int32_t (*restore)(void* self, const uint8_t* bytes, uint64_t size, const CyxwizText* text)`: Bytes `save` gave, for a batch made with the same question (the environment, its settings, the count), new or already stepped. Done: every copy goes on as the saved one would have, so the next step gives the numbers it would have given. Refused (bytes of another version of the plugin or of other settings, or damaged ones): the text says why, and the batch must be reset before it is stepped.
+- `int32_t (*save)(void* self, const CyxwizBytes* bytes, const CyxwizText* text)`: After a reset, a step, a restart or a restore that was done: every copy as it is now, in bytes that only this plugin reads. At least one byte, and at most 2^30: the Engine counts a save that gives none, or more, as failed. What the plugin's view shows (the shown copy, its label) is not part of them.
+- `int32_t (*restore)(void* self, const uint8_t* bytes, uint64_t size, const CyxwizText* text)`: All the bytes a `save` gave (`size` is 1 or more), for a batch made with the same question (the environment, its settings, the count), new or already stepped. They are the Engine's: read them during the call only. They were kept in a file, perhaps since an earlier version of the plugin: check them before a copy changes. Done: every copy goes on as the saved one would have, so the next step gives the numbers it would have given. Refused (bytes in a layout this version of the plugin does not read, of other settings, or damaged ones): the text says why, and the batch must be reset before it is stepped.
 
 ## Functions
 

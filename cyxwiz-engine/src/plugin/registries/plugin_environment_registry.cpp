@@ -225,9 +225,14 @@ namespace {
 struct PluginBytes {
     std::vector<uint8_t>& bytes;
     bool too_many = false;
+    bool no_address = false;  // a piece with a size and no address: the plugin's mistake, not fewer bytes
     static void Write(void* to, const uint8_t* piece, uint64_t size) noexcept {
         auto& all = *static_cast<PluginBytes*>(to);
-        if (!piece || size == 0 || all.too_many) return;
+        if (size == 0 || all.too_many || all.no_address) return;
+        if (!piece) {
+            all.no_address = true;
+            return;
+        }
         all.too_many = size > EnvironmentBatch::kMaxStateBytes - all.bytes.size();
         if (all.too_many) return;
         try {
@@ -254,14 +259,24 @@ bool EnvironmentBatch::SaveState(std::vector<uint8_t>& state, std::string& error
     const CyxwizBytes sink{&given, &PluginBytes::Write};
     const bool ok = Run(
         "save the copies of", [&](const CyxwizText* words) { return state_.save(batch_->self, &sink, words); }, error);
-    if (ok && given.too_many) error = "The plugin " + plugin_id_ + " gives more than 1 GB for the copies of " + info_.name + ".";
-    if (!ok || given.too_many) state.clear();
-    return ok && !given.too_many;
+    // What the plugin called done and is not: a state is at least one byte, so that none is a mistake found here
+    const char* wrong = !ok                ? nullptr
+                        : given.no_address ? " gave bytes at no address for the copies of "
+                        : given.too_many   ? " gives more than 1 GB for the copies of "
+                        : state.empty()    ? " gave no bytes for the copies of "
+                                           : nullptr;
+    if (wrong) error = "The plugin " + plugin_id_ + wrong + info_.name + ".";
+    if (!ok || wrong) state.clear();
+    return ok && !wrong;
 }
 
 bool EnvironmentBatch::RestoreState(const std::vector<uint8_t>& state, std::string& error) {
     if (!CanSaveState()) {
         error = info_.name + " does not take saved copies back.";
+        return false;
+    }
+    if (state.empty()) {  // SaveState gives at least one byte: the plugin is not asked, and the copies are as they were
+        error = "No copies of " + info_.name + " were saved.";
         return false;
     }
     const bool ok = Run(

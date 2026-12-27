@@ -827,6 +827,7 @@ public:
             error_ = "The counters are sealed.";
             return false;
         }
+        if (hollow) return true;
         state.resize(at_.size() * sizeof(float));
         std::memcpy(state.data(), at_.data(), state.size());
         return true;
@@ -843,6 +844,7 @@ public:
 
     static inline bool jammed = false;  // SaveState throws
     static inline bool sealed = false;  // SaveState says no
+    static inline bool hollow = false;  // SaveState says yes and gives no bytes
 
 private:
     const bool saves_;
@@ -985,6 +987,15 @@ void CheckSavedCopiesOfClasses() {
     Check(!first->SaveState(state, error) && error == "The counters are sealed." && state.empty(),
           "as is what its code says of a save it refuses: " + error);
     Counters::sealed = false;
+    Counters::hollow = true;
+    state = {1, 2, 3};
+    Check(!first->SaveState(state, error) && error == "The plugin " + id + " gave no bytes for the copies of Counters." &&
+              state.empty() && Play(*first, 1, moves, played_first, error),
+          "a save that says yes and gives no bytes has failed, and the batch goes on: " + error);
+    Counters::hollow = false;
+    Check(!first->RestoreState({}, error) && error == "No copies of Counters were saved." &&
+              Play(*first, 1, moves, played_first, error),
+          "no bytes are no copies: the plugin is not asked, and the batch goes on: " + error);
     first.reset();
     second.reset();
     fewer.reset();
@@ -1078,12 +1089,27 @@ void CheckSavedCopiesOfWrongPlugins() {
     WrongState::save = [](const CyxwizBytes* bytes, const CyxwizText*) {
         const uint8_t pieces[] = {7, 8, 9};
         bytes->write(bytes->to, pieces, 2);
-        bytes->write(bytes->to, nullptr, 5);
+        bytes->write(bytes->to, nullptr, 0);
         bytes->write(bytes->to, pieces, 0);
         bytes->write(bytes->to, pieces + 2, 1);
         return CYXWIZ_DONE;
     };
     Check(batch->SaveState(state, error) && state == std::vector<uint8_t>{7, 8, 9}, "bytes given in pieces are joined: " + error);
+    // A piece with a size and no address is the plugin's mistake: the save has failed, it is not fewer bytes
+    WrongState::save = [](const CyxwizBytes* bytes, const CyxwizText*) {
+        const uint8_t pieces[] = {7, 8, 9};
+        bytes->write(bytes->to, pieces, 2);
+        bytes->write(bytes->to, nullptr, 5);
+        bytes->write(bytes->to, pieces + 2, 1);
+        return CYXWIZ_DONE;
+    };
+    Check(!batch->SaveState(state, error) &&
+              error == "The plugin com.example.wrong gave bytes at no address for the copies of Line." && state.empty(),
+          "a piece with a size and no address fails the save: " + error);
+    WrongState::save = [](const CyxwizBytes*, const CyxwizText*) { return CYXWIZ_DONE; };
+    Check(!batch->SaveState(state, error) && error == "The plugin com.example.wrong gave no bytes for the copies of Line." &&
+              state.empty(),
+          "as does a save that gives no bytes: " + error);
     WrongState::save = [](const CyxwizBytes* bytes, const CyxwizText* say) {
         const uint8_t half[] = {1, 2};
         bytes->write(bytes->to, half, 2);
@@ -1126,6 +1152,10 @@ void CheckSavedCopiesOfWrongPlugins() {
     Check(fresh && fresh->RestoreState({4, 5, 6}, error) && given == std::vector<uint8_t>{4, 5, 6} &&
               Play(*fresh, 1, {{0.0f, 0.0f}}, played, error),
           "copies taken back are stepped without a Reset: " + error);
+    given = {9};
+    Check(!fresh->RestoreState({}, error) && error == "No copies of Line were saved." && given == std::vector<uint8_t>{9} &&
+              Play(*fresh, 1, {{0.0f, 0.0f}}, played, error),
+          "no bytes are not handed to the plugin, and the batch goes on: " + error);
     WrongState::restore = [](const uint8_t*, uint64_t, const CyxwizText* say) {
         return Say(say, "These are the copies of another rail.", CYXWIZ_REFUSED);
     };
@@ -1222,7 +1252,7 @@ void CheckSavedCartPole() {
         auto batch = make(5, twenty);
         Check(batch && !batch->RestoreState(bytes, error) && error == words, what + ": " + error);
     };
-    refused({}, "These are not the saved copies of a Cart Pole of this Engine.", "no bytes are no copies");
+    refused({}, "No copies of Cart Pole were saved.", "no bytes are no copies, and are not handed to Cart Pole");
     refused({'n', 'o', 't', ' ', 'm', 'i', 'n', 'e', 0, 0, 0, 0}, "These are not the saved copies of a Cart Pole of this Engine.",
             "nor are another program's");
     refused(std::vector<uint8_t>(state.begin(), state.end() - 1), "The saved copies of Cart Pole are damaged.",

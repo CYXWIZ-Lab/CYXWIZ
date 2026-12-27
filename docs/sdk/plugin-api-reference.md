@@ -869,8 +869,8 @@ public:
 
 | Function | What you write |
 | --- | --- |
-| `bool SaveState(std::vector<uint8_t>& state)` | Every copy as it is now, in bytes that only your plugin reads. Called between two steps, after a `Reset` or a `Step` that returned true, by the thread that steps the batch: at every update of a PPO run and every report of the others, so keep it cheap. Return false, with the reason in `LastError`, when you cannot; a run that goes on later then starts new episodes |
-| `bool RestoreState(const uint8_t* state, size_t size)` | Bytes a `SaveState` gave, for a batch made with the same environment, settings and count, new or already stepped. Return true only when every copy goes on as the saved one would have: the next `Step` writes the numbers it would have written. Return false, with the reason in `LastError`, for bytes you do not take. The Engine then resets the batch before it steps it again, and shows your reason |
+| `bool SaveState(std::vector<uint8_t>& state)` | Every copy as it is now, in bytes that only your plugin reads: at least one byte, because the Engine counts a save without bytes as failed. Called between two steps, after a `Reset`, a `Step`, a `RestartCopies` or a `RestoreState` that returned true, by the thread that steps the batch: at every update of a PPO run and every report of the others, so keep it cheap. Return false, with the reason in `LastError`, when you cannot: the run trains on and does not ask again, and a run that goes on later then starts new episodes |
+| `bool RestoreState(const uint8_t* state, size_t size)` | Bytes a `SaveState` gave (never none), for a batch made with the same environment, settings and count, new or already stepped. They are the Engine's: read them during the call only. Return true only when every copy goes on as the saved one would have: the next `Step` writes the numbers it would have written. Return false, with the reason in `LastError`, for bytes you do not take. The Engine then resets the batch before it steps it again, and shows your reason |
 | `bool CanSaveState() const` | Optional (default: true). Return false when this batch cannot save its copies after all, as for a model whose simulation keeps more than you can read. Asked once, when the batch is made |
 
 What to save:
@@ -915,7 +915,8 @@ with `dynamic_cast`.
 `CYXWIZ_ENVIRONMENT_STATE_NAME` with a `CyxwizEnvironmentState`
 (`plugin/environment_state_api.h`): its `save` writes the bytes to a
 `CyxwizBytes`, as text is written to a `CyxwizText`, and its `restore` takes
-them. The file is frozen as `plugin/environment_api.h` is.
+them. A piece written with a size at address null fails the save, as a save
+without bytes does. The file is frozen as `plugin/environment_api.h` is.
 
 ### `IEnvironmentRulesProvider` (an environment's rules in words, optional)
 

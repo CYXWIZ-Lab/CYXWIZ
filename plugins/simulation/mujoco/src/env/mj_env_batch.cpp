@@ -206,7 +206,9 @@ bool TakeCopy(SavedReader& in, int max_steps, SavedCopy& copy) {
     return std::isfinite(copy.random.spare) && copy.steps >= 0 && (max_steps <= 0 || copy.steps < max_steps) &&
            copy.next_slot >= 0 && copy.next_slot < kMaxThrownObjects && std::isfinite(copy.episode_return) &&
            std::isfinite(copy.next_push) && std::isfinite(copy.next_throw) && factor(copy.draw.friction) &&
-           factor(copy.draw.mass) && factor(copy.draw.motor);
+           factor(copy.draw.mass) && factor(copy.draw.motor) &&
+           // MuJoCo would take them and, at the next step, put the copy back at its start without a word
+           std::all_of(copy.physics.begin(), copy.physics.end(), [](mjtNum number) { return std::isfinite(number); });
 }
 
 }  // namespace
@@ -383,9 +385,9 @@ void MjEnvBatch::Publish(const SteppedCopy* step) {
     const mjModel* m = models_[c].get();
     view_->state.resize(static_cast<size_t>(mj_stateSize(m, mjSTATE_FULLPHYSICS)));
     mj_getState(m, data_[c], view_->state.data(), mjSTATE_FULLPHYSICS);
-    if (!step) {  // a new start
+    if (!step) {  // a new start, or copies taken back in the middle of their episodes
         view_->episode = 1;
-        view_->episode_return = 0.0;
+        view_->episode_return = returns_[c];
         view_->has_last_return = false;
         view_->action.clear();
     } else {
@@ -422,9 +424,9 @@ void MjEnvBatch::PublishGhost(const SteppedCopy* step) {
     const mjModel* m = models_[c].get();
     ghost.state.resize(static_cast<size_t>(mj_stateSize(m, mjSTATE_FULLPHYSICS)));
     mj_getState(m, data_[c], ghost.state.data(), mjSTATE_FULLPHYSICS);
-    if (!step) {  // a new start
+    if (!step) {  // a new start, or copies taken back in the middle of their episodes
         ghost.episode = 1;
-        ghost.episode_return = 0.0;
+        ghost.episode_return = returns_[c];
         ghost.has_last_return = false;
     } else {
         ghost.episode_return += step->reward;

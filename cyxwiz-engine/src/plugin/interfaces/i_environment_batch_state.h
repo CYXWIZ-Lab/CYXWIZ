@@ -39,12 +39,15 @@ public:
     // asked for its state. Asked once, when the batch is made.
     virtual bool CanSaveState() const { return true; }
 
-    // After a Reset or a Step that returned true: every copy as it is now.
-    // False: IEnvironmentBatch::LastError says why.
+    // After a Reset, a Step, a RestartCopies or a RestoreState that returned
+    // true: every copy as it is now, in at least one byte (the Engine counts
+    // a save without bytes as failed). False: IEnvironmentBatch::LastError
+    // says why.
     virtual bool SaveState(std::vector<uint8_t>& state) = 0;
 
-    // Bytes SaveState gave, for a batch made with the same environment,
-    // settings and count; this batch may be new or already stepped. True:
+    // Bytes SaveState gave (never none), for a batch made with the same
+    // environment, settings and count; this batch may be new or already
+    // stepped. They are the Engine's: read them during the call only. True:
     // every copy goes on as the saved one would have, so the next Step gives
     // the numbers it would have given. False (LastError says why): the batch
     // is Reset before it is stepped again.

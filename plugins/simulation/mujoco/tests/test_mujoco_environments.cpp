@@ -982,6 +982,14 @@ void CheckSavedCopies() {
     refused(*into, with(28, 1, true), "The copies were saved with other settings of the environment.",
             "copies of other settings are refused");
     {
+        // The last number of the last copy's physics, with the sum made right: one MuJoCo's state never holds
+        std::vector<uint8_t> unsound = state;
+        const mjtNum not_a_number = std::nan("");
+        std::memcpy(unsound.data() + unsound.size() - sizeof(uint64_t) - sizeof(mjtNum), &not_a_number, sizeof(mjtNum));
+        Seal(unsound);
+        refused(*into, unsound, "The saved copies are damaged.", "copies with a number that is not finite are refused");
+    }
+    {
         // Copies of a batch of two, of the pendulum, and of the cheetah with other settings
         Batch two = MakeBatch(cheetah, all, 2, error);
         const MjTaskSpec& pendulum = *FindMjTask("InvertedPendulum-v5");
@@ -1335,6 +1343,46 @@ void CheckLiveNumbers() {
     batch->Release();
 }
 
+// Copies taken back in the middle of their episodes: the shown copy's return, and the ghost's, are their own
+// so far, as the batch that saved them showed them
+void CheckLiveNumbersOfCopiesTakenBack() {
+    const MjTaskSpec& spec = *FindMjTask("InvertedPendulum-v5");
+    std::string error;
+    const std::map<std::string, std::string> settings{{"max_episode_steps", "9"}};
+    auto view = std::make_shared<MjViewSlot>(), view_back = std::make_shared<MjViewSlot>();
+    const auto release = [](MjEnvBatch* batch) {
+        if (batch) batch->Release();
+    };
+    std::unique_ptr<MjEnvBatch, void (*)(MjEnvBatch*)> from(MjEnvBatch::Create(spec, ModelPath(spec), settings, 2, view, error),
+                                                             release);
+    std::unique_ptr<MjEnvBatch, void (*)(MjEnvBatch*)> back(
+        MjEnvBatch::Create(spec, ModelPath(spec), settings, 2, view_back, error), release);
+    Check(from && back, "two batches with a view each: " + error);
+    if (!from || !back) return;
+    std::vector<float> obs(2 * 4), final_obs(2 * 4), rewards(2);
+    std::vector<uint8_t> terminated(2), truncated(2), state;
+    const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(),
+                                           final_obs.data()};
+    bool stepped = from->ShowCopy(1) && from->ShowCopyAsGhost(0, "before") && back->ShowCopy(1) &&
+                   back->ShowCopyAsGhost(0, "before") && from->Reset(3, obs.data());
+    double sum = 0.0, ghost_sum = 0.0;
+    for (int s = 0; stepped && s < 3; ++s) {
+        const float actions[2] = {0.0f, 0.1f * static_cast<float>(s + 1)};
+        stepped = from->Step(actions, out) && terminated[0] == 0 && terminated[1] == 0;
+        ghost_sum += rewards[0];
+        sum += rewards[1];
+    }
+    Check(stepped && sum != 0.0 && std::abs(view->episode_return - sum) < 1e-9 && from->SaveState(state) &&
+              back->RestoreState(state.data(), state.size()),
+          "copies three steps into their episodes are taken back: " + from->LastError() + back->LastError());
+    Check(view_back->episode == 1 && view_back->step == 3 && !view_back->has_last_return && view_back->action.empty() &&
+              std::abs(view_back->episode_return - sum) < 1e-9,
+          "the shown copy's return is its own so far, not 0: " + std::to_string(view_back->episode_return) + " of " +
+              std::to_string(sum));
+    Check(view_back->ghost.step == 3 && std::abs(view_back->ghost.episode_return - ghost_sum) < 1e-9,
+          "as is the ghost's: " + std::to_string(view_back->ghost.episode_return) + " of " + std::to_string(ghost_sum));
+}
+
 int main(int argc, char** argv) {
     std::string trajectory;
     for (int i = 1; i + 1 < argc; ++i) {
@@ -1347,6 +1395,7 @@ int main(int argc, char** argv) {
     CheckShowCopy();
     CheckGhostCopy();
     CheckLiveNumbers();
+    CheckLiveNumbersOfCopiesTakenBack();
     CheckScenes();
     CheckStressRequests();
     CheckRobustnessSettings();
