@@ -2756,7 +2756,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
     // A blend of several model steps' predictions (TOFIX274 274.4a): an SQL
     // step that learns nothing.
     ParameterDefinition combine_by{"method", "enum", "rank_average",
-        "Rank average: each column's rank inside its group, scaled to 0 .. 1, then the weighted mean of the ranks. "
+        "Rank average: each column's rank inside its group, scaled to 0 .. 1, then the weighted mean of the ranks, "
+        "rounded to 12 decimals so that equal rank sums are ties. "
         "Mean: the weighted mean of the columns as they are, for predictions on one scale; the group column is not used.",
         {"rank_average", "mean"}, "", "Combine by", "Method", false, false};
     combine_by.enum_labels = {"rank average", "mean"};
@@ -2765,9 +2766,10 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Blends several prediction columns into one",
         "Blends the prediction columns earlier model steps added (a risk, a score) into one new column, higher = the "
         "event sooner. Rank average (the default) ranks each column, ties taking their average rank, divides the rank "
-        "by the rows with a value (0 .. 1, as pandas' rank(pct=True)), and writes the weighted mean of the ranks; with "
+        "by the rows with a value (0 .. 1, as pandas' rank(pct=True)), and writes the weighted mean of the ranks, "
+        "rounded to 12 decimals: rows whose rank sums are equal get the same value, a tie. With "
         "Rank inside each set, the ranks are taken inside each value of that column. Mean writes the weighted mean of "
-        "the columns as they are. A column listed in Lower means sooner (a predicted time) is turned round first. "
+        "the columns as they are, not rounded. A column listed in Lower means sooner (a predicted time) is turned round first. "
         "Weights are scaled to sum to 1. A row has no value when one of its prediction columns has none (empty or "
         "NaN), or when its group value is empty. Rows keep their order and every input column passes through. The "
         "step learns nothing: it ranks every row of a group, whatever part of a Data Split it is in. The new column "

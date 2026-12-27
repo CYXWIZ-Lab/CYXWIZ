@@ -3,7 +3,7 @@
 // column and names its helper columns apart from the table's; pipeline runs
 // check rank average (ties averaged, ranks scaled by the rows with a value as
 // pandas' rank(pct=True), inside each group value), lower-means-sooner columns,
-// weights, a missing value, the row order, mean, the outcome lines, the
+// weights, equal rank sums that tie exactly, a missing value, the row order, mean, the outcome lines, the
 // model-output mark on the blend, the input marks kept, and a later feature
 // list that leaves the blend out. Expected values are worked by hand below.
 // Last, the node against pandas on 200 rows (ties, missing values, groups):
@@ -121,12 +121,27 @@ void CheckBuilder() {
               "one column, no group: weight 1, ranked over every row:\n" + plan.sql);
         Check(Contains(plan.summary_sql, "CAST(0 AS BIGINT) AS group_count") && Contains(plan.summary_sql, "FROM \"result\""),
               "no group: the summary counts no groups:\n" + plan.summary_sql);
+        Check(Contains(plan.sql, "ROUND(") && Contains(plan.sql, ",\n    12) AS DOUBLE)"),
+              "a rank average is rounded to 12 decimal places:\n" + plan.sql);
+    }
+    // What the node's parameters say, before any table is there.
+    {
+        const auto unset = ReadCombinePredictionsChoices({});
+        Check(unset.columns.empty() && unset.lower_is_sooner.empty() && unset.method == "rank_average" &&
+                  unset.output_col == "combined",
+              "a node that says nothing: a rank average, written to 'combined'");
+        const auto set = ReadCombinePredictionsChoices(
+            {{"columns", "p1, t2"}, {"lower_is_sooner", "t2"}, {"method", " Mean "}, {"output_col", " blend "}});
+        Check(set.columns == std::vector<std::string>({"p1", "t2"}) &&
+                  set.lower_is_sooner == std::vector<std::string>({"t2"}) && set.method == "mean" && set.output_col == "blend",
+              "a node's own choices, spaces trimmed");
     }
     {
         const auto plan = Plan({{"columns", "p1"}, {"method", "mean"}, {"group_col", "zz"}});
         Check(plan.error.empty() && plan.group_col.empty() && plan.method_words == "mean" &&
                   !Contains(plan.sql, "OVER") && !Contains(plan.sql, "__cp_g"),
               "mean ignores the group column, even one the table lacks: " + plan.error + "\n" + plan.sql);
+        Check(!Contains(plan.sql, "ROUND("), "a mean of values is not rounded:\n" + plan.sql);
         // A mean that comes out NaN (an infinite value against its opposite) is no value.
         Check(Contains(plan.sql, "CAST(CASE WHEN isnan(\n    1 * \"__cp_v0\") THEN NULL ELSE\n    1 * \"__cp_v0\"\n  END AS DOUBLE)"),
               "a NaN mean is written as no value:\n" + plan.sql);
@@ -399,6 +414,37 @@ void CheckRuns() {
     fs::remove_all(dir, ec);
 }
 
+// Rows whose ranks add up to the same score tie exactly (TOFIX274 274.4b).
+// Thirty rows, weights 2 and 1: p1's rank is the row's number n and p2's is
+// 31 - 2n for rows 1-15 and 62 - 2n for rows 16-30 (each of 1..30 once), so
+// 2 x rank + rank is 31 for every row of the first half (row 1: 2 + 29, row 2:
+// 4 + 27) and 62 for every row of the second. Without the rounding the last
+// bit of the sums would put some of them before the others.
+void CheckTies() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_test_combine_predictions_ties";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path csv = dir / "rows.csv";
+    {
+        std::ofstream out(csv, std::ios::binary);
+        out << "p1,p2\n";
+        for (int n = 1; n <= 30; ++n) out << n << ',' << (n <= 15 ? 31 : 62) - 2 * n << '\n';
+    }
+    const auto ran = Run(csv, "", {{"columns", "p1, p2"}, {"weights", "2, 1"}}, false);
+    Check(ran.ok && ran.output, "the rows with equal rank sums run: " + ran.error);
+    const Values got = ColumnValues(ran.output, "combined");
+    Values want;
+    for (int n = 1; n <= 30; ++n) want.push_back((n <= 15 ? 31.0 : 62.0) / 90.0);
+    Expect(got, want, "equal rank sums");
+    for (size_t i = 0; i < got.size(); ++i) {
+        const std::optional<double>& first = got[i < 15 ? 0 : 15];
+        Check(got[i] && first && *got[i] == *first,
+              "row " + std::to_string(i + 1) + " ties exactly with the rows whose ranks add up to the same");
+    }
+    fs::remove_all(dir, ec);
+}
+
 // A model step's marked prediction stays marked across the blend, and a
 // later empty feature list leaves out both it and the blend.
 void CheckInputMarksKept() {
@@ -513,6 +559,7 @@ int main() {
     if (!cyxwiz::test::BeginOracleTest("test_combine_predictions")) return 1;
     CheckBuilder();
     CheckRuns();
+    CheckTies();
     CheckInputMarksKept();
     CheckAgainstPandas();
     std::cout << "Combine Predictions checks passed\n";
