@@ -40,11 +40,11 @@ struct Node {
     NodeClient client;
     MachineAccount account;
 
-    Node(const RunningCentral& central, const FakeAccounts& accounts, fs::path file = {})
+    Node(const RunningCentral& central, const FakeAccounts& accounts, fs::path file = {}, milliseconds interval = milliseconds(200))
         : memory(std::move(file))
         , client((memory.Load(central.Address()), central.Address()), "node_123")
         , account(client, memory, "Desk", [] { return std::vector<core::ChosenDevice>{GraphicsCard(0), {false, 0, "Processor"}}; },
-                  milliseconds(200)) {
+                  interval) {
         client.SetAuthApiUrl(accounts.Url());
         client.RememberIn(memory);
         if (memory.Get().takes_part) client.OfferDevices({Card()});
@@ -261,6 +261,21 @@ TEST_CASE("An accounts service that does not answer ends no sign-in", "[machine_
     CHECK(node.memory.Get().signed_out.empty());
 }
 
+TEST_CASE("A service that gave no answer is asked again after a while, or when there is news", "[machine_account]") {
+    Servers net;
+    net.accounts.walled = true;
+    Node node(net.central, net.accounts, {}, seconds(30));  // it looks for news every second all the same
+    REQUIRE(node.client.SignIn(Token("ada")));
+    node.Start();
+    REQUIRE(Within(seconds(10), [&] { return net.accounts.calls > 0; }));
+    std::this_thread::sleep_for(milliseconds(2500));
+    CHECK(net.accounts.calls == 1);
+
+    net.accounts.walled = false;
+    node.memory.Change([](core::NodeMemory& now) { now.devices = {GraphicsCard(6144)}; });
+    CHECK(Within(seconds(10), [&] { return node.account.Known(); }));
+}
+
 TEST_CASE("Only the service itself ends a sign-in, not a wall before it", "[machine_account]") {
     Servers net;
     Node node(net.central, net.accounts);
@@ -447,6 +462,10 @@ TEST_CASE("An id that another account has does not stop the machine", "[machine_
     CHECK_FALSE(node.client.NeedsSignIn());
     CHECK(net.accounts.Machines().at("node-1").owner == "bob");
     CHECK(node.memory.Get().machine_id != "node-1");
+
+    const int asked = net.accounts.asked_for_id;  // not with every look at what is new
+    std::this_thread::sleep_for(seconds(1));
+    CHECK(net.accounts.asked_for_id <= asked + 1);
 
     net.accounts.Remove("node-1");  // it is free now, and asked for again some time later
     CHECK(Within(seconds(10), [&] { return node.memory.Get().machine_id == "node-1"; }));

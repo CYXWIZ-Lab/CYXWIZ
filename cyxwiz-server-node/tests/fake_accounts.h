@@ -88,6 +88,7 @@ public:
 
     std::atomic<int> calls{0};
     std::atomic<int> registered{0}, renewed_by_key{0}, renewed_by_token{0}, updated{0}, beats{0};
+    std::atomic<int> asked_for_id{0};      // how often a machine wanted to stand under another one
     std::atomic<int> codes{0}, collected{0};  // how often a machine asked for a code, and for the answer
     std::atomic<int> no_codes{0};          // the status with which it refuses to make one
     std::atomic<int> code_seconds{600};
@@ -239,6 +240,7 @@ private:
             Say(response, {{"machine", {{"machine_id", machine->first}}}});
         });
         server_->Put(R"(/api/machines/([^/]+)/node-id)", [this](const httplib::Request& request, httplib::Response& response) {
+            ++asked_for_id;
             const auto body = nlohmann::json::parse(request.body);
             std::lock_guard<std::mutex> lock(mutex_);
             const auto machine = Of(request.matches[1], body);
