@@ -1049,6 +1049,21 @@ void TestGradientHealthAnalyzerContract() {
         1.0, true, 0.5, false, false, false, true, 0.1));
 
     cyxwiz::DebugGradientHealthAnalyzer analyzer;
+    auto bias = make_gradient("risk", 1, "Risk", "layer0.bias", 0, true, 0, true, false, false, true, 0);
+    auto weight = make_gradient("risk", 1, "Risk", "layer0.weight", 1, true, 0.8, false, false, false, true, 0.1);
+    bias.payload["score_shift"] = true;
+    Check(analyzer.BuildTrace("risk", {bias, weight}).payload.at("healthy_layer_count") == 1,
+          "a shared output offset alone cannot diagnose a broken risk head");
+    weight.payload["gradient_l2_norm"] = 0;
+    weight.payload["is_zero"] = true;
+    weight.payload["penalty_only"] = true;
+    auto blocked = analyzer.BuildTrace("risk", {bias, weight});
+    Check(blocked.payload.at("attention_layer_count") == 1 &&
+          blocked.payload.at("layers")[0].at("penalty_update_count") == 1, "preserve a penalty-only update");
+    weight.payload["gradient_check_available"] = false;
+    weight.payload["gradient_check_reason"] = "No events";
+    Check(analyzer.BuildTrace("risk", {bias, weight}).payload.at("unobserved_layer_count") == 1,
+          "uninformative data gives no dead-layer diagnosis");
     const auto summary = analyzer.BuildTrace(
         "gradient-health-run", sources);
     const auto& payload = summary.payload;
@@ -4020,6 +4035,10 @@ void TestRecommendationContract() {
           "local debug zero-gradient fixture should expose issue summary");
     Check(!local_zero_gradient.payload["success"].get<bool>(),
           "local debug zero-gradient fixture should mark trace unsuccessful");
+    auto expected_zero = local_zero_gradient;
+    expected_zero.payload["score_shift"] = true;
+    auto unavailable = local_zero_gradient;
+    unavailable.payload["gradient_check_available"] = false;
     traces.push_back(std::move(local_zero_gradient));
 
     cyxwiz::DebugExportCorrelationInput export_input;
@@ -4075,6 +4094,7 @@ void TestRecommendationContract() {
     cyxwiz::TrainingTraceSummary training_trace;
 
     cyxwiz::DebugRecommendationEngine engine;
+    Check(engine.Build({}, {}, {}, {}, {}).empty(), "a clean check must not create a placeholder fix");
     const auto recs = engine.Build(
         traces,
         {duplicate_issue},
@@ -4082,6 +4102,8 @@ void TestRecommendationContract() {
         last_run,
         training_trace);
 
+    Check(!HasRecommendation(engine.Build({expected_zero, unavailable}, {}, smoke, last_run, training_trace),
+                             "Local Debug gradient is zero"), "exclude offset and unavailable gradient advice");
     smoke.stopped = true;
     Check(!HasRecommendation(engine.Build({}, {}, smoke, last_run, training_trace), "Smoke Run needs attention"),
           "a cancelled batch check should not be diagnosed as a failed model");

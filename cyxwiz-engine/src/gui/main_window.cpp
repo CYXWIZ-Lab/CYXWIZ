@@ -142,6 +142,7 @@
 #include "../core/parquet_backed_dataset.h"
 #include "../core/graph_compiler.h"
 #include "../core/debug_executor.h"
+#include "../core/loss_node_types.h"
 #include "../core/debug_sample_source.h"
 #include "../core/debug_preparation.h"
 #include "../core/layer_capture.h"
@@ -5465,13 +5466,15 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
             // for the layer views (a few labels: one small read).
             auto& facts = session.sample_facts;
             facts.item_names = sample.item_names;
-            facts.class_names = sample.class_names;
-            facts.output_rule = cyxwiz::layer_view::OutputRuleKey(OutputRuleFor(debug_config));
-            try {
-                facts.labels = cyxwiz::layer_view::ItemLabels(cyxwiz::layer_view::ReadValues(sample.labels),
-                                                              sample.labels.Shape());
-            } catch (const std::exception& e) {
-                spdlog::debug("Local Debug: the sample's labels were not read: {}", e.what());
+            if (!cyxwiz::UsesTimeToEventTargets(debug_config)) {
+                facts.class_names = sample.class_names;
+                facts.output_rule = cyxwiz::layer_view::OutputRuleKey(OutputRuleFor(debug_config));
+                try {
+                    facts.labels = cyxwiz::layer_view::ItemLabels(cyxwiz::layer_view::ReadValues(sample.labels),
+                                                                  sample.labels.Shape());
+                } catch (const std::exception& e) {
+                    spdlog::debug("Local Debug: the sample's labels were not read: {}", e.what());
+                }
             }
         }
         if (capture) exe.SetLayerCapture(*capture);
@@ -5496,7 +5499,9 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
             session.debug_result.issues.push_back(
                 {cyxwiz::IssueLevel::Warning, -1, "Local Debug",
                  "Sample " + std::to_string(selected_sample_index) + " could not run (" + sample.unavailable +
-                     "); Local Debug ran a synthetic sample instead",
+                     (cyxwiz::LossComparesRows(config.loss_type)
+                          ? "). Select a row with verified peers in one split."
+                          : "); Local Debug ran a synthetic sample instead"),
                  cyxwiz::errors::Runtime::UnsupportedNode});
         }
         session.has_debug_result = true;
@@ -5701,6 +5706,12 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 "float32",
                 "LocalDebug",
                 session.debug_result.loss_finite ? "ok" : "failed");
+            session.debug_result.loss_batch.Attach(record);
+            if (session.debug_result.loss_batch.rows) {
+                record.payload["selected_sample_index"] = selected_sample_index;
+                if (sample.table_split) record.payload["selected_part"] = sample.table_split->selected_part;
+                record.payload["comparison_item_indices"] = sample.item_indices;
+            }
             record.payload["loss"] = session.debug_result.loss_value;
             record.payload["loss_finite"] = session.debug_result.loss_finite;
             record.payload["loss_stage_failed"] = loss_stage_failed;
@@ -5765,6 +5776,8 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         }
 
         for (const auto& grad : session.debug_result.grad_norms) {
+            const auto& comparison = session.debug_result.loss_batch;
+            const bool zero_warning = grad.is_zero && !grad.score_shift && comparison.unavailable.empty();
             cyxwiz::DebugTraceRecord record = cyxwiz::DebugNodeTraceContract::Make(
                 run_id,
                 grad.node_id,
@@ -5777,7 +5790,10 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 "float32",
                 "LocalDebug",
                 !grad.has_gradient ? "missing_gradient" :
-                    (grad.is_nan ? "nan" : (grad.is_zero ? "zero" : "ok")));
+                    (grad.is_nan ? "nan" : (grad.is_inf ? "inf" : (zero_warning ? "zero" : "ok"))));
+            comparison.Attach(record);
+            if (grad.score_shift) record.payload["score_shift"] = true;
+            if (grad.penalty_only) record.payload["penalty_only"] = true;
             record.payload["l2_norm"] = grad.l2_norm;
             record.payload["gradient_l2_norm"] = grad.l2_norm;
             record.payload["parameter_l2_norm"] =
@@ -5808,7 +5824,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
             record.payload["missing_gradient_reason"] =
                 grad.missing_gradient_reason;
             record.payload["success"] = grad.has_gradient &&
-                !grad.is_nan && !grad.is_zero;
+                !grad.is_nan && !grad.is_inf && !zero_warning;
             if (!grad.has_gradient) {
                 record.issues.push_back({
                     cyxwiz::IssueLevel::Warning,
@@ -5825,7 +5841,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                     "Local Debug gradient norm was NaN.",
                     cyxwiz::errors::Training::TrainingExecutionFailed
                 });
-            } else if (grad.is_zero) {
+            } else if (zero_warning) {
                 record.issues.push_back({
                     cyxwiz::IssueLevel::Warning,
                     grad.node_id,

@@ -1,4 +1,5 @@
 #include "debug_numerics.h"
+#include "loss_node_types.h"
 
 #include "algorithms/arrayfire_host_values.h"  // DeviceHasDouble, MaterializeArrayFireToHost
 
@@ -282,6 +283,40 @@ void AttachDebugNumericsPayload(DebugTraceRecord& trace,
     }
 }
 
+void DebugLossBatch::Attach(DebugTraceRecord& record) const {
+    if (!rows) return;
+    record.payload["comparison_rows"] = rows;
+    record.payload["event_count"] = events;
+    record.payload["gradient_check_available"] = unavailable.empty();
+    if (!unavailable.empty()) record.payload["gradient_check_reason"] = unavailable;
+}
+
+DebugLossBatch InspectDebugLossBatch(gui::NodeType loss_type, const Tensor& targets) {
+    DebugLossBatch batch;
+    if (!IsTimeToEventLossType(loss_type)) return batch;
+    const auto& shape = targets.Shape();
+    if (shape.size() != 2 || shape[1] != 2 || !shape[0] || targets.GetDataType() != DataType::Float32)
+        return batch;  // The loss reports the invalid input.
+    batch.rows = shape[0];
+    // The earliest event has the largest risk set. Breslow includes tied
+    // times. Only these two aggregate counts cross the device boundary.
+    const auto pairs = af::moddims(targets.GetRowMajorFlatArray(), 2, static_cast<dim_t>(batch.rows));
+    const auto times = af::flat(pairs.row(0));
+    const auto events = af::flat(pairs.row(1)) == 1.0f;
+    const auto first = af::min(af::select(events, times, std::numeric_limits<float>::infinity()), 0);
+    const auto counts = af::join(0, af::count(events, 0),
+                                 af::count(times >= af::tile(first, static_cast<unsigned>(batch.rows)), 0));
+    unsigned host[2]{};
+    MaterializeArrayFireToHost(counts.as(u32), host, ArrayFireHostSyncCategory::DebugSampleDump,
+                               "InspectDebugLossBatch", "arrayfire_aggregate_vector", "bounded_debug_readback",
+                               "event and risk set counts");
+    batch.events = host[0];
+    if (batch.rows == 1) batch.unavailable = "One row cannot test a loss that compares rows.";
+    else if (!batch.events) batch.unavailable = "This batch has no observed events.";
+    else if (host[1] < 2) batch.unavailable = "No other row was at risk at an observed event.";
+    return batch;
+}
+
 DebugPredictionTargetCompatibility CheckDebugPredictionTargetShapes(
     const std::vector<size_t>& prediction_shape,
     const std::vector<size_t>& target_shape,
@@ -292,6 +327,14 @@ DebugPredictionTargetCompatibility CheckDebugPredictionTargetShapes(
         return result;
     }
     result.available = true;
+    if (IsTimeToEventLossType(loss_type)) {
+        result.compatible = prediction_shape.front() > 0 &&
+            (prediction_shape.size() == 1 || (prediction_shape.size() == 2 && prediction_shape[1] == 1)) &&
+            target_shape.size() == 2 && target_shape[0] == prediction_shape[0] && target_shape[1] == 2;
+        result.reason = result.compatible ? "One log risk and a duration and event for each row."
+                                         : "Expected one score [B] or [B, 1] and targets [B, 2] with the same B.";
+        return result;
+    }
     if (prediction_shape == target_shape) {
         result.compatible = true;
         result.reason = "Prediction and target shapes match exactly.";

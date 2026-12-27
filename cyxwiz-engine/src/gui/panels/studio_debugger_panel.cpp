@@ -3077,6 +3077,45 @@ void StudioDebuggerPanel::RenderTensorLifecycle() {
     ImGui::EndChild();
 }
 
+// Read only this session's Local loss trace. Smoke batches and the live
+// training dashboard can describe different partitions and different runs.
+static bool DrawRiskBatch(const std::vector<DebugTraceRecord>& traces) {
+    const auto loss = std::find_if(traces.begin(), traces.end(), [](const auto& trace) {
+        return trace.phase == "Loss" && trace.role == DebugTraceRole::Loss &&
+               JsonHas(trace.payload, "comparison_rows");
+    });
+    if (loss == traces.end()) return false;
+    const auto& batch = loss->payload;
+    const auto rows = JsonNumber(batch, "comparison_rows");
+    const auto events = JsonNumber(batch, "event_count");
+    const bool available = JsonBool(batch, "gradient_check_available", false);
+    ImGui::TextColored(available ? DebuggerSuccess() : DebuggerMuted(), "%s",
+                       available ? "Risk set available" : "Gradient check unavailable");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Each event is compared with rows still at risk, including tied times.\n"
+                          "The selected row comes first. All peers come from its split.");
+    if (JsonHas(batch, "selected_sample_index")) {
+        if (ImGui::GetContentRegionAvail().x > 365.f) ImGui::SameLine(0.f, 18.f);
+        ImGui::TextDisabled("Row %.0f   %s", JsonNumber(batch, "selected_sample_index"),
+                            JsonString(batch, "selected_part").c_str());
+    }
+    if (ImGui::BeginTable("##riskCounts", 3, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Rows");
+        ImGui::Text("%.0f", rows);
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Events");
+        ImGui::Text("%.0f", events);
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Censored");
+        ImGui::Text("%.0f", rows - events);
+        ImGui::EndTable();
+    }
+    if (!available) ImGui::TextWrapped("%s", JsonString(batch, "gradient_check_reason").c_str());
+    ImGui::Separator();
+    return true;
+}
+
 void StudioDebuggerPanel::RenderGradientHealth() {
     ImGui::Text("Gradient Health Dashboard");
     ImGui::BeginChild("StudioDebuggerGradientHealth", ImVec2(0, 0), false,
@@ -3097,18 +3136,17 @@ void StudioDebuggerPanel::RenderGradientHealth() {
     }
 
     const auto& payload = summary->payload;
-    ImGui::Text("Status: %s  layers %.0f  parameters %.0f",
-                summary->status.c_str(),
-                JsonNumber(payload, "layer_count"),
-                JsonNumber(payload, "parameter_trace_count"));
-    ImGui::SameLine(390.0f);
-    ImGui::TextDisabled("healthy %.0f  attention %.0f  unobserved %.0f",
-                        JsonNumber(payload, "healthy_layer_count"),
-                        JsonNumber(payload, "attention_layer_count"),
-                        JsonNumber(payload, "unobserved_layer_count"));
-    ImGui::TextDisabled(
-        "One Local Debug step on the run's sample (the Sample line names it); "
-        "BatchNorm running statistics are state and not listed.");
+    const bool risk = DrawRiskBatch(session_.traces);
+    if (!risk) ImGui::TextDisabled("Status   %s", summary->status.c_str());
+    ImGui::TextWrapped("%.0f layers   %.0f parameters   %.0f healthy   %.0f need attention   %.0f unobserved",
+                       JsonNumber(payload, "layer_count"), JsonNumber(payload, "parameter_trace_count"),
+                       JsonNumber(payload, "healthy_layer_count"), JsonNumber(payload, "attention_layer_count"),
+                       JsonNumber(payload, "unobserved_layer_count"));
+    ImGui::PushStyleColor(ImGuiCol_Text, DebuggerMuted());
+    ImGui::TextWrapped("%s", risk
+        ? "Gradient L2 measures the data loss before penalties. Update L2 includes the optimizer step."
+        : "One Local Debug step on the selected sample. BatchNorm running statistics are excluded.");
+    ImGui::PopStyleColor();
     if (JsonBool(payload, "layers_truncated", false)) {
         ImGui::TextDisabled("Detail is bounded to %.0f of %.0f layers.",
                             JsonNumber(payload, "retained_layer_count"),
@@ -3132,7 +3170,7 @@ void StudioDebuggerPanel::RenderGradientHealth() {
                           ImGuiTableFlags_Resizable |
                           ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
                           ImGuiTableFlags_SizingStretchProp,
-                          ImVec2(0, 260), std::max(1040.f, ImGui::GetContentRegionAvail().x - 2.f))) {
+                          ImVec2(0, 260), std::max(970.f, ImGui::GetContentRegionAvail().x - 2.f))) {
         ImGui::TableSetupScrollFreeze(1, 1);
         ImGui::TableSetupColumn("Layer", ImGuiTableColumnFlags_WidthStretch, 1.4f);
         ImGui::TableSetupColumn("Health", ImGuiTableColumnFlags_WidthFixed, 115.0f);
@@ -3175,7 +3213,12 @@ void StudioDebuggerPanel::RenderGradientHealth() {
             }
 
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextColored(status_color, "%s", status.c_str());
+            auto label = status;
+            std::replace(label.begin(), label.end(), '_', ' ');
+            if (!label.empty()) label.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(label.front())));
+            ImGui::PushStyleColor(ImGuiCol_Text, status_color);
+            ImGui::TextWrapped("%s", label.c_str());
+            ImGui::PopStyleColor();
 
             ImGui::TableSetColumnIndex(2);
             ImGui::Text("g %.0f / p %.0f",
@@ -3234,6 +3277,12 @@ void StudioDebuggerPanel::RenderGradientHealth() {
                         JsonString(reason, "parameter_name").c_str(),
                         JsonString(reason, "reason").c_str());
                 }
+            } else if (!JsonString(row, "gradient_check_reason").empty()) {
+                ImGui::TextWrapped("%s", JsonString(row, "gradient_check_reason").c_str());
+            } else if (risk && status == "zero_gradient") {
+                ImGui::TextWrapped("Zero data gradient. Check input variation and the loss path.");
+            } else if (risk && healthy && JsonNumber(row, "score_shift_count") > 0) {
+                ImGui::TextWrapped("A shared bias shifts every risk score equally. Its gradient can be zero.");
             } else if (JsonBool(row, "all_observed_gradients_zero", false)) {
                 ImGui::TextColored(status_color, "All gradients are zero");
             } else if (JsonBool(row, "some_gradients_zero", false)) {
@@ -3245,7 +3294,13 @@ void StudioDebuggerPanel::RenderGradientHealth() {
                 ImGui::TextDisabled(
                     "Some norm or optimizer-update evidence is unobserved");
             } else {
-                ImGui::TextDisabled("No issue detected in this step");
+                ImGui::PushStyleColor(ImGuiCol_Text, DebuggerMuted());
+                ImGui::TextWrapped("No issue detected in this step");
+                ImGui::PopStyleColor();
+            }
+            if (JsonNumber(row, "penalty_update_count") > 0) {
+                ImGui::TextWrapped("Penalty-only updates on %.0f parameter tensors.",
+                                   JsonNumber(row, "penalty_update_count"));
             }
         }
         ImGui::EndTable();
@@ -3274,13 +3329,14 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
     }
 
     const auto& payload = summary->payload;
-    ImGui::Text("Status: %s  rows %.0f",
-                summary->status.c_str(), JsonNumber(payload, "row_count"));
-    ImGui::SameLine(310.0f);
-    ImGui::TextDisabled("selected loss node %d", summary->node_id);
-    ImGui::TextDisabled(
-        "Actual shapes are same-run Local Debug evidence. Configured metric "
-        "nodes are not presented as executed results.");
+    const bool risk = DrawRiskBatch(session_.traces);
+    if (!risk) ImGui::TextDisabled("Status   %s", summary->status.c_str());
+    ImGui::TextWrapped("%.0f entries   Selected loss node #%d", JsonNumber(payload, "row_count"), summary->node_id);
+    ImGui::PushStyleColor(ImGuiCol_Text, DebuggerMuted());
+    ImGui::TextWrapped("%s", risk
+        ? "One log risk per row. Targets contain duration and event. The first dimension counts rows."
+        : "Actual shapes come from Local Debug. Configured metric nodes describe settings.");
+    ImGui::PopStyleColor();
     if (JsonBool(payload, "rows_truncated", false)) {
         ImGui::TextDisabled("Detail is bounded to %.0f of %.0f rows.",
                             JsonNumber(payload, "retained_row_count"),
@@ -3294,13 +3350,24 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
         return;
     }
 
+    if (risk) {
+        const auto& loss = payload.at("rows").front();
+        if (JsonBool(loss, "shape_compatibility_observed")) {
+            const bool compatible = JsonBool(loss, "shapes_compatible");
+            ImGui::TextColored(compatible ? DebuggerSuccess() : DebuggerDanger(), "%s",
+                               compatible ? "Compatible shapes" : "Shape mismatch");
+            if (ImGui::GetContentRegionAvail().x > 420.f) ImGui::SameLine(0.f, 18.f);
+            ImGui::TextWrapped("Scores %s   Targets %s", JsonString(loss, "actual_prediction_shape").c_str(),
+                               JsonString(loss, "actual_target_shape").c_str());
+        }
+    }
     if (ImGui::BeginTable("StudioDebuggerLossMetricTable", 7,
                           ImGuiTableFlags_BordersInnerV |
                           ImGuiTableFlags_RowBg |
                           ImGuiTableFlags_Resizable |
                           ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
                           ImGuiTableFlags_SizingStretchProp,
-                          ImVec2(0, 270), std::max(1040.f, ImGui::GetContentRegionAvail().x - 2.f))) {
+                          ImVec2(0, 270), std::max(880.f, ImGui::GetContentRegionAvail().x - 2.f))) {
         ImGui::TableSetupScrollFreeze(1, 1);
         ImGui::TableSetupColumn("Loss / metric",
             ImGuiTableColumnFlags_WidthStretch, 1.4f);
@@ -3310,7 +3377,7 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
             ImGuiTableColumnFlags_WidthFixed, 145.0f);
         ImGui::TableSetupColumn("Actual shapes",
             ImGuiTableColumnFlags_WidthFixed, 145.0f);
-        ImGui::TableSetupColumn("Classes",
+        ImGui::TableSetupColumn(risk ? "Targets" : "Classes",
             ImGuiTableColumnFlags_WidthFixed, 72.0f);
         ImGui::TableSetupColumn("Settings",
             ImGuiTableColumnFlags_WidthStretch, 1.4f);
@@ -3329,11 +3396,10 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
             ImGui::TableSetColumnIndex(0);
             ImGui::TextWrapped("%s", JsonString(
                 row, "node_name", "unnamed").c_str());
-            ImGui::TextDisabled("%s%s",
-                JsonString(row, "node_type", "unknown").c_str(),
-                node_id >= 0
-                    ? ("  [" + std::to_string(node_id) + "]").c_str()
-                    : "");
+            ImGui::PushStyleColor(ImGuiCol_Text, DebuggerMuted());
+            ImGui::TextWrapped("%s%s", JsonString(row, "node_type", "unknown").c_str(),
+                               node_id >= 0 ? ("  [" + std::to_string(node_id) + "]").c_str() : "");
+            ImGui::PopStyleColor();
 
             ImGui::TableSetColumnIndex(1);
             const auto readable = [](std::string text) {
@@ -3371,7 +3437,9 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
             }
 
             ImGui::TableSetColumnIndex(4);
-            if (JsonHas(row, "class_count")) {
+            if (risk && JsonString(row, "kind") == "loss" && JsonBool(row, "selected_for_training")) {
+                ImGui::TextUnformatted("Duration\nEvent");
+            } else if (JsonHas(row, "class_count")) {
                 ImGui::Text("%.0f", JsonNumber(row, "class_count"));
             } else {
                 ImGui::TextDisabled("n/a");
@@ -3415,7 +3483,10 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
                 const auto& metrics = row.at("metrics");
                 const auto label = metrics.is_array() ? JsonArrayPreview(row, "metrics", metrics.size()) :
                                                        JsonString(row, "metrics");
-                ImGui::TextWrapped("Metrics  %s", label.empty() ? "None" : label.c_str());
+                if (risk && metrics.is_array() && metrics.size() == 1 && metrics.front() == "c_index")
+                    ImGui::TextUnformatted("C-index");
+                else
+                    ImGui::TextWrapped("Metrics  %s", label.empty() ? "None" : label.c_str());
             }
 
             ImGui::TableSetColumnIndex(6);
@@ -4980,6 +5051,13 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
             JsonHas(trace.payload, "parameter_name")) {
             ImGui::Separator();
             ImGui::Text("Gradient health");
+            if (!JsonBool(trace.payload, "gradient_check_available", true))
+                ImGui::TextWrapped("Gradient check unavailable. %s",
+                                   JsonString(trace.payload, "gradient_check_reason").c_str());
+            if (JsonBool(trace.payload, "score_shift"))
+                ImGui::TextWrapped("A shared output bias cancels from the risk comparison.");
+            if (JsonBool(trace.payload, "penalty_only"))
+                ImGui::TextWrapped("Penalty-only update. Regularization moved this parameter.");
             if (JsonHas(trace.payload, "parameter_name")) {
                 ImGui::Text("Parameter: %s",
                             JsonString(trace.payload, "parameter_name").c_str());
@@ -5148,7 +5226,7 @@ void StudioDebuggerPanel::RenderRecommendations() {
     ImGui::BeginChild("StudioDebuggerRecommendations", ImVec2(0, 0), false);
 
     if (session_.recommendations.empty()) {
-        ImGui::TextDisabled("No recommendations generated.");
+        ImGui::TextDisabled("No immediate debugger recommendations.");
         ImGui::EndChild();
         return;
     }

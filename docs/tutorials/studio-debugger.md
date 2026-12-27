@@ -212,6 +212,38 @@ offset transform 1.087 into approximately 1.0841544.
 
 ![Normalize Inspector for a validation row using statistics fitted on Train](images/studio-debugger-normalize-1.0.8.jpg)
 
+### Check a time-to-event prediction
+
+Open the [synthetic time-to-event example](../../examples/cyxgraph/time_to_event/README.md)
+and choose `time_to_event.cyxgraph`. The network predicts one log risk per
+row. A higher score means the model expects the event sooner.
+
+1. Set **Sample** to `0` and run **Local Debug**. Check the row number
+   and split in **Overview**. Cox Loss compares rows, so the debugger
+   places your row first and adds up to 31 others from the same split.
+2. Open **Training > Local debug > Gradient health**. Add **Events** and
+   **Censored**. The sum should equal **Rows**. A censored row can still
+   contribute to a comparison while it remains at risk.
+3. Select **Loss and metrics**. For 32 rows, expect scores of shape
+   `[32, 1]` and targets of shape `[32, 2]`. The two target fields are
+   duration and event. Each row has one score.
+4. Return to **Gradient health**. Inspect the last Dense layer. Adding
+   the same bias to every score leaves their ranking unchanged, so a
+   zero bias gradient can be expected. Check the weight gradient separately.
+   A **Penalty-only** update means regularization moved a parameter
+   whose data gradient was zero or missing.
+
+![Loss and metrics for a 32-row validation batch with 16 events, 16 censored rows and compatible scores and targets](images/studio-debugger-risk-1.0.8.jpg)
+
+In this recording, **Sample 1** belongs to Validation. All 32 rows
+come from that split. Counts depend on the split and selected row.
+
+If you see **Gradient check unavailable**, try another sample. The batch
+needs an observed event with another row still at risk at that time.
+A single row, an entirely censored batch or an isolated final event
+cannot establish whether the model learns. A local loss can differ from
+the loss on the whole training split.
+
 Return to the digit graph before continuing.
 
 ## 3. Record training and compare epochs

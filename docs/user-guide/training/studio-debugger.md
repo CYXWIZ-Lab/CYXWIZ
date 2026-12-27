@@ -1,6 +1,6 @@
 ---
 title: Check a graph with Local Debug
-description: Run one sample of your data through the model in the Studio Debugger before training, and read what the run found.
+description: Check a selected sample or a same-split comparison batch in Studio Debugger before training.
 type: how-to
 area: training
 audience: user
@@ -17,10 +17,10 @@ related:
 redirect_from: []
 ---
 
-The Studio Debugger runs your graph on one item of your data before you
-spend time on full training (**Local Debug**, F6), and shows what every
-step found. A passed Local Debug means the data reaches the model, the
-shapes fit, the loss is computed and gradients flow back to every weight.
+Use **Local Debug** (F6) to check how a selected sample moves through
+your graph before training. A passed step means the run completed without
+a blocking error. Open **Gradient health** to see which parameters
+received gradients and whether the sample supports a useful check.
 
 For a guided example, [debug a digit classifier](../../tutorials/studio-debugger.md)
 and [watch tensors and pause training](../../tutorials/studio-debugger-watches.md).
@@ -86,8 +86,7 @@ was limited. Inspect the step details to see which checks ran.
 
 ## Which sample runs
 
-Local Debug runs one item of your data through the model, forward and
-backward. **Sample 7** is item 7 of the dataset (row, image or clip), in
+Local Debug usually runs one item forward and backward. **Sample 7** is item 7 of the dataset (row, image or clip), in
 the dataset's own numbering, whichever part of the split it falls in. The
 item is prepared the way validation sees it: the data steps before the Data
 Split, Resize / Crop and Normalize, the label form, but no random
@@ -104,6 +103,18 @@ tagging sequences and data loaded through the older dataset path run a
 synthetic sample instead; the Sample line then says *a synthetic sample
 (seed 1337)* and a warning gives the reason. Data that a reopened project
 has not loaded yet loads first, as for Train.
+
+For **Cox Loss**, Local Debug uses the selected row and up to 31 peers
+from the same split, even when layer capture is off. The debugger uses
+the graph's prepared inputs. It needs real rows with verified membership.
+**Training > Local debug** shows the row count, observed events and
+censored rows. A batch without an event that has another row at risk
+cannot support a zero-gradient diagnosis. The optimizer can still move a
+weight through regularization. See the [time-to-event walkthrough](../../tutorials/studio-debugger.md#check-a-time-to-event-prediction).
+
+A full Train batch lets Cox Loss compare all rows at risk. The compiler
+still flags a batch larger than the Train split. **Smoke Run** skips
+this objective because its capped batches can omit members of a risk set.
 
 For an in-memory Arrow table connected to **Data Split**, open **Debug** on
 the split node after **Local Debug**. The trace shows which part contains
@@ -128,7 +139,7 @@ In narrow panels, use the list and inspector buttons to switch panes.
 | **Overview** | **Summary**, **Runs**, **Compare** | Review outcomes, inspect [snapshots](layer-capture.md#training-runs-and-their-snapshots), [compare saved values](../../tutorials/studio-debugger-differences.md) or [follow backward history](../../tutorials/studio-debugger-backward.md). |
 | **Data** | One view | Prepared image batch or per-batch Smoke Run evidence. |
 | **Model** | **Layers**, **Construction**, **Shape comparison**, **Graph path**, **Recorded tensor** | Inspect [layer values](inspect-layers.md) or follow a saved graph. **Recorded tensor** opens values from a training capture. Construction and shape comparison use the local trace. |
-| **Training** | **Loss & metrics**, **Gradients**, **Local debug** | Pick an epoch on a saved training curve and inspect its captured parameter gradients. Choose **Local debug** for the single sample’s gradient health and loss calculation. |
+| **Training** | **Loss & metrics**, **Gradients**, **Local debug** | Pick an epoch on a saved training curve and inspect its captured parameter gradients. Choose **Local debug** for gradient health and the loss calculation on the selected sample or batch. |
 | **Runtime** | **Execution**, **Timeline**, **Data Loader**, **Data preparation**, **Backend**, **Tensors**, **Memory**, **Crash**, **Breakpoints**, **Watches** | Check worker activity, device placement, timing, memory and crash evidence. Pause local training or scan saved outputs. |
 | **Diagnostics** | **Error codes** and **Studio events** | Search messages, nodes and sources. Select a row to see details. |
 | **Replay** | **Node replay**, **Sample trace** on a saved training run | Follow recorded calls or [inspect a batch and its split evidence](../../tutorials/studio-debugger-sample-trace.md). **Nodes**, **Epochs** and **Events** depend on the recording. |

@@ -9,6 +9,7 @@
 #include "audio_dataset_batcher.h"
 #include "data_registry.h"
 #include "debug_executor.h"
+#include "loss_node_types.h"
 #include "speech_batcher.h"
 #include "graph_training_prep.h"
 #include "image_batchers.h"
@@ -16,6 +17,7 @@
 #include "training_batcher_setup.h"
 
 #include <exception>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -33,11 +35,39 @@ const char* PartName(const std::optional<BatcherPhase>& part) {
     return "left out of the split";
 }
 
-// Items `index` .. `index + count - 1` from `source` (as validation sees
-// them), named with the part of the first of `parts` that holds the first.
+// Local Debug keeps the selected row first. Read peers from the split
+// owner, then fetch all of them through the same validation transform.
+std::vector<size_t> ComparisonRows(const IBatcher& owner, BatcherPhase part, const DebugSampleRequest& request) {
+    constexpr size_t limit = 32;
+    std::vector<size_t> rows{request.index};
+    if (const auto* memory = dynamic_cast<const ArrowDatasetBatcher*>(&owner)) {
+        // SourceSamplePart is a linear scan on Arrow. Visit its canonical
+        // membership once, without reading any feature or target columns.
+        std::string error;
+        if (!memory->VisitPartColumns({}, [&](const auto&, const auto& members, auto&) {
+                for (int64_t member : members) {
+                    if (static_cast<size_t>(member) != request.index) rows.push_back(static_cast<size_t>(member));
+                    if (rows.size() == limit) break;
+                }
+                return true;
+            }, error)) throw std::runtime_error(error);
+    } else {
+        // Disk-backed membership is indexed by source row. Bound the search
+        // even for a very sparse split, and never assume adjacent rows belong.
+        const size_t total = owner.SourceSampleCount();
+        size_t row = request.index;
+        for (size_t i = 1; i < total && i <= 4096 && rows.size() < limit; ++i) {
+            if (request.stop && request.stop()) break;
+            if (++row == total) row = 0;
+            if (owner.SourceSamplePart(row) == part) rows.push_back(row);
+        }
+    }
+    return rows;
+}
+
 DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts, const DebugSampleRequest& request,
                  const std::string& item, const std::string& dataset,
-                 std::optional<DebugTableSplit> split = std::nullopt) {
+                 std::optional<DebugTableSplit> split = std::nullopt, bool compare_rows = false) {
     DebugSample sample;
     const size_t index = request.index;
     size_t count = request.count;
@@ -50,7 +80,33 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
         }
     }
     size_t taken = 0;
-    auto batch = GetSourceSampleRange(source, index, count, &taken, stride);
+    std::optional<BatcherPhase> part;
+    const IBatcher* owner = nullptr;
+    for (const IBatcher* candidate : parts) {
+        if (!candidate) continue;
+        part = candidate->SourceSamplePart(index);
+        if (part) {
+            owner = candidate;
+            break;
+        }
+    }
+    std::optional<Batch> batch;
+    if (compare_rows) {
+        if (!owner) {
+            sample.unavailable = "cannot verify the selected row's split for comparison";
+            return sample;
+        }
+        sample.item_indices = ComparisonRows(*owner, *part, request);
+        taken = sample.item_indices.size();
+        batch = source.GetSourceSamples(sample.item_indices);
+        if (batch && batch->size != taken) {
+            sample.unavailable = "the batcher did not return every requested comparison row";
+            return sample;
+        }
+    } else {
+        batch = GetSourceSampleRange(source, index, count, &taken, stride);
+        for (size_t i = 0; i < taken; ++i) sample.item_indices.push_back(index + i * stride);
+    }
     if (!batch) {
         sample.unavailable = "this data's batcher cannot reach an item by number yet";
         return sample;
@@ -61,9 +117,6 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
         sample.unavailable = "this data's batches carry sparse (CSR) features, which Local Debug does not feed yet";
         return sample;
     }
-    std::optional<BatcherPhase> part;
-    for (const IBatcher* batcher : parts)
-        if (batcher && !part) part = batcher->SourceSamplePart(index);
     if (split) {
         split->selected_part = PartName(part);
         sample.table_split = std::move(split);
@@ -74,11 +127,17 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
         sample.features = std::move(batch->data);
         sample.labels = std::move(batch->labels);
     }
-    for (size_t i = 0; i < taken; ++i) {
-        sample.item_indices.push_back(index + i * stride);
-        sample.item_names.push_back(source.SourceSampleName(index + i * stride));
+    for (size_t row : sample.item_indices) {
+        auto name = source.SourceSampleName(row);
+        if (compare_rows && name.empty()) name = "Row " + std::to_string(row);
+        sample.item_names.push_back(std::move(name));
     }
     sample.class_names = source.ClassNames();
+    if (compare_rows) {
+        sample.description = "row " + std::to_string(index) + " · " + PartName(part) + " · " +
+                             std::to_string(taken) + (taken == 1 ? " row" : " rows") + " for comparison";
+        return sample;
+    }
     sample.description = taken == 1 ? item + " " + std::to_string(index) + " of " + dataset + ", " + PartName(part)
                          : stride > 1 ? std::to_string(taken) + " " + item + "s of " + dataset + ", every " +
                                             std::to_string(stride) + "th from " + item + " " + std::to_string(index)
@@ -130,6 +189,8 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         }
         set = std::move(built.batchers);
     }
+    // The spread request belongs to the independent layer gallery.
+    const bool compare_rows = !request.spread && LossComparesRows(config.loss_type);
     if (set.arrow_val) {
         auto& pre = config.preprocessing;
         if (set.arrow_train && pre.has_normalization && pre.norm_statistics == "training") {
@@ -151,7 +212,7 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
                   std::to_string(set.arrow_val->FeatureCount()) + " prepared features)"
             : dataset;
         sample = Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()}, request,
-                      "row", description, std::move(split));
+                      "row", description, std::move(split), compare_rows);
         if (request.preparation && sample.ok() && table && set.arrow_train && set.arrow_test) {
             try {
                 debug_prep::CaptureTable(*request.preparation, request, config,
@@ -163,7 +224,7 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         }
     } else if (set.parquet_val)
         sample = Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
-                      request, "row", dataset);
+                      request, "row", dataset, std::nullopt, compare_rows);
     else if (set.sparse_val)
         sample = Take(*set.sparse_val, {set.sparse_train.get(), set.sparse_val.get(), set.sparse_test.get()},
                       request, "row", dataset);

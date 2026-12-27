@@ -1,4 +1,5 @@
 #include "studio_debugger_presentation.h"
+#include "loss_node_types.h"
 
 #include <algorithm>
 #include <cctype>
@@ -228,7 +229,8 @@ SmokeCapability CompiledSmokeCapability(const TrainingConfiguration& config) {
         result.alternative = "Use Preflight to check every head, then Train for joint optimization.";
     } else if (config.sequence_batch.enabled) {
         result.reason = "Sequence Batcher needs window and token masks that Smoke Run cannot verify.";
-    } else if (config.loss_type == gui::NodeType::CoxLoss) {
+    } else if (LossComparesRows(config.loss_type)) {
+        result.alternative = "Use Local Debug to inspect peers from one split. Train to evaluate the full risk set.";
         result.reason = "A bounded batch cannot guarantee complete Cox risk sets.";
     } else if (config.HasFields()) {
         result.reason = "Named input parts need the paired training path.";

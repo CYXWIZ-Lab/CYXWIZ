@@ -10,6 +10,9 @@
 #include "../src/core/concordance_collector.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_batcher.h"
+#include "../src/core/debug_executor.h"
+#include "../src/core/debug_sample_source.h"
+#include "../src/core/debug_loss_metric_explainer.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/checkpoint_manifest.h"
 #include "../src/core/graph_document.h"
@@ -238,6 +241,120 @@ cyxwiz::TrainingConfiguration Compile(const std::string& name, const std::shared
     auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
     if (out) *out = g;
     return config;
+}
+
+void CheckLocalRisk() {
+    using namespace cyxwiz;
+    using T = gui::NodeType;
+    Check(CheckDebugPredictionTargetShapes({1, 1}, {1, 2}, T::CoxLoss).compatible &&
+          CheckDebugPredictionTargetShapes({8}, {8, 2}, T::CoxLoss).compatible,
+          "one log risk and two target fields have matching batch axes");
+    Check(!CheckDebugPredictionTargetShapes({2, 2}, {2, 2}, T::CoxLoss).compatible &&
+          !CheckDebugPredictionTargetShapes({2, 1}, {1, 2}, T::CoxLoss).compatible,
+          "reject two scores and unequal batch axes");
+    DataRegistry::Instance().RegisterArrowTable(Table(Times(), Events()), "tte_debug");
+    auto compile = [](int batch, T loss) {
+        auto g = MakeGraph("tte_debug", loss == T::CoxLoss ? "event" : "", loss, 1);
+        auto& split = g.Node(g.split).parameters;
+        split["train_ratio"] = "0.7";
+        split["val_ratio"] = "0.3";
+        split["test_ratio"] = "0";
+        split["shuffle"] = "false";
+        split["stratified"] = "false";
+        for (auto& node : g.nodes)
+            if (node.type == T::DataLoader) node.parameters["batch_size"] = std::to_string(batch);
+        return GraphCompiler{}.Compile(g.nodes, g.links, true);
+    };
+    auto config = compile(28, T::CoxLoss);
+    Check(config.is_valid && !Find(config, IssueLevel::Warning, "more than half"),
+          "full risk set is normal" + IssuesText(config));
+    Check(Find(compile(29, T::CoxLoss), IssueLevel::Error, "larger than") &&
+          Find(compile(28, T::MSELoss), IssueLevel::Warning, "more than half"),
+          "retain oversized error and ordinary batch warning");
+    DebugSampleRequest request;
+    request.index = 27;
+    auto ordinary = compile(8, T::MSELoss);
+    auto one = MakeDebugSample(ordinary, request);
+    Check(one.ok() && one.item_indices == std::vector<size_t>{27},
+          "an ordinary regression keeps its single selected sample");
+    request.count = 8;  // Layer capture cannot turn the split boundary into a mixed comparison.
+    for (size_t selected : {27u, 39u}) {
+        request.index = selected;
+        auto sample = MakeDebugSample(config, request);
+        const size_t expected = selected == 27 ? 28 : 12;
+        Check(sample.ok() && sample.item_indices.size() == expected && sample.item_indices.front() == selected &&
+              std::set<size_t>(sample.item_indices.begin(), sample.item_indices.end()).size() == expected &&
+              std::all_of(sample.item_indices.begin(), sample.item_indices.end(), [=](size_t i) {
+                  return (i < 28) == (selected < 28);
+              }), "selected row first, unique peers in the same part: " + sample.description + sample.unavailable);
+    }
+    request.index = 40;
+    Check(!MakeDebugSample(config, request).ok(), "do not substitute another item for an excluded row");
+
+    auto observed = DebugNodeTraceContract::Make("risk", config.loss_node_id, "Risk", "CoxLoss", "Loss",
+                                                DebugTraceRole::Loss, {}, {}, "float32", "LocalDebug", "ok");
+    observed.payload["prediction_shape"] = {12, 1};
+    observed.payload["target_shape"] = {12, 2};
+    const auto trace = DebugLossMetricExplainer{}.BuildTrace("risk", config, {}, {observed});
+    const auto& rows = trace.payload.at("rows");
+    Check(!rows[0].contains("class_count") && !rows[1].contains("class_count") &&
+          rows[0]["expected_prediction_shape"] == observed.payload["prediction_shape"] &&
+          rows[0]["expected_target_shape"] == observed.payload["target_shape"] &&
+          !rows[0]["why_misleading"].empty(), "explain duration and event for the observed batch, without classes");
+}
+
+void CheckRiskGradients() {
+    using namespace cyxwiz;
+    using T = gui::NodeType;
+    // One linear score, so a deliberately zero input cuts the weight
+    // derivative even though there are real comparisons in the batch.
+    TrainingConfiguration linear;
+    linear.preprocessing_domain = PreprocessingDomain::Tabular;
+    linear.input_size = linear.output_size = 1;
+    linear.loss_type = T::CoxLoss;
+    linear.target.value_kind = TargetValueKind::TimeToEvent;
+    linear.optimizer_type = T::Adam;
+    linear.learning_rate = 0.01f;
+    CompiledLayer layer;
+    layer.type = T::Dense;
+    layer.name = "Risk";
+    layer.node_id = 21;
+    layer.units = 1;
+    layer.input_shape = layer.output_shape = {1};
+    linear.layers.push_back(layer);
+    auto run = [&](std::vector<float> x, std::vector<float> targets, bool penalty = false) {
+        linear.regularization_l2 = penalty ? 0.1f : 0.0f;
+        DebugExecutor executor(linear);
+        executor.SetInputSample(Tensor({x.size(), 1}, x.data(), DataType::Float32),
+                                Tensor({x.size(), 2}, targets.data(), DataType::Float32), "observed rows");
+        auto result = executor.Run();
+        Check(result.success && result.loss_finite, "risk step completes: " + result.failure_summary);
+        return result;
+    };
+    auto zero_warning = [](const DebugResult& result) {
+        return std::any_of(result.issues.begin(), result.issues.end(), [](const auto& issue) {
+            return issue.level == IssueLevel::Warning && issue.message.find("gradient") != std::string::npos;
+        });
+    };
+    const auto valid = run({1, 2}, {1, 1, 2, 0});
+    Check(valid.loss_batch.unavailable.empty() && valid.loss_batch.events == 1 && !zero_warning(valid) &&
+          std::any_of(valid.grad_norms.begin(), valid.grad_norms.end(), [](const auto& g) { return g.score_shift; }) &&
+          std::any_of(valid.grad_norms.begin(), valid.grad_norms.end(), [](const auto& g) {
+              return !g.score_shift && g.l2_norm > 0 && !g.penalty_only;
+          }), "valid comparisons give a weight gradient and distinguish the common bias");
+    Check(run({1, 2}, {3, 1, 3, 0}).loss_batch.unavailable.empty(), "tied times share a Breslow risk set");
+    for (const auto& result : {run({1}, {1, 1}), run({1, 2}, {1, 0, 2, 0}), run({1, 2}, {1, 0, 2, 1})}) {
+        Check(!result.loss_batch.unavailable.empty() && !zero_warning(result),
+              "singletons, no events and an isolated final event cannot diagnose a dead layer");
+    }
+    const auto blocked = run({0, 0}, {1, 1, 2, 0}, true);
+    Check(zero_warning(blocked) &&
+          std::any_of(blocked.grad_norms.begin(), blocked.grad_norms.end(), [](const auto& g) {
+              return g.penalty_only && g.is_zero && g.update_observed && g.update_l2_norm > 0;
+          }), "retain a zero data-gradient warning when only the penalty moves the weight");
+    const auto missing = DebugExecutor(linear).Run();
+    Check(!missing.success && missing.grad_norms.empty() && missing.failure_summary.find("real rows") != std::string::npos,
+          "do not fabricate rows for a comparison");
 }
 
 void CheckCompile() {
@@ -1313,8 +1430,11 @@ void CheckValidationRowsCheckedUpFront() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return 1;
+    CheckLocalRisk();
+    CheckRiskGradients();
+    if (argc == 2 && std::string(argv[1]) == "--local-debug") return failures ? 1 : 0;
     CheckCompile();
     CheckBatcher();
     CheckPassRows();

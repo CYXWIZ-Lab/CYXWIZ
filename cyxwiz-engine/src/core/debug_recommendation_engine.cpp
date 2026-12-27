@@ -246,7 +246,8 @@ std::vector<DebugRecommendation> DebugRecommendationEngine::Build(
             trace.role == DebugTraceRole::Gradient &&
             PayloadString(trace, "diagnostic_phase") == "local_debug_backward" &&
             PayloadBool(trace, "has_gradient", true) &&
-            PayloadBool(trace, "is_zero", false)) {
+            PayloadBool(trace, "gradient_check_available", true) &&
+            !PayloadBool(trace, "score_shift", false) && PayloadBool(trace, "is_zero", false)) {
             Add(out, DebugRecommendationSeverity::Warning, trace.node_id,
                 "Gradients", "Local Debug gradient is zero",
                 "A Local Debug gradient trace reported a zero parameter norm.",
@@ -381,13 +382,8 @@ std::vector<DebugRecommendation> DebugRecommendationEngine::Build(
         }
     }
 
-    if (out.empty()) {
-        Add(out, DebugRecommendationSeverity::Info, -1,
-            "Summary", "No immediate debugger recommendations",
-            "Preflight, local debug, and smoke traces did not trigger the current rules.",
-            "Proceed to a short controlled training run and compare metrics.");
-    }
-
+    // The empty state belongs to the view. A summary here would be
+    // counted and persisted as a fix even when there was nothing to fix.
     return out;
 }
 

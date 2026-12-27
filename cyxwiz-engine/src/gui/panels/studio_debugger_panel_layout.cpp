@@ -175,9 +175,9 @@ void StudioDebuggerPanel::RenderSampleStepper() {
     ImGui::EndGroup();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(
-            "Dataset item that Local Debug runs and preprocessing traces inspect;\n"
-            "a layer capture on a batch takes the items after it too.\n"
-            "It does not change the Smoke Run set.");
+            "Local Debug starts with this dataset item. Batch capture normally includes following items.\n"
+            "Losses that compare rows use up to 32 items from the selected split instead.\n"
+            "Changing Sample leaves the Smoke Run set unchanged.");
     }
 }
 

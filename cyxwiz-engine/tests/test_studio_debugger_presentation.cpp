@@ -94,6 +94,12 @@ void TestSmokeCapabilityBeforeDispatch() {
     const auto heads = CompiledSmokeCapability(graph);
     Check(!heads.supported && !heads.local_supported && heads.image_pipeline, "pipeline independent of head count");
     graph.losses.clear();
+    graph.preprocessing_domain = PreprocessingDomain::Tabular;
+    graph.loss_type = gui::NodeType::CoxLoss;
+    const auto risk = CompiledSmokeCapability(graph);
+    Check(!risk.supported && risk.local_supported && risk.alternative.find("Local Debug") != std::string::npos,
+          "a local comparison is available even when Smoke cannot cover the risk set");
+    graph.loss_type = gui::NodeType::MSELoss;
     graph.sequence_batch.enabled = true;
     Check(!CompiledSmokeCapability(graph).supported, "sequence masks not supported");
     graph.sequence_batch.enabled = false;

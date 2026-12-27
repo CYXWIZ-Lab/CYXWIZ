@@ -7325,7 +7325,7 @@ TrainingConfiguration GraphCompiler::Compile(
                          -1,
                          "",
                          errors::Memory::BatchTooLarge);
-            } else if (config.batch_size > train_rows / 2) {
+            } else if (config.batch_size > train_rows / 2 && !LossComparesRows(config.loss_type)) {
                 AddIssue(config, IssueLevel::Warning,
                          "batch_size (" + std::to_string(config.batch_size) +
                          ") is more than half the train split (" +
