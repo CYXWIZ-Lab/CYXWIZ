@@ -363,7 +363,10 @@ void TestHeldAndKept(const Entry& entry, const fs::path& work) {
                                                       package.string(), cyxwiz::ExportOptions{});
         cyxwiz::ModelImporter importer;
         std::shared_ptr<cyxwiz::IExecutableModel> imported;
+        // As an Engine that has not loaded the set opens it.
+        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
         const auto result = importer.ImportExecutableModel(package.string(), imported, cyxwiz::ImportOptions{});
+        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", entry);
         if (!exported.success || !result.success || !imported) {
             Check(false, form + ": the package saves and loads: " + exported.error_message + result.error_message);
             continue;

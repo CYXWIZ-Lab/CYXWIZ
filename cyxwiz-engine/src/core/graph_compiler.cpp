@@ -2142,15 +2142,25 @@ void ApplyImageInputShape(TrainingConfiguration& config) {
         cyxwiz::CompiledImageChannels(config.image_augmentation, config.image_cv_steps, DecodedImageShape(config));
 }
 
+// A model read back for use or export whose recordings are not loaded: the
+// values of a frame follow from the feature node's settings (the raw waveform:
+// one a sample), so the layers' widths do too. How many frames a clip has does
+// not: [0, values], where 0 is a size that is not known.
+void ApplyAudioStepWidth(GraphCompiler::Purpose purpose, TrainingConfiguration& config) {
+    if (purpose != GraphCompiler::Purpose::ModelImport || !config.input_shape.empty()) return;
+    const AudioPreprocessingConfig& sound = config.audio_preprocessing;
+    config.input_shape = {0, sound.has_feature_node ? AudioFeatureBins(sound) : 1};
+}
+
 // An audio Data Input feeds [frames, bins] samples: what `node` (the feature
-// node) gives for clips of the loaded set's length and rate. Unknown until the
-// set is loaded.
-void ApplyAudioFeatureShape(const gui::MLNode& node, TrainingConfiguration& config) {
+// node) gives for clips of the loaded set's length and rate. The frames are not
+// known until the set is loaded (ApplyAudioStepWidth).
+void ApplyAudioFeatureShape(const gui::MLNode& node, GraphCompiler::Purpose purpose, TrainingConfiguration& config) {
     if (config.preprocessing_domain != PreprocessingDomain::Audio ||
         config.audio_preprocessing.feature_node_id != node.id)
         return;
     const auto clips = GraphAudioClipsOf(config.dataset_name);
-    if (!clips) return;
+    if (!clips) return ApplyAudioStepWidth(purpose, config);
     config.audio_preprocessing.clip_mode = clips->clip_mode;
     const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
     if (shape.error.empty()) {
@@ -4146,15 +4156,15 @@ bool TableTokenizedOnTrainingPath(PreprocessingDomain domain,
 // No Spectrogram, Mel Spectrogram or MFCC on the training path (TOFIX251
 // 251.10d): the model reads the raw waveform, [samples, 1] for clips of the
 // loaded set's length (in Whole clip mode the longest recording's), so the
-// layers' shapes and the memory estimate see the real step count. Unknown
-// until the set is loaded.
-void ApplyAudioWaveformShape(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
-                             const std::unordered_set<int>& training_path_ids) {
+// layers' shapes and the memory estimate see the real step count. The samples
+// are not known until the set is loaded (ApplyAudioStepWidth).
+void ApplyAudioWaveformShape(const std::vector<gui::MLNode>& nodes, const std::unordered_set<int>& training_path_ids,
+                             GraphCompiler::Purpose purpose, TrainingConfiguration& config) {
     if (config.preprocessing_domain != PreprocessingDomain::Audio) return;
     for (const auto& node : nodes)
         if (IsAudioFeatureNode(node.type) && ContainsWhenFiltered(training_path_ids, node.id)) return;
     const auto clips = GraphAudioClipsOf(config.dataset_name);
-    if (!clips) return;
+    if (!clips) return ApplyAudioStepWidth(purpose, config);
     config.audio_preprocessing.clip_mode = clips->clip_mode;
     const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
     if (shape.error.empty()) ApplyAudioInputShape(shape, config);
@@ -6812,7 +6822,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
 
     // Get topologically sorted node IDs
     ApplyImageInputShape(config);
-    ApplyAudioWaveformShape(config, nodes, training_path_ids);
+    ApplyAudioWaveformShape(nodes, training_path_ids, purpose, config);
 
     // A paired speech model need not read the audio: a durations model reads
     // the text (TOFIX251 251.14, Q15 R1). With no feature node on the training
@@ -6845,7 +6855,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 before && before->type == gui::NodeType::VoiceActivity)
                 ExtractPreprocessing(*before, config);
             ExtractPreprocessing(feature, config);
-            ApplyAudioFeatureShape(feature, config);
+            ApplyAudioFeatureShape(feature, purpose, config);
             AddIssue(config, IssueLevel::Info,
                      "The model does not read '" + feature.name + "': its settings give each recording's frames, "
                      "which durations are counted in. Its output can stay unlinked",
@@ -6909,6 +6919,10 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // for the walk below.
     std::map<int, std::vector<size_t>> field_start_shapes =
         CompileFieldBinding(nodes, links, dataset_node, field_node, config);
+    // How long the texts are is not known without the set either (ApplyAudioStepWidth).
+    if (purpose == Purpose::ModelImport && !GraphAudioClipsOf(config.dataset_name))
+        for (auto& [pin, shape] : field_start_shapes)
+            if (!shape.empty()) shape.front() = 0;
     // Or the sound itself beside a plain audio set's features (251.21d).
     field_start_shapes.merge(CompileSoundParts(nodes, links, config));
     CompilePitch(nodes, links, field_node, config);
@@ -7027,6 +7041,13 @@ TrainingConfiguration GraphCompiler::CompileRun(
             // channels compiled and failed at the first batch).
             if (node->type == gui::NodeType::Identity) record_outputs(*node, current_shape);
         }
+        // Steps whose number is not known, [0, values] (ApplyAudioStepWidth): a
+        // node that needs the number has no shape to work from.
+        if (!current_shape.empty() && current_shape.front() == 0 &&
+            (IsModelLayer(node->type) || IsActivation(node->type) || node->type == gui::NodeType::Split ||
+             node->type == gui::NodeType::PluginCustom) &&
+            !ReadsAnyStepCount(config, node->type, node->parameters))
+            current_shape.clear();
 
         if (node->type == gui::NodeType::CrossAttention && branched) {
             // Query [Tq, E] over Key / Value [Tk, E] (TOFIX140 Group C).
@@ -7139,7 +7160,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             ExtractPreprocessing(*node, config);
             ApplyTextInputShape(config);
             ApplyImageInputShape(config);
-            ApplyAudioFeatureShape(*node, config);
+            ApplyAudioFeatureShape(*node, purpose, config);
             current_shape = config.input_shape;
             if (branched) record_outputs(*node, current_shape);
             if (node->type == gui::NodeType::Normalize) {
@@ -7209,7 +7230,8 @@ TrainingConfiguration GraphCompiler::CompileRun(
                                            ShapeListText(inputs[i]) + "]";
                                 break;
                             }
-                            merged[*axis] += inputs[i][*axis];
+                            // 0: a number of steps that is not known
+                            merged[*axis] = merged[*axis] && inputs[i][*axis] ? merged[*axis] + inputs[i][*axis] : 0;
                         }
                     }
                 } else {

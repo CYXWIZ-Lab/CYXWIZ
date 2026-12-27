@@ -278,12 +278,15 @@ inline bool IsSequenceWindowLayer(gui::NodeType type) {
 // Conv1D, MaxPool1D or AvgPool1D on an [L, C] sample (TOFIX140; the pools
 // TOFIX251 251.10b): torch Conv1d / MaxPool1d / AvgPool1d on [N, C, L] give
 // L_out = floor((L + 2p - d(k - 1) - 1) / s) + 1 (d = 1 for the pools), with
-// `filters` channels for Conv1D and C for a pool. The 1-D section
+// `filters` channels for Conv1D and C for a pool. L = 0 is a length that is not
+// known, and so is what the window leaves of it. The 1-D section
 // (sequence_conv_section.h) and the compiler read this one rule.
 inline std::vector<size_t> SequenceSampleShapeAfter(gui::NodeType type, const Params& params,
                                                     const std::vector<size_t>& in) {
     if (in.size() != 2) throw std::invalid_argument("a 1-D layer needs an [L, C] input sample");
     const Geometry g = ResolveGeometry(type, params, in[1]);
+    const size_t channels = type == gui::NodeType::Conv1D ? static_cast<size_t>(g.channels_out) : in[1];
+    if (in[0] == 0) return {0, channels};
     const long length = static_cast<long>(in[0]);
     const long span = static_cast<long>(g.dilation) * (g.kernel - 1) + 1;
     if (length + 2 * g.padding < span)
@@ -292,7 +295,7 @@ inline std::vector<size_t> SequenceSampleShapeAfter(gui::NodeType type, const Pa
                                     (g.dilation > 1 ? " at dilation " + std::to_string(g.dilation) : std::string()) +
                                     " does not fit a length-" + std::to_string(length) + " sequence");
     const long out = (length + 2 * g.padding - span) / g.stride + 1;
-    return {static_cast<size_t>(out), type == gui::NodeType::Conv1D ? static_cast<size_t>(g.channels_out) : in[1]};
+    return {static_cast<size_t>(out), channels};
 }
 
 

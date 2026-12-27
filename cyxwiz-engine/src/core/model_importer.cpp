@@ -3,6 +3,7 @@
 #include "node_metadata_registry.h"
 #include "error_codes.h"
 #include "model_graph_compile.h"
+#include "sequence_pool_layers.h"
 #include "model_builder.h"
 #include "weight_file.h"
 #include <cyxwiz/sequential.h>
@@ -129,15 +130,31 @@ static std::vector<std::string> ExtensionWarnings(const TrainingConfiguration& c
     return out;
 }
 
+// Why a sound model's weights may not fit the model its graph gives: a layer
+// whose size follows from how long a sample is (a Flatten), with the data set
+// that says it not loaded. Empty for any other model.
+static std::string WhatItsDataSetSays(const TrainingConfiguration& config) {
+    if (config.preprocessing_domain != PreprocessingDomain::Audio) return {};
+    for (const CompiledLayer& layer : config.layers)
+        if (layer.input_shape.empty() && !ReadsAnyStepCount(config, layer.type, layer.parameters) &&
+            layer.type != gui::NodeType::Reshape && layer.type != gui::NodeType::View)  // its own settings say it
+            return ". '" + layer.name + "' needs the full length of a sample, which is known only with " +
+                   (config.dataset_name.empty() ? "its data set" : "the data set '" + config.dataset_name + "'") +
+                   " loaded: load it, then open the model again";
+    return {};
+}
+
 // Helper: Build model architecture from graph JSON
 static bool BuildModelFromGraph(
     const std::string& graph_json,
     SequentialModel& model,
     std::string& error_message,
-    std::vector<std::string>& warnings
+    std::vector<std::string>& warnings,
+    std::string& data_set_says
 ) {
     TrainingConfiguration config;
     if (!CompileModelGraph(graph_json, config, error_message)) return false;
+    data_set_says = WhatItsDataSetSays(config);
     warnings = ExtensionWarnings(config);
     if (config.RunsOnGraphRuntime()) {
         error_message = "the package holds a graph with branches; it loads as a graph model "
@@ -619,10 +636,11 @@ ImportResult ModelImporter::ImportCyxModel(
 
         // Build model architecture from graph (if available)
         bool model_built = false;
+        std::string data_set_says;
         if (!graph_json.empty()) {
             std::string build_error;
             std::vector<std::string> extension_warnings;
-            if (!BuildModelFromGraph(graph_json, model, build_error, extension_warnings)) {
+            if (!BuildModelFromGraph(graph_json, model, build_error, extension_warnings, data_set_says)) {
                 // A saved architecture is authoritative. Shape guessing can replace
                 // a transformer with unrelated Dense layers and obscure the cause.
                 result.success = false;
@@ -711,6 +729,7 @@ ImportResult ModelImporter::ImportCyxModel(
 
         // Populate model with weights
         if (!PopulateModelWeights(model, weights, weight_shapes, options, result.warnings, &weight_dtypes)) {
+            last_error_ += data_set_says;
             result.success = false;
             result.error_message = last_error_;
             return result;
@@ -803,6 +822,7 @@ ImportResult ModelImporter::ImportExecutableModel(
             if (!ValidateModelArchitecture(*built.model, weight_shapes, validation_error)) return fail(validation_error);
         }
         if (!PopulateModelWeights(*built.model, weights, weight_shapes, options, result.warnings, &weight_dtypes)) {
+            last_error_ += WhatItsDataSetSays(config);
             result.success = false;
             result.error_message = last_error_;
             return result;
