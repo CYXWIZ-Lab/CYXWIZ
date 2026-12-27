@@ -25,7 +25,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 ## Enumerations
 
 - `BPEInitialUnit`: `Byte`, `UnicodeCharacter`
-- `ByteBPEPiecePolicy`: `WhitespaceV1`, `LeadingSpaceV2`, `CodeV3`
+- `ByteBPEPiecePolicy`: `WhitespaceV1`, `LeadingSpaceV2`, `CodeV3`, `Patterns`
 - `TokenizerType`: `Whitespace`, `Word`, `Character`, `ByteBPE`, `WordPiece`, `SentencePieceBPE`, `SentencePieceUnigram`
 
 ## Classes
@@ -48,6 +48,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `set_lowercase(self: Tokenizer, value: bool) -> None` | Enable/disable lowercase normalization |
 | `set_max_length(self: Tokenizer, value: int) -> None` | Set maximum token sequence length |
 | `set_padding(self: Tokenizer, value: bool) -> None` | Enable/disable padding |
+| `set_special_tokens_in_text(self: Tokenizer, value: bool) -> None` | Whether a special token written in a text is that token (default) or ordinary characters |
 | `set_truncation(self: Tokenizer, value: bool) -> None` | Enable/disable truncation |
 | `set_vocabulary(self: Tokenizer, vocab: Vocabulary) -> None` | Set the vocabulary |
 | `train(self: Tokenizer, documents: Sequence[str], min_freq: int = 1, max_vocab_size: int = -1) -> None` | Train tokenizer on documents (builds vocabulary) |
@@ -65,6 +66,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `bpe_piece_policy` (property) |  |
 | `build_from_documents(self: Vocabulary, documents: Sequence[str], min_freq: int = 1, max_vocab_size: int = -1, lowercase: bool = True) -> None` | Build vocabulary from a list of documents |
 | `eos_index` (property) |  |
+| `from_published(tokenizer_json: str, tokenizer_config_json: str = '') -> Vocabulary` | Read a published model's tokenizer from the text of its tokenizer.json and tokenizer_config.json |
 | `has_word(self: Vocabulary, word: str) -> bool` | Check if word is in vocabulary |
 | `index_to_word(self: Vocabulary, index: int) -> str` | Get word for an index |
 | `load_from_file(self: Vocabulary, filepath: str) -> bool` | Load vocabulary from file |

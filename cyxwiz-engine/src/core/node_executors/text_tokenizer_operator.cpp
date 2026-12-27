@@ -694,8 +694,9 @@ arrow::Status TextTokenizerOperator::BeginStream(const std::shared_ptr<arrow::Sc
     stream_class_names_.clear();
     stream_vocab_ready_ = false;
     if (!vocab_file_.empty() && std::filesystem::exists(vocab_file_)) {
-        if (!stream_tokenizer_->GetVocabulary().LoadFromFile(vocab_file_)) {
-            return arrow::Status::Invalid("TextTokenizer: failed to load vocab_file '" + vocab_file_ + "'");
+        std::string reason;
+        if (!stream_tokenizer_->GetVocabulary().LoadFromFile(vocab_file_, reason)) {
+            return arrow::Status::Invalid("TextTokenizer: failed to load vocab_file '" + vocab_file_ + "': " + reason);
         }
         try {
             CheckLoadedVocabulary(*stream_tokenizer_);
@@ -844,11 +845,11 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
                 "TextTokenizer: decode output_mode requires vocab_file");
         }
         Tokenizer tokenizer = MakeTokenizer();
-        if (!std::filesystem::exists(vocab_file_) ||
-            !tokenizer.GetVocabulary().LoadFromFile(vocab_file_)) {
+        if (std::string reason = "it does not exist"; !std::filesystem::exists(vocab_file_) ||
+            !tokenizer.GetVocabulary().LoadFromFile(vocab_file_, reason)) {
             return arrow::Status::Invalid(
                 "TextTokenizer: failed to load vocab_file '" + vocab_file_ +
-                "' for decode");
+                "' for decode: " + reason);
         }
         try {
             CheckLoadedVocabulary(tokenizer);
@@ -962,9 +963,10 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
                         0,
                         total_rows,
                         estimated_token_matrix_bytes);
-        if (!tokenizer.GetVocabulary().LoadFromFile(vocab_file_)) {
+        std::string reason;
+        if (!tokenizer.GetVocabulary().LoadFromFile(vocab_file_, reason)) {
             return arrow::Status::Invalid(
-                "TextTokenizer: failed to load vocab_file '" + vocab_file_ + "'");
+                "TextTokenizer: failed to load vocab_file '" + vocab_file_ + "': " + reason);
         }
     } else if (!vocab_file_.empty() && vocab_build_if_missing_) {
         report_progress("Training vocabulary",

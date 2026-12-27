@@ -42,10 +42,12 @@ Persisted ByteBPE piece boundary contract; fitting defaults remain v1.
 - WhitespaceV1: every whitespace character is a piece of its own; a run of anything else is one piece (up to 256 bytes).
 - LeadingSpaceV2: as v1, but one space before a word joins the word.
 - CodeV3: GPT-2's rule, for code and prose alike. A run of whitespace is one piece, less its last space when a word follows (that space joins the word); letters and underscores, digits, and punctuation never share a piece. Indentation becomes one token, and "assert_eq!(" splits at "!".
+- Patterns: the split patterns stored in the vocabulary (BPEPatternSettings). For tokenizers made elsewhere; not a fitting policy.
 
 - `WhitespaceV1 = 1`
 - `LeadingSpaceV2 = 2`
 - `CodeV3 = 3`
+- `Patterns = 4`
 
 ## BPEInitialUnit
 
@@ -55,6 +57,45 @@ Starting alphabet for strategy 3 (legacy name ByteBPE). Encoding follows artifac
 
 - `Byte = 0`
 - `UnicodeCharacter = 1`
+
+## BPESplitSetting
+
+`struct cyxwiz::BPESplitSetting`
+
+One way a text is cut before the merges.
+
+- `std::string pattern`: a regular expression over Unicode categories
+- `std::string behavior = "isolated"`: isolated, removed, contiguous, merged_with_previous, merged_with_next
+- `bool invert = false`: the pattern matches what lies between the pieces
+- `bool operator==(const BPESplitSetting&) const = default`
+
+## BPEAddedToken
+
+`struct cyxwiz::BPEAddedToken`
+
+A token that is looked for in the text before it is cut, such as "&lt;|im_start|>".
+
+- `int id = 0`
+- `bool special = true`: Decode leaves it out.
+- `bool normalized = false`: looked for after the normalizer, not before
+- `bool operator==(const BPEAddedToken&) const = default`
+
+## BPEPatternSettings
+
+`struct cyxwiz::BPEPatternSettings`
+
+What a BPE tokenizer made elsewhere does around its merges, as its own file states it. No tokenizer has code of its own: these settings are all there is.
+
+- `std::string normalizer = "none"`: none or nfc
+- `std::vector<BPESplitSetting> splits`: each cuts the pieces of the one before
+- `std::vector<BPEAddedToken> added_tokens`
+- `std::vector<int> start_tokens`: what SetAddBos puts before a text; empty: bos
+- `std::vector<int> end_tokens`: what SetAddEos puts after a text; empty: eos
+- `int bos = -1`
+- `int eos = -1`: -1: the tokenizer has none
+- `int pad = -1`
+- `int unk = -1`
+- `bool operator==(const BPEPatternSettings&) const = default`
 
 ## TokenizedText
 
@@ -100,6 +141,9 @@ Result of tokenizing a single text.
 - `bool SetByteBPE(const std::vector<std::string>& words, const std::vector<std::array<int, 3>>& merges, ByteBPEPiecePolicy policy)`
 - `ByteBPEPiecePolicy GetBPEPiecePolicy() const`
 - `bool SetBPE(const std::vector<std::string>& words, const std::vector<std::array<int, 3>>& merges, ByteBPEPiecePolicy policy, BPEInitialUnit unit, size_t alphabet_size)`
+- `bool SetPatternBPE(const std::vector<std::string>& words, const std::vector<std::array<int, 3>>& merges, const BPEPatternSettings& settings, std::string& error)`: A byte BPE vocabulary with ids in any order and its own settings. A word is the bytes of its token; an id nobody uses has an empty word. Merge triples as above. False with the reason; the vocabulary is then unchanged.
+- `const BPEPatternSettings* GetBPEPatternSettings() const`: The settings of a Patterns vocabulary, null for every other one.
+- `const PatternBPE* GetPatternBPE() const`
 - `BPEInitialUnit GetBPEInitialUnit() const`
 - `size_t GetBPEAlphabetSize() const`
 - `bool IsByteBPE() const`: Legacy family predicate: true for both starting alphabets of strategy 3.
@@ -109,7 +153,8 @@ Result of tokenizing a single text.
 - `bool SaveToStream(std::ostream& output) const`
 - `static bool ReadTokens(std::istream& input, std::vector<std::string>& tokens)`
 - `bool SaveToFile(const std::string& filepath) const`
-- `bool LoadFromFile(const std::string& filepath)`
+- `bool LoadFromFile(const std::string& filepath)`: Also reads a published model's tokenizer.json, with the tokenizer_config.json next to it (IsPublishedTokenizerFile). The second form says what is wrong.
+- `bool LoadFromFile(const std::string& filepath, std::string& error)`
 - `const std::vector<std::string>& GetWords() const`: Get all words sorted by index.
 
 ## Tokenizer
@@ -156,6 +201,8 @@ Result of tokenizing a single text.
 - `void SetTruncation(bool v)`
 - `void SetAddBos(bool v)`
 - `void SetAddEos(bool v)`
+- `void SetSpecialTokensInText(bool v)`: Patterns vocabularies: whether "&lt;|im_end|>" written in a text is that token (the default) or ordinary characters, as text from a user should be.
+- `bool GetSpecialTokensInText() const`
 
 **Other members**
 
@@ -177,3 +224,5 @@ In `cyxwiz`:
 - `bool IsSentencePieceTokenizerType(TokenizerType type)`
 - `bool IsSentencePieceTokenizerAvailable()`
 - `std::string SentencePieceTokenizerUnavailableMessage()`
+- `bool ReadPublishedTokenizer(const std::string& tokenizer_json, const std::string& tokenizer_config_json, Vocabulary& vocabulary, std::string& error)`: Reads the tokenizer of a published model: the text of its tokenizer.json and, for the padding, start and end tokens, of its tokenizer_config.json (may be empty). Byte-level BPE; anything the Engine cannot do the same way is refused by name in `error`, and `vocabulary` is then unchanged.
+- `bool IsPublishedTokenizerFile(const std::string& filepath)`: A .json file that holds an object: read as a published tokenizer, never as a word list.

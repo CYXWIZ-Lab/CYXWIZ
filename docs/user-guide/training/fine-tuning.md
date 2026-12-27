@@ -133,9 +133,9 @@ knew before.
 
 ## Limits
 
-- A downloaded language model's network can be built from nodes and take its
-  published weights, but its tokenizer cannot be imported, so it cannot be
-  fine-tuned on text.
+- A downloaded language model has no import window yet. You build its network
+  from nodes, load its [published weights](start-from-pretrained-weights.md)
+  and point the **Text Tokenizer** at [its tokenizer](use-a-published-tokenizer.md).
 - LoRA and other adapters are not supported.
 - An **Embedding** that starts from a weights file or a checkpoint cannot be
   frozen. **Freeze Loaded Weights** applies to the node's own **Pretrained
@@ -145,5 +145,6 @@ knew before.
 
 - [Start from pretrained weights](start-from-pretrained-weights.md)
 - [Freeze layers while fine-tuning](freeze-layers.md)
+- [Use a published model's tokenizer](use-a-published-tokenizer.md)
 - [Fine-tune a language model](fine-tune-language-models.md)
 - [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)

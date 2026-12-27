@@ -1,6 +1,7 @@
 #include "cyxwiz/tokenizer.h"
 #include "cyxwiz/text_processing.h"
 #include "text_utf8.h"
+#include "tokenizer/pattern_bpe.h"
 #include <algorithm>
 #include <fstream>
 #include <sstream>
@@ -41,6 +42,7 @@ void Vocabulary::AddSpecialTokens() {
     bpe_piece_policy_ = ByteBPEPiecePolicy::WhitespaceV1;
     bpe_merges_.clear();
     bpe_ranks_.clear();
+    pattern_bpe_.reset();
     pad_idx_ = 0; unk_idx_ = 1; bos_idx_ = 2; eos_idx_ = 3;
     word_to_idx_.clear();
     idx_to_word_.clear();
@@ -189,6 +191,12 @@ void Tokenizer::ValidateVocabulary() const {
 std::vector<std::string> Tokenizer::Split(const std::string& text) const {
     CheckCancelled();
     ValidateVocabulary();
+    if (const PatternBPE* bpe = vocab_.GetPatternBPE()) {
+        std::vector<std::string> tokens;
+        for (const int id : bpe->Encode(text, special_tokens_in_text_, [this] { CheckCancelled(); }))
+            tokens.push_back(vocab_.IndexToWord(id));
+        return tokens;
+    }
     if (type_ == TokenizerType::ByteBPE) return SplitByteBPE(text);
     if (type_ == TokenizerType::WordPiece) return SplitWordPiece(text);
     std::string processed = text;
@@ -257,21 +265,33 @@ std::vector<int> Tokenizer::Encode(const std::string& text) const {
 #endif
     }
 
-    auto tokens = Split(text);
-
     std::vector<int> ids;
-    ids.reserve(tokens.size() + 2); // +2 for BOS/EOS
+    if (const PatternBPE* bpe = vocab_.GetPatternBPE()) {
+        CheckCancelled();
+        ValidateVocabulary();
+        const auto put = [&ids](const std::vector<int>& tokens, int token) {
+            if (!tokens.empty()) ids.insert(ids.end(), tokens.begin(), tokens.end());
+            else if (token >= 0) ids.push_back(token);
+        };
+        if (add_bos_) put(bpe->settings.start_tokens, vocab_.BosIndex());
+        const auto body = bpe->Encode(text, special_tokens_in_text_, [this] { CheckCancelled(); });
+        ids.insert(ids.end(), body.begin(), body.end());
+        if (add_eos_) put(bpe->settings.end_tokens, vocab_.EosIndex());
+    } else {
+        auto tokens = Split(text);
+        ids.reserve(tokens.size() + 2); // +2 for BOS/EOS
 
-    if (add_bos_) {
-        ids.push_back(vocab_.BosIndex());
-    }
+        if (add_bos_) {
+            ids.push_back(vocab_.BosIndex());
+        }
 
-    for (const auto& token : tokens) {
-        ids.push_back(vocab_.WordToIndex(token));
-    }
+        for (const auto& token : tokens) {
+            ids.push_back(vocab_.WordToIndex(token));
+        }
 
-    if (add_eos_) {
-        ids.push_back(vocab_.EosIndex());
+        if (add_eos_) {
+            ids.push_back(vocab_.EosIndex());
+        }
     }
 
     // Truncation
@@ -280,7 +300,7 @@ std::vector<int> Tokenizer::Encode(const std::string& text) const {
     }
 
     // Padding
-    if (do_padding_ && max_length_ > 0 && static_cast<int>(ids.size()) < max_length_) {
+    if (do_padding_ && vocab_.PadIndex() >= 0 && max_length_ > 0 && static_cast<int>(ids.size()) < max_length_) {
         ids.resize(max_length_, vocab_.PadIndex());
     }
 
@@ -311,6 +331,14 @@ std::string Tokenizer::Decode(const std::vector<int>& token_ids) const {
 #else
         throw std::invalid_argument(SentencePieceTokenizerUnavailableMessage());
 #endif
+    }
+
+    if (const PatternBPE* bpe = vocab_.GetPatternBPE()) {
+        std::string text;
+        for (const int id : token_ids)
+            if (id >= 0 && static_cast<size_t>(id) < vocab_.Size() && !bpe->special[static_cast<size_t>(id)])
+                text += vocab_.GetWords()[static_cast<size_t>(id)];
+        return text;
     }
 
     std::string result;

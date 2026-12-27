@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include <filesystem>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -183,8 +184,46 @@ void CheckUtf8Words() {
     std::setlocale(LC_CTYPE, "C");
 }
 
+// A published model's tokenizer.json as the vocabulary file: its ids, its padding token, and a reason when it cannot be read.
+void CheckPublishedTokenizer() {
+    const auto folder = std::filesystem::path(CYXWIZ_PUBLISHED_TOKENIZER_FIXTURES) / "gpt2_each_digit";
+    const std::string text = "The graph's nodes<|im_end|>\n  x = 10;";
+    auto input = arrow::Table::Make(arrow::schema({arrow::field("text", arrow::utf8())}), {FinishStringArray({text})}, 1);
+    std::map<std::string, std::string> params = {{"text_col", "text"}, {"tokenizer_type", "3"}, {"lowercase", "false"},
+                                                 {"max_length", "40"}, {"vocab_file", (folder / "tokenizer.json").string()}};
+    cyxwiz::Tokenizer tokenizer(cyxwiz::TokenizerType::ByteBPE);
+    std::string error;
+    Check(tokenizer.GetVocabulary().LoadFromFile(params["vocab_file"], error), error);
+    tokenizer.SetPadding(false);
+    const auto ids = tokenizer.Encode(text);
+    Check(ids.size() > 10 && ids.size() < 40 && tokenizer.GetVocabulary().EosIndex() == 2 &&
+              std::find(ids.begin(), ids.end(), 2) != ids.end(),
+          "the published tokenizer reads its special token in the text");
+    params["pad_value"] = std::to_string(tokenizer.GetVocabulary().PadIndex());
+    cyxwiz::TextTokenizerOperator op;
+    Check(op.Configure(params, error), error);
+    const auto result = op.Apply(input);
+    Check(result.ok(), result.status().ToString());
+    for (int i = 0; i < 40; ++i) {
+        const int want = static_cast<size_t>(i) < ids.size() ? ids[static_cast<size_t>(i)] : tokenizer.GetVocabulary().PadIndex();
+        Check(ReadFloatValue(*result, "tok_" + std::to_string(i), 0) == static_cast<float>(want),
+              "the node gives the published tokenizer's id at place " + std::to_string(i));
+    }
+
+    const auto damaged = std::filesystem::temp_directory_path() / "cyxwiz_text_tokenizer_operator_damaged.json";
+    std::ofstream(damaged) << R"({"model": {"type": "Unigram"}})";
+    params["vocab_file"] = damaged.string();
+    cyxwiz::TextTokenizerOperator refused;
+    Check(refused.Configure(params, error), error);
+    const auto reason = refused.Apply(input).status().ToString();
+    std::filesystem::remove(damaged);
+    Check(reason.find("its model is Unigram; the Engine reads BPE") != std::string::npos,
+          "a tokenizer the Engine cannot read is refused with the reason (got '" + reason + "')");
+}
+
 int main() {
     CheckUtf8Words();
+    CheckPublishedTokenizer();
     auto text = FinishStringArray({
         "Small text sample",
         "Another small sample",

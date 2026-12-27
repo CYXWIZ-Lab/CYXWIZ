@@ -341,8 +341,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> WordEmbeddingsOperator::Apply(const
     ARROW_RETURN_NOT_OK(CheckCancellation(op));
 
     Vocabulary vocabulary;
-    if (!vocab_file_.empty() && !vocabulary.LoadFromFile(vocab_file_))
-        return arrow::Status::IOError(op + ": cannot read the vocabulary " + vocab_file_);
+    if (std::string reason; !vocab_file_.empty() && !vocabulary.LoadFromFile(vocab_file_, reason))
+        return arrow::Status::IOError(op + ": cannot read the vocabulary " + vocab_file_ + ": " + reason);
 
     WordVectors vectors;
     std::string source_summary;

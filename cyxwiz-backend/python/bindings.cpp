@@ -3216,7 +3216,8 @@ Example queries:
     py::enum_<cyxwiz::ByteBPEPiecePolicy>(m, "ByteBPEPiecePolicy")
         .value("WhitespaceV1", cyxwiz::ByteBPEPiecePolicy::WhitespaceV1)
         .value("LeadingSpaceV2", cyxwiz::ByteBPEPiecePolicy::LeadingSpaceV2)
-        .value("CodeV3", cyxwiz::ByteBPEPiecePolicy::CodeV3);
+        .value("CodeV3", cyxwiz::ByteBPEPiecePolicy::CodeV3)
+        .value("Patterns", cyxwiz::ByteBPEPiecePolicy::Patterns);
 
     py::class_<cyxwiz::Vocabulary>(m, "Vocabulary")
         .def(py::init<>())
@@ -3242,8 +3243,17 @@ Example queries:
         .def_property_readonly("bpe_piece_policy", &cyxwiz::Vocabulary::GetBPEPiecePolicy)
         .def("save_to_file", &cyxwiz::Vocabulary::SaveToFile,
             py::arg("filepath"), "Save vocabulary to file")
-        .def("load_from_file", &cyxwiz::Vocabulary::LoadFromFile,
+        .def("load_from_file", py::overload_cast<const std::string&>(&cyxwiz::Vocabulary::LoadFromFile),
             py::arg("filepath"), "Load vocabulary from file")
+        .def_static("from_published", [](const std::string& tokenizer_json, const std::string& tokenizer_config_json) {
+                cyxwiz::Vocabulary vocabulary;
+                std::string error;
+                if (!cyxwiz::ReadPublishedTokenizer(tokenizer_json, tokenizer_config_json, vocabulary, error))
+                    throw py::value_error(error);
+                return vocabulary;
+            },
+            py::arg("tokenizer_json"), py::arg("tokenizer_config_json") = "",
+            "Read a published model's tokenizer from the text of its tokenizer.json and tokenizer_config.json")
         .def_property_readonly("pad_index", &cyxwiz::Vocabulary::PadIndex)
         .def_property_readonly("unk_index", &cyxwiz::Vocabulary::UnkIndex)
         .def_property_readonly("bos_index", &cyxwiz::Vocabulary::BosIndex)
@@ -3295,6 +3305,8 @@ Example queries:
             py::arg("value"), "Enable/disable BOS token")
         .def("set_add_eos", &cyxwiz::Tokenizer::SetAddEos,
             py::arg("value"), "Enable/disable EOS token")
+        .def("set_special_tokens_in_text", &cyxwiz::Tokenizer::SetSpecialTokensInText,
+            py::arg("value"), "Whether a special token written in a text is that token (default) or ordinary characters")
         .def_property_readonly("vocab_size", [](const cyxwiz::Tokenizer& t) {
             return t.GetVocabulary().Size();
         });

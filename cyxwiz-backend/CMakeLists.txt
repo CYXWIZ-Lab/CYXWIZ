@@ -282,6 +282,10 @@ set(BACKEND_SOURCES
     src/algorithms/tokenizer.cpp
     src/algorithms/tokenizer/vocabulary_persistence.cpp
     src/algorithms/tokenizer/byte_bpe.cpp
+    src/algorithms/tokenizer/pattern_bpe.cpp
+    src/algorithms/tokenizer/published_tokenizer.cpp
+    src/algorithms/tokenizer/split_pattern.cpp
+    src/algorithms/tokenizer/unicode_text.cpp
     src/algorithms/audio_processing.cpp
     src/algorithms/audio_activity.cpp
     src/algorithms/audio_dsp.cpp

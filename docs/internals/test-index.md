@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 554 | 413 |
+| Engine tests | 555 | 414 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -233,6 +233,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_large_text_file` | Checks `core/large_text_file.h` *(no description in the source yet)* | no |
 | `test_linear_attention_training` | Linear Attention through the Engine's own path, against PyTorch: Data Input [T, E] -&gt; Linear Attention -&gt; Flatten -&gt; Dense -&gt; MSE. | yes |
 | `test_plain_text_source` | A plain text file read as a table of documents. | yes |
+| `test_published_tokenizer` | The tokenizer of a published model gives the ids its own library gives, from settings read from its files. | yes |
 | `test_saved_ner_sequence_smoke` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_sparse_text_vectorizers` | Checks `core/node_executors/count_vectorizer_operator.h` *(no description in the source yet)* | no |
 | `test_table_text_export` | The Table Viewer's Export and Copy: CSV / TSV quoting, exact numbers, empty cells, JSON types and escaping, a subset of rows in order. | yes |

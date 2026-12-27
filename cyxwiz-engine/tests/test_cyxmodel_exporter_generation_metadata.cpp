@@ -133,6 +133,22 @@ int main() {
     captured.text_tokenizer_vocab_path="must_not_be_read.vocab";
     auto conflict=exporter.ExportCyxModel(model,nullptr,nullptr,"{\"nodes\":[]}",(root/"conflict.cyxmodel").string(),captured);
     Check(!conflict.success,"ambiguous tokenizer source must fail");
+    {
+        // A published model's tokenizer.json is packaged as the vocabulary read from it
+        const auto source=fs::path(CYXWIZ_PUBLISHED_TOKENIZER_FIXTURES)/"cl100k_each_digit"/"tokenizer.json";
+        captured.text_tokenizer_vocab_data.clear();
+        captured.text_tokenizer_vocab_path=source.string();
+        const auto path=(root/"published.cyxmodel").string();
+        auto published=exporter.ExportCyxModel(model,nullptr,nullptr,"{\"nodes\":[]}",path,captured);
+        Check(published.success,"package with a published tokenizer: "+published.error_message);
+        Check(format.ExtractTextTokenizerAssets(path,saved_config,saved_vocabulary),"extract the published tokenizer");
+        cyxwiz::Vocabulary packaged,original;
+        std::istringstream artifact(saved_vocabulary);
+        Check(packaged.LoadFromStream(artifact)&&original.LoadFromFile(source.string()),"load both");
+        Check(packaged.GetBPEPatternSettings()&&*packaged.GetBPEPatternSettings()==*original.GetBPEPatternSettings()&&
+                  packaged.GetWords()==original.GetWords()&&packaged.GetBPEMerges()==original.GetBPEMerges(),
+              "the package holds the published tokenizer with its settings");
+    }
     fs::remove_all(root);
     std::cout << "CyxModel exporter generation metadata test passed\n";
     return 0;

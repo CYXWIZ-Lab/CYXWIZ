@@ -44,6 +44,7 @@
 
 namespace cyxwiz {
 class ProfileView;
+class Vocabulary;
 class ImageGalleryView;
 }
 
@@ -185,9 +186,15 @@ private:
     bool try_is_error_ = false;
     // The vocabulary card's facts, read once per file.
     std::string vocab_card_path_;
+    std::string vocab_card_problem_;
     bool vocab_card_found_ = false;
     size_t vocab_card_entries_ = 0;
     size_t vocab_card_broken_ = 0;
+    // The saved vocabulary, read again only when its file changes: a published
+    // tokenizer takes a second, and Try it runs at every key.
+    std::shared_ptr<const cyxwiz::Vocabulary> SavedVocabulary(const std::string& path, std::string& error);
+    std::shared_ptr<const cyxwiz::Vocabulary> saved_vocabulary_;
+    std::string saved_vocabulary_key_;
 };
 
 /**

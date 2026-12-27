@@ -2346,6 +2346,7 @@ endif()
 set_target_properties(test_text_tokenizer_operator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+target_compile_definitions(test_text_tokenizer_operator PRIVATE CYXWIZ_PUBLISHED_TOKENIZER_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/published_tokenizers")
 
 # ByteBPE artifact policy through the existing Arrow pipeline operator.
 find_package(Catch2 CONFIG REQUIRED)
@@ -4586,6 +4587,7 @@ endif()
 set_target_properties(test_cyxmodel_exporter_generation_metadata PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+target_compile_definitions(test_cyxmodel_exporter_generation_metadata PRIVATE CYXWIZ_PUBLISHED_TOKENIZER_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/published_tokenizers")
 
 # ===== Test: CyxModel LayerNorm Graph Round Trip =====
 add_executable(test_cyxmodel_layernorm_roundtrip
@@ -8107,6 +8109,25 @@ target_compile_definitions(test_published_decoder_weights PRIVATE
     CYXWIZ_PUBLISHED_LM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/published_lm"
 )
 add_test(NAME published_decoder_weights COMMAND test_published_decoder_weights)
+
+# ===== Test: the tokenizer files of published language models (TOFIX113) =====
+# The split patterns are not exported by the backend library, so they are built in
+add_executable(test_published_tokenizer
+    tests/test_published_tokenizer.cpp
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src/algorithms/tokenizer/split_pattern.cpp
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src/algorithms/tokenizer/unicode_text.cpp
+)
+target_link_libraries(test_published_tokenizer PRIVATE cyxwiz-backend nlohmann_json::nlohmann_json)
+target_compile_features(test_published_tokenizer PRIVATE cxx_std_20)
+target_include_directories(test_published_tokenizer PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src/algorithms/tokenizer)
+set_target_properties(test_published_tokenizer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+target_compile_definitions(test_published_tokenizer PRIVATE
+    CYXWIZ_PUBLISHED_TOKENIZER_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/published_tokenizers"
+)
+if(WIN32)
+    target_compile_definitions(test_published_tokenizer PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_test(NAME published_tokenizer COMMAND test_published_tokenizer)
 
 # ===== Test: the LayerNorm node set to RMS normalization, and a published language model's scores (TOFIX283) =====
 add_executable(test_rms_norm_node

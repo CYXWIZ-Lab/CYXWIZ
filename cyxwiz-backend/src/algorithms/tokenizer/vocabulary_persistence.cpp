@@ -1,10 +1,13 @@
 #include "cyxwiz/tokenizer.h"
+#include "pattern_bpe.h"
 
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <charconv>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <string_view>
 #include <sstream>
@@ -20,6 +23,7 @@ const char* PolicyName(ByteBPEPiecePolicy policy) {
     switch (policy) {
         case ByteBPEPiecePolicy::LeadingSpaceV2: return "leading_space_v2";
         case ByteBPEPiecePolicy::CodeV3: return "code_v3";
+        case ByteBPEPiecePolicy::Patterns: return "patterns";
         case ByteBPEPiecePolicy::WhitespaceV1: break;
     }
     return "whitespace_v1";
@@ -33,6 +37,7 @@ bool ParsePolicy(const std::string& line, ByteBPEPiecePolicy& policy) {
     return true;
 }
 constexpr std::string_view kCharacterBPEHeader = "#cyxwiz-vocabulary-character-bpe-v1";
+constexpr std::string_view kPatternBPEHeader = "#cyxwiz-vocabulary-pattern-bpe-v1";  // then its settings, a line of JSON
 constexpr std::string_view kEncodedHeader = "#cyxwiz-vocabulary-hex-v1";
 
 bool ReadLine(std::istream& input, std::string& line) {
@@ -61,9 +66,11 @@ bool Vocabulary::SaveToStream(std::ostream& output) const {
         const bool leading_space = byte_bpe_ && bpe_piece_policy_ == ByteBPEPiecePolicy::LeadingSpaceV2;
         const bool code = byte_bpe_ && bpe_piece_policy_ == ByteBPEPiecePolicy::CodeV3;
         const bool characters = byte_bpe_ && bpe_initial_unit_ == BPEInitialUnit::UnicodeCharacter;
-        output << (characters ? kCharacterBPEHeader :
+        output << (pattern_bpe_ ? kPatternBPEHeader : characters ? kCharacterBPEHeader :
             (byte_bpe_ ? (code ? kBPEV3Header : leading_space ? kBPEV2Header : kBPEHeader) : kEncodedHeader)) << '\n';
-        if (characters) {
+        if (pattern_bpe_) {
+            output << WritePatternSettings(pattern_bpe_->settings) << '\n';
+        } else if (characters) {
             output << PolicyName(bpe_piece_policy_) << '\n';
             output << bpe_alphabet_size_ << '\n';
         } else if (leading_space || code) output << PolicyName(bpe_piece_policy_) << '\n';
@@ -91,17 +98,27 @@ bool Vocabulary::SaveToStream(std::ostream& output) const {
 
 namespace {
 bool ReadArtifact(std::istream& input, std::vector<std::string>& tokens,
-                  std::vector<std::array<int, 3>>& merges, bool& bpe, ByteBPEPiecePolicy& policy, BPEInitialUnit& unit, size_t& alphabet_size) {
+                  std::vector<std::array<int, 3>>& merges, bool& bpe, ByteBPEPiecePolicy& policy, BPEInitialUnit& unit, size_t& alphabet_size,
+                  BPEPatternSettings& settings) {
     // Parse into local storage; failures must not modify the caller's state.
     std::vector<std::string> parsed;
     std::string line;
     if (!ReadLine(input, line)) return false;
     const bool characters = line == kCharacterBPEHeader;
-    bpe = line == kBPEHeader || line == kBPEV2Header || line == kBPEV3Header || characters;
+    const bool patterns = line == kPatternBPEHeader;
+    bpe = line == kBPEHeader || line == kBPEV2Header || line == kBPEV3Header || characters || patterns;
     unit = characters ? BPEInitialUnit::UnicodeCharacter : BPEInitialUnit::Byte;
     alphabet_size = 256;
     policy = ByteBPEPiecePolicy::WhitespaceV1;
-    if (characters) {
+    if (patterns) {
+        policy = ByteBPEPiecePolicy::Patterns;
+        std::string error;
+        if (!ReadLine(input, line)) return false;
+        if (!ReadPatternSettings(line, settings, error)) {
+            spdlog::error("Vocabulary settings: {}", error);
+            return false;
+        }
+    } else if (characters) {
         if (!ReadLine(input, line) || !ParsePolicy(line, policy)) return false;
         if (!ReadLine(input, line)) return false;
         const auto count = std::from_chars(line.data(), line.data() + line.size(), alphabet_size);
@@ -131,7 +148,8 @@ bool ReadArtifact(std::istream& input, std::vector<std::string>& tokens,
                 if (high < 0 || low < 0) return false;
                 token.push_back(static_cast<char>((high << 4) | low));
             }
-            if (!seen.insert(token).second) return false;
+            // An added token may be spelled as an ordinary one, and an id may be unused
+            if (!patterns && !seen.insert(token).second) return false;
             parsed.push_back(std::move(token));
         }
         if (bpe) {
@@ -142,8 +160,22 @@ bool ReadArtifact(std::istream& input, std::vector<std::string>& tokens,
                 merge_count > static_cast<size_t>(std::numeric_limits<int>::max())) return false;
             for (size_t i = 0; i < merge_count; ++i) {
                 if (!ReadLine(input, line)) return false;
-                std::istringstream row(line);
                 std::array<int, 3> merge{};
+                // As this file is written: three numbers, one space between
+                const char* at = line.data();
+                const char* const end = at + line.size();
+                size_t read = 0;
+                for (; read < merge.size(); ++read) {
+                    if (read > 0 && (at == end || *at++ != ' ')) break;
+                    const auto number = std::from_chars(at, end, merge[read]);
+                    if (number.ec != std::errc{}) break;
+                    at = number.ptr;
+                }
+                if (read == merge.size() && at == end) {
+                    merges.push_back(merge);
+                    continue;
+                }
+                std::istringstream row(line);
                 std::string extra;
                 if (!(row >> merge[0] >> merge[1] >> merge[2]) || row >> extra) return false;
                 merges.push_back(merge);
@@ -186,10 +218,38 @@ bool Vocabulary::SaveToFile(const std::string& filepath) const {
     return true;
 }
 
-bool Vocabulary::LoadFromFile(const std::string& filepath) {
+bool IsPublishedTokenizerFile(const std::string& filepath) {
+    std::string extension = std::filesystem::path(filepath).extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
     std::ifstream file(filepath, std::ios::binary);
-    if (!file.is_open() || !LoadFromStream(file)) {
-        spdlog::error("Failed to read vocabulary: {}", filepath);
+    char first = 0;
+    return extension == ".json" && file >> first && first == '{';
+}
+
+bool Vocabulary::LoadFromFile(const std::string& filepath) {
+    std::string error;
+    return LoadFromFile(filepath, error);
+}
+
+bool Vocabulary::LoadFromFile(const std::string& filepath, std::string& error) {
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string{std::istreambuf_iterator<char>(file), {}};
+    };
+    std::ifstream file(filepath, std::ios::binary);
+    bool loaded = false;
+    if (!file.is_open()) {
+        error = "the file cannot be opened";
+    } else if (IsPublishedTokenizerFile(filepath)) {
+        const auto config = std::filesystem::path(filepath).parent_path() / "tokenizer_config.json";
+        loaded = ReadPublishedTokenizer(read(filepath), read(config), *this, error);
+    } else {
+        loaded = LoadFromStream(file);
+        if (!loaded) error = "it is not a vocabulary this version reads, or it is damaged";
+    }
+    if (!loaded) {
+        spdlog::error("Failed to read vocabulary {}: {}", filepath, error);
         return false;
     }
     spdlog::info("Vocabulary loaded: {} words from {}", idx_to_word_.size(), filepath);
@@ -203,7 +263,14 @@ bool Vocabulary::LoadFromStream(std::istream& input) {
     ByteBPEPiecePolicy policy = ByteBPEPiecePolicy::WhitespaceV1;
     BPEInitialUnit unit = BPEInitialUnit::Byte;
     size_t alphabet_size = 256;
-    if (!ReadArtifact(input, words, merges, bpe, policy, unit, alphabet_size)) return false;
+    BPEPatternSettings settings;
+    if (!ReadArtifact(input, words, merges, bpe, policy, unit, alphabet_size, settings)) return false;
+    if (policy == ByteBPEPiecePolicy::Patterns) {
+        std::string error;
+        if (SetPatternBPE(words, merges, settings, error)) return true;
+        spdlog::error("Vocabulary: {}", error);
+        return false;
+    }
     if (bpe) return SetBPE(words, merges, policy, unit, alphabet_size);
     std::unordered_map<std::string, int> indices;
     for (size_t i = 0; i < words.size(); ++i) {
@@ -226,6 +293,7 @@ bool Vocabulary::LoadFromStream(std::istream& input) {
     bpe_piece_policy_ = ByteBPEPiecePolicy::WhitespaceV1;
     bpe_merges_.clear();
     bpe_ranks_.clear();
+    pattern_bpe_.reset();
     idx_to_word_ = std::move(words);
     word_to_idx_ = std::move(indices);
     return true;

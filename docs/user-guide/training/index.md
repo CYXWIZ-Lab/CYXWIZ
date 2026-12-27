@@ -78,6 +78,8 @@ Set up how the model learns:
   train, memory and common problems.
 - [Start from pretrained weights](start-from-pretrained-weights.md):
   PyTorch and safetensors weight files.
+- [Use a published model's tokenizer](use-a-published-tokenizer.md): the
+  same token ids as the downloaded model.
 
 Debug a model:
 

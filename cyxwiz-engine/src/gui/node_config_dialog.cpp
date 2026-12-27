@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <string_view>
 #include <limits>
 #include <set>
 #include <unordered_map>
@@ -508,13 +509,15 @@ bool TokenizerDialog::InspectVocabularyFile() {
         status_is_error_ = true;
         return false;
     }
-    cyxwiz::Vocabulary vocabulary;
-    if (!vocabulary.LoadFromFile(vocab_file_)) {
-        status_message_ = "Could not read valid vocabulary: " + std::string(vocab_file_);
+    std::string reason;
+    const auto vocabulary = SavedVocabulary(
+        cyxwiz::ResolveProjectDataPath(vocab_file_, cyxwiz::ProjectManager::Instance().GetProjectRoot()), reason);
+    if (!vocabulary) {
+        status_message_ = "Could not read valid vocabulary: " + std::string(vocab_file_) + ": " + reason;
         status_is_error_ = true;
         return false;
     }
-    status_message_ = "Vocab file contains " + std::to_string(vocabulary.Size()) + " entries.";
+    status_message_ = "Vocab file contains " + std::to_string(vocabulary->Size()) + " entries.";
     status_is_error_ = false;
     return true;
 }
@@ -590,6 +593,7 @@ struct VocabFacts {
     size_t entries = 0;
     size_t broken = 0;
     bool found = false;
+    bool lines = false;  // a plain word list, a token on every line; else entries is not filled in
 };
 
 VocabFacts ReadVocabFacts(const std::string& path) {
@@ -597,6 +601,14 @@ VocabFacts ReadVocabFacts(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return facts;
     facts.found = true;
+    // Only a plain word list has a token on every line
+    constexpr std::string_view kHeader = "#cyxwiz-vocabulary-";
+    std::string start(kHeader.size(), '\0');
+    in.read(start.data(), static_cast<std::streamsize>(start.size()));
+    facts.lines = start != kHeader && !cyxwiz::IsPublishedTokenizerFile(path);
+    if (!facts.lines) return facts;
+    in.clear();
+    in.seekg(0);
     for (std::string line; std::getline(in, line);) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         ++facts.entries;
@@ -749,6 +761,19 @@ void TokenizerDialog::RenderBpeOptions() {
     ImGui::PopTextWrapPos();
 }
 
+std::shared_ptr<const cyxwiz::Vocabulary> TokenizerDialog::SavedVocabulary(const std::string& path, std::string& error) {
+    std::error_code ec;
+    const auto written = std::filesystem::last_write_time(path, ec);
+    const auto size = std::filesystem::file_size(path, ec);
+    const std::string key = path + '|' + std::to_string(written.time_since_epoch().count()) + '|' + std::to_string(size);
+    if (saved_vocabulary_ && key == saved_vocabulary_key_) return saved_vocabulary_;
+    auto vocabulary = std::make_shared<cyxwiz::Vocabulary>();
+    if (!vocabulary->LoadFromFile(path, error)) return nullptr;
+    saved_vocabulary_ = std::move(vocabulary);
+    saved_vocabulary_key_ = key;
+    return saved_vocabulary_;
+}
+
 void TokenizerDialog::RenderVocabularyCard() {
     const auto& t = cyxwiz::ui::CurrentTokens();
     ImGui::Spacing();
@@ -757,7 +782,11 @@ void TokenizerDialog::RenderVocabularyCard() {
         cyxwiz::ResolveProjectDataPath(vocab_file_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
     if (path != vocab_card_path_) {
         vocab_card_path_ = path;
-        const auto facts = path.empty() ? VocabFacts{} : ReadVocabFacts(path);
+        auto facts = path.empty() ? VocabFacts{} : ReadVocabFacts(path);
+        vocab_card_problem_.clear();
+        if (facts.found && !facts.lines) {
+            if (const auto vocabulary = SavedVocabulary(path, vocab_card_problem_)) facts.entries = vocabulary->Size();
+        }
         vocab_card_found_ = facts.found;
         vocab_card_entries_ = facts.entries;
         vocab_card_broken_ = facts.broken;
@@ -769,7 +798,10 @@ void TokenizerDialog::RenderVocabularyCard() {
         ImGui::SameLine();
         ImGui::TextUnformatted(std::filesystem::path(vocab_file_).filename().string().c_str());
         ImGui::SameLine(0.0f, 16.0f);
-        if (vocab_card_found_) {
+        if (!vocab_card_problem_.empty()) {
+            ImGui::TextColored(t.warning, "cannot be read");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", vocab_card_problem_.c_str());
+        } else if (vocab_card_found_) {
             ImGui::Text("%s", std::to_string(vocab_card_entries_).c_str());
             ImGui::SameLine();
             ImGui::TextColored(t.text_dim, "tokens");
@@ -929,9 +961,10 @@ void TokenizerDialog::RunTryIt() {
         const std::string vocab_file = cyxwiz::ResolveProjectDataPath(
             vocab_file_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         if (!vocab_file.empty() && std::filesystem::exists(vocab_file)) {
-            if (!tokenizer.GetVocabulary().LoadFromFile(vocab_file)) {
-                throw std::runtime_error("Could not load tokenizer vocabulary: " + vocab_file);
-            }
+            std::string reason;
+            const auto vocabulary = SavedVocabulary(vocab_file, reason);
+            if (!vocabulary) throw std::runtime_error("Could not load tokenizer vocabulary: " + vocab_file + ": " + reason);
+            tokenizer.SetVocabulary(*vocabulary);
             tokenizer.ValidateVocabulary();
             if (tokenizer_type_ == 3 && !bpe_initial_unit_.empty()) {
                 const auto actual = tokenizer.GetVocabulary().GetBPEInitialUnit();

@@ -16,6 +16,7 @@
 namespace cyxwiz {
 
 struct SentencePieceTokenizerState;
+struct PatternBPE;
 
 // Tokenizer strategies
 enum class TokenizerType {
@@ -40,10 +41,40 @@ CYXWIZ_API std::string SentencePieceTokenizerUnavailableMessage();
 //    one piece, less its last space when a word follows (that space joins the
 //    word); letters and underscores, digits, and punctuation never share a
 //    piece. Indentation becomes one token, and "assert_eq!(" splits at "!".
-enum class ByteBPEPiecePolicy { WhitespaceV1 = 1, LeadingSpaceV2 = 2, CodeV3 = 3 };
+//  - Patterns: the split patterns stored in the vocabulary (BPEPatternSettings).
+//    For tokenizers made elsewhere; not a fitting policy.
+enum class ByteBPEPiecePolicy { WhitespaceV1 = 1, LeadingSpaceV2 = 2, CodeV3 = 3, Patterns = 4 };
 
 // Starting alphabet for strategy 3 (legacy name ByteBPE). Encoding follows artifact.
 enum class BPEInitialUnit { Byte = 0, UnicodeCharacter = 1 };
+
+// One way a text is cut before the merges.
+struct BPESplitSetting {
+    std::string pattern;                 // a regular expression over Unicode categories
+    std::string behavior = "isolated";   // isolated, removed, contiguous, merged_with_previous, merged_with_next
+    bool invert = false;                 // the pattern matches what lies between the pieces
+    bool operator==(const BPESplitSetting&) const = default;
+};
+
+// A token that is looked for in the text before it is cut, such as "<|im_start|>".
+struct BPEAddedToken {
+    int id = 0;
+    bool special = true;      // Decode leaves it out
+    bool normalized = false;  // looked for after the normalizer, not before
+    bool operator==(const BPEAddedToken&) const = default;
+};
+
+// What a BPE tokenizer made elsewhere does around its merges, as its own file
+// states it. No tokenizer has code of its own: these settings are all there is.
+struct BPEPatternSettings {
+    std::string normalizer = "none";       // none or nfc
+    std::vector<BPESplitSetting> splits;   // each cuts the pieces of the one before
+    std::vector<BPEAddedToken> added_tokens;
+    std::vector<int> start_tokens;         // what SetAddBos puts before a text; empty: bos
+    std::vector<int> end_tokens;           // what SetAddEos puts after a text; empty: eos
+    int pad = -1, unk = -1, bos = -1, eos = -1;  // -1: the tokenizer has none
+    bool operator==(const BPEPatternSettings&) const = default;
+};
 
 // Result of tokenizing a single text
 struct CYXWIZ_API TokenizedText {
@@ -97,6 +128,14 @@ public:
     bool SetBPE(const std::vector<std::string>& words,
                 const std::vector<std::array<int, 3>>& merges, ByteBPEPiecePolicy policy,
                 BPEInitialUnit unit, size_t alphabet_size);
+    // A byte BPE vocabulary with ids in any order and its own settings. A word
+    // is the bytes of its token; an id nobody uses has an empty word. Merge
+    // triples as above. False with the reason; the vocabulary is then unchanged.
+    bool SetPatternBPE(const std::vector<std::string>& words, const std::vector<std::array<int, 3>>& merges,
+                       const BPEPatternSettings& settings, std::string& error);
+    // The settings of a Patterns vocabulary, null for every other one.
+    const BPEPatternSettings* GetBPEPatternSettings() const;
+    const PatternBPE* GetPatternBPE() const { return pattern_bpe_.get(); }
     BPEInitialUnit GetBPEInitialUnit() const { return bpe_initial_unit_; }
     size_t GetBPEAlphabetSize() const { return bpe_alphabet_size_; }
     // Legacy family predicate: true for both starting alphabets of strategy 3.
@@ -109,7 +148,10 @@ public:
     bool SaveToStream(std::ostream& output) const;
     static bool ReadTokens(std::istream& input, std::vector<std::string>& tokens);
     bool SaveToFile(const std::string& filepath) const;
+    // Also reads a published model's tokenizer.json, with the tokenizer_config.json
+    // next to it (IsPublishedTokenizerFile). The second form says what is wrong.
     bool LoadFromFile(const std::string& filepath);
+    bool LoadFromFile(const std::string& filepath, std::string& error);
 
     // Get all words sorted by index
     const std::vector<std::string>& GetWords() const { return idx_to_word_; }
@@ -128,9 +170,19 @@ private:
     size_t bpe_alphabet_size_ = 256;
     ByteBPEPiecePolicy bpe_piece_policy_ = ByteBPEPiecePolicy::WhitespaceV1;
     std::vector<std::array<int, 3>> bpe_merges_;
-    std::map<std::pair<int, int>, std::pair<int, int>> bpe_ranks_;
+    std::map<std::pair<int, int>, std::pair<int, int>> bpe_ranks_;  // empty for Patterns
+    std::shared_ptr<const PatternBPE> pattern_bpe_;
     void AddSpecialTokens();
 };
+
+// Reads the tokenizer of a published model: the text of its tokenizer.json and,
+// for the padding, start and end tokens, of its tokenizer_config.json (may be
+// empty). Byte-level BPE; anything the Engine cannot do the same way is refused
+// by name in `error`, and `vocabulary` is then unchanged.
+CYXWIZ_API bool ReadPublishedTokenizer(const std::string& tokenizer_json, const std::string& tokenizer_config_json,
+                                       Vocabulary& vocabulary, std::string& error);
+// A .json file that holds an object: read as a published tokenizer, never as a word list.
+CYXWIZ_API bool IsPublishedTokenizerFile(const std::string& filepath);
 
 // ============================================================================
 // Tokenizer - text to integer sequences
@@ -199,6 +251,10 @@ public:
     void SetTruncation(bool v) { do_truncation_ = v; }
     void SetAddBos(bool v) { add_bos_ = v; }
     void SetAddEos(bool v) { add_eos_ = v; }
+    // Patterns vocabularies: whether "<|im_end|>" written in a text is that
+    // token (the default) or ordinary characters, as text from a user should be.
+    void SetSpecialTokensInText(bool v) { special_tokens_in_text_ = v; }
+    bool GetSpecialTokensInText() const { return special_tokens_in_text_; }
 
     bool GetLowercase() const { return lowercase_; }
     int GetMaxLength() const { return max_length_; }
@@ -224,6 +280,7 @@ private:
     bool do_truncation_ = true;
     bool add_bos_ = false;
     bool add_eos_ = false;
+    bool special_tokens_in_text_ = true;
 
     std::function<bool()> cancellation_query_;
     void CheckCancelled() const;

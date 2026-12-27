@@ -1,6 +1,7 @@
 #include "cyxmodel_format.h"
 #include "cyxmodel_archive.h"
 #include "../path_text.h"
+#include <cyxwiz/tokenizer.h>
 #include <set>
 #include <limits>
 #include <spdlog/spdlog.h>
@@ -561,6 +562,19 @@ bool CyxModelFormat::Create(
             std::vector<uint8_t> vocab_bytes(
                 (std::istreambuf_iterator<char>(vocab_file)),
                 std::istreambuf_iterator<char>());
+            // A published model's tokenizer.json goes in as the vocabulary read from it
+            if (cyxwiz::IsPublishedTokenizerFile(options.text_tokenizer_vocab_path)) {
+                cyxwiz::Vocabulary vocabulary;
+                std::string reason;
+                std::ostringstream artifact;
+                if (!vocabulary.LoadFromFile(options.text_tokenizer_vocab_path, reason) ||
+                    !vocabulary.SaveToStream(artifact)) {
+                    last_error_ = "Cannot package the tokenizer " + options.text_tokenizer_vocab_path + ": " + reason;
+                    return false;
+                }
+                const std::string text = artifact.str();
+                vocab_bytes.assign(text.begin(), text.end());
+            }
             files["tokenizer/vocab.txt"] = std::move(vocab_bytes);
         }
 
