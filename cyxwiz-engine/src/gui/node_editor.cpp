@@ -4479,6 +4479,27 @@ void NodeEditor::StopRLTraining() {
     if (rl_run_) rl_run_->Stop();
 }
 
+NodeEditor::RLRunState NodeEditor::RLRun() const {
+    RLRunState state;
+    if (!IsRLTrainingActive()) return state;
+    state.active = true;
+    state.paused = rl_run_->Paused();
+    state.waiting = !rl_run_->Waiting().empty();
+    state.comparing = rl_run_->Comparing();
+    const auto* config = rl_run_->Config();
+    state.keeps_checkpoints = config && config->keeping.keep > 0;
+    state.off_policy = config && cyxwiz::IsOffPolicy(config->algorithm);
+    return state;
+}
+
+void NodeEditor::PauseRLTraining() {
+    if (IsRLTrainingActive() && !rl_run_->Comparing()) rl_run_->Pause();
+}
+
+void NodeEditor::ResumeRLTraining() {
+    if (IsRLTrainingActive() && rl_run_->Paused()) rl_run_->Resume();
+}
+
 // The run's updates onto the dashboard, and its end
 void NodeEditor::PollRLTraining() {
     if (!rl_run_ || !rl_dashboard_) return;

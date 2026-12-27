@@ -20,6 +20,7 @@
 #include "../core/graph_run_identity.h"
 #include "../core/live_graph_compile.h"
 #include "../core/rl/rl_training_run.h"
+#include "../core/rl_dashboard_presentation.h"
 #include "../core/rl_graph_compile.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "../core/training_manager.h"
@@ -840,10 +841,16 @@ void NodeEditor::ShowToolbar() {
             if (training_active) training_mgr.StopTraining();
             else StopRLTraining();
         }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(training_active ? "Stop training (the last epoch-end checkpoint stays)"
-                              : rl_comparing  ? "Skip the comparison: the run keeps its last policy"
-                                              : "Stop RL training");
+        if (ImGui::IsItemHovered()) {
+            if (training_active) {
+                ImGui::SetTooltip("Stop training (the last epoch-end checkpoint stays)");
+            } else if (rl_comparing) {
+                ImGui::SetTooltip("Skip the comparison: the run keeps its last policy");
+            } else {  // as the dashboard's Stop says it
+                const RLRunState rl = RLRun();
+                ImGui::SetTooltip("%s", cyxwiz::rl_dashboard::StopHelp(rl.off_policy, rl.keeps_checkpoints).c_str());
+            }
+        }
         if (training_active) {
             // Stop's options (Unreal's Play options): keep a checkpoint where it stops.
             ImGui::SameLine(0.0f, 2.0f);

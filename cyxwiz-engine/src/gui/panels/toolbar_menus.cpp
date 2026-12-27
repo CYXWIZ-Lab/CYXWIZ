@@ -213,6 +213,8 @@ menu::MenuInputs ToolbarPanel::BuildMenuInputs() const {
         in.selected_nodes = s.selected_nodes;
         in.training = s.training;
         in.run_keeps_checkpoints = s.run_keeps_checkpoints;
+        in.rl_run = s.rl_run;
+        in.rl_comparing = s.rl_comparing;
         in.rl_busy = s.rl_busy;
         in.script_open = s.script_open;
         in.script_running = s.script_running;

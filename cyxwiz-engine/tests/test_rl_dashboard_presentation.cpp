@@ -483,6 +483,21 @@ void CheckOffPolicy() {
     Same(BuildHeader(stopped).result, "Stopped at step 2,000, 2,000 of 4,000 steps.", "off-policy: stopped at its step");
 
     Same(UpdatesCsv(reports, true).substr(0, 39), "report,steps,gradient_steps,mean_return", "off-policy: CSV columns");
+
+    // Stop's hover text: a run that writes checkpoints is saved where it stops and can go on
+    Same(StopHelp(false, true),
+         "Stops after the update in progress and saves a resume checkpoint. The policy so far stays to play or save, "
+         "and Train > Resume a run... goes on with the run.",
+         "stop: a PPO run that writes checkpoints");
+    Same(StopHelp(true, true),
+         "Stops after the step in progress and saves a resume checkpoint. The policy so far stays to play or save, "
+         "and Train > Resume a run... goes on with the run.",
+         "stop: a SAC, TD3 or DQN run stops after a step");
+    Same(StopHelp(false, false),
+         "Stops after the update in progress; the policy so far stays to play or save. The run writes no resume "
+         "checkpoints (Keep resume checkpoints is 0 on its learner node), so it cannot go on later.",
+         "stop: a run that writes no checkpoints");
+    Same(StopHelp(true, false).substr(0, 33), "Stops after the step in progress;", "stop: off-policy without checkpoints");
 }
 
 // Where the return comes from (TOFIX257 A3): the walking task's run on screen (2026-12-14): mean

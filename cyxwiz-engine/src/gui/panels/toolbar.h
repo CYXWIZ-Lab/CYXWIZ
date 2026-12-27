@@ -121,6 +121,8 @@ public:
         int selected_nodes = 0;
         menu::TrainingState training = menu::TrainingState::Idle;
         bool run_keeps_checkpoints = false;  // Stop and keep a checkpoint
+        bool rl_run = false;                 // the run in `training` is the canvas's RL run
+        bool rl_comparing = false;           // it has ended and compares its two policies
         std::string rl_busy;                 // an RL run is active on the canvas: why no training may start
         bool script_open = false;
         bool script_running = false;

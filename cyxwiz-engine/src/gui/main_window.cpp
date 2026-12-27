@@ -1467,11 +1467,14 @@ MainWindow::MainWindow()
     });
 
     // Pause Training
-    toolbar_->SetPauseTrainingCallback([]() {
+    // (these act on the canvas's RL run when it is the training in progress)
+    toolbar_->SetPauseTrainingCallback([this]() {
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.IsTrainingActive()) {
             tm.PauseTraining();
             spdlog::info("Paused training");
+        } else if (node_editor_) {
+            node_editor_->PauseRLTraining();
         }
     });
 
@@ -1528,27 +1531,33 @@ MainWindow::MainWindow()
     });
 
     // Resume Training
-    toolbar_->SetResumeTrainingCallback([]() {
+    toolbar_->SetResumeTrainingCallback([this]() {
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.IsTrainingActive() && tm.IsPaused()) {
             tm.ResumeTraining();
             spdlog::info("Resumed training");
+        } else if (!tm.IsTrainingActive() && node_editor_) {
+            node_editor_->ResumeRLTraining();
         }
     });
 
     // Stop Training
-    toolbar_->SetStopTrainingCallback([]() {
+    toolbar_->SetStopTrainingCallback([this]() {
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.IsTrainingActive()) {
             tm.StopTraining();
             spdlog::info("Stopped training");
+        } else if (node_editor_) {
+            node_editor_->StopRLTraining();
         }
     });
 
     // Stop and keep a checkpoint, Resume a run... (TOFIX242 2.6h)
-    toolbar_->SetStopTrainingWithCheckpointCallback([]() {
+    // (an RL run's Stop saves its checkpoint by itself)
+    toolbar_->SetStopTrainingWithCheckpointCallback([this]() {
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.IsTrainingActive()) tm.StopTrainingWithCheckpoint();
+        else if (node_editor_) node_editor_->StopRLTraining();
     });
     toolbar_->SetResumeRunCallback([this]() { OpenResumeRunDialog(); });
 
@@ -2361,7 +2370,19 @@ MainWindow::MainWindow()
                      : !tm.WaitingForGpu().empty() ? cyxwiz::menu::TrainingState::WaitingForGpu
                                                     : cyxwiz::menu::TrainingState::Running;
         s.run_keeps_checkpoints = tm.RunKeepsCheckpoints();
-        if (node_editor_) s.rl_busy = node_editor_->RLTrainingBusyReason();
+        if (node_editor_) {
+            s.rl_busy = node_editor_->RLTrainingBusyReason();
+            // The canvas's RL run is the training in progress when the
+            // TrainingManager has none: the Train menu's entries act on it
+            if (const auto rl = node_editor_->RLRun(); rl.active && !tm.IsTrainingActive()) {
+                s.rl_run = true;
+                s.rl_comparing = rl.comparing;
+                s.run_keeps_checkpoints = rl.keeps_checkpoints;
+                s.training = rl.paused    ? cyxwiz::menu::TrainingState::Paused
+                             : rl.waiting ? cyxwiz::menu::TrainingState::WaitingForGpu
+                                          : cyxwiz::menu::TrainingState::Running;
+            }
+        }
         if (script_editor_) {
             s.script_open = script_editor_->HasEditableScript();
             s.script_running = script_editor_->IsScriptRunning();

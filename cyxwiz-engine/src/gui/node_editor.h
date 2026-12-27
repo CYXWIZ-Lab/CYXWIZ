@@ -1871,6 +1871,20 @@ public:
     // Its Task rules tab, for this Environment node
     void ShowRLTaskRules(int environment_node_id);
     void StopRLTraining();
+    // The canvas's RL run as the Train menu's entries see it, and what Pause
+    // Training and Resume Training do to it (nothing while it compares its
+    // two policies: only Stop ends that)
+    struct RLRunState {
+        bool active = false;
+        bool paused = false;
+        bool waiting = false;            // for its GPU: it has not started, so Stop only
+        bool comparing = false;
+        bool keeps_checkpoints = false;  // its Stop saves a resume checkpoint
+        bool off_policy = false;         // SAC, TD3 or DQN: it stops after a step, PPO after an update
+    };
+    RLRunState RLRun() const;
+    void PauseRLTraining();
+    void ResumeRLTraining();
 
     // The trained RL policy (TOFIX195 S5): play it, save it, load one.
     bool HasRLPolicy() const { return rl_policy_ != nullptr; }

@@ -215,6 +215,33 @@ updates). Playing a policy (Policy Playback) takes the view: Watch progress
 goes Off. The preview stops when the run ends; **Play policy** then plays the
 trained policy.
 
+## Stop a run and go on with it later
+
+A run keeps itself on disk while it trains: a checkpoint every 5 minutes, one
+when you stop it and one at its end. The **Checkpoints** settings of the
+learner node say how often, and how many stay. A run that you stopped, and a
+run that a crash or a power cut ended, goes on from its last checkpoint.
+
+1. While HalfCheetah trains, choose **Stop** on the RL Training Dashboard.
+   Under the run's lines, the header says where the run was saved (*Saved at
+   update 136.*).
+2. Choose **Train > Resume a run...**. The window lists the graph's runs. The
+   stopped run's status is **Exact**: the examples' environments save their
+   copies in the middle of their episodes, so the run goes on as if it had
+   not stopped.
+3. Select the run and choose **Resume**. The header says *Resumed at update
+   137, in the same episodes.*, and the charts go on after the updates the
+   checkpoint holds.
+
+To train a run that ran all its steps further, raise **Total steps** on the
+learner node, then resume it. After the Engine closed while a run trained,
+opening the graph offers the run again. When an earlier update did better
+than the last one, the run plays both policies at its end and keeps the
+better one. All of it is in
+[Checkpoints](rl_training.md#checkpoints-go-on-with-a-run-and-keep-its-best-policy).
+From Python, `examples/python/resume_rl_run.py` stops a run, lists it from
+its folder and trains it to its end.
+
 ## After training: watch, save, reopen
 
 The trained policy stays in the Engine until the next Train.
@@ -307,8 +334,10 @@ mass, and Look ahead: compare its saved policy with the flat-ground one.
   guide); apply the saved normalisation to every observation before the
   exported policy sees it.
 
-**Planned:** exporting an Engine-trained policy straight to ONNX, and
-continuing training from a saved policy.
+**Not offered:** exporting an Engine-trained policy straight to ONNX, and
+starting a new run from a saved policy file. A run that stopped goes on from
+its own checkpoints
+([Stop a run and go on with it later](#stop-a-run-and-go-on-with-it-later)).
 
 ## Using a policy on a real robot
 

@@ -592,4 +592,13 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::sp
     return out;
 }
 
+std::string StopHelp(bool off_policy, bool keeps_checkpoints) {
+    std::string text = off_policy ? "Stops after the step in progress" : "Stops after the update in progress";
+    text += keeps_checkpoints ? " and saves a resume checkpoint. The policy so far stays to play or save, and Train > "
+                                "Resume a run... goes on with the run."
+                              : "; the policy so far stays to play or save. The run writes no resume checkpoints "
+                                "(Keep resume checkpoints is 0 on its learner node), so it cannot go on later.";
+    return text;
+}
+
 }  // namespace cyxwiz::rl_dashboard

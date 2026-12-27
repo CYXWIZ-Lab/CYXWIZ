@@ -542,9 +542,8 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     if (running) {
         buttons.Next(ui::ButtonWidth(stop_label, ui::ButtonSize::Small));
         if (ui::DangerButton(stop_label) && controls_.stop) controls_.stop();
-        ui::Tooltip(run_ && run_->off_policy
-                        ? "Stops after the step in progress; the policy so far stays to play or save."
-                        : "Stops after the update in progress; the policy so far stays to play or save.");
+        // (Save now is offered while the run trains and writes checkpoints)
+        ui::Tooltip(rd::StopHelp(run_ && run_->off_policy, kept.save_now).c_str());
     }
     if (policy) {
         buttons.Next(ui::ButtonWidth(play_label, ui::ButtonSize::Small));

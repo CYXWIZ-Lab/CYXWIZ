@@ -481,6 +481,13 @@ rate and replay buffer instead; an environment that names its reward terms
 adds a column per term, `reward_<name>`) and **Clear all...**, which asks first: the
 run's Play and Save buttons go with it, so save the policy before.
 
+**Stop** saves a checkpoint where the run stops, so that **Train > Resume a
+run...** can go on with it later (not when **Keep resume checkpoints** is 0 on
+the learner node; the button's hover text says which). The graph toolbar's
+**Pause**, **Resume** and **Stop** act on the run too, as do **Pause
+Training**, **Resume Training**, **Stop Training** and **Stop and keep a
+checkpoint** in the **Train** menu.
+
 **Cards.**
 - **Mean return**: of the last 100 episodes, its change over the last 10
   updates, the best so far, the target, and the SB3 reference at this step.
@@ -1058,8 +1065,10 @@ return over the second half of the run, as described above.
 
 ## Not yet
 
-- Exporting the policy to ONNX, and continuing training from a
-  saved policy (its optimizer states are already in the file).
+- Exporting the policy to ONNX, and starting a new run from a saved policy
+  file (its optimizer states are in the file). A run goes on from its own
+  checkpoints: see
+  [Checkpoints](#checkpoints-go-on-with-a-run-and-keep-its-best-policy).
 - Algorithms other than PPO, SAC, TD3 and DQN (DQN's variants, Double and
   dueling DQN and prioritised replay, are not offered);
   learning-rate schedules (RL Zoo's CartPole settings use linear ones, the

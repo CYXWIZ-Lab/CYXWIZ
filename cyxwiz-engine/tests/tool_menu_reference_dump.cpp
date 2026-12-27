@@ -15,7 +15,7 @@
 // gets one marked entry, so the commands that only show beside a list (Clear
 // Recent Projects) appear; the generator writes one line for each such list.
 // The menus are then built again with the lists empty, training paused or
-// running, a PPO run training, signed in, no project, the canvas or the
+// running, an RL run training or comparing its two policies, signed in, no project, the canvas or the
 // Script Editor focused, and a build without ONNX export or KNOWN_ISSUES.md.
 // A command that only one of those inputs shows is added with "only_when";
 // every reason a command is greyed out under any of them is kept in
@@ -277,8 +277,24 @@ std::vector<Variant> Variants() {
         out.push_back(v);
     }
     {
-        Variant v{"ppo_training", "", false, stated};
+        // The canvas's RL run as the window gives it: it is the training in
+        // progress, and it says why nothing else may start. This one keeps no
+        // checkpoints, for that reason's words.
+        Variant v{"rl_training", "", false, stated};
+        v.inputs.training = menu::TrainingState::Running;
+        v.inputs.rl_run = true;
         v.inputs.rl_busy = "A PPO run is training. Stop it first.";
+        out.push_back(v);
+    }
+    {
+        // It has ended and compares its best policy with its last one
+        Variant v{"rl_comparing", "", false, stated};
+        v.inputs.training = menu::TrainingState::Running;
+        v.inputs.rl_run = true;
+        v.inputs.rl_comparing = true;
+        v.inputs.run_keeps_checkpoints = true;
+        v.inputs.rl_busy = "The PPO run is comparing its best policy with its last one. Skip the comparison on the RL "
+                           "Training Dashboard, or wait for it.";
         out.push_back(v);
     }
     {

@@ -396,6 +396,83 @@ int main() {
         both.training = TrainingState::Running;
         Check(Find(BuildMenuModel(both), "train.resume_run")->disabled_reason == "Training is running. Stop it first.",
               "a training run's reason comes first");
+
+        // The canvas's RL run is a training as any other: the same entries
+        // act on it, and it says in its own words why nothing else starts.
+        MenuInputs rl = in;
+        rl.training = TrainingState::Running;
+        rl.rl_run = true;
+        rl.run_keeps_checkpoints = true;
+        rl.rl_busy = "A SAC run is training. Stop it first.";
+        const auto ml = BuildMenuModel(rl);
+        Check(!Find(ml, "train.start")->enabled && Find(ml, "train.start")->disabled_reason == rl.rl_busy &&
+                  !Find(ml, "train.resume_run")->enabled && Find(ml, "train.resume_run")->disabled_reason == rl.rl_busy,
+              "an RL run: nothing else starts, in the run's words");
+        Check(Find(ml, "train.pause")->enabled && Find(ml, "train.stop")->enabled &&
+                  Find(ml, "train.stop_keep_checkpoint")->enabled,
+              "an RL run is paused and stopped from the menu");
+        Check(Find(ml, "train.stop")->hint ==
+                      "Stops the run. It saves a resume checkpoint where it stops; Resume a run continues it." &&
+                  Find(ml, "train.stop_keep_checkpoint")->hint ==
+                      "Stops the run, which saves a resume checkpoint where it stops, as Stop Training does for a "
+                      "reinforcement learning run; Resume a run continues it.",
+              "an RL run's Stop saves a checkpoint, and both entries say so");
+        MenuInputs rl_none = rl;
+        rl_none.run_keeps_checkpoints = false;
+        const auto mn = BuildMenuModel(rl_none);
+        Check(Find(mn, "train.stop")->enabled && Find(mn, "train.stop")->hint == "Stops the run." &&
+                  !Find(mn, "train.stop_keep_checkpoint")->enabled &&
+                  Find(mn, "train.stop_keep_checkpoint")->disabled_reason ==
+                      "This run keeps no resume checkpoints: its learner node's Keep resume checkpoints is 0.",
+              "an RL run that keeps no checkpoints names its learner node");
+        MenuInputs rl_paused = rl;
+        rl_paused.training = TrainingState::Paused;
+        const auto mrp = BuildMenuModel(rl_paused);
+        Check(Find(mrp, "train.resume") != nullptr && Find(mrp, "train.resume")->enabled &&
+                  Find(mrp, "train.pause") == nullptr && Find(mrp, "train.stop")->enabled,
+              "a paused RL run shows Resume");
+        MenuInputs rl_waiting = rl;
+        rl_waiting.training = TrainingState::WaitingForGpu;
+        const auto mrw = BuildMenuModel(rl_waiting);
+        Check(Find(mrw, "train.pause") == nullptr && Find(mrw, "train.resume") == nullptr &&
+                  Find(mrw, "train.stop")->enabled,
+              "an RL run that waits for the GPU can only be stopped");
+        // It has ended and compares its two policies: nothing to pause, Stop skips the comparison
+        MenuInputs comparing = rl;
+        comparing.rl_comparing = true;
+        comparing.rl_busy = "The SAC run is comparing its best policy with its last one. Skip the comparison on the RL "
+                            "Training Dashboard, or wait for it.";
+        const auto mc = BuildMenuModel(comparing);
+        Check(!Find(mc, "train.pause")->enabled &&
+                  Find(mc, "train.pause")->disabled_reason ==
+                      "The run has ended: it compares its best policy with its last one." &&
+                  Find(mc, "train.stop")->enabled &&
+                  Find(mc, "train.stop")->hint == "Skips the comparison: the run keeps its last policy." &&
+                  !Find(mc, "train.stop_keep_checkpoint")->enabled &&
+                  Find(mc, "train.stop_keep_checkpoint")->disabled_reason ==
+                      "The run has ended: Stop Training skips the comparison of its two policies." &&
+                  Find(mc, "train.start")->disabled_reason == comparing.rl_busy,
+              "an RL run that compares its two policies");
+        // The words of a graph's own training run are as they were
+        const auto ms = BuildMenuModel(running);
+        Check(Find(ms, "train.start")->disabled_reason == "Training is already running. Stop it first." &&
+                  Find(ms, "train.stop")->hint == "Stops the run." &&
+                  Find(ms, "train.stop_keep_checkpoint")->disabled_reason ==
+                      "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints is 0." &&
+                  Find(ms, "train.stop_keep_checkpoint")->hint.rfind("Saves a resume checkpoint where the run stops", 0) == 0,
+              "a training run's own words");
+        // What is left of an RL run's flags when nothing trains changes nothing
+        MenuInputs left = in;
+        left.rl_run = true;
+        left.rl_comparing = true;
+        left.run_keeps_checkpoints = true;
+        const auto mi = BuildMenuModel(left);
+        Check(Find(mi, "train.start")->enabled && !Find(mi, "train.stop")->enabled &&
+                  Find(mi, "train.stop")->hint == "Stops the run." &&
+                  Find(mi, "train.pause")->disabled_reason == "No training is running." &&
+                  Find(mi, "train.stop_keep_checkpoint")->disabled_reason == "No training is running." &&
+                  Find(mi, "train.resume_run")->enabled,
+              "no run: the RL flags change nothing");
     }
 
     // Dynamic lists: panels grouped with headers, themes, packs, recent
