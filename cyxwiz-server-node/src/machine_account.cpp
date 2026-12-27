@@ -44,6 +44,9 @@ constexpr const char* kSystem =
     "Linux";
 #endif
 
+// The node may be ending, and Windows gives it 5 seconds when the user signs out
+constexpr auth::Limit kGoodbye = std::chrono::seconds(3);
+
 std::string NewMachineId() {
     std::random_device random;
     char id[32];
@@ -96,10 +99,13 @@ void MachineAccount::Run() {
     }
     lock.unlock();
     std::lock_guard<std::mutex> round(round_mutex_);
-    // A service that does not answer must not hold up the end of the node
+    // The goodbye. A service that does not answer must not hold up the end of the node
     const auto memory = memory_.Get();
-    if (said_online_ && answers_ && !memory.machine_key.empty()) {
-        auth::BeatMachine(node_.AuthApiUrl(), memory.machine_id, memory.machine_key, false);
+    if (!answers_ || memory.machine_key.empty()) return;
+    if (memory.machine_account != cyxwiz::JwtSubject(memory.sign_in)) {
+        Leave(memory);  // now: at another server the next start knows nothing of it
+    } else if (said_online_) {
+        auth::BeatMachine(node_.AuthApiUrl(), memory.machine_id, memory.machine_key, false, kGoodbye);
     }
 }
 
@@ -209,8 +215,12 @@ bool MachineAccount::Register(core::NodeMemory& memory) {
 // Its owner signed out, or another account signed in: the account it was in
 // lists it no more.
 bool MachineAccount::Leave(const core::NodeMemory& memory) {
-    auto answer = auth::RenewByKey(node_.AuthApiUrl(), memory.machine_key);
-    if (answer.Done()) answer = auth::RemoveMachine(node_.AuthApiUrl(), answer.token, answer.machine_id);
+    const auto end = Clock::now() + kGoodbye;
+    auto answer = auth::RenewByKey(node_.AuthApiUrl(), memory.machine_key, kGoodbye);
+    if (answer.Done()) {
+        const auto left = std::chrono::duration_cast<auth::Limit>(end - Clock::now());
+        answer = auth::RemoveMachine(node_.AuthApiUrl(), answer.token, answer.machine_id, std::max(left, auth::Limit(500)));
+    }
     NoteAnswer(answer);
     // Refused, or not found: it is not listed, or this key can change nothing about it
     if (!answer.Done() && !answer.Refused() && !(answer.in_its_words && answer.http_status == 404)) {

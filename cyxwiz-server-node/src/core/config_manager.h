@@ -25,11 +25,9 @@ public:
 
     // `why`: gets what is wrong with a file that cannot be read, which else goes to the log
     static bool LoadConfig(const std::string& path, NodeConfig& config, std::string* why = nullptr);
+    // Writes the settings alone: comments and keys that are no setting are not kept.
+    // The old file stays whole until the new one takes its place.
     bool SaveConfig(const NodeConfig& config, const std::string& path);
-
-    // Sets in `into` what differs between `before` and `after`: a window saves
-    // what its user changed, not everything it showed.
-    static void CopyChanges(const NodeConfig& before, const NodeConfig& after, NodeConfig& into);
 
     // Get default config
     static NodeConfig GetDefaultConfig();

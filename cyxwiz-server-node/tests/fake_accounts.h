@@ -38,7 +38,7 @@ public:
 
     // Nobody answers on its port between the two
     void Close() {
-        held = false;
+        held = silent = false;
         if (!server_) return;
         server_->stop();
         serves_.join();
@@ -97,6 +97,7 @@ public:
     std::atomic<bool> loses_answer{false};  // the next registration, or change of id, counts but breaks its connection
     std::atomic<bool> suspended{false};    // the account
     std::atomic<bool> walled{false};       // something before the service refuses everyone
+    std::atomic<bool> silent{false};       // it takes every question, and no answer comes
 
 private:
     static void Refuse(httplib::Response& response, int status, const std::string& words) {
@@ -134,6 +135,7 @@ private:
     void Answer() {
         server_->set_pre_routing_handler([this](const httplib::Request&, httplib::Response& response) {
             ++calls;
+            while (silent) std::this_thread::sleep_for(std::chrono::milliseconds(5));
             if (!walled) return httplib::Server::HandlerResponse::Unhandled;
             response.status = 403;
             if (calls % 2) {

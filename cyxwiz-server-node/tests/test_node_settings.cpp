@@ -3,6 +3,7 @@
 #include "core/config_manager.h"
 #include "core/grpc_listen.h"
 #include "core/node_log.h"
+#include "core/node_options.h"
 #include "node_data_dir.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -14,6 +15,8 @@
 #include <fstream>
 #include <memory>
 #include <sstream>
+#include <string>
+#include <vector>
 
 using namespace cyxwiz::servernode::core;
 using cyxwiz::servernode::NodeLogFile;
@@ -176,20 +179,68 @@ TEST_CASE("A value that cannot be does not stop the node or a later save", "[set
     CHECK(settings.GetConfig().max_concurrent_jobs == NodeConfig{}.max_concurrent_jobs);
 }
 
-TEST_CASE("A window saves what was changed in it and nothing else", "[settings]") {
-    NodeConfig shown;
-    shown.node_name = "as the window opened";
-    NodeConfig edited = shown;
-    edited.max_concurrent_jobs = 5;
-    edited.deployment_enabled = !shown.deployment_enabled;
+TEST_CASE("A save puts a whole file in the place of the old one", "[settings]") {
+    Folder folder;
+    const auto file = folder.path / "server_config.yaml", old = folder.path / "old.yaml";
+    const std::string text = "node:\n  name: first\n";
+    Write(file.string(), text);
+    fs::create_hard_link(file, old);  // the old file goes on under this name
+    ConfigManager settings;
+    REQUIRE(settings.Load(file.string()));
+    CHECK(settings.Update([](NodeConfig& c) { c.node_name = "second"; }));
+    CHECK(Read(old) == text);  // nobody wrote into it
+    CHECK(Read(file).find("second") != std::string::npos);
+    CHECK_FALSE(fs::exists(folder.path / "server_config.yaml.new"));
+
+    // A link stays one, and the file it leads to has the settings
+    const auto link = folder.path / "link.yaml";
+    std::error_code ec;
+    fs::create_symlink("server_config.yaml", link, ec);
+    if (ec) return;  // Windows lets only some users make one
+    REQUIRE(settings.Load(link.string()));
+    CHECK(settings.Update([](NodeConfig& c) { c.node_name = "third"; }));
+    CHECK(fs::is_symlink(link));
+    CHECK(Read(file).find("third") != std::string::npos);
+}
+
+TEST_CASE("The options of a node decide over its settings", "[settings]") {
+    const auto options = OptionsOf(std::vector<std::string>{"--config=a.yaml", "--server=https://one.example.com",
+                                                            "--server=https://two.example.com", "--http-port=9000"});
+    CHECK(options.server == "https://two.example.com");  // the last one, as the node reads them
+    CHECK(options.http_port == 9000);
+
     NodeConfig file;
-    file.node_name = "changed meanwhile";
-    file.region = "Dubai";
-    ConfigManager::CopyChanges(shown, edited, file);
-    CHECK(file.node_name == "changed meanwhile");
-    CHECK(file.region == "Dubai");
-    CHECK(file.max_concurrent_jobs == 5);
-    CHECK(file.deployment_enabled == edited.deployment_enabled);
+    file.cyxwiz_server = "https://file.example.com";
+    file.node_name = "Desk";
+    const auto runs = WithOptions(file, options);
+    CHECK(runs.central_server == NodeConfig{"", "", "", "https://two.example.com"}.CentralAddress());
+    CHECK(runs.auth_api_url == NodeConfig{"", "", "", "https://two.example.com"}.AuthApiUrl());
+    CHECK(runs.http_api_port == 9000);
+    CHECK(runs.node_name == "Desk");
+    CHECK(WithOptions(file, {}).central_server == file.CentralAddress());
+    file.cyxwiz_server = file.central_server = file.auth_api_url = "";
+    CHECK(WithOptions(file, {}).central_server == NodeConfig{}.central_server);
+    CHECK(WithOptions(file, {}).auth_api_url == NodeConfig{}.auth_api_url);
+    // The central server alone: the accounts stay where the settings say
+    const auto central = OptionsOf(std::vector<std::string>{"--central-server=host:1"});
+    file.auth_api_url = "https://accounts.example.com/api";
+    CHECK(WithOptions(file, central).central_server == "host:1");
+    CHECK(WithOptions(file, central).auth_api_url == "https://accounts.example.com/api");
+
+    // A change that would do nothing says which option it is
+    auto changed = file;
+    CHECK(DecidedByOption(file, changed, options).empty());
+    changed.node_name = "Other";
+    CHECK(DecidedByOption(file, changed, options).empty());
+    changed.auth_api_url = "https://other.example.com/api";
+    CHECK(DecidedByOption(file, changed, options).find("--server=") != std::string::npos);
+    CHECK(DecidedByOption(file, changed, central).empty());
+    changed.cyxwiz_server = "https://other.example.com";
+    CHECK(DecidedByOption(file, changed, central).find("--central-server=") != std::string::npos);
+    CHECK(DecidedByOption(file, changed, {}).empty());
+    changed = file;
+    changed.http_api_port = 1;
+    CHECK(DecidedByOption(file, changed, options).find("--http-port=") != std::string::npos);
 }
 
 TEST_CASE("Settings that cannot be written are not reported as saved", "[settings]") {

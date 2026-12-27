@@ -1,5 +1,5 @@
-// The daemon's own answers to the window, the terminal and the commands, asked
-// through the client they use: how it is doing, its jobs, a stop, a restart.
+// The daemon's own answers to the window, the terminal and the commands: how it is
+// doing, its jobs, a stop, a restart, its settings.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -11,11 +11,14 @@
 #include <functional>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
+#include "core/backend_manager.h"
 #include "core/config_manager.h"
 #include "core/lent_devices.h"
 #include "core/node_jobs.h"
@@ -24,6 +27,7 @@
 #include "core/route_qualification_snapshot.h"
 #include "ipc/daemon_client.h"
 #include "ipc/daemon_service.h"
+#include "ipc/job_messages.h"
 #include "device_check.h"
 #include "job_limits.h"
 #include "machine_account.h"
@@ -37,7 +41,9 @@
 #include <node.grpc.pb.h>
 
 using namespace cyxwiz::servernode;
+namespace wire = cyxwiz::daemon;
 using core::JobPhase;
+using Calls = wire::DaemonService::Stub;
 
 namespace {
 
@@ -69,7 +75,7 @@ void Trains(const std::string& id, int epochs) {
     }
 }
 
-// A daemon without a central server, models or settings, and its client.
+// A daemon without a central server, models or settings, and who asks it.
 struct Daemon {
     core::NodeMemoryFile& memory;
     NodeClient server;  // the central server, as the daemon knows it
@@ -77,11 +83,11 @@ struct Daemon {
     std::vector<std::string> stopped;
     int ended = 0, again = 0;
     ipc::DaemonServiceImpl service;
-    ipc::DaemonClient client;
-    std::unique_ptr<cyxwiz::daemon::DaemonService::Stub> calls;  // what only the commands ask
+    std::string address;
+    std::unique_ptr<Calls> calls;
 
     explicit Daemon(const std::string& central = "127.0.0.1:1", core::NodeMemoryFile& remembers = Nothing(),
-                    core::ConfigManager* settings = nullptr)
+                    core::ConfigManager* settings = nullptr, std::vector<std::string> arguments = {})
         : memory(remembers), server(central, "node"), service("node", [this](const std::string& id) {
               const auto job = core::JobsOfThisNode().Find(id);
               if (!job || core::HasEnded(job->phase)) return false;
@@ -89,48 +95,65 @@ struct Daemon {
               core::JobsOfThisNode().RunEnded(id, JobPhase::Stopped, "CANCELLED", "It was stopped on this node.");
               return true;
           }, [this](bool) { return reserved_until; }, nullptr, &server, remembers, nullptr, settings) {
-        memory.Load(central);
+        memory.Load(central, "");
         server.RememberIn(memory);
+        service.SetStarted({{}, {}, std::move(arguments), {}});
         service.SetEndDaemon([this](bool start_again) { ++(start_again ? again : ended); });
-        std::string address;
         for (int port = 47150; port < 47200; ++port) {
             address = "127.0.0.1:" + std::to_string(port);
             if (service.Start(address)) break;
         }
-        REQUIRE(client.Connect(address));
-        calls = cyxwiz::daemon::DaemonService::NewStub(
-            grpc::CreateChannel(address, grpc::InsecureChannelCredentials()));
+        calls = wire::DaemonService::NewStub(grpc::CreateChannel(address, grpc::InsecureChannelCredentials()));
+    }
+
+    template <typename Request, typename Response>
+    Response Ask(grpc::Status (Calls::*question)(grpc::ClientContext*, const Request&, Response*),
+                 const std::type_identity_t<Request>& request = {}) {
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(60));
+        Response response;
+        const auto status = ((*calls).*question)(&context, request, &response);
+        INFO(status.error_message());
+        REQUIRE(status.ok());
+        return response;
+    }
+    wire::GetStatusResponse Status() { return Ask(&Calls::GetStatus); }
+    bool Connected() { return Status().central_server_status() == wire::CONNECTION_STATUS_CONNECTED; }
+    // Its owner lends it, whatever the server says of that
+    bool TakesPart() {
+        const auto link = Status().central_server_status();
+        return link == wire::CONNECTION_STATUS_CONNECTED || link == wire::CONNECTION_STATUS_CONNECTING ||
+               link == wire::CONNECTION_STATUS_REFUSED;
+    }
+    wire::SetAllocationsResponse Lend(const std::vector<wire::DeviceAllocation>& devices, const std::string& sign_in = "") {
+        wire::SetAllocationsRequest request;
+        for (const auto& device : devices) *request.add_allocations() = device;
+        request.set_jwt_token(sign_in);
+        return Ask(&Calls::SetAllocations, request);
+    }
+    wire::SignInResponse SignIn(const std::string& sign_in) {
+        wire::SignInRequest request;
+        request.set_jwt_token(sign_in);
+        return Ask(&Calls::SignIn, request);
     }
     // Why not; empty: it did
     std::string Pause(bool paused) {
-        grpc::ClientContext context;
-        cyxwiz::daemon::PauseRequest request;
-        cyxwiz::daemon::PauseResponse response;
+        wire::PauseRequest request;
         request.set_paused(paused);
-        REQUIRE(calls->Pause(&context, request, &response).ok());
-        return response.error_message();
+        return Ask(&Calls::Pause, request).error_message();
     }
     std::string CheckDevices(bool stop = false) {
-        grpc::ClientContext context;
-        cyxwiz::daemon::CheckDevicesRequest request;
-        cyxwiz::daemon::CheckDevicesResponse response;
+        wire::CheckDevicesRequest request;
         request.set_stop(stop);
-        REQUIRE(calls->CheckDevices(&context, request, &response).ok());
-        return response.error_message();
+        return Ask(&Calls::CheckDevices, request).error_message();
     }
-    std::string AskServer() {
-        grpc::ClientContext context;
-        cyxwiz::daemon::AskServerResponse response;
-        REQUIRE(calls->AskServer(&context, {}, &response).ok());
-        return response.error_message();
-    }
+    std::string AskServer() { return Ask(&Calls::AskServer).error_message(); }
     static core::NodeMemoryFile& Nothing() {
         static core::NodeMemoryFile none;
-        none.Load("nowhere");
+        none.Load("nowhere", "");
         return none;
     }
     ~Daemon() {
-        client.Disconnect();
         service.Stop();
         core::JobsOfThisNode().NodeStops();  // the list is the process's: the next case starts without a running job
         JobLimits().paused_since = 0;        // and so is this
@@ -224,17 +247,16 @@ bool Within(std::chrono::seconds limit, const std::function<bool()>& done) {
 
 TEST_CASE("The window reads how the node is doing", "[daemon_service]") {
     Daemon daemon;
-    ipc::DaemonStatus status;
-    REQUIRE(daemon.client.GetStatus(status));
-    CHECK(status.node.state == core::NodeState::SignedOut);
-    CHECK(status.node.title == "Signed out");
-    CHECK(status.node.next_step == "Sign in with your CyxWiz account.");
-    CHECK_FALSE(status.connected_to_central);
+    auto status = daemon.Status();
+    CHECK(status.node().state() == wire::NODE_STATE_SIGNED_OUT);
+    CHECK(status.node().title() == "Signed out");
+    CHECK(status.node().next_step() == "Sign in with your CyxWiz account.");
+    CHECK_FALSE(daemon.Connected());
 
     daemon.reserved_until = static_cast<std::int64_t>(std::time(nullptr)) + 3600;
-    REQUIRE(daemon.client.GetStatus(status));
-    CHECK(status.node.state == core::NodeState::Training);
-    CHECK(status.node.text.find("reserved until") != std::string::npos);
+    status = daemon.Status();
+    CHECK(status.node().state() == wire::NODE_STATE_TRAINING);
+    CHECK(status.node().text().find("reserved until") != std::string::npos);
 }
 
 TEST_CASE("The node hears of a reservation before its first job", "[daemon_service]") {
@@ -247,9 +269,8 @@ TEST_CASE("The node hears of a reservation before its first job", "[daemon_servi
         central.reserved_until = central_until;
         daemon.reserved_until = job_until;
         REQUIRE(daemon.server.SendHeartbeat());
-        ipc::DaemonStatus status;
-        REQUIRE(daemon.client.GetStatus(status));
-        return status.node.state == core::NodeState::Training ? status.node.text : std::string();
+        auto status = daemon.Status();
+        return status.node().state() == wire::NODE_STATE_TRAINING ? status.node().text() : std::string();
     };
     const auto at = [&](std::int64_t until) { return "This machine is reserved until " + core::ClockTime(until, now); };
     CHECK(says(now + 3600, 0).find(at(now + 3600)) == 0);
@@ -265,39 +286,35 @@ TEST_CASE("The node hears of a reservation before its first job", "[daemon_servi
 TEST_CASE("A node takes part also while its server is away", "[daemon_service]") {
     Central central;
     Daemon daemon("127.0.0.1:" + std::to_string(central.port));
-    ipc::DaemonStatus status;
-    REQUIRE(daemon.client.GetStatus(status));
-    CHECK_FALSE(status.takes_part);
+    CHECK_FALSE(daemon.TakesPart());
 
     daemon.server.SetAuthToken(Token());
     REQUIRE(daemon.server.TakePart({}));
-    REQUIRE(daemon.client.GetStatus(status));
-    CHECK(status.connected_to_central);
-    CHECK(status.takes_part);
+    CHECK(daemon.Connected());
+    CHECK(daemon.TakesPart());
 
     central.server->Shutdown(std::chrono::system_clock::now());
     CHECK_FALSE(daemon.server.SendHeartbeat());
-    REQUIRE(daemon.client.GetStatus(status));
-    CHECK_FALSE(status.connected_to_central);
-    CHECK(status.takes_part);  // its owner can still take it out
+    CHECK_FALSE(daemon.Connected());
+    CHECK(daemon.TakesPart());  // its owner can still take it out
     daemon.server.Disconnect();
-    REQUIRE(daemon.client.GetStatus(status));
-    CHECK_FALSE(status.takes_part);
+    CHECK_FALSE(daemon.TakesPart());
 }
 
 namespace {
 
 // The card and half its memory, not the processor
-std::vector<ipc::DeviceAllocationInfo> TheCard() {
-    ipc::DeviceAllocationInfo card, processor;
-    card.device_name = "Card";
-    card.vram_total_mb = 8000;
-    card.vram_allocation_mb = 4000;
-    card.priority = ipc::AllocPriority::High;
-    processor.device_type = ipc::AllocDeviceType::Cpu;
-    processor.device_name = "Processor";
-    processor.is_enabled = false;
-    processor.cpu_cores_allocation = 6;
+std::vector<wire::DeviceAllocation> TheCard() {
+    wire::DeviceAllocation card, processor;
+    card.set_device_type(wire::DEVICE_TYPE_GPU);
+    card.set_device_name("Card");
+    card.set_is_enabled(true);
+    card.set_vram_total_mb(8000);
+    card.set_vram_allocated_mb(4000);
+    card.set_priority(wire::ALLOCATION_PRIORITY_HIGH);
+    processor.set_device_type(wire::DEVICE_TYPE_CPU);
+    processor.set_device_name("Processor");
+    processor.set_cores_allocated(6);
     return {card, processor};
 }
 
@@ -316,16 +333,15 @@ TEST_CASE("What the owner lends survives a restart, and so does the node's place
     {
         core::NodeMemoryFile memory(file);
         Daemon daemon(central.Address(), memory);
-        std::vector<ipc::DeviceAllocationInfo> devices;
-        REQUIRE(daemon.client.GetDevices(devices));
-        CHECK(std::none_of(devices.begin(), devices.end(), [](const auto& device) { return device.is_enabled; }));
-        CHECK(daemon.client.SetAllocations(TheCard(), "").message == "Sign in before you lend this machine.");
+        const auto known = daemon.Ask(&Calls::GetDevices).devices();
+        CHECK(std::none_of(known.begin(), known.end(), [](const auto& device) { return device.choice().is_enabled(); }));
+        CHECK(daemon.Lend(TheCard()).error_message() == "Sign in before you lend this machine.");
         CHECK(memory.Get().devices.empty());
-        const auto applied = daemon.client.SetAllocations(TheCard(), token);
-        INFO(applied.message);
-        REQUIRE(applied.success);
-        CHECK(applied.connected_to_central);
-        CHECK(applied.node_id == "node");
+        const auto applied = daemon.Lend(TheCard(), token);
+        INFO(applied.error_message());
+        REQUIRE(applied.success());
+        CHECK(applied.connected_to_central());
+        CHECK(applied.node_id() == "node");
         core::SetLentPaths({});
     }
     REQUIRE(central.registered == 1);
@@ -333,34 +349,34 @@ TEST_CASE("What the owner lends survives a restart, and so does the node's place
 
     core::NodeMemoryFile memory(file);
     Daemon daemon(central.Address(), memory);
-    ipc::DaemonStatus status;
+    wire::GetStatusResponse status;
     daemon.service.GoOn();
     daemon.server.StartHeartbeat(1);
-    CHECK(Within(std::chrono::seconds(10), [&] { return daemon.client.GetStatus(status) && status.connected_to_central; }));
+    CHECK(Within(std::chrono::seconds(10), [&] { return daemon.Connected(); }));
     CHECK(central.registered == 2);
     REQUIRE(core::GetLentPaths());
     CHECK(core::GetLentPaths()->front().type == cyxwiz::DeviceType::OPENCL);
     CHECK(core::GetLentPaths()->front().memory_mb == 4000);
 
-    std::vector<ipc::DeviceAllocationInfo> lent;
-    REQUIRE(daemon.client.GetDevices(lent));
+    const auto lent = daemon.Ask(&Calls::GetDevices).devices();
     REQUIRE(lent.size() == 2);
-    CHECK(lent[0].device_name == "Card");
-    CHECK(lent[0].is_enabled);
-    CHECK(lent[0].vram_allocation_mb == 4000);
-    CHECK(lent[0].priority == ipc::AllocPriority::High);
-    CHECK(lent[1].device_type == ipc::AllocDeviceType::Cpu);
-    CHECK_FALSE(lent[1].is_enabled);
-    CHECK(lent[1].cpu_cores_allocation == 6);
-    CHECK(lent[1].device_name == core::ProcessorName());
-    CHECK(lent[1].cpu_cores_total == core::ProcessorThreads());
+    const auto &card = lent[0].choice(), &processor = lent[1].choice();
+    CHECK(card.device_name() == "Card");
+    CHECK(card.is_enabled());
+    CHECK(card.vram_allocated_mb() == 4000);
+    CHECK(card.priority() == wire::ALLOCATION_PRIORITY_HIGH);
+    CHECK(processor.device_type() == wire::DEVICE_TYPE_CPU);
+    CHECK_FALSE(processor.is_enabled());
+    CHECK(processor.cores_allocated() == 6);
+    CHECK(processor.device_name() == core::ProcessorName());
+    CHECK(processor.cores_total() == core::ProcessorThreads());
 
     // The sign-in is the node's now: the next choice comes without one
-    CHECK(daemon.client.SetAllocations(TheCard(), "").success);
-    CHECK(daemon.client.SignOut());
-    REQUIRE(daemon.client.GetStatus(status));
-    CHECK(status.node.state == core::NodeState::SignedOut);
-    CHECK_FALSE(status.takes_part);
+    CHECK(daemon.Lend(TheCard()).success());
+    CHECK(daemon.Ask(&Calls::SignOut).problem().empty());
+    status = daemon.Status();
+    CHECK(status.node().state() == wire::NODE_STATE_SIGNED_OUT);
+    CHECK_FALSE(daemon.TakesPart());
     CHECK(memory.Get().sign_in.empty());
     CHECK(memory.Get().devices.size() == 2);  // still chosen for the next sign-in
     REQUIRE(memory.Saved(std::chrono::minutes(2)));
@@ -376,13 +392,11 @@ TEST_CASE("Everybody hears the same number of the memory that is lent", "[daemon
     daemon.server.SetAuthToken(Token());
     const auto lend = [&](int memory_mb) {
         auto choice = TheCard();
-        choice[0].vram_total_mb = 9000;
-        choice[0].vram_allocation_mb = memory_mb;
-        REQUIRE(daemon.client.SetAllocations(choice, "").success);
+        choice[0].set_vram_total_mb(9000);
+        choice[0].set_vram_allocated_mb(memory_mb);
+        REQUIRE(daemon.Lend(choice).success());
         CHECK(memory.Get().devices.front().memory_lent_mb == static_cast<std::uint64_t>(memory_mb));
-        grpc::ClientContext context;
-        cyxwiz::daemon::GetDevicesResponse devices;
-        REQUIRE(daemon.calls->GetDevices(&context, cyxwiz::daemon::GetDevicesRequest(), &devices).ok());
+        const auto devices = daemon.Ask(&Calls::GetDevices);
         const auto shown = static_cast<std::int64_t>(devices.devices(0).memory_for_jobs_mb());
         CHECK(core::LentDeviceBytes(cyxwiz::DeviceType::OPENCL, 0) >> 20 == static_cast<std::uint64_t>(shown));
         CHECK(Within(std::chrono::seconds(10), [&] { return central.card_mb == shown; }));
@@ -401,7 +415,7 @@ TEST_CASE("A paused node is offered to nobody, also after a restart", "[daemon_s
         core::NodeMemoryFile memory(file);
         Daemon daemon(central.Address(), memory);
         CHECK(daemon.Pause(true) == "This node is not lent to others, so there is nothing to pause.");
-        REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
+        REQUIRE(daemon.Lend(TheCard(), Token()).success());
         daemon.server.StartHeartbeat(60);  // only a pause itself makes it speak before that
         CHECK(Within(std::chrono::seconds(10), [&] { return central.offered.load(); }));
         CHECK(daemon.Pause(true) == "");
@@ -411,12 +425,11 @@ TEST_CASE("A paused node is offered to nobody, also after a restart", "[daemon_s
         std::this_thread::sleep_for(std::chrono::milliseconds(1100));
         CHECK(daemon.Pause(true) == "");
         CHECK(memory.Get().paused_since == since);  // who came after the first word stays out
-        ipc::DaemonStatus status;
-        REQUIRE(daemon.client.GetStatus(status));
-        CHECK(status.node.state == core::NodeState::Paused);
-        CHECK(status.takes_part);
-        CHECK(status.uptime_seconds >= 1);  // the second above
-        CHECK(status.uptime_seconds < 120);
+        auto status = daemon.Status();
+        CHECK(status.node().state() == wire::NODE_STATE_PAUSED);
+        CHECK(daemon.TakesPart());
+        CHECK(status.uptime_seconds() >= 1);  // the second above
+        CHECK(status.uptime_seconds() < 120);
     }
     core::SetLentPaths({});
     CHECK(JobLimits().paused_since == 0);
@@ -433,7 +446,7 @@ TEST_CASE("A paused node is offered to nobody, also after a restart", "[daemon_s
     CHECK(memory.Get().paused_since == 0);
 
     CHECK(daemon.Pause(true) == "");
-    daemon.client.DisconnectFromCentral();  // taken out: the next time it is lent it is not paused
+    daemon.Ask(&Calls::DisconnectFromCentral);  // taken out: the next time it is lent it is not paused
     CHECK(memory.Get().paused_since == 0);
     CHECK(JobLimits().paused_since == 0);
 }
@@ -442,22 +455,19 @@ TEST_CASE("A machine taken out keeps its choice, unless its last device was swit
     Checked machine(true);
     core::NodeMemoryFile memory;
     Daemon daemon("127.0.0.1:1", memory);
-    REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
+    REQUIRE(daemon.Lend(TheCard(), Token()).success());
     const auto lent = memory.Get().devices;
     REQUIRE(lent.size() == 2);
-    daemon.client.DisconnectFromCentral();
+    daemon.Ask(&Calls::DisconnectFromCentral);
     CHECK(memory.Get().devices == lent);
     CHECK_FALSE(memory.Get().takes_part);
 
-    grpc::ClientContext context;
-    cyxwiz::daemon::DisconnectFromCentralRequest off;
-    cyxwiz::daemon::DisconnectFromCentralResponse response;
+    wire::DisconnectFromCentralRequest off;
     auto* card = off.add_allocations();
-    card->set_device_type(cyxwiz::daemon::DEVICE_TYPE_GPU);
+    card->set_device_type(wire::DEVICE_TYPE_GPU);
     card->set_device_name("Card");
     card->set_vram_allocated_mb(4000);
-    REQUIRE(daemon.calls->DisconnectFromCentral(&context, off, &response).ok());
-    CHECK(response.success());
+    CHECK(daemon.Ask(&Calls::DisconnectFromCentral, off).success());
     REQUIRE(memory.Get().devices.size() == 1);
     CHECK_FALSE(memory.Get().devices[0].lent);  // so the next one lent does not bring it along
     CHECK(memory.Get().devices[0].memory_lent_mb == 4000);
@@ -470,7 +480,7 @@ TEST_CASE("A node that ends says goodbye, so that nobody reserves it", "[daemon_
     Central central;
     core::NodeMemoryFile memory;
     Daemon daemon(central.Address(), memory);
-    REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
+    REQUIRE(daemon.Lend(TheCard(), Token()).success());
     daemon.server.StartHeartbeat(60);
     CHECK(Within(std::chrono::seconds(10), [&] { return central.offered.load(); }));
     daemon.server.StopHeartbeat();
@@ -494,7 +504,7 @@ TEST_CASE("The devices are checked when nobody has the machine", "[daemon_servic
     check.SetSteps({{"-c", "echo Card: 7 of 23 checks&& sleep 60"}});
 #endif
     daemon.service.SetDeviceCheck(check);
-    REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
+    REQUIRE(daemon.Lend(TheCard(), Token()).success());
     daemon.server.StartHeartbeat(60);
     CHECK(Within(std::chrono::seconds(10), [&] { return central.offered.load(); }));
 
@@ -509,11 +519,11 @@ TEST_CASE("The devices are checked when nobody has the machine", "[daemon_servic
 
     CHECK(daemon.CheckDevices() == "");
     CHECK(Within(std::chrono::seconds(10), [&] { return !central.offered; }));
-    ipc::DaemonStatus status;
+    wire::GetStatusResponse status;
     CHECK(Within(std::chrono::seconds(10), [&] {
-        return daemon.client.GetStatus(status) && status.node.text.find("Now: Card: 7 of 23 checks") != std::string::npos;
+        return (status = daemon.Status(), true) && status.node().text().find("Now: Card: 7 of 23 checks") != std::string::npos;
     }));
-    CHECK(status.node.state == core::NodeState::Checking);
+    CHECK(status.node().state() == wire::NODE_STATE_CHECKING);
     CHECK(daemon.CheckDevices(true) == "");
     CHECK(Within(std::chrono::seconds(10), [&] { return !check.Now().running; }));
     CHECK(results == 0);
@@ -525,12 +535,12 @@ TEST_CASE("The threads of the processor that are lent are a limit", "[daemon_ser
     core::NodeMemoryFile memory;
     Daemon daemon("127.0.0.1:1", memory);
     auto lent = TheCard();
-    lent[1].is_enabled = true;
-    lent[1].cpu_cores_allocation = 1;
-    REQUIRE(daemon.client.SetAllocations(lent, Token()).success);
+    lent[1].set_is_enabled(true);
+    lent[1].set_cores_allocated(1);
+    REQUIRE(daemon.Lend(lent, Token()).success());
     CHECK(core::UsedThreads() == 1);
-    lent[1].is_enabled = false;  // the card only: the machine helps it with all it has
-    REQUIRE(daemon.client.SetAllocations(lent, "").success);
+    lent[1].set_is_enabled(false);  // the card only: the machine helps it with all it has
+    REQUIRE(daemon.Lend(lent).success());
     CHECK(core::UsedThreads() == core::ProcessorThreads());
 }
 
@@ -538,7 +548,7 @@ TEST_CASE("Apply says why a device cannot be lent, and what to do", "[daemon_ser
     Checked machine(false);
     core::NodeMemoryFile memory;
     Daemon daemon("127.0.0.1:1", memory);
-    CHECK(daemon.client.SetAllocations(TheCard(), Token()).message ==
+    CHECK(daemon.Lend(TheCard(), Token()).error_message() ==
           "Card has not passed this machine's checks, so no job can train on it. "
           "Check the devices, or do not lend it.");
 }
@@ -547,13 +557,12 @@ TEST_CASE("A node that ends answers, and changes nothing any more", "[daemon_ser
     Checked machine(true);
     core::NodeMemoryFile memory;
     Daemon daemon("127.0.0.1:1", memory);
-    REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
+    REQUIRE(daemon.Lend(TheCard(), Token()).success());
     const auto before = memory.Get();
     daemon.service.NodeEnds();
-    ipc::DaemonStatus status;
-    CHECK(daemon.client.GetStatus(status));
-    CHECK(daemon.client.SetAllocations(TheCard(), Token()).message == "This node is stopping.");
-    CHECK(daemon.client.DisconnectFromCentral().message == "This node is stopping.");
+    daemon.Status();  // it still says how it is doing
+    CHECK(daemon.Lend(TheCard(), Token()).error_message() == "This node is stopping.");
+    CHECK(daemon.Ask(&Calls::DisconnectFromCentral).error_message() == "This node is stopping.");
     CHECK(daemon.Pause(true) == "This node is stopping.");
     CHECK(memory.Get() == before);
 }
@@ -578,12 +587,10 @@ TEST_CASE("The node signs in itself with an email and a password", "[daemon_serv
         Daemon daemon("127.0.0.1:1", memory);
         daemon.server.SetAuthApiUrl("http://127.0.0.1:" + std::to_string(port) + "/api");
         const auto sign_in = [&](const std::string& email, const std::string& password) {
-            grpc::ClientContext context;
-            cyxwiz::daemon::SignInRequest request;
-            cyxwiz::daemon::SignInResponse response;
+            wire::SignInRequest request;
             request.set_email(email);
             request.set_password(password);
-            REQUIRE(daemon.calls->SignIn(&context, request, &response).ok());
+            const auto response = daemon.Ask(&Calls::SignIn, request);
             CHECK(response.success() == response.error_message().empty());
             return response.error_message();
         };
@@ -594,9 +601,8 @@ TEST_CASE("The node signs in itself with an email and a password", "[daemon_serv
         CHECK(memory.Get().sign_in.empty());
         CHECK(sign_in("ada@example.test", "a secret") == "");
         CHECK(memory.Get().sign_in == token);
-        ipc::DaemonStatus status;
-        REQUIRE(daemon.client.GetStatus(status));
-        CHECK(status.node.state == core::NodeState::NotSetUp);
+        auto status = daemon.Status();
+        CHECK(status.node().state() == wire::NODE_STATE_NOT_SET_UP);
         daemon.server.SetAuthApiUrl("http://127.0.0.1:1/api");
         CHECK_FALSE(sign_in("ada@example.test", "a secret").empty());  // the service is away
     }
@@ -627,25 +633,21 @@ TEST_CASE("The window reads whether the account lists the machine", "[daemon_ser
                                std::chrono::milliseconds(50));
         daemon.service.SetMachineAccount(account);
         account.Start();
-        ipc::DaemonStatus status;
-        REQUIRE(daemon.client.GetStatus(status));
-        CHECK_FALSE(status.machine_known);
-        CHECK(status.machine_problem.empty());  // nobody signed in, so nobody was asked
-        grpc::ClientContext context;
-        cyxwiz::daemon::GetStatusResponse whole;
-        REQUIRE(daemon.calls->GetStatus(&context, {}, &whole).ok());
-        CHECK(whole.machine_name() == "Desk");
-        CHECK(whole.accounts_address() == "http://127.0.0.1:" + std::to_string(port) + "/api");
-        REQUIRE(daemon.client.SignIn(Token()));
+        auto status = daemon.Status();
+        CHECK_FALSE(status.machine_known());
+        CHECK(status.machine_problem().empty());  // nobody signed in, so nobody was asked
+        CHECK(status.machine_name() == "Desk");
+        CHECK(status.accounts_address() == "http://127.0.0.1:" + std::to_string(port) + "/api");
+        REQUIRE(daemon.SignIn(Token()).success());
         CHECK(Within(std::chrono::seconds(10), [&] {
-            return daemon.client.GetStatus(status) &&
-                   status.machine_problem == "The CyxWiz service didn't accept it: Too many machines.";
+            return (status = daemon.Status(), true) &&
+                   status.machine_problem() == "The CyxWiz service didn't accept it: Too many machines.";
         }));
-        CHECK_FALSE(status.machine_known);
+        CHECK_FALSE(status.machine_known());
         takes = true;
         CHECK(Within(std::chrono::seconds(10),
-                     [&] { return daemon.client.GetStatus(status) && status.machine_known; }));
-        CHECK(status.machine_problem.empty());
+                     [&] { return (status = daemon.Status(), true) && status.machine_known(); }));
+        CHECK(status.machine_problem().empty());
     }
     accounts.stop();
     serves.join();
@@ -657,18 +659,16 @@ TEST_CASE("A choice made while the server is away counts when it is back", "[dae
     { port = Central().port; }
     core::NodeMemoryFile memory;
     Daemon daemon("127.0.0.1:" + std::to_string(port), memory);
-    const auto applied = daemon.client.SetAllocations(TheCard(), Token());
-    CHECK(applied.success);
-    CHECK_FALSE(applied.connected_to_central);
-    ipc::DaemonStatus status;
-    REQUIRE(daemon.client.GetStatus(status));
-    CHECK(status.takes_part);
+    const auto applied = daemon.Lend(TheCard(), Token());
+    CHECK(applied.success());
+    CHECK_FALSE(applied.connected_to_central());
+    CHECK(daemon.TakesPart());
     CHECK(memory.Get().takes_part);
 
     Central central(port);
     REQUIRE(central.server);
     daemon.server.StartHeartbeat(1);
-    CHECK(Within(std::chrono::seconds(20), [&] { return daemon.client.GetStatus(status) && status.connected_to_central; }));
+    CHECK(Within(std::chrono::seconds(20), [&] { return daemon.Connected(); }));
     CHECK(central.registered == 1);
 }
 
@@ -679,15 +679,13 @@ TEST_CASE("The owner has the server asked at once", "[daemon_service]") {
     core::NodeMemoryFile memory;
     Daemon daemon("127.0.0.1:" + std::to_string(port), memory);
     CHECK(daemon.AskServer() == "This node is not lent to others, so there is nothing to ask the server.");
-    REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
+    REQUIRE(daemon.Lend(TheCard(), Token()).success());
     daemon.server.StartHeartbeat(600);
 
     Central central(port);
     REQUIRE(central.server);
     CHECK(daemon.AskServer() == "");
-    ipc::DaemonStatus status;
-    REQUIRE(daemon.client.GetStatus(status));
-    CHECK(status.connected_to_central);  // as soon as the question is answered, not some rounds later
+    CHECK(daemon.Connected());  // as soon as the question is answered, not some rounds later
     daemon.service.NodeEnds();
     CHECK(daemon.AskServer() == "This node is stopping.");
 }
@@ -698,9 +696,9 @@ TEST_CASE("The server's no reaches the owner", "[daemon_service]") {
     central.refuses = "This node is registered to another account";
     core::NodeMemoryFile memory;
     Daemon daemon(central.Address(), memory);
-    const auto applied = daemon.client.SetAllocations(TheCard(), Token());
-    CHECK_FALSE(applied.success);
-    CHECK(applied.message == "The central server refused this node: This node is registered to another account");
+    const auto applied = daemon.Lend(TheCard(), Token());
+    CHECK_FALSE(applied.success());
+    CHECK(applied.error_message() == "The central server refused this node: This node is registered to another account");
 }
 
 TEST_CASE("A device that no longer passes its check keeps the node from going online", "[daemon_service]") {
@@ -709,7 +707,7 @@ TEST_CASE("A device that no longer passes its check keeps the node from going on
     {
         Checked machine(true);
         Daemon daemon(central.Address(), memory);
-        REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
+        REQUIRE(daemon.Lend(TheCard(), Token()).success());
     }
     {
         Checked machine(false);  // a new driver, say
@@ -719,16 +717,14 @@ TEST_CASE("A device that no longer passes its check keeps the node from going on
         std::this_thread::sleep_for(std::chrono::milliseconds(1200));
         CHECK(central.registered == 1);  // it is not offered with another device instead
         CHECK_FALSE(core::GetLentPaths());
-        ipc::DaemonStatus status;
-        REQUIRE(daemon.client.GetStatus(status));
-        CHECK(status.node.state == core::NodeState::NeedsAttention);
+        auto status = daemon.Status();
+        CHECK(status.node().state() == wire::NODE_STATE_NEEDS_ATTENTION);
         const auto newer = Token();
-        REQUIRE(daemon.client.SignIn(newer));
+        REQUIRE(daemon.SignIn(newer).success());
         CHECK(memory.Get().sign_in == newer);
         CHECK(memory.Get().takes_part);  // its owner never took it out
         CHECK_FALSE(core::LentProblem().empty());  // and no job gets in
-        REQUIRE(daemon.client.GetStatus(status));
-        CHECK(status.takes_part);  // so that the window offers to take it out
+        CHECK(daemon.TakesPart());  // so that the window offers to take it out
     }
     Checked machine(true);  // checked again: it goes on by itself
     Daemon daemon(central.Address(), memory);
@@ -743,18 +739,16 @@ TEST_CASE("What one account lent is not offered for the next one", "[daemon_serv
     {
         Checked machine(true);
         Daemon daemon(central.Address(), memory);
-        REQUIRE(daemon.client.SetAllocations(TheCard(), Token("ada")).success);
+        REQUIRE(daemon.Lend(TheCard(), Token("ada")).success());
     }
     const int ada = central.registered;
     {
         Checked machine(false);
         Daemon daemon(central.Address(), memory);
         daemon.service.GoOn();  // it cannot lend, so ada's node is not in service
-        REQUIRE(daemon.client.SignIn(Token("bob")));
+        REQUIRE(daemon.SignIn(Token("bob")).success());
         CHECK_FALSE(memory.Get().takes_part);
-        ipc::DaemonStatus status;
-        REQUIRE(daemon.client.GetStatus(status));
-        CHECK_FALSE(status.takes_part);
+        CHECK_FALSE(daemon.TakesPart());
     }
     Checked machine(true);
     Daemon daemon(central.Address(), memory);
@@ -773,42 +767,58 @@ TEST_CASE("The window reads the node's jobs", "[daemon_service]") {
 
     // The list is the process's: the other cases' jobs are in it too
     std::vector<core::NodeJob> jobs;
-    const auto list = [&](bool with_ended) {
-        const bool answered = daemon.client.ListJobs(jobs, with_ended);
-        std::erase_if(jobs, [](const core::NodeJob& job) { return job.id.rfind("lists_", 0) != 0; });
-        return answered;
-    };
-    REQUIRE(list(false));
+    const auto ours = [&] { std::erase_if(jobs, [](const core::NodeJob& job) { return job.id.rfind("lists_", 0) != 0; }); };
+    ipc::DaemonClient terminal;  // it asks for those that have not ended
+    REQUIRE(terminal.Connect(daemon.address));
+    REQUIRE(terminal.ListJobs(jobs));
+    ours();
     REQUIRE(jobs.size() == 1);
     CHECK(jobs[0].id == "lists_running");
     CHECK(jobs[0].phase == JobPhase::Training);
     CHECK(jobs[0].losses.size() == 2);
 
-    REQUIRE(list(true));
+    wire::ListJobsRequest all;
+    all.set_include_completed(true);
+    const auto listed = daemon.Ask(&Calls::ListJobs, all);
+    jobs.clear();
+    for (const auto& job : listed.jobs()) jobs.push_back(ipc::ReadJobInfo(job));
+    ours();
     REQUIRE(jobs.size() == 3);
     CHECK(jobs[0].id == "lists_refused");  // the newest first
     CHECK(jobs[0].reason == "This node takes no jobs.");
     CHECK(jobs[2].reason_code == "DATA_ERROR");
     CHECK(jobs[2].losses.empty());  // the list stays small; one job's curve comes with GetJob
 
-    core::NodeJob job;
-    REQUIRE(daemon.client.GetJob("lists_ended", job));
+    wire::GetJobRequest one;
+    one.set_job_id("lists_ended");
+    const auto job = ipc::ReadJobInfo(daemon.Ask(&Calls::GetJob, one).job());
     CHECK(job.name == "graph of lists_ended");
     CHECK(job.reason == "no such column");
     CHECK(job.losses == std::vector<float>{1.0f, 0.5f, 1.0f / 3});
-    CHECK_FALSE(daemon.client.GetJob("nobody", job));
+    one.set_job_id("nobody");
+    grpc::ClientContext context;
+    wire::GetJobResponse none;
+    CHECK_FALSE(daemon.calls->GetJob(&context, one, &none).ok());
 }
 
-TEST_CASE("The window stops a job", "[daemon_service]") {
+TEST_CASE("The terminal reads the node and stops a job", "[daemon_service]") {
     Daemon daemon;
+    ipc::DaemonClient terminal;
+    REQUIRE(terminal.Connect(daemon.address));
+    ipc::DaemonStatus status;
+    REQUIRE(terminal.GetStatus(status));
+    CHECK(status.node_id == "node");
+    CHECK(status.node.state == core::NodeState::SignedOut);
+    CHECK_FALSE(status.connected_to_central);
+
     Trains("stops", 1);
     std::string error;
-    CHECK(daemon.client.CancelJob("stops", error));
+    CHECK(terminal.CancelJob("stops", error));
     CHECK(daemon.stopped == std::vector<std::string>{"stops"});
     CHECK(core::JobsOfThisNode().Find("stops")->phase == JobPhase::Stopped);
-    CHECK_FALSE(daemon.client.CancelJob("stops", error));
+    CHECK_FALSE(terminal.CancelJob("stops", error));
     CHECK(error.find("does not run on this node") != std::string::npos);
-    CHECK_FALSE(daemon.client.CancelJob("nobody", error));
+    CHECK_FALSE(terminal.CancelJob("nobody", error));
     CHECK(daemon.stopped.size() == 1);
 }
 
@@ -820,9 +830,13 @@ TEST_CASE("The window hears each change of a job", "[daemon_service]") {
 
     std::mutex mutex;
     std::vector<core::NodeJob> heard;
-    daemon.client.StartJobUpdatesStream([&](const core::NodeJob& job) {
-        std::lock_guard<std::mutex> lock(mutex);
-        heard.push_back(job);
+    grpc::ClientContext context;
+    const auto stream = daemon.calls->StreamJobUpdates(&context, {});
+    std::thread listens([&] {
+        for (wire::JobUpdate update; stream->Read(&update);) {
+            std::lock_guard<std::mutex> lock(mutex);
+            heard.push_back(ipc::ReadJobInfo(update.job()));
+        }
     });
     const auto last = [&](const std::string& id) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -838,87 +852,148 @@ TEST_CASE("The window hears each change of a job", "[daemon_service]") {
     CHECK(last("before").id.empty());  // what ended before is in the list, not news
 
     const auto start = std::chrono::steady_clock::now();
-    daemon.client.StopJobUpdatesStream();
+    context.TryCancel();
+    listens.join();
     CHECK(std::chrono::steady_clock::now() - start < seconds(3));
     core::JobsOfThisNode().EndedBeforeRun("comes", JobPhase::Stopped, "CANCELLED", "over");
 }
 
 TEST_CASE("The window ends the node, or starts it again", "[daemon_service]") {
     Daemon daemon;
-    std::string error;
-    CHECK(daemon.client.Restart(error));
+    CHECK(daemon.Ask(&Calls::Restart).success());
     CHECK(daemon.again == 1);
     CHECK(daemon.ended == 0);
-    CHECK(daemon.client.Shutdown(true, error));
+    wire::ShutdownRequest end;
+    end.set_graceful(true);
+    CHECK(daemon.Ask(&Calls::Shutdown, end).success());
     CHECK(daemon.ended == 1);
 
-    // An idle client does not hold it up
+    // A connection that asks nothing does not hold it up
     const auto start = std::chrono::steady_clock::now();
     daemon.service.Stop();
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(4));
 }
 
-TEST_CASE("The window changes the node's settings through the node", "[daemon_service][settings]") {
+namespace {
+
+// A daemon with this settings file, and who changes it
+struct Settings {
     TempDir dir;
-    std::filesystem::create_directories(dir.path);
-    const auto file = (dir.path / "server_config.yaml").string();
-    std::ofstream(file) << "network:\n  p2p_address: 127.0.0.1:1234\n";
+    std::string file = (dir.path / "server_config.yaml").string();
     core::ConfigManager settings;
-    REQUIRE(settings.Load(file));
-    Daemon daemon("127.0.0.1:1", Daemon::Nothing(), &settings);
-    const auto now = [&] {
-        grpc::ClientContext context;
-        cyxwiz::daemon::GetConfigResponse config;
-        REQUIRE(daemon.calls->GetConfig(&context, {}, &config).ok());
-        return config;
-    };
-    const auto saved = [&] {
+    std::optional<Daemon> daemon;
+    wire::SetConfigRequest request;  // what it has, until a test says otherwise
+
+    explicit Settings(const std::string& text, const std::vector<std::string>& arguments = {}) {
+        std::filesystem::create_directories(dir.path);
+        std::ofstream(file) << text;
+        REQUIRE(settings.Load(file));
+        Runs(core::WithOptions(settings.GetConfig(), core::OptionsOf(arguments)));
+        daemon.emplace("127.0.0.1:1", Daemon::Nothing(), &settings, arguments);
+        const auto now = Now();
+        request.set_node_name(now.node_name());
+        request.set_central_server_address(now.central_server_address());
+        request.set_max_concurrent_jobs(now.max_concurrent_jobs());
+        request.set_log_level(now.log_level());
+    }
+    ~Settings() { Runs({}); }
+    // What the daemon started with is the process's
+    static void Runs(const core::NodeConfig& config) {
+        core::BackendManager::Instance().Initialize(config);
+        core::BackendManager::Instance().Shutdown();
+    }
+    wire::GetConfigResponse Now() { return daemon->Ask(&Calls::GetConfig); }
+    wire::SetConfigResponse Change() {
+        const auto response = daemon->Ask(&Calls::SetConfig, request);
+        CHECK(response.success() == response.error_message().empty());
+        return response;
+    }
+    core::NodeConfig Saved() const {
         core::NodeConfig config;
         REQUIRE(core::ConfigManager::LoadConfig(file, config));
         return config;
-    };
-    cyxwiz::daemon::SetConfigRequest request;
-    request.set_node_name(now().node_name());
-    request.set_central_server_address(now().central_server_address());
+    }
+};
+
+}  // namespace
+
+TEST_CASE("The window changes the node's settings through the node", "[daemon_service][settings]") {
+    Settings node("network:\n  p2p_address: 127.0.0.1:1234\n");
+    auto& request = node.request;
     request.set_max_concurrent_jobs(3);
-    request.set_log_level("info");
-    const auto change = [&] {
-        grpc::ClientContext context;
-        cyxwiz::daemon::SetConfigResponse response;
-        REQUIRE(daemon.calls->SetConfig(&context, request, &response).ok());
-        CHECK(response.success() == response.error_message().empty());
-        return response;
-    };
-    CHECK_FALSE(now().restart_required());
-    CHECK(change().success());
-    CHECK_FALSE(now().restart_required());  // the number of jobs counts at once
-    CHECK(saved().max_concurrent_jobs == 3);
-    CHECK(saved().p2p_address == "127.0.0.1:1234");  // what the window does not show stays
+    CHECK_FALSE(node.Now().restart_required());
+    CHECK(node.Change().success());
+    CHECK_FALSE(node.Now().restart_required());  // the number of jobs counts at once
+    CHECK(node.Saved().max_concurrent_jobs == 3);
+    CHECK(node.Saved().p2p_address == "127.0.0.1:1234");  // what the window does not show stays
 
     // A server that cannot be never gets into the file
     request.set_cyxwiz_server("10.0.0.1:8000");
-    CHECK(change().error_message().find("can't be used") != std::string::npos);
+    CHECK(node.Change().error_message().find("can't be used") != std::string::npos);
     request.set_cyxwiz_server("https://cloud.example.com");
-    request.set_server_ca_file((dir.path / "no.crt").string());
-    CHECK(change().error_message().find("The certificate authority cannot be used: ") == 0);
-    std::ofstream(dir.path / "no.crt") << "no certificate";
-    CHECK(change().error_message().find("holds no PEM certificate") != std::string::npos);
+    request.set_server_ca_file((node.dir.path / "no.crt").string());
+    CHECK(node.Change().error_message().find("The certificate authority cannot be used: ") == 0);
+    std::ofstream(node.dir.path / "no.crt") << "no certificate";
+    CHECK(node.Change().error_message().find("holds no PEM certificate") != std::string::npos);
     request.clear_server_ca_file();
     request.set_http_api_port(70000);
-    CHECK(change().error_message() == "A port is a number from 1 to 65535");
-    CHECK(saved().cyxwiz_server.empty());
+    CHECK(node.Change().error_message() == "A port is a number from 1 to 65535");
+    CHECK(node.Saved().cyxwiz_server.empty());
 
     request.set_http_api_port(8181);
-    CHECK(change().restart_required());
-    CHECK(saved().cyxwiz_server == "https://cloud.example.com");
-    CHECK(now().cyxwiz_server() == "https://cloud.example.com");
-    CHECK(now().http_api_port() == 8181);
-    CHECK(now().restart_required());  // also for a window that opens later
+    CHECK(node.Change().restart_required());
+    CHECK(node.Saved().cyxwiz_server == "https://cloud.example.com");
+    CHECK(node.Now().cyxwiz_server() == "https://cloud.example.com");
+    CHECK(node.Now().http_api_port() == 8181);
+    CHECK(node.Now().restart_required());  // also for a window that opens later
 
     // A program from before these settings leaves them as they are
     request.clear_cyxwiz_server();
     request.clear_http_api_port();
-    CHECK(change().success());
-    CHECK(saved().cyxwiz_server == "https://cloud.example.com");
-    CHECK(saved().http_api_port == 8181);
+    CHECK(node.Change().success());
+    CHECK(node.Saved().cyxwiz_server == "https://cloud.example.com");
+    CHECK(node.Saved().http_api_port == 8181);
+}
+
+TEST_CASE("The accounts service is judged like the server: the sign-in goes there", "[daemon_service][settings]") {
+    Settings node("network:\n  auth_api_url: http://127.0.0.1:3002/api\n");
+    for (const char* address : {"accounts.example.com/api", "ftp://accounts.example.com/api", "file:///C:/accounts",
+                                "http://203.0.113.7/api", "https://"}) {
+        INFO(address);
+        node.request.set_auth_api_url(address);
+        CHECK_FALSE(node.Change().success());
+        CHECK(node.Saved().auth_api_url == "http://127.0.0.1:3002/api");
+    }
+    node.request.set_auth_api_url("https://accounts.example.com/api");
+    CHECK(node.Change().restart_required());
+    CHECK(node.Saved().auth_api_url == "https://accounts.example.com/api");
+}
+
+TEST_CASE("A server that an option decides is not changed in the settings", "[daemon_service][settings]") {
+    const std::string file = "network:\n  cyxwiz_server: https://one.example.com\n";
+    Settings node(file, {"--config=x", "--server=https://two.example.com", "--http-port=9000"});
+    CHECK_FALSE(node.Now().restart_required());  // another one in the file does nothing, now and later
+
+    node.request.set_cyxwiz_server("https://three.example.com");
+    auto answer = node.Change();
+    CHECK_FALSE(answer.success());
+    CHECK(answer.error_message().find("This node was started with --server=, and that decides its server.") == 0);
+    CHECK(node.Saved().cyxwiz_server == "https://one.example.com");
+    node.request.clear_cyxwiz_server();
+    node.request.set_auth_api_url("https://three.example.com/api");
+    CHECK_FALSE(node.Change().success());
+    node.request.clear_auth_api_url();
+    node.request.set_http_api_port(9001);
+    CHECK(node.Change().error_message().find("--http-port=") != std::string::npos);
+
+    // The rest counts as ever
+    node.request.clear_http_api_port();
+    node.request.set_max_concurrent_jobs(5);
+    answer = node.Change();
+    CHECK(answer.success());
+    CHECK_FALSE(answer.restart_required());
+    node.request.set_node_name("Workshop");
+    CHECK(node.Change().restart_required());
+    CHECK(node.Saved().max_concurrent_jobs == 5);
+    CHECK(node.Saved().cyxwiz_server == "https://one.example.com");
 }

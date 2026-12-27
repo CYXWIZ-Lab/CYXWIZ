@@ -30,9 +30,19 @@ struct TempDir {
 
 constexpr std::chrono::seconds kLong{120};  // a busy disk
 
+constexpr const char* kAccounts = "https://one.example/api";
+
+NodeMemory Anew() {
+    NodeMemory memory;
+    memory.server = "https://one.example";
+    memory.accounts = kAccounts;
+    return memory;
+}
+
 NodeMemory Lending(const std::string& server) {
     NodeMemory memory;
     memory.server = server;
+    memory.accounts = kAccounts;
     memory.node_id = "node-1";
     memory.sign_in = "a token";
     memory.takes_part = true;
@@ -51,12 +61,12 @@ TEST_CASE("The node remembers over a restart", "[node_memory]") {
     const auto path = dir.path / "server-node" / "node.json";  // the folder is made
     {
         NodeMemoryFile file(path);
-        CHECK(file.Load("https://one.example") == NodeMemory{"https://one.example", {}, {}, false, {}});
+        CHECK(file.Load("https://one.example", kAccounts) == Anew());
         CHECK_FALSE(fs::exists(path));  // nothing to remember yet
         file.Change([](NodeMemory& memory) { memory = Lending("https://one.example"); });
     }  // written when the node ends, at the latest
     NodeMemoryFile file(path);
-    CHECK(file.Load("https://one.example") == Lending("https://one.example"));
+    CHECK(file.Load("https://one.example", kAccounts) == Lending("https://one.example"));
     CHECK(file.Get() == Lending("https://one.example"));
     CHECK_FALSE(fs::exists(dir.path / "server-node" / "node.json.new"));
 #ifndef _WIN32
@@ -69,7 +79,7 @@ TEST_CASE("Another server gets a new node with the same choice of devices", "[no
     const auto path = dir.path / "node.json";
     NodeMemoryFile(path).Change([](NodeMemory& memory) { memory = Lending("https://one.example"); });
     NodeMemoryFile file(path);
-    const auto memory = file.Load("https://two.example");
+    const auto memory = file.Load("https://two.example", kAccounts);
     CHECK(memory.server == "https://two.example");
     CHECK(memory.node_id.empty());
     CHECK(memory.sign_in.empty());
@@ -93,7 +103,18 @@ TEST_CASE("Another server gets a new node with the same choice of devices", "[no
     CHECK(text().find("Graphics card") != std::string::npos);
 }
 
-TEST_CASE("A file of the version before the machine's key still counts", "[node_memory]") {
+TEST_CASE("What one accounts service gave goes to no other one", "[node_memory]") {
+    TempDir dir;
+    const auto path = dir.path / "node.json";
+    NodeMemoryFile(path).Change([](NodeMemory& memory) { memory = Lending("https://one.example"); });
+    CHECK(NodeMemoryFile(path).Load("https://one.example", kAccounts) == Lending("https://one.example"));
+    auto expected = Anew();
+    expected.accounts = "https://two.example/api";
+    expected.devices = Lending("").devices;
+    CHECK(NodeMemoryFile(path).Load("https://one.example", "https://two.example/api") == expected);
+}
+
+TEST_CASE("A file of the version before the machine's key and the accounts service still counts", "[node_memory]") {
     TempDir dir;
     fs::create_directories(dir.path);
     const auto path = dir.path / "node.json";
@@ -112,7 +133,15 @@ TEST_CASE("A file of the version before the machine's key still counts", "[node_
 })";
     auto expected = Lending("https://one.example");
     expected.machine_id = expected.machine_key = expected.machine_account = expected.signed_out = "";
-    CHECK(NodeMemoryFile(path).Load("https://one.example") == expected);
+    {
+        NodeMemoryFile file(path);
+        CHECK(file.Load("https://one.example", kAccounts) == expected);  // its owner stays signed in
+        file.Save();
+        REQUIRE(file.Saved(kLong));
+    }
+    // From then on it belongs to the service it was signed in at
+    CHECK(NodeMemoryFile(path).Load("https://one.example", kAccounts) == expected);
+    CHECK(NodeMemoryFile(path).Load("https://one.example", "https://two.example/api").sign_in.empty());
 }
 
 TEST_CASE("The file is written when something changed, and only then", "[node_memory]") {
@@ -136,10 +165,10 @@ TEST_CASE("A broken file starts the node anew instead of stopping it", "[node_me
         INFO(text);
         std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
         NodeMemoryFile file(path);
-        CHECK(file.Load("https://one.example") == NodeMemory{"https://one.example", {}, {}, false, {}});
+        CHECK(file.Load("https://one.example", kAccounts) == Anew());
         file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; });
         REQUIRE(file.Saved(kLong));
-        CHECK(NodeMemoryFile(path).Load("https://one.example").sign_in == "a token");
+        CHECK(NodeMemoryFile(path).Load("https://one.example", kAccounts).sign_in == "a token");
     }
 }
 
@@ -148,7 +177,7 @@ TEST_CASE("A node without a place for its file still works", "[node_memory]") {
     fs::create_directories(dir.path);
     std::ofstream(dir.path / "taken") << "a file, not a folder";
     NodeMemoryFile file(dir.path / "taken" / "node.json");
-    file.Load("https://one.example");
+    file.Load("https://one.example", kAccounts);
     file.Change([](NodeMemory& memory) { memory.sign_in = "a token"; });
     CHECK_FALSE(file.Saved(std::chrono::milliseconds(300)));
     CHECK(file.Get().sign_in == "a token");
@@ -166,7 +195,7 @@ TEST_CASE("A device name that is no UTF-8 does not keep the rest from being save
         memory = Lending("https://one.example");
         memory.devices[0].name = "Card \xae";
     });
-    CHECK(NodeMemoryFile(path).Load("https://one.example").sign_in == "a token");
+    CHECK(NodeMemoryFile(path).Load("https://one.example", kAccounts).sign_in == "a token");
 }
 
 TEST_CASE("A disk that stands still holds up nobody, and gets the newest state only", "[node_memory]") {
@@ -222,14 +251,14 @@ TEST_CASE("Two threads change different things and both stay", "[node_memory]") 
     TempDir dir;
     const auto path = dir.path / "node.json";
     NodeMemoryFile file(path);
-    file.Load("https://one.example");
+    file.Load("https://one.example", kAccounts);
     std::thread signs([&] {
         for (int i = 0; i < 40; ++i) file.Change([&](NodeMemory& memory) { memory.sign_in = "token " + std::to_string(i); });
     });
     for (int i = 0; i < 40; ++i) file.Change([&](NodeMemory& memory) { memory.node_id = "node " + std::to_string(i); });
     signs.join();
     REQUIRE(file.Saved(kLong));
-    const auto memory = NodeMemoryFile(path).Load("https://one.example");
+    const auto memory = NodeMemoryFile(path).Load("https://one.example", kAccounts);
     CHECK(memory.sign_in == "token 39");
     CHECK(memory.node_id == "node 39");
 }

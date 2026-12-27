@@ -779,7 +779,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_cloud_dataset_fetcher` | A node pulls a dataset file from CyxCloud. | yes |
 | `test_cyxwiz_loader_extension` | A model with an extension node (a user's C++ plugin or Python node) runs the extension's own code, which the Server Node does not have. | no |
 | `test_daemon_client_reconnect` | The GUI's daemon client finds its daemon again after the daemon restarts, and finds a daemon that starts after the GUI. | yes |
-| `test_daemon_service` | The daemon's own answers to the window, the terminal and the commands, asked through the client they use. | yes |
+| `test_daemon_service` | The daemon's own answers to the window, the terminal and the commands: how it is doing, its jobs, a stop, a restart, its settings. | yes |
 | `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
 | `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 35 more | yes |

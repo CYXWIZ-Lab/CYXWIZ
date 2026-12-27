@@ -29,4 +29,8 @@ inline std::string WriteSecretFileToDisk(const std::filesystem::path& path, cons
     return WriteSecretFile(path, text, true);
 }
 
+// The same for a file that is no secret: whoever could read and change it still
+// can, and when `path` is a link, the file it leads to is written.
+std::string RewriteFile(std::filesystem::path path, const std::string& text);
+
 }  // namespace cyxwiz::servernode::core

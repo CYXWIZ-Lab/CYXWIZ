@@ -52,6 +52,7 @@ set(SHARED_CORE_SOURCES
     src/core/backend_manager.cpp
     src/core/config_manager.cpp
     src/core/metrics_collector.cpp
+    src/core/node_options.cpp
     src/auth/account_service.cpp
 )
 
@@ -94,6 +95,7 @@ set(NODE_COMMAND_SOURCES
     src/core/node_jobs.cpp
     src/core/node_status.cpp
     src/core/node_words.cpp
+    src/core/secret_file.cpp
     src/core/start_by_hand.cpp
     src/core/start_with_computer.cpp
     src/ipc/job_messages.cpp
@@ -767,7 +769,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_test(NAME test_grpc_listen COMMAND test_grpc_listen)
 
     # Services that check no caller answer this machine only, unless told otherwise
-    add_executable(test_node_open_ports tests/test_node_open_ports.cpp src/core/config_manager.cpp)
+    add_executable(test_node_open_ports tests/test_node_open_ports.cpp src/core/config_manager.cpp src/core/secret_file.cpp)
     target_include_directories(test_node_open_ports PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(test_node_open_ports PRIVATE
         CYXWIZ_NODE_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/config")
@@ -777,7 +779,8 @@ if(CYXWIZ_BUILD_TESTS)
     add_test(NAME test_node_open_ports COMMAND test_node_open_ports)
 
     # Every setting of the node's file does what it says, and so does its log
-    add_executable(test_node_settings tests/test_node_settings.cpp src/core/config_manager.cpp src/core/node_log.cpp)
+    add_executable(test_node_settings tests/test_node_settings.cpp src/core/config_manager.cpp src/core/node_log.cpp
+        src/core/node_options.cpp src/core/secret_file.cpp)
     target_include_directories(test_node_settings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(test_node_settings PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
     target_link_libraries(test_node_settings PRIVATE cyxwiz-backend cyxwiz-protocol yaml-cpp::yaml-cpp spdlog::spdlog

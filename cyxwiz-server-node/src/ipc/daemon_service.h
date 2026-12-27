@@ -1,6 +1,7 @@
 // daemon_service.h - gRPC service for daemon management (IPC)
 #pragma once
 
+#include "core/node_options.h"
 #include "core/node_status.h"
 #include "core/start_with_computer.h"
 
@@ -56,7 +57,10 @@ public:
 
     void SetEndDaemon(EndDaemon end);
     // Before Start: for a start with the computer, which repeats it
-    void SetStarted(core::NodeStart start) { start_ = std::move(start); }
+    void SetStarted(core::NodeStart start) {
+        start_ = std::move(start);
+        options_ = core::OptionsOf(start_.arguments);
+    }
     // Before Start. Without one the devices cannot be checked from here.
     void SetDeviceCheck(DeviceCheck& check) { device_check_ = &check; }
     // Before Start: whether the owner's account lists this machine
@@ -195,6 +199,7 @@ private:
     core::MetricsCollector* metrics_;
     core::ConfigManager* config_;
     core::NodeStart start_;
+    core::NodeOptions options_;  // of these, those that decide over the settings
     mutable std::atomic<std::int64_t> not_free_until_{0};  // seconds since 1970; the main loop asks every few seconds
     DeviceCheck* device_check_ = nullptr;
     MachineAccount* machine_account_ = nullptr;

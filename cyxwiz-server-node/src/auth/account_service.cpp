@@ -14,7 +14,7 @@ namespace {
 httplib::Headers Bearer(const std::string& token) { return {{"Authorization", "Bearer " + token}}; }
 
 ServiceAnswer Call(const char* method, const std::string& api_base_url, const std::string& path,
-                   const httplib::Headers& headers, const nlohmann::json& body = nlohmann::json::object()) {
+                   const httplib::Headers& headers, const nlohmann::json& body = nlohmann::json::object(), Limit limit = {}) {
     // Split "http://host:port/base" into the server and the path prefix.
     std::string rest = api_base_url;
     const auto scheme_end = rest.find("://");
@@ -32,7 +32,12 @@ ServiceAnswer Call(const char* method, const std::string& api_base_url, const st
         // The heartbeat waits for the renewal, and the central server gives a node 30 seconds
         client.set_connection_timeout(5);
         client.set_read_timeout(10);
+        if (limit > Limit::zero()) {
+            client.set_connection_timeout(limit);
+            client.set_max_timeout(limit);
+        }
         httplib::Request request;
+        request.start_time_ = std::chrono::steady_clock::now();  // the limit counts from it, and send() does not set it
         request.method = method;
         request.path = base_path + path;
         request.headers = headers;
@@ -96,8 +101,9 @@ ServiceAnswer RenewByToken(const std::string& api_base_url, const std::string& t
     return With({&ServiceAnswer::token}, Call("POST", api_base_url, "/auth/refresh", Bearer(token)));
 }
 
-ServiceAnswer RenewByKey(const std::string& api_base_url, const std::string& machine_key) {
-    return With({&ServiceAnswer::token}, Call("POST", api_base_url, "/machines/token", {}, {{"api_key", machine_key}}));
+ServiceAnswer RenewByKey(const std::string& api_base_url, const std::string& machine_key, Limit limit) {
+    return With({&ServiceAnswer::token},
+                Call("POST", api_base_url, "/machines/token", {}, {{"api_key", machine_key}}, limit));
 }
 
 ServiceAnswer RegisterMachine(const std::string& api_base_url, const std::string& token, const std::string& machine_id,
@@ -122,13 +128,14 @@ ServiceAnswer RenameMachine(const std::string& api_base_url, const std::string& 
 }
 
 ServiceAnswer BeatMachine(const std::string& api_base_url, const std::string& machine_id,
-                          const std::string& machine_key, bool online) {
+                          const std::string& machine_key, bool online, Limit limit) {
     return Call("POST", api_base_url, "/machines/" + machine_id + "/heartbeat", {},
-                {{"api_key", machine_key}, {"is_online", online}, {"version", cyxwiz::GetVersionString()}});
+                {{"api_key", machine_key}, {"is_online", online}, {"version", cyxwiz::GetVersionString()}}, limit);
 }
 
-ServiceAnswer RemoveMachine(const std::string& api_base_url, const std::string& token, const std::string& machine_id) {
-    return Call("DELETE", api_base_url, "/machines/" + machine_id, Bearer(token));
+ServiceAnswer RemoveMachine(const std::string& api_base_url, const std::string& token, const std::string& machine_id,
+                            Limit limit) {
+    return Call("DELETE", api_base_url, "/machines/" + machine_id, Bearer(token), nlohmann::json::object(), limit);
 }
 
 ServiceAnswer AskForCode(const std::string& api_base_url, const std::string& machine_id, const nlohmann::json& machine) {

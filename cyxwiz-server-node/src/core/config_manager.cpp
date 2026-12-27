@@ -1,9 +1,9 @@
 // config_manager.cpp - YAML configuration implementation
 #include "core/config_manager.h"
 #include "core/log_level.h"
+#include "core/secret_file.h"
 #include "common/server_address.h"
 #include <yaml-cpp/yaml.h>
-#include <fstream>
 #include <filesystem>
 #include <set>
 #include <type_traits>
@@ -15,31 +15,31 @@ namespace {
 
 // Every key of server_config.yaml, once: what is read is what is saved, and a key
 // that is not here does nothing, which the log then says. `visit` gets the
-// section, the key and the setting of each of `c`, section by section.
-template <class Visit, class... Config>
-void ForEachSetting(Visit&& visit, Config&... c) {
-    visit("node", "name", c.node_name...);
-    visit("node", "region", c.region...);
+// section, the key and the setting, section by section.
+template <class Visit, class Config>
+void ForEachSetting(Visit&& visit, Config& c) {
+    visit("node", "name", c.node_name);
+    visit("node", "region", c.region);
 
-    visit("network", "cyxwiz_server", c.cyxwiz_server...);
-    visit("network", "server_ca_file", c.server_ca_file...);
-    visit("network", "central_server", c.central_server...);
-    visit("network", "auth_api_url", c.auth_api_url...);
-    visit("network", "ipc_address", c.ipc_address...);
-    visit("network", "p2p_address", c.p2p_address...);
-    visit("network", "deployment_address", c.deployment_address...);
-    visit("network", "inference_address", c.inference_address...);
-    visit("network", "http_api_address", c.http_api_address...);
-    visit("network", "http_api_port", c.http_api_port...);
-    visit("network", "p2p_secret_file", c.p2p_secret_file...);
+    visit("network", "cyxwiz_server", c.cyxwiz_server);
+    visit("network", "server_ca_file", c.server_ca_file);
+    visit("network", "central_server", c.central_server);
+    visit("network", "auth_api_url", c.auth_api_url);
+    visit("network", "ipc_address", c.ipc_address);
+    visit("network", "p2p_address", c.p2p_address);
+    visit("network", "deployment_address", c.deployment_address);
+    visit("network", "inference_address", c.inference_address);
+    visit("network", "http_api_address", c.http_api_address);
+    visit("network", "http_api_port", c.http_api_port);
+    visit("network", "p2p_secret_file", c.p2p_secret_file);
 
-    visit("training", "enabled", c.training_enabled...);
-    visit("training", "max_concurrent_jobs", c.max_concurrent_jobs...);
+    visit("training", "enabled", c.training_enabled);
+    visit("training", "max_concurrent_jobs", c.max_concurrent_jobs);
 
-    visit("deployment", "enabled", c.deployment_enabled...);
+    visit("deployment", "enabled", c.deployment_enabled);
 
-    visit("logging", "level", c.log_level...);
-    visit("logging", "file", c.log_file...);
+    visit("logging", "level", c.log_level);
+    visit("logging", "file", c.log_file);
 }
 
 // Says which keys of the file do nothing: a misspelt one, or one of an older version.
@@ -162,16 +162,9 @@ bool ConfigManager::Read(const std::string& path, NodeConfig& config, bool first
 
 bool ConfigManager::SaveConfig(const NodeConfig& config, const std::string& path) {
     try {
-        // Create parent directories if needed
-        std::filesystem::path file_path(path);
-        if (file_path.has_parent_path()) {
-            std::filesystem::create_directories(file_path.parent_path());
-        }
-
         YAML::Emitter out;
         out << YAML::BeginMap;
         std::string open;
-        NodeConfig saved = config;
         ForEachSetting([&](const char* section, const char* key, const auto& setting) {
             if (open != section) {
                 if (!open.empty()) out << YAML::EndMap;
@@ -179,14 +172,11 @@ bool ConfigManager::SaveConfig(const NodeConfig& config, const std::string& path
                 open = section;
             }
             out << YAML::Key << key << YAML::Value << setting;
-        }, saved);
+        }, config);
         out << YAML::EndMap << YAML::EndMap;
 
-        std::ofstream file(path);
-        file << out.c_str() << '\n';
-        file.close();
-        if (!file) {
-            spdlog::error("Failed to save config: {} could not be written", path);
+        if (const auto error = RewriteFile(path, std::string(out.c_str()) + '\n'); !error.empty()) {
+            spdlog::error("Failed to save config: {} could not be written: {}", path, error);
             return false;
         }
 
@@ -197,12 +187,6 @@ bool ConfigManager::SaveConfig(const NodeConfig& config, const std::string& path
         spdlog::error("Failed to save config: {}", e.what());
         return false;
     }
-}
-
-void ConfigManager::CopyChanges(const NodeConfig& before, const NodeConfig& after, NodeConfig& into) {
-    ForEachSetting([](const char*, const char*, const auto& was, const auto& is, auto& setting) {
-        if (was != is) setting = is;
-    }, before, after, into);
 }
 
 NodeConfig ConfigManager::GetDefaultConfig() {

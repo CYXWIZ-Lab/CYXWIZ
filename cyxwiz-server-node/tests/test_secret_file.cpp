@@ -6,9 +6,12 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
+#include <string>
 
 using cyxwiz::servernode::core::ReadSecretFile;
+using cyxwiz::servernode::core::RewriteFile;
 using cyxwiz::servernode::core::WriteSecretFile;
 namespace fs = std::filesystem;
 
@@ -35,6 +38,11 @@ fs::path WriteFile(const fs::path& path, const std::string& text) {
     return path;
 }
 
+std::string ReadText(const fs::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
 }  // namespace
 
 TEST_CASE("a secret is written for its owner only, whole or not at all", "[secret_file]") {
@@ -55,6 +63,33 @@ TEST_CASE("a secret is written for its owner only, whole or not at all", "[secre
     CHECK_FALSE(WriteSecretFile(dir.path / "folder", "text").empty());
     CHECK(fs::exists(dir.path / "folder" / "inside"));
     CHECK_FALSE(fs::exists(dir.path / "folder.new"));
+}
+
+TEST_CASE("a file that others read keeps its rights when it is written again", "[secret_file]") {
+    TempDir dir;
+    const auto path = WriteFile(dir.path / "settings", "first");
+#ifndef _WIN32
+    const auto rights = fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read;
+    fs::permissions(path, rights, fs::perm_options::replace);
+#endif
+    REQUIRE(RewriteFile(path, "second").empty());
+    CHECK(ReadText(path) == "second");
+    CHECK_FALSE(fs::exists(dir.path / "settings.new"));
+#ifndef _WIN32
+    CHECK(fs::status(path).permissions() == rights);
+#endif
+    REQUIRE(RewriteFile(dir.path / "made" / "settings", "new").empty());  // there was none
+    CHECK(ReadText(dir.path / "made" / "settings") == "new");
+
+    std::error_code ec;
+    fs::create_symlink("settings", dir.path / "link", ec);
+    if (ec) return;  // Windows lets only some users make one
+    REQUIRE(RewriteFile(dir.path / "link", "third").empty());
+    CHECK(fs::is_symlink(dir.path / "link"));
+    CHECK(ReadText(path) == "third");
+    fs::create_symlink("circle", dir.path / "circle");
+    CHECK_FALSE(RewriteFile(dir.path / "circle", "text").empty());
+    CHECK(fs::is_symlink(dir.path / "circle"));
 }
 
 TEST_CASE("the secret is read without its line end or surrounding spaces", "[secret_file]") {

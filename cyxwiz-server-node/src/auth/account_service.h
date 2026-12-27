@@ -6,6 +6,7 @@
 
 #include <nlohmann/json_fwd.hpp>
 
+#include <chrono>
 #include <string>
 
 namespace cyxwiz::servernode::auth {
@@ -30,11 +31,12 @@ struct ServiceAnswer {
 };
 
 // In each, `api_base_url` is like "http://127.0.0.1:3002/api". They wait up to
-// 15 seconds for an answer.
+// 15 seconds for an answer, or for `limit` where one is given.
+using Limit = std::chrono::milliseconds;
 
 ServiceAnswer SignInWithPassword(const std::string& api_base_url, const std::string& email, const std::string& password);
 ServiceAnswer RenewByToken(const std::string& api_base_url, const std::string& token);
-ServiceAnswer RenewByKey(const std::string& api_base_url, const std::string& machine_key);  // token, machine_id
+ServiceAnswer RenewByKey(const std::string& api_base_url, const std::string& machine_key, Limit limit = {});  // token, machine_id
 
 // `machine`: its name, what it has and what it lends. The answer's id can be
 // another than the one it asks for.
@@ -45,8 +47,9 @@ ServiceAnswer UpdateMachine(const std::string& api_base_url, const std::string& 
 ServiceAnswer RenameMachine(const std::string& api_base_url, const std::string& machine_id,
                             const std::string& machine_key, const std::string& new_id);
 ServiceAnswer BeatMachine(const std::string& api_base_url, const std::string& machine_id,
-                          const std::string& machine_key, bool online);
-ServiceAnswer RemoveMachine(const std::string& api_base_url, const std::string& token, const std::string& machine_id);
+                          const std::string& machine_key, bool online, Limit limit = {});
+ServiceAnswer RemoveMachine(const std::string& api_base_url, const std::string& token, const std::string& machine_id,
+                            Limit limit = {});
 
 // The owner signs the machine in on the website. 404 and 501: this service has no codes.
 ServiceAnswer AskForCode(const std::string& api_base_url, const std::string& machine_id, const nlohmann::json& machine);

@@ -49,7 +49,11 @@ SecretFileResult ReadSecretFile(const std::filesystem::path& path) {
     return result;
 }
 
-std::string WriteSecretFile(const std::filesystem::path& path, const std::string& text, bool to_disk) {
+namespace {
+
+enum class Rights { OwnerOnly, AsBefore };
+
+std::string WriteWhole(const std::filesystem::path& path, const std::string& text, bool to_disk, Rights rights) {
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
     if (ec) return ec.message();
@@ -65,15 +69,26 @@ std::string WriteSecretFile(const std::filesystem::path& path, const std::string
     std::string error = whole ? "" : failed();
     CloseHandle(file);
     const DWORD how = MOVEFILE_REPLACE_EXISTING | (to_disk ? MOVEFILE_WRITE_THROUGH : 0);
-    if (whole && !MoveFileExW(fresh.c_str(), path.c_str(), how)) {
+    // Of the two only ReplaceFile keeps the rights of the old file, and it needs one
+    const bool keep = rights == Rights::AsBefore && std::filesystem::exists(path, ec);
+    if (whole && !(keep ? ReplaceFileW(path.c_str(), fresh.c_str(), nullptr, 0, nullptr, nullptr)
+                        : MoveFileExW(fresh.c_str(), path.c_str(), how))) {
         error = failed();
     }
 #else
     const auto failed = [] { return std::generic_category().message(errno); };
     std::filesystem::remove(fresh, ec);  // an old one could have other rights
-    const int file = open(fresh.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+    struct stat old {};
+    const bool keep = rights == Rights::AsBefore && stat(path.c_str(), &old) == 0;
+    const mode_t mode = rights == Rights::OwnerOnly || keep ? S_IRUSR | S_IWUSR : 0666;  // 0666: less the umask
+    const int file = open(fresh.c_str(), O_WRONLY | O_CREAT | O_EXCL, mode);
     if (file < 0) return failed();
     std::string error;
+    if (keep) {
+        // Another owner's file stays theirs when this program may do that
+        if (old.st_uid != geteuid() || old.st_gid != getegid()) (void)!fchown(file, old.st_uid, old.st_gid);
+        if (fchmod(file, old.st_mode & 07777) != 0) error = failed();
+    }
     for (size_t done = 0; error.empty() && done < text.size();) {
         const auto count = write(file, text.data() + done, text.size() - done);
         if (count > 0) {
@@ -88,6 +103,23 @@ std::string WriteSecretFile(const std::filesystem::path& path, const std::string
 #endif
     if (!error.empty()) std::filesystem::remove(fresh, ec);
     return error;
+}
+
+}  // namespace
+
+std::string WriteSecretFile(const std::filesystem::path& path, const std::string& text, bool to_disk) {
+    return WriteWhole(path, text, to_disk, Rights::OwnerOnly);
+}
+
+std::string RewriteFile(std::filesystem::path path, const std::string& text) {
+    std::error_code ec;
+    for (int links = 0; std::filesystem::is_symlink(path, ec); ++links) {
+        if (links == 40) return path.string() + " is a link that leads to itself";
+        const auto to = std::filesystem::read_symlink(path, ec);
+        if (ec) return ec.message();
+        path = path.parent_path() / to;
+    }
+    return WriteWhole(path, text, false, Rights::AsBefore);
 }
 
 }  // namespace cyxwiz::servernode::core

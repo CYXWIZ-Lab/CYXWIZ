@@ -23,6 +23,7 @@ nlohmann::json ToJson(const NodeMemory& memory) {
                            {"priority", device.priority}});
     }
     return {{"server", memory.server},
+            {"accounts", memory.accounts},
             {"node_id", memory.node_id},
             {"sign_in", memory.sign_in},
             {"takes_part", memory.takes_part},
@@ -37,6 +38,7 @@ nlohmann::json ToJson(const NodeMemory& memory) {
 NodeMemory FromJson(const nlohmann::json& json) {
     NodeMemory memory;
     memory.server = json.value("server", "");
+    memory.accounts = json.value("accounts", "");
     memory.node_id = json.value("node_id", "");
     memory.sign_in = json.value("sign_in", "");
     memory.takes_part = json.value("takes_part", false);
@@ -62,7 +64,7 @@ NodeMemory FromJson(const nlohmann::json& json) {
 
 }  // namespace
 
-NodeMemory NodeMemoryFile::Load(const std::string& server) {
+NodeMemory NodeMemoryFile::Load(const std::string& server, const std::string& accounts) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::error_code ignored;
     if (!path_.empty() && std::filesystem::exists(path_, ignored)) {
@@ -74,12 +76,21 @@ NodeMemory NodeMemoryFile::Load(const std::string& server) {
             memory_ = {};
         }
     }
-    if (memory_.server != server) {
+    const bool elsewhere = memory_.server != server || (!memory_.accounts.empty() && memory_.accounts != accounts);
+    if (elsewhere) {
         if (!memory_.node_id.empty() || !memory_.sign_in.empty()) {
-            spdlog::info("This node belonged to {}; it starts anew at {}", memory_.server, server);
+            spdlog::info("This node belonged to {} (accounts: {}); it starts anew at {} (accounts: {})", memory_.server,
+                         memory_.accounts.empty() ? "not known" : memory_.accounts, server, accounts);
         }
         if (!memory_.server.empty()) ++changes_;
-        memory_ = {server, {}, {}, false, 0, std::move(memory_.devices), {}, {}, {}, {}};
+        NodeMemory anew;
+        anew.server = server;
+        anew.devices = std::move(memory_.devices);
+        memory_ = std::move(anew);
+    }
+    if (memory_.accounts != accounts) {
+        if (!elsewhere) ++changes_;  // the next start knows whose this is
+        memory_.accounts = accounts;
     }
     return memory_;
 }

@@ -66,6 +66,7 @@
 #include "core/lent_devices.h"
 #include "core/node_jobs.h"
 #include "core/node_log.h"
+#include "core/node_options.h"
 #include "job_limits.h"
 #include "node_data_dir.h"
 #include "ipc/daemon_service.h"
@@ -128,7 +129,7 @@ struct DaemonConfig {
     std::string inference_address;
     std::string central_server;
     std::string auth_api_url;  // where the sign-in is renewed
-    std::string server;        // --server: the one server address
+    cyxwiz::servernode::core::NodeOptions over_settings;  // those that decide over the file
     std::string config_path;
     std::string http_address;
     int http_port = 0;
@@ -140,14 +141,14 @@ struct DaemonConfig {
     std::string p2p_secret;                   // read from p2p_secret_file
     std::vector<std::string> options;  // those of a running node as they were given, without --config
 
-    // Initialize from NodeConfig
+    // From the settings with the options over them (WithOptions)
     void LoadFromNodeConfig(const cyxwiz::servernode::core::NodeConfig& cfg) {
         ipc_address = cfg.ipc_address;
         p2p_address = cfg.p2p_address;
         deployment_address = cfg.deployment_address;
         inference_address = cfg.inference_address;
-        central_server = cfg.CentralAddress();
-        auth_api_url = cfg.AuthApiUrl();
+        central_server = cfg.central_server;
+        auth_api_url = cfg.auth_api_url;
         http_address = cfg.http_api_address;
         http_port = cfg.http_api_port;
         p2p_secret_file = cfg.p2p_secret_file;
@@ -409,12 +410,8 @@ DaemonConfig ParseArgs(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strncmp(argv[i], "--ipc-address=", 14) == 0) {
             config.ipc_address = argv[i] + 14;
-        } else if (std::strncmp(argv[i], "--server=", 9) == 0) {
-            config.server = argv[i] + 9;
-        } else if (std::strncmp(argv[i], "--central-server=", 17) == 0) {
-            config.central_server = argv[i] + 17;
-        } else if (std::strncmp(argv[i], "--http-port=", 12) == 0) {
-            config.http_port = std::atoi(argv[i] + 12);
+        } else if (config.over_settings.Take(argv[i])) {
+            // --server=, --central-server= and --http-port=
         } else if (std::strncmp(argv[i], "--inference-addr=", 17) == 0) {
             config.inference_address = argv[i] + 17;
         } else if (std::strncmp(argv[i], "--config=", 9) == 0) {
@@ -492,7 +489,11 @@ int main(int argc, char** argv) {
     if (!config_manager.Load(config_path) && !one_shot) {
         return refuse(config_path + " cannot be read, for the reason above. The node does not start without its settings.");
     }
-    const auto node_config = config_manager.GetConfig();
+    if (const auto& server = cli_config.over_settings.server; !server.empty()) {
+        const auto endpoints = cyxwiz::protocol::ResolveServerAddress(server);
+        if (!endpoints.error.empty()) return refuse("--server: " + endpoints.error);
+    }
+    const auto node_config = cyxwiz::servernode::core::WithOptions(config_manager.GetConfig(), cli_config.over_settings);
 
     // Initialize DaemonConfig from loaded config
     DaemonConfig daemon_config;
@@ -500,14 +501,6 @@ int main(int argc, char** argv) {
     daemon_config.config_path = config_path;
 
     if (!cli_config.ipc_address.empty()) daemon_config.ipc_address = cli_config.ipc_address;
-    if (!cli_config.server.empty()) {
-        const auto endpoints = cyxwiz::protocol::ResolveServerAddress(cli_config.server);
-        if (!endpoints.error.empty()) return refuse("--server: " + endpoints.error);
-        daemon_config.central_server = endpoints.central;
-        daemon_config.auth_api_url = endpoints.api_base_url;
-    }
-    if (!cli_config.central_server.empty()) daemon_config.central_server = cli_config.central_server;
-    if (cli_config.http_port > 0) daemon_config.http_port = cli_config.http_port;
     if (!cli_config.inference_address.empty()) daemon_config.inference_address = cli_config.inference_address;
     // The config's secret file is relative to the config file; --p2p-secret-file
     // to the folder the daemon starts in.
@@ -587,7 +580,7 @@ int main(int argc, char** argv) {
     // own until the server gives it an id.
     const auto user_dir = cyxwiz::servernode::NodeUserDir();
     cyxwiz::servernode::core::NodeMemoryFile node_memory(user_dir.empty() ? user_dir : user_dir / "node.json");
-    std::string node_id = node_memory.Load(daemon_config.central_server).node_id;
+    std::string node_id = node_memory.Load(daemon_config.central_server, daemon_config.auth_api_url).node_id;
     if (node_id.empty()) node_id = "node_" + std::to_string(std::time(nullptr));
 
     spdlog::info("Node ID: {}", node_id);
@@ -600,8 +593,6 @@ int main(int argc, char** argv) {
         // with the settings the daemon runs with (the file, then the command line)
         cyxwiz::servernode::core::NodeConfig backend_config = node_config;
         backend_config.node_id = node_id;
-        backend_config.http_api_address = daemon_config.http_address;
-        backend_config.http_api_port = daemon_config.http_port;
 
         auto& backend = cyxwiz::servernode::core::BackendManager::Instance();
         if (!backend.Initialize(backend_config)) {
@@ -795,6 +786,11 @@ int main(int argc, char** argv) {
                 spdlog::warn("  {} answers other machines on {} and does not check who calls. Set network.{} to {} "
                              "to close it.", what, *address, setting, *closed_address);
             }
+        }
+        if (!cyxwiz::servernode::core::OnlyThisMachine(daemon_config.ipc_address)) {
+            spdlog::warn("  The port of the window and the commands answers other machines on {} and does not check who "
+                         "calls: whoever reaches it controls this node. Set network.ipc_address to {} to close it.",
+                         daemon_config.ipc_address, closed.ipc_address);
         }
         spdlog::info("========================================");
 

@@ -31,7 +31,8 @@ struct ChosenDevice {
 };
 
 struct NodeMemory {
-    std::string server;   // the central server that knows this node by node_id and sign_in
+    std::string server;    // the central server that knows this node by node_id and sign_in
+    std::string accounts;  // the accounts service that gave sign_in and machine_key
     std::string node_id;  // empty until a server gave it one
     std::string sign_in;  // the owner's token
     bool takes_part = false;
@@ -54,9 +55,11 @@ public:
         : path_(std::move(path)), write_(std::move(write)) {}
     ~NodeMemoryFile() { Finish(); }
 
-    // Reads the file. What another server gave the node is of no use to
-    // `server`: only the choice of devices is kept then, in the file after Save().
-    NodeMemory Load(const std::string& server);
+    // Reads the file. What the node got at another server, or from another accounts
+    // service, is for those alone: only the choice of devices is kept then, in the
+    // file after Save(). A file from before `accounts` was in it belongs to the ones
+    // given here.
+    NodeMemory Load(const std::string& server, const std::string& accounts);
     // Load alone writes nothing: a second node started by mistake must not
     // change the first one's file.
     void Save();

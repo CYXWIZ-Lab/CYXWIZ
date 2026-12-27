@@ -287,7 +287,7 @@ TEST_CASE("A node goes online by itself after a restart", "[sign_in]") {
     const auto ada = Token("ada");
     central.service.Accept(ada);
     core::NodeMemoryFile memory;
-    memory.Load(central.Address());
+    memory.Load(central.Address(), "");
     {
         NodeClient node(central.Address(), "node_123");
         node.RememberIn(memory);
@@ -416,7 +416,7 @@ TEST_CASE("Signing out takes the node out and forgets the sign-in", "[sign_in]")
     const auto ada = Token("ada");
     central.service.Accept(ada);
     core::NodeMemoryFile memory;
-    memory.Load(central.Address());
+    memory.Load(central.Address(), "");
     NodeClient node(central.Address(), "node-1");
     node.RememberIn(memory);
     REQUIRE(node.SignIn(ada));

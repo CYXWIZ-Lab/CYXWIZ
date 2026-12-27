@@ -7,7 +7,7 @@ audience: operator
 status: stable
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-27
 related:
   - index.md
   - report-a-vulnerability.md
@@ -61,7 +61,8 @@ that it goes online by itself after a restart. The window keeps no sign-in.
 Outside Windows the file is readable by its owner only (mode 600); on Windows the rights of the user's profile
 folder count. The token is not encrypted: whoever can read the profile of the
 user who runs the node can use the sign-in. **Sign out** while the node runs
-removes it. An earlier window kept a session of its own in `auth.json` beside
+removes it. The file names the central server and the accounts service that the
+sign-in is for, and the node shows it to no others. An earlier window kept a session of its own in `auth.json` beside
 `node.json`: delete that file.
 
 **One daemon per machine.** The daemon takes its ports exclusively and stops
@@ -92,7 +93,9 @@ State these to anyone who sends jobs to your node:
    networks your Engine users connect from. The other ports answer this
    machine only; if you serve models to a network you control, open them only
    to that network.
-3. **Keep the IPC port local.** Leave `--ipc-address` at `localhost:50054`.
+3. **Keep the IPC port local.** Leave `network.ipc_address` (`--ipc-address`) at
+   `localhost:50054`. The port does not check who asks, and whoever reaches it
+   steers the node. The daemon's log warns at start when it answers other machines.
 4. **Protect the secret file.** Readable by the daemon's user only
    (`chmod 600` on Linux and macOS; on Windows, restrict the file's
    permissions to that user). Rotate it with the central server's operator
@@ -102,9 +105,6 @@ State these to anyone who sends jobs to your node:
    [Support and versions](../about/support-and-versioning.md)).
 6. **Watch the daemon's log** for refused tokens ("Invalid or expired auth
    token", "SendJob rejected").
-
-The deployment and inference services start with every daemon; the
-`deployment.enabled` setting does not stop them.
 
 ## Related
 

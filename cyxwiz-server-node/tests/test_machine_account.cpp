@@ -15,6 +15,7 @@
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -43,7 +44,7 @@ struct Node {
 
     Node(const RunningCentral& central, const FakeAccounts& accounts, fs::path file = {}, milliseconds interval = milliseconds(200))
         : memory(std::move(file))
-        , client((memory.Load(central.Address()), central.Address()), "node_123")
+        , client((memory.Load(central.Address(), accounts.Url()), central.Address()), "node_123")
         , account(client, memory, "Desk", [] { return std::vector<core::ChosenDevice>{GraphicsCard(0), {false, 0, "Processor"}}; },
                   interval) {
         client.SetAuthApiUrl(accounts.Url());
@@ -129,7 +130,7 @@ TEST_CASE("After weeks off the machine's key brings the node back", "[machine_ac
     }
     {
         core::NodeMemoryFile memory(file.path);
-        memory.Load(net.central.Address());
+        memory.Load(net.central.Address(), net.accounts.Url());
         memory.Change([](core::NodeMemory& now) { now.sign_in = Token("ada", hours(-500), hours(524)); });
     }
     const int accepted = net.central.service.accepted, renewed = net.accounts.renewed_by_key;
@@ -184,12 +185,45 @@ TEST_CASE("A machine removed on the website is signed out at once", "[machine_ac
     }
 }
 
+TEST_CASE("A node that signs out and ends at once leaves its account first", "[machine_account]") {
+    Servers net;
+    TempFile file;
+    std::optional<Node> node(std::in_place, net.central, net.accounts, file.path, seconds(30));
+    REQUIRE(node->client.SignIn(Token("ada")));
+    node->Lend(6144);
+    node->Start();
+    REQUIRE(Within(seconds(10), [&] {
+        const auto machines = net.accounts.Machines();
+        return machines.contains("node-1") && machines.at("node-1").online;
+    }));
+    std::this_thread::sleep_for(milliseconds(300));  // it has said all it had to say
+
+    SECTION("the service answers") {
+        node->client.SignOut();
+        node.reset();
+        CHECK(net.accounts.Machines().empty());
+        core::NodeMemoryFile memory(file.path);
+        CHECK(memory.Load(net.central.Address(), net.accounts.Url()).machine_key.empty());
+    }
+    SECTION("it does not, and holds nothing up") {
+        net.accounts.silent = true;
+        node->client.SignOut();
+        const auto began = std::chrono::steady_clock::now();
+        node.reset();
+        CHECK(std::chrono::steady_clock::now() - began < seconds(8));
+        net.accounts.silent = false;
+        // The next start at this server goes on with it
+        core::NodeMemoryFile memory(file.path);
+        CHECK_FALSE(memory.Load(net.central.Address(), net.accounts.Url()).machine_key.empty());
+    }
+}
+
 TEST_CASE("Without a key a sign-in that ran out waits for its owner", "[machine_account]") {
     Servers net;
     TempFile file;
     {   // as the version before the key left it
         core::NodeMemoryFile memory(file.path);
-        memory.Load(net.central.Address());
+        memory.Load(net.central.Address(), net.accounts.Url());
         memory.Change([](core::NodeMemory& now) {
             now.node_id = "node-1";
             now.sign_in = Token("ada", hours(-1), hours(25));

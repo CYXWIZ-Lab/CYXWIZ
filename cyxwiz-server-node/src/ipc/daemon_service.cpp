@@ -372,13 +372,25 @@ grpc::Status DaemonServiceImpl::StreamJobUpdates(
 
 namespace {
 
-// These are the ones the daemon started with; the others count at once
-bool CountsFromTheNextStart(const core::NodeConfig& saved) {
-    const auto& running = core::BackendManager::Instance().GetConfig();
+// These are the ones the daemon started with; the others count at once. What an
+// option decides stays the same at the next start.
+bool CountsFromTheNextStart(const core::NodeConfig& saved, const core::NodeOptions& options) {
     const auto started = [](const core::NodeConfig& c) {
-        return std::tie(c.node_name, c.region, c.cyxwiz_server, c.server_ca_file, c.central_server, c.auth_api_url, c.http_api_port);
+        return std::tie(c.node_name, c.region, c.server_ca_file, c.central_server, c.auth_api_url, c.http_api_port);
     };
-    return started(running) != started(saved);
+    const auto next = core::WithOptions(saved, options);
+    return started(core::BackendManager::Instance().GetConfig()) != started(next);
+}
+
+// As ResolveServerAddress judges a server; this one is a URL with a path
+std::string AccountsServiceProblem(const std::string& url) {
+    const auto host = url.find("://");
+    const auto scheme = url.substr(0, host == std::string::npos ? 0 : host);
+    if (scheme != "https" && scheme != "http") {
+        return "The accounts service is an address like http://localhost:3002/api";
+    }
+    const auto problem = cyxwiz::protocol::ResolveServerAddress(url.substr(0, url.find_first_of("/?#", host + 3))).error;
+    return problem.empty() ? "" : "The accounts service: " + problem;
 }
 
 }  // namespace
@@ -403,7 +415,7 @@ grpc::Status DaemonServiceImpl::GetConfig(
     response->set_server_ca_file(cfg.server_ca_file);
     response->set_auth_api_url(cfg.auth_api_url);
     response->set_http_api_port(cfg.http_api_port);
-    response->set_restart_required(CountsFromTheNextStart(cfg));
+    response->set_restart_required(CountsFromTheNextStart(cfg, options_));
 
     return grpc::Status::OK;
 }
@@ -452,7 +464,7 @@ grpc::Status DaemonServiceImpl::SetConfig(
         return grpc::Status::OK;
     }
 
-    const bool saved = config_->Update([&](core::NodeConfig& cfg) {
+    const auto change = [&](core::NodeConfig& cfg) {
         cfg.node_name = request->node_name();
         if (request->has_region()) cfg.region = request->region();
         cfg.central_server = request->central_server_address();
@@ -463,8 +475,22 @@ grpc::Status DaemonServiceImpl::SetConfig(
         if (request->has_server_ca_file()) cfg.server_ca_file = request->server_ca_file();
         if (request->has_auth_api_url()) cfg.auth_api_url = request->auth_api_url();
         if (request->has_http_api_port()) cfg.http_api_port = request->http_api_port();
-    });
-    if (!saved) {
+    };
+    const auto before = config_->GetConfig();
+    auto after = before;
+    change(after);
+    std::string problem = core::DecidedByOption(before, after, options_);
+    // The sign-in goes there. An address that the server's own replaces harms nobody.
+    if (problem.empty() && (after.cyxwiz_server.empty() || after.auth_api_url != before.auth_api_url) &&
+        !after.auth_api_url.empty()) {
+        problem = AccountsServiceProblem(after.auth_api_url);
+    }
+    if (!problem.empty()) {
+        response->set_error_message(problem);
+        return grpc::Status::OK;
+    }
+
+    if (!config_->Update(change)) {
         response->set_success(false);
         response->set_error_message("The settings file could not be written; see the node's log");
         return grpc::Status::OK;
@@ -474,7 +500,7 @@ grpc::Status DaemonServiceImpl::SetConfig(
     SetJobLimits(saved_config.training_enabled, saved_config.max_concurrent_jobs);
 
     response->set_success(true);
-    response->set_restart_required(CountsFromTheNextStart(saved_config));
+    response->set_restart_required(CountsFromTheNextStart(saved_config, options_));
 
     return grpc::Status::OK;
 }
