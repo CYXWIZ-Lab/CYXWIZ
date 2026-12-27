@@ -2,8 +2,8 @@
 
 // The classic Cox proportional hazards model (TOFIX269 269.2): a penalised Cox
 // regression fitted by Newton-Raphson on the partial likelihood, exactly as
-// lifelines' CoxPHFitter(penalizer=p, l1_ratio=0) fits it when the L1 share
-// is 0. Pure host code in float64 (a classic fit, like the regression and
+// lifelines' CoxPHFitter(penalizer=p, l1_ratio=r) fits it (with a value near 0
+// where this fit gives exactly 0). Pure host code in float64 (a classic fit, like the regression and
 // statistics answers); the Cox Model node hands it features read as float32
 // (cox_model_operator.cpp).
 //
@@ -11,19 +11,23 @@
 //   - each feature is standardised over the fitted rows: (x - mean) / sd, sd
 //     with n - 1;
 //   - b maximises
-//       ll(b) - 0.5 * n * penalizer * ((1 - l1_ratio) * ||b||_2^2 + l1_ratio * ||b||_1)
+//       ll(b) - n * penalizer * (0.5 * (1 - l1_ratio) * ||b||_2^2 + l1_ratio * ||b||_1)
 //     on the standardised features, ll the log partial likelihood (summed
 //     over the events) with Efron's or Breslow's handling of tied times; so
 //     the penalty is per row and on standardised coefficients: the same
 //     penalizer means the same shrinkage for any number of rows and any
-//     feature scale;
+//     feature scale. The half is on the L2 part only: the elastic net as
+//     lifelines' code and scikit-learn have it (lifelines' documentation
+//     writes the half on both parts; its code, which this follows, does not);
 //   - the L1 share (TOFIX274 274.3) sets weak features' coefficients to
-//     exactly 0. lifelines smooths the absolute value and so never gives an
-//     exact 0; this fit solves the stated objective exactly (proximal Newton:
-//     each step minimises the quadratic model of ll plus the L1 term by
-//     coordinate descent), so with an L1 share its coefficients are close to
-//     lifelines' but not equal, and equal at L1 share 0 (the same Newton
-//     steps as before);
+//     exactly 0: this fit solves the stated objective exactly (proximal
+//     Newton: each step minimises the quadratic model of ll plus the L1 term
+//     by coordinate descent). lifelines smooths the absolute value, ever
+//     more sharply with each step, so it leaves such a coefficient near 0
+//     (about 1e-12 at a tight precision), never exactly 0; its other
+//     coefficients, its standard errors and its penalised log-likelihood are
+//     this fit's (lifelines 0.30.3, test_computation_truth_time_to_event).
+//     At L1 share 0 the fit takes the same Newton steps as before;
 //   - the coefficients are b / sd (per unit of each feature), the hazard
 //     ratios exp(coefficient), the variance the inverse of the negative
 //     penalised Hessian of the smooth part (ll and the L2 term) scaled back

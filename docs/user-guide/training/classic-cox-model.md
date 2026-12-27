@@ -102,10 +102,11 @@ test rows are written as `<id>,prediction` from **Results > Test**; see
 With many features, most of them weak, set **L1 share** (0 to 1, default 0)
 together with a **Penalizer** above 0. The L1 share is the part of the
 penalizer that is L1 (lasso); the rest stays L2. The fit then maximises the
-log partial likelihood minus rows x penalizer x 0.5 x ((1 - L1 share) x the
+log partial likelihood minus rows x penalizer x ((1 - L1 share) x 0.5 x the
 sum of the squared coefficients + L1 share x the sum of the absolute
-coefficients) of the standardised features. **L1 share** 0 is the L2 fit of
-step 4, unchanged; 1 is all L1.
+coefficients) of the standardised features: the elastic net, as lifelines
+and scikit-learn compute it. **L1 share** 0 is the L2 fit of step 4,
+unchanged; 1 is all L1.
 
 The L1 part sets the coefficients of weak features to exactly 0, so the
 model keeps only the features that carry the risk. Raise the **Penalizer**
@@ -122,10 +123,11 @@ for fewer features; a large enough one sets every coefficient to 0.
   if those features had been chosen beforehand: they do not count the choice
   the L1 part made.
 
-lifelines smooths the absolute value and so never gives an exact 0. The
-Cox Model solves the stated objective exactly, so with an L1 share its
-coefficients are close to lifelines' `CoxPHFitter(penalizer, l1_ratio)` but
-not equal; at **L1 share** 0 they are equal.
+lifelines' `CoxPHFitter(penalizer, l1_ratio)` is the reference this fit is
+tested against (lifelines 0.30.3, fitted to a tight precision). lifelines
+smooths the absolute value, so where the Cox Model gives a coefficient of
+exactly 0, lifelines gives a value near 0 (about 1e-12); the other
+coefficients, the standard errors and the log-likelihood are the same.
 
 ## If something goes wrong
 
@@ -171,9 +173,9 @@ likelihood**: scale the features or raise the penalizer.
 
 ## Limits
 
-- With an **L1 share** above 0 the coefficients are close to lifelines' but
-  not equal (see [Set weak coefficients to 0](#set-weak-coefficients-to-0)),
-  and the standard errors do not count the choice of features.
+- With an **L1 share** above 0 the standard errors, z and p-values do not
+  count the choice of features the L1 part made (see
+  [Set weak coefficients to 0](#set-weak-coefficients-to-0)).
 - The features are read as 32-bit numbers, as every classic model node reads
   them: values within about 1 part in 16 million of each other count as
   equal. The time and the event are read in 64-bit.

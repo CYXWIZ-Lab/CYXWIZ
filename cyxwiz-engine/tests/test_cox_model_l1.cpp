@@ -1,6 +1,6 @@
 // The Cox Model's L1 share (TOFIX274 274.3): FitCoxModel with l1_ratio above
 // 0 maximises
-//     ll(b) - 0.5 n penalizer ((1 - l1_ratio) ||b||^2 + l1_ratio ||b||_1)
+//     ll(b) - n penalizer (0.5 (1 - l1_ratio) ||b||^2 + l1_ratio ||b||_1)
 // on the standardised features, by proximal Newton steps. Checked here
 // against the test's own reference, written from the definition:
 //  - the log partial likelihood and its gradient (Efron and Breslow), O(n^2);
@@ -10,7 +10,7 @@
 //    table: the coefficients within 1e-6 and the same zero set;
 //  - exact zeros (bitwise 0.0, hazard ratio 1, no standard error, z or
 //    p-value, listed in `zeroed`), every coefficient 0 just above the
-//    penalizer max |g(0)| / (0.5 n l1_ratio) and not all just below;
+//    penalizer max |g(0)| / (n l1_ratio) and not all just below;
 //  - L1 share 0 is the L2 fit, bit for bit, and its own KKT holds;
 //  - the standard errors are those of the non-zero set (the test's numeric
 //    Hessian of the smooth part, restricted to it);
@@ -195,7 +195,7 @@ double PenaltyRidge(const Table& table, double penalizer, double l1_ratio) {
 }
 
 double PenaltyLasso(const Table& table, double penalizer, double l1_ratio) {
-    return 0.5 * static_cast<double>(table.x.size()) * penalizer * l1_ratio;
+    return static_cast<double>(table.x.size()) * penalizer * l1_ratio;
 }
 
 // The optimality conditions of the penalised objective at b: for b_k != 0,
@@ -354,12 +354,12 @@ void CheckOptimality(const std::vector<Table>& tables) {
     }
 }
 
-// The penalizer above which every coefficient is 0: max_k |g_k(0)| / (0.5 n l1_ratio).
+// The penalizer above which every coefficient is 0: max_k |g_k(0)| / (n l1_ratio).
 double ZeroingPenalizer(const Table& table, const Standard& s, double l1_ratio, cyxwiz::CoxTies ties) {
     const std::vector<double> g = LogPartialLikelihood(s, table, std::vector<double>(s.mean.size(), 0.0), ties).gradient;
     double largest = 0.0;
     for (const double v : g) largest = (std::max)(largest, std::abs(v));
-    return largest / (0.5 * static_cast<double>(table.x.size()) * l1_ratio);
+    return largest / (static_cast<double>(table.x.size()) * l1_ratio);
 }
 
 // A penalizer that leaves some coefficients 0 and others not: the first of
@@ -432,7 +432,7 @@ void CheckExactZerosAndStandardErrors(const Table& table, double& with_zeros_pen
         all_zero = all_zero && BitwiseZero(above.coef[k]) && above.hazard_ratio[k] == 1.0 &&
                    std::isnan(above.standard_error[k]);
     Check(all_zero, Describe(table, top * (1.0 + 1e-6), l1_ratio, ties) +
-                        ": just above max |g(0)| / (0.5 n l1_ratio) = " + Figure(top) +
+                        ": just above max |g(0)| / (n l1_ratio) = " + Figure(top) +
                         ", expected every coefficient exactly 0 and a fit; found " +
                         (above.success ? std::to_string(above.zeroed.size()) + " of " + std::to_string(d) + " zero"
                                        : "refused: " + above.error));

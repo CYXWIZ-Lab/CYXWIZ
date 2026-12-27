@@ -245,11 +245,12 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
     }
 
     // The penalty's two parts on the standardised coefficients: the L2 part
-    // 0.5 * ridge * ||b||^2 and the L1 part lasso * ||b||_1. At L1 share 0,
-    // ridge is n * penalizer exactly (a product with 1.0) and lasso is 0, so
-    // the fit takes today's Newton steps, bit for bit.
+    // 0.5 * ridge * ||b||^2 and the L1 part lasso * ||b||_1, the half on the
+    // L2 part only (the elastic net as lifelines' code and scikit-learn have
+    // it). At L1 share 0, ridge is n * penalizer exactly (a product with 1.0)
+    // and lasso is 0, so the fit takes today's Newton steps, bit for bit.
     const double ridge = static_cast<double>(n) * options.penalizer * (1.0 - options.l1_ratio);
-    const double lasso = 0.5 * static_cast<double>(n) * options.penalizer * options.l1_ratio;
+    const double lasso = static_cast<double>(n) * options.penalizer * options.l1_ratio;
     auto penalised = [&](const CoxTerms& terms, const std::vector<double>& b) {
         double squares = 0.0;
         for (const double v : b) squares += v * v;

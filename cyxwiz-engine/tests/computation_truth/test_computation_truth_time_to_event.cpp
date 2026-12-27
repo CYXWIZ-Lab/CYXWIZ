@@ -30,6 +30,12 @@
 //     reach (checked 2026-12-19), so the scale is 1e-6, not 1e-7.
 //     Distinct times (Efron = Breslow), tied times with features on scales
 //     0.01 to 100, a penalizer, heavy censoring.
+//   - FitCoxModel with an L1 share (TOFIX274 274.3): lifelines'
+//     CoxPHFitter(penalizer, l1_ratio) on one table at four settings. The
+//     coefficients lifelines leaves near 0 (it smooths the absolute value; the
+//     fixture marks them) are exactly 0 here, with no standard error; the
+//     others, their standard errors and the penalised log-likelihood within
+//     the same 1e-7 + 1e-6 |reference|.
 //
 // Engine against itself: [B] and [B, 1] predictions give the same loss; a
 // constant added to every log risk changes nothing; wrong shapes are refused;
@@ -64,6 +70,7 @@ double g_worst_c_index = 0.0;
 double g_worst_cox_model = 0.0;     // coefficients, standard errors, log-likelihood, risks
 double g_worst_cox_p = 0.0;
 double g_worst_cox_c_index = 0.0;
+double g_worst_cox_l1 = 0.0;        // with an L1 share: coefficients, standard errors, log-likelihood
 
 void Check(bool condition, const std::string& message) {
     if (!condition) {
@@ -240,6 +247,59 @@ void CheckCoxModelCases(const json& fixture) {
     }
 }
 
+// The Cox model with an L1 share against lifelines' elastic net: the same zero
+// set (exact zeros here, values near 0 there), and the figures of the rest.
+void CheckCoxL1Cases(const json& fixture) {
+    const json& table = fixture.at("cox_model_l1");
+    const auto x = table.at("x").get<std::vector<std::vector<double>>>();
+    const auto time = table.at("time").get<std::vector<double>>();
+    const auto event = table.at("event").get<std::vector<double>>();
+    const std::string oracle = table.at("oracle").get<std::string>();
+    for (const auto& c : table.at("cases")) {
+        const std::string name = "L1 share, " + c.at("name").get<std::string>();
+        cyxwiz::CoxFitOptions options;
+        options.penalizer = c.at("penalizer").get<double>();
+        options.l1_ratio = c.at("l1_ratio").get<double>();
+        Check(cyxwiz::ParseCoxTies(table.at("ties").get<std::string>(), options.ties), name + ": ties read");
+        const cyxwiz::CoxFit fit = cyxwiz::FitCoxModel(x, time, event, options);
+        Check(fit.success && fit.converged, name + ": the fit converges: " + fit.error + fit.not_converged);
+        if (!fit.success) continue;
+        const auto coef = c.at("coef").get<std::vector<double>>();
+        const auto se = c.at("standard_error").get<std::vector<double>>();
+        const auto zero = c.at("zero").get<std::vector<bool>>();
+        bool sized = coef.size() == fit.coef.size() && se.size() == coef.size() && zero.size() == coef.size();
+        Check(sized, name + ": one reference figure per feature");
+        if (!sized) continue;
+        size_t zeros = 0;
+        std::string zero_set_problem;
+        bool coef_ok = true, se_ok = true;
+        for (size_t k = 0; k < coef.size(); ++k) {
+            const bool fit_zero = fit.coef[k] == 0.0;
+            if (fit_zero != zero[k]) {
+                zero_set_problem += " " + table.at("features")[k].get<std::string>() +
+                                    (fit_zero ? " is 0 here, not there" : " is 0 there, not here");
+                continue;
+            }
+            if (fit_zero) {
+                ++zeros;
+                se_ok = std::isnan(fit.standard_error[k]) && se_ok;
+                continue;
+            }
+            coef_ok = Close(fit.coef[k], coef[k], 1e-6, g_worst_cox_l1) && coef_ok;
+            se_ok = Close(fit.standard_error[k], se[k], 1e-6, g_worst_cox_l1) && se_ok;
+        }
+        Check(zero_set_problem.empty(), name + ": the coefficients at 0 are the reference's (" + oracle + "):" +
+                                            zero_set_problem);
+        Check(zeros == fit.zeroed.size(), name + ": the fit lists " + std::to_string(fit.zeroed.size()) +
+                                              " zeroed coefficients, " + std::to_string(zeros) + " are 0");
+        Check(coef_ok, name + ": the coefficients that are not 0 are the reference's");
+        Check(se_ok, name + ": the standard errors are the reference's for the coefficients that are not 0, and "
+                            "none for those at 0");
+        Check(Close(fit.penalised_log_likelihood, c.at("penalised_log_likelihood").get<double>(), 1e-7, g_worst_cox_l1),
+              name + ": the penalised log partial likelihood is the reference's");
+    }
+}
+
 void CheckEngineRules() {
     cyxwiz::CoxLoss loss;
     bool refused = false;
@@ -276,14 +336,15 @@ int main(int, char** argv) {
         CheckCoxCases(fixture);
         CheckConcordanceCases(fixture);
         CheckCoxModelCases(fixture);
+        CheckCoxL1Cases(fixture);
     }
     CheckEngineRules();
-    char worst[256];
+    char worst[320];
     std::snprintf(worst, sizeof(worst),
                   "worst difference: loss %.3g, gradient %.3g (PyTorch); C-index %.3g (lifelines); Cox model %.3g, "
-                  "p-value %.3g, its C-index %.3g (lifelines / torch)",
+                  "p-value %.3g, its C-index %.3g (lifelines / torch); Cox model with an L1 share %.3g (lifelines)",
                   g_worst_loss, g_worst_gradient, g_worst_c_index, g_worst_cox_model, g_worst_cox_p,
-                  g_worst_cox_c_index);
+                  g_worst_cox_c_index, g_worst_cox_l1);
     std::cout << worst << std::endl;
     if (g_failures > 0) {
         std::cout << g_failures << " failure(s)" << std::endl;
