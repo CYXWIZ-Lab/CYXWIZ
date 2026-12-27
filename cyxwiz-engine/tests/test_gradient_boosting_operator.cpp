@@ -1,10 +1,12 @@
 #include "../src/core/node_executors/gradient_boosting_operator.h"
 #include "../src/core/explore_presentation.h"
 #include "../src/core/node_executors/feature_matrix_utils.h"
+#include "../src/core/node_executors/gradient_boosting_trainer.h"
 #include "../src/core/split_partitioning.h"
 
 #include <arrow/api.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -494,7 +496,21 @@ void TestNumbersOnUnmarkedTable() {
 }
 
 // What the node refuses, each in words that name the field.
-void TestNumbersRefusals() {
+void TestNumbersRefusals(const fs::path& dir) {
+    // A prediction column name already taken: refused before the fit, so a
+    // model saved earlier under the same path stays.
+    {
+        const fs::path model_path = dir / "taken_name.json";
+        std::ofstream(model_path) << "an earlier model";
+        auto params = NumberParams();
+        params["feature_cols"] = "x";
+        params["prediction_col"] = "z";
+        params["model_path"] = model_path.string();
+        auto result = RunNumbers(params, NumberTable(false));
+        Check(!result.ok() && result.status().message().find("'z' already exists") != std::string::npos,
+              "numbers refuses a prediction column the table has: " + result.status().ToString());
+        Check(ReadFile(model_path) == "an earlier model", "the refused run leaves the saved model as it was");
+    }
     // A text target with the objective numbers.
     {
         arrow::StringBuilder text;
@@ -576,9 +592,101 @@ void TestNumbersL2() {
     }
 }
 
-// Row and column shares below 1 draw from the seed: the same seed gives the
-// same model, another seed another one, and both differ from the shares-1
-// model.
+// 20 rows, x1 = 0 with y = 0 in ten and x1 = 1 with y = 10 in ten; x2 is the
+// same in every row, so no tree can split on it.
+std::shared_ptr<arrow::Table> TwoLevelTable() {
+    arrow::DoubleBuilder x1, x2, y;
+    for (int i = 0; i < 20; ++i) {
+        Check(x1.Append(i % 2).ok() && x2.Append(1.0).ok() && y.Append((i % 2) * 10.0).ok(), "two-level table values");
+    }
+    std::shared_ptr<arrow::Array> a1, a2, ay;
+    Check(x1.Finish(&a1).ok() && x2.Finish(&a2).ok() && y.Finish(&ay).ok(), "two-level table");
+    return arrow::Table::Make(arrow::schema({arrow::field("x1", arrow::float64()), arrow::field("x2", arrow::float64()),
+                                             arrow::field("y", arrow::float64())}),
+                              {a1, a2, ay});
+}
+
+// Row share, worked by hand on the two-level table with learning rate 1. The
+// start is 5, so round one's leaves are -5 and +5 whichever rows it draws and
+// every row's score is then its target. The later rounds add 0 only if round
+// one moved the rows it did not draw too: such a row would still carry its +-5
+// into a later draw.
+void TestRowShareByHand() {
+    const auto table = TwoLevelTable();
+    const auto run = [&](const std::string& rounds, const std::string& min_rows, const std::string& seed) {
+        auto result = RunNumbers({{"objective", "numbers"}, {"target_col", "y"}, {"feature_cols", "x1,x2"},
+                                  {"n_estimators", rounds}, {"learning_rate", "1"}, {"max_depth", "1"},
+                                  {"min_samples_split", min_rows}, {"subsample", "0.5"}, {"seed", seed}},
+                                 table);
+        Check(result.ok(), "row share fit: " + result.status().ToString());
+        return NumberPredictions(*result);
+    };
+    for (const std::string seed : {"1", "2", "3"}) {
+        const auto predicted = run("10", "2", seed);
+        for (size_t i = 0; i < predicted.size(); ++i) {
+            Check(predicted[i] == (i % 2 == 0 ? 0.0 : 10.0),
+                  "row share, seed " + seed + ": row " + std::to_string(i) + " is " + std::to_string(predicted[i]));
+        }
+        // Half of 20 rows is 10: a tree that needs 10 rows to split does, one
+        // that needs 11 gives every row the same number.
+        Check(run("1", "10", seed)[0] != run("1", "10", seed)[1], "a share of 0.5 draws at least 10 of 20 rows");
+        Check(run("1", "11", seed)[0] == run("1", "11", seed)[1], "a share of 0.5 draws fewer than 11 of 20 rows");
+    }
+}
+
+// Column share, by hand: at 0.5 a tree may split on one of the two columns.
+// The trees that draw x1 split, those that draw the constant x2 cannot; both
+// happen over twenty seeds.
+void TestColumnShareByHand() {
+    const auto table = TwoLevelTable();
+    int split = 0;
+    int unsplit = 0;
+    for (int seed = 1; seed <= 20; ++seed) {
+        auto result = RunNumbers({{"objective", "numbers"}, {"target_col", "y"}, {"feature_cols", "x1,x2"},
+                                  {"n_estimators", "1"}, {"learning_rate", "1"}, {"max_depth", "1"},
+                                  {"colsample", "0.5"}, {"seed", std::to_string(seed)}},
+                                 table);
+        Check(result.ok(), "column share fit: " + result.status().ToString());
+        const auto predicted = NumberPredictions(*result);
+        if (predicted[0] == 0.0 && predicted[1] == 10.0) ++split;
+        if (predicted[0] == 5.0 && predicted[1] == 5.0) ++unsplit;
+    }
+    Check(split > 0 && unsplit > 0 && split + unsplit == 20,
+          "a column share of 0.5 gives each tree one of two columns: " + std::to_string(split) + " trees split, " +
+              std::to_string(unsplit) + " did not");
+}
+
+// The class trees of one round learn from the same drawn rows. On a constant
+// column every tree is one leaf: the mean of (is this class) - (the class's
+// share of the rows) over the rows it drew. Over the same rows those means add
+// up to 0; over a draw per class they would not.
+void TestClassTreesShareTheirRows() {
+    std::vector<std::vector<double>> features(30, std::vector<double>{1.0});
+    std::vector<int> labels;
+    for (int i = 0; i < 30; ++i) labels.push_back(i % 3);
+    cyxwiz::GradientBoostingTrainingOptions options;
+    options.n_estimators = 1;
+    options.subsample = 0.5;
+    double largest_leaf = 0.0;
+    for (int seed = 1; seed <= 5; ++seed) {
+        options.seed = seed;
+        const auto model = cyxwiz::GradientBoostingTrainer(options).Fit(features, labels, 3, {"x"}, {"0", "1", "2"}, true);
+        double sum = 0.0;
+        for (const auto& tree : model.Trees().front()) {
+            Check(tree.Nodes().size() == 1, "a constant column gives a tree of one leaf");
+            sum += tree.Nodes().front().value;
+            largest_leaf = std::max(largest_leaf, std::fabs(tree.Nodes().front().value));
+        }
+        Check(std::fabs(sum) < 1e-6, "seed " + std::to_string(seed) +
+                                         ": the class trees of a round share their rows, their leaves add up to " +
+                                         std::to_string(sum));
+    }
+    Check(largest_leaf > 0.01, "at least one draw is uneven over the classes, so the sums above say something");
+}
+
+// Row and column shares below 1 draw from the seed, each on its own: the same
+// seed gives the same model, another seed another one, and both differ from
+// the shares-1 model.
 void TestNumbersShares() {
     arrow::DoubleBuilder b1, b2, b3, b4, by;
     for (int i = 0; i < 40; ++i) {
@@ -600,28 +708,32 @@ void TestNumbersShares() {
                        arrow::field("y", arrow::float64())}),
         {a1, a2, a3, a4, ay});
     const auto run = [&](const std::string& objective, const std::string& target, const std::string& features,
-                         const std::string& shares, const std::string& seed) {
+                         const std::string& row_share, const std::string& column_share, const std::string& seed) {
         std::map<std::string, std::string> params = {{"objective", objective}, {"target_col", target},
                                                      {"feature_cols", features},  {"n_estimators", "10"},
                                                      {"learning_rate", "0.3"},    {"max_depth", "2"},
-                                                     {"subsample", shares},       {"colsample", shares},
+                                                     {"subsample", row_share},    {"colsample", column_share},
                                                      {"seed", seed}};
         auto result = RunNumbers(params, table);
         Check(result.ok(), "shares fit: " + result.status().ToString());
         return *result;
     };
     const std::string all = "x1,x2,x3,x4";
-    const auto first = NumberPredictions(run("numbers", "y", all, "0.5", "1"));
-    const auto again = NumberPredictions(run("numbers", "y", all, "0.5", "1"));
-    const auto other = NumberPredictions(run("numbers", "y", all, "0.5", "2"));
-    const auto whole = NumberPredictions(run("numbers", "y", all, "1", "1"));
-    Check(first == again, "shares: the same seed gives the same predictions");
-    Check(first != other, "shares: another seed gives other predictions");
-    Check(first != whole && other != whole, "shares: a draw differs from the shares-1 model");
+    const auto whole = NumberPredictions(run("numbers", "y", all, "1", "1", "1"));
+    const std::vector<std::pair<std::string, std::string>> share_pairs = {{"0.5", "1"}, {"1", "0.5"}, {"0.5", "0.5"}};
+    for (const auto& [rows, columns] : share_pairs) {
+        const std::string name = "shares " + rows + " of the rows, " + columns + " of the columns: ";
+        const auto first = NumberPredictions(run("numbers", "y", all, rows, columns, "1"));
+        const auto again = NumberPredictions(run("numbers", "y", all, rows, columns, "1"));
+        const auto other = NumberPredictions(run("numbers", "y", all, rows, columns, "2"));
+        Check(first == again, name + "the same seed gives the same predictions");
+        Check(first != other, name + "another seed gives other predictions");
+        Check(first != whole && other != whole, name + "a draw differs from the shares-1 model");
+    }
 
-    // Classes draw too (the trees of a round share its rows): x4 as a class.
-    const auto classes_first = run("classes", "x4", "x1,x2,x3", "0.5", "3");
-    const auto classes_again = run("classes", "x4", "x1,x2,x3", "0.5", "3");
+    // Classes draw too: x4 as a class.
+    const auto classes_first = run("classes", "x4", "x1,x2,x3", "0.5", "0.5", "3");
+    const auto classes_again = run("classes", "x4", "x1,x2,x3", "0.5", "0.5", "3");
     Check(classes_first->Equals(*classes_again), "shares with classes: the same seed gives the same model");
 }
 
@@ -912,8 +1024,11 @@ int main() {
     TestTrainRows(dir);
     TestNumbersOnSplitTable();
     TestNumbersOnUnmarkedTable();
-    TestNumbersRefusals();
+    TestNumbersRefusals(dir);
     TestNumbersL2();
+    TestRowShareByHand();
+    TestColumnShareByHand();
+    TestClassTreesShareTheirRows();
     TestNumbersShares();
     TestTimeToEventOnSplitTable(dir);
     TestTimeToEventOnUnmarkedTable();
