@@ -2664,7 +2664,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Cox proportional hazards model of a time to event",
         "Fits the classic Cox proportional hazards model (time to event, also called survival analysis) on a time "
         "column and an event column (1 = the event happened, 0 = censored: followed up to that time with no event "
-        "yet), by Newton-Raphson on the partial likelihood with an L2 penalizer, as lifelines' CoxPHFitter does. It "
+        "yet), by Newton-Raphson on the partial likelihood with a penalizer (L2, and an L1 share that sets weak "
+        "coefficients to exactly 0), as lifelines' CoxPHFitter does (exactly so at L1 share 0). It "
         "learns from the Train rows when a Data Split marked them (every row otherwise) and appends each row's risk, "
         "the log partial hazard (x - mean) . coefficients: higher means the event is expected sooner. Coefficients "
         "gives one row per feature (coefficient, hazard ratio, standard error, z, p-value); the outcome line gives "
@@ -2682,7 +2683,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time and the event (name the features when the table has a numeric id column). A feature with one value in every fitted row is left out of the fit (coefficient 0) and named on the outcome line", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "risk", "Name of the appended risk column (log partial hazard; higher = the event sooner)", {}, "", "Risk column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
-         {"penalizer", "float", "0.0", "L2 penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x 0.5 x (sum of squared coefficients of the standardised features), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer (L2)", "Model"},
+         {"penalizer", "float", "0.0", "Penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x 0.5 x ((1 - L1 share) x sum of squared coefficients + L1 share x sum of absolute coefficients) of the standardised features, so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer", "Model"},
+         {"l1_ratio", "float", "0.0", "The part of the penalizer that is L1: 0 = all L2 (as before), 1 = all L1. The L1 part sets weak features' coefficients to exactly 0; they read 0 in Coefficients, with no standard error, z or p-value.", {}, "0.0-1.0", "L1 share", "Model"},
          {"ties", "enum", "efron", "Tied event times: Efron (lifelines' and R's default) or Breslow (the Cox Loss's); the same when no two events share a time", {"efron", "breslow"}, "", "Ties", "Model"},
          {"max_iter", "int", "100", "Most Newton-Raphson steps; a fit that stops here before Tolerance is marked not converged on the outcome line, with the likely reason (a feature that separates the events: raise the penalizer)", {}, "", "Maximum iterations", "Model"},
          {"tol", "float", "1e-9", "Converged when Newton's full step changes no standardised coefficient by this much", {}, "", "Tolerance", "Model"}},

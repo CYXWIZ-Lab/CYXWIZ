@@ -2877,11 +2877,36 @@ void CheckClassicalRegressionFamilyContract(
               HasInputType(cox, "Data", gui::PinType::Dataset) && cox->outputs.size() == 3 &&
               HasOutputType(cox, "Predictions", gui::PinType::Dataset) &&
               HasOutputType(cox, "Model", gui::PinType::Parameters) &&
-              HasOutputType(cox, "Coefficients", gui::PinType::Dataset) && cox->parameters.size() == 9 &&
+              HasOutputType(cox, "Coefficients", gui::PinType::Dataset) && cox->parameters.size() == 10 &&
               ParameterMatches(cox, "target_col", "column", "") && ParameterMatches(cox, "event_column", "column", "") &&
               ParameterMatches(cox, "penalizer", "float", "0.0") && ParameterMatches(cox, "ties", "enum", "efron") &&
               ParameterMatches(cox, "prediction_col", "string", "risk"),
           "CoxModel should expose the table contract and every consumed field");
+    // The penalizer has two parts (TOFIX274 274.3): its label says no longer
+    // "(L2)", and the L1 share follows it in the Model group, 0 to 1.
+    {
+        const auto* penalizer = FindParameter(cox, "penalizer");
+        const auto* l1_ratio = FindParameter(cox, "l1_ratio");
+        size_t penalizer_at = 0, l1_ratio_at = 0;
+        for (size_t i = 0; cox != nullptr && i < cox->parameters.size(); ++i) {
+            if (cox->parameters[i].name == "penalizer") penalizer_at = i;
+            if (cox->parameters[i].name == "l1_ratio") l1_ratio_at = i;
+        }
+        Check(penalizer != nullptr && penalizer->display_name == "Penalizer" && penalizer->group == "Model",
+              "CoxModel penalizer: expected the label 'Penalizer' in the Model group, found '" +
+                  (penalizer ? penalizer->display_name + "' in '" + penalizer->group : std::string("no parameter")) +
+                  "'");
+        Check(l1_ratio != nullptr && ParameterMatches(cox, "l1_ratio", "float", "0.0") &&
+                  l1_ratio->display_name == "L1 share" && l1_ratio->group == "Model" &&
+                  l1_ratio->validation == "0.0-1.0" && l1_ratio_at == penalizer_at + 1 &&
+                  l1_ratio->description.find("exactly 0") != std::string::npos,
+              "CoxModel l1_ratio: expected a float 'L1 share' (default 0.0, 0.0-1.0, Model group) right after the "
+              "penalizer, found " +
+                  (l1_ratio ? "'" + l1_ratio->display_name + "' of type " + l1_ratio->type + ", default " +
+                                  l1_ratio->default_value + ", at " + std::to_string(l1_ratio_at) + " (penalizer at " +
+                                  std::to_string(penalizer_at) + ")"
+                            : std::string("no parameter")));
+    }
     CheckRuntimeOwnerContract(
         cyxwiz::ResolvePipelineRuntimeSupport(gui::NodeType::CoxModel),
         cyxwiz::PipelineRuntimeSupportMode::OperatorBacked,
@@ -2892,8 +2917,11 @@ void CheckClassicalRegressionFamilyContract(
     Check(cox_op && cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}}, cox_error) &&
               !cox_op->Configure({{"target_col", "t"}}, cox_error) &&
               !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"penalizer", "-1"}}, cox_error) &&
-              !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"ties", "exact"}}, cox_error),
-          "CoxModel configures from defaults and refuses no event column, a negative penalizer and unknown ties");
+              !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"ties", "exact"}}, cox_error) &&
+              cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"l1_ratio", "1"}}, cox_error) &&
+              !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"l1_ratio", "1.01"}}, cox_error),
+          "CoxModel configures from defaults and with an L1 share of 1, and refuses no event column, a negative "
+          "penalizer, unknown ties and an L1 share above 1");
 }
 
 // TOFIX145 Group C: the classic ML classifiers are table-path operators like

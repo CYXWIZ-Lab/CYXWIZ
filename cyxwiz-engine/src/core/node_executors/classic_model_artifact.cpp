@@ -2,7 +2,6 @@
 
 #include "model_artifact_json_io.h"
 
-#include <algorithm>
 #include <exception>
 
 namespace cyxwiz {
@@ -62,15 +61,6 @@ bool LoadClassicModelArtifact(const std::string& path, ClassicModelArtifact& art
                 loaded.cox_mean.size() != loaded.feature_names.size()) {
                 artifact_json::SetError(error, "the saved Cox model's coefficients do not match its features");
                 return false;
-            }
-            // A model saved before features could be left out has none.
-            for (const auto& name : parameters.value("left_out", std::vector<std::string>{})) {
-                const auto at = std::find(loaded.feature_names.begin(), loaded.feature_names.end(), name);
-                if (at == loaded.feature_names.end()) {
-                    artifact_json::SetError(error, "the saved Cox model leaves out '" + name + "', which is not one of its features");
-                    return false;
-                }
-                loaded.cox_left_out.push_back(static_cast<size_t>(at - loaded.feature_names.begin()));
             }
             artifact = std::move(loaded);
             return true;
