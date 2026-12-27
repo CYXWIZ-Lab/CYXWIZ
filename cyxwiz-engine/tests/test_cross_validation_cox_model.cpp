@@ -35,11 +35,13 @@
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/concordance_index.h"
 #include "../src/core/cox_model.h"
+#include "../src/core/cross_validation_folds.h"
 #include "../src/core/cross_validation_presentation.h"
 #include "../src/core/cross_validation_runner.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/node_executors/training_evaluation_operator.h"
+#include "../src/core/speaker_layers.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/training_input_preparation.h"
 
@@ -61,6 +63,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef CYXWIZ_CROSS_VALIDATION_COX_FIXTURE
@@ -744,6 +747,39 @@ int main() {
         by_label({trees("numbers", "x3")}, {{"label_column", "variant"}}, "variant", false,
                  "and wins over the target of a model of numbers");
         by_label({neighbours}, none, "", false, "a step that learns from every row gives the split no label");
+
+        // The model's target is no choice of the Data Split's: a source column
+        // the rule cannot read (a step after it makes it a number) leaves the
+        // rows unstratified and does not stop the run.
+        const auto text_rows = [] {
+            arrow::StringBuilder text;
+            arrow::DoubleBuilder number;
+            for (int i = 0; i < 40; ++i) {
+                Check(text.Append(std::to_string(i) + " kg").ok() && number.Append(i).ok(), "a row is added");
+            }
+            return arrow::Table::Make(arrow::schema({arrow::field("weight", arrow::utf8()), arrow::field("x3", arrow::float64())}),
+                                      {*text.Finish(), *number.Finish()});
+        }();
+        const auto marks = [&](const cyxwiz::TrainingSplitPolicy& policy) {
+            const auto split = cyxwiz::SplitOptionsOf(policy, *text_rows, "Test");
+            return std::pair{split.stratified, cyxwiz::AddSplitPartitionColumn(text_rows, split).ok()};
+        };
+        const auto by_model = policy_of(graph_of({trees("numbers", "weight")}, none));
+        Check(by_model && by_model->shares_by_model && marks(*by_model) == std::pair{false, true},
+              "a numbers target that is text at the source leaves the split unstratified" + said(by_model));
+        const auto read = policy_of(graph_of({trees("numbers", "x3")}, none));
+        Check(read && marks(*read) == std::pair{true, true}, "one that is a number there is kept by its quantile bins" + said(read));
+        const auto kept = cyxwiz::TrainingSplitPolicyFromJson({{"training_split", cyxwiz::TrainingSplitPolicyJson(*by_model)}});
+        Check(kept && kept->shares_by_model && kept->continuous_target, "the pipeline's own copy of the policy says so too");
+        auto asked = *by_model;
+        asked.shares_by_model = false;
+        Check(marks(asked) == std::pair{true, false}, "a label somebody named is refused as before when it cannot be read");
+        // Parts of whole classes ask for a label of their own.
+        auto whole = graph_of({trees("numbers", "x3")}, none);
+        whole["nodes"][2]["parameters"][cyxwiz::kSplitPartsOfParameter] = cyxwiz::kSplitPartsOfClasses;
+        const auto parts = policy_of(whole);
+        Check(parts && parts->whole_classes && parts->label_column.empty(),
+              "parts of whole classes do not take the model's target as their classes" + said(parts));
 
         auto named = graph_of({tree}, none);
         named["nodes"][2]["parameters"]["label_column"] = "variant";

@@ -90,16 +90,19 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
             policy.stratify_column = split_event;
         else if (!own_label) {
             policy.stratify_column = model->event_column;
+            policy.shares_by_model = true;
             // A model's event the steps make (a Rename Columns before it):
             // the Data Input's own event column, when the source has it.
             if (last_source) policy.stratify_fallback_column = EventColumnOf(*last_source, nullptr);
             if (policy.stratify_fallback_column == policy.stratify_column) policy.stratify_fallback_column.clear();
         }
-    } else if (model && model->refusal.empty() && policy.label_column.empty()) {
+    } else if (model && model->refusal.empty() && policy.label_column.empty() && !policy.whole_classes) {
         // The step fits classes or numbers, and neither the Data Split nor
         // the Data Input names a label (one they name wins): by the model's
-        // target, numbers by their quantile bins (TOFIX274 274.2c).
+        // target, numbers by their quantile bins (TOFIX274 274.2c). Parts of
+        // whole classes still ask for a label of their own.
         policy.label_column = model->target_column;
+        policy.shares_by_model = !policy.label_column.empty();
         policy.continuous_target = model->kind == CrossValidationTarget::Numbers;
     }
 
