@@ -202,6 +202,14 @@ check(longer.wait() == "finished" and longer.resumed["steps"] == 4096 and longer
 check("takes a folder" in refusal(lambda: graph.train(checkpoints=3)), "a checkpoints folder is a path")
 check("best" in refusal(lambda: longer.keep("first")), "keep takes best or last")
 longer.keep("last")
+check("trains no more" in refusal(longer.save_now), "no checkpoint is asked of a run that ended: " + refusal(longer.save_now))
+# The newest checkpoint's graph file is damaged: the run goes on from the checkpoint before it
+with open(os.path.join(rl.runs(runs_in)[0]["checkpoint"], "graph.cyxgraph"), "w") as damaged:
+    damaged.write("{")
+earlier = rl.resume(part.folder, {"PPO": {"total_timesteps": 8192}})
+check(earlier.wait() == "finished" and earlier.resumed["steps"] == 4096 and earlier.policy().steps == 8192 and
+      "could not be used" in earlier.resumed["note"] and len(rl.runs(runs_in)) == 1,
+      "a run goes on from the checkpoint before a damaged one: %s" % ascii(earlier.resumed))
 
 # ---- Pause, resume and stop; one run at a time
 long = rl.load_graph(short, {"PPO": {"total_timesteps": 50_000_000}}).train(checkpoints=runs_in)

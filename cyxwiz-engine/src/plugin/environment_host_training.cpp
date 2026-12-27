@@ -429,6 +429,9 @@ public:
     void SaveNow() {
         if (!run_->SavedSoFar().on)
             throw std::runtime_error("The run writes no checkpoints: start it with train(checkpoints=folder).");
+        // Its last checkpoint is written where the training ends, before its two policies are compared
+        if (!run_->Active() || run_->Comparing())
+            throw std::runtime_error("The run trains no more: it writes no further checkpoint.");
         run_->SaveNow();
     }
     // The policy of the highest mean return over 100 episodes so far; None before there is one
@@ -536,19 +539,19 @@ public:
         PrepareDevices();
         GraphDocument graph;
         std::string error;
-        if (!gui::ReadGraphFile(file, graph, error)) throw std::runtime_error(rl_python::PathText(file) + ": " + error);
-        ApplyChanges(graph.nodes, changes);
-        text_ = gui::GraphFileText(graph);
-        const auto compiled = GraphCompiler().Compile(graph.nodes, graph.links, true);
-        for (const auto& issue : compiled.issues) {
-            if (issue.level == IssueLevel::Error) first_error_ = first_error_.empty() ? issue.message : first_error_;
-            problems_.emplace_back(issue.level, issue.node_name, issue.message);
-        }
-        if (first_error_.empty()) first_error_ = compiled.error_message;
-        config_ = compiled.rl;
-        valid_ = compiled.is_valid && config_;
-        if (!config_ && first_error_.empty())
-            first_error_ = "it has no reinforcement learning node (PPO, SAC, TD3 or DQN)";
+        if (!Read(file, graph, error)) throw std::runtime_error(error);
+        Take(graph, changes);
+    }
+    // A graph that Read gave
+    Graph(GraphDocument graph, const py::dict& changes) {
+        PrepareDevices();
+        Take(graph, changes);
+    }
+    // The file's graph; false, with the reason, when it does not read
+    static bool Read(const std::filesystem::path& file, GraphDocument& graph, std::string& error) {
+        if (gui::ReadGraphFile(file, graph, error)) return true;
+        error = rl_python::PathText(file) + ": " + error;
+        return false;
     }
 
     bool Valid() const { return valid_; }
@@ -578,6 +581,22 @@ public:
     }
 
 private:
+    // The graph with the changes, compiled: what it trains, or why it cannot
+    void Take(GraphDocument& graph, const py::dict& changes) {
+        ApplyChanges(graph.nodes, changes);
+        text_ = gui::GraphFileText(graph);
+        const auto compiled = GraphCompiler().Compile(graph.nodes, graph.links, true);
+        for (const auto& issue : compiled.issues) {
+            if (issue.level == IssueLevel::Error) first_error_ = first_error_.empty() ? issue.message : first_error_;
+            problems_.emplace_back(issue.level, issue.node_name, issue.message);
+        }
+        if (first_error_.empty()) first_error_ = compiled.error_message;
+        config_ = compiled.rl;
+        valid_ = compiled.is_valid && config_;
+        if (!config_ && first_error_.empty())
+            first_error_ = "it has no reinforcement learning node (PPO, SAC, TD3 or DQN)";
+    }
+
     std::string text_;
     std::string first_error_;
     std::vector<std::tuple<IssueLevel, std::string, std::string>> problems_;
@@ -594,7 +613,20 @@ std::unique_ptr<Run> ResumeRun(const std::filesystem::path& folder, const py::di
     }
     if (candidates.empty())
         throw std::runtime_error(rl_python::PathText(folder) + " holds no checkpoint of a training run.");
-    const Graph graph(rl::RunCheckpointGraphFile(candidates.front().folder), changes);
+    PrepareDevices();
+    // The newest checkpoint whose graph reads. The run goes on from the newest whose files are whole,
+    // and a graph that does not read is a file that is not: its checkpoint is passed over there too.
+    GraphDocument held;
+    std::string unread;
+    bool read = false;
+    for (const auto& candidate : candidates) {
+        std::string error;
+        held = {};
+        if ((read = Graph::Read(rl::RunCheckpointGraphFile(candidate.folder), held, error))) break;
+        if (unread.empty()) unread = error;
+    }
+    if (!read) throw std::runtime_error(unread);
+    const Graph graph(std::move(held), changes);
     return graph.Start({{}, folder});
 }
 

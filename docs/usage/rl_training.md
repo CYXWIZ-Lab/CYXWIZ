@@ -911,14 +911,16 @@ print(run.resumed["steps"], run.resumed["same_copies"])
 |---|---|
 | `folder` | the run's own folder, for `rl.resume`; `None` when it writes no checkpoints |
 | `saved` | the last checkpoint: `checkpoint` (its folder, `None` before the first), `update`, `steps`, `saved_utc`, and `error` when the last one could not be written |
-| `save_now()` | writes a checkpoint at the next update, whatever the interval |
+| `save_now()` | writes a checkpoint at the next update, whatever the interval; raises when the run writes none, or trains no more |
 | `best` | the update with the highest mean return over 100 episodes so far: `update`, `steps`, `mean_return`; `None` before 100 episodes ended |
 | `resumed` | where a run that goes on started: `update`, `steps`, `same_copies`, `copies_note` and `note`; `None` for a new run |
 | `compared` | the end of a run whose best policy is not its last one: `state`, `keeps` (`best` or `last`) and, when done, `best`, `last`, `starts`, `difference` and `within_chance` |
 | `skip_comparison()` | ends that comparison; the last policy is kept |
 | `keep("best")`, `keep("last")` | which policy `policy()` gives, after the run |
 
-`rl.resume(folder, changes)` takes a run's folder or one checkpoint in it.
+`rl.resume(folder, changes)` takes a run's folder or one checkpoint in it. A
+run's folder gives its newest checkpoint whose files are whole, and
+`resumed["note"]` names a newer one that could not be used.
 `changes` may raise the total steps, which is how a run is made longer, and
 change the return to stop at and the report interval. A run that would differ
 in anything else is refused, and the message names what differs.
