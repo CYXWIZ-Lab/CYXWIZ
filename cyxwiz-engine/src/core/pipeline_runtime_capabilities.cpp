@@ -774,6 +774,7 @@ GetPipelineLegacyRuntimeCapabilities() {
         {"RowAppender", gui::NodeType::RowAppender},
         {"ColumnAppender", gui::NodeType::ColumnAppender},
         {"Unpivot", gui::NodeType::Unpivot},
+        {"CombinePredictions", gui::NodeType::CombinePredictions},
     };
     return capabilities;
 }
@@ -907,6 +908,7 @@ GetPipelineRequiredParameterRuntimeCapabilities() {
         {"Binning", {"columns"}},
         {"StringManipulation", {"column"}},
         {"MathFormula", {"formula"}},
+        {"CombinePredictions", {"columns"}},
         {"RenameColumns", {"mapping"}},
         {"CellExtractor", {"column"}},
         {"CellUpdater", {"column", "value"}},
@@ -1004,6 +1006,7 @@ GetPipelineAllowedParameterValuesRuntimeCapabilities() {
         {"WordEmbeddings", "unseen_words", "pieces", {"pieces", "missing"}},
         {"TextVectorize", "method", "count", {"count"}},
         {"StringManipulation", "operation", "trim", {"trim", "upper", "lower", "replace", "substring"}},
+        {"CombinePredictions", "method", "rank_average", {"rank_average", "mean"}},
         {"CountVectorizer", "norm", "l2", {"l1", "l2", "none"}},
         {"CountVectorizer", "ngram_range", "1,1", {"1,1", "1,2", "1,3", "2,2", "2,3", "3,3"}},
         {"CountVectorizer", "stop_words", "english", {"english", "none"}},
@@ -2152,6 +2155,7 @@ bool IsPipelineRunTrainingStep(gui::NodeType node_type) {
         case gui::NodeType::SampleRows:
         case gui::NodeType::BinningNode:
         case gui::NodeType::PolynomialFeaturesNode:
+        case gui::NodeType::CombinePredictions:
             return true;
         default:
             return false;

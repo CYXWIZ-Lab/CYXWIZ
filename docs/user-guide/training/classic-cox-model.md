@@ -195,6 +195,7 @@ likelihood**: scale the features or raise the penalizer.
 ## Related
 
 - [Train a time-to-event model](time-to-event.md)
+- [Combine predictions](combine-predictions.md)
 - [Compare time to event in Explore](../data-studio/time-to-event.md)
 - [Read test results](../evaluation/test-results.md)
 - [Analytics nodes](../../reference/nodes/categories/analytics.md)

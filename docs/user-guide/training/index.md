@@ -104,6 +104,8 @@ Search and special kinds of training:
   column, the Cox Loss and the C-index.
 - [Fit a classic Cox model](classic-cox-model.md): coefficients, hazard ratios
   and p-values of the Cox proportional hazards model, and each row's risk.
+- [Combine predictions](combine-predictions.md): several models' risks or
+  scores blended into one column, by rank average inside groups or by mean.
 - [Metric learning](metric-learning.md): pairs, triplets and embeddings.
 - [Fine-tune language models](fine-tune-language-models.md)
 - [Generation previews](generation-previews.md): prompt a language model
