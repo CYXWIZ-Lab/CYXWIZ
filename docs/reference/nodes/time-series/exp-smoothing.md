@@ -34,7 +34,7 @@ Simple, Holt or Holt-Winters smoothing: fitted and residual columns, and future 
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Forecast** | Dataset | Yes | 1 | Input rows plus fitted / residual, then horizon rows with forecast / low / high |
+| **Forecast** | Dataset | Yes | 1 | Input rows plus fitted / residual, then horizon rows with forecast / low / high. An empty feature list in a later step leaves the added columns out |
 
 ## Settings
 

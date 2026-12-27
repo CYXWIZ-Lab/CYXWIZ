@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-27
 related:
   - how-graphs-run.md
   - steps-learn-from-train-rows.md
@@ -189,10 +189,13 @@ labels.
   and a column under a new name is a plain column. So is every column of a
   result too large to stay in memory. A plain number column counts as a
   feature for the steps after it: name the feature columns there.
-- Only the classic model steps mark their columns. A cluster id, t-SNE and
-  UMAP coordinates and a forecast step's fitted, residual and forecast
-  columns are not marked: an empty feature list after such a step reads
-  them.
+- The classic model steps, **Combine Predictions** and the forecast steps
+  (**ARIMA**, **Exp. Smoothing**, **Seasonal Naive**) mark the columns they
+  add. A cluster id, t-SNE and UMAP coordinates and the trend, seasonal and
+  residual columns of **Decomposition** are not marked: an empty feature
+  list after such a step reads them. A decomposition's three columns
+  together give the signal back, so name the features when the signal is
+  the target.
 - PCA, Truncated SVD, Whitening, Linear Solve, Linear Projection and Fill
   Missing pick their columns with their own rule, and training picks
   features with its own: an empty column list there still reads a model

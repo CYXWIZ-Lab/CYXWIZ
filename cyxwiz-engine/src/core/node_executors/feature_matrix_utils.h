@@ -18,7 +18,8 @@ namespace cyxwiz {
 // prediction, a class probability, a residual, a risk). Auto-detected feature
 // lists leave these columns out, so a second model step does not learn from
 // the first one's output unless the user names the column. Every classic
-// model step marks its columns through ModelOutputField. A step that runs as
+// model step and every forecast step (ARIMA, Exp. Smoothing, Seasonal Naive)
+// marks its columns through ModelOutputField. A step that runs as
 // SQL gets plain fields back and marks its result again by column name
 // (KeepModelOutputMarks); a column it renames or computes is a new, unmarked
 // column, and so is one of a step that builds new fields itself.

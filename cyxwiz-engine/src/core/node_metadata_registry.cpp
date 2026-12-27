@@ -5433,7 +5433,7 @@ void NodeMetadataRegistry::InitializeTimeSeriesNodes() {
         {"seasonal", "naive", "baseline", "forecast", "rolling"}, 0, false,
         "Repeat the latest seasonal cycle as a deterministic forecast baseline", "", "",
         {{"Windowed", PinType::Dataset, true, "Sliding Window output with x_* history and ordered y targets"}},
-        {{"Predictions", PinType::Dataset, true, "Long-form actual/prediction rows for filtering and Regression Metrics"}},
+        {{"Predictions", PinType::Dataset, true, "Long-form actual/prediction rows for filtering and Regression Metrics. An empty feature list in a later step leaves prediction and error out"}},
         {{"seasonal_period", "int", "1", "Observations in one seasonal cycle", {}, ""}},
         NodeImplementationStatus::Implemented});
 
@@ -6931,7 +6931,7 @@ void NodeMetadataRegistry::InitializeTimeSeriesAnalysisNodes() {
         {"arima", "forecast", "prediction", "time", "series"}, 0, false,
         "ARIMA(p, d, q) by exact maximum likelihood: fitted and residual columns, and future rows with forecast / low / high", "", "",
         {{"Data", PinType::Dataset, true, "Input table"}},
-        {{"Forecast", PinType::Dataset, true, "Input rows plus fitted / residual, then horizon rows with forecast / low / high"}},
+        {{"Forecast", PinType::Dataset, true, "Input rows plus fitted / residual, then horizon rows with forecast / low / high. An empty feature list in a later step leaves the added columns out"}},
         {{"signal_col", "string", "", "Numeric signal column", {}, ""},
          {"time_col", "string", "", "Date or numeric column continued over the future rows", {}, ""},
          {"p", "int", "-1", "AR order (-1 chooses by AIC)", {}, ""},
@@ -6945,7 +6945,7 @@ void NodeMetadataRegistry::InitializeTimeSeriesAnalysisNodes() {
         {"exponential", "smoothing", "holt", "winters", "forecast"}, 0, false,
         "Simple, Holt or Holt-Winters smoothing: fitted and residual columns, and future rows with forecast / low / high", "", "",
         {{"Data", PinType::Dataset, true, "Input table"}},
-        {{"Forecast", PinType::Dataset, true, "Input rows plus fitted / residual, then horizon rows with forecast / low / high"}},
+        {{"Forecast", PinType::Dataset, true, "Input rows plus fitted / residual, then horizon rows with forecast / low / high. An empty feature list in a later step leaves the added columns out"}},
         {{"signal_col", "string", "", "Numeric signal column", {}, ""},
          {"time_col", "string", "", "Date or numeric column continued over the future rows", {}, ""},
          {"method", "dropdown", "holt_winters", "Method", {"simple", "holt", "holt_winters"}, ""},
