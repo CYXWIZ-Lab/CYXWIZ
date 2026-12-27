@@ -443,6 +443,7 @@ set(ENGINE_SOURCES
     src/core/node_executors/gradient_boosting_model.cpp      # Tool-to-Node Band 1
     src/core/node_executors/gradient_boosting_trainer.cpp    # Tool-to-Node Band 1
     src/core/node_executors/gradient_boosting_operator.cpp   # Tool-to-Node Band 1
+    src/core/node_executors/gradient_tree_learner.cpp        # TOFIX274 gradient trees on (g, h)
     src/core/node_executors/tree_model_predictor_operator.cpp # Tool-to-Node Band 1
     src/core/node_executors/signal_processing_operators.cpp  # Tool-to-Node Band 1
     src/core/node_executors/regression_operators.cpp         # Tool-to-Node Band 1
@@ -1046,6 +1047,7 @@ set(ENGINE_HEADERS
     src/core/node_executors/gradient_boosting_model.h
     src/core/node_executors/gradient_boosting_trainer.h
     src/core/node_executors/gradient_boosting_operator.h
+    src/core/node_executors/gradient_tree_learner.h
     src/core/node_executors/tree_model_predictor_operator.h
     src/core/node_executors/signal_processing_operators.h
     src/core/node_executors/regression_operators.h
@@ -2854,6 +2856,32 @@ endif()
 set_target_properties(test_gradient_boosting_operator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+# ===== Test: Gradient tree learner on (g, h) (TOFIX274 slice 1) =====
+add_executable(test_gradient_tree_learner
+    tests/test_gradient_tree_learner.cpp
+)
+target_link_libraries(test_gradient_tree_learner PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_gradient_tree_learner PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(test_gradient_tree_learner PRIVATE
+    Arrow::arrow_shared
+    nlohmann_json::nlohmann_json
+    spdlog::spdlog
+    fmt::fmt
+    cyxwiz-backend
+)
+if(WIN32)
+    target_compile_definitions(test_gradient_tree_learner PRIVATE
+        _CRT_SECURE_NO_WARNINGS
+        NOMINMAX
+    )
+endif()
+set_target_properties(test_gradient_tree_learner PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME gradient_tree_learner COMMAND test_gradient_tree_learner)
 
 # ===== Test: Decision boundary of the classic models (TOFIX134 decision boundary S1) =====
 add_executable(test_decision_boundary_source

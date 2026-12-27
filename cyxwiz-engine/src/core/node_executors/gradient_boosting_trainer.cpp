@@ -1,8 +1,7 @@
 #include "gradient_boosting_trainer.h"
+#include "gradient_tree_learner.h"
 
-#include <algorithm>
 #include <cmath>
-#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -78,19 +77,29 @@ GradientBoostingModel GradientBoostingTrainer::Fit(
         row_scores = initial_scores;
     }
 
+    // One learner for the whole fit: the features are sorted once, not once per tree. Log loss on a
+    // sigmoid gives g = p - y; h = 1 with l2 = 0 keeps the classic trees (mean residual leaves,
+    // squared-error splits) that saved models already hold.
+    const GradientTreeLearner learner(features);
+    GradientTreeOptions tree_options;
+    tree_options.max_depth = options_.max_depth;
+    tree_options.min_samples_split = options_.min_samples_split;
+    tree_options.min_samples_leaf = options_.min_samples_leaf;
+    std::vector<double> gradients(features.size(), 0.0);
+    const std::vector<double> hessians(features.size(), 1.0);
+
     std::vector<std::vector<GradientBoostingRegressionTree>> trees;
     trees.reserve(static_cast<size_t>(options_.n_estimators));
     for (int estimator = 0; estimator < options_.n_estimators; ++estimator) {
         std::vector<GradientBoostingRegressionTree> round;
         round.reserve(class_count);
         for (size_t cls = 0; cls < class_count; ++cls) {
-            std::vector<double> residuals(features.size(), 0.0);
             for (size_t row = 0; row < features.size(); ++row) {
                 const double y =
                     labels[row] == static_cast<int>(cls) ? 1.0 : 0.0;
-                residuals[row] = y - Sigmoid(scores[row][cls]);
+                gradients[row] = Sigmoid(scores[row][cls]) - y;
             }
-            auto tree = FitRegressionTree(features, residuals);
+            auto tree = learner.Fit(gradients, hessians, tree_options);
             for (size_t row = 0; row < features.size(); ++row) {
                 scores[row][cls] +=
                     options_.learning_rate * tree.PredictValue(features[row]);
@@ -107,155 +116,6 @@ GradientBoostingModel GradientBoostingTrainer::Fit(
     model.SetFeatureNames(feature_names);
     model.SetClassLabels(class_labels, numeric_labels);
     return model;
-}
-
-GradientBoostingRegressionTree GradientBoostingTrainer::FitRegressionTree(
-    const std::vector<std::vector<double>>& features,
-    const std::vector<double>& residuals) const {
-    std::vector<size_t> indices(features.size());
-    std::iota(indices.begin(), indices.end(), 0);
-
-    std::vector<GradientBoostingRegressionNode> nodes;
-    BuildRegressionNode(indices, 0, features, residuals, nodes);
-
-    GradientBoostingRegressionTree tree;
-    tree.SetNodes(std::move(nodes));
-    return tree;
-}
-
-int GradientBoostingTrainer::BuildRegressionNode(
-    const std::vector<size_t>& indices,
-    int depth,
-    const std::vector<std::vector<double>>& features,
-    const std::vector<double>& residuals,
-    std::vector<GradientBoostingRegressionNode>& nodes) const {
-    GradientBoostingRegressionNode node;
-    node.value = MeanValue(indices, residuals);
-    const int node_index = static_cast<int>(nodes.size());
-    nodes.push_back(node);
-
-    if (depth >= options_.max_depth ||
-        indices.size() < static_cast<size_t>(options_.min_samples_split) ||
-        indices.size() <= static_cast<size_t>(options_.min_samples_leaf * 2)) {
-        return node_index;
-    }
-
-    const SplitCandidate split = FindBestSplit(indices, features, residuals);
-    if (!split.valid || split.gain <= 0.0) {
-        return node_index;
-    }
-
-    std::vector<size_t> left;
-    std::vector<size_t> right;
-    left.reserve(indices.size());
-    right.reserve(indices.size());
-    for (size_t row : indices) {
-        if (features[row][static_cast<size_t>(split.feature_index)] <=
-            split.threshold) {
-            left.push_back(row);
-        } else {
-            right.push_back(row);
-        }
-    }
-    if (left.size() < static_cast<size_t>(options_.min_samples_leaf) ||
-        right.size() < static_cast<size_t>(options_.min_samples_leaf)) {
-        return node_index;
-    }
-
-    const int left_child =
-        BuildRegressionNode(left, depth + 1, features, residuals, nodes);
-    const int right_child =
-        BuildRegressionNode(right, depth + 1, features, residuals, nodes);
-
-    auto& stored = nodes[static_cast<size_t>(node_index)];
-    stored.is_leaf = false;
-    stored.feature_index = split.feature_index;
-    stored.threshold = split.threshold;
-    stored.left_child = left_child;
-    stored.right_child = right_child;
-    return node_index;
-}
-
-GradientBoostingTrainer::SplitCandidate GradientBoostingTrainer::FindBestSplit(
-    const std::vector<size_t>& indices,
-    const std::vector<std::vector<double>>& features,
-    const std::vector<double>& residuals) const {
-    SplitCandidate best;
-    if (indices.empty() || features.front().empty()) {
-        return best;
-    }
-
-    const double base_error = SquaredError(indices, residuals);
-    const size_t feature_count = features.front().size();
-    for (size_t feature = 0; feature < feature_count; ++feature) {
-        std::vector<double> values;
-        values.reserve(indices.size());
-        for (size_t row : indices) {
-            values.push_back(features[row][feature]);
-        }
-        std::sort(values.begin(), values.end());
-        values.erase(std::unique(values.begin(), values.end()), values.end());
-        if (values.size() < 2) {
-            continue;
-        }
-
-        for (size_t i = 1; i < values.size(); ++i) {
-            const double threshold = (values[i - 1] + values[i]) * 0.5;
-            std::vector<size_t> left;
-            std::vector<size_t> right;
-            left.reserve(indices.size());
-            right.reserve(indices.size());
-            for (size_t row : indices) {
-                if (features[row][feature] <= threshold) {
-                    left.push_back(row);
-                } else {
-                    right.push_back(row);
-                }
-            }
-            if (left.size() < static_cast<size_t>(options_.min_samples_leaf) ||
-                right.size() < static_cast<size_t>(options_.min_samples_leaf)) {
-                continue;
-            }
-
-            const double gain = base_error - SquaredError(left, residuals) -
-                                SquaredError(right, residuals);
-            if (!best.valid || gain > best.gain) {
-                best.valid = true;
-                best.feature_index = static_cast<int>(feature);
-                best.threshold = threshold;
-                best.gain = gain;
-            }
-        }
-    }
-    return best;
-}
-
-double GradientBoostingTrainer::MeanValue(
-    const std::vector<size_t>& indices,
-    const std::vector<double>& residuals) const {
-    if (indices.empty()) {
-        return 0.0;
-    }
-    double sum = 0.0;
-    for (size_t row : indices) {
-        sum += residuals[row];
-    }
-    return sum / static_cast<double>(indices.size());
-}
-
-double GradientBoostingTrainer::SquaredError(
-    const std::vector<size_t>& indices,
-    const std::vector<double>& residuals) const {
-    if (indices.empty()) {
-        return 0.0;
-    }
-    const double mean = MeanValue(indices, residuals);
-    double error = 0.0;
-    for (size_t row : indices) {
-        const double delta = residuals[row] - mean;
-        error += delta * delta;
-    }
-    return error;
 }
 
 } // namespace cyxwiz
