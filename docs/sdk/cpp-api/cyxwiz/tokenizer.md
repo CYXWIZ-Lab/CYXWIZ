@@ -157,12 +157,22 @@ Result of tokenizing a single text.
 - `bool LoadFromFile(const std::string& filepath, std::string& error)`
 - `const std::vector<std::string>& GetWords() const`: Get all words sorted by index.
 
+## TextPart
+
+`struct cyxwiz::TextPart`
+
+A piece of a text, and whether special tokens written in it count.
+
+- `std::string text`
+- `bool special_tokens = true`
+
 ## Tokenizer
 
 `class cyxwiz::Tokenizer`
 
 - `explicit Tokenizer(TokenizerType type = TokenizerType::Word)`
 - `std::vector<int> Encode(const std::string& text) const`: Encode text -> token ids.
+- `std::vector<int> EncodeParts(const std::vector<TextPart>& parts) const`: The parts as one text: where two meet, the text is split and merged as if it had been written in one go. Special tokens count only in the parts that allow them (a chat's own markers, not what a user typed). A vocabulary that does not look for special tokens encodes the joined text.
 - `std::string Decode(const std::vector<int>& token_ids) const`: Decode token ids -> text.
 - `void LoadSentencePieceModelFromSerialized(const std::string& model_bytes)`: Optional provider-backed tokenizer model. Currently used for SentencePiece .model bytes when CYXWIZ_HAS_SENTENCEPIECE is enabled.
 - `bool HasSentencePieceModel() const`

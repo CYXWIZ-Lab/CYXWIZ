@@ -155,6 +155,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/training_generation_preview_settings.cpp
     ${_cyxwiz_engine_src}/core/generation_preview_presentation.cpp
     ${_cyxwiz_engine_src}/core/language_model_generation.cpp
+    ${_cyxwiz_engine_src}/core/generation_prompt.cpp
     ${_cyxwiz_engine_src}/core/training_scheduler_controller.cpp
     ${_cyxwiz_engine_src}/core/learning_rate_range_test.cpp
     ${_cyxwiz_engine_src}/core/training_health.cpp
@@ -209,6 +210,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/parquet_arrow_batcher.cpp
     ${_cyxwiz_engine_src}/core/dataset_base.cpp
     ${_cyxwiz_engine_src}/core/model_layout.cpp
+    ${_cyxwiz_engine_src}/core/published_model_folder.cpp
     ${_cyxwiz_engine_src}/core/weight_file.cpp
     ${_cyxwiz_engine_src}/core/weight_match.cpp
     ${_cyxwiz_engine_src}/core/weight_start.cpp

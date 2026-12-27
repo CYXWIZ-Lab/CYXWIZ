@@ -1,4 +1,5 @@
 #pragma once
+#include "generation_prompt.h"
 #include "training_generation_preview_settings.h"
 #include <cyxwiz/tokenizer.h>
 #include <filesystem>
@@ -38,6 +39,7 @@ private:
     std::vector<std::string> rendered_;
     std::vector<std::vector<int64_t>> prompt_ids_;
     std::vector<std::string> stop_texts_;
+    std::optional<GenerationStops> stops_;
     std::string vocabulary_hash_;
     std::string settings_hash_;
 };

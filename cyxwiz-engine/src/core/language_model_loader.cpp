@@ -299,20 +299,34 @@ LoadedLanguageModel LoadFromPackage(const LanguageModelLoadRequest& request, con
         throw std::runtime_error("The package cannot be imported: " +
                                  (imported.error_message.empty() ? importer.GetLastError() : imported.error_message));
     RequireNotCancelled(cancel);
+    std::string graph_json, error;
+    const ProbeResult probe = importer.ProbeFile(request.package_path, &graph_json);
     formats::CyxModelFormat format;
     std::string config_json, vocabulary, model_data;
     if (!format.ExtractTextTokenizerAssets(request.package_path, config_json, vocabulary, model_data))
         throw std::runtime_error("The package carries no tokenizer (tokenizer/config.json and vocab.txt)");
     TextTokenizerPackage contract_tokenizer;
-    std::string error;
     if (!LoadTextTokenizerPackage(config_json, vocabulary, model_data, contract_tokenizer, error))
         throw std::runtime_error("The package's tokenizer cannot be used: " + error);
-    const auto contract = ValidateLanguageModelPackageContract(importer.ProbeFile(request.package_path),
-                                                                &contract_tokenizer, request.package_path);
+    const auto contract = ValidateLanguageModelPackageContract(probe, &contract_tokenizer, request.package_path);
     if (!contract.compatible) throw std::runtime_error("The package is not a language model: " + contract.error);
     loaded.tokenizer = GenerationTokenizer::Load(config_json, vocabulary, model_data, error);
     if (!loaded.tokenizer) throw std::runtime_error("The package's tokenizer cannot be used: " + error);
     loaded.model = std::move(model);
+    // The chat settings of the graph the package holds, when its Data Loader has some
+    if (GraphDocument graph; !graph_json.empty() && ParseGraphDocument(graph_json, graph, error)) {
+        const auto loader = std::find_if(graph.nodes.begin(), graph.nodes.end(),
+                                         [](const auto& node) { return node.type == gui::NodeType::DataLoader; });
+        if (loader != graph.nodes.end() && HasGenerationSettings(loader->parameters)) {
+            try {
+                loaded.settings = ParseGenerationSettings(loader->parameters);
+                loaded.settings_from_graph = true;
+                loaded.checks.push_back("Generation settings from the package's graph");
+            } catch (const std::exception& exception) {
+                loaded.warnings.push_back(std::string("The package's generation settings are not used: ") + exception.what());
+            }
+        }
+    }
     loaded.settings.context = static_cast<int>(contract.max_sequence_length);
     CheckNextTokenScores(loaded);
     loaded.checks.push_back("Carries its tokenizer (" + loaded.tokenizer->Kind() + ")");

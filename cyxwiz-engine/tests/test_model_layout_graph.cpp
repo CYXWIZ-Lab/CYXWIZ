@@ -163,6 +163,8 @@ void CheckMistakes() {
     refused("[]", "\"graph\"");
     refused(R"([{"node": "Embeding", "name": "a"}])", "there is no node \"Embeding\"");
     refused(R"([{"node": "Embedding", "name": "a", "settings": {"embeding_dim": 3}}])", "no setting \"embeding_dim\"");
+    refused(R"([{"node": "Data Loader", "name": "a", "settings": {"generation_preview_mode": "chat", "generation_preview_heat": "1"}}])",
+            "no setting \"generation_preview_heat\"");
     refused(R"([{"node": "Embedding", "name": "a", "settings": {"embedding_dim": {"key": "d"}}}])", "unknown setting \"key\"");
     refused(R"([{"node": "Embedding", "name": "a", "settings": {"embedding_dim": [3]}}])", "not a single value");
     refused(R"([{"node": "Embedding", "name": "a", "from": "b"}])", "\"from\"");

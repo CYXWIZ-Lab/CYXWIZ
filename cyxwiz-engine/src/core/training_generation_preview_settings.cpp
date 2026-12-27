@@ -235,6 +235,11 @@ void ParseGenerationFields(const std::map<std::string, std::string>& params, Tra
 }
 }  // namespace
 
+bool HasGenerationSettings(const std::map<std::string, std::string>& params) {
+    const auto first = params.lower_bound(kPrefix);
+    return first != params.end() && first->first.rfind(kPrefix, 0) == 0;
+}
+
 TrainingGenerationPreviewSettings ParseTrainingGenerationPreview(
     const std::map<std::string, std::string>& params) {
     TrainingGenerationPreviewSettings value;

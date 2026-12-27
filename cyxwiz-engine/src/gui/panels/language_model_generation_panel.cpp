@@ -691,7 +691,7 @@ void LanguageModelGenerationPanel::RenderComposer() {
         try {
             meter_prompt_ = BuildLanguageModelPrompt(
                 settings_, LanguageModelHistory(replies_), send_history_, message_,
-                [this](const std::string& text) { return model_->tokenizer->Encode(text); },
+                [this](const RenderedPreviewPrompt& text) { return model_->tokenizer->Encode(text); },
                 static_cast<size_t>(std::max(0, settings_.context)));
         } catch (const std::exception& error) {
             meter_prompt_ = {};
@@ -908,7 +908,7 @@ void LanguageModelGenerationPanel::StartSpeedMeasurement() {
     LanguageModelPrompt prompt;
     try {
         prompt = BuildLanguageModelPrompt(settings_, LanguageModelHistory(replies_), send_history_, message,
-                                          [this](const std::string& text) { return model_->tokenizer->Encode(text); },
+                                          [this](const RenderedPreviewPrompt& text) { return model_->tokenizer->Encode(text); },
                                           static_cast<size_t>(std::max(0, settings_.context)));
     } catch (const std::exception& error) {
         prompt.error = error.what();
@@ -968,7 +968,7 @@ bool LanguageModelGenerationPanel::Start(const std::string& message, bool replac
     LanguageModelPrompt prompt;
     try {
         prompt = BuildLanguageModelPrompt(settings_, LanguageModelHistory(earlier), send_history_, message,
-                                          [this](const std::string& text) { return model_->tokenizer->Encode(text); },
+                                          [this](const RenderedPreviewPrompt& text) { return model_->tokenizer->Encode(text); },
                                           static_cast<size_t>(std::max(0, settings_.context)));
     } catch (const std::exception& error) {
         prompt.error = error.what();

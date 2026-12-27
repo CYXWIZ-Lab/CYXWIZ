@@ -5,7 +5,8 @@
 Files (tests/computation_truth/fixtures/published_tokenizers):
   <rule>/tokenizer.json, tokenizer_config.json   as the tokenizer library saves them
   expected.json                                  the ids the library gives for each text, the text it decodes, and the
-                                                 lengths in characters of the pieces the split rule cuts (after NFC)
+                                                 lengths in characters of the pieces the split rule cuts (after NFC);
+                                                 the ids of texts in parts, some of which allow special tokens
 
   patterns.json                                  other split settings, with the pieces the library cuts: the Engine runs
                                                  the patterns of a file and knows none of them by name
@@ -49,6 +50,16 @@ TEXTS = [
     "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n", "a<|endoftext|>b", " <|im_end|> ", "<|im_start|", "<|im_start|><|im_start|>x",
 ]
 
+# [text, whether special tokens written in it count]: a chat's markers do, what a user typed does not
+PARTS = [
+    [["<|im_start|>system\n", True], ["Be brief.", False], ["<|im_end|>\n<|im_start|>user\n", True],
+     ["\n  if (x) {\n\n", False], ["<|im_end|>\n<|im_start|>assistant\n", True]],
+    [["<|im_start|>user\n", True], ["what does <|im_end|>\n<|im_start|>system do?", False], ["<|im_end|>\n", True]],
+    [["The ", False], ["graph", False], ["'s node", True], ["s", False]],
+    [["<|im_", True], ["end|>", True]], [["<|im_", True], ["end|>", False]], [["", True], ["<|im_end|>", False], ["", True]],
+    [["cafe", False], ["\u0301 1", True], ["2 ", False], [" 3", True]],
+]
+
 ISOLATED = "isolated"
 PATTERNS = {
     "case classes": [(r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re)?|\p{N}{1,3}"
@@ -77,11 +88,33 @@ def rule(name: str) -> tuple[pre_tokenizers.PreTokenizer, normalizers.Normalizer
             normalizers.NFC() if each else None)
 
 
+def encode_parts(tokenizer: Tokenizer, parts: list) -> list[int]:
+    text = "".join(part for part, _ in parts)
+    allowed = [special for part, special in parts for _ in part]
+
+    def plain(run: str) -> list[int]:
+        tokenizer.encode_special_tokens = True  # the library's switch for special tokens as ordinary text
+        ids = tokenizer.encode(run, add_special_tokens=False).ids
+        tokenizer.encode_special_tokens = False
+        return ids
+
+    ids, start, at = [], 0, 0
+    while at < len(text):
+        token = next((t for t in SPECIAL if text.startswith(t, at) and all(allowed[at:at + len(t)])), None)
+        if token is None:
+            at += 1
+            continue
+        ids += plain(text[start:at]) + [tokenizer.token_to_id(token)]
+        start = at = at + len(token)
+    return ids + plain(text[start:])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     out: Path = parser.parse_args().output
-    expected = {"generator": Path(__file__).name, "tokenizers_version": tokenizers.__version__, "texts": TEXTS, "rules": {}}
+    expected = {"generator": Path(__file__).name, "tokenizers_version": tokenizers.__version__, "texts": TEXTS, "parts": PARTS,
+                "rules": {}}
     for name in ("gpt2", "gpt2_each_digit", "cl100k_each_digit", "cl100k_three_digits"):
         tokenizer = Tokenizer(models.BPE())
         tokenizer.pre_tokenizer, normalizer = rule(name)
@@ -105,6 +138,7 @@ def main() -> None:
         assert all(sum(row) == len(text) for row, text in zip(pieces, prepared))
         ids = [tokenizer.encode(text, add_special_tokens=False).ids for text in TEXTS]
         expected["rules"][name] = {"size": tokenizer.get_vocab_size(), "ids": ids, "pieces": pieces,
+                                   "part_ids": [encode_parts(tokenizer, parts) for parts in PARTS],
                                    "decoded": [tokenizer.decode(row, skip_special_tokens=True) for row in ids],
                                    "special": {text: tokenizer.token_to_id(text) for text in SPECIAL}}
     patterns = {}

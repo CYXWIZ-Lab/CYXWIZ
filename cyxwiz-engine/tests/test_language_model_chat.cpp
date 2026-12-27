@@ -63,9 +63,9 @@ cyxwiz::LanguageModelRunOptions Seed(unsigned seed) {
     return options;
 }
 
-std::vector<int64_t> Words(const std::string& text) {  // One ID per space-separated word.
+std::vector<int64_t> Words(const cyxwiz::RenderedPreviewPrompt& prompt) {  // One ID per space-separated word.
     std::vector<int64_t> ids;
-    std::istringstream in(text);
+    std::istringstream in(prompt.text);
     for (std::string word; in >> word;) ids.push_back(4);
     return ids;
 }
@@ -151,7 +151,7 @@ void TestReplies() {
     auto* logits = static_cast<ScriptedLogits*>(stack->GetModule(0));
     stack->SetTraining(true);
     cyxwiz::SequentialExecutableModel model(stack);
-    const auto encode = [&](const std::string& text) { return tokenizer->Encode(text); };
+    const auto encode = [&](const cyxwiz::RenderedPreviewPrompt& text) { return tokenizer->Encode(text); };
 
     auto s = ChatSettings();
     s.mode = cyxwiz::GenerationPreviewMode::Continuation;
@@ -165,6 +165,13 @@ void TestReplies() {
     Require(stopped.stop_text == "two" && streamed == 3 && stopped.new_token_ids.size() == 3, "stopped at the stop text");
     Require(cyxwiz::LanguageModelReplyStopLabel(stopped) == "Stopped at \"two\"", "stop label");
     Require(stack->GetModule(0)->IsTraining(), "the model's own mode comes back");
+
+    // A stop that is a token the text never shows ends the reply by its id; its characters in a message are text.
+    s.stop_texts = {"[BOS]"};
+    logits->script = {4, 2, 4};
+    logits->produced = 0;
+    const auto hidden = cyxwiz::GenerateLanguageModelReply(model, *tokenizer, s, "one", prompt, Seed(7), {}, {});
+    Require(hidden.stop_text == "[BOS]" && hidden.text == "one" && hidden.new_token_ids.size() == 2, "stopped at a hidden token: " + hidden.text);
 
     s.stop_texts.clear();
     logits->script = {5, 3};

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "language_model_generation.h"
+#include "generation_prompt.h"
 #include "training_generation_preview_settings.h"
 
 #include <filesystem>
@@ -32,9 +33,12 @@ public:
     ~GenerationTokenizer();
 
     std::vector<int64_t> Encode(const std::string& text) const;
+    // EncodeGenerationPrompt: only the template's own special tokens count.
+    std::vector<int64_t> Encode(const RenderedPreviewPrompt& prompt) const;
     std::string Decode(const std::vector<int64_t>& ids) const;  // End-of-sequence left out.
     std::string TokenText(int64_t id) const;                    // One token, for the token inspector.
     int64_t EosId() const;
+    GenerationStops Stops(std::vector<std::string> texts) const;
     size_t VocabularySize() const;
     const std::string& Kind() const { return kind_; }      // "Byte BPE", "Word", ...
     const std::string& Sha256() const { return sha256_; }  // Of the vocabulary text.
@@ -60,7 +64,7 @@ struct LanguageModelPrompt {
 LanguageModelPrompt BuildLanguageModelPrompt(
     const TrainingGenerationPreviewSettings& settings,
     const std::vector<GenerationConversationTurn>& history, bool send_history, const std::string& message,
-    const std::function<std::vector<int64_t>(const std::string&)>& encode, size_t context);
+    const std::function<std::vector<int64_t>(const RenderedPreviewPrompt&)>& encode, size_t context);
 
 struct LanguageModelReply {
     std::string message;  // As entered (a user message, or the text to continue).

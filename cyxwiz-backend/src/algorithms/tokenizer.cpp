@@ -193,7 +193,7 @@ std::vector<std::string> Tokenizer::Split(const std::string& text) const {
     ValidateVocabulary();
     if (const PatternBPE* bpe = vocab_.GetPatternBPE()) {
         std::vector<std::string> tokens;
-        for (const int id : bpe->Encode(text, special_tokens_in_text_, [this] { CheckCancelled(); }))
+        for (const int id : bpe->Encode({TextPart{text, special_tokens_in_text_}}, [this] { CheckCancelled(); }))
             tokens.push_back(vocab_.IndexToWord(id));
         return tokens;
     }
@@ -266,17 +266,8 @@ std::vector<int> Tokenizer::Encode(const std::string& text) const {
     }
 
     std::vector<int> ids;
-    if (const PatternBPE* bpe = vocab_.GetPatternBPE()) {
-        CheckCancelled();
-        ValidateVocabulary();
-        const auto put = [&ids](const std::vector<int>& tokens, int token) {
-            if (!tokens.empty()) ids.insert(ids.end(), tokens.begin(), tokens.end());
-            else if (token >= 0) ids.push_back(token);
-        };
-        if (add_bos_) put(bpe->settings.start_tokens, vocab_.BosIndex());
-        const auto body = bpe->Encode(text, special_tokens_in_text_, [this] { CheckCancelled(); });
-        ids.insert(ids.end(), body.begin(), body.end());
-        if (add_eos_) put(bpe->settings.end_tokens, vocab_.EosIndex());
+    if (vocab_.GetPatternBPE()) {
+        ids = PatternIds({TextPart{text, special_tokens_in_text_}});
     } else {
         auto tokens = Split(text);
         ids.reserve(tokens.size() + 2); // +2 for BOS/EOS
@@ -294,17 +285,42 @@ std::vector<int> Tokenizer::Encode(const std::string& text) const {
         }
     }
 
-    // Truncation
-    if (do_truncation_ && max_length_ > 0 && static_cast<int>(ids.size()) > max_length_) {
-        ids.resize(max_length_);
-    }
-
-    // Padding
-    if (do_padding_ && vocab_.PadIndex() >= 0 && max_length_ > 0 && static_cast<int>(ids.size()) < max_length_) {
-        ids.resize(max_length_, vocab_.PadIndex());
-    }
-
+    FitLength(ids);
     return ids;
+}
+
+std::vector<int> Tokenizer::EncodeParts(const std::vector<TextPart>& parts) const {
+    if (!vocab_.GetPatternBPE()) {
+        std::string text;
+        for (const TextPart& part : parts) text += part.text;
+        return Encode(text);
+    }
+    std::vector<int> ids = PatternIds(parts);
+    FitLength(ids);
+    return ids;
+}
+
+std::vector<int> Tokenizer::PatternIds(const std::vector<TextPart>& parts) const {
+    CheckCancelled();
+    ValidateVocabulary();
+    const PatternBPE& bpe = *vocab_.GetPatternBPE();
+    std::vector<int> ids;
+    const auto put = [&ids](const std::vector<int>& tokens, int token) {
+        if (!tokens.empty()) ids.insert(ids.end(), tokens.begin(), tokens.end());
+        else if (token >= 0) ids.push_back(token);
+    };
+    if (add_bos_) put(bpe.settings.start_tokens, vocab_.BosIndex());
+    const auto body = bpe.Encode(parts, [this] { CheckCancelled(); });
+    ids.insert(ids.end(), body.begin(), body.end());
+    if (add_eos_) put(bpe.settings.end_tokens, vocab_.EosIndex());
+    return ids;
+}
+
+void Tokenizer::FitLength(std::vector<int>& ids) const {
+    if (max_length_ <= 0) return;
+    const int size = static_cast<int>(ids.size());
+    if (do_truncation_ && size > max_length_) ids.resize(max_length_);
+    if (do_padding_ && vocab_.PadIndex() >= 0 && size < max_length_) ids.resize(max_length_, vocab_.PadIndex());
 }
 
 std::string Tokenizer::Decode(const std::vector<int>& token_ids) const {

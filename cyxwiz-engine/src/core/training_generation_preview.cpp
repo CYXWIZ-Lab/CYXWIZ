@@ -48,20 +48,21 @@ TrainingGenerationPreview::TrainingGenerationPreview(
     tokenizer_.SetPadding(false); tokenizer_.SetTruncation(false);
     tokenizer_.SetAddBos(false); tokenizer_.SetAddEos(false);
     tokenizer_.ValidateVocabulary();
-    if(tokenizer_.GetVocabulary().Size()!=model_vocabulary)
-        throw std::invalid_argument("Generation preview vocabulary differs from model output width");
+    // More scores than tokens is fine: an id without a token is never picked
+    if(tokenizer_.GetVocabulary().Size()>model_vocabulary)
+        throw std::invalid_argument("Generation preview vocabulary is larger than the model's output width");
     for(size_t i=0;i<s.prompts.size();++i) {
-        rendered_.push_back(RenderGenerationPreviewPrompt(s,s.prompts[i].text).text);
-        const auto encoded=tokenizer_.Encode(rendered_.back());
+        const auto rendered=RenderGenerationPreviewPrompt(s,s.prompts[i].text);
+        rendered_.push_back(rendered.text);
+        auto encoded=EncodeGenerationPrompt(tokenizer_,rendered);
         if(encoded.empty() || encoded.size()>=static_cast<size_t>(s.context))
             throw std::invalid_argument("Generation previews: prompt "+std::to_string(i+1)+" is "+
                 std::to_string(encoded.size())+" tokens, it must leave room in the "+std::to_string(s.context)+
                 "-token context");
-        for(int id:encoded) if(id==tokenizer_.GetVocabulary().PadIndex())
-            throw std::invalid_argument("Generation preview prompt contains PAD control token");
-        prompt_ids_.emplace_back(encoded.begin(),encoded.end());
+        prompt_ids_.push_back(std::move(encoded));
     }
     stop_texts_=GenerationPreviewStopTexts(s);
+    stops_.emplace(tokenizer_,stop_texts_);
     vocabulary_hash_=Hash(s.vocabulary_artifact);
     nlohmann::json stored;
     for(const auto& [key,value]:SerializeTrainingGenerationPreview(s)) stored[key]=value;
@@ -109,15 +110,15 @@ bool TrainingGenerationPreview::Run(SequentialModel& model,const GenerationPrevi
                 config.max_new_tokens=static_cast<size_t>(s.max_new_tokens);
                 config.max_context_tokens=static_cast<size_t>(s.context);
                 config.eos_token_id=eos;
+                config.token_count=static_cast<size_t>(vocabulary_size);
                 config.should_cancel=should_stop;
                 ApplyGenerationDecoding(s,config);
                 std::string matched;
                 if(!stop_texts_.empty()) {
                     config.stop_check=[&](const std::vector<int64_t>& ids) {
-                        const auto text=decode(ids);
-                        for(const auto& stop:stop_texts_)
-                            if(text.find(stop)!=std::string::npos) { matched=stop; return true; }
-                        return false;
+                        const auto* stop=stops_->Reached(ids.back(),decode(ids));
+                        if(stop) matched=*stop;
+                        return stop!=nullptr;
                     };
                 }
                 const uint32_t seed=s.seed+static_cast<uint32_t>(i*1000+n);

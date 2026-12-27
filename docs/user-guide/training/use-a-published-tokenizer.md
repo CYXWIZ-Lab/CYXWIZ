@@ -67,9 +67,12 @@ or a pattern with a lookbehind.
 ## Special tokens in your text
 
 Text such as `<|im_end|>` becomes the special token itself. Some models have
-special tokens that look like ordinary text: `<filename>` is one in SmolLM2. When
-the text comes from a user, turn this off in Python, so that nobody can write a
-control token into a prompt:
+special tokens that look like ordinary text: `<filename>` is one in SmolLM2.
+
+In a chat (the **LM Generation** panel and the samples made during training)
+only the template's own markers are special tokens, and a message is always
+text. When you encode a user's text in Python, turn special tokens off, so that
+nobody can write a control token into a prompt:
 
 ```python
 import pycyxwiz as cx
@@ -96,7 +99,7 @@ one file with the settings in a readable line at the top.
 
 - A tokenizer whose padding token is also its end token (SmolLM2) cannot be
   used for **Causal document windows** when the text holds that token: the run
-  stops and says so.
+  stops and says so. Chatting with such a model works.
 - Special tokens that take the spaces beside them, or that only match whole
   words, are refused.
 - A byte the tokenizer has no token for is left out, as in the model's own

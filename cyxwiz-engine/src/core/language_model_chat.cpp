@@ -108,12 +108,11 @@ std::shared_ptr<GenerationTokenizer> GenerationTokenizer::Load(const std::string
 }
 
 std::vector<int64_t> GenerationTokenizer::Encode(const std::string& text) const {
-    const auto encoded = package_->tokenizer->Encode(text);
-    std::vector<int64_t> ids(encoded.begin(), encoded.end());
-    const int pad = package_->tokenizer->GetPadId();
-    if (pad >= 0 && std::find(ids.begin(), ids.end(), pad) != ids.end())
-        throw std::invalid_argument("The text encodes to the padding token");
-    return ids;
+    return Encode(RenderedPreviewPrompt{text, {{text, true}}});
+}
+
+std::vector<int64_t> GenerationTokenizer::Encode(const RenderedPreviewPrompt& prompt) const {
+    return EncodeGenerationPrompt(*package_->tokenizer, prompt);
 }
 
 std::string GenerationTokenizer::Decode(const std::vector<int64_t>& ids) const {
@@ -136,13 +135,17 @@ std::string GenerationTokenizer::TokenText(int64_t id) const {
     return Decode({id});
 }
 
+GenerationStops GenerationTokenizer::Stops(std::vector<std::string> texts) const {
+    return GenerationStops(*package_->tokenizer, std::move(texts));
+}
+
 int64_t GenerationTokenizer::EosId() const { return package_->tokenizer->GetVocabulary().EosIndex(); }
 size_t GenerationTokenizer::VocabularySize() const { return package_->tokenizer->GetVocabulary().Size(); }
 
 LanguageModelPrompt BuildLanguageModelPrompt(
     const TrainingGenerationPreviewSettings& settings,
     const std::vector<GenerationConversationTurn>& history, bool send_history, const std::string& message,
-    const std::function<std::vector<int64_t>(const std::string&)>& encode, size_t context) {
+    const std::function<std::vector<int64_t>(const RenderedPreviewPrompt&)>& encode, size_t context) {
     LanguageModelPrompt prompt;
     const bool chat = settings.mode == GenerationPreviewMode::Chat;
     size_t first = chat && send_history ? 0 : history.size();
@@ -152,7 +155,7 @@ LanguageModelPrompt BuildLanguageModelPrompt(
         const std::vector<GenerationConversationTurn> sent(history.begin() + static_cast<std::ptrdiff_t>(first),
                                                            history.end());
         prompt.rendered = RenderGenerationConversation(settings, sent, message);
-        prompt.ids = encode(prompt.rendered.text);
+        prompt.ids = encode(prompt.rendered);
         if (first >= history.size() || context == 0 || prompt.ids.size() + wanted <= context) break;
         ++first;
     }
@@ -186,25 +189,22 @@ LanguageModelReply GenerateLanguageModelReply(
     config.max_context_tokens = static_cast<size_t>(std::max(0, s.context));
     config.eos_token_id = options.ignore_stops ? -1 : tokenizer.EosId();
     config.include_prompt = false;
+    config.token_count = tokenizer.VocabularySize();
     config.should_cancel = cancel;
     config.use_kv_cache = options.use_kv_cache;
     config.reuse_cache = options.reuse_cache;
     ApplyGenerationDecoding(s, config);
-    const auto stops = options.ignore_stops ? std::vector<std::string>() : GenerationPreviewStopTexts(s);
+    const auto stops = tokenizer.Stops(options.ignore_stops ? std::vector<std::string>() : GenerationPreviewStopTexts(s));
     std::vector<int64_t> so_far;
     config.on_step = [&](const LanguageModelGenerationStep& step) {
         so_far.push_back(step.token_id);
         if (on_text) on_text(tokenizer.Decode(so_far), so_far.size());
     };
-    if (!stops.empty()) {
+    if (!stops.Empty()) {
         config.stop_check = [&](const std::vector<int64_t>& ids) {
-            const auto text = tokenizer.Decode(ids);
-            for (const auto& stop : stops)
-                if (text.find(stop) != std::string::npos) {
-                    reply.stop_text = stop;
-                    return true;
-                }
-            return false;
+            const std::string* stop = stops.Reached(ids.back(), tokenizer.Decode(ids));
+            if (stop) reply.stop_text = *stop;
+            return stop != nullptr;
         };
     }
 

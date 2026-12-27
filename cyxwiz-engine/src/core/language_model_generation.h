@@ -71,6 +71,9 @@ struct LanguageModelGenerationConfig {
     // Reuse attention keys/values between tokens when every module supports
     // incremental decoding (same tokens as full recomputation, much faster).
     bool use_kv_cache = true;
+    // The tokenizer's size when the model gives more scores than that (some
+    // published models are wider): an id without a token is never chosen. 0 = all.
+    size_t token_count = 0;
 };
 
 struct NextTokenCandidate {

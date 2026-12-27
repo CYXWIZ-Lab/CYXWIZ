@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-27
 related:
   - ../training/generation-previews.md
   - ../training/fine-tune-language-models.md
@@ -124,7 +124,8 @@ each. (Added in 1.0.8.)
 graph** writes the template, labels, system prompt, stop texts, token limit
 and decoding into the graph's Data Loader (its prompts, cadence and on/off
 switch are kept); reopen the graph on the canvas to see the change. A
-package carries no generation settings, so it starts with the defaults.
+`.cyxmodel` package starts with the settings of the graph inside it, or with
+the defaults when that graph has none or the package has no graph.
 
 ## Where conversations are kept
 

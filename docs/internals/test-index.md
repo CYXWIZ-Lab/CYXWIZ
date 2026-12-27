@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 556 | 415 |
+| Engine tests | 557 | 416 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -675,6 +675,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_paired_speech_source` | A paired speech source. | yes |
 | `test_preference_step` | The preference-tuning step (DPO): the pair step the training executor runs. | yes |
 | `test_published_decoder_weights` | The weight matcher on a language model as published. | yes |
+| `test_published_lm_chat` | A published model's folder to a chat with it. | yes |
 | `test_role_transform` | The run's role transform. | yes |
 | `test_run_measure` | A run's own measure (run_measure.h): one mechanism for the C-index of a time-to-event run and every other measure. | yes |
 | `test_run_resolver` | One run resolver for every host. | yes |

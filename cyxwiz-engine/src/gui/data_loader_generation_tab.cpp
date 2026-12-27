@@ -304,7 +304,7 @@ void DataLoaderGenerationTab::RenderModelSees(const GenerationTabDataset& datase
     std::string count;
     ImVec4 count_colour = t.text_dim;
     if (dataset.tokenizer && dataset.context > 0) {
-        const size_t tokens = dataset.tokenizer->Encode(rendered.text).size();
+        const size_t tokens = cyxwiz::GenerationPromptTokens(*dataset.tokenizer, rendered).size();
         count = std::to_string(tokens) + " / " + std::to_string(dataset.context) + " tokens";
         const int room = dataset.context - static_cast<int>(tokens);
         if (room <= 0) count_colour = t.error;

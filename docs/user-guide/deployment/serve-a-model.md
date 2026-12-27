@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: deployment
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-27
 related:
   - export-a-model.md
   - ../evaluation/language-model-generation.md
@@ -70,7 +70,7 @@ Engine runs the server in its own process; it stops when the Engine quits.
 | `temperature`, `top_k`, `top_p`, `min_p` | Sampling settings, as in the **LM Generation** panel; ignored under `greedy` | 1.0, 0 (off), 1.0, 0.0 |
 | `repetition_penalty`, `frequency_penalty`, `presence_penalty`, `no_repeat_ngram_size` | Penalties on tokens already generated; they apply under both decodings | 1.0, 0.0, 0.0, 0 (off) |
 | `seed` | The sampler's seed, for a repeatable sample | 5489 |
-| `stop` | Up to 8 stop texts; generation ends when the new text holds one | none |
+| `stop` | Up to 8 stop texts; generation ends when the new text holds one, or at the special token with that text | none |
 
 ```bash
 curl -s http://localhost:8080/v1/generate \

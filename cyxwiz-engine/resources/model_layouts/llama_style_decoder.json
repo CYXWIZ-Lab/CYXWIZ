@@ -20,6 +20,18 @@
     {"node": "Data Loader", "name": "Batches", "settings": {
       "batch_size": "1",
       "create_causal_lm_targets": "true",
+      "generation_preview_mode": {"config": "import.chat_format", "default": "continuation", "values": {"chatml": "chat", "llama3": "chat", "none": "continuation"}},
+      "generation_preview_template": {"config": "import.chat_format", "default": "role_lines", "values": {"chatml": "chatml", "llama3": "llama3", "none": "role_lines"}},
+      "generation_preview_system_prompt": {"config": "import.system_prompt", "default": ""},
+      "generation_preview_stop_texts": {"config": "import.stop_texts", "default": "[]"},
+      "generation_preview_max_new_tokens": "512",
+      "generation_preview_decoding": {"config": "generation.do_sample", "default": "greedy", "values": {"true": "sampling", "false": "greedy"}},
+      "generation_preview_temperature": {"config": "generation.temperature", "default": "0.8"},
+      "generation_preview_top_k": {"config": "generation.top_k", "default": "40"},
+      "generation_preview_top_p": {"config": "generation.top_p", "default": "0.95"},
+      "generation_preview_min_p": {"config": "generation.min_p", "default": "0"},
+      "generation_preview_repetition_penalty": {"config": "generation.repetition_penalty", "default": "1"},
+      "generation_preview_no_repeat_ngram": {"config": "generation.no_repeat_ngram_size", "default": "0"},
       "max_sequence_length": {"config": ["import.context_length", "max_position_embeddings"]}
     }},
     {"node": "Embedding", "name": "model.embed_tokens", "from": [{"node": "Batches", "pin": "Data"}], "settings": {

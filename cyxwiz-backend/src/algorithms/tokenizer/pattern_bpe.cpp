@@ -26,16 +26,18 @@ uint64_t Pair(int left, int right) {
     return static_cast<uint64_t>(static_cast<uint32_t>(left)) << 32 | static_cast<uint32_t>(right);
 }
 
-// Hands out the added tokens in `text` (`found`) and the text between them (`between`), in order.
-template <class Found, class Between>
-void VisitAdded(const std::string& text, const PatternBPE::AddedTokens& added, bool special_in_text, Found found,
+// Hands out the added tokens in `text` (`found`) and the text between them with
+// its place (`between`), in order. `special_at`: whether a special token counts at a place, by its length.
+template <class SpecialAt, class Found, class Between>
+void VisitAdded(const std::string& text, const PatternBPE::AddedTokens& added, SpecialAt special_at, Found found,
                 Between between) {
     size_t start = 0;
     for (size_t at = 0; at < text.size();) {
         const PatternBPE::Added* match = nullptr;
         if (added.starts[static_cast<unsigned char>(text[at])]) {
             for (const auto& token : added.tokens) {
-                if ((special_in_text || !token.special) && text.compare(at, token.text.size(), token.text) == 0) {
+                if (text.compare(at, token.text.size(), token.text) == 0 &&
+                    (!token.special || special_at(at, token.text.size()))) {
                     match = &token;
                     break;
                 }
@@ -45,11 +47,11 @@ void VisitAdded(const std::string& text, const PatternBPE::AddedTokens& added, b
             ++at;
             continue;
         }
-        if (at > start) between(text.substr(start, at - start));
+        if (at > start) between(text.substr(start, at - start), start);
         found(match->id);
         start = at += match->text.size();
     }
-    if (start < text.size()) between(start ? text.substr(start) : text);
+    if (start < text.size()) between(start ? text.substr(start) : text, start);
 }
 
 }  // namespace
@@ -96,19 +98,35 @@ void PatternBPE::EncodePiece(std::string_view piece, std::vector<int>& out, Buff
     for (int i = 0; i >= 0; i = parts[i].next) out.push_back(parts[i].id);
 }
 
-std::vector<int> PatternBPE::Encode(const std::string& text, bool special_in_text,
-                                    const std::function<void()>& check) const {
+std::vector<int> PatternBPE::Encode(const std::vector<TextPart>& parts, const std::function<void()>& check) const {
+    std::string text;
+    std::vector<std::pair<size_t, size_t>> allowed;  // where special tokens count: [first, last)
+    for (const TextPart& part : parts) {
+        const size_t first = text.size();
+        text += part.text;
+        if (!part.special_tokens) continue;
+        if (!allowed.empty() && allowed.back().second == first) allowed.back().second = text.size();
+        else allowed.push_back({first, text.size()});
+    }
+    const auto special_at = [&allowed](size_t at, size_t size) {
+        return std::any_of(allowed.begin(), allowed.end(),
+                           [&](const auto& range) { return range.first <= at && at + size <= range.second; });
+    };
     std::vector<int> ids;
     Buffers buffers;
     const auto token = [&ids](int id) { ids.push_back(id); };
-    VisitAdded(text, before, special_in_text, token, [&](const std::string& raw) {
-        VisitAdded(settings.normalizer == "nfc" ? unicode::ToNfc(raw) : raw, after, special_in_text, token,
-                   [&](const std::string& between) {
-                       for (const std::string_view piece : split_pattern::Pieces(between, splits)) {
-                           if (check) check();
-                           EncodePiece(piece, ids, buffers);
-                       }
-                   });
+    VisitAdded(text, before, special_at, token, [&](const std::string& raw, size_t at) {
+        // Where the normalizer changed the text its places are lost: then the whole run allows them or none of it
+        const std::string normal = settings.normalizer == "nfc" ? unicode::ToNfc(raw) : raw;
+        const auto special = [&, same = normal == raw, whole = special_at(at, raw.size())](size_t place, size_t size) {
+            return same ? special_at(at + place, size) : whole;
+        };
+        VisitAdded(normal, after, special, token, [&](const std::string& between, size_t) {
+            for (const std::string_view piece : split_pattern::Pieces(between, splits)) {
+                if (check) check();
+                EncodePiece(piece, ids, buffers);
+            }
+        });
     });
     return ids;
 }

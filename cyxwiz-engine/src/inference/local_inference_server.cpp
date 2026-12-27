@@ -4,6 +4,7 @@
 #include "numeric_inference_input.h"
 #include "text_inference_input.h"
 #include "../core/bert_encoder_contract.h"
+#include "../core/generation_prompt.h"
 #include "../core/language_model_generation.h"
 #include "../core/model_importer.h"
 #include "../core/formats/cyxmodel_format.h"
@@ -1392,6 +1393,7 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
         generation_config.max_new_tokens = max_new_tokens;
         generation_config.eos_token_id = eos_token_id;
         generation_config.include_prompt = true;
+        generation_config.token_count = language_model_contract_.tokenizer_vocabulary_size;
 
         // Decoding options: the same knobs the training previews have. Greedy
         // stays the default. A tool-calling model that ends its turn under
@@ -1469,11 +1471,9 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
             // holds a stop text. The reply keeps the text up to and including
             // it; the client trims.
             const auto* tokenizer = text_tokenizer_.get();
-            generation_config.stop_check = [tokenizer, stop_texts](const std::vector<int64_t>& new_tokens) {
-                const std::string text = DecodeGeneratedTokenIds(*tokenizer, new_tokens);
-                for (const auto& stop : stop_texts)
-                    if (text.find(stop) != std::string::npos) return true;
-                return false;
+            generation_config.stop_check = [tokenizer, stops = GenerationStops(*tokenizer, stop_texts)](
+                                               const std::vector<int64_t>& new_tokens) {
+                return stops.Reached(new_tokens.back(), DecodeGeneratedTokenIds(*tokenizer, new_tokens)) != nullptr;
             };
         }
 

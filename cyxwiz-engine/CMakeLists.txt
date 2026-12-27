@@ -8179,6 +8179,31 @@ target_compile_definitions(test_model_layout_graph PRIVATE
 )
 # An oracle test: registered per device in CYXWIZ_ORACLE_TESTS below.
 
+# ===== Test: chatting with a published model from its folder, through a .cyxmodel (TOFIX283) =====
+add_executable(test_published_lm_chat
+    tests/test_published_lm_chat.cpp
+)
+target_link_libraries(test_published_lm_chat PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_published_lm_chat PRIVATE cyxwiz-training-core)
+target_include_directories(test_published_lm_chat PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_published_lm_chat PRIVATE
+    Arrow::arrow_shared
+    Parquet::parquet_shared
+    imgui::imgui
+    nlohmann_json::nlohmann_json
+    spdlog::spdlog
+    fmt::fmt
+    cyxwiz-backend
+)
+if(WIN32)
+    target_compile_definitions(test_published_lm_chat PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_published_lm_chat PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+target_compile_definitions(test_published_lm_chat PRIVATE
+    CYXWIZ_PUBLISHED_LM_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures"
+)
+# An oracle test: registered per device in CYXWIZ_ORACLE_TESTS below.
+
 set(CYXWIZ_BRANCH_GRAPH_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/branch_graph_pytorch.json"
 )
@@ -10743,6 +10768,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_branch_graph_training
     test_cnn_graph_training
     test_model_layout_graph
+    test_published_lm_chat
     test_rms_norm_node
     test_conv1d_graph_training
     test_conv1d_branches

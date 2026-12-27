@@ -188,12 +188,24 @@ CYXWIZ_API bool IsPublishedTokenizerFile(const std::string& filepath);
 // Tokenizer - text to integer sequences
 // ============================================================================
 
+// A piece of a text, and whether special tokens written in it count.
+struct CYXWIZ_API TextPart {
+    std::string text;
+    bool special_tokens = true;
+};
+
 class CYXWIZ_API Tokenizer {
 public:
     explicit Tokenizer(TokenizerType type = TokenizerType::Word);
 
     // Encode text -> token ids
     std::vector<int> Encode(const std::string& text) const;
+
+    // The parts as one text: where two meet, the text is split and merged as if
+    // it had been written in one go. Special tokens count only in the parts that
+    // allow them (a chat's own markers, not what a user typed). A vocabulary
+    // that does not look for special tokens encodes the joined text.
+    std::vector<int> EncodeParts(const std::vector<TextPart>& parts) const;
 
     // Decode token ids -> text
     std::string Decode(const std::vector<int>& token_ids) const;
@@ -284,6 +296,8 @@ private:
 
     std::function<bool()> cancellation_query_;
     void CheckCancelled() const;
+    std::vector<int> PatternIds(const std::vector<TextPart>& parts) const;
+    void FitLength(std::vector<int>& ids) const;  // truncation and padding
     void TrainByteBPE(const std::vector<std::string>& documents, int min_freq, int max_vocab_size);
     std::vector<std::string> SplitByteBPE(const std::string& text) const;
     void TrainWordPiece(const std::vector<std::string>& documents, int min_freq, int max_vocab_size);

@@ -98,6 +98,9 @@ TrainingGenerationPreviewSettings ParseTrainingGenerationPreview(
 // value it cannot read; the whole is not validated (no prompts is fine).
 TrainingGenerationPreviewSettings ParseGenerationSettings(const std::map<std::string, std::string>& params);
 
+// Whether a Data Loader's parameters hold any of these settings.
+bool HasGenerationSettings(const std::map<std::string, std::string>& params);
+
 // The parameters that ParseTrainingGenerationPreview reads back (the resolved
 // dataset fields are not stored).
 std::map<std::string, std::string> SerializeTrainingGenerationPreview(

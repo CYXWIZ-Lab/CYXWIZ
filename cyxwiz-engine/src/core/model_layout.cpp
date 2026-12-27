@@ -4,6 +4,7 @@
 #include "graph_compiler.h"
 #include "graph_node_factory.h"
 #include "node_metadata_registry.h"
+#include "training_generation_preview_settings.h"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -133,7 +134,8 @@ Node ReadNode(const Json& value, const std::string& place) {
     }
     int next_node = 1, next_pin = 1;
     const gui::NodeType type = TypeOf(node.type, here);
-    const auto known = gui::CreateGraphNode(type, node.name, next_node, next_pin).parameters;
+    auto known = gui::CreateGraphNode(type, node.name, next_node, next_pin).parameters;
+    if (type == gui::NodeType::DataLoader) known.merge(SerializeTrainingGenerationPreview({}));  // its Generation tab
     const auto& listed = NodeMetadataRegistry::Instance().GetMetadata(type)->parameters;
     if (const auto settings = value.find("settings"); settings != value.end()) {
         if (!settings->is_object()) throw std::invalid_argument(here + ": \"settings\" is not an object");

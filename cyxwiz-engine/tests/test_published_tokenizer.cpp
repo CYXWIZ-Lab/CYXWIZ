@@ -20,6 +20,7 @@
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <utility>
 
 using cyxwiz::Tokenizer;
 using cyxwiz::TokenizerType;
@@ -104,7 +105,7 @@ void SplitSettings(const std::filesystem::path& folder, const std::vector<std::s
 }
 
 void Fixture(const std::filesystem::path& folder, const std::string& name, const Json& want,
-             const std::vector<std::string>& texts) {
+             const std::vector<std::string>& texts, const Json& in_parts) {
     Vocabulary vocabulary;
     std::string error;
     const bool read = ReadPublishedTokenizer(ReadText(folder / name / "tokenizer.json"),
@@ -144,6 +145,24 @@ void Fixture(const std::filesystem::path& folder, const std::string& name, const
     Check(std::find(plain.begin(), plain.end(), vocabulary.EosIndex()) == plain.end() && tokenizer.Decode(plain) == typed,
           name + ": special tokens in text turned off");
     tokenizer.SetSpecialTokensInText(true);
+
+    // One text in parts, some of which allow special tokens; the same when the
+    // file looks for them after its normalizer
+    Json later = Json::parse(ReadText(folder / name / "tokenizer.json"));
+    for (Json& added : later["added_tokens"]) added["normalized"] = true;
+    Vocabulary normalized;
+    Check(ReadPublishedTokenizer(later.dump(), ReadText(folder / name / "tokenizer_config.json"), normalized, error),
+          name + ": tokens found after the normalizer: " + error);
+    const Tokenizer late = MakeTokenizer(normalized);
+    for (size_t i = 0; i < in_parts.size(); ++i) {
+        std::vector<cyxwiz::TextPart> parts;
+        for (const Json& part : in_parts[i]) parts.push_back({part[0].get<std::string>(), part[1].get<bool>()});
+        const auto truth = want["part_ids"][i].get<std::vector<int>>();
+        for (const Tokenizer* one : {&std::as_const(tokenizer), &late}) {
+            const auto ids = one->EncodeParts(parts);
+            Check(ids == truth, name + ": ids of the parts " + in_parts[i].dump() + ": " + Json(ids).dump());
+        }
+    }
 
     // Start, end, length
     tokenizer.SetAddBos(true);
@@ -299,7 +318,7 @@ int main() {
         const Json expected = Json::parse(ReadText(folder / "expected.json"));
         const auto texts = expected["texts"].get<std::vector<std::string>>();
         SplitSettings(folder, texts);
-        for (const auto& [name, want] : expected["rules"].items()) Fixture(folder, name, want, texts);
+        for (const auto& [name, want] : expected["rules"].items()) Fixture(folder, name, want, texts, expected["parts"]);
         Settings(folder);
         const char* downloaded = std::getenv("CYXWIZ_PUBLISHED_TOKENIZER_DIR");
         const char* cases = std::getenv("CYXWIZ_PUBLISHED_TOKENIZER_CASES");

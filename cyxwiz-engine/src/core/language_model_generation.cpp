@@ -329,8 +329,8 @@ void ApplyLogitPenalties(std::vector<float>& logits, const std::vector<int64_t>&
     }
 }
 
-// The last position's logits as host values, checked for shape.
-std::vector<float> LastLogits(const Tensor& logits, size_t fed, const char* who) {
+// The last position's logits as host values, checked for shape; the first `token_count` of them (0: all).
+std::vector<float> LastLogits(const Tensor& logits, size_t fed, size_t token_count, const char* who) {
     const auto& shape = logits.Shape();
     if (shape.size() != 3 || shape[0] != 1 || shape[1] != fed || shape[2] == 0 ||
         logits.GetDataType() != DataType::Float32) {
@@ -343,7 +343,8 @@ std::vector<float> LastLogits(const Tensor& logits, size_t fed, const char* who)
         ArrayFireHostSyncCategory::OutputMaterialization,
         "GenerateTokenIdsWithReport::NextTokenLogits");
     const float* data = next_logits.ReadData<float>();
-    return std::vector<float>(data, data + next_logits.NumElements());
+    const size_t count = next_logits.NumElements();
+    return std::vector<float>(data, data + (token_count > 0 ? std::min(token_count, count) : count));
 }
 
 LanguageModelGenerationResult GenerateWithForward(
@@ -399,7 +400,7 @@ LanguageModelGenerationResult GenerateWithForward(
         const size_t fed = incremental_step ? 1 : generated.size() - start_offset;
         Tensor input({1, fed}, generated.data() + (generated.size() - fed), DataType::Int64);
         Tensor logits = forward(input, generated.size() - fed);
-        std::vector<float> logits_values = LastLogits(logits, fed, "GenerateTokenIdsWithReport");
+        std::vector<float> logits_values = LastLogits(logits, fed, config.token_count, "GenerateTokenIdsWithReport");
         const size_t vocab = logits_values.size();
         ApplyLogitPenalties(logits_values, generated, prompt_ids.size(), config);
         auto selection = SelectNextTokenFromLogits(
@@ -478,7 +479,7 @@ LanguageModelGenerationResult GenerateBeamSearch(
         for (size_t b = 0; b < alive.size(); ++b) {
             const auto& tokens = alive[b].tokens;
             Tensor input({1, tokens.size()}, tokens.data(), DataType::Int64);
-            std::vector<float> logits = LastLogits(forward(input), tokens.size(), "GenerateBeamSearch");
+            std::vector<float> logits = LastLogits(forward(input), tokens.size(), config.token_count, "GenerateBeamSearch");
             ApplyLogitPenalties(logits, tokens, prompt_ids.size(), config);
             const float max_logit = *std::max_element(logits.begin(), logits.end());
             double sum = 0.0;

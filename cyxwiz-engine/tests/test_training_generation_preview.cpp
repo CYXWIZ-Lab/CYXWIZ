@@ -317,7 +317,8 @@ void TestTrainingGenerationPreview() {
     std::ostringstream serialized;Require(vocab.SaveToStream(serialized),"vocabulary serialize");
     settings.vocabulary_artifact=serialized.str();settings.tokenizer_type=0;settings.context=8;
     TrainingGenerationPreview preview(settings,6);
-    Require(Rejects([&]{TrainingGenerationPreview wrong(settings,7);}),"mismatched vocabulary rejected before training");
+    Require(Rejects([&]{TrainingGenerationPreview wrong(settings,5);}),"a vocabulary larger than the output is rejected before training");
+    TrainingGenerationPreview wider(settings,7);  // a published model can give more scores than it has tokens
     auto long_prompt=settings;long_prompt.context=2;long_prompt.prompts={{"one two",{}}};
     Require(Rejects([&]{TrainingGenerationPreview wrong(long_prompt,6);}),"prompt overflow rejected before training");
 
@@ -363,6 +364,18 @@ void TestTrainingGenerationPreview() {
     const int before=module->calls;
     const auto cancelled=GenerateTokenIdsWithReport(model,{4},config);
     Require(cancelled.stop_reason==LanguageModelGenerationStopReason::UserCancelled&&module->calls==before,"cancel before first forward");
+
+    // Scores past the tokenizer's tokens are never picked, by greedy, sampling or beams.
+    module->script={5}; model.SetTraining(false);
+    for (const int kind : {0,1,2}) {
+        LanguageModelGenerationConfig narrow; narrow.max_new_tokens=4; narrow.token_count=5;
+        if(kind==1) narrow.sampling_mode=LanguageModelSamplingMode::Multinomial;
+        if(kind==2) narrow.num_beams=2;
+        for(const auto id:GenerateTokenIdsWithReport(model,{4},narrow).new_token_ids) Require(id<5,"an id without a token");
+        narrow.token_count=0;
+        Require(GenerateTokenIdsWithReport(model,{4},narrow).new_token_ids.front()==5,"every score counts without a limit");
+    }
+    module->script.clear();
 
     // Repetition penalty: a token already in the prompt loses to the next best.
     module->soft=true; model.SetTraining(false);

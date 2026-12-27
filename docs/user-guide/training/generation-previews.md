@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-27
 related:
   - fine-tune-language-models.md
   - ../evaluation/language-model-generation.md
@@ -78,13 +78,21 @@ tokens, every); the prompts, template and decoding are on the tab.
 Use the template the data was built with; another one shows the model a
 format it never learned.
 
+With a [published model's tokenizer](use-a-published-tokenizer.md), only the
+template's own markers count as special tokens. `<|im_end|>` typed in a message
+stays text, so it cannot end the turn.
+
 ### Stopping
 
 Generation stops at the end-of-sequence token, at the template's own stop
 (the next `User:` line, `<|im_end|>`, `<|eot_id|>`), at any **stop text** you
 add (for example `</answer>`; up to 8), or at **Max new tokens** (1 to 1024,
 capped by the context the prompt leaves). A stop text is cut from the
-output.
+output. A stop text can also be one of the tokenizer's special tokens, such as
+`<|endoftext|>` for a model with two end tokens.
+
+Some published models give scores for more ids than their tokenizer has. The
+Engine never picks an id that has no token.
 
 ### Decoding
 

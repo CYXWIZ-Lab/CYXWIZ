@@ -36,7 +36,8 @@ struct PatternBPE {
     AddedTokens before, after;                               // looked for before and after the normalizer
     std::vector<bool> special;                               // by id: Decode leaves it out
 
-    std::vector<int> Encode(const std::string& text, bool special_in_text, const std::function<void()>& check) const;
+    // The parts as one text; special tokens count in the parts that allow them.
+    std::vector<int> Encode(const std::vector<TextPart>& parts, const std::function<void()>& check) const;
 
 private:
     struct Part {
