@@ -309,6 +309,10 @@ std::vector<const int*> LabelRefs(const arrow::ChunkedArray& column, LabelIndex&
 
 }  // namespace
 
+bool IsClassScoreColumn(const std::string& name) {
+    return name.size() >= 6 && Lower(name.substr(0, 6)) == "score_";
+}
+
 bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& c, TestingMetrics& out, int64_t& left_out,
                         std::string& error) {
     out = TestingMetrics{};
@@ -361,14 +365,12 @@ bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& c, T
         return true;
     }
 
-    std::shared_ptr<arrow::Table> predictions;
     {
         if (truth_column->length() != table.num_rows() || predicted_column->length() != table.num_rows()) {
             error = "the label columns must have one value per row";
             return false;
         }
-        TestPredictionsSource source;
-        source.dataset = c.dataset;
+        std::vector<int64_t> row_ids;
         const auto truth_type = truth_column->type()->id(), predicted_type = predicted_column->type()->id();
         const bool integers = arrow::is_integer(truth_type) && arrow::is_integer(predicted_type);
         LabelIndex index;
@@ -401,7 +403,7 @@ bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& c, T
             std::vector<std::string> ordered(names.size());
             bool by_name = true;
             for (const auto& s : score_names) {
-                const auto it = index.find(s.rfind("score_", 0) == 0 ? s.substr(6) : std::string());
+                const auto it = index.find(IsClassScoreColumn(s) ? s.substr(6) : std::string());
                 if (it == index.end() || !ordered[static_cast<size_t>(it->second)].empty()) by_name = false;
                 else ordered[static_cast<size_t>(it->second)] = s;
             }
@@ -450,7 +452,7 @@ bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& c, T
             }
             gt.push_back(*truth[i]);
             pred.push_back(*predicted[i]);
-            source.row_ids.push_back(static_cast<int64_t>(i));
+            row_ids.push_back(static_cast<int64_t>(i));
             if (scores.size() == 1) {
                 const double s = row_scores[0];
                 probabilities.push_back(static_cast<float>(positive == 1 ? 1.0 - s : s));
@@ -464,12 +466,26 @@ bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& c, T
             error = "no row has both a true and a predicted label";
             return false;
         }
-        predictions = BuildTestPredictionsTable(gt, pred, confidence, probabilities, scores.empty() ? 0 : classes, names, source);
+        // These vectors are already in test-row order. Avoid serializing
+        // into an Arrow table and decoding its columns and label metadata.
+        out.source_dataset = c.dataset;
+        out.row_ids = std::move(row_ids);
+        out.ground_truth = std::move(gt);
+        out.predictions = std::move(pred);
+        out.confidences = std::move(confidence);
+        out.class_probabilities = std::move(probabilities);
+        out.probability_classes = scores.empty() ? 0 : classes;
+        out.confusion_matrix.Resize(classes);
+        out.confusion_matrix.class_names = std::move(names);
     }
-    if (!predictions || !MetricsFromPredictionsTable(*predictions, out, error)) {
-        if (error.empty()) error = "the columns cannot be read as a test";
-        return false;
+    out.total_samples = static_cast<int64_t>(out.ground_truth.size());
+    for (size_t i = 0; i < out.ground_truth.size(); ++i) {
+        out.confusion_matrix.Add(out.ground_truth[i], out.predictions[i]);
+        if (out.ground_truth[i] == out.predictions[i]) ++out.correct_predictions;
     }
+    FinishClassifierMetrics(out);
+    out.is_complete = true;
+    out.status_message = "Testing complete";
     out.test_loss = NAN;  // a table of predictions carries no loss
     return true;
 }
@@ -520,7 +536,9 @@ PredictionColumns GuessPredictionColumns(const arrow::Table& table) {
     if (c.truth.empty()) c.truth = find({}, {"true", "actual", "label", "target"});
     if (c.truth == c.predicted) c.truth.clear();
     for (const auto& f : fields)
-        if (Lower(f->name()).rfind("score_", 0) == 0) c.scores.push_back(f->name());
+        if (IsClassScoreColumn(f->name()) && IsArrowNumber(f->type()->id()) &&
+            f->name() != c.truth && f->name() != c.predicted)
+            c.scores.push_back(f->name());
     if (c.scores.empty()) {
         const std::string one = find({"score", "probability", "prob", "proba"}, {});
         if (!one.empty()) c.scores.push_back(one);

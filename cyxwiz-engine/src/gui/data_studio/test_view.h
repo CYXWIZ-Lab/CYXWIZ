@@ -128,11 +128,10 @@ private:
     // Forgets the read IDs, so the next frame reads them again.
     void ResetExportIds();
 
-    mutable std::mutex mutex_;  // results_ / previous_ / failure_ (SetResults may come from another thread)
+    mutable std::mutex mutex_;  // results_ / comparison_ / failure_ (SetResults may come from another thread)
     TestingMetrics results_;
     bool has_results_ = false;
-    TestingMetrics previous_;  // the successful run before results_
-    bool has_previous_ = false;
+    test_report::Comparison comparison_;
     std::string failure_;      // the latest run failed: why
     bool dirty_ = true;
 
