@@ -115,6 +115,8 @@ such a run has a loss and no accuracy:
 - **Run Test** gives the loss over the test rows and keeps no per-row results.
 - Rows with the same text count as the same item in training, validation and
   Run Test.
+- **Code** exports the graph for PyTorch only: see
+  [Export the graph's code](speech-data.md#export-the-graphs-code).
 
 ## Padded targets
 

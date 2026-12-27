@@ -5,8 +5,8 @@
 // graph that could teach nothing is refused, or warned about, on its node in its
 // own words, and nothing else is said beside it. Then what the compiled graph
 // says to those who build and place it: the loss's form, the model's tensors,
-// the cut contract, the N x N tables in the memory estimate, and the export,
-// which refuses the two nodes.
+// the cut contract, the N x N tables in the memory estimate, and the export: a
+// PyTorch script, and a refusal that says so for every other framework.
 #include "paired_speech_graph_test_util.h"
 
 #include "../src/core/code_export.h"
@@ -539,30 +539,97 @@ void CheckMemory() {
     }
 }
 
+// The node with another type and its settings, as if the user had put that one there.
+void Become(Graph& g, int id, T type, const Params& parameters) {
+    g.Node(id).type = type;
+    g.Node(id).parameters = parameters;
+}
+
+// What the PyTorch script holds, and what it says instead for the other
+// frameworks. Its numbers are proven beside the Engine's in test_oracle_train.
 void CheckExport() {
     std::cout << "code export\n";
-    const MatchingPairs m = MatchingPairsGraph();
     cyxwiz::CodeExportOptions options;
     options.timestamp = false;
+    const auto written = [&](const Graph& g, cyxwiz::CodeFramework framework = cyxwiz::CodeFramework::PyTorch) {
+        return cyxwiz::ExportGraphCode(g.nodes, g.links, framework, options).code;
+    };
+    const auto holds = [](const std::string& code, const std::string& line, bool wanted = true) {
+        Check((code.find(line) != std::string::npos) == wanted,
+              "the script " + std::string(wanted ? "has: " : "does not have: ") + line);
+    };
+    const auto with_optimizer = [](T type, const Params& parameters, const Params& settings = {}) {
+        MatchingPairs m = MatchingPairsGraph(settings);
+        Become(m.g, m.adam, type, parameters);
+        return m;
+    };
+    const std::string own_group = "    no_decay = [*model.layer6.parameters()]\n";
+    for (const bool sigmoid : {false, true}) {
+        const std::string form = sigmoid ? "sigmoid" : "softmax";
+        const std::string code =
+            written(MatchingPairsGraph({{"form", form}, {"start_scale", "10"}, {"start_bias", "-8.5"}}).g);
+        holds(code, "class PairedEmbeddings(nn.Module):");
+        holds(code, "class MatchingPairsLoss(nn.Module):");
+        holds(code, std::string("self.layer6 = PairedEmbeddings(start_scale=10") + (sigmoid ? ", start_bias=-8.5)" : ")"));
+        holds(code, "    criterion = MatchingPairsLoss(form='" + form + "')\n");
+        // The text is the encoder's and the loss's: unpacked once.
+        holds(code, "for batch_idx, (text, audio, audio_lengths) in enumerate(train_loader):");
+        holds(code, "loss = criterion(output, text)\n");
+        holds(code, "    #         optimizer.step()\n    #         with torch.no_grad():\n"
+                    "    #             model.layer6.log_scale.clamp_(max=math.log(100))");
+        // Adam has no weight decay, so nothing to keep out of it.
+        holds(code, "optim.Adam(model.parameters()");
+        holds(code, "no_decay", false);
+    }
+
+    // Weight decay and a Regularization node leave the scale and the bias
+    // alone, whatever the optimizer excludes itself.
+    for (const auto& [type, name] : {std::pair{T::AdamW, "AdamW"}, std::pair{T::SGD, "SGD"}}) {
+        const std::string code = written(with_optimizer(type, {{"weight_decay", "0.05"}}).g);
+        holds(code, own_group);
+        holds(code, "optim." + std::string(name) +
+                        "([{'params': decay, 'weight_decay': 0.05}, {'params': no_decay, 'weight_decay': 0.0}]");
+    }
+    holds(written(with_optimizer(T::SGD, {{"weight_decay", "0"}}).g), "optim.SGD(model.parameters()");
+    const std::string excluded =
+        written(with_optimizer(T::AdamW, {{"weight_decay", "0.05"}, {"weight_decay_exclude", "norms_and_biases"}}).g);
+    holds(excluded, "    no_decay = [p for p in model.parameters() if p.ndim < 2]\n");  // the two are 1-D
+    holds(excluded, own_group, false);
+    MatchingPairs penalised = MatchingPairsGraph();
+    const int penalty = penalised.g.Add(T::L2Regularization, "Penalty", {{"lambda", "0.02"}});
+    Rewire(penalised.g, penalty, penalised.adam, 0);
+    penalised.g.Link(penalised.g.loss, penalty);
+    holds(written(penalised.g),
+          "loss = loss + 0.02 * sum(p.pow(2).sum() for name, p in model.named_parameters() if not "
+          "name.startswith('layer6.'))");
+
     // A script that only raises the reason.
     const auto refuses = [&](const Graph& g, cyxwiz::CodeFramework framework, const std::string& reason) {
-        const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, framework, options).code;
+        const std::string code = written(g, framework);
         Check(code.find("raise ValueError('") != std::string::npos && code.find(reason) != std::string::npos &&
                   code.find("class ") == std::string::npos,
               "refused: " + reason + "\n" + code.substr(0, 600));
     };
-    refuses(m.g, cyxwiz::CodeFramework::PyTorch,
-            "Pairs: code export does not support Paired Embeddings yet; train it in Studio");
-    // The loss is refused where nothing before it is.
+    MatchingPairs wrong = MatchingPairsGraph({{"start_scale", "200"}});
+    refuses(wrong.g, cyxwiz::CodeFramework::PyTorch, "Pairs: ");
+    // The loss without the layer that gives it its form.
     MatchingPairs alone = MatchingPairsGraph();
     Rewire(alone.g, alone.text_row, alone.g.loss, 0);
     Remove(alone.g, {alone.pairs});
     Remove(alone.g, AudioSide(alone));
     refuses(alone.g, cyxwiz::CodeFramework::PyTorch,
-            "Loss: code export does not support Matching Pairs Loss yet; train it in Studio");
-    for (const auto framework :
-         {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras, cyxwiz::CodeFramework::PyCyxWiz})
-        refuses(m.g, framework, "");
+            "Loss: it reads both encoders and the form of a Paired Embeddings, and code export finds none on its "
+            "Predictions; compile the graph to see why");
+    for (const auto& [framework, name] :
+         {std::pair{cyxwiz::CodeFramework::TensorFlow, "TensorFlow"}, std::pair{cyxwiz::CodeFramework::Keras, "Keras"},
+          std::pair{cyxwiz::CodeFramework::PyCyxWiz, "PyCyxWiz"}}) {
+        refuses(MatchingPairsGraph().g, framework,
+                "Pairs: " + std::string(name) +
+                    " export does not support the Paired Embeddings; export to PyTorch, or train it in Studio");
+        refuses(alone.g, framework,
+                "Loss: " + std::string(name) +
+                    " export does not support the Matching Pairs Loss; export to PyTorch, or train it in Studio");
+    }
 }
 
 }  // namespace

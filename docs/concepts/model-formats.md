@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 related:
   - ../user-guide/training/checkpoints-and-early-stopping.md
   - ../user-guide/training/start-from-pretrained-weights.md
@@ -149,6 +149,10 @@ and the **Angular Margin Loss**, each as a class in the file; the number of peop
 or classes a Cosine Dense counts from the data is written as it is when you
 export, so load the data first.
 
+PyTorch alone writes **Paired Embeddings** and the **Matching Pairs Loss**, a class
+each, in the form set on the layer: see
+[Export the graph's code](../user-guide/training/speech-data.md#export-the-graphs-code).
+
 PyTorch alone writes **Conv1D**, **Max Pool 1D** and **Avg Pool 1D**, in a
 chain or a branched graph, and an **LSTM**, **GRU** or **RNN** on a **Time
 Series Window**'s rows (the code turns each row into its steps first); the other
@@ -156,8 +160,7 @@ frameworks refuse both by name. With padded rows the code reads each row's own
 steps, as the Engine does. A graph of 1-D layers needs a loss: its compiled plan
 says whose steps each layer reads.
 
-Every framework refuses a graph that holds **Cross Attention**, **Linear Attention**, **Conv3D**,
-**Paired Embeddings**, the **Matching Pairs Loss**, an image
+Every framework refuses a graph that holds **Cross Attention**, **Linear Attention**, **Conv3D**, an image
 transform or augmentation node, the **Quality Analyzer**, or an extension
 node that is a layer or a loss: the file then holds a comment naming the
 node and the reason. TensorFlow and Keras also stop at a **Transformer

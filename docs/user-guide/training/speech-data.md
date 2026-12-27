@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-27
 related:
   - audio.md
   - ../../main-window/data-input-dialog.md
@@ -810,6 +810,27 @@ voiced, v9, v20, text_lengths)`. The forward returns its values last, and the
 loop trains the pitch head on them by the text's lengths (`average_pitch`,
 `average_pitch_lengths`). TensorFlow, Keras and PyCyxWiz refuse both nodes by
 name, and PyTorch refuses a graph whose only loss is the pitch head's.
+
+Two encoders that learn [matching pairs](losses-and-optimizers.md#matching-pairs)
+are written with a `PairedEmbeddings` and a `MatchingPairsLoss` module, in the
+form set on the Paired Embeddings, with the Engine's arithmetic. The text is
+unpacked once: the text encoder reads it, and the loss takes it to leave out the
+rows that say the same. The learned scale, and the bias of the Sigmoid form, are
+in a parameter group without weight decay and outside an L1 or L2 penalty, and the
+loop holds the scale at 100 after every step:
+
+```python
+# for batch_idx, (text, audio, audio_lengths) in enumerate(train_loader):
+#     optimizer.zero_grad()
+#     output = model(text, audio, audio_lengths)
+#     loss = criterion(output, text)
+#     loss.backward()
+#     optimizer.step()
+#     with torch.no_grad():
+#         model.layer6.log_scale.clamp_(max=math.log(100))
+```
+
+TensorFlow, Keras and PyCyxWiz refuse both nodes by name.
 
 ## Where else it shows
 

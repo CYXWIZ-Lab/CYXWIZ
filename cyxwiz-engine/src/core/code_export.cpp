@@ -12,6 +12,7 @@
 #include "graph_node_factory.h"
 #include "graph_topology_utils.h"
 #include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "node_metadata_registry.h"
 #include "noise_removal.h"
 #include "pipeline_runtime_capabilities.h"
@@ -24,6 +25,7 @@
 #include "sequence_paths.h"
 #include "spatial_layer_shapes.h"
 
+#include <cyxwiz/layers/paired_embeddings.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -208,11 +210,13 @@ struct PyTorchCriterion {
 // token, so both are flattened (torch's class axis is the last one then).
 // masked: a padded target (TOFIX251 251.14), so a regression criterion gives
 // a value per element (reduction='none') and masked_loss reduces it.
-// margin_scale: the scale of the Cosine Dense an Angular Margin Loss reads.
+// from_layer: what the loss takes from the layer it reads: an Angular Margin
+// Loss its Cosine Dense's scale, a Matching Pairs Loss its Paired Embeddings'
+// form.
 // sample_rate: the recordings', for a loss whose windows are in milliseconds; 0
 // when it is not known.
 PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool masked,
-                                     const std::string& margin_scale = {}, int sample_rate = 0) {
+                                     const std::string& from_layer = {}, int sample_rate = 0) {
     PyTorchCriterion out;
     const std::string token_arguments = "output.flatten(0, -2), target.flatten()";
     if (!node) {
@@ -300,7 +304,7 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
         }
         case NodeType::AngularMarginLoss: {
             const AngularMarginSettings settings = ResolveAngularMargin(node->parameters);
-            out.setup = "    criterion = AngularMarginLoss(scale=" + margin_scale + ", margin=" +
+            out.setup = "    criterion = AngularMarginLoss(scale=" + from_layer + ", margin=" +
                         PyNumber(settings.margin) + ")\n";
             // AngularMarginInEpoch, on the loop's epochs from 0.
             if (settings.grow_epochs > 1 && settings.margin > 0.0f)
@@ -310,6 +314,9 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
                                  std::to_string(settings.grow_epochs) + " on; validate with the whole margin";
             break;
         }
+        case NodeType::MatchingPairsLoss:
+            out.setup = "    criterion = MatchingPairsLoss(form='" + from_layer + "')\n";
+            break;
         // DPO needs the chosen and rejected windows and a frozen reference
         // model: no criterion call takes those.
         case NodeType::PreferencePairLoss:
@@ -330,6 +337,33 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
             break;
     }
     return out;
+}
+
+// `text` with every `word` (not part of a longer name) replaced by `by`.
+std::string ReplaceWord(const std::string& text, const std::string& word, const std::string& by) {
+    const auto name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    std::string out;
+    size_t at = 0;
+    for (size_t found = text.find(word); found != std::string::npos; found = text.find(word, found + word.size())) {
+        const bool starts = found == 0 || !name_char(text[found - 1]);
+        const bool ends = found + word.size() == text.size() || !name_char(text[found + word.size()]);
+        if (!starts || !ends) continue;
+        out += text.substr(at, found - at) + by;
+        at = found + word.size();
+    }
+    return out + text.substr(at);
+}
+
+// The names in a list of arguments, "text, audio".
+std::set<std::string> ArgumentNames(const std::string& list) {
+    std::set<std::string> names;
+    for (size_t at = 0; at < list.size();) {
+        size_t comma = list.find(", ", at);
+        if (comma == std::string::npos) comma = list.size();
+        names.insert(list.substr(at, comma - at));
+        at = comma + 2;
+    }
+    return names;
 }
 
 // The Preference Loss and the Cox Loss have no export: a template that always
@@ -454,6 +488,50 @@ constexpr const char* kPyTorchStftLoss =
 
 )";
 
+// Two encoders that learn matching pairs (TOFIX222): the layer that ends them
+// and its loss, with the Engine's arithmetic. verify_matching_pairs_code_export.py
+// runs both texts on the cases the Engine's own are tested on.
+constexpr const char* kPyTorchPairedEmbeddings =
+    R"(class PairedEmbeddings(nn.Module):
+    # Ends two encoders: each row of a and of b at length 1, side by side as [batch, 2, features], for MatchingPairsLoss. It
+    # learns the scale of their scores, as its logarithm. With a start_bias (the Sigmoid form) it learns a bias too, kept as
+    # one more number of a beside a 1 of b, so a row of a times a row of b is scale x cosine + bias.
+    def __init__(self, start_scale, start_bias=None):
+        super().__init__()
+        self.log_scale = nn.Parameter(torch.tensor([math.log(start_scale)]))
+        self.bias = None if start_bias is None else nn.Parameter(torch.tensor([float(start_bias)]))
+
+    def forward(self, a, b):
+        a, b = self.log_scale.exp() * F.normalize(a, dim=1, eps=1e-6), F.normalize(b, dim=1, eps=1e-6)
+        if self.bias is not None:
+            ones = torch.ones_like(b[:, :1])
+            a, b = torch.cat([a, self.bias * ones], dim=1), torch.cat([b, ones], dim=1)
+        return torch.stack([a, b], dim=1)
+
+)";
+constexpr const char* kPyTorchMatchingPairsLoss =
+    R"(class MatchingPairsLoss(nn.Module):
+    # Row i of one side belongs to row i of the other, and the other rows of the batch are its wrong answers. Rows with the
+    # same item (the same text) are no wrong answers for each other and are left out. 'softmax' (CLIP, Radford et al. 2021):
+    # each row picks its partner among all the rows, the mean of both directions. 'sigmoid' (SigLIP, Zhai et al. 2023): each
+    # pair matches or not on its own, summed over a row. The mean over the rows.
+    def __init__(self, form):
+        super().__init__()
+        self.form = form
+
+    def forward(self, output, items):
+        a, b = output.unbind(dim=1)
+        scores = a @ b.t()
+        item = torch.unique(items, dim=0, return_inverse=True)[1].to(scores.device)  # one number for equal rows
+        partner = torch.eye(len(item), dtype=torch.bool, device=scores.device)
+        left_out = (item[:, None] == item[None, :]) & ~partner
+        if self.form == 'softmax':
+            scores, own = scores.masked_fill(left_out, float('-inf')), torch.arange(len(item), device=scores.device)
+            return (F.cross_entropy(scores, own) + F.cross_entropy(scores.t(), own)) / 2
+        return -F.logsigmoid(torch.where(partner, scores, -scores)).masked_fill(left_out, 0.0).sum(dim=1).mean()
+
+)";
+
 // A name or value in a comment stays on its line.
 std::string OnOneLine(std::string text) {
     std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
@@ -506,10 +584,11 @@ std::string AudioStepsNote(const std::vector<MLNode>& nodes, const std::vector<N
 
 // A layer of several inputs the PyTorch export writes (TOFIX251 251.16 /
 // 251.16a, design tofix251_s16 section 28; the Duration Average 251.20b;
-// Apply Mask 251.21d): each input read from its own source, as a merge's.
+// Apply Mask 251.21d; Paired Embeddings TOFIX222): each input read from its own
+// source, as a merge's.
 bool IsSeveralInputLayer(NodeType type) {
     return type == NodeType::LengthRegulator || type == NodeType::MonotonicAlignment ||
-           type == NodeType::DurationAverage || type == NodeType::ApplyMask;
+           type == NodeType::DurationAverage || type == NodeType::ApplyMask || type == NodeType::PairedEmbeddings;
 }
 
 // A layer, activation, pool, normalization, attention, recurrent, shape,
@@ -697,18 +776,34 @@ private:
     std::optional<std::string> FindDenseActivationConfigurationError(const std::vector<int>& sorted_ids) const;
     std::optional<std::string> FindUnsupportedSequentialLayerError(const std::vector<int>& sorted_ids) const;
     // Why PyTorch cannot be written for a Squeeze-Excitation, an Attentive
-    // Pool, a Cosine Dense or an Angular Margin Loss of the graph: a setting,
-    // classes nobody counted, a loss without its Cosine Dense.
-    std::optional<std::string> FindSpeakerLayerError(const std::vector<int>& sorted_ids) const;
-    // The scale of the Cosine Dense an Angular Margin Loss reads; "" for none.
-    std::string MarginScaleOf(const MLNode& loss) const;
+    // Pool, a Cosine Dense, an Angular Margin Loss, a Paired Embeddings or a
+    // Matching Pairs Loss of the graph: a setting, classes nobody counted, a
+    // loss without the layer it takes something from.
+    std::optional<std::string> FindLayerSettingError(const std::vector<int>& sorted_ids) const;
+    // What a loss takes from the layer it reads (PyTorchCriterionFor's
+    // from_layer): an Angular Margin Loss its Cosine Dense's scale, a Matching
+    // Pairs Loss the form Compile found on its Paired Embeddings; "" for none.
+    std::string TakenFromLayer(const MLNode& loss) const;
+    // The form of each Matching Pairs Loss, by node id, from the compiled run.
+    std::map<int, std::string> pair_forms_;
+    // The script's names of the graph's Paired Embeddings ("layer6"): their
+    // scale and bias take no weight decay and no penalty, and the scale is held
+    // after every step.
+    std::vector<std::string> PairedLayers() const {
+        std::vector<std::string> names;
+        for (const ExportedModule& module : modules_)
+            if (const MLNode* node = FindNodeById(module.node_id); node && node->type == NodeType::PairedEmbeddings)
+                names.push_back(module.name);
+        return names;
+    }
     // The Train classes of each Cosine Dense that has one output for each, by
     // node id, as the compile counted them; without the data there are none.
     std::map<int, int> counted_classes_;
     // The layers TensorFlow, Keras and PyCyxWiz do not write: the refusal
     // naming the first one, in `framework`'s words (a Length Regulator or
     // Monotonic Alignment, TOFIX251 251.16 / 251.16a, design tofix251_s16 E1;
-    // a speaker graph's layers and loss and Squeeze-Excitation, 251.21e).
+    // a speaker graph's layers and loss and Squeeze-Excitation, 251.21e; a
+    // Paired Embeddings and its loss, TOFIX222).
     std::optional<std::string> FindPyTorchOnlyLayerRefusal(const std::vector<int>& sorted_ids,
                                                            const char* framework) const;
     // TensorFlow, Keras and PyCyxWiz do not write the Conv1D section yet.
@@ -1128,6 +1223,12 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
         for (const CompiledLayer& layer : compiled().layers)
             if (layer.node_id == id && layer.units > 0) counted_classes_[id] = layer.units;
     }
+    pair_forms_.clear();
+    for (const MLNode* loss : ExportLosses())
+        if (framework == CodeFramework::PyTorch && LossComparesPairs(loss->type))
+            for (const CompiledLoss& run : compiled().losses)
+                if (const auto form = run.params.find(kPairFormParameter); run.node_id == loss->id && form != run.params.end())
+                    pair_forms_[loss->id] = form->second;
     ReadSequenceLayers(compiled);
     switch (framework) {
         case CodeFramework::PyTorch: out.code = GeneratePyTorchCode(sorted_ids); break;
@@ -1492,10 +1593,6 @@ GraphCodeExporter::FindUnsupportedSequentialLayerError(
                    ": code export does not support Linear Attention yet (frameworks have no built-in layer for it); "
                    "train it in Studio";
         }
-        if (node->type == NodeType::PairedEmbeddings || node->type == NodeType::MatchingPairsLoss) {
-            return EffectiveNodeName(*node) + ": code export does not support " + NodeTypeLabel(node->type) +
-                   " yet; train it in Studio";
-        }
         if (node->type == NodeType::Conv3D) {
             return EffectiveNodeName(*node) +
                    ": code export does not support Conv3D (volume rows) yet; train it in Studio";
@@ -1554,7 +1651,8 @@ std::optional<std::string> GraphCodeExporter::FindPyTorchOnlyLayerRefusal(const 
         const MLNode* node = FindNodeById(node_id);
         if (!node || !(IsSeveralInputLayer(node->type) || node->type == NodeType::Pitch ||
                        node->type == NodeType::SqueezeExcitation || node->type == NodeType::AttentivePool ||
-                       node->type == NodeType::CosineDense || node->type == NodeType::AngularMarginLoss))
+                       node->type == NodeType::CosineDense || node->type == NodeType::AngularMarginLoss ||
+                       LossComparesPairs(node->type)))
             continue;
         return EffectiveNodeName(*node) + ": " + framework + " export does not support " +
                (node->type == NodeType::Pitch ? "the recordings' pitch"
@@ -1566,7 +1664,7 @@ std::optional<std::string> GraphCodeExporter::FindPyTorchOnlyLayerRefusal(const 
     return std::nullopt;
 }
 
-std::optional<std::string> GraphCodeExporter::FindSpeakerLayerError(const std::vector<int>& sorted_ids) const {
+std::optional<std::string> GraphCodeExporter::FindLayerSettingError(const std::vector<int>& sorted_ids) const {
     for (const int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (!node) continue;
@@ -1582,9 +1680,16 @@ std::optional<std::string> GraphCodeExporter::FindSpeakerLayerError(const std::v
                                                       "their number";
             } else if (node->type == NodeType::AngularMarginLoss) {
                 (void)ResolveAngularMargin(node->parameters);
-                if (MarginScaleOf(*node).empty())
+                if (TakenFromLayer(*node).empty())
                     return EffectiveNodeName(*node) + ": it reads the scores and the scale of a Cosine Dense, and none "
                                                       "is linked to its Predictions; put one before it";
+            } else if (node->type == NodeType::PairedEmbeddings) {
+                PairedEmbeddingsSettings settings;
+                if (const std::string error = ReadPairedEmbeddings(node->parameters, settings); !error.empty())
+                    return EffectiveNodeName(*node) + ": " + error;
+            } else if (LossComparesPairs(node->type) && TakenFromLayer(*node).empty()) {
+                return EffectiveNodeName(*node) + ": it reads both encoders and the form of a Paired Embeddings, and code "
+                                                  "export finds none on its Predictions; compile the graph to see why";
             }
         } catch (const std::invalid_argument& error) {
             return EffectiveNodeName(*node) + ": " + error.what();
@@ -1593,7 +1698,8 @@ std::optional<std::string> GraphCodeExporter::FindSpeakerLayerError(const std::v
     return std::nullopt;
 }
 
-std::string GraphCodeExporter::MarginScaleOf(const MLNode& loss) const {
+std::string GraphCodeExporter::TakenFromLayer(const MLNode& loss) const {
+    if (const auto form = pair_forms_.find(loss.id); form != pair_forms_.end()) return form->second;
     if (loss.type != NodeType::AngularMarginLoss || loss.inputs.empty()) return {};
     const NodeLink* link = FeedingLink(loss.id, loss.inputs.front().id);
     const MLNode* source = link ? FindNodeById(link->from_node) : nullptr;
@@ -1772,9 +1878,10 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     if (!sequence_section_refusal_.empty()) return BlockedCodegenConfiguration("PyTorch", sequence_section_refusal_);
     if (const auto error = FindExportRefusal(CodeFramework::PyTorch))
         return BlockedCodegenConfiguration("PyTorch", *error);
-    if (const auto error = FindSpeakerLayerError(sorted_ids)) return BlockedCodegenConfiguration("PyTorch", *error);
-    // The Length Regulator, Monotonic Alignment, the Duration Average and Pitch
-    // read a paired speech set's parts (TOFIX251 251.16 / 251.16a / 251.20b):
+    if (const auto error = FindLayerSettingError(sorted_ids)) return BlockedCodegenConfiguration("PyTorch", *error);
+    // The Length Regulator, Monotonic Alignment, the Duration Average, Paired
+    // Embeddings and Pitch read a paired speech set's parts (TOFIX251 251.16 /
+    // 251.16a / 251.20b, TOFIX222):
     // nowhere else can they be written.
     const auto has_type = [&](NodeType type) {
         return std::any_of(sorted_ids.begin(), sorted_ids.end(), [&](int id) {
@@ -2110,6 +2217,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     if (has_type(NodeType::ApplyMask)) code += kPyTorchApplyMask;
     if (has_type(NodeType::SISDRLoss)) code += kPyTorchSiSdrLoss;
     if (has_type(NodeType::MultiResolutionStftLoss)) code += kPyTorchStftLoss;
+    if (has_type(NodeType::PairedEmbeddings)) code += kPyTorchPairedEmbeddings;
+    if (has_type(NodeType::MatchingPairsLoss)) code += kPyTorchMatchingPairsLoss;
     if (has_type(NodeType::DurationAverage)) {
         code += "class DurationAverage(nn.Module):\n";
         code += "    # One value per token from one per frame (FastPitch's pitch per character), as the Engine computes it, with\n";
@@ -2659,9 +2768,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 continue;
             }
             // A Length Regulator, a Monotonic Alignment (TOFIX251 251.16 /
-            // 251.16a, design tofix251_s16 section 28) or a Duration Average
-            // (251.20b): each input read from
-            // its source (an unwired one is None) and the parts' lengths it
+            // 251.16a, design tofix251_s16 section 28), a Duration Average
+            // (251.20b), an Apply Mask or a Paired Embeddings: each input read
+            // from its source (an unwired one is None) and the parts' lengths it
             // reads by slot; after a regulator, the frames' lengths it makes,
             // with the key padding or the steps the layers after it read.
             if (IsSeveralInputLayer(node->type)) {
@@ -2681,6 +2790,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 } else if (node->type == NodeType::ApplyMask) {
                     code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " +
                             part_lengths(kSoundPart) + ")  # the mask on the noisy sound's spectrum, back to sound\n";
+                } else if (node->type == NodeType::PairedEmbeddings) {
+                    code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) +
+                            ")  # both encoders' rows, for the loss\n";
                 } else if (node->type == NodeType::DurationAverage) {
                     code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " + input_at(2) + ", " +
                             input_at(3) + ", " + part_lengths(kSpeechTextField) +
@@ -3105,7 +3217,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // averages (or sums) each row's real steps.
     const bool masked = !padded_targets_.empty() && loss_node && LossReadsTargetLengths(loss_node->type);
     const PyTorchCriterion criterion = PyTorchCriterionFor(
-        loss_node, per_token, masked, loss_node ? MarginScaleOf(*loss_node) : std::string(), sample_rate_);
+        loss_node, per_token, masked, loss_node ? TakenFromLayer(*loss_node) : std::string(), sample_rate_);
     code += "    # Loss (from the graph's loss node) and optimizer (from its optimizer node)\n";
     code += criterion.setup;
     code += PyTorchOptimizerSetup();
@@ -3117,10 +3229,14 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // Each batch: the forward's arguments (data, or the named parts in pin
     // order and the lengths given beside them), then the target.
     // A padded target comes after the inputs, named after its part, with
-    // its lengths.
+    // its lengths; so does the part that says which rows are the same item,
+    // unless the forward takes it already.
     const std::string batch = named ? arguments : std::string("data");
-    const std::string target = masked ? padded_targets_.front() : std::string("target");
-    const std::string unpacked = batch + ", " + target + (masked ? ", " + target + "_lengths" : std::string());
+    const std::string target = masked ? padded_targets_.front()
+                               : loss_node && LossComparesPairs(loss_node->type) ? ExportTargetOf(*loss_node)
+                                                                                 : std::string("target");
+    const std::string unpacked = batch + (!masked && ArgumentNames(batch).count(target) ? std::string() : ", " + target) +
+                                 (masked ? ", " + target + "_lengths" : std::string());
     code += "    #     for batch_idx, (" + unpacked + ") in enumerate(train_loader):\n";
     code += "    #         optimizer.zero_grad()\n";
     code += "    #         output = model(" + batch + ")\n";
@@ -3132,7 +3248,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                       (masked ? ", " + target + "_lengths" : std::string()) + ")\n"
             : masked ? "    #         loss = " + weight + "masked_loss(criterion, output, " + target + ", " + target +
                          "_lengths, '" + GetParamOrDefault(*loss_node, "reduction", "mean") + "')\n"
-                   : "    #         loss = " + weight + "criterion(" + criterion.arguments + ")\n";
+                   : "    #         loss = " + weight + "criterion(" + ReplaceWord(criterion.arguments, "target", target) +
+                         ")\n";
     code += PyTorchPenaltyLines();
     code += "    #         loss.backward()\n";
     code += PyTorchStepLines();
@@ -3153,21 +3270,6 @@ std::string GraphCodeExporter::OneLossWeight() const {
     if (losses.size() != 1) return {};
     const float weight = LossWeightOf(losses.front()->parameters).value_or(1.0f);
     return weight == 1.0f ? std::string() : PyNumber(weight);
-}
-
-// `text` with every `word` (not part of a longer name) replaced by `by`.
-std::string ReplaceWord(const std::string& text, const std::string& word, const std::string& by) {
-    const auto name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
-    std::string out;
-    size_t at = 0;
-    for (size_t found = text.find(word); found != std::string::npos; found = text.find(word, found + word.size())) {
-        const bool starts = found == 0 || !name_char(text[found - 1]);
-        const bool ends = found + word.size() == text.size() || !name_char(text[found + word.size()]);
-        if (!starts || !ends) continue;
-        out += text.substr(at, found - at) + by;
-        at = found + word.size();
-    }
-    return out + text.substr(at);
 }
 
 // The example loop of a graph with several losses (TOFIX251 251.15): a
@@ -3194,14 +3296,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         std::string read{};   // the variable its term reads: the target, or its log
         const MLNode* made = nullptr;  // the layer that makes it (MadeTargetOf)
     };
-    // The forward's arguments, by name.
-    std::set<std::string> arguments;
-    for (size_t at = 0; at < batch.size();) {
-        size_t comma = batch.find(", ", at);
-        if (comma == std::string::npos) comma = batch.size();
-        arguments.insert(batch.substr(at, comma - at));
-        at = comma + 2;
-    }
+    const std::set<std::string> arguments = ArgumentNames(batch);
     std::vector<Head> heads;
     std::set<std::string> targets;
     for (const MLNode* loss : losses) {
@@ -3237,7 +3332,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         const MLNode* output = FindNodeById(predictions[i].node);
         const bool per_token = output && output->type == NodeType::TimeDistributed;
         const PyTorchCriterion criterion =
-            PyTorchCriterionFor(head.loss, per_token, head.masked, MarginScaleOf(*head.loss), sample_rate_);
+            PyTorchCriterionFor(head.loss, per_token, head.masked, TakenFromLayer(*head.loss), sample_rate_);
         const std::string criterion_name = "criterion_" + head.name;
         if (!criterion.each_epoch.empty())
             each_epoch += "    #     " + ReplaceWord(criterion.each_epoch, "criterion", criterion_name) + "\n";
@@ -3357,7 +3452,22 @@ std::string GraphCodeExporter::PyTorchOptimizerSetup() const {
     // weight_decay_exclude: the tensors that skip decay go in their own parameter group.
     const auto decay_groups = [&](const std::string& decay) {
         const std::string exclude = GetParamOrDefault(*node, "weight_decay_exclude", "none");
-        if (exclude == "none") return;
+        const std::string groups =
+            "[{'params': decay, 'weight_decay': " + decay + "}, {'params': no_decay, 'weight_decay': 0.0}]";
+        const char* const decay_line =
+            "    decay = [p for p in model.parameters() if all(p is not q for q in no_decay)]\n";
+        if (exclude == "none") {
+            // A Paired Embeddings' own (Module::GetNoDecayNames), whatever is
+            // excluded; they are 1-D, so the groups below hold them too.
+            std::string own;
+            for (const std::string& layer : PairedLayers()) own += (own.empty() ? "*model." : ", *model.") + layer + ".parameters()";
+            if (own.empty() || std::strtod(decay.c_str(), nullptr) == 0.0) return;
+            code += "    # The learned scale (and bias) of the scores takes no weight decay: it is a setting, not a weight\n";
+            code += "    no_decay = [" + own + "]\n";
+            code += decay_line;
+            params = groups;
+            return;
+        }
         code += "    # weight_decay_exclude=" + exclude + ": 1-D tensors (biases, norm scales)";
         code += exclude == "norms_biases_embeddings" ? " and embedding tables skip decay\n" : " skip decay\n";
         if (exclude == "norms_biases_embeddings")
@@ -3367,8 +3477,8 @@ std::string GraphCodeExporter::PyTorchOptimizerSetup() const {
             code += "    embedding_ids |= {id(m.step_embedding) for m in model.modules() if isinstance(m, RepeatedDecoderBlock) and m.step_embedding is not None}\n";
         code += "    no_decay = [p for p in model.parameters() if p.ndim < 2";
         code += exclude == "norms_biases_embeddings" ? " or id(p) in embedding_ids]\n" : "]\n";
-        code += "    decay = [p for p in model.parameters() if all(p is not q for q in no_decay)]\n";
-        params = "[{'params': decay, 'weight_decay': " + decay + "}, {'params': no_decay, 'weight_decay': 0.0}]";
+        code += decay_line;
+        params = groups;
     };
     switch (node->type) {
         case NodeType::SGD:
@@ -3471,8 +3581,15 @@ std::string GraphCodeExporter::PyTorchPenaltyLines() const {
         for (const auto& node : nodes_) {
             if (node.id != link.from_node) continue;
             const std::string lambda = GetParamOrDefault(node, "lambda", "0.01");
-            const std::string l1 = "sum(p.abs().sum() for p in model.parameters())";
-            const std::string l2 = "sum(p.pow(2).sum() for p in model.parameters())";
+            // Without the scale and the bias of a Paired Embeddings, as with
+            // weight decay.
+            std::string without;
+            for (const std::string& layer : PairedLayers())
+                without += (without.empty() ? " if not" : " and not") + (" name.startswith('" + layer + ".')");
+            const std::string over = without.empty() ? " for p in model.parameters())"
+                                                     : " for name, p in model.named_parameters()" + without + ")";
+            const std::string l1 = "sum(p.abs().sum()" + over;
+            const std::string l2 = "sum(p.pow(2).sum()" + over;
             switch (node.type) {
                 case NodeType::L1Regularization:
                     return "    #         loss = loss + " + lambda + " * " + l1 + "  # L1 Regularization node\n";
@@ -3501,6 +3618,10 @@ std::string GraphCodeExporter::PyTorchStepLines() const {
         }
     }
     code += "    #         optimizer.step()\n";
+    // PairedEmbeddings::SetParameters holds it.
+    for (const std::string& layer : PairedLayers())
+        code += "    #         with torch.no_grad():\n    #             model." + layer + ".log_scale.clamp_(max=math.log(" +
+                PyNumber(PairedEmbeddings::kMostScale) + "))  # the scale of the scores never goes above it\n";
     if (node && GetParamOrDefault(*node, "lr_schedule", "none") != "none") {
         code += "    #         scheduler.step()\n";
     } else if (const MLNode* scheduler = FindExportSchedulerNode()) {
@@ -4783,7 +4904,7 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
             break;
         }
 
-        // The classes above (TOFIX251 251.21e); FindSpeakerLayerError has read
+        // The classes above (TOFIX251 251.21e); FindLayerSettingError has read
         // their settings.
         case NodeType::AttentivePool: {
             const AttentivePoolSettings settings = ResolveAttentivePool(node.parameters);
@@ -4798,6 +4919,15 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
                    (settings.counted ? std::to_string(counted == counted_classes_.end() ? 0 : counted->second)
                                      : std::to_string(settings.classes)) +
                    ", scale=" + PyNumber(settings.scale) + ")" + (settings.counted ? "  # one for each Train class" : "");
+            break;
+        }
+        case NodeType::PairedEmbeddings: {
+            PairedEmbeddingsSettings settings;
+            ReadPairedEmbeddings(node.parameters, settings);
+            code = "PairedEmbeddings(start_scale=" + PyNumber(settings.start_scale) +
+                   (settings.form == MatchingPairsForm::Sigmoid ? ", start_bias=" + PyNumber(settings.start_bias)
+                                                                : std::string()) +
+                   ")";
             break;
         }
         case NodeType::SqueezeExcitation: {

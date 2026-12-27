@@ -531,7 +531,10 @@ and the bias, with rows of the same item, one row, only one item, rows of zeros
 and shorter than the floor, and scores of 100 and -100; and the scale held at 100
 over steps of SGD. Then which rows are the same item (exactly, by their numbers
 and their length), a slope measured by moving the inputs and the weights, and
-that a step copies nothing to the host.
+that a step copies nothing to the host. The PyTorch export writes both as classes of
+its own; `reference/verify_matching_pairs_code_export.py` (oracle venv, no build
+needed) runs their text on the same cases, and `test_oracle_train` trains a graph
+of each form beside its export.
 
 `test_oracle_pair_verification` (ctest
 `oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`
