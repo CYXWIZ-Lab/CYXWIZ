@@ -62,12 +62,14 @@ struct Selected {
     int width = 0;
 };
 
-// What a question to the plugin says; each question uses some of it
+// What a question to the plugin says; each question uses some of it. The {}
+// defaults let a call give the first members only (GCC warns of a member
+// without one that such a call leaves out).
 struct Question {
     std::string environment;
-    std::map<std::string, std::string> settings, trained, played;
+    std::map<std::string, std::string> settings, trained{}, played{};
     int count = 0;
-    std::string task, path;
+    std::string task{}, path{};
 };
 // The same for a question to a batch ("label" is a PluginShownCopyLabel)
 struct BatchQuestion {
