@@ -625,17 +625,18 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_node_devices PRIVATE cxx_std_20)
     add_test(NAME test_node_devices COMMAND test_node_devices)
 
-    # What the daemon answers the window: its state, its jobs, a stop, a restart
+    # What the daemon answers the window: its state, its jobs, a stop, a restart;
+    # and `cyxwiz-node sign-in`, from the command to the accounts service
     add_executable(test_daemon_service
         tests/test_daemon_service.cpp
+        tests/test_sign_in_with_code.cpp
         ${IPC_SERVER_SOURCES}
-        src/core/node_jobs.cpp
+        ${NODE_COMMAND_SOURCES}
         src/ipc/daemon_client.cpp
         src/core/lent_devices.cpp
         src/core/node_log.cpp
         src/deployment_manager.cpp
         src/model_loader.cpp
-        src/core/node_status.cpp
         src/core/node_memory.cpp
         src/node_client.cpp
         ${SHARED_CORE_SOURCES}

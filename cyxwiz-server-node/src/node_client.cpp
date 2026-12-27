@@ -460,13 +460,19 @@ void NodeClient::RememberIn(core::NodeMemoryFile& memory) {
     memory_ = &memory;
 }
 
-void NodeClient::Keep(bool new_sign_in) {
+void NodeClient::Keep(const MachineKey* signed_in) {
     if (!memory_) return;
     // Read inside, so that of two threads the last to write has the latest
-    memory_->Change([this, new_sign_in](core::NodeMemory& memory) {
+    memory_->Change([this, signed_in](core::NodeMemory& memory) {
         if (is_registered_) memory.node_id = GetNodeId();
         memory.sign_in = CurrentToken();
-        if (new_sign_in && memory.machine_account == cyxwiz::JwtSubject(memory.sign_in)) memory.machine_key.clear();
+        if (const auto account = cyxwiz::JwtSubject(memory.sign_in); signed_in && !signed_in->key.empty()) {
+            memory.machine_id = signed_in->id;
+            memory.machine_key = signed_in->key;
+            memory.machine_account = account;
+        } else if (signed_in && memory.machine_account == account) {
+            memory.machine_key.clear();
+        }
         if (!NeedsSignIn()) memory.signed_out.clear();
     });
 }
@@ -777,28 +783,30 @@ void NodeClient::SetActiveJobs(const std::vector<std::string>& job_ids) {
     active_jobs_ = job_ids;
 }
 
-bool NodeClient::SignIn(const std::string& token) {
+bool NodeClient::KeepsItsAccount() const {
+    return takes_part_ && !NeedsSignIn() && Link().state != core::ServerLink::State::Refused;
+}
+
+bool NodeClient::SignIn(const std::string& token, const MachineKey& machine) {
     const std::string current = CurrentToken();
     // Signed out by the service, the node still knows whose it was
     const std::string account = current.empty() && memory_ ? memory_->Get().machine_account : cyxwiz::JwtSubject(current);
     if (cyxwiz::JwtSubject(token) == account) {
         // The app keeps its own copy; the one this node renewed may last longer.
-        if (!NeedsSignIn() && cyxwiz::JwtExpiry(token) <= cyxwiz::JwtExpiry(current)) return true;
+        if (machine.key.empty() && !NeedsSignIn() && cyxwiz::JwtExpiry(token) <= cyxwiz::JwtExpiry(current)) return true;
     } else {
-        if (takes_part_) {
-            if (!NeedsSignIn() && Link().state != core::ServerLink::State::Refused) {
-                spdlog::warn("Another account signed in; this node stays with the account it is registered under");
-                return false;
-            }
-            spdlog::info("Another account signed in; the node leaves the account it could not work for");
+        if (KeepsItsAccount()) {
+            spdlog::warn("Another account signed in; this node stays with the account it is registered under");
+            return false;
         }
+        if (takes_part_) spdlog::info("Another account signed in; the node leaves the account it could not work for");
         Disconnect();  // also when only the file says that it took part
     }
     {
         std::lock_guard<std::mutex> lock(token_mutex_);
         TakeToken(token);
     }
-    Keep(true);
+    Keep(&machine);
     BeatNow();
     spdlog::info("Signed in{}", takes_part_ ? "; the node goes online" : "");
     return true;

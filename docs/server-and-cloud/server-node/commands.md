@@ -36,7 +36,7 @@ Online and free
 
 ```bash
 ./cyxwiz-node check-devices      # some minutes: which devices train correctly, and how fast
-./cyxwiz-node sign-in            # asks for the email and password of your CyxWiz account
+./cyxwiz-node sign-in            # shows a code: enter it on the website and allow this machine
 ./cyxwiz-node devices            # what the machine has
 ./cyxwiz-node lend gpu           # the machine is offered to others from here on
 ./cyxwiz-node status
@@ -58,7 +58,8 @@ The node remembers all of it: after a restart it goes online by itself.
 | `jobs` | The last ten jobs, how each ended and why. `--last N` shows as many as you say. |
 | `stop-job [ID]` | Stops the job that runs, with a checkpoint. With several jobs, give the id it prints. |
 | `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors; also `debug`, `info`, `error`), `--follow` (goes on until Ctrl+C). |
-| `sign-in` | Asks for the email and password and signs the node in. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Your account then lists the machine under [Devices](sign-in.md#your-machines-on-the-website). Only on the node's own machine. |
+| `sign-in` | Shows an address and a code, and waits until you have entered the code there and allowed the machine. See [Sign in with a code](sign-in.md#sign-in-with-a-code). Your account then lists the machine under [Devices](sign-in.md#your-machines-on-the-website). It works without a terminal, and with `--node` for another machine: nothing secret passes through it. |
+| `sign-in --password` | Asks for the email and password instead. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Only on the node's own machine. |
 | `sign-out` | Signs the node out, and takes the machine out of the central server's list and off your account's **Devices** page. |
 | `stop` | Ends the node, and waits until its jobs have their checkpoints and its ports are free. While a job trains or the machine is reserved it refuses; `--now` ends it all the same, and the job keeps a checkpoint. |
 | `help` | The list of commands. |
@@ -67,7 +68,7 @@ The node remembers all of it: after a restart it goes online by itself.
 
 | Option | Meaning |
 | --- | --- |
-| `--json` | The node's whole answer as JSON, for a script. `logs --json` writes one line for each entry. |
+| `--json` | The node's whole answer as JSON, for a script. `logs --json` writes one line for each entry. `sign-in --json` writes two: `address`, `code` and `seconds` at once, then `success` with the `account` or the `errorMessage`. |
 | `--node ADDRESS` | Another address than `localhost:50054`; it matches the daemon's `--ipc-address`. |
 
 An option takes its value after a space or `=`: `--threads 4`, `--threads=4`.

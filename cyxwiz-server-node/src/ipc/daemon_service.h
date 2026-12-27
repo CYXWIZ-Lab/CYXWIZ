@@ -57,7 +57,7 @@ public:
     // Before Start. Without one the devices cannot be checked from here.
     void SetDeviceCheck(DeviceCheck& check) { device_check_ = &check; }
     // Before Start: whether the owner's account lists this machine
-    void SetMachineAccount(const MachineAccount& account) { machine_account_ = &account; }
+    void SetMachineAccount(MachineAccount& account) { machine_account_ = &account; }
 
     // The node ends: a change now would not be kept, or would bring it back into
     // the server's list. Everything else is answered until Stop.
@@ -142,6 +142,10 @@ public:
         const daemon::SignInRequest* request,
         daemon::SignInResponse* response) override;
 
+    grpc::Status SignInWithCode(grpc::ServerContext* context,
+        const daemon::SignInWithCodeRequest* request,
+        grpc::ServerWriter<daemon::SignInWithCodeUpdate>* writer) override;
+
     grpc::Status SignOut(grpc::ServerContext* context,
         const daemon::SignOutRequest* request,
         daemon::SignOutResponse* response) override;
@@ -184,7 +188,7 @@ private:
     core::MetricsCollector* metrics_;
     core::ConfigManager* config_;
     DeviceCheck* device_check_ = nullptr;
-    const MachineAccount* machine_account_ = nullptr;
+    MachineAccount* machine_account_ = nullptr;
     std::atomic<bool> ending_{false};
 
     std::unique_ptr<grpc::Server> server_;
@@ -196,6 +200,8 @@ private:
 
     // One at a time: signing in, registering and leaving the central server.
     std::mutex account_mutex_;
+    // Grows with every sign-in, sign-out and new code: only the newest code signs in
+    std::atomic<std::uint64_t> account_changes_{0};
 };
 
 } // namespace ipc

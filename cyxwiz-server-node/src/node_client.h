@@ -128,7 +128,14 @@ public:
     // its own; else the node leaves its old account, and what that one wished:
     // the new owner offers it anew.
     // False: the node kept the account it has.
-    bool SignIn(const std::string& token);
+    // `machine`: its place in the account and its key, when the sign-in brought
+    // them along; that ended the key before it.
+    struct MachineKey {
+        std::string id, key;
+    };
+    bool SignIn(const std::string& token, const MachineKey& machine = {});
+    // It works for an account, and stays with it when another one signs in
+    bool KeepsItsAccount() const;
     // `token` was exchanged for `renewed`; not when the owner signed in meanwhile
     void SignInRenewed(const std::string& token, const std::string& renewed);
     // The accounts service ended the sign-in `token`: the machine was removed
@@ -218,9 +225,9 @@ private:
     bool Report();  // registers when that is due, then a heartbeat
     void SayGoodbye();
     // In the memory file; with no lock held:
-    // Id and sign-in. new_sign_in: the machine's key can be from before a change
-    // of the password, so it gets a new one
-    void Keep(bool new_sign_in = false);
+    // Id and sign-in. `signed_in`: anew, with this key; without one the machine
+    // gets a new one, as its own can be from before a change of the password
+    void Keep(const MachineKey* signed_in = nullptr);
     void Wish(bool takes_part);  // what the owner said, and only then: a node that cannot lend now still has the wish
     void TakeToken(const std::string& token);  // with token_mutex_ held
     void AddAuthMetadata(grpc::ClientContext& context);

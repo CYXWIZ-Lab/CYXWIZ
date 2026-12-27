@@ -57,7 +57,8 @@ over SSH:
 ./cyxwiz-node status
 ```
 
-`check-devices` takes some minutes and is needed once.
+`check-devices` takes some minutes and is needed once. `sign-in` shows a code:
+enter it on the website, on any device, and allow the machine.
 [Server node commands](../../docs/server-and-cloud/server-node/commands.md)
 explains each of them.
 

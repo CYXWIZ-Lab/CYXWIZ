@@ -40,11 +40,22 @@ public:
     // Why it does not yet, for the owner; empty: it was not asked, or not refused
     std::string Problem() const;
 
+    // The owner signs this machine in on the website, with a code that it shows.
+    auth::ServiceAnswer AskForCode();
+    // Asks once for the answer to that code. When it is allowed, `take` signs the
+    // node in with the token and the key. False: the node does not want it (any
+    // more), and the machine goes from the list that the service put it on.
+    using TakeSignIn = std::function<bool(const auth::ServiceAnswer&)>;
+    auth::ServiceAnswer Collect(const std::string& code_secret, const TakeSignIn& take);
+
 private:
     using Clock = std::chrono::steady_clock;
 
     void Run();
     void Round();
+    // The machine keeps the id it is first shown under: when an answer gets lost,
+    // the account must not list it twice
+    void GiveId(core::NodeMemory& memory);
     // False: try again later
     bool Register(core::NodeMemory& memory);
     bool Leave(const core::NodeMemory& memory);
@@ -63,7 +74,10 @@ private:
     const FindDevices find_devices_;
     const std::chrono::milliseconds interval_;
 
-    // Of the thread alone
+    // One at a time: a round of the thread, or Collect. So a machine that the code
+    // brings into the account is not registered there a second time. Taken first.
+    std::mutex round_mutex_;
+    // With it held:
     nlohmann::json sent_;  // what the service last heard of this machine; null: nothing since the start
     bool said_online_ = false;
     Clock::time_point next_beat_{};

@@ -30,6 +30,7 @@ struct Node final : daemon::DaemonService::Service {
     daemon::ListJobsRequest jobs_asked;
     daemon::GetLogsRequest log_asked;
     std::string stopped_job;
+    std::vector<daemon::SignInWithCodeUpdate> code_way;  // what it says to a sign-in with a code
     int left = 0, signed_out = 0, check_stopped = 0;
     std::atomic<bool> gone{false};
     std::string address;
@@ -49,6 +50,17 @@ struct Node final : daemon::DaemonService::Service {
         builder.RegisterService(this);
         server = builder.BuildAndStart();
         address = "127.0.0.1:" + std::to_string(port);
+    }
+    void ShowsCode(int seconds) {
+        auto* code = code_way.emplace_back().mutable_code();
+        code->set_address("https://example.test/activate");
+        code->set_code("BCDF-GHJK");
+        code->set_seconds(seconds);
+    }
+    void HasNoCodes() {
+        auto* end = code_way.emplace_back().mutable_end();
+        end->set_no_codes(true);
+        end->set_error_message("This CyxWiz service has no codes to sign in with.");
     }
     void Add(bool gpu, const std::string& name, bool enabled, int total, int given, daemon::DeviceCheckResult check,
              const std::string& path, double speed) {
@@ -143,6 +155,11 @@ struct Node final : daemon::DaemonService::Service {
     grpc::Status SignIn(grpc::ServerContext*, const daemon::SignInRequest* in, daemon::SignInResponse* out) override {
         sign_in = *in;
         return Answer(out);
+    }
+    grpc::Status SignInWithCode(grpc::ServerContext*, const daemon::SignInWithCodeRequest*,
+                                grpc::ServerWriter<daemon::SignInWithCodeUpdate>* writer) override {
+        for (const auto& update : code_way) writer->Write(update);
+        return gone ? grpc::Status(grpc::StatusCode::UNAVAILABLE, "gone") : grpc::Status::OK;
     }
     grpc::Status SignOut(grpc::ServerContext*, const daemon::SignOutRequest*, daemon::SignOutResponse* out) override {
         ++signed_out;
@@ -399,9 +416,61 @@ TEST_CASE("check-devices waits for the result", "[commands]") {
     CHECK(Ran(&node, {"check-devices"}, {}, [] { return true; }).code == cli::kRefused);
 }
 
-TEST_CASE("sign-in asks for the password, and only on the node's own machine", "[commands]") {
+TEST_CASE("sign-in shows a code, and then who allowed it", "[commands]") {
     Node node;
+    node.ShowsCode(600);
+    auto* end = node.code_way.emplace_back().mutable_end();
+    end->set_success(true);
+    end->set_account("ada@example.test");
+    const auto done = Ran(&node, {"sign-in"});
+    CHECK(done.code == cli::kDone);
+    CHECK(done.out ==
+          "Open  https://example.test/activate\n"
+          "Code  BCDF-GHJK\n"
+          "\n"
+          "Waiting for you to allow this machine (10 minutes)...\n"
+          "Signed in as ada@example.test.\n"
+          "Online and free\n"
+          "  Ready for the next job.\n");
+    CHECK(node.sign_in.email().empty());  // it asked for no password
+
+    end->set_success(false);
+    end->set_error_message("This machine was refused on the website.");
+    const auto refused = Ran(&node, {"sign-in"});
+    CHECK(refused.code == cli::kRefused);
+    CHECK(refused.err == "This machine was refused on the website.\n");
+
+    node.code_way.pop_back();
+    node.gone = true;  // in the middle of it
+    CHECK(Ran(&node, {"sign-in"}).code == cli::kNoNode);
+    // Nothing secret crosses: another machine is no wrong use, there is only no node
+    CHECK(Ran(nullptr, {"sign-in", "--node", "nobody.invalid:50054"}).code == cli::kNoNode);
+}
+
+TEST_CASE("Where a service has no codes, sign-in goes on with the password", "[commands]") {
+    Node node;
+    node.HasNoCodes();
     const auto done = Ran(&node, {"sign-in"}, {"ada@example.test", "a secret"});
+    CHECK(done.code == cli::kDone);
+    CHECK(node.sign_in.password() == "a secret");
+    Has(done.out, "This CyxWiz service has no codes to sign in with. It takes your email and password.\n"
+                  "Your CyxWiz account at cloud.example.com\n");
+
+    node.sign_in.Clear();
+    const std::string instead = "This CyxWiz service has no codes to sign in with. "
+                                "Use your email and password: cyxwiz-node sign-in --password\n";
+    const auto nobody = Ran(&node, {"sign-in"});  // to type
+    CHECK(nobody.code == cli::kRefused);
+    CHECK(nobody.err == instead);
+    const auto script = Ran(&node, {"sign-in", "--json"}, {"ada@example.test", "a secret"});
+    CHECK(script.code == cli::kRefused);
+    CHECK(script.err == instead);
+    CHECK(node.sign_in.email().empty());
+}
+
+TEST_CASE("sign-in --password asks for it, and only on the node's own machine", "[commands]") {
+    Node node;
+    const auto done = Ran(&node, {"sign-in", "--password"}, {"ada@example.test", "a secret"});
     CHECK(done.code == cli::kDone);
     CHECK(node.sign_in.email() == "ada@example.test");
     CHECK(node.sign_in.password() == "a secret");
@@ -410,16 +479,17 @@ TEST_CASE("sign-in asks for the password, and only on the node's own machine", "
     CHECK(done.out.find("a secret") == std::string::npos);
 
     node.sign_in.Clear();
-    CHECK(Ran(&node, {"sign-in"}, {}).code == cli::kWrongUse);  // nobody is there to type
-    CHECK(Ran(&node, {"sign-in"}, {"ada@example.test", ""}).code == cli::kWrongUse);
-    CHECK(Ran(nullptr, {"sign-in", "--node", "10.0.0.5:50054"}, {"ada@example.test", "a secret"}).code == cli::kWrongUse);
-    const auto stopped = Ran(&node, {"sign-in"}, {"ada@example.test", "a sec"}, [] { return true; });  // Ctrl+C
+    CHECK(Ran(&node, {"sign-in", "--password"}, {}).code == cli::kWrongUse);  // nobody is there to type
+    CHECK(Ran(&node, {"sign-in", "--password"}, {"ada@example.test", ""}).code == cli::kWrongUse);
+    CHECK(Ran(&node, {"sign-in", "--password=a secret"}).code == cli::kWrongUse);  // every user of the machine could read it
+    CHECK(Ran(nullptr, {"sign-in", "--password", "--node", "10.0.0.5:50054"}, {"ada@example.test", "a secret"}).code == cli::kWrongUse);
+    const auto stopped = Ran(&node, {"sign-in", "--password"}, {"ada@example.test", "a sec"}, [] { return true; });  // Ctrl+C
     CHECK(stopped.code == cli::kRefused);
     CHECK(stopped.err == "Not signed in.\n");
     CHECK(node.sign_in.email().empty());
 
     node.refusal = "That password doesn't match this email. Try again, or reset it on the website.";
-    const auto refused = Ran(&node, {"sign-in"}, {"ada@example.test", "wrong"});
+    const auto refused = Ran(&node, {"sign-in", "--password"}, {"ada@example.test", "wrong"});
     CHECK(refused.code == cli::kRefused);
     CHECK(refused.err == node.refusal + "\n");
 }

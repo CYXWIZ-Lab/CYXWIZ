@@ -80,6 +80,9 @@ Without a desktop, use the commands in place of steps 3 to 5; see
 ./cyxwiz-node lend gpu
 ```
 
+`sign-in` shows a [code](sign-in.md#sign-in-with-a-code) that you enter on the
+website, from any device; no password is typed on this machine.
+
 You do this once. The node remembers its sign-in and what you lend: after a
 restart it goes online by itself, also without the GUI and after weeks off.
 [How long a sign-in lasts](sign-in.md#how-long-a-sign-in-lasts) names what ends

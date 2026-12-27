@@ -37,6 +37,7 @@ service DaemonService {
 
     // Resource Allocation & Central Server Connection
     rpc SignIn(SignInRequest) returns (SignInResponse);
+    rpc SignInWithCode(SignInWithCodeRequest) returns (stream SignInWithCodeUpdate);
     rpc SignOut(SignOutRequest) returns (SignOutResponse);
     rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
     rpc CheckDevices(CheckDevicesRequest) returns (CheckDevicesResponse);
@@ -355,6 +356,31 @@ message SignInRequest {
 message SignInResponse {
     bool success = 1;                 // False: the node kept the account it has
     string error_message = 2;
+}
+
+// The owner signs this machine in on the website, with a code that it shows. The
+// node asks the accounts service for both, so that nothing secret comes this way.
+// Leaving the stream ends the waiting: the code signs nobody in after that.
+message SignInWithCodeRequest {}
+
+message SignInCode {
+    string address = 1;               // the page to enter it on
+    string code = 2;
+    int32 seconds = 3;                // it counts this long
+}
+
+message SignInWithCodeEnd {
+    bool success = 1;
+    string error_message = 2;
+    string account = 3;               // who signed in: the email, or the name
+    bool no_codes = 4;                // this accounts service has none; SignIn takes an email and a password
+}
+
+message SignInWithCodeUpdate {
+    oneof step {
+        SignInCode code = 1;          // first
+        SignInWithCodeEnd end = 2;    // last
+    }
 }
 
 // The node leaves the central server and forgets the sign-in. What is chosen

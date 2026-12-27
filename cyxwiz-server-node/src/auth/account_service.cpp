@@ -5,6 +5,8 @@
 #include "common/server_http_trust.h"
 #include <nlohmann/json.hpp>
 
+#include <initializer_list>
+
 namespace cyxwiz::servernode::auth {
 
 namespace {
@@ -52,6 +54,15 @@ ServiceAnswer Call(const char* method, const std::string& api_base_url, const st
             if (const auto machine = json.find("machine"); machine != json.end() && machine->is_object()) {
                 answer.machine_id = machine->value("machine_id", "");
             }
+            if (const auto user = json.find("user"); user != json.end() && user->is_object()) {
+                answer.account = user->value("email", "");
+                if (answer.account.empty()) answer.account = user->value("username", "");
+            }
+            answer.code = json.value("user_code", "");
+            answer.address = json.value("verify_at", "");
+            answer.code_secret = json.value("device_code", "");
+            answer.expires_in = json.value("expires_in", 0);
+            answer.interval = json.value("interval", 0);
             return answer;
         }
         if (json.is_object()) answer.error = json.value("error", "");
@@ -65,8 +76,9 @@ ServiceAnswer Call(const char* method, const std::string& api_base_url, const st
 }
 
 // An answer without what was asked for is none
-ServiceAnswer With(std::string ServiceAnswer::*wanted, ServiceAnswer answer) {
-    if (answer.Done() && (answer.*wanted).empty()) {
+ServiceAnswer With(std::initializer_list<std::string ServiceAnswer::*> wanted, ServiceAnswer answer) {
+    for (const auto field : wanted) {
+        if (!answer.Done() || !(answer.*field).empty()) continue;
         answer = {};
         answer.error = "the answer is not one of the accounts service";
     }
@@ -76,25 +88,24 @@ ServiceAnswer With(std::string ServiceAnswer::*wanted, ServiceAnswer answer) {
 }  // namespace
 
 ServiceAnswer SignInWithPassword(const std::string& api_base_url, const std::string& email, const std::string& password) {
-    return With(&ServiceAnswer::token,
+    return With({&ServiceAnswer::token},
                 Call("POST", api_base_url, "/auth/login", {}, {{"email", email}, {"password", password}}));
 }
 
 ServiceAnswer RenewByToken(const std::string& api_base_url, const std::string& token) {
-    return With(&ServiceAnswer::token, Call("POST", api_base_url, "/auth/refresh", Bearer(token)));
+    return With({&ServiceAnswer::token}, Call("POST", api_base_url, "/auth/refresh", Bearer(token)));
 }
 
 ServiceAnswer RenewByKey(const std::string& api_base_url, const std::string& machine_key) {
-    return With(&ServiceAnswer::token, Call("POST", api_base_url, "/machines/token", {}, {{"api_key", machine_key}}));
+    return With({&ServiceAnswer::token}, Call("POST", api_base_url, "/machines/token", {}, {{"api_key", machine_key}}));
 }
 
 ServiceAnswer RegisterMachine(const std::string& api_base_url, const std::string& token, const std::string& machine_id,
                               const nlohmann::json& machine) {
     auto body = machine;
     body["node_id"] = machine_id;
-    auto answer = With(&ServiceAnswer::machine_key,
-                       Call("POST", api_base_url, "/machines/register", Bearer(token), body));
-    return With(&ServiceAnswer::machine_id, std::move(answer));
+    return With({&ServiceAnswer::machine_key, &ServiceAnswer::machine_id},
+                Call("POST", api_base_url, "/machines/register", Bearer(token), body));
 }
 
 ServiceAnswer UpdateMachine(const std::string& api_base_url, const std::string& machine_id,
@@ -118,6 +129,19 @@ ServiceAnswer BeatMachine(const std::string& api_base_url, const std::string& ma
 
 ServiceAnswer RemoveMachine(const std::string& api_base_url, const std::string& token, const std::string& machine_id) {
     return Call("DELETE", api_base_url, "/machines/" + machine_id, Bearer(token));
+}
+
+ServiceAnswer AskForCode(const std::string& api_base_url, const std::string& machine_id, const nlohmann::json& machine) {
+    auto body = machine;
+    body["node_id"] = machine_id;
+    return With({&ServiceAnswer::code, &ServiceAnswer::address, &ServiceAnswer::code_secret},
+                Call("POST", api_base_url, "/auth/device", {}, body));
+}
+
+ServiceAnswer CollectByCode(const std::string& api_base_url, const std::string& code_secret) {
+    auto answer = Call("POST", api_base_url, "/auth/device/token", {}, {{"device_code", code_secret}});
+    if (answer.http_status == 202) return answer;
+    return With({&ServiceAnswer::token, &ServiceAnswer::machine_id, &ServiceAnswer::machine_key}, std::move(answer));
 }
 
 }  // namespace cyxwiz::servernode::auth

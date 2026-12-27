@@ -30,6 +30,7 @@
 #include <cyxwiz/device.h>
 
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <thread>
@@ -522,6 +523,21 @@ grpc::Status DaemonServiceImpl::Restart(
 // Resource Allocation & Central Server Connection
 // ============================================================================
 
+static constexpr const char* kOtherAccount =
+    "This node is registered to another account. Sign it out first, or sign in with that one.";
+
+// Why the accounts service gave no sign-in, in the words of the window's card
+static std::string SignInRefusal(const auth::ServiceAnswer& answer, const std::string& service_url) {
+    core::SignInInputs in;
+    in.service_url = service_url;
+    in.http_status = answer.http_status;
+    in.problem = core::ClassifySignInError(answer.http_status, answer.error);
+    if (in.problem == core::SignInProblem::None) in.problem = core::SignInProblem::Other;
+    const auto card = core::BuildSignInCard(in);
+    spdlog::warn("{}: {}", card.log_line, answer.error);
+    return card.message.title + ". " + card.message.body;
+}
+
 grpc::Status DaemonServiceImpl::SignIn(
     grpc::ServerContext* /*context*/,
     const SignInRequest* request,
@@ -538,28 +554,106 @@ grpc::Status DaemonServiceImpl::SignIn(
     if (token.empty()) {
         const auto answer = auth::SignInWithPassword(node_client_->AuthApiUrl(), request->email(), request->password());
         if (answer.token.empty()) {
-            // The words of the window's sign-in card
-            core::SignInInputs in;
-            in.service_url = node_client_->AuthApiUrl();
-            in.http_status = answer.http_status;
-            in.problem = core::ClassifySignInError(answer.http_status, answer.error);
-            if (in.problem == core::SignInProblem::None) in.problem = core::SignInProblem::Other;
-            const auto card = core::BuildSignInCard(in);
-            spdlog::warn("{}: {}", card.log_line, answer.error);
-            response->set_error_message(card.message.title + ". " + card.message.body);
+            response->set_error_message(SignInRefusal(answer, node_client_->AuthApiUrl()));
             return grpc::Status::OK;
         }
         token = answer.token;
     }
     std::lock_guard<std::mutex> lock(account_mutex_);
     response->set_success(node_client_->SignIn(token));
-    if (!response->success()) response->set_error_message("This node is registered to another account. Sign it out first, or sign in with that one.");
+    if (response->success()) {
+        ++account_changes_;
+    } else {
+        response->set_error_message(kOtherAccount);
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status DaemonServiceImpl::SignInWithCode(grpc::ServerContext* context, const SignInWithCodeRequest* /*request*/,
+                                               grpc::ServerWriter<SignInWithCodeUpdate>* writer) {
+    using Clock = std::chrono::steady_clock;
+    SignInWithCodeUpdate update;
+    const auto refuse = [&](std::string words) {
+        if (words.empty() || words.back() != '.') words += '.';
+        spdlog::info("No sign-in with a code: {}", words);
+        update.mutable_end()->set_error_message(words);
+        writer->Write(update);
+        return grpc::Status::OK;
+    };
+    if (!node_client_ || !machine_account_) return refuse("This node cannot sign in.");
+    if (ending_) return refuse(kNodeStopsRefusal);
+    if (node_client_->KeepsItsAccount()) {
+        return refuse("This node works for an account already. To change that, sign it out first: cyxwiz-node sign-out.");
+    }
+    const auto code = machine_account_->AskForCode();
+    if (code.http_status == 404 || code.http_status == 501) {
+        update.mutable_end()->set_no_codes(true);
+        return refuse("This CyxWiz service has no codes to sign in with.");
+    }
+    if (code.http_status >= 400 && code.http_status < 500) {
+        // Its own words also say how long to wait, when there were too many
+        return refuse(code.in_its_words ? code.error : "The CyxWiz service didn't accept it: " + code.error);
+    }
+    if (!code.Done()) return refuse(SignInRefusal(code, node_client_->AuthApiUrl()));
+    const auto mine = ++account_changes_;
+    const auto runs_out = Clock::now() + std::chrono::seconds(code.expires_in);
+    const auto pause = std::chrono::seconds(std::max(code.interval, 1));
+    auto* shown = update.mutable_code();
+    shown->set_address(code.address);
+    shown->set_code(code.code);
+    shown->set_seconds(code.expires_in);
+    if (!writer->Write(update)) return grpc::Status::OK;
+    spdlog::info("Waiting for the owner to allow this machine on the website");
+
+    // Why this code counts no more; empty: it does
+    const auto over = [&]() -> std::string {
+        if (ending_ || !running_) return kNodeStopsRefusal;
+        if (account_changes_ != mine || node_client_->KeepsItsAccount()) {
+            return "This node was signed in or out in another way, or shows a newer code. This one counts no more.";
+        }
+        return {};
+    };
+    bool signed_in = false;
+    const auto take = [&](const auth::ServiceAnswer& answer) {
+        std::lock_guard<std::mutex> lock(account_mutex_);
+        signed_in = !context->IsCancelled() && over().empty() &&
+                    node_client_->SignIn(answer.token, {answer.machine_id, answer.machine_key});
+        return signed_in;
+    };
+    for (auto next = Clock::now() + pause; !context->IsCancelled();) {
+        if (const auto why = over(); !why.empty()) return refuse(why);
+        const auto now = Clock::now();
+        if (now >= runs_out) return refuse("The code ran out. Run the command again for a new one.");
+        if (now < next) {
+            std::this_thread::sleep_for(std::min<Clock::duration>(next - now, std::chrono::milliseconds(100)));
+            continue;
+        }
+        const auto answer = machine_account_->Collect(code.code_secret, take);
+        next = Clock::now() + pause;
+        if (signed_in) {
+            auto* end = update.mutable_end();
+            end->set_success(true);
+            end->set_account(answer.account);
+            writer->Write(update);
+            return grpc::Status::OK;
+        }
+        if (context->IsCancelled()) break;
+        if (!answer.machine_key.empty()) {  // allowed, and too late
+            const auto why = over();
+            return refuse(why.empty() ? kOtherAccount : why);
+        }
+        if (answer.http_status == 410) return refuse("The code ran out. Run the command again for a new one.");
+        // Its own no is the end; anything else can pass by itself
+        if (answer.in_its_words && answer.http_status < 500 && answer.http_status != 429) return refuse(answer.error);
+    }
+    spdlog::info("Nobody waits for the sign-in with a code any more");
     return grpc::Status::OK;
 }
 
 grpc::Status DaemonServiceImpl::SignOut(grpc::ServerContext* /*context*/, const SignOutRequest* /*request*/,
                                         SignOutResponse* response) {
     std::lock_guard<std::mutex> lock(account_mutex_);
+    ++account_changes_;
     if (node_client_ && !node_client_->SignOut()) {
         response->set_problem("The node is signed out, but the sign-in is still in its file: the disk does not answer. "
                               "The node goes on trying to remove it.");
@@ -767,8 +861,11 @@ grpc::Status DaemonServiceImpl::SetAllocations(
 
     // The sign-in the owner has now, also for a node that takes part: its old
     // one may have run out.
-    if (!request->jwt_token().empty() && !node_client_->SignIn(request->jwt_token())) {
-        return refuse("This node is registered to another account. Sign in with that account.");
+    if (!request->jwt_token().empty()) {
+        if (!node_client_->SignIn(request->jwt_token())) {
+            return refuse("This node is registered to another account. Sign in with that account.");
+        }
+        ++account_changes_;
     }
     if (!node_client_->HasAuthToken()) return refuse("Sign in before you lend this machine.");
 

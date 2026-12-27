@@ -1,5 +1,6 @@
 // This machine in its owner's account: it registers there once, renews its
 // sign-in with its own key, and is signed out when its owner removes it.
+#include "fake_accounts.h"
 #include "fake_central.h"
 #include "core/jwt_expiry.h"
 #include "core/node_memory.h"
@@ -9,17 +10,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <httplib.h>
-#include <nlohmann/json.hpp>
-
 #include <atomic>
 #include <chrono>
 #include <filesystem>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <random>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,181 +29,6 @@ using std::chrono::milliseconds;
 using std::chrono::seconds;
 
 namespace {
-
-// The accounts service, as far as a machine sees it.
-class FakeAccounts {
-public:
-    struct Machine {
-        std::string owner, key;
-        nlohmann::json described;
-        bool online = false;
-        std::string version;
-    };
-
-    FakeAccounts() { Open(); }
-    ~FakeAccounts() { Close(); }
-
-    // Nobody answers on its port between the two
-    void Close() {
-        held = false;
-        if (!server_) return;
-        server_->stop();
-        serves_.join();
-        server_.reset();
-    }
-    void Open() {
-        server_ = std::make_unique<httplib::Server>();
-        Answer();
-        if (port_ == 0) {
-            port_ = server_->bind_to_any_port("127.0.0.1");
-        } else {
-            REQUIRE(server_->bind_to_port("127.0.0.1", port_));
-        }
-        serves_ = std::thread([this] { server_->listen_after_bind(); });
-        server_->wait_until_ready();
-    }
-    std::string Url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/api"; }
-
-    std::map<std::string, Machine> Machines() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return machines_;
-    }
-    // Such a sign-in ends with the machine; the owner's own does not
-    bool GaveForKey(const std::string& token) const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return given_for_key_.contains(token);
-    }
-    // Its owner removes it on the website
-    void Remove(const std::string& id) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        machines_.erase(id);
-    }
-    // The central server's id of it belongs to someone else's machine
-    void Add(const std::string& id, Machine machine) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        machines_[id] = std::move(machine);
-    }
-
-    std::atomic<int> calls{0};
-    std::atomic<int> registered{0}, renewed_by_key{0}, renewed_by_token{0}, updated{0}, beats{0};
-    std::atomic<bool> held{false};         // a registration waits before it is answered
-    std::atomic<bool> loses_answer{false};  // the next registration, or change of id, counts but breaks its connection
-    std::atomic<bool> suspended{false};    // the account
-    std::atomic<bool> walled{false};       // something before the service refuses everyone
-
-private:
-    static void Refuse(httplib::Response& response, int status, const std::string& words) {
-        response.status = status;
-        response.set_content(nlohmann::json{{"error", words}}.dump(), "application/json");
-    }
-    static void Say(httplib::Response& response, const nlohmann::json& json) {
-        response.set_content(json.dump(), "application/json");
-    }
-    static std::string Owner(const httplib::Request& request) {
-        const auto token = request.get_header_value("Authorization").substr(7);
-        return cyxwiz::JwtExpiry(token) > std::time(nullptr) ? cyxwiz::JwtSubject(token) : "";
-    }
-    // With mutex_ held; the machine of this id, when the key is its own
-    std::map<std::string, Machine>::iterator Of(const std::string& id, const nlohmann::json& body) {
-        const auto found = machines_.find(id);
-        return found != machines_.end() && found->second.key == body.at("api_key").get<std::string>() ? found : machines_.end();
-    }
-
-    void Answer() {
-        server_->set_pre_routing_handler([this](const httplib::Request&, httplib::Response& response) {
-            ++calls;
-            if (!walled) return httplib::Server::HandlerResponse::Unhandled;
-            response.status = 403;
-            if (calls % 2) {
-                response.set_content("<html>Checking your browser</html>", "text/html");
-            } else {
-                response.set_content(R"({"message": "Forbidden"})", "application/json");  // as gateways say it
-            }
-            return httplib::Server::HandlerResponse::Handled;
-        });
-        server_->Post("/api/machines/register", [this](const httplib::Request& request, httplib::Response& response) {
-            const auto owner = Owner(request);
-            if (owner.empty()) return Refuse(response, 401, "Invalid or expired token");
-            while (held) std::this_thread::sleep_for(milliseconds(5));
-            const auto body = nlohmann::json::parse(request.body);
-            std::lock_guard<std::mutex> lock(mutex_);
-            ++registered;
-            std::string id = body.at("node_id");
-            if (machines_.contains(id) && machines_[id].owner != owner) id = "machine-" + std::to_string(registered);
-            machines_[id] = {owner, "key-" + std::to_string(registered), body};
-            if (loses_answer.exchange(false)) return Refuse(response, 502, "Bad gateway");
-            Say(response, {{"machine", {{"machine_id", id}}}, {"api_key", machines_[id].key}});
-        });
-        server_->Post("/api/machines/token", [this](const httplib::Request& request, httplib::Response& response) {
-            const auto body = nlohmann::json::parse(request.body);
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (const auto& [id, machine] : machines_) {
-                if (machine.key != body.at("api_key").get<std::string>()) continue;
-                if (suspended) return Refuse(response, 403, "This account is suspended");
-                ++renewed_by_key;
-                const auto token = *given_for_key_.insert(Token(machine.owner)).first;
-                return Say(response, {{"token", token}, {"machine_id", id}});
-            }
-            Refuse(response, 401, "This machine was removed from its account");
-        });
-        server_->Post("/api/auth/refresh", [this](const httplib::Request& request, httplib::Response& response) {
-            const auto owner = Owner(request);
-            if (owner.empty()) return Refuse(response, 401, "Invalid or expired token");
-            if (suspended) return Refuse(response, 403, "This account is suspended");
-            ++renewed_by_token;
-            Say(response, {{"token", Token(owner)}});
-        });
-        server_->Put(R"(/api/machines/([^/]+))", [this](const httplib::Request& request, httplib::Response& response) {
-            const auto body = nlohmann::json::parse(request.body);
-            std::lock_guard<std::mutex> lock(mutex_);
-            const auto machine = Of(request.matches[1], body);
-            if (machine == machines_.end()) return Refuse(response, 401, "This machine was removed from its account");
-            ++updated;
-            machine->second.described = body;
-            Say(response, {{"machine", {{"machine_id", machine->first}}}});
-        });
-        server_->Put(R"(/api/machines/([^/]+)/node-id)", [this](const httplib::Request& request, httplib::Response& response) {
-            const auto body = nlohmann::json::parse(request.body);
-            std::lock_guard<std::mutex> lock(mutex_);
-            const auto machine = Of(request.matches[1], body);
-            if (machine == machines_.end()) return Refuse(response, 404, "Machine not found");
-            const std::string id = body.at("new_node_id");
-            if (machines_.contains(id) && machines_[id].owner != machine->second.owner) {
-                return Refuse(response, 409, "This node ID belongs to another account");
-            }
-            const auto moved = machine->second;
-            machines_.erase(machine);
-            machines_[id] = moved;
-            if (loses_answer.exchange(false)) return Refuse(response, 502, "Bad gateway");
-            Say(response, {{"success", true}});
-        });
-        server_->Post(R"(/api/machines/([^/]+)/heartbeat)", [this](const httplib::Request& request, httplib::Response& response) {
-            const auto body = nlohmann::json::parse(request.body);
-            std::lock_guard<std::mutex> lock(mutex_);
-            const auto machine = Of(request.matches[1], body);
-            if (machine == machines_.end()) return Refuse(response, 401, "This machine was removed from its account");
-            ++beats;
-            machine->second.online = body.at("is_online");
-            machine->second.version = body.at("version");
-            Say(response, {{"machine", {{"machine_id", machine->first}}}});
-        });
-        server_->Delete(R"(/api/machines/([^/]+))", [this](const httplib::Request& request, httplib::Response& response) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            const auto machine = machines_.find(request.matches[1]);
-            if (machine == machines_.end()) return Refuse(response, 404, "Machine not found");
-            if (machine->second.owner != Owner(request)) return Refuse(response, 403, "This machine belongs to another account");
-            machines_.erase(machine);
-            response.status = 204;
-        });
-    }
-
-    mutable std::mutex mutex_;
-    std::map<std::string, Machine> machines_;
-    std::set<std::string> given_for_key_;
-    std::unique_ptr<httplib::Server> server_;
-    std::thread serves_;
-    int port_ = 0;
-};
 
 core::ChosenDevice GraphicsCard(std::uint64_t lent_mb) {
     return {true, 0, "Graphics card", lent_mb > 0, 8192, lent_mb};

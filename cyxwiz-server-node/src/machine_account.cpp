@@ -95,6 +95,7 @@ void MachineAccount::Run() {
         wake_.wait_for(lock, std::min<std::chrono::milliseconds>(interval_, std::chrono::seconds(1)), [this] { return over_; });
     }
     lock.unlock();
+    std::lock_guard<std::mutex> round(round_mutex_);
     // A service that does not answer must not hold up the end of the node
     const auto memory = memory_.Get();
     if (said_online_ && answers_ && !memory.machine_key.empty()) {
@@ -103,6 +104,7 @@ void MachineAccount::Run() {
 }
 
 void MachineAccount::Round() {
+    std::lock_guard<std::mutex> round(round_mutex_);
     auto memory = memory_.Get();
     if (Clock::now() < next_try_ && memory == failed_with_) return;
 
@@ -124,13 +126,62 @@ void MachineAccount::Round() {
     }
 }
 
-bool MachineAccount::Register(core::NodeMemory& memory) {
-    // The same id at every try, and after a restart: when the answer gets lost,
-    // the account must not list this machine twice
-    if (memory.machine_id.empty()) {
-        memory.machine_id = memory.node_id.empty() ? NewMachineId() : memory.node_id;
-        memory_.Change([&](core::NodeMemory& now) { now.machine_id = memory.machine_id; });
+auth::ServiceAnswer MachineAccount::AskForCode() {
+    auto memory = memory_.Get();
+    GiveId(memory);
+    return auth::AskForCode(node_.AuthApiUrl(), memory.machine_id, Describe(memory));
+}
+
+auth::ServiceAnswer MachineAccount::Collect(const std::string& code_secret, const TakeSignIn& take) {
+    std::lock_guard<std::mutex> round(round_mutex_);
+    const auto answer = auth::CollectByCode(node_.AuthApiUrl(), code_secret);
+    if (answer.machine_key.empty()) return answer;
+
+    // The next round says anew what it lends, and whether others can have it
+    sent_ = nullptr;
+    said_online_ = false;
+    next_beat_ = next_try_ = {};
+    refused_id_.clear();
+    const auto before = memory_.Get();
+    const auto account = cyxwiz::JwtSubject(answer.token);
+    if (!take(answer)) {
+        // The node can be signed in to this very account by now. It has the
+        // machine once, and the key from before counts no more.
+        bool same = false;
+        memory_.Change([&](core::NodeMemory& now) {
+            same = cyxwiz::JwtSubject(now.sign_in) == account;
+            if (!same) return;
+            now.machine_id = answer.machine_id;
+            now.machine_key = answer.machine_key;
+            now.machine_account = account;
+        });
+        if (same) return answer;
+        const auto gone = auth::RemoveMachine(node_.AuthApiUrl(), answer.token, answer.machine_id);
+        if (!gone.Done()) {
+            spdlog::warn("The account that allowed this machine still lists it as {} ({}). Remove it there on the website.",
+                         answer.machine_id, gone.error);
+        }
+        return answer;
     }
+    if (!before.machine_key.empty() && before.machine_account != account && !Leave(before)) {
+        spdlog::warn("The account this machine was in still lists it as {}. Remove it there on the website.",
+                     before.machine_id);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    problem_.clear();
+    return answer;
+}
+
+void MachineAccount::GiveId(core::NodeMemory& memory) {
+    if (!memory.machine_id.empty()) return;
+    memory_.Change([&](core::NodeMemory& now) {
+        if (now.machine_id.empty()) now.machine_id = now.node_id.empty() ? NewMachineId() : now.node_id;
+        memory.machine_id = now.machine_id;
+    });
+}
+
+bool MachineAccount::Register(core::NodeMemory& memory) {
+    GiveId(memory);
     const auto machine = Describe(memory);
     const auto answer = auth::RegisterMachine(node_.AuthApiUrl(), memory.sign_in, memory.machine_id, machine);
     NoteAnswer(answer);

@@ -32,8 +32,15 @@ How it is doing
   jobs [--last N]             The jobs it has and had, and why one ended
   logs [--last N] [--level warning] [--follow]
 
+Whose it is
+  sign-in                     Shows a code. Enter it on the website, on any device, and
+                              allow this machine. Also for another machine with --node:
+                              nothing secret crosses the network
+  sign-in --password          Asks for your email and password instead; only on the
+                              node's own machine
+  sign-out                    Takes this machine out of your CyxWiz account
+
 What it lends
-  sign-in, sign-out           The CyxWiz account this machine belongs to
   lend DEVICE [--memory MB | --threads N]
   lend DEVICE off             DEVICE: cpu, gpu, its number in the list, or part of its name
   pause, resume               Nobody new gets in while it is paused
@@ -56,7 +63,7 @@ struct Options {
     std::string node = "localhost:50054";
     std::string level;
     std::optional<int> last, memory, threads;
-    bool json = false, follow = false, now = false, stop = false, help = false;
+    bool json = false, follow = false, now = false, stop = false, password = false, help = false;
     std::vector<std::string> given;  // the options as they were typed
 };
 
@@ -68,7 +75,7 @@ const std::vector<Command> kCommands = {
     {"status", {}},  {"devices", {}},   {"lend", {"--memory", "--threads"}},
     {"jobs", {"--last"}}, {"logs", {"--last", "--level", "--follow"}},
     {"pause", {}},   {"resume", {}},    {"check-devices", {"--stop"}},
-    {"sign-in", {}}, {"sign-out", {}},  {"stop-job", {}},
+    {"sign-in", {"--password"}}, {"sign-out", {}}, {"stop-job", {}},
     {"stop", {"--now"}}};
 
 // A mistake of the person who typed: said once, with exit code 2
@@ -114,6 +121,7 @@ Options Parse(const std::vector<std::string>& arguments) {
         else if (name == "--follow") flag(options.follow);
         else if (name == "--now") flag(options.now);
         else if (name == "--stop") flag(options.stop);
+        else if (name == "--password") flag(options.password);
         else if (name == "--help" || name == "-h") flag(options.help);
         else if (name == "--node") options.node = value();
         else if (name == "--level") options.level = value();
@@ -394,18 +402,7 @@ public:
 
         pb::StreamLogsRequest from_now;
         from_now.set_level_filter(options_.level);
-        grpc::ClientContext context;
-        const auto reader = stub_->StreamLogs(&context, from_now);
-        std::atomic<bool> over{false};
-        std::thread watch([&] {  // the reading waits for a line, and Ctrl+C must not
-            while (!over && !terminal_.interrupted()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            context.TryCancel();
-        });
-        for (pb::LogEntry entry; reader->Read(&entry);) Print(entry);
-        over = true;
-        watch.join();
-        const auto status = reader->Finish();
-        if (!status.ok() && !terminal_.interrupted()) throw NoNode{};
+        Follow(&Stub::StreamLogs, from_now, [&](const pb::LogEntry& entry) { Print(entry); });
     }
 
     void Pause(bool paused) {
@@ -454,6 +451,34 @@ public:
 
     void SignIn() {
         NoWords();
+        if (options_.password) return SignInWithPassword();
+        pb::SignInWithCodeEnd end;
+        end.set_error_message("Not signed in.");  // when nobody waits for the end
+        Follow(&Stub::SignInWithCode, pb::SignInWithCodeRequest(), [&](const pb::SignInWithCodeUpdate& update) {
+            if (update.has_end()) end = update.end();
+            if (options_.json) {
+                if (update.has_end()) Json(update.end(), true);
+                else Json(update.code(), true);
+            } else if (update.has_code()) {
+                const auto& code = update.code();
+                const int minutes = std::max(1, (code.seconds() + 30) / 60);
+                out_ << "Open  " << code.address() << "\nCode  " << code.code() << "\n\nWaiting for you to allow this machine ("
+                     << minutes << (minutes == 1 ? " minute" : " minutes") << ")...\n";
+            }
+            out_ << std::flush;
+        });
+        if (end.no_codes()) {
+            const std::string instead = end.error_message() + " Use your email and password: cyxwiz-node sign-in --password";
+            if (options_.json) throw Refused{instead};
+            out_ << end.error_message() << " It takes your email and password.\n";
+            return SignInWithPassword(instead);
+        }
+        if (!end.success()) throw Refused{end.error_message()};
+        if (!options_.json) SignedIn(end.account());
+    }
+
+    // `refusal`: when nobody is there to type
+    void SignInWithPassword(const std::string& refusal = {}) {
         // The way to the node is not encrypted
         const std::string host = options_.node.substr(0, options_.node.rfind(':'));
         if (host != "localhost" && host != "127.0.0.1" && host != "[::1]") {
@@ -465,6 +490,7 @@ public:
         const auto email = terminal_.ask("  Email: ", false);
         const auto password = email && !email->empty() ? terminal_.ask("  Password: ", true) : std::nullopt;
         if (terminal_.interrupted()) throw Refused{"Not signed in."};
+        if (!email && !refusal.empty()) throw Refused{refusal};
         if (!password || password->empty()) throw WrongUse{"Sign in needs an email and a password, typed in a terminal."};
         pb::SignInRequest request;
         request.set_email(*email);
@@ -472,9 +498,7 @@ public:
         const auto answer = Call(&Stub::SignIn, request, 60);
         if (!answer.success()) throw Refused{answer.error_message()};
         if (options_.json) return Json(answer);
-        const auto status = Call(&Stub::GetStatus, pb::GetStatusRequest());
-        out_ << "Signed in as " << *email << ".\n" << status.node().title() << "\n  "
-             << (status.node().next_step().empty() ? status.node().text() : NextStep(status.node())) << "\n";
+        SignedIn(*email);
     }
 
     void SignOut() {
@@ -537,6 +561,12 @@ private:
         if (!options_.words.empty()) throw WrongUse{options_.command + " does not take \"" + options_.words.front() + "\"."};
     }
 
+    void SignedIn(const std::string& account) {
+        const auto status = Call(&Stub::GetStatus, pb::GetStatusRequest());
+        out_ << "Signed in as " << account << ".\n" << status.node().title() << "\n  "
+             << (status.node().next_step().empty() ? status.node().text() : NextStep(status.node())) << "\n";
+    }
+
     template <typename Request, typename Response>
     Response Call(grpc::Status (Stub::*method)(grpc::ClientContext*, const Request&, Response*), const Request& request,
                   int seconds = 10) {
@@ -544,7 +574,31 @@ private:
         context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(seconds));
         Response response;
         const auto status = (stub_.get()->*method)(&context, request, &response);
-        if (status.ok()) return response;
+        if (!status.ok()) Fail(status);
+        return response;
+    }
+
+    // Each message until the node ends the stream, or Ctrl+C does
+    template <typename Request, typename Message, typename Each>
+    void Follow(std::unique_ptr<grpc::ClientReader<Message>> (Stub::*method)(grpc::ClientContext*, const Request&),
+                const Request& request, const Each& each) {
+        grpc::ClientContext context;
+        const auto reader = (stub_.get()->*method)(&context, request);
+        std::atomic<bool> over{false};
+        std::thread watch([&] {  // the reading waits for a message, and Ctrl+C must not
+            while (!over && !terminal_.interrupted()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (!over) context.TryCancel();
+        });
+        for (Message message; reader->Read(&message);) each(message);
+        over = true;
+        watch.join();
+        const auto status = reader->Finish();
+        if (status.ok() || terminal_.interrupted()) return;
+        if (status.error_code() == grpc::StatusCode::CANCELLED) throw NoNode{};  // it ended
+        Fail(status);
+    }
+
+    [[noreturn]] static void Fail(const grpc::Status& status) {
         if (status.error_code() == grpc::StatusCode::UNAVAILABLE) throw NoNode{};
         if (status.error_code() == grpc::StatusCode::UNIMPLEMENTED) {
             throw Refused{"The node that runs here is older than this command. Restart it after the update."};
@@ -553,9 +607,9 @@ private:
                                                                                  : status.error_message()};
     }
 
-    void Json(const google::protobuf::Message& message) {
+    void Json(const google::protobuf::Message& message, bool one_line = false) {
         google::protobuf::util::JsonPrintOptions print;
-        print.add_whitespace = !options_.follow;  // a stream: one entry a line
+        print.add_whitespace = !options_.follow && !one_line;  // a stream: one entry a line
         print.always_print_fields_with_no_presence = true;
         std::string text;
         if (!google::protobuf::util::MessageToJsonString(message, &text, print).ok()) {

@@ -1,6 +1,6 @@
 ---
 title: Sign in to a server node
-description: The server node GUI's sign-in card, its messages, changing the CyxWiz server, and what happens after you sign in.
+description: Sign in a server node with a code, without a password on the machine, or on the GUI's sign-in card; its messages, the CyxWiz server, and how long a sign-in lasts.
 type: reference
 area: server-and-cloud
 audience: operator
@@ -16,13 +16,58 @@ redirect_from:
   - cyxwiz-server-node/docs/usage/sign-in.md
 ---
 
-On a machine without a desktop, sign in with
-[`cyxwiz-node sign-in`](commands.md): it asks for the same email and password
-and answers with the messages below.
+Signing in links the machine to your CyxWiz account so it can be lent to the
+network. In a terminal you do it with a code; the server node GUI opens on a
+sign-in card.
 
-The server node GUI opens on a sign-in card. Signing in links the machine to
-your CyxWiz account so it can be lent to the network; working offline keeps
-it local.
+## Sign in with a code
+
+No password is typed on the machine, so this suits one that you reach over SSH,
+or that has no screen. With the daemon running:
+
+```bash
+./cyxwiz-node sign-in
+```
+
+```text
+Open  https://cloud.example.com/activate
+Code  BCDF-GHJK
+
+Waiting for you to allow this machine (10 minutes)...
+```
+
+1. Open the address on any device, your phone for example. Sign in to the
+   website if it asks you to.
+2. Enter the code and click **Continue**. The page shows the machine that asks:
+   its name, system, processor, graphics cards and address.
+3. Click **Allow** if it is yours. Within a few seconds the command says who
+   signed in, and what the node does now:
+
+   ```text
+   Signed in as you@example.com.
+   ```
+
+Allow a machine only when you started its sign-in yourself. It acts for your
+account until you remove it from **Devices**.
+
+| Message | What happened | What to do |
+| --- | --- | --- |
+| This machine was refused on the website | Somebody clicked **Refuse** | Run the command again, if it was a mistake |
+| The code ran out | Nobody answered in time | Run the command again for a new code |
+| This one counts no more | Somebody ran `sign-in` again on this node, or signed it in or out in another way | Use the newer code, or look at `cyxwiz-node status` |
+| Not signed in | You pressed Ctrl+C. The code signs nobody in after that | Run the command again |
+| This node works for an account already | It is signed in and lends its devices | To move it to another account, `cyxwiz-node sign-out` first |
+| Too many codes were asked for | The service limits them for each network address | Wait as long as it says |
+| This CyxWiz service has no codes to sign in with | The service is older, or has no website | The command goes on and asks for your email and password |
+
+A service that does not answer for a moment does not end the waiting: the node
+asks again until the code has run out. The node does the asking. The command
+only shows the code, so nothing secret passes through it, and you can also run
+it from another machine with `--node`; the page shows which machine you allow.
+
+`cyxwiz-node sign-in --password` asks for your email and password instead, only
+on the node's own machine, and answers with the
+[messages of the card](#messages).
 
 ## The card
 

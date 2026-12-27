@@ -133,8 +133,9 @@ If the daemon exits, the reason is in its last lines; the common ones are in
 
 ## 4. Sign in and lend the machine
 
-Without a desktop, run `cyxwiz-node sign-in` and then `cyxwiz-node lend gpu`
-(or `lend cpu`); see [Server node commands](commands.md). With one:
+Without a desktop, run `cyxwiz-node sign-in`, enter the code that it shows on
+the website and allow the machine; then run `cyxwiz-node lend gpu`
+(or `lend cpu`). See [Server node commands](commands.md). With one:
 
 1. In the second terminal, start the GUI: `.\cyxwiz-server-gui.exe` (or
    `./cyxwiz-server-gui`).
