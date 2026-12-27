@@ -36,6 +36,10 @@ const std::vector<ParameterFollowRule>& ParameterFollowRules();
 bool ParameterShownFor(gui::NodeType type, const std::string& parameter,
                        const std::map<std::string, std::string>& parameters);
 
+// `parameters` without the ones not shown: what the node reads.
+std::map<std::string, std::string> ShownParameters(gui::NodeType type,
+                                                   const std::map<std::string, std::string>& parameters);
+
 // What the parameter is called under the node's current values; empty: the
 // registry's label.
 std::string ParameterLabelFor(gui::NodeType type, const std::string& parameter,

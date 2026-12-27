@@ -47,6 +47,14 @@ bool ParameterShownFor(gui::NodeType type, const std::string& parameter,
     return true;
 }
 
+std::map<std::string, std::string> ShownParameters(gui::NodeType type,
+                                                   const std::map<std::string, std::string>& parameters) {
+    auto shown = parameters;
+    for (const auto& rule : ParameterFollowRules())
+        if (rule.type == type && !ParameterShownFor(type, rule.parameter, parameters)) shown.erase(rule.parameter);
+    return shown;
+}
+
 std::string ParameterLabelFor(gui::NodeType type, const std::string& parameter,
                               const std::map<std::string, std::string>& parameters) {
     for (const auto& rule : ParameterFollowRules())

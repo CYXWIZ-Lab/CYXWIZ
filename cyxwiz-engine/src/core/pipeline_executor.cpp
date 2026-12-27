@@ -3905,10 +3905,12 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             return false;
         }
 
+        // A value kept in a field the node does not show is not read, so it is
+        // not checked either.
         std::string parameter_error;
         if (!HasSupportedParameterValues(
                 node.type,
-                node.parameters,
+                node.runtime_type ? ShownParameters(*node.runtime_type, node.parameters) : node.parameters,
                 runtime_support.allowed_parameter_values,
                 runtime_support.integer_parameters,
                 runtime_support.float_parameters,
