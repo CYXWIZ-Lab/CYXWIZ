@@ -88,8 +88,16 @@ std::shared_ptr<cyxwiz::IBatcher> BatcherOf(const Entry& entry, const TrainingCo
     return batcher;
 }
 
+// The STFT loss's line apart: it holds the recordings' sample rate, and asks for
+// it where they are not loaded.
 std::string PyTorchOf(const Graph& graph) {
-    return cyxwiz::ExportGraphCode(graph.nodes, graph.links, cyxwiz::CodeFramework::PyTorch).code;
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    std::istringstream code(cyxwiz::ExportGraphCode(graph.nodes, graph.links, cyxwiz::CodeFramework::PyTorch, options).code);
+    std::string kept, line;
+    while (std::getline(code, line))
+        if (line.find("= MultiResolutionStftLoss(sample_rate=") == std::string::npos) kept += line + "\n";
+    return kept;
 }
 
 // The first line where two texts differ, from each.
@@ -155,18 +163,30 @@ void OpensWithoutItsData(const std::string& name, const Graph& graph, const std:
 
     std::shared_ptr<cyxwiz::IExecutableModel> imported;
     const auto result = cyxwiz::ModelImporter{}.ImportExecutableModel(package.string(), imported, cyxwiz::ImportOptions{});
+    const std::string without = PyTorchOf(graph);
+    Check(without == code, "the PyTorch export writes the same" + FirstDifference(code, without));
     if (!needs.empty()) {
         Check(!result.success && result.error_message.find(needs) != std::string::npos,
               "the package is refused: " + result.error_message);
+        const runs::Registered again(dataset, entry);
+        const auto with = cyxwiz::ModelImporter{}.ImportExecutableModel(package.string(), imported, cyxwiz::ImportOptions{});
+        const bool opened = with.success && imported;
+        Check(opened && runs::WeightsOf(*imported) == weights && ScoresOf(*imported, config, step) == scores,
+              "with its data set loaded the package opens, with every weight and the same scores " + with.error_message);
         return;
     }
-    const std::string without = PyTorchOf(graph);
-    Check(without == code, "the PyTorch export writes the same" + FirstDifference(code, without));
     if (!result.success || !imported) {
         Check(false, "the package opens: " + result.error_message);
     } else {
         const auto [same_weights, same_scores] = same(*imported, config);
         Check(same_weights && same_scores, "the package gives back every weight and the same scores");
+    }
+    if (!config.RunsOnGraphRuntime()) {  // as Model Serving reads it
+        cyxwiz::SequentialModel stack;
+        const auto read = cyxwiz::ModelImporter{}.ImportCyxModel(package.string(), stack, cyxwiz::ImportOptions{});
+        Weights read_weights;
+        for (const auto& [name, tensor] : stack.GetParameters()) read_weights[name] = runs::Floats(tensor);
+        Check(read.success && read_weights == weights, "the package opens as a layer stack " + read.error_message);
     }
 
     TrainingConfiguration stored;
@@ -270,7 +290,7 @@ int main() {
                     {T::Flatten, {}}, {T::Dense, clips::kScores}});
         opens("an Add of the Mel and its Conv1D", ResidualGraph("tones"), "tones", tones);
         opens("Flatten -> Dense", Same(clips::AudioGraph("tones", {{T::Flatten, {}}, {T::Dense, clips::kScores}})), "tones", tones,
-              "Shape mismatch");
+              "'Layer 1' needs the full length of a sample, which is known only with the data set 'tones' loaded");
         const auto waveform = [&](const std::string& name, const Layers& layers) {
             opens(name, Same(clips::WaveformGraph("tones", layers)), "tones", tones);
         };
