@@ -4416,6 +4416,27 @@ set_target_properties(test_graph_training_sequence_preflight PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# The NER example's prepared data, which test_text_gui_training_launch and
+# test_saved_ner_sequence_smoke read where the example's graph names it. It is
+# not in the repository: the example's own script makes it, once. A file that is
+# there is never made again, it may be the user's from a larger set.
+set(_ner_example "${CMAKE_SOURCE_DIR}/examples/cyxgraph/NER")
+if(NOT EXISTS "${_ner_example}/generated/ner_sentences.csv")
+    if(Python3_EXECUTABLE)
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" "${_ner_example}/prepare_ner_demo.py"
+            RESULT_VARIABLE _ner_result OUTPUT_QUIET ERROR_VARIABLE _ner_error)
+    else()
+        set(_ner_result 1)
+        set(_ner_error "no Python was found")
+    endif()
+    if(NOT _ner_result EQUAL 0)
+        message(WARNING "The NER example's data was not made, so test_text_gui_training_launch and "
+                        "test_saved_ner_sequence_smoke will fail: ${_ner_error}\n"
+                        "Run python examples/cyxgraph/NER/prepare_ner_demo.py")
+    endif()
+endif()
+
 # ===== Test: Text GUI Training Launch Helper =====
 add_executable(test_text_gui_training_launch
     tests/test_text_gui_training_launch.cpp
@@ -5998,6 +6019,16 @@ target_link_libraries(test_cross_validation_cox_model PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_cross_validation_cox_model)
 target_compile_definitions(test_cross_validation_cox_model PRIVATE
     CYXWIZ_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples"
+    CYXWIZ_CROSS_VALIDATION_COX_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_cox_model.json"
+    CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_time_to_event.json")
+
+# Train on all rows after a cross-validation: the pool trains, the test rows
+# stay for Test; a Cox Model graph's one fit against lifelines (TOFIX272 272.4)
+add_executable(test_cross_validation_all_rows
+    tests/test_cross_validation_all_rows.cpp)
+target_link_libraries(test_cross_validation_all_rows PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_all_rows)
+target_compile_definitions(test_cross_validation_all_rows PRIVATE
     CYXWIZ_CROSS_VALIDATION_COX_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_cox_model.json"
     CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_time_to_event.json")
 
@@ -10585,6 +10616,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_cross_validation_folds
     test_cross_validation_time_to_event
     test_cross_validation_cox_model
+    test_cross_validation_all_rows
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping

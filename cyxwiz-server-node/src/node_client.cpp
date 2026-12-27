@@ -3,6 +3,7 @@
 #include "core/jwt_expiry.h"
 #include "node_client.h"
 #include "core/backend_manager.h"
+#include "core/grpc_listen.h"
 #include <cyxwiz/cyxwiz.h>
 #include <spdlog/spdlog.h>
 #include <chrono>
@@ -35,7 +36,9 @@
 #endif
 
 #include "core/execution_device_preferences.h"
+#include "core/lent_devices.h"
 #include "core/machine_capability.h"
+#include "node_job_route.h"
 #include "node_job_timing.h"
 
 // Workaround for MSVC protobuf arena allocation issue
@@ -59,7 +62,8 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
 
     // Basic identification
     info.set_node_id(node_id);
-    info.set_name("CyxWiz-Node-" + node_id.substr(0, 8));
+    const auto& settings = core::BackendManager::Instance().GetConfig();
+    info.set_name(settings.node_name.empty() ? "CyxWiz-Node-" + node_id.substr(0, 8) : settings.node_name);
 
     auto* version = info.mutable_version();
     // Parse version string (e.g., "0.1.0") or use defaults
@@ -82,10 +86,8 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
 
     // Network
     info.set_ip_address(GetLocalIPAddress());
-    auto& backend = cyxwiz::servernode::core::BackendManager::Instance();
-    int p2p_port = backend.IsInitialized() ? backend.GetConfig().p2p_port : 50052;
-    info.set_port(p2p_port);
-    info.set_region("unknown");  // TODO: Detect geographic region
+    info.set_port(core::PortOf(settings.p2p_address));
+    info.set_region(settings.region.empty() ? "unknown" : settings.region);
 
     // Performance: measured training capability (TOFIX118 P3)
     HardwareDetector::FillMeasuredCapability(&info);
@@ -119,10 +121,22 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
 }
 
 void HardwareDetector::FillMeasuredCapability(protocol::NodeInfo* info) {
+    // Only what the owner lends, and the speed of the path its jobs take
     const auto capability = DetectMachineCapability();
-    info->set_compute_score(capability.compute_score);
+    const auto lent = core::GetLentPaths();
+    const auto job_route = NodeJobRoute();
+    double score = 0.0;
     for (const auto& entry : capability.routes) {
         const auto& route = entry.route;
+        if (lent && std::none_of(lent->begin(), lent->end(), [&](const core::LentPath& path) {
+                return path.type == route.type && path.device_id == route.device_id;
+            })) {
+            continue;
+        }
+        if (job_route && job_route->type == route.type && job_route->device_id == route.device_id && route.certified &&
+            entry.benchmark && entry.benchmark_current && entry.benchmark->ok) {
+            score = entry.benchmark->tokens_per_second;
+        }
         auto* out = info->add_routes();
         out->set_backend(ExecutionDeviceSelectionBackendName(route.type));
         out->set_device_id(route.device_id);
@@ -161,11 +175,14 @@ void HardwareDetector::FillMeasuredCapability(protocol::NodeInfo* info) {
         }
     }
     FillEnvironmentFingerprint(capability.environment, info->mutable_environment());
-    if (capability.compute_score > 0.0) {
-        spdlog::info("Measured capability: {:.0f} tokens/s on {} ({} verified route(s))", capability.compute_score,
-                     capability.compute_score_route, capability.routes.size());
+    info->set_compute_score(score);
+    if (score > 0.0) {
+        spdlog::info("Measured capability: {:.0f} tokens/s on {} ({} verified route(s))", score,
+                     ExecutionDeviceSelectionBackendName(job_route->type) + ":" + std::to_string(job_route->device_id),
+                     info->routes_size());
     } else {
-        spdlog::warn("No current training benchmark; compute_score 0 (run cyxwiz-server-daemon --benchmark)");
+        spdlog::warn("No current training benchmark for the path jobs take; compute_score 0 "
+                     "(run cyxwiz-server-daemon --benchmark)");
     }
 }
 
@@ -480,7 +497,7 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
         protocol::DeviceCaps device;
 
         // DeviceAllocation::device_type: 0=CPU, 1=CUDA, 2=OpenCL, 3=Metal
-        // (core/allocation_device_type.h); the protocol has its own values.
+        // (core/lent_devices.h); the protocol has its own values.
         switch (alloc.device_type) {
             case 0: device.set_device_type(protocol::DEVICE_CPU); break;
             case 1: device.set_device_type(protocol::DEVICE_CUDA); break;
@@ -602,11 +619,11 @@ bool NodeClient::SendHeartbeat() {
     }
 
     protocol::HeartbeatRequest request;
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
 
     // Add current status
     auto* current_status = request.mutable_current_status();
-    current_status->set_node_id(node_id_);
+    current_status->set_node_id(GetNodeId());
     current_status->set_is_online(true);
     current_status->set_ram_available(HardwareDetector::GetAvailableRAM());
     current_status->set_last_heartbeat(
@@ -783,7 +800,7 @@ bool NodeClient::UpdateJobStatus(
 
     // Build request
     protocol::UpdateJobStatusRequest request;
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
     request.set_job_id(job_id);
     request.set_status(status);
     request.set_progress(progress);
@@ -848,7 +865,7 @@ bool NodeClient::ReportJobResult(
 
     // Build request
     protocol::ReportJobResultRequest request;
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
     request.set_job_id(job_id);
     request.set_final_status(final_status);
     request.set_model_weights_uri(model_weights_uri);
@@ -921,7 +938,7 @@ bool NodeClient::ReportJobCompleteFromNode(
     protocol::ReportJobCompleteFromNodeRequest request;
     request.set_reservation_id(reservation_id);
     request.set_job_id(job_id);
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
     request.set_success(success);
     request.set_model_hash(model_hash);
     request.set_training_time_seconds(training_time_seconds);
@@ -986,7 +1003,7 @@ bool NodeClient::ReportReservationEndFromNode(
     // Build request
     protocol::ReportReservationEndFromNodeRequest request;
     request.set_reservation_id(reservation_id);
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
     request.set_jobs_completed(jobs_completed);
     request.set_total_compute_time(total_compute_time);
     request.set_node_available(node_available);

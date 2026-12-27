@@ -1,6 +1,7 @@
 // auth_manager.cpp - Authentication manager implementation
 #include "auth/token_refresh.h"
 #include "auth/auth_manager.h"
+#include "node_data_dir.h"
 
 // CPPHTTPLIB_OPENSSL_SUPPORT comes from CMake for the whole target, so every
 // file that includes httplib.h sees the same class layout.
@@ -24,17 +25,14 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
-#include <shlobj.h>
 #elif defined(__APPLE__)
 #include <unistd.h>
-#include <pwd.h>
 #include <sys/sysctl.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
 #else
 // Linux
 #include <unistd.h>
-#include <pwd.h>
 #include <sys/sysinfo.h>
 #endif
 
@@ -396,41 +394,10 @@ bool AuthManager::RefreshJwtToken() {
 }
 
 std::string AuthManager::GetTokenStoragePath() const {
-    std::filesystem::path config_dir;
-
-#ifdef _WIN32
-    char path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_APPDATA, NULL, 0, path))) {
-        config_dir = path;
-        config_dir /= "CyxWiz";
-        config_dir /= "server-node";
-    }
-#elif defined(__APPLE__)
-    const char* home = std::getenv("HOME");
-    if (home) {
-        config_dir = home;
-        config_dir /= "Library/Application Support/CyxWiz/server-node";
-    }
-#else
-    const char* config_home = std::getenv("XDG_CONFIG_HOME");
-    if (config_home) {
-        config_dir = config_home;
-    } else {
-        const char* home = std::getenv("HOME");
-        if (home) {
-            config_dir = home;
-            config_dir /= ".config";
-        }
-    }
-    config_dir /= "cyxwiz/server-node";
-#endif
-
-    if (!config_dir.empty()) {
-        std::filesystem::create_directories(config_dir);
-        return (config_dir / "auth.json").string();
-    }
-
-    return "auth.json";
+    const std::filesystem::path folder = NodeUserDir();
+    if (folder.empty()) return "auth.json";
+    std::filesystem::create_directories(folder);
+    return (folder / "auth.json").string();
 }
 
 bool AuthManager::LoadSavedSession() {

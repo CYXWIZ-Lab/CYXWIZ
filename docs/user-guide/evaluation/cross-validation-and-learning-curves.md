@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-26
 related:
   - test-a-trained-model.md
   - test-results.md
@@ -81,7 +81,10 @@ events (the validation part keeps it even with **Keep event shares**
 off, since its C-index picks the best epoch), the best epoch is the one
 with the best validation C-index, and with **By strata** on (a **Strata
 column**, the Cox Loss's by default; a column the table does not have is
-refused before anything trains)
+refused before anything trains; the picker lists the Data Input's columns
+once its rows are loaded, or the columns of the table the graph's data steps
+give once they have run, until a step or the Data Split is changed or a later
+run of the steps fails)
 each C-index is scored inside each group of that column and averaged, with
 each group's C-index in its own column. A setting that would leave a fold
 with fewer than 2 events is refused before anything trains (*Too few events
@@ -176,6 +179,65 @@ the same starting weights as one PyTorch run, the validation C-index after
 every epoch, the best epoch, the best validation C-index and the held-out
 C-index match that run.
 
+## Train on all rows
+
+The folds measure the graph; they do not leave a model to use. After a
+finished run of the open graph, **Train on all rows...** (last in the
+row of buttons) trains the graph once more on every row the folds used.
+That means the graph's training and validation rows together, with fresh
+weights and no validation part. The graph's test rows stay out, so
+**Test** can still score the model.
+
+1. Click **Train on all rows...**. A card opens under the buttons.
+2. Check **Epochs**. With a validation part it starts at the median best
+   epoch of the folds' trainings (*median best epoch of the 15 runs
+   (29 .. 100); the graph says 100*). Without one it starts at the graph's
+   epochs. Type another number, or use - and +.
+3. Click **Train**. While the run starts the card shows *Starting the
+   training...* with **Cancel**. Once it has started the card says so
+   (*Training on all rows started: 1,275 rows, 74 epochs. Watch it in the
+   Training Dashboard; Test scores it on the 225 test rows when it ends.*).
+   When it does not start, the card says why (*Not started: ...*).
+
+The run is an ordinary Train: the Training Dashboard shows it, it writes
+checkpoints, and the model it makes replaces the trained model in use.
+Batch size, optimizer and device are the graph's. Early stopping is off,
+and no best epoch is restored (there is no validation part to choose one).
+When the graph has data steps before its Data Split (a Standard Scaler, a
+Missing Value fill), they run again first. This time they learn from every
+row the folds used and never from a test row. Rows are marked on the Data
+Input's rows before the steps run, as the folds marked them (a normal
+**Train** marks the steps' output), so the test rows are exactly the rows
+the folds left out. The table the run trains from is listed as
+`train_on_all_rows_1` (a new number for each run). The table of the
+trained model in use stays until a new run's model replaces it.
+
+The button is disabled, with the reason on hover, while Train or another
+run is going and after the graph changed since the run (*The graph changed
+since this run: run again first*). Any added or changed node counts as a
+change, except the node **Add to the graph** adds after the run: it hands
+the rows on as they are, so the run still stands.
+A time-series graph also has the button disabled: its own split cuts it
+in time order, so train it with **Train**. With a separate Test input on
+the Data Split, the card names it (*test rows from the Test input (299)
+kept out*). Every row of the table trains, and Test scores that input.
+
+**A Cox Model graph** trains nothing, so the button reads **Fit on all
+rows...**. **Fit** runs the graph's data steps once with every row the
+folds used as the training rows. The Cox Model is fitted on them, and the
+graph's test rows (its own share, or a separate Test input) are scored by
+the C-index of the risk it gives them. A separate Test input that is not
+loaded yet is loaded for the fit. No fold reads that input, so loading or
+changing it is no change to the graph: the run still stands. When the run
+had a strata column
+the C-index is scored inside its groups. While it fits, the card shows
+*Fitting on all rows...* with **Cancel**. Then it shows the result
+(*Fitted on all rows: 1,201 rows (736 events). C-index on the 299 test rows
+(183 events): 0.720.*). Nothing is kept: the trained model in use, the
+project's prepared data and the Cox Model's model file stay as they are.
+Checked against lifelines on the same rows: the coefficients and the test
+rows' C-index agree to 1e-6.
+
 ## Draw a learning curve
 
 1. Choose **Train > Evaluate > Learning Curve** (or **Tools > Evaluation >
@@ -204,7 +266,9 @@ graph** in the view puts one after the Data Input the training rows come
 from (a Test input on the Data Split is not it; when the training rows read
 several Data Inputs, add the node from the palette). Data passes through them
 unchanged, so Train trains as usual. When the graph has one, **Run** (and
-**Train > Evaluate**) uses its settings, and the view says so.
+**Train > Evaluate**) uses its settings, and the view says so. The example
+graph `examples/cyxgraph/time_to_event/time_to_event_cross_validation.cyxgraph`
+keeps its settings this way; its README gives the figures of a run.
 
 | Node | Settings (defaults) |
 | --- | --- |

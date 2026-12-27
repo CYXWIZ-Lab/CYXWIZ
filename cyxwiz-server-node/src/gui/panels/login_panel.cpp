@@ -356,16 +356,10 @@ void LoginPanel::UseServer(const std::string& address) {
     auto& backend = core::BackendManager::Instance();
     bool saved = false;
     if (backend.IsInitialized()) {
-        auto config = backend.GetConfig();
-        config.cyxwiz_server = address;
-        saved = backend.UpdateConfig(config);
+        saved = backend.UpdateConfig([&](core::NodeConfig& config) { config.cyxwiz_server = address; });
     } else {
         core::ConfigManager manager;
-        manager.Load(core::ConfigManager::FindConfigFile());
-        auto config = manager.GetConfig();
-        config.cyxwiz_server = address;
-        manager.SetConfig(config);
-        saved = manager.Save();
+        saved = manager.Update([&](core::NodeConfig& config) { config.cyxwiz_server = address; });
     }
     if (saved) {
         spdlog::info("CyxWiz server set to {}", address);

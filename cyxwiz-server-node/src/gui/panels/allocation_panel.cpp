@@ -740,22 +740,21 @@ void AllocationPanel::ApplyAllocations() {
         return;
     }
 
-    // Convert allocations to IPC format
+    // Every device goes along, also those not lent: the daemon tells two cards
+    // of one name apart by their order.
     std::vector<ipc::DeviceAllocationInfo> ipc_allocations;
     for (const auto& alloc : allocations_) {
-        if (alloc.is_enabled) {
-            ipc::DeviceAllocationInfo info;
-            info.device_type = (alloc.device_type == ResourceAllocation::DeviceType::Gpu)
-                ? ipc::AllocDeviceType::Gpu : ipc::AllocDeviceType::Cpu;
-            info.device_id = alloc.device_id;
-            info.device_name = alloc.device_name;
-            info.is_enabled = alloc.is_enabled;
-            info.vram_total_mb = static_cast<int>(alloc.vram_total_mb);
-            info.vram_allocation_mb = static_cast<int>(alloc.vram_allocated_mb);
-            info.cpu_cores_allocation = alloc.cores_allocated;
-            info.priority = static_cast<ipc::AllocPriority>(alloc.priority);
-            ipc_allocations.push_back(info);
-        }
+        ipc::DeviceAllocationInfo info;
+        info.device_type = (alloc.device_type == ResourceAllocation::DeviceType::Gpu)
+            ? ipc::AllocDeviceType::Gpu : ipc::AllocDeviceType::Cpu;
+        info.device_id = alloc.device_id;
+        info.device_name = alloc.device_name;
+        info.is_enabled = alloc.is_enabled;
+        info.vram_total_mb = static_cast<int>(alloc.vram_total_mb);
+        info.vram_allocation_mb = static_cast<int>(alloc.vram_allocated_mb);
+        info.cpu_cores_allocation = alloc.cores_allocated;
+        info.priority = static_cast<ipc::AllocPriority>(alloc.priority);
+        ipc_allocations.push_back(info);
     }
 
     // Get JWT token
@@ -853,9 +852,9 @@ void AllocationPanel::FinishCentralCallIfDone() {
         connection_failed_ = false;
         is_connected_to_central_ = true;
     } else if (outcome.kind == Kind::Apply && outcome.success) {
-        status_message_ = "Allocations saved (offline mode)";
+        status_message_ = "Allocations applied; the node is offline";
     } else {
-        status_message_ = "Connection failed: " + outcome.message;
+        status_message_ = "Apply failed: " + outcome.message;
         show_retry_button_ = true;
         connection_failed_ = true;
     }

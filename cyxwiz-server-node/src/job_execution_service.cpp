@@ -1,5 +1,6 @@
 #include "job_execution_service.h"
 #include "node_group_state.h"
+#include "job_limits.h"
 #include "core/grpc_listen.h"
 #include "node_data_dir.h"
 #include "node_job_timing.h"
@@ -14,7 +15,7 @@
 #include "cloud_dataset_fetcher.h"
 #include "core/backend_manager.h"
 #include "core/state_manager.h"
-#include "core/device_pool.h"
+#include "core/lent_devices.h"
 #include "core/metrics_collector.h"
 #include <spdlog/spdlog.h>
 #include <grpcpp/create_channel.h>
@@ -23,28 +24,17 @@
 #include <fstream>
 #include <filesystem>
 #include <queue>
+#include <set>
 #include <condition_variable>
 #include "node.grpc.pb.h"
 
 namespace cyxwiz {
 namespace server_node {
 
-namespace {
-
-// Fetched dataset files of a remote job, under NodeDataRoot(). Removed when
-// the job finishes.
-std::filesystem::path NodeJobDataDir(const std::string& job_id) {
-    const std::filesystem::path root = cyxwiz::servernode::NodeDataRoot();
-    std::string folder;
-    for (const char c : job_id) folder.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
-    return root / "jobs" / (folder.empty() ? std::string("job") : folder);
-}
-
-}  // namespace
-
 namespace fs = std::filesystem;
 using cyxwiz::servernode::FillEnvironmentFingerprint;
 using cyxwiz::servernode::MakeJobTiming;
+using cyxwiz::servernode::NodeJobDataDir;
 using cyxwiz::servernode::NodeJobPhases;
 
 JobExecutionServiceImpl::JobExecutionServiceImpl() {
@@ -115,6 +105,7 @@ bool JobExecutionServiceImpl::StartServer(const std::string& listen_address) {
         }
 
         bound_port_ = selected_port;
+        node_stops_ = false;
         is_running_ = true;
         spdlog::info("JobExecutionService listening on {} (port {})", listen_address, bound_port_);
         return true;
@@ -131,15 +122,22 @@ void JobExecutionServiceImpl::StopServer() {
 
     spdlog::info("Stopping JobExecutionService...");
 
-    // Cancel all active jobs
+    // Each open stream stops its job with a checkpoint, tells its Engine and
+    // ends; one whose Engine is gone waits for its reservation's end no longer.
+    node_stops_ = true;
+    std::vector<std::shared_ptr<JobSession>> open;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        for (auto& [job_id, session] : active_jobs_) {
-            session->should_stop = true;
+        for (const auto& [reservation, latest] : reservations_) {
+            if (auto session = latest.lock()) open.push_back(std::move(session));
         }
     }
+    for (const auto& session : open) {
+        { std::lock_guard<std::mutex> lock(session->end_mutex); }
+        session->end_cv.notify_all();
+    }
 
-    server_->Shutdown();
+    server_->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(30));
     is_running_ = false;
     bound_port_ = 0;
     spdlog::info("JobExecutionService stopped");
@@ -207,7 +205,7 @@ grpc::Status JobExecutionServiceImpl::DisconnectFromNode(
     spdlog::info("========================================");
 
     // Clean up any jobs from this engine
-    CleanupJobsFromEngine(peer);
+    CleanupJobsFromEngine(peer, false);
 
     // Remove connection tracking
     {
@@ -228,12 +226,18 @@ grpc::Status JobExecutionServiceImpl::DisconnectFromNode(
     return grpc::Status::OK;
 }
 
-// The route jobs will train on (NodeJobRoute: the machine's saved preference,
-// else the device the daemon activated), whether it is verified, and its memory as the device
-// pool recorded it at startup (no device enumeration here: that would
-// switch backends under a running job).
+namespace {
+
+std::uint64_t MemoryOf(const cyxwiz::protocol::JobConfig& job) {
+    return job.estimated_memory() > 0 ? static_cast<std::uint64_t>(job.estimated_memory()) : 0;
+}
+
+}  // namespace
+
+// The route jobs will train on (NodeJobRoute), whether it is verified, and the
+// memory the owner lends of its device, less the `in_use` other jobs need.
 cyxwiz::AdmissionFacts JobExecutionServiceImpl::GatherAdmissionFacts(
-    const cyxwiz::protocol::JobConfig& config) const {
+    const cyxwiz::protocol::JobConfig& config, std::uint64_t in_use) const {
     cyxwiz::AdmissionFacts facts;
     cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
     int device_id = 0;
@@ -248,15 +252,117 @@ cyxwiz::AdmissionFacts JobExecutionServiceImpl::GatherAdmissionFacts(
                 facts.route_verified || (route.certified && route.type == type && route.device_id == device_id);
         }
     }
+    facts.job_memory = MemoryOf(config);
+    const auto whole = cyxwiz::servernode::core::NodeDeviceBytes(type, device_id);
+    const auto lent = cyxwiz::servernode::core::LentDeviceBytes(type, device_id);
+    // 0 says "not known" here, so a device with nothing left counts as one byte
+    facts.device_memory = lent == 0 ? 0 : (lent > in_use ? lent - in_use : 1);
+    if (in_use > 0) {
+        facts.memory_note = " free for jobs, beside the ones it has";
+    } else if (lent < whole) {
+        facts.memory_note = " lent by its owner";
+    }
+    return facts;
+}
+
+bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std::string& job_id) {
+    constexpr auto kLongest = std::chrono::minutes(1);
+    std::shared_ptr<JobSession> earlier;
+    {
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        earlier = std::move(session.earlier);
+    }
+    while (earlier) {
+        bool ended = false;
+        {
+            std::unique_lock<std::mutex> lock(earlier->end_mutex);
+            ended = earlier->end_cv.wait_for(lock, kLongest, [&] { return earlier->stream_context == nullptr; });
+        }
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        if (!ended) {
+            session.earlier = std::move(earlier);  // the next try waits for it too
+            return false;
+        }
+        earlier = std::shared_ptr<JobSession>(std::move(earlier->earlier));
+    }
+    if (job_executor_ && !job_executor_->WaitUntilEnded(job_id, kLongest)) return false;
+
+    std::vector<std::string> runs;
+    {
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        runs = session.earlier_runs;
+    }
+    for (const auto& run : runs) {
+        if (job_executor_ && !job_executor_->WaitUntilEnded(run, kLongest)) return false;
+        std::error_code ec;
+        if (run != job_id) std::filesystem::remove_all(NodeJobDataDir(run), ec);
+    }
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    session.earlier_runs.clear();
+    return true;
+}
+
+std::string JobExecutionServiceImpl::Refusal::Text() const {
+    // The device's reasons need their heading ("Device problem"); the owner's are whole sentences
+    if (kind == cyxwiz::TrainingFailureKind::Refused) return reason;
+    return std::string(cyxwiz::TrainingFailureLabel(cyxwiz::TrainingFailureCode(kind))) + ": " + reason;
+}
+
+// A reservation has one Engine and one place: its earlier session never stands
+// in its own way, and it keeps its place between two of its jobs and after its
+// Engine left. A job counts from the moment it is accepted, for its memory too.
+JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwiz::protocol::JobConfig& config,
+                                                                     const std::string& reservation_id,
+                                                                     Moment moment) const {
+    const auto refuse = [](std::string reason) {
+        return Refusal{cyxwiz::TrainingFailureKind::Refused, std::move(reason)};
+    };
+    const bool accepting = moment == Moment::Accept;
+    const auto& limits = cyxwiz::servernode::JobLimits();
+    if (accepting) {
+        if (node_stops_) return refuse("This node is stopping.");
+        if (cyxwiz::servernode::NodeInGroup().load()) return refuse(cyxwiz::servernode::kNodeInGroupRefusal);
+        if (!limits.takes_jobs) return refuse(cyxwiz::servernode::kNodeTakesNoJobsRefusal);
+    }
+
+    std::size_t busy = 0;
+    std::uint64_t in_use = 0;
+    std::set<std::string> streamed;  // runs that belong to a session
+    for (const auto& [reservation, latest] : reservations_) {
+        const auto session = latest.lock();
+        if (!session) continue;
+        streamed.insert(session->job_config.job_id());
+        streamed.insert(session->earlier_runs.begin(), session->earlier_runs.end());
+        if (reservation == reservation_id) continue;
+        if (accepting && (session->job_id == config.job_id() || session->job_config.job_id() == config.job_id())) {
+            return refuse("This job still runs here in another reservation. Try again when it has ended.");
+        }
+        ++busy;
+        if (accepting ? !session->waiting_for_new_job : session->is_running.load()) in_use += MemoryOf(session->job_config);
+    }
+    // Jobs the central server assigned run without a session
     if (job_executor_) {
-        if (const auto* pool = job_executor_->GetDevicePool()) {
-            for (const auto& state : pool->GetAllDeviceStates()) {
-                if (state.type == type && state.device_id == device_id) facts.device_memory = state.total_memory;
-            }
+        for (const auto& [id, memory] : job_executor_->ActiveJobMemory()) {
+            if (id == config.job_id() || streamed.count(id)) continue;
+            ++busy;
+            in_use += memory;
         }
     }
-    facts.job_memory = config.estimated_memory() > 0 ? static_cast<std::uint64_t>(config.estimated_memory()) : 0;
-    return facts;
+    const auto most = static_cast<std::size_t>(limits.max_concurrent_jobs.load());
+    if (accepting && busy >= most) {
+        return refuse(fmt::format("Node at capacity: it takes {} job{} at once and has {}. Try again when one ends.", most,
+                                  most == 1 ? "" : "s", busy));
+    }
+    const auto decision = cyxwiz::EvaluateJobAdmission(GatherAdmissionFacts(config, in_use));
+    return decision.accepted ? Refusal{} : Refusal{decision.failure, decision.reason};
+}
+
+std::string JobExecutionServiceImpl::StartAssignedJob(const cyxwiz::protocol::JobConfig& config) {
+    CleanupStaleJobs();
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    if (const auto refusal = RefusalNow(config, "", Moment::Accept)) return refusal.Text();
+    if (!job_executor_ || !job_executor_->ExecuteJobAsync(config)) return "This job already runs on this node.";
+    return {};
 }
 
 grpc::Status JobExecutionServiceImpl::SendJob(
@@ -293,44 +399,23 @@ grpc::Status JobExecutionServiceImpl::SendJob(
     // This handles the case where an Engine disconnected after SendJob but before StreamTrainingMetrics
     CleanupStaleJobs();
 
-    if (cyxwiz::servernode::NodeInGroup().load()) {
+    const auto refuse = [&](const std::string& refusal) {
+        spdlog::warn("SendJob refused job {}: {}", request->job_id(), refusal);
         response->set_status(cyxwiz::protocol::STATUS_ERROR);
         response->set_accepted(false);
-        response->set_rejection_reason(cyxwiz::servernode::kNodeInGroupRefusal);
+        response->set_rejection_reason(refusal);
+        response->mutable_error()->set_message(refusal);
         return grpc::Status::OK;
-    }
-
-    // Check if we have too many active jobs (simple capacity check)
+    };
+    Refusal refusal;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        if (active_jobs_.size() >= 10) {  // Max 10 concurrent jobs
-            response->set_status(cyxwiz::protocol::STATUS_ERROR);
-            response->set_accepted(false);
-            response->set_rejection_reason("Node at capacity");
-            return grpc::Status::OK;
-        }
+        refusal = RefusalNow(request->config(), connection.reservation_id, Moment::Accept);
     }
-
-    // Admission (TOFIX118 P4b): refuse what this node cannot run before
-    // accepting it - an unverified compute route, or a job whose measured
-    // memory clearly exceeds the device.
-    {
-        const auto decision = cyxwiz::EvaluateJobAdmission(GatherAdmissionFacts(request->config()));
-        if (!decision.accepted) {
-            const std::string reason =
-                std::string(cyxwiz::TrainingFailureLabel(cyxwiz::TrainingFailureCode(decision.failure))) + ": " +
-                decision.reason;
-            spdlog::warn("SendJob refused job {}: {}", request->job_id(), reason);
-            response->set_status(cyxwiz::protocol::STATUS_ERROR);
-            response->set_accepted(false);
-            response->set_rejection_reason(reason);
-            response->mutable_error()->set_message(reason);
-            return grpc::Status::OK;
-        }
-    }
+    if (refusal) return refuse(refusal.Text());
 
     // Create job session
-    auto session = std::make_unique<JobSession>();
+    auto session = std::make_shared<JobSession>();
     session->job_id = request->job_id();
     session->engine_address = context->peer();
     session->job_config = request->config();
@@ -348,28 +433,73 @@ grpc::Status JobExecutionServiceImpl::SendJob(
                  connection.reservation_expires - UnixNow());
 
     // Save dataset if provided inline
+    std::string saved_dataset;
     if (!request->initial_dataset().empty()) {
-        std::string dataset_path = SaveDatasetToFile(request->job_id(),
-                                                     request->initial_dataset());
-        if (dataset_path.empty()) {
+        saved_dataset = SaveDatasetToFile(request->job_id(), request->initial_dataset());
+        if (saved_dataset.empty()) {
             response->set_status(cyxwiz::protocol::STATUS_ERROR);
             response->set_accepted(false);
             response->set_rejection_reason("Failed to save dataset");
             return grpc::Status::OK;
         }
-        session->job_config.set_dataset_uri("file://" + dataset_path);
+        session->job_config.set_dataset_uri("file://" + saved_dataset);
     } else if (!request->dataset_uri().empty()) {
         session->job_config.set_dataset_uri(request->dataset_uri());
     }
 
-    // Store job session
+    // The job takes its place. Asked again here: another job may have taken the
+    // last one since the first look.
+    std::shared_ptr<JobSession> replaced;
+    std::string replaced_run;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        active_jobs_[request->job_id()] = std::move(session);
+        refusal = RefusalNow(request->config(), connection.reservation_id, Moment::Accept);
+        if (!refusal) {
+            std::erase_if(reservations_, [](const auto& entry) { return entry.second.expired(); });
+            auto& latest = reservations_[session->reservation_id];
+            replaced = latest.lock();
+            if (replaced) {
+                // Its Engine lost the connection or left. What the reservation
+                // has done and its extended end go on with the new session.
+                replaced->replaced = true;
+                if (!replaced->waiting_for_new_job) replaced_run = replaced->job_config.job_id();
+                session->earlier = replaced;
+                session->earlier_runs = replaced->earlier_runs;
+                session->earlier_runs.push_back(replaced->job_config.job_id());
+                session->jobs_completed_in_reservation = replaced->jobs_completed_in_reservation.load();
+                session->reservation_expires =
+                    std::max(session->reservation_expires.load(), replaced->reservation_expires.load());
+                const auto listed = active_jobs_.find(replaced->job_id);
+                if (listed != active_jobs_.end() && listed->second == replaced) active_jobs_.erase(listed);
+            }
+            latest = session;
+            active_jobs_[request->job_id()] = std::move(session);
+        }
+    }
+    if (refusal) {
+        std::error_code ec;
+        if (!saved_dataset.empty()) std::filesystem::remove(saved_dataset, ec);
+        return refuse(refusal.Text());
+    }
+    auto* state_manager = cyxwiz::servernode::core::BackendManager::Instance().GetStateManager();
+    if (replaced) {
+        // That run stops where the new one can go on from, and that stream ends
+        // without ending the reservation.
+        {
+            std::lock_guard<std::mutex> lock(replaced->end_mutex);
+            if (replaced->stream_context) replaced->stream_context->TryCancel();
+        }
+        replaced->end_cv.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(replaced->dataset_fetcher_mutex);
+            if (replaced->dataset_fetcher) replaced->dataset_fetcher->Cancel();
+            if (replaced->cloud_fetcher) replaced->cloud_fetcher->Cancel();
+        }
+        if (job_executor_ && !replaced_run.empty()) job_executor_->StopJobWithCheckpoint(replaced_run);
+        if (state_manager && replaced->job_id != request->job_id()) state_manager->RemoveJob(replaced->job_id);
     }
 
     // Update StateManager so GUI can see this job
-    auto* state_manager = cyxwiz::servernode::core::BackendManager::Instance().GetStateManager();
     if (state_manager) {
         cyxwiz::servernode::core::JobState job_state;
         job_state.id = request->job_id();
@@ -436,7 +566,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         return grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "Not connected - no job_id");
     }
 
-    JobSession* session = nullptr;
+    std::shared_ptr<JobSession> session;
     std::string engine_address;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
@@ -446,7 +576,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             // Cleanup any stale jobs while we're at it
             return grpc::Status(grpc::StatusCode::NOT_FOUND, "Job not found");
         }
-        session = it->second.get();
+        session = it->second;
         session->stream_started = true;  // Mark that stream has started
         engine_address = session->engine_address;
     }
@@ -460,6 +590,23 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     spdlog::info("    - Request data batches from Engine (if remote dataset)");
     spdlog::info("========================================");
 
+    // SendJob ends this stream when the job is sent again
+    struct OpenStream {
+        JobSession& session;
+        ~OpenStream() {
+            {
+                std::lock_guard<std::mutex> lock(session.end_mutex);
+                session.stream_context = nullptr;
+            }
+            session.end_cv.notify_all();
+        }
+    } open_stream{*session};
+    {
+        std::lock_guard<std::mutex> lock(session->end_mutex);
+        if (session->replaced) return grpc::Status(grpc::StatusCode::ABORTED, "The job was sent again");
+        session->stream_context = context;
+    }
+
     // Mutex to protect stream writes (gRPC streams are not thread-safe)
     auto stream_mutex = std::make_shared<std::mutex>();
     auto write_update = [stream, stream_mutex](const cyxwiz::protocol::TrainingUpdate& update) -> bool {
@@ -472,12 +619,20 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         if (session->cloud_fetcher) session->cloud_fetcher->Cancel();
     };
 
+    // Why a job ends before its last epoch when nobody pressed Stop: after a
+    // node's stop the reservation goes on, so the Engine must not ask for a new one.
+    const auto end_code = [this] {
+        return cyxwiz::TrainingFailureCode(node_stops_ ? cyxwiz::TrainingFailureKind::Cancelled
+                                                       : cyxwiz::TrainingFailureKind::ReservationEnded);
+    };
+
     // Flags for reservation-based multi-job flow
     std::atomic<bool> reservation_ended{false};
     std::atomic<bool> new_job_received{false};
     std::atomic<bool> engine_disconnected{false};
     std::mutex new_job_mutex;
     std::condition_variable new_job_cv;
+    bool stop_next = false;  // a Stop for the job in pending_job_config; guarded by new_job_mutex
     cyxwiz::protocol::JobConfig pending_job_config;
 
     // The reservation's end (TOFIX118 gap 6): woken by an extension or by the
@@ -503,9 +658,17 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 }
                 spdlog::info("Job {} {}", job_id, command.pause() ? "paused" : "resumed");
             } else if (command.has_stop()) {
-                session->should_stop = true;
+                {
+                    // After the next job was sent, it is that one's too, also
+                    // while the node still ends the one before
+                    std::lock_guard<std::mutex> lock(new_job_mutex);
+                    session->should_stop = true;
+                    stop_next = new_job_received;
+                }
                 cancel_fetch();
-                if (job_executor_) {
+                // Not before it runs: a run of this id may still be the earlier
+                // one, which keeps its checkpoint. Its start looks at should_stop.
+                if (job_executor_ && session->is_running && !session->replaced) {
                     job_executor_->CancelJob(session->job_config.job_id());
                 }
                 spdlog::info("Job {} stop requested", session->job_config.job_id());
@@ -531,6 +694,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                     std::lock_guard<std::mutex> lock(new_job_mutex);
                     pending_job_config = command.new_job_config();
                     new_job_received = true;
+                    stop_next = false;
                 }
                 new_job_cv.notify_one();
             }
@@ -552,6 +716,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             }
         }
         // No more chunks can arrive: a dataset download in progress ends now.
+        session->engine_connected = false;
         cancel_fetch();
 
         // Stream closed - HOTEL ROOM MODEL
@@ -569,46 +734,57 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 spdlog::warn("[HOTEL ROOM] Engine can reconnect with valid token before timer expires");
                 spdlog::warn("========================================");
 
-                // Mark engine as disconnected
-                session->engine_connected = false;
                 session->engine_disconnect_time = now;
 
                 // Wait for reservation timer to expire.
                 // Tests cap this path so failed/cancelled streams cannot hang the suite
                 // for the production reservation window.
 #ifdef CYXWIZ_P2P_TEST_SHORT_DISCONNECT_WAIT
-                std::this_thread::sleep_for(std::min(remaining, std::chrono::seconds(1)));
+                const auto wait = std::min(remaining, std::chrono::seconds(1));
 #else
-                std::this_thread::sleep_for(remaining);
+                const auto wait = remaining;
 #endif
-
-                spdlog::info("[HOTEL ROOM] Reservation timer expired. Proceeding with cleanup.");
+                {
+                    std::unique_lock<std::mutex> lock(session->end_mutex);
+                    session->end_cv.wait_for(lock, wait, [&] { return session->replaced || node_stops_; });
+                }
+                spdlog::info("[HOTEL ROOM] {}. Proceeding with cleanup.",
+                             session->replaced ? "The Engine is back and sent a job"
+                             : node_stops_     ? "This node stops"
+                                               : "Reservation timer expired");
             } else {
                 spdlog::info("[HOTEL ROOM] Reservation already expired. Proceeding with cleanup.");
             }
 
-            engine_disconnected = true;
+            {
+                std::lock_guard<std::mutex> lock(new_job_mutex);
+                engine_disconnected = true;
+            }
             new_job_cv.notify_one();
         }
     });
 
-    // At the reservation's end: a running job stops with a checkpoint (its
-    // completion reports RESERVATION_ENDED), and no new job is waited for.
+    // At the reservation's end, or when the node stops: a running job stops with
+    // a checkpoint (its completion says which), and no new job is
+    // waited for.
     std::thread deadline_thread([&, session]() {
         std::unique_lock<std::mutex> lock(deadline_mutex);
         while (!stream_done && !reservation_ended && !engine_disconnected) {
             const int64_t end = session->reservation_expires.load();
-            if (UnixNow() >= end) {
+            if (UnixNow() >= end || node_stops_) {
                 session->reservation_expired = true;
                 break;
             }
-            deadline_cv.wait_until(lock, std::chrono::system_clock::time_point(std::chrono::seconds(end)));
+            // A second at most, to see that the node stops
+            deadline_cv.wait_until(lock, std::min(std::chrono::system_clock::time_point(std::chrono::seconds(end)),
+                                                  std::chrono::system_clock::now() + std::chrono::seconds(1)));
         }
         if (!session->reservation_expired) return;
         lock.unlock();
-        spdlog::warn("[RESERVATION] Reservation {} ended; stopping", session->reservation_id);
+        spdlog::warn("[RESERVATION] {}; stopping", node_stops_ ? "This node stops"
+                                                               : "Reservation " + session->reservation_id + " ended");
         cancel_fetch();
-        if (session->is_running && job_executor_) {
+        if (session->is_running && !session->replaced && job_executor_) {
             job_executor_->StopJobWithCheckpoint(session->job_config.job_id());
         }
         {
@@ -640,7 +816,6 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         double final_loss = 0.0;
         double final_accuracy = 0.0;
         int epochs_completed = 0;
-        session->should_stop = false;
         session->is_paused = false;
 
         // Progress update queue for streaming to Engine
@@ -656,8 +831,14 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     NodeJobPhases phases;  // where the job's time goes (TOFIX118 P3)
     cyxwiz::TrainingFailureKind failure = cyxwiz::TrainingFailureKind::None;  // why it failed (P4a)
     std::filesystem::path job_data_dir;
-    bool job_ready = true;
-    if (run_config.dataset_uri().rfind("remote://", 0) == 0) {
+    std::shared_ptr<cyxwiz::servernode::JobExecutor::JobCallbackSlot> callbacks_set;
+    bool job_ready = WaitForEarlierRuns(*session, current_job_id);
+    if (!job_ready) {
+        std::lock_guard<std::mutex> lock(error_mutex);
+        training_error = "the job's earlier run on this node has not stopped yet; send it again";
+        failure = cyxwiz::TrainingFailureKind::Internal;
+    }
+    if (job_ready && run_config.dataset_uri().rfind("remote://", 0) == 0) {
         job_data_dir = NodeJobDataDir(current_job_id);
         auto fetcher = std::make_shared<RemoteDatasetFetcher>(write_update, current_job_id, job_data_dir);
         auto cloud_fetcher = std::make_shared<CloudDatasetFetcher>(job_data_dir);
@@ -665,6 +846,10 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             std::lock_guard<std::mutex> lock(session->dataset_fetcher_mutex);
             session->dataset_fetcher = fetcher;
             session->cloud_fetcher = cloud_fetcher;
+        }
+        // Whoever stopped the job before had no download to cancel yet
+        if (session->should_stop || session->replaced || session->reservation_expired || !session->engine_connected) {
+            cancel_fetch();
         }
         std::string fetch_error;
         const auto fetch_start = std::chrono::steady_clock::now();
@@ -689,6 +874,15 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         training_error = "this node has no job executor; the job cannot train";
         failure = cyxwiz::TrainingFailureKind::Internal;
     }
+    if (job_ready) {
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        if (const auto refusal = RefusalNow(run_config, session->reservation_id, Moment::Start)) {
+            job_ready = false;
+            std::lock_guard<std::mutex> error_lock(error_mutex);
+            training_error = refusal.reason;
+            failure = refusal.kind;
+        }
+    }
     if (!job_ready) {
         training_success = false;
         training_complete = true;
@@ -698,9 +892,10 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         spdlog::info("Training job {} with the shared training core", current_job_id);
 
         // Set up progress callback to queue updates for streaming
-        job_executor_->SetProgressCallback(
-            [&, current_job_id](const std::string& id, double progress, const cyxwiz::servernode::TrainingMetrics& metrics) {
-                if (id != current_job_id) return;
+        // This job's own: another job may run beside it
+        cyxwiz::servernode::JobExecutor::JobCallbacks job_callbacks;
+        job_callbacks.progress =
+            [&, current_job_id](const std::string&, double progress, const cyxwiz::servernode::TrainingMetrics& metrics) {
                 {
                     // Reported on completion: the last completed epoch's real values.
                     std::lock_guard<std::mutex> lock(error_mutex);
@@ -778,14 +973,13 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                     update_queue.push(std::move(update));
                 }
                 queue_cv.notify_one();
-            });
+            };
 
         // Resume checkpoints (TOFIX118 P4e-3): tell the Engine each one the
         // node wrote. The weights stay on the node (resume, and the final
         // download); the update names the checkpoint and its model hash.
-        job_executor_->SetCheckpointCallback(
-            [&, current_job_id](const std::string& id, const std::string& checkpoint, int epoch, int next_batch) {
-                if (id != current_job_id) return;
+        job_callbacks.checkpoint =
+            [&, current_job_id](const std::string&, const std::string& checkpoint, int epoch, int next_batch) {
                 cyxwiz::protocol::TrainingUpdate update;
                 update.set_job_id(current_job_id);
                 update.set_timestamp(std::chrono::system_clock::now().time_since_epoch().count());
@@ -803,13 +997,11 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 std::lock_guard<std::mutex> lock(queue_mutex);
                 update_queue.push(std::move(update));
                 queue_cv.notify_one();
-            });
+            };
 
         // Set up completion callback
-        job_executor_->SetCompletionCallback(
-            [&, current_job_id](const std::string& id, bool success, const std::string& error_msg) {
-                if (id != current_job_id) return;
-
+        job_callbacks.completion =
+            [&, current_job_id](const std::string&, bool success, const std::string& error_msg) {
                 // Save the weights now: the executor drops the job's model
                 // right after this callback.
                 const auto run_timing = job_executor_->GetJobRunTiming(current_job_id);
@@ -837,20 +1029,29 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 queue_cv.notify_one();
 
                 spdlog::info("Job {} training completed: success={}", current_job_id, success);
-            });
+            };
 
         // Start real training
         session->is_running = true;
+        session->waiting_for_new_job = false;
         if (session->reservation_expired) {
             // The reservation ended while the dataset was arriving (gap 6).
             std::lock_guard<std::mutex> lock(error_mutex);
             failure = cyxwiz::TrainingFailureKind::ReservationEnded;
             training_complete = true;
-        } else if (!job_executor_->ExecuteJobAsync(run_config)) {
-            std::lock_guard<std::mutex> lock(error_mutex);
-            training_error = "the node could not start the job";
-            failure = cyxwiz::TrainingFailureKind::Internal;
-            training_complete = true;
+        } else {
+            callbacks_set = job_executor_->SetJobCallbacks(current_job_id, std::move(job_callbacks));
+            if (!job_executor_->ExecuteJobAsync(run_config)) {
+                std::lock_guard<std::mutex> lock(error_mutex);
+                training_error = "the node could not start the job";
+                failure = cyxwiz::TrainingFailureKind::Internal;
+                training_complete = true;
+            } else if (session->should_stop) {
+                // Whoever wanted it stopped asked before it ran
+                job_executor_->CancelJob(current_job_id);
+            } else if (session->replaced || session->reservation_expired) {
+                job_executor_->StopJobWithCheckpoint(current_job_id);
+            }
         }
     }
 
@@ -879,8 +1080,10 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 session->should_stop = true;
 
                 cancel_fetch();
-                if (job_executor_) {
-                    job_executor_->CancelJob(current_job_id);
+                // Its Engine may come back and go on from here. Sent again: a run
+                // of this id may be the new session's by now.
+                if (job_executor_ && !session->replaced) {
+                    job_executor_->StopJobWithCheckpoint(current_job_id);
                 }
 
                 training_success = false;
@@ -895,6 +1098,9 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             lock.lock();
         }
     }
+    // The callbacks use this job's variables above, and the job may still run
+    if (job_executor_) job_executor_->ClearJobCallbacks(current_job_id, callbacks_set);
+    if (session->replaced) break;  // the new session reports the job
 
     // Send completion message
     {
@@ -961,10 +1167,11 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             // The reservation ran out (TOFIX118 gap 6): the job stopped with a
             // checkpoint; the Engine offers a resume in a new reservation.
             auto* error = complete_update.mutable_error();
-            error->set_error_code(cyxwiz::TrainingFailureCode(cyxwiz::TrainingFailureKind::ReservationEnded));
+            error->set_error_code(end_code());
             {
                 std::lock_guard<std::mutex> lock(error_mutex);
-                error->set_error_message("The reservation ended; training stopped during epoch " +
+                error->set_error_message(std::string(node_stops_ ? "The node was stopped" : "The reservation ended") +
+                                         "; training stopped during epoch " +
                                          std::to_string(epochs_completed + 1) +
                                          ". The node kept this job's checkpoints for a resume.");
             }
@@ -1027,15 +1234,21 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     spdlog::info("[RESERVATION] Job #{} training finished. Waiting for next action...", job_number);
 
     // Report job completion for reputation (NOT payment)
-    ReportJobComplete(current_job_id, training_success);
+    ReportJobComplete(*session, current_job_id, training_success);
 
     if (!job_data_dir.empty()) {
+        if (job_executor_) job_executor_->WaitUntilEnded(current_job_id, std::chrono::minutes(1));
         std::error_code remove_error;
         std::filesystem::remove_all(job_data_dir, remove_error);
     }
+    if (session->replaced) break;
 
-    // Reset session state for potential new job
-    ResetJobSession(session);
+    // Reset session state for potential new job. The node's list shows a
+    // reservation under its first job's id.
+    if (auto* sm = cyxwiz::servernode::core::BackendManager::Instance().GetStateManager(); sm && current_job_id != job_id) {
+        sm->RemoveJob(current_job_id);
+    }
+    ResetJobSession(session.get());
 
     // Send "ready for new job" message to Engine
     {
@@ -1069,22 +1282,35 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             new_job_received = false;
 
             // ========== VALIDATION ==========
-            // Check minimum epochs (basic sanity check)
+            // Minimum epochs; then what every job is checked for: the owner may
+            // have turned jobs off, or lend less, since the last one. Accepted,
+            // the job has its place and memory from here on.
+            Refusal refusal;
+            bool taken_over = false;
             if (pending_job_config.epochs() < MIN_EPOCHS_PER_JOB) {
-                spdlog::warn("[RESERVATION] Job has too few epochs ({}). Minimum is {}.",
-                            pending_job_config.epochs(), MIN_EPOCHS_PER_JOB);
+                refusal = {cyxwiz::TrainingFailureKind::Refused,
+                           "Minimum epochs required: " + std::to_string(MIN_EPOCHS_PER_JOB)};
+            } else {
+                std::lock_guard<std::mutex> jobs_lock(jobs_mutex_);  // other jobs' admission reads the session
+                taken_over = session->replaced;
+                if (!taken_over) refusal = RefusalNow(pending_job_config, session->reservation_id, Moment::Accept);
+                if (!taken_over && !refusal) {
+                    session->job_config = pending_job_config;
+                    session->waiting_for_new_job = false;
+                    session->should_stop = stop_next;
+                }
+            }
+            if (taken_over) break;
+            if (refusal) {
+                spdlog::warn("[RESERVATION] Next job {} refused: {}", pending_job_config.job_id(), refusal.reason);
                 cyxwiz::protocol::TrainingUpdate reject_update;
-                // Use the pending job's ID for the rejection message
                 reject_update.set_job_id(pending_job_config.job_id());
                 auto* err = reject_update.mutable_error();
-                err->set_error_code("INVALID_CONFIG");
-                err->set_error_message("Minimum epochs required: " + std::to_string(MIN_EPOCHS_PER_JOB));
-                err->set_recoverable(true);
-                {
-                    std::lock_guard<std::mutex> stream_lock(*stream_mutex);
-                    stream->Write(reject_update);
-                }
-                // Keep waiting for valid config
+                err->set_error_code(cyxwiz::TrainingFailureCode(refusal.kind));
+                err->set_error_message(refusal.reason);
+                err->set_recoverable(true);  // the reservation goes on
+                std::lock_guard<std::mutex> stream_lock(*stream_mutex);
+                stream->Write(reject_update);
                 continue;
             }
 
@@ -1096,8 +1322,6 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             spdlog::info("  Batch Size: {}", pending_job_config.batch_size());
             spdlog::info("========================================");
 
-            // Update session with new config
-            session->job_config = pending_job_config;
             start_new_job = true;
             break;  // Exit wait loop to start training
         }
@@ -1149,8 +1373,8 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             ended.set_job_id(session->job_config.job_id());
             ended.set_timestamp(std::chrono::system_clock::now().time_since_epoch().count());
             auto* error = ended.mutable_error();
-            error->set_error_code(cyxwiz::TrainingFailureCode(cyxwiz::TrainingFailureKind::ReservationEnded));
-            error->set_error_message("The reservation ended.");
+            error->set_error_code(end_code());
+            error->set_error_message(node_stops_ ? "The node was stopped." : "The reservation ended.");
             error->set_recoverable(false);
             {
                 std::lock_guard<std::mutex> stream_lock(*stream_mutex);
@@ -1165,6 +1389,23 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         command_thread.join();
     }
     session->is_running = false;
+    bool replaced = false;
+    {
+        // From here on nothing takes this session over: its reservation ends with it
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        replaced = session->replaced;
+        if (!replaced) reservations_.erase(session->reservation_id);
+    }
+    if (replaced) {
+        spdlog::info("Job {} was sent again; its earlier stream has ended", job_id);
+        return grpc::Status(grpc::StatusCode::ABORTED, "The job was sent again");
+    }
+
+    if (node_stops_) {
+        // The reservation is not over: the central server ends it at its time
+        CleanupJob(job_id, session.get());
+        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "The node was stopped");
+    }
 
     // Report reservation end and trigger payment
     const std::string reservation_id = session->reservation_id;
@@ -1180,12 +1421,12 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
 
     // Final cleanup - removes job from StateManager so GUI shows node as idle
     spdlog::info("[CLEANUP] Removing job from active tracking...");
-    CleanupJob(job_id);
+    CleanupJob(job_id, session.get());
 
     // Also cleanup any other jobs from this Engine that might be orphaned
     // (e.g., if Engine submitted multiple jobs but only streamed one)
     if (!engine_address.empty()) {
-        CleanupJobsFromEngine(engine_address);
+        CleanupJobsFromEngine(engine_address, true);
     }
 
     // Cleanup any stale jobs from other engines that never started streaming
@@ -1312,16 +1553,19 @@ std::optional<cyxwiz::P2PAuthClaims> JobExecutionServiceImpl::VerifyAuthToken(co
     return jwt_validator_->ValidateForJob(token, job_id, CurrentNodeId());
 }
 
-void JobExecutionServiceImpl::CleanupJob(const std::string& job_id) {
+void JobExecutionServiceImpl::CleanupJob(const std::string& job_id, const JobSession* only) {
     spdlog::info("Cleaning up job {}...", job_id);
 
     // Find and stop the job session
-    JobSession* session = nullptr;
+    std::shared_ptr<JobSession> session;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         auto it = active_jobs_.find(job_id);
+        // The job was sent again: its new session goes on
+        if (it != active_jobs_.end() && it->second.get() != only) return;
         if (it != active_jobs_.end()) {
-            session = it->second.get();
+            session = std::move(it->second);
+            active_jobs_.erase(it);
         }
     }
 
@@ -1330,7 +1574,7 @@ void JobExecutionServiceImpl::CleanupJob(const std::string& job_id) {
         {
             std::lock_guard<std::mutex> lock(session->dataset_fetcher_mutex);
             if (session->dataset_fetcher) session->dataset_fetcher->Cancel();
-        if (session->cloud_fetcher) session->cloud_fetcher->Cancel();
+            if (session->cloud_fetcher) session->cloud_fetcher->Cancel();
         }
 
         // Mark job as stopped
@@ -1349,10 +1593,15 @@ void JobExecutionServiceImpl::CleanupJob(const std::string& job_id) {
         spdlog::info("[STATE] Removed job {} from StateManager - Engine disconnected, node is FREE", job_id);
     }
 
-    // Remove from active jobs
-    {
+    // Data an earlier stream fetched for a job that came again and never started
+    if (session && !session->stream_started) {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        active_jobs_.erase(job_id);
+        for (const auto& run : session->earlier_runs) {
+            std::error_code ec;
+            if (!job_executor_ || job_executor_->WaitUntilEnded(run, std::chrono::milliseconds(0))) {
+                std::filesystem::remove_all(NodeJobDataDir(run), ec);
+            }
+        }
     }
 
     spdlog::info("========================================");
@@ -1377,25 +1626,25 @@ void JobExecutionServiceImpl::CleanupJob(const std::string& job_id) {
     spdlog::info("Job {} cleanup complete. Server Node ready for new jobs.", job_id);
 }
 
-void JobExecutionServiceImpl::CleanupJobsFromEngine(const std::string& engine_address) {
+void JobExecutionServiceImpl::CleanupJobsFromEngine(const std::string& engine_address, bool only_never_streamed) {
     spdlog::info("[CLEANUP] Cleaning up all jobs from engine: {}", engine_address);
 
-    std::vector<std::string> jobs_to_cleanup;
+    std::vector<std::shared_ptr<JobSession>> jobs_to_cleanup;
 
     // Find all jobs from this engine
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         for (const auto& [job_id, session] : active_jobs_) {
-            if (session->engine_address == engine_address) {
-                jobs_to_cleanup.push_back(job_id);
+            if (session->engine_address == engine_address && !(only_never_streamed && session->stream_started)) {
+                jobs_to_cleanup.push_back(session);
             }
         }
     }
 
     // Cleanup each job
-    for (const auto& job_id : jobs_to_cleanup) {
-        spdlog::info("[CLEANUP] Removing orphaned job {} from engine {}", job_id, engine_address);
-        CleanupJob(job_id);
+    for (const auto& session : jobs_to_cleanup) {
+        spdlog::info("[CLEANUP] Removing orphaned job {} from engine {}", session->job_id, engine_address);
+        CleanupJob(session->job_id, session.get());
     }
 
     if (!jobs_to_cleanup.empty()) {
@@ -1409,7 +1658,7 @@ void JobExecutionServiceImpl::CleanupStaleJobs() {
     static constexpr auto STALE_THRESHOLD = std::chrono::seconds(60);
 
     auto now = std::chrono::steady_clock::now();
-    std::vector<std::string> stale_jobs;
+    std::vector<std::shared_ptr<JobSession>> stale_jobs;
 
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
@@ -1421,7 +1670,7 @@ void JobExecutionServiceImpl::CleanupStaleJobs() {
             if (!session->stream_started && !session->is_running) {
                 auto age = now - session->created_at;
                 if (age > STALE_THRESHOLD) {
-                    stale_jobs.push_back(job_id);
+                    stale_jobs.push_back(session);
                     spdlog::warn("[STALE] Job {} is stale (age: {}s, stream never started)",
                                 job_id, std::chrono::duration_cast<std::chrono::seconds>(age).count());
                 }
@@ -1430,9 +1679,9 @@ void JobExecutionServiceImpl::CleanupStaleJobs() {
     }
 
     // Cleanup stale jobs
-    for (const auto& job_id : stale_jobs) {
-        spdlog::info("[CLEANUP] Removing stale job {} (Engine never started stream)", job_id);
-        CleanupJob(job_id);
+    for (const auto& session : stale_jobs) {
+        spdlog::info("[CLEANUP] Removing stale job {} (Engine never started stream)", session->job_id);
+        CleanupJob(session->job_id, session.get());
     }
 
     if (!stale_jobs.empty()) {
@@ -1489,50 +1738,29 @@ void JobExecutionServiceImpl::ResetJobSession(JobSession* session) {
                  session->jobs_completed_in_reservation.load());
 }
 
-void JobExecutionServiceImpl::ReportJobComplete(const std::string& job_id, bool success) {
+void JobExecutionServiceImpl::ReportJobComplete(const JobSession& session, const std::string& job_id, bool success) {
     // Report job completion to Central Server for REPUTATION ONLY (no payment)
     // Payment is released only when reservation expires
 
     spdlog::info("Reporting job {} completion to Central Server (reputation update only)",
                  job_id);
 
-    // Get job session to find reservation_id and metrics
-    std::string reservation_id;
-    std::map<std::string, double> final_metrics;
-    int64_t training_time_seconds = 0;
-    int32_t epochs_completed = 0;
-    cyxwiz::protocol::JobTiming timing;
-    cyxwiz::protocol::EnvironmentFingerprint environment;
-
-    {
-        std::lock_guard<std::mutex> lock(jobs_mutex_);
-        auto it = active_jobs_.find(job_id);
-        if (it != active_jobs_.end()) {
-            auto* session = it->second.get();
-            reservation_id = session->reservation_id;
-            timing = session->last_job_timing;
-            environment = session->last_job_environment;
-            epochs_completed = session->completed_epochs.load();
-            // Calculate training time
-            auto now = std::chrono::steady_clock::now();
-            auto duration = std::chrono::duration_cast<std::chrono::seconds>(
-                now - session->reservation_start);
-            training_time_seconds = duration.count();
-        }
-    }
+    const std::map<std::string, double> final_metrics;
+    const int64_t training_time_seconds = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - session.reservation_start).count();
 
     // Call Central Server via NodeClient
     if (node_client_) {
         bool reported = node_client_->ReportJobCompleteFromNode(
-            reservation_id,
+            session.reservation_id,
             job_id,
             success,
             "",  // model_hash - TODO: compute hash of trained model
             final_metrics,
             training_time_seconds,
-            epochs_completed,
-            &timing,
-            &environment
+            session.completed_epochs.load(),
+            &session.last_job_timing,
+            &session.last_job_environment
         );
 
         if (reported) {
@@ -1745,7 +1973,7 @@ grpc::Status JobExecutionServiceImpl::PauseTraining(
     spdlog::info("PauseTraining requested for job {}", request->job_id());
 
     // Find job session
-    JobSession* session = nullptr;
+    std::shared_ptr<JobSession> session;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         auto it = active_jobs_.find(request->job_id());
@@ -1754,7 +1982,7 @@ grpc::Status JobExecutionServiceImpl::PauseTraining(
             response->set_message("Job not found: " + request->job_id());
             return grpc::Status(grpc::StatusCode::NOT_FOUND, "Job not found");
         }
-        session = it->second.get();
+        session = it->second;
     }
 
     // Check if job is running
@@ -1818,7 +2046,7 @@ grpc::Status JobExecutionServiceImpl::ResumeTraining(
     spdlog::info("ResumeTraining requested for job {}", request->job_id());
 
     // Find job session
-    JobSession* session = nullptr;
+    std::shared_ptr<JobSession> session;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         auto it = active_jobs_.find(request->job_id());
@@ -1827,7 +2055,7 @@ grpc::Status JobExecutionServiceImpl::ResumeTraining(
             response->set_message("Job not found: " + request->job_id());
             return grpc::Status(grpc::StatusCode::NOT_FOUND, "Job not found");
         }
-        session = it->second.get();
+        session = it->second;
     }
 
     // Check if job is paused
@@ -1889,7 +2117,7 @@ grpc::Status JobExecutionServiceImpl::CancelTraining(
     }
 
     // Find job session
-    JobSession* session = nullptr;
+    std::shared_ptr<JobSession> session;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         auto it = active_jobs_.find(request->job_id());
@@ -1898,7 +2126,7 @@ grpc::Status JobExecutionServiceImpl::CancelTraining(
             response->set_message("Job not found: " + request->job_id());
             return grpc::Status(grpc::StatusCode::NOT_FOUND, "Job not found");
         }
-        session = it->second.get();
+        session = it->second;
     }
 
     // Get current training state
@@ -1943,61 +2171,6 @@ grpc::Status JobExecutionServiceImpl::CancelTraining(
 
     spdlog::info("Training cancelled for job {}, {} epochs completed, partial_saved={}",
                 request->job_id(), epochs_completed, partial_saved);
-    return grpc::Status::OK;
-}
-
-grpc::Status JobExecutionServiceImpl::StartNewJob(
-    grpc::ServerContext* /*context*/,
-    const cyxwiz::protocol::StartNewJobRequest* request,
-    cyxwiz::protocol::StartNewJobResponse* response) {
-
-    spdlog::info("StartNewJob requested for reservation {}, job {}",
-                request->reservation_id(), request->job_id());
-
-    // Refuse while another job of this reservation still runs
-    {
-        std::lock_guard<std::mutex> lock(jobs_mutex_);
-        for (const auto& [job_id, session] : active_jobs_) {
-            if (session->reservation_id == request->reservation_id()) {
-                // Found session for this reservation
-                if (session->is_running && !session->should_stop) {
-                    response->set_accepted(false);
-                    response->set_message("Another job is still running in this reservation. "
-                                         "Cancel or wait for it to complete.");
-                    return grpc::Status::OK;
-                }
-                break;
-            }
-        }
-    }
-
-    // Create new job session
-    auto new_session = std::make_unique<JobSession>();
-    new_session->job_id = request->job_id();
-    new_session->reservation_id = request->reservation_id();
-    new_session->job_config = request->job_config();
-    new_session->is_running = false;
-    new_session->is_paused = false;
-    new_session->should_stop = false;
-
-    // Store the new session
-    {
-        std::lock_guard<std::mutex> lock(jobs_mutex_);
-        active_jobs_[request->job_id()] = std::move(new_session);
-    }
-
-    // Initialize job in executor if available
-    if (job_executor_) {
-        // The actual training will start when Engine connects to StreamTrainingMetrics
-        spdlog::info("New job {} ready for execution in reservation {}",
-                    request->job_id(), request->reservation_id());
-    }
-
-    response->set_accepted(true);
-    response->set_message("New job accepted. Connect to StreamTrainingMetrics to start training.");
-
-    spdlog::info("New job {} accepted for reservation {}",
-                request->job_id(), request->reservation_id());
     return grpc::Status::OK;
 }
 

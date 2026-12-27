@@ -61,8 +61,13 @@ public:
     // The port the running server listens on; 0 when it is not running.
     int BoundPort() const { return bound_port_; }
 
-    // Stop the P2P server
+    // Stop the P2P server: running jobs stop with a checkpoint, their Engines
+    // are told, and no reservation is reported as over.
     void StopServer();
+
+    // Starts a job the central server assigned, if there is room for it beside
+    // the reservations; else says why not.
+    std::string StartAssignedJob(const cyxwiz::protocol::JobConfig& config);
 
     // ========== gRPC Service Methods ==========
 
@@ -132,14 +137,6 @@ public:
         const cyxwiz::protocol::CancelTrainingRequest* request,
         cyxwiz::protocol::CancelTrainingResponse* response) override;
 
-    /**
-     * StartNewJob - Start a new training job within the same reservation
-     */
-    grpc::Status StartNewJob(
-        grpc::ServerContext* context,
-        const cyxwiz::protocol::StartNewJobRequest* request,
-        cyxwiz::protocol::StartNewJobResponse* response) override;
-
 private:
     // Connection tracking
     struct ConnectionInfo {
@@ -206,27 +203,48 @@ private:
         // HOTEL ROOM MODEL: Track engine connection status
         std::atomic<bool> engine_connected{true};
         std::chrono::steady_clock::time_point engine_disconnect_time;
+
+        // The reservation's Engine is back and sent a job: another session has
+        // the reservation now, and this one's stream only has to end.
+        std::atomic<bool> replaced{false};
+        std::mutex end_mutex;
+        std::condition_variable end_cv;
+        std::shared_ptr<JobSession> earlier;    // the session this one replaced; guarded by jobs_mutex_
+        std::vector<std::string> earlier_runs;  // jobs of the replaced sessions, which may still stop; the same
+        grpc::ServerContext* stream_context = nullptr;  // while its stream is open; guarded by end_mutex
     };
 
-    // Helper methods
+    // Why this node does not take a job; no reason: it takes it.
+    struct Refusal {
+        cyxwiz::TrainingFailureKind kind = cyxwiz::TrainingFailureKind::None;
+        std::string reason;
+        explicit operator bool() const { return !reason.empty(); }
+        std::string Text() const;
+    };
+    enum class Moment { Accept, Start };
+    // The one check of every job, whoever sends it: the owner's limits, the
+    // device jobs train on and its memory. At the start of a job that was
+    // accepted: the device again, for what the owner lends may have changed.
+    // Call with jobs_mutex_ held.
+    Refusal RefusalNow(const cyxwiz::protocol::JobConfig& config, const std::string& reservation_id,
+                       Moment moment) const;
     // The token's claims if it is valid for this job on this node.
     std::optional<cyxwiz::P2PAuthClaims> VerifyAuthToken(const std::string& token, const std::string& job_id);
-    void CleanupJob(const std::string& job_id);
-    void CleanupJobsFromEngine(const std::string& engine_address);  // Cleanup all jobs from disconnected engine
+    // `only`: nothing is done when the job has another session by now.
+    void CleanupJob(const std::string& job_id, const JobSession* only);
+    // Its jobs, or only those whose stream never started: another one may still train.
+    void CleanupJobsFromEngine(const std::string& engine_address, bool only_never_streamed);
     void CleanupStaleJobs();  // Cleanup jobs that were created but never started
+    // Waits until the runs that `session` replaced have ended: they use the job's
+    // folders. False: one still runs after a minute.
+    bool WaitForEarlierRuns(JobSession& session, const std::string& job_id);
     // What admission judges a job against (TOFIX118 P4b).
-    cyxwiz::AdmissionFacts GatherAdmissionFacts(const cyxwiz::protocol::JobConfig& config) const;
+    cyxwiz::AdmissionFacts GatherAdmissionFacts(const cyxwiz::protocol::JobConfig& config, std::uint64_t in_use) const;
 
     // Reservation-based job management
     void ResetJobSession(JobSession* session);
-    void ReportJobComplete(const std::string& job_id, bool success);
+    void ReportJobComplete(const JobSession& session, const std::string& job_id, bool success);
     void ReportReservationEnd(const std::string& reservation_id, int jobs_completed);
-    bool RunTrainingLoop(JobSession* session,
-                        grpc::ServerReaderWriter<cyxwiz::protocol::TrainingUpdate,
-                                                  cyxwiz::protocol::TrainingCommand>* stream,
-                        std::shared_ptr<std::mutex> stream_mutex);
-    void UpdateJobMetrics(const std::string& job_id,
-                         const cyxwiz::protocol::TrainingProgress& progress);
     std::string SaveDatasetToFile(const std::string& job_id,
                                   const std::string& dataset_data);
 
@@ -248,8 +266,12 @@ private:
     std::mutex connections_mutex_;
     std::unordered_map<std::string, ConnectionInfo> connections_;  // context_id -> info
 
-    std::mutex jobs_mutex_;
-    std::unordered_map<std::string, std::unique_ptr<JobSession>> active_jobs_;  // job_id -> session
+    mutable std::mutex jobs_mutex_;
+    std::unordered_map<std::string, std::shared_ptr<JobSession>> active_jobs_;  // job_id -> session
+    // Each reservation's latest session, also when it left the list above and
+    // only waits for the reservation's end. Guarded by jobs_mutex_.
+    std::unordered_map<std::string, std::weak_ptr<JobSession>> reservations_;
+    std::atomic<bool> node_stops_{false};
 
     // Completed job weights (for download after job cleanup)
     std::mutex completed_models_mutex_;

@@ -18,4 +18,5 @@ network:
 
 logging:
   level: info
-  file: ./logs/server-node.log
+  # Relative to this file's folder
+  file: logs/server-node.log

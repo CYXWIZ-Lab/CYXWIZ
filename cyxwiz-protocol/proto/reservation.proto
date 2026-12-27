@@ -361,7 +361,4 @@ service P2PTrainingService {
   rpc PauseTraining(PauseTrainingRequest) returns (PauseTrainingResponse);
   rpc ResumeTraining(ResumeTrainingRequest) returns (ResumeTrainingResponse);
   rpc CancelTraining(CancelTrainingRequest) returns (CancelTrainingResponse);
-
-  // Start new training job (within same reservation)
-  rpc StartNewJob(StartNewJobRequest) returns (StartNewJobResponse);
 }

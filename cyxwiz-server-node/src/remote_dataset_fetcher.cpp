@@ -181,6 +181,32 @@ bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file
     }
 }
 
+// Gives a fetched file the place and time its content decides. A job sent again
+// fetches its data again, and a run that continues knows a file by its path, size
+// and time: a new time would refuse the job's own checkpoint. The path keeps
+// different data under one name apart, for the converted copies kept by path too.
+static bool PlaceByContent(fs::path& file, const std::string& sha256, std::string& error) {
+    std::error_code ec;
+    const fs::path folder = file.parent_path() / sha256.substr(0, 16);
+    fs::create_directories(folder, ec);
+    const fs::path placed = folder / file.filename();
+    fs::remove(placed, ec);
+    fs::rename(file, placed, ec);
+    if (ec) {
+        error = "cannot place " + placed.string() + ": " + ec.message();
+        return false;
+    }
+    file = placed;
+
+    // 1 January 2000. The file clock's start differs from the system clock's by whole hours.
+    using std::chrono::hours;
+    const auto apart = std::chrono::round<hours>(fs::file_time_type::clock::now().time_since_epoch() -
+                                                 std::chrono::system_clock::now().time_since_epoch());
+    fs::last_write_time(file, fs::file_time_type(apart + hours(24 * 10957)), ec);
+    if (ec) spdlog::warn("The time of {} could not be set ({}); the job may not resume here", file.string(), ec.message());
+    return true;
+}
+
 bool FetchRemoteJobDatasets(RemoteDatasetFetcher& engine, CloudDatasetFetcher* cloud,
                             cyxwiz::protocol::JobConfig& config, std::string& error) {
     cyxwiz::GraphJobDatasetPlan plan;
@@ -189,7 +215,7 @@ bool FetchRemoteJobDatasets(RemoteDatasetFetcher& engine, CloudDatasetFetcher* c
     std::map<std::string, std::string> digests;  // each fetched file's verified SHA-256: its identity for a resume
     for (const auto& name : plan.ship) {
         fs::path file;
-        if (!engine.Fetch(name, file, error, &digests[name])) return false;
+        if (!engine.Fetch(name, file, error, &digests[name]) || !PlaceByContent(file, digests[name], error)) return false;
         files[name] = file.string();
     }
     if (!plan.cloud.empty()) {
@@ -209,7 +235,8 @@ bool FetchRemoteJobDatasets(RemoteDatasetFetcher& engine, CloudDatasetFetcher* c
                 return false;
             }
             fs::path file;
-            if (!cloud->Fetch(*source->second, file, error, &digests[entry.dataset_name])) return false;
+            auto& digest = digests[entry.dataset_name];
+            if (!cloud->Fetch(*source->second, file, error, &digest) || !PlaceByContent(file, digest, error)) return false;
             files[entry.dataset_name] = file.string();
         }
     }
