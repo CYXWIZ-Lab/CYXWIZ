@@ -39,4 +39,11 @@ private:
 #endif
 };
 
+// What the file `path` holds is on the disk when this returns true (Windows: FlushFileBuffers; elsewhere fsync
+// of the file and of its folder, which holds its name): it is there after a power cut, as far as the system
+// and the drive keep their word. A folder: its own names (elsewhere than Windows, where the file system's
+// record keeps them and a file's flush sends it along). False when it cannot be opened or the system refuses.
+// Slow next to a write (it waits for the drive), so for the few files something else is deleted for.
+bool FlushToDisk(const std::filesystem::path& path);
+
 }  // namespace cyxwiz::core

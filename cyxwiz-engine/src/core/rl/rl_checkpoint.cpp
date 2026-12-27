@@ -502,6 +502,17 @@ std::optional<int64_t> StepsOfName(const std::string& name) {
     return steps;
 }
 
+// The path whole and without a separator at its end: its parent is then the folder it is in, also for one
+// given from the folder one stands in
+fs::path WholePath(const fs::path& path) {
+    std::error_code ec;
+    fs::path whole = fs::absolute(path, ec);
+    if (ec) whole = path;
+    whole = whole.lexically_normal();
+    if (!whole.has_filename() && whole != whole.root_path()) whole = whole.parent_path();
+    return whole;
+}
+
 // The run folder's steps-* folders: (steps, path, has a manifest), by steps
 struct Found {
     int64_t steps = 0;
@@ -523,7 +534,7 @@ std::vector<Found> FindCheckpoints(const fs::path& run_folder) {
     std::vector<Found> found;
     std::error_code ec;
     for (const fs::path& path : Folders(run_folder)) {
-        const auto steps = StepsOfName(path.filename().string());
+        const auto steps = StepsOfName(PathText(path.filename()));
         if (steps) found.push_back({*steps, path, fs::exists(path / kManifestFile, ec)});
     }
     std::sort(found.begin(), found.end(), [](const Found& a, const Found& b) { return a.steps < b.steps; });
@@ -543,10 +554,22 @@ std::string Text(const json& object, const char* key) {
                                                                                : std::string();
 }
 
+// Whole or not at all: written beside the file, then moved over it, so a run that is cut while it writes
+// leaves the file as it was. A message that is not UTF-8 (a system's own words can be in its code page) keeps
+// its other letters.
 bool WriteEnded(const fs::path& run_folder, const json& ended) {
-    std::ofstream out(run_folder / kEndedFile, std::ios::binary | std::ios::trunc);
-    out << ended.dump(2);
-    return static_cast<bool>(out.flush());
+    const fs::path file = run_folder / kEndedFile, beside = run_folder / (std::string(kEndedFile) + ".tmp");
+    std::error_code ec;
+    bool written = false;
+    {
+        std::ofstream out(beside, std::ios::binary | std::ios::trunc);
+        out << ended.dump(2, ' ', false, json::error_handler_t::replace);
+        written = static_cast<bool>(out.flush());
+    }
+    if (written) fs::rename(beside, file, ec);
+    if (written && !ec) return true;
+    fs::remove(beside, ec);
+    return false;
 }
 
 }  // namespace
@@ -560,19 +583,25 @@ std::vector<std::string> RunPlanDifferences(const std::string& saved_plan_json, 
     if (!saved.is_object()) return {"the saved run's plan cannot be read"};
     if (!now.is_object()) return {"the graph's plan cannot be read"};
     std::vector<std::string> out;
-    const std::string learner = saved.value("learner", std::string("the learner"));
-    if (saved.value("learner", std::string()) != now.value("learner", std::string())) {
-        out.push_back("the learner: " + Shown(saved.value("learner", json())) + " in the saved run, " +
-                      Shown(now.value("learner", json())) + " now");
-        return out;  // its settings are another learner's
+    // A plan whose parts are of another kind than a plan's (a file changed by hand, or damaged) cannot be read
+    try {
+        const std::string learner = saved.value("learner", std::string("the learner"));
+        if (saved.value("learner", std::string()) != now.value("learner", std::string())) {
+            out.push_back("the learner: " + Shown(saved.value("learner", json())) + " in the saved run, " +
+                          Shown(now.value("learner", json())) + " now");
+            return out;  // its settings are another learner's
+        }
+        Differences(learner, saved.value("settings", json::object()), now.value("settings", json::object()), out);
+        Differences("the environment's", saved.value("environment", json::object()),
+                    now.value("environment", json::object()), out);
+        const json saved_networks = saved.value("networks", json::object()),
+                   networks = now.value("networks", json::object());
+        for (const char* network : {"policy", "value", "q"})
+            LayerDifferences(std::string("the ") + (std::string(network) == "q" ? "Q" : network) + " network",
+                             saved_networks.value(network, json::array()), networks.value(network, json::array()), out);
+    } catch (const json::exception&) {
+        return {"the saved run's plan cannot be read"};
     }
-    Differences(learner, saved.value("settings", json::object()), now.value("settings", json::object()), out);
-    Differences("the environment's", saved.value("environment", json::object()),
-                now.value("environment", json::object()), out);
-    const json saved_networks = saved.value("networks", json::object()), networks = now.value("networks", json::object());
-    for (const char* network : {"policy", "value", "q"})
-        LayerDifferences(std::string("the ") + (std::string(network) == "q" ? "Q" : network) + " network",
-                         saved_networks.value(network, json::array()), networks.value(network, json::array()), out);
     return out;
 }
 
@@ -768,7 +797,7 @@ bool WriteRunCheckpoint(const CheckpointedRun& run, const RunCheckpointContents&
         manifest.checkpoint_id = run.run_id + "-" + name;
         manifest.run_id = run.run_id;
         if (previous && !previous->folder.empty())
-            manifest.parent_checkpoint_id = run.run_id + "-" + previous->folder.filename().string();
+            manifest.parent_checkpoint_id = run.run_id + "-" + PathText(previous->folder.filename());
         manifest.created_at = CheckpointUtcNow();
         manifest.engine_version = GetVersionString();
         manifest.backend_version = CheckpointBackendVersion();
@@ -796,6 +825,25 @@ bool WriteRunCheckpoint(const CheckpointedRun& run, const RunCheckpointContents&
         return false;
     }
 }
+
+namespace {
+
+// What a checkpoint's folder holds is on the disk: its files, then its own name. A file the checkpoint before
+// holds too (a hard link, as the older replay segments are) went there with that one. False when something
+// could not be sent.
+bool OnDisk(const fs::path& folder) {
+    std::error_code ec;
+    bool all = true;
+    for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code is;
+        if (!it->is_regular_file(is)) continue;
+        if (const auto links = fs::hard_link_count(it->path(), is); !is && links > 1) continue;
+        all = core::FlushToDisk(it->path()) && all;
+    }
+    return !ec && all && core::FlushToDisk(folder);
+}
+
+}  // namespace
 
 void KeepNewestRunCheckpoints(const fs::path& run_folder, int keep, const fs::path& writing) {
     std::error_code ec;
@@ -911,15 +959,34 @@ void RunCheckpointWriter::Work() {
         bool ok = false;
         try {
             ok = WriteRunCheckpoint(run_, *job, has_previous ? &previous : nullptr, written, error);
-            if (ok) KeepNewestRunCheckpoints(run_.folder, keep_);
         } catch (const std::exception& e) {
             ok = false;
             error = e.what();
         }
-        if (ok)
+        // Whether the checkpoint before is still whole, when this one was not written. Looked up before the
+        // lock is taken: whoever shows the run's state waits on that lock, and a disk can be slow.
+        bool intact = true;
+        if (ok) {
             spdlog::info("Checkpoints: step {} saved in {}", job->progress.timesteps, PathText(written.folder));
-        else
+            // The older checkpoints go once this one is on the disk: a power cut then leaves one that is
+            // whole. When it cannot be sent there they stay until the next one.
+            try {
+                if (OnDisk(written.folder))
+                    KeepNewestRunCheckpoints(run_.folder, keep_);
+                else
+                    spdlog::warn("Checkpoints: step {} could not be sent to the disk; the older checkpoints stay until "
+                                 "the next one",
+                                 job->progress.timesteps);
+            } catch (const std::exception& e) {
+                spdlog::warn("Checkpoints: the older checkpoints were not removed: {}", e.what());
+            }
+        } else {
             spdlog::warn("Checkpoints: step {} was not saved: {}", job->progress.timesteps, error);
+            std::error_code ec;
+            intact = has_previous && fs::exists(previous.folder / kManifestFile, ec);
+            for (size_t i = 0; intact && i < previous.replay.size(); ++i)
+                intact = fs::exists(previous.folder / previous.replay[i].file, ec);
+        }
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (ok) {
@@ -936,10 +1003,6 @@ void RunCheckpointWriter::Work() {
                 last_.error = error;
                 // The checkpoint before is gone, or a file of it (removed by hand, or its disk): the next
                 // holds the whole buffer
-                std::error_code ec;
-                bool intact = has_previous && fs::exists(previous.folder / kManifestFile, ec);
-                for (size_t i = 0; intact && i < previous.replay.size(); ++i)
-                    intact = fs::exists(previous.folder / previous.replay[i].file, ec);
                 if (has_previous && !intact) {
                     has_previous_ = false;
                     previous_ = {};
@@ -965,15 +1028,15 @@ bool ReadInfo(const fs::path& folder, const CheckpointManifestV2& manifest, RunC
         return false;
     }
     runtime = json::parse(text, nullptr, false);
-    if (!runtime.is_object() || runtime.value("format", std::string()) != kRuntimeFormat) {
-        error = std::string(kRuntimePath) + " is not a training run's state";
-        return false;
-    }
-    if (runtime.value("format_version", 0) > kRuntimeVersion) {
-        error = "the checkpoint was written by a newer CyxWiz";
-        return false;
-    }
     try {
+        if (!runtime.is_object() || runtime.value("format", std::string()) != kRuntimeFormat) {
+            error = std::string(kRuntimePath) + " is not a training run's state";
+            return false;
+        }
+        if (runtime.value("format_version", 0) > kRuntimeVersion) {
+            error = "the checkpoint was written by a newer CyxWiz";
+            return false;
+        }
         const json& progress = runtime.at("progress");
         info.folder = folder;
         info.run_id = manifest.run_id;
@@ -1017,7 +1080,8 @@ bool ReadInfo(const fs::path& folder, const CheckpointManifestV2& manifest, RunC
 
 }  // namespace
 
-std::vector<RunCheckpointInfo> ListRunCheckpoints(const fs::path& run_folder) {
+std::vector<RunCheckpointInfo> ListRunCheckpoints(const fs::path& folder) {
+    const fs::path run_folder = WholePath(folder);
     std::vector<RunCheckpointInfo> out;
     auto found = FindCheckpoints(run_folder);
     std::reverse(found.begin(), found.end());
@@ -1034,7 +1098,8 @@ std::vector<RunCheckpointInfo> ListRunCheckpoints(const fs::path& run_folder) {
     return out;
 }
 
-std::vector<RunCheckpointInfo> ResumeCandidates(const fs::path& path) {
+std::vector<RunCheckpointInfo> ResumeCandidates(const fs::path& given) {
+    const fs::path path = WholePath(given);
     std::error_code ec;
     if (!fs::exists(path / kManifestFile, ec)) return ListRunCheckpoints(path);
     RunCheckpointInfo info;
@@ -1064,7 +1129,7 @@ std::string ResumeProblem(const RunCheckpointInfo& checkpoint, const RLTrainingC
 
 std::vector<RunCheckpointInfo> ListCheckpointedRuns(const fs::path& checkpoints_folder) {
     std::vector<RunCheckpointInfo> out;
-    for (const fs::path& folder : Folders(checkpoints_folder)) {
+    for (const fs::path& folder : Folders(WholePath(checkpoints_folder))) {
         // The run's newest checkpoint that can be read; the older ones are
         // not opened (a run may keep up to a hundred, each with its copies' state)
         auto found = FindCheckpoints(folder);
@@ -1086,7 +1151,8 @@ std::vector<RunCheckpointInfo> ListCheckpointedRuns(const fs::path& checkpoints_
     return out;
 }
 
-bool OpenRunCheckpoint(const fs::path& folder, OpenedRunCheckpoint& out, std::string& error) {
+bool OpenRunCheckpoint(const fs::path& given, OpenedRunCheckpoint& out, std::string& error) {
+    const fs::path folder = WholePath(given);
     error.clear();
     out = {};
     const auto manifest = LoadCheckpointManifestV2(folder, error);
@@ -1236,8 +1302,9 @@ bool FillReplay(const OpenedRunCheckpoint& checkpoint, ReplayBuffer& buffer, std
     return true;
 }
 
-bool SetAsideLaterRunCheckpoints(const fs::path& checkpoint, std::string& error) {
-    const auto steps = StepsOfName(checkpoint.filename().string());
+bool SetAsideLaterRunCheckpoints(const fs::path& given, std::string& error) {
+    const fs::path checkpoint = WholePath(given);
+    const auto steps = StepsOfName(PathText(checkpoint.filename()));
     if (!steps) {
         error = PathText(checkpoint) + " is not a training run's checkpoint";
         return false;

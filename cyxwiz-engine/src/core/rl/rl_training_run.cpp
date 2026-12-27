@@ -498,7 +498,7 @@ bool RLTrainingRun::PrepareKeeping(const std::string& run_id, std::string& error
             std::string why;
             if ((whole = OpenRunCheckpoint(candidate.folder, *opened, why))) break;
             spdlog::warn("{}: the run does not go on from {}: {}", Learner(), PathText(candidate.folder), why);
-            note += (note.empty() ? "" : " ") + candidate.folder.filename().string() + " could not be used (" + why + ").";
+            note += (note.empty() ? "" : " ") + PathText(candidate.folder.filename()) + " could not be used (" + why + ").";
             *opened = {};
         }
         if (!whole) {

@@ -652,6 +652,12 @@ the Engine's folder for runs without a project. A checkpoint in it
 optimizers, the statistics, where the run is, the best policy so far and the
 graph, and for SAC, TD3 and DQN the replay buffer.
 
+A new checkpoint is sent to the disk before an older one is removed, so a
+power cut leaves a whole one. The kept checkpoints of a SAC, TD3 or DQN run
+share the files of the replay buffer's older steps (they are on disk once, as
+hard links): a file of them that the disk damages is missing from each of
+those checkpoints.
+
 ### While the run trains
 
 Under the run's lines, the header of the **Train** tab says what the run has

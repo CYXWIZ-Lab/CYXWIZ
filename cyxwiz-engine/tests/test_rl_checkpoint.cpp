@@ -13,7 +13,9 @@
 // buffer lives on it).
 
 #include "../src/core/checkpoint_manifest.h"
+#include "../src/core/exclusive_file.h"
 #include "../src/core/formats/cyxmodel_format.h"
+#include "../src/core/path_text.h"
 #include "../src/core/rl/rl_checkpoint.h"
 #include "../src/core/sha256_digest.h"
 #include "computation_truth/test_device_selection.h"
@@ -839,6 +841,142 @@ void CheckRuns(const fs::path& root) {
           "a folder that is not there lists nothing");
 }
 
+// Checks that must not throw: what they throw is their failure
+template <typename F>
+void NoThrow(const std::string& what, F&& checks) {
+    try {
+        checks();
+    } catch (const std::exception& e) {
+        Check(false, what + " (it threw: " + e.what() + ")");
+    }
+}
+
+// Folder names in a script the system's code page may lack, paths in other
+// forms and files that hold nonsense: none of them breaks a listing, and each
+// is taken or refused as what it is
+void CheckOddNamesAndFiles(const fs::path& root) {
+    std::string error;
+    const fs::path other = root / fs::path(u8"\u8D70\u308B-1"), notes = fs::path(u8"\u7B14\u8BB0");
+    NoThrow("a run folder named in another script is written, pruned, listed and opened", [&] {
+        rl::CheckpointedRun named = Run(root, "sac-9", RLAlgorithm::SAC);
+        named.folder = other;
+        {
+            rl::RunCheckpointWriter writer(named, 1);
+            writer.Write(Contents(6, 0));
+            writer.Wait();
+            Check(writer.Last().error.empty() && writer.Last().written == 1,
+                  "a run folder named in another script takes a checkpoint: " + writer.Last().error);
+            fs::create_directories(other / notes);  // a folder of the user's own beside the checkpoints
+            writer.Write(Contents(9, 6));
+            writer.Wait();
+            Check(writer.Last().error.empty() && writer.Last().written == 2 && !fs::exists(other / "steps-0000000006"),
+                  "and the checkpoint before goes, with a folder of another name beside it: " + writer.Last().error);
+        }
+        const auto listed = rl::ListRunCheckpoints(other);
+        Check(listed.size() == 1 && listed[0].steps == 9 && listed[0].run_id == "sac-9", "its checkpoint is listed");
+        fs::create_directories(root / notes);
+        Check(rl::ListCheckpointedRuns(root).size() == 4, "the checkpoints folder lists it beside the other runs");
+        Check(SameBits(Refilled(other / "steps-0000000009", error), Rows(0, 9)), "its checkpoint opens and fills the buffer",
+              error);
+        Check(rl::SetAsideLaterRunCheckpoints(other / "steps-0000000009", error), "and later ones are set aside", error);
+        fs::remove_all(root / notes);
+    });
+
+    NoThrow("a checkpoint named in another form is the same checkpoint", [&] {
+        const fs::path run = root / "td3-1", name = "steps-0000000030";
+        Check(!rl::MarkRunEnded(run, "stopped", "Stopped").empty(), "the run is marked as stopped");
+        const auto slash = rl::ResumeCandidates(run / name / "");
+        Check(slash.size() == 1 && slash[0].folder.filename() == name && fs::equivalent(slash[0].folder.parent_path(), run) &&
+                  slash[0].ended == "stopped",
+              "a checkpoint named with a separator at its end is found with its run");
+        const fs::path before = fs::current_path();
+        fs::current_path(run);
+        const auto relative = rl::ResumeCandidates(name);
+        const auto here = rl::ListRunCheckpoints(".");
+        fs::current_path(before);
+        Check(relative.size() == 1 && relative[0].folder.is_absolute() && relative[0].folder.filename() == name &&
+                  fs::equivalent(relative[0].folder.parent_path(), run) && relative[0].ended == "stopped",
+              "one named from inside its run's folder is found with its run");
+        Check(!here.empty() && here[0].folder.is_absolute() && here[0].ended == "stopped",
+              "and so are the checkpoints of the folder one stands in");
+        rl::ClearRunEnded(run);
+    });
+
+    NoThrow("a state file that holds nonsense is left out", [&] {
+        const fs::path broken = root / "broken-1";
+        fs::copy(root / "td3-1", broken, fs::copy_options::recursive);  // it keeps two checkpoints
+        const auto whole = rl::ListRunCheckpoints(broken);
+        Check(whole.size() >= 2, "the copied run lists its checkpoints");
+        if (whole.size() < 2) return;
+        const fs::path runtime = whole[0].folder / "rl_runtime.json";
+        const std::string good = ReadAll(runtime);
+        for (const char* nonsense : {R"({"format": 1})", R"({"format": "cyxwiz.rl_run", "format_version": "1"})", "[1, 2]", "{"}) {
+            WriteAll(runtime, nonsense);
+            NoThrow(std::string("a state file that holds ") + nonsense, [&] {
+                const auto own = rl::ListRunCheckpoints(broken);
+                Check(own.size() + 1 == whole.size() && own[0].steps == whole[1].steps,
+                      std::string("the run is listed by the checkpoint before, with a state file that holds ") + nonsense);
+                bool listed = false;
+                for (const auto& run : rl::ListCheckpointedRuns(root))
+                    listed = listed || (run.folder.parent_path() == broken && run.steps == whole[1].steps);
+                Check(listed, std::string("and so in the checkpoints folder, with ") + nonsense);
+                Check(rl::ResumeCandidates(whole[0].folder).empty(), std::string("nothing goes on from ") + nonsense);
+                rl::OpenedRunCheckpoint opened;
+                Check(!rl::OpenRunCheckpoint(whole[0].folder, opened, error) && !error.empty(),
+                      std::string("and the checkpoint does not open, with ") + nonsense);
+            });
+        }
+        WriteAll(runtime, good);
+        fs::remove_all(broken);
+    });
+
+    NoThrow("a saved plan that holds nonsense differs", [&] {
+        const std::string now = rl::RunPlanJson(Config(RLAlgorithm::PPO));
+        for (const char* plan : {R"({"learner": 5})", R"({"learner": "PPO", "networks": [1, 2]})",
+                                 R"({"learner": "PPO", "settings": 3, "environment": "x", "networks": {"policy": 4}})"}) {
+            NoThrow(std::string("the plan ") + plan, [&] {
+                Check(!rl::RunPlanDifferences(plan, now).empty(), std::string("a saved plan that holds nonsense differs: ") + plan);
+            });
+        }
+        json odd = json::parse(now);
+        const bool layered = odd.contains("networks") && odd["networks"].contains("policy") &&
+                             odd["networks"]["policy"].is_array() && !odd["networks"]["policy"].empty();
+        Check(layered, "the plan names its policy network's layers");
+        if (!layered) return;
+        odd["networks"]["policy"][0] = 7;
+        NoThrow("a layer that is a number", [&] {
+            Check(!rl::RunPlanDifferences(odd.dump(), now).empty(), "a saved layer that is a number differs");
+        });
+        odd = json::parse(now);
+        odd["networks"]["policy"][0]["type"] = "Dense";
+        NoThrow("a layer whose type is a word", [&] {
+            Check(!rl::RunPlanDifferences(odd.dump(), now).empty(), "a saved layer whose type is a word differs");
+        });
+    });
+
+    NoThrow("an ending whose message is not UTF-8 is written", [&] {
+        const fs::path run = root / "sac-1";
+        const std::string at = rl::MarkRunEnded(run, "failed", std::string("the disk said \xE9\xE8 no"));
+        const auto listed = rl::ListRunCheckpoints(run);
+        Check(!at.empty() && !listed.empty() && listed[0].ended == "failed" && Has(listed[0].ended_message, "the disk said") &&
+                  Has(listed[0].ended_message, " no"),
+              "an ending whose message is not UTF-8 is written, and read back");
+        rl::NoteRunKept(run, at, "best");
+        const auto kept = rl::ListRunCheckpoints(run);
+        Check(!kept.empty() && kept[0].kept == "best" && kept[0].ended == "failed", "and what the run kept is added to it");
+        bool temporary = false;
+        for (const auto& entry : fs::directory_iterator(run))
+            temporary = temporary || Has(PathText(entry.path().filename()), ".tmp");
+        Check(!temporary, "the run's folder holds no temporary file afterwards");
+        rl::ClearRunEnded(run);
+    });
+
+    // What a checkpoint's files hold is on the disk before an older checkpoint goes
+    WriteAll(root / "flushed", "x");
+    Check(core::FlushToDisk(root / "flushed"), "a file's bytes are sent to the disk");
+    Check(!core::FlushToDisk(root / "nowhere" / "file"), "a file that is not there is not");
+}
+
 }  // namespace
 
 int main() {
@@ -856,6 +994,7 @@ int main() {
         CheckReplay(root);
         CheckWriter(root);
         CheckRuns(root);
+        CheckOddNamesAndFiles(root);
     } catch (const std::exception& e) {
         Check(false, std::string("no check throws: ") + e.what());
     }

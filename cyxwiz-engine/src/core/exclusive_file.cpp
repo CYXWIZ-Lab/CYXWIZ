@@ -101,4 +101,30 @@ bool ExclusiveFile::HeldNow(const std::filesystem::path& path) {
     return taken == Taken::Busy;
 }
 
+bool FlushToDisk(const std::filesystem::path& path) {
+#ifdef _WIN32
+    // A folder's names are kept by the file system's own record, which a file's flush sends along
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) return true;
+    // Shared with every other open of it: the file may be one a writer or a reader still has
+    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    const bool flushed = FlushFileBuffers(handle) != 0;
+    CloseHandle(handle);
+    return flushed;
+#else
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool flushed = fsync(fd) == 0;
+    close(fd);
+    const std::filesystem::path folder = path.parent_path();
+    const int dir = open(folder.empty() ? "." : folder.c_str(), O_RDONLY | O_CLOEXEC);
+    if (dir < 0) return false;
+    flushed = fsync(dir) == 0 && flushed;
+    close(dir);
+    return flushed;
+#endif
+}
+
 }  // namespace cyxwiz::core
