@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-28
 related:
   - studio-debugger-differences.md
   - studio-debugger-backward.md
@@ -270,6 +270,67 @@ across epochs to follow the same digit. Its gradients come from a fixed
 evaluation pass. To inspect gradients from the first training batch,
 enable [**Record backward history**](studio-debugger-backward.md) before
 training. The first digit in that batch can differ from **Item** 1.
+
+### Check which epoch was tested
+
+Try the time-to-event graph from section 2. Run **Train**. During a
+batch, the loss node says **C-index after pass** because the engine
+needs the complete pass to compare outcomes.
+
+After training, run **Runtime Trace** or **Full Workflow** to inspect
+the latest trace. Open **Runtime > Execution**. Check the historical
+run ID against the training recording in the recording picker. A
+debug check and a training recording have separate IDs.
+
+Suppose early stopping ends training at epoch 108 and the highest
+validation C-index occurred at epoch 68. Read the results in this order.
+
+| Result | What to check |
+| --- | --- |
+| **Training** | The last training epoch is 108. During a batch, C-index can remain pending until the epoch ends. |
+| **Validation** | Check the epoch printed beside the score. A skipped validation leaves the earlier measurement at its original epoch. |
+| **Best saved** | The checkpoint at 68 won on validation C-index, even if loss fell later. A resume file lets training continue and does not choose the winner. |
+| **Restored** | Confirm that the engine actually loaded the weights from 68. Saving a checkpoint alone cannot confirm this. |
+| **Held-out test** | Check the epoch and sample count. If the engine tested the restored weights, the test result belongs to 68. Test data plays no part in choosing the checkpoint. |
+
+Check the **Validation C-index** card on the Training Dashboard. Its
+best epoch should agree with the checkpoint decision in the console.
+The dashboard rounds the score for display. Two checkpoints can look
+tied even when the stored scores differ.
+
+![Training Dashboard and console both identify epoch 2 as the best checkpoint by validation C-index](images/studio-debugger-checkpoint-selection-1.0.8.jpg)
+
+In **Runtime > Execution**, select a result button to inspect the retained
+event. If the detailed event has expired, its saved result can still be
+visible. The inspector distinguishes the event's device from the device
+reported for the whole run. Use the **Checkpoints** filter to see saves
+and restores. Choose **Clear** to include all events again.
+
+In **Replay**, choose **Go to restored** when that epoch is available.
+The diamond marks the restored validation point. The solid training
+line and dashed validation line can coincide. The gap is validation
+minus training. For example, C-index values of 0.73 and 0.70 give a
+gap of +0.03. For accuracy, 73% and 70% give +3 percentage points.
+Regression runs show MAE and offer **Show RMSE**. Classification and
+regression checkpoints follow the lowest validation loss.
+
+Expand **Training log**. Select **All epochs**, then click another
+epoch on the curve. Its entry moves into view. Turn on **Original
+messages** to compare the summary with the saved epoch line. These
+choices carry across runs. Clear **Original messages** if an older
+recording has no saved messages.
+
+![Replay at epoch 2 with the restored validation point marked on both curves and epoch 2 highlighted in the training log](images/studio-debugger-run-metrics-1.0.8.jpg)
+
+In this short recording the model restored epoch 2. Its validation
+C-index was 0.4099 and its held-out C-index was 0.3988. The two scores
+measure different samples. Selecting epoch 1 changes the displayed
+snapshot and log entry while the diamond stays at epoch 2.
+
+A measured zero is a result. **No comparable pairs** means C-index
+could not be calculated. **Not recorded** means the evidence is missing
+or the metric type is unknown. You can still inspect the loss when it
+was saved.
 
 ## 4. Follow a value through the recording
 

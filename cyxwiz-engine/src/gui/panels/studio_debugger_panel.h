@@ -451,6 +451,10 @@ private:
     char event_filter_[100]{}, diagnostic_filter_[100]{};
     int event_batch_ = 0, diagnostic_kind_ = 0;
     bool timed_only_ = false;
+    int event_scope_ = 0;
+    bool original_log_ = false;
+    bool all_log_epochs_ = false;
+    std::string log_anchor_;
     int diagnostic_node_ = -1;
     int live_index_ = 0, live_sequence_ = 0;
     std::map<std::pair<int, bool>, int> live_offsets_;

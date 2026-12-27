@@ -3189,6 +3189,7 @@ void TestTrainingSnapshotsPresentation() {
     const float val[] = {0.6425f, 0.6258f, 0.7501f, 0.8003f, 0.8259f, 0.8259f, 0.8292f, 0.8623f, 0.8828f, 0.8949f,
                          0.8912f, 0.9108f, 0.9083f, 0.9117f, 0.9234f, 0.9217f, 0.928f, 0.9297f, 0.923f, 0.9296f};
     TrainingRunRecord record;
+    record.scores.kind = RunMetric::Accuracy;
     record.run_id = "train-1793417384228";
     record.graph_name = "cats_dogs_resnet_scratch";
     record.total_epochs = 20;
@@ -3215,6 +3216,14 @@ void TestTrainingSnapshotsPresentation() {
                "the epoch 20 row");
     const auto old = ts::SnapshotTableFor("train-1", std::nullopt, captures);
     ExpectTrue(old.rows[0].val_metric == "not recorded" && old.heading == "Snapshots of train-1", "not recorded");
+    TrainingRunRecord risk = record;
+    risk.scores.kind = RunMetric::Concordance;
+    risk.scores.best = ReportScore(RunMetric::Concordance, 18, .09f, 0, 0, 0, val[17], "");
+    risk.scores.restored = risk.scores.best;
+    ExpectTrue(ts::SnapshotTableFor(risk.run_id, risk, captures).metric_header == "Validation C-index" &&
+                   ts::TrainingRunRow(risk.run_id, risk, captures).detail.find("restored epoch 18") != std::string::npos &&
+                   ts::SnapshotTitle("epoch_0020", risk).find("C-index 0.930") != std::string::npos,
+               "snapshot titles use the recorded objective and weight selection");
     TrainingRunRecord mae = record;
     mae.regression = true;
     for (auto& e : mae.epochs) e.val_metric = 1.0f - *e.val_metric;
@@ -4204,6 +4213,7 @@ void TestLayerCaptureStore() {
                    infos[1].label == kLocalDebugCaptureLabel && infos[1].epoch == 0,
                "captures listed with their epoch and size");
     TrainingRunRecord record;
+    record.scores.kind = RunMetric::Accuracy;
     record.run_id = "run-c";
     record.graph_name = "cats_dogs";
     record.total_epochs = 3;

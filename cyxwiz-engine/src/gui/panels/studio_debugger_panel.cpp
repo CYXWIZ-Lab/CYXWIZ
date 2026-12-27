@@ -6,6 +6,8 @@
 #include "../../core/studio_compare_presentation.h"
 #include "../../core/project_manager.h"
 #include "studio_debugger_widgets.h"
+#include "studio_debugger_scores.h"
+#include "../../core/training_run_scores_json.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
@@ -1110,8 +1112,10 @@ std::string StudioDebuggerPanel::BuildAssistantTrainingContextJson() const {
     context["latest_epoch"] = trace.latest_epoch;
     context["latest_batch"] = trace.latest_batch;
     context["latest_total_batches"] = trace.latest_total_batches;
-    context["latest_loss"] = trace.latest_loss;
-    context["latest_accuracy"] = trace.latest_accuracy;
+    context["run_scores"] = trace.scores;
+    if (trace.scores.train.epoch) context["latest_loss"] = trace.scores.train.loss;
+    if (ScoreIsPercent(trace.scores.kind) && trace.scores.train.value)
+        context["latest_accuracy"] = *trace.scores.train.value;
     context["recent_event_count"] = trace.recent_events.size();
     context["materialization_event_count"] = trace.materialization_events.size();
     context["warnings"] = trace.warnings;
@@ -1131,10 +1135,9 @@ std::string StudioDebuggerPanel::BuildAssistantTrainingContextJson() const {
             {"status", terminal->status},
             {"terminal_reason", terminal->terminal_reason},
             {"message", terminal->message},
-            {"epoch", terminal->epoch},
-            {"loss", terminal->loss},
-            {"accuracy", terminal->accuracy}
+            {"epoch", terminal->epoch}
         };
+        if (terminal->reading) context["terminal_event"]["train"] = *terminal->reading;
     }
     if (const auto last_run = CrashRunRecorder::LoadLastRun();
         last_run &&
@@ -1679,14 +1682,11 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
 }
 
 namespace {
-void DrawTrainingProgress(const TrainingTraceSummary& trace) {
+uint64_t DrawTrainingProgress(const TrainingTraceSummary& trace, bool inspect = false) {
     ImGui::TextWrapped("Epoch %d    %s    %s", trace.latest_epoch,
                        DebuggerBatchLabel(trace).c_str(), trace.latest_stage.c_str());
-    if (trace.latest_loss != 0 || trace.latest_accuracy != 0 ||
-        (!trace.recent_events.empty() && !trace.recent_events.back().metric_scope.empty()))
-        ImGui::Text("Loss %.4f  Accuracy %.2f%%", trace.latest_loss, trace.latest_accuracy * 100.0f);
-    else
-        ImGui::TextDisabled("No nonzero metrics on this event.");
+    const auto first = inspect && !trace.recent_events.empty() ? trace.recent_events.front().sequence : 0;
+    return DrawRunScores(trace.scores, first);
 }
 
 void DrawEventPosition(const TrainingTraceEvent& event) {
@@ -1707,14 +1707,11 @@ void StudioDebuggerPanel::RenderLiveTrainingStatus() {
     ImGui::Separator();
     if (session_.training_trace_historical) {
         ImGui::TextColored(DebuggerMuted(), "Historical training evidence");
-        ImGui::SameLine();
-        ImGui::TextColored(DebuggerFaint(), "(an earlier run, not part of this debugger run)");
+        ImGui::TextWrapped("This earlier run is separate from the current debug result.");
     } else {
-        ImGui::TextColored(DebuggerInfo(), "Live training");
+        ImGui::TextColored(DebuggerInfo(), "%s", trace.status == "running" ? "Live training" : "Training run");
     }
-    ImGui::Text("Run: %s", trace.run_id.c_str());
-    ImGui::SameLine();
-    ImGui::TextDisabled("Status: %s", trace.status.c_str());
+    ImGui::TextWrapped("%s    %s", trace.run_id.c_str(), trace.status.c_str());
     DrawTrainingProgress(trace);
     if (!trace.warnings.empty()) {
         ImGui::TextColored(DebuggerWarning(),
@@ -1963,7 +1960,11 @@ void StudioDebuggerPanel::RenderLastRun() {
                             run.epoch);
     }
     ImGui::Text("Last stage: %s", run.last_stage.c_str());
-    ImGui::Text("Metrics: loss=%.4f acc=%.2f%%", run.loss, run.accuracy * 100.0f);
+    if (run.last_train.epoch)
+        ImGui::TextWrapped("Training at epoch %d    Loss %s    %s", run.last_train.epoch,
+                           ScoreNumber(run.last_train.loss).c_str(), ScoreText(run.metric, run.last_train).c_str());
+    else
+        ImGui::TextDisabled("Training metrics not recorded");
     ImGui::Text("Time: %s", run.last_event_time.c_str());
     if (!run.terminal_reason.empty()) {
         ImGui::TextWrapped("Terminal reason: %s",
@@ -2041,37 +2042,17 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
     // Provenance first (tofix96): whose evidence this is.
     if (session_.training_trace_historical) {
         ImGui::TextColored(DebuggerWarning(), ICON_FA_CLOCK " Historical evidence");
-        ImGui::SameLine();
-        ImGui::TextColored(DebuggerMuted(),
-                           "from training run %s; it is not part of this debugger run "
-                           "and does not affect its result.",
-                           trace.run_id.c_str());
+        ImGui::TextWrapped("This earlier training run is separate from the current debug result.");
     } else {
-        ImGui::TextColored(DebuggerInfo(), ICON_FA_CIRCLE " Live training");
-        ImGui::SameLine();
-        ImGui::TextColored(DebuggerMuted(), "run %s", trace.run_id.c_str());
+        ImGui::TextColored(DebuggerInfo(), ICON_FA_CIRCLE " %s", trace.status == "running" ? "Live training" : "Training run");
     }
     ImGui::Spacing();
 
     const TrainingTraceEvent* latest_task = nullptr;
-    const TrainingTraceEvent* latest_validation = nullptr;
-    const TrainingTraceEvent* latest_checkpoint = nullptr;
     const TrainingTraceEvent* latest_terminal = nullptr;
     const TrainingTraceEvent* latest_transfer = FindLatestPinMemoryTransferEvent(trace);
     for (const auto& event : trace.recent_events) {
-        if (event.metric_scope == "task" || event.task_id != 0) {
-            latest_task = &event;
-        }
-        if (event.stage == "ValidationCompleted" ||
-            event.validation_loss > 0.0f ||
-            event.validation_accuracy > 0.0f) {
-            latest_validation = &event;
-        }
-        if (event.stage == "BestCheckpointUpdated" ||
-            event.stage == "CheckpointSaved" ||
-            !event.checkpoint_path.empty()) {
-            latest_checkpoint = &event;
-        }
+        if (event.training_task) latest_task = &event;
         if (event.stage == "EarlyStopped" ||
             event.stage == "TrainingTerminal" ||
             !event.terminal_reason.empty()) {
@@ -2079,36 +2060,34 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
         }
     }
 
-    ImGui::Text("Run: %s", trace.run_id.c_str());
-    ImGui::SameLine();
-    ImGui::TextDisabled("Status: %s", trace.status.c_str());
-    ImGui::Text("Requested: %s:%d",
-                trace.requested_backend.empty()
-                    ? "unknown"
-                    : trace.requested_backend.c_str(),
-                trace.requested_device_id);
-    SameLineIfFits(178.f);
-    ImGui::Text("Effective: %s:%d",
-                trace.effective_backend.empty()
-                    ? "unknown"
-                    : trace.effective_backend.c_str(),
-                trace.effective_device_id);
-    if (!trace.effective_device_name.empty()) {
-        ImGui::TextDisabled("Device: %s", trace.effective_device_name.c_str());
+    ImGui::TextWrapped("%s    %s", trace.run_id.c_str(), trace.status.c_str());
+    const auto device = [](const std::string& backend, int id) {
+        return backend.empty() ? std::string("Unavailable") : backend + ":" + std::to_string(id);
+    };
+    ImGui::TextWrapped("Requested  %s    Effective  %s", device(trace.requested_backend, trace.requested_device_id).c_str(),
+                       device(trace.effective_backend, trace.effective_device_id).c_str());
+    if (!trace.effective_device_name.empty()) ImGui::TextWrapped("%s", trace.effective_device_name.c_str());
+    ImGui::TextWrapped("Residency  %s", trace.residency_verdict.empty() ? "Unknown" : trace.residency_verdict.c_str());
+    ImGui::TextWrapped("Transfers  %llu (%s)    Syncs  %llu (%s)",
+                       static_cast<unsigned long long>(trace.transfer_event_count),
+                       FormatBytesCompact(trace.transfer_known_bytes).c_str(),
+                       static_cast<unsigned long long>(trace.synchronization_event_count),
+                       FormatBytesCompact(trace.synchronization_known_bytes).c_str());
+    if (const auto sequence = DrawTrainingProgress(trace, true)) {
+        for (const auto& e : trace.recent_events) {
+            if (e.sequence != sequence) continue;
+            selected_runtime_event_key_ = EventKey(e);
+            timed_only_ = false;
+            event_filter_[0] = 0;
+            event_scope_ = event_batch_ = 0;
+            timeline_zoom_.reset();
+            break;
+        }
     }
-    ImGui::Text("Residency: %s",
-                trace.residency_verdict.empty()
-                    ? "unknown"
-                    : trace.residency_verdict.c_str());
-    ImGui::TextDisabled("transfers=%llu/%s  syncs=%llu/%s",
-                        static_cast<unsigned long long>(
-                            trace.transfer_event_count),
-                        FormatBytesCompact(trace.transfer_known_bytes).c_str(),
-                        static_cast<unsigned long long>(
-                            trace.synchronization_event_count),
-                        FormatBytesCompact(
-                            trace.synchronization_known_bytes).c_str());
-    DrawTrainingProgress(trace);
+    if (!trace.scores.best_path.empty() && ImGui::TreeNode("Best checkpoint path")) {
+        ImGui::TextWrapped("%s", trace.scores.best_path.c_str());
+        ImGui::TreePop();
+    }
 
     if (!trace.warnings.empty()) {
         ImGui::TextColored(DebuggerWarning(),
@@ -2131,25 +2110,19 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
         }
     }
 
-    if (latest_task || latest_validation || latest_checkpoint ||
-        latest_transfer ||
-        latest_terminal) {
+    if (latest_task || latest_transfer || latest_terminal) {
         ImGui::Separator();
-        ImGui::Text("Training Truth Summary");
+        ImGui::TextColored(DebuggerBright(), "Execution details");
         if (latest_transfer) {
-            ImGui::Text("Pin-memory transfer: %s",
-                        latest_transfer->transfer_mode.empty()
-                            ? "unknown"
-                            : latest_transfer->transfer_mode.c_str());
-            ImGui::SameLine(330);
-            ImGui::TextDisabled("reason=%s backend=%s batch=%d",
-                                latest_transfer->transfer_reason.empty()
-                                    ? "unknown"
-                                    : latest_transfer->transfer_reason.c_str(),
-                                latest_transfer->transfer_backend.empty()
-                                    ? "unknown"
-                                    : latest_transfer->transfer_backend.c_str(),
-                                latest_transfer->transfer_batch_size);
+            ImGui::TextWrapped("Pin-memory transfer  %s    %s",
+                               latest_transfer->transfer_mode.empty() ? "Unknown" : latest_transfer->transfer_mode.c_str(),
+                               latest_transfer->transfer_backend.empty() ? "Unknown" : latest_transfer->transfer_backend.c_str());
+            if (latest_transfer->transfer_batch_size > 0) {
+                SameLineIfFits(100.f);
+                ImGui::Text("Batch size %d", latest_transfer->transfer_batch_size);
+            }
+            if (!latest_transfer->transfer_reason.empty())
+                ImGui::TextWrapped("Reason  %s", latest_transfer->transfer_reason.c_str());
             if (!latest_transfer->node_name.empty()) {
                 ImGui::TextDisabled("DataLoader: %s (%d)",
                                     latest_transfer->node_name.c_str(),
@@ -2157,11 +2130,11 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
             }
         }
         if (latest_task) {
-            ImGui::Text("Task: %s", latest_task->task_name.empty()
+            ImGui::TextWrapped("Task: %s", latest_task->task_name.empty()
                 ? latest_task->stage.c_str()
                 : latest_task->task_name.c_str());
-            ImGui::SameLine(260);
-            ImGui::TextDisabled("%.0f%% %s",
+            SameLineIfFits(180.f);
+            ImGui::TextWrapped("%.0f%% %s",
                                 latest_task->task_progress * 100.0f,
                                 latest_task->message.c_str());
             if (!latest_task->node_name.empty()) {
@@ -2170,32 +2143,11 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
                                     latest_task->node_id);
             }
         }
-        if (latest_validation) {
-            ImGui::Text("Validation: epoch %d val_loss %.4f val_acc %.2f%%",
-                        latest_validation->epoch,
-                        latest_validation->validation_loss,
-                        latest_validation->validation_accuracy * 100.0f);
-        }
-        if (latest_checkpoint) {
-            const bool restored =
-                latest_checkpoint->stage == "CheckpointRestored";
-            ImGui::Text("%s: epoch %d val_loss %.4f val_acc %.2f%%",
-                        restored ? "Active model restored" : "Checkpoint saved",
-                        latest_checkpoint->epoch,
-                        latest_checkpoint->validation_loss,
-                        latest_checkpoint->validation_accuracy * 100.0f);
-            if (!latest_checkpoint->checkpoint_path.empty()) {
-                ImGui::TextDisabled("%s",
-                                    latest_checkpoint->checkpoint_path.c_str());
-            }
-        }
         if (latest_terminal) {
-            ImGui::TextColored(DebuggerWarning(),
-                               "Terminal: %s",
+            ImGui::TextColored(DebuggerTraceStatusColor(latest_terminal->status), "Training %s",
                                latest_terminal->status.c_str());
-            ImGui::SameLine();
-            ImGui::TextDisabled("active epoch %d",
-                                latest_terminal->epoch);
+            SameLineIfFits(142.f);
+            ImGui::TextDisabled("Ended at epoch %d", latest_terminal->epoch);
             if (!latest_terminal->terminal_reason.empty()) {
                 ImGui::TextWrapped("Reason: %s",
                                    latest_terminal->terminal_reason.c_str());
@@ -2728,9 +2680,12 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
                                selected_event->placement_summary.c_str());
         }
     }
-    ImGui::Text("Loss %.4f  Accuracy %.2f%%",
-                selected_event->loss,
-                selected_event->accuracy * 100.0f);
+    if (selected_event->reading) {
+        const auto& s = *selected_event->reading;
+        ImGui::TextWrapped("%s    Loss %s    %s", selected_event->metric_scope.c_str(),
+                           ScoreNumber(s.loss).c_str(), ScoreText(trace.scores.kind, s,
+                           selected_event->metric_scope == "batch").c_str());
+    }
     ImGui::Text("Host tensors %s (peak this run %s)  Device held %s, in use %s",
                 FormatBytesCompact(selected_event->cpu_allocated_bytes).c_str(),
                 FormatBytesCompact(selected_event->cpu_peak_bytes).c_str(),

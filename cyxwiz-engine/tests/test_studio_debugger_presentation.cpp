@@ -760,6 +760,16 @@ int main() {
             ("studio-compare-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         if (!fs::create_directory(path)) return EXIT_FAILURE;
         ScopedDebugRunRootOverrideForTesting store(path);
+        {
+            TrainingRunRecord legacy;
+            legacy.run_id = "untyped";
+            legacy.epochs = {{1, 1.25f, 0.f, .99f, 0.f}};
+            Check(SaveTrainingRunRecord(legacy), "save untyped metrics");
+            const auto old = LoadTrainingRunRecord(legacy.run_id);
+            Check(old && old->Metric() == RunMetric::Unknown && !old->epochs.front().train_metric &&
+                  !old->epochs.front().val_metric && old->epochs.front().val_loss == .99f,
+                  "ambiguous untyped zero keeps loss without inventing a score");
+        }
         q = {"reference", "candidate", path};
         StudioRecording graph;
         graph.project = StudioProjectKey(path);
@@ -770,6 +780,12 @@ int main() {
             run.run_id = id;
             run.studio_graph = graph.Encode();
             run.epochs = {{1}, {2}};
+            run.scores.kind = RunMetric::Concordance;
+            run.epochs[0].train_metric = 0.f;
+            run.epochs[0].log_line = "Epoch one";
+            run.epochs[1].val_loss = .05f;
+            run.epochs[1].val_no_pairs = true;
+            run.scores.best = ReportScore(run.scores.kind, 1, .1f, 0, 0, 0, .731f, "detail");
             run.label_values = {1};
             run.label_shape = {1};
             run.trace.available = true;
@@ -786,6 +802,11 @@ int main() {
             run.trace.excluded_after = {7};
             Check(SaveTrainingRunRecord(run), "save numerical difference run");
             const auto restored = LoadTrainingRunRecord(id);
+            Check(restored && restored->Metric() == RunMetric::Concordance &&
+                  restored->scores.best.value == .731f && restored->epochs[0].train_metric == 0.f &&
+                  restored->epochs[0].log_line == "Epoch one" && !restored->epochs[0].val_loss &&
+                  restored->epochs[1].val_no_pairs && !restored->epochs[1].val_metric &&
+                  restored->epochs[1].val_loss == .05f, "epoch metric presence and original messages survive restart");
             Check(restored && restored->trace.dataset == run.trace.dataset &&
                   restored->trace.source_nodes == run.trace.source_nodes &&
                   restored->trace.source_parts == run.trace.source_parts &&

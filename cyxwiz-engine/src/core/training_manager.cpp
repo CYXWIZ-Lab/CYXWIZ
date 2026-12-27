@@ -333,6 +333,7 @@ bool TrainingManager::StartTrainingCommon(
     setup.task_name = task_name;
     setup.task_stage = setup.stage = "TrainingSetup";
     setup.metric_scope = "task";
+    setup.training_task = true;
     setup.status = "running";
     setup.message = start_msg;
     trace.RecordTaskEvent(std::move(setup), trace_started_ns_);
@@ -341,6 +342,7 @@ bool TrainingManager::StartTrainingCommon(
     // state — the actual training work lives in TrainingThreadFunc.
     spdlog::info("TrainingManager: submitting task '{}'", task_name);
     auto tracker = std::make_shared<ProgressTask>(task_name);
+    tracker->AttachTrainingTrace(trace_started_ns_);
     // Pending tasks are skipped on cancellation, but the training thread runs
     // independently. Forward cancellation even if no worker has polled yet.
     tracker->SetCancellationCallback([this, id = tracker->GetId()] {
@@ -1409,9 +1411,12 @@ void TrainingManager::TrainingThreadFunc(
                 epoch_time);
         } else if (objective_metrics.time_to_event_metrics) {
             // No accuracy: the C-index (val -1: the epoch did not validate).
-            spdlog::info("Epoch {}: loss={:.4f}, c_index={:.4f}, val_loss={:.4f}, val_c_index={:.4f} ({:.1f}s)",
-                         epoch, train_loss, objective_metrics.train_c_index, val_loss,
-                         val_loss >= 0.0f ? objective_metrics.val_c_index : -1.0f, epoch_time);
+            const auto scores = TrainingTraceCollector::Instance().Scores();
+            const std::string validation = scores.validation.epoch == epoch
+                ? "loss " + ScoreNumber(scores.validation.loss) + " " + ScoreText(scores.kind, scores.validation)
+                : "skipped";
+            spdlog::info("Epoch {}: loss={:.4f}, {}, validation {} ({:.1f}s)", epoch, train_loss,
+                         ScoreText(scores.kind, scores.train), validation, epoch_time);
         } else {
             spdlog::info("Epoch {}: loss={:.4f}, acc={:.2f}%, val_loss={:.4f}, val_acc={:.2f}% ({:.1f}s)",
                          epoch, train_loss, train_acc * 100, val_loss,
@@ -1508,7 +1513,7 @@ void TrainingManager::TrainingThreadFunc(
                                             static_cast<double>(exec ? point.report_loss : batch_loss),
                                             -1.0);
                         panel->AddLossPartPoint(frac_epoch, point.report_loss_parts);
-                        if (!regression_mode) {
+                        if (!regression_mode && !(exec && UsesTimeToEventTargets(exec->GetConfig()))) {
                             panel->AddAccuracyPoint(
                                 frac_epoch,
                                 static_cast<double>(exec ? point.report_accuracy : batch_acc) * 100.0,
@@ -1560,8 +1565,6 @@ void TrainingManager::TrainingThreadFunc(
     float total_training_time = std::chrono::duration<float>(training_end_time - training_start_time).count();
 
     // Get final metrics
-    const bool completed_regression_mode =
-        UsesRegressionMetrics(exec ? exec->GetConfig() : config);
     const TrainingMetrics executor_metrics =
         exec ? exec->GetMetrics() : TrainingMetrics{};
     {
@@ -1732,13 +1735,16 @@ void TrainingManager::TrainingThreadFunc(
         current_executor_.reset();
     }
 
-    if (success && completed_regression_mode) {
-        spdlog::info(
-            "TrainingManager: Training completed! Final MAE: {:.4f}, RMSE: {:.4f}",
-            final_metrics.train_mae, final_metrics.train_rmse);
-    } else if (success) {
-        spdlog::info("TrainingManager: Training completed! Final acc: {:.2f}%",
-                     final_metrics.train_accuracy * 100);
+    if (success) {
+        const auto scores = TrainingTraceCollector::Instance().Scores();
+        if (scores.train.epoch && TrainingTraceCollector::Instance().RunStartedNs() == trace_started_ns_) {
+            const auto validation = scores.validation.epoch == scores.train.epoch
+                ? ScoreText(scores.kind, scores.validation) : std::string("skipped");
+            spdlog::info("TrainingManager: Training completed at epoch {}. Final train {}. Validation {}.",
+                         scores.train.epoch, ScoreText(scores.kind, scores.train), validation);
+        } else {
+            spdlog::info("TrainingManager: Training completed at epoch {}", final_metrics.last_executed_epoch);
+        }
     } else {
         spdlog::info("TrainingManager: Training stopped");
     }

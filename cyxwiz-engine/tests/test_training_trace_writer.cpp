@@ -122,6 +122,73 @@ void CheckDeviceTrace(TrainingTraceCollector& collector, const std::filesystem::
     collector.FinishRun("completed");
 }
 
+void CheckSplitMetrics(TrainingTraceCollector& collector) {
+    const auto before = collector.GetSettings();
+    TrainingTraceSettings settings;
+    settings.max_recent_events = 20;
+    collector.Configure(settings);
+    collector.StartRun("split-metrics");
+    constexpr auto kind = RunMetric::Concordance;
+    collector.SetRunMetric(kind);
+    collector.RecordStage(TrainingTraceStage::BatchCallback, 1, 1, 2, .25f);
+    Check(collector.Scores().batch_pending && !collector.Scores().train.value, "batch has no provisional concordance");
+    const auto score = [](int epoch, float loss, float value) {
+        return ReportScore(RunMetric::Concordance, epoch, loss, 0, 0, 0, value, "");
+    };
+    collector.RecordEpochMetrics(score(1, .2f, 0), score(1, .3f, .81239f), 3.f);
+    collector.RecordCheckpointSaved(1, "winner", .3f, 0, true);
+    const auto pair = collector.Snapshot();
+    Check(pair.scores.train.value == 0.f && !pair.scores.batch_pending, "a real zero survives");
+    Check(pair.scores.train.sequence != pair.scores.validation.sequence &&
+          pair.recent_events.at(1).reading && pair.recent_events.at(1).reading->value == 0.f &&
+          pair.recent_events.at(2).reading && pair.recent_events.at(2).reading->value == .81239f,
+          "the two result buttons identify distinct measurements");
+    collector.RecordEpochMetrics(score(2, 0, .1f), {}, 4.f);
+    Check(collector.Scores().validation_skipped && collector.Scores().validation.epoch == 1,
+          "skipping validation preserves the earlier observation with its epoch");
+    collector.RecordEpochMetrics(score(3, .15f, .72f), score(3, .13f, -1.f), 2.f);
+    collector.RecordCheckpointSaved(3, "resume", .13f, 0, false);
+    collector.RecordTaskProgress(41, "unrelated", "BackgroundWork", .5f, "background");
+    const auto snapshot = collector.Snapshot();
+    Check(snapshot.latest_stage == "CheckpointSaved" && !snapshot.recent_events.back().reading &&
+          !snapshot.recent_events.back().training_task, "an overlapping task is inspectable but does not own this training run");
+    for (int i = 0; i < 28; ++i) collector.RecordRuntimeEvent("Compute", "timing");
+    collector.RecordCheckpointRestored(1, "winner", .3f, 0, .81239f, 13);
+    auto test = score(1, .09f, .645f);
+    test.samples = 37;
+    collector.RecordHeldOutTestMetrics(test, "restored", "winner");
+    collector.FinishRun("completed");
+    collector.FlushPersistedTrace();
+    const auto saved = TrainingTraceCollector::LoadLastTrace();
+    Check(saved && saved->run_id == "split-metrics" && saved->scores.kind == kind &&
+          saved->scores.best_path == "winner" && saved->scores.best.value == .81239f &&
+          saved->scores.restored.step == 13 && saved->scores.train.epoch == 3 && saved->latest_loss == .15f &&
+          saved->scores.validation.no_pairs && !saved->scores.validation.value &&
+          saved->scores.test.epoch == 1 && saved->scores.test.samples == 37 &&
+          saved->recent_events.front().sequence > saved->scores.best.sequence,
+          "typed results, active model and test survive event eviction and disk reload");
+    collector.StartRun("long-run");
+    collector.SetRunMetric(kind);
+    collector.RecordEpochMetrics(score(68, 4.5f, .68f), score(68, 4.487f, .73f), 5.f);
+    collector.RecordCheckpointSaved(68, "best-68", 4.487f, 0, true);
+    collector.RecordEpochMetrics(score(108, 4.42f, .78f), score(108, 4.4f, .71f), 6.f);
+    collector.RecordRuntimeEvent("ResumeCheckpoint.Saved", "resume-108");
+    collector.RecordTerminalEvent("early_stopped", "validation_c_index_plateau_patience_40", 108, 4.42f, 0);
+    collector.RecordCheckpointRestored(68, "best-68", 4.487f, 0, .73f, 68);
+    collector.RecordHeldOutTestMetrics(score(68, 4.61f, .69f), "restored", "best-68");
+    const auto long_run = collector.Snapshot();
+    Check(long_run.latest_epoch == 108 && long_run.scores.validation.epoch == 108 &&
+          long_run.scores.best.epoch == 68 && long_run.scores.best.loss == 4.487f &&
+          long_run.scores.test.epoch == 68 && long_run.scores.best_path == "best-68",
+          "stop at 108, restore 68 even though a later epoch had lower loss and a resume write");
+    collector.FinishRun("early_stopped");
+    collector.StartRun("next");
+    Check(!collector.Scores().train.epoch && !collector.Scores().best.epoch &&
+          collector.Scores().kind == RunMetric::Unknown, "new run clears the last selection");
+    collector.FinishRun("completed");
+    collector.Configure(before);
+}
+
 void CheckTraceCursor(TrainingTraceCollector& collector) {
     auto settings = collector.GetSettings();
     settings.persist_enabled = false;
@@ -280,6 +347,7 @@ int main(int argc, char** argv) {
         CheckDeviceTrace(collector, path);
         CheckCanvasTrace(collector);
         CheckTraceCursor(collector);
+        CheckSplitMetrics(collector);
 
         // 1. A routine write does not run on the recording thread: the
         // recording call costs the copy only, a forced one the whole write.

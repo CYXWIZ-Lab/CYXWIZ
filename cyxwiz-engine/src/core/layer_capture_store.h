@@ -7,6 +7,7 @@
 // without it is an unfinished save and is not listed.
 
 #include "layer_capture.h"
+#include "training_run_scores.h"
 #include "sample_trace_presentation.h"
 
 #include <cstddef>
@@ -55,9 +56,13 @@ std::vector<std::string> ListRunsWithLayerCaptures(bool include_metrics = false)
 struct TrainingEpochRecord {
     int epoch = 0;
     float train_loss = 0.0f;
-    float train_metric = 0.0f;  // accuracy, or the MAE of a regression
+    std::optional<float> train_metric;
     std::optional<float> val_loss;
     std::optional<float> val_metric;
+    std::optional<float> train_rmse, val_rmse;
+    bool train_no_pairs = false, val_no_pairs = false;
+    std::string train_detail, val_detail;
+    std::string log_line; // Exact epoch message emitted by this run, without the sink prefix.
 };
 struct TrainingRunRecord {
     std::string run_id;
@@ -74,6 +79,8 @@ struct TrainingRunRecord {
     std::vector<int> module_nodes;
     std::string output_rule;               // layer_view::OutputRuleKey; empty when unknown
     sample_trace::Facts trace;
+    TrainingRunScores scores;
+    RunMetric Metric() const { return regression ? RunMetric::Regression : scores.kind; }
 };
 bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error = nullptr);
 // nullopt when the run has none (a Local Debug run, or a snapshot saved before 6.3d).

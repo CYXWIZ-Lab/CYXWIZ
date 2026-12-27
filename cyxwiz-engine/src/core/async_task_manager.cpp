@@ -42,6 +42,7 @@ AsyncTask::AsyncTask(const std::string& name, bool cancellable)
 
 void AsyncTask::BeginTrainingTrace(const std::string& run_id) {
     trace_start_.store(TrainingTraceCollector::Instance().StartRun(run_id));
+    AttachTrainingTrace(TraceStart());
     owns_preparation_ = true;
 }
 
@@ -54,7 +55,8 @@ void AsyncTask::Trace(const char* stage, float progress, const std::string& mess
     event.task_name = name_;
     event.task_stage = event.stage = stage;
     event.task_progress = progress;
-    event.metric_scope = "task";
+    event.training_task = training_owner_.load() == start;
+    event.metric_scope = event.training_task ? "task" : "background";
     event.message = message;
     event.status = status;
     TrainingTraceCollector::Instance().RecordTaskEvent(

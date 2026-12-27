@@ -39,7 +39,7 @@ enum class RunKind { None, Model, RL };
 // forward, or data going forward and its gradients coming back.
 enum class Motion { Still, Forward, ForwardAndBack };
 
-enum class Readout { None, Accuracy, MeanAbsoluteError, MeanReturn };
+enum class Readout { None, Accuracy, MeanAbsoluteError, MeanReturn, Concordance };
 
 // One wire as the canvas shows it (a collapsed subgraph's wires end on its
 // node: the flow follows what is shown).

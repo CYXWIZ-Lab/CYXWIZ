@@ -1,4 +1,5 @@
 #include "layer_capture_store.h"
+#include "training_run_scores_json.h"
 
 #include "algorithms/arrayfire_backend_utils.h"
 #include "debug_run_paths.h"
@@ -259,7 +260,15 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
         fs::create_directories(dir);
         nlohmann::json epochs = nlohmann::json::array();
         for (const auto& e : record.epochs) {
-            nlohmann::json row = {{"epoch", e.epoch}, {"train_loss", e.train_loss}, {"train_metric", e.train_metric}};
+            nlohmann::json row = {{"epoch", e.epoch}, {"train_loss", e.train_loss}};
+            if (!e.log_line.empty()) row["log"] = e.log_line;
+            if (e.train_metric) row["train_metric"] = *e.train_metric;
+            if (e.train_rmse) row["train_rmse"] = *e.train_rmse;
+            if (e.val_rmse) row["val_rmse"] = *e.val_rmse;
+            if (e.train_no_pairs) row["train_no_pairs"] = true;
+            if (e.val_no_pairs) row["val_no_pairs"] = true;
+            if (!e.train_detail.empty()) row["train_detail"] = e.train_detail;
+            if (!e.val_detail.empty()) row["val_detail"] = e.val_detail;
             if (e.val_loss) row["val_loss"] = *e.val_loss;
             if (e.val_metric) row["val_metric"] = *e.val_metric;
             epochs.push_back(std::move(row));
@@ -273,6 +282,7 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
                                      {"checkpoint_folder", record.checkpoint_folder},
                                      {"total_epochs", record.total_epochs},
                                      {"regression", record.regression},
+                                     {"run_scores", record.scores},
                                      {"epochs", std::move(epochs)},
                                      {"sample",
                                       {{"item_names", record.item_names},
@@ -315,14 +325,31 @@ std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id
         }
         record.total_epochs = json.value("total_epochs", 0);
         record.regression = json.value("regression", false);
+        record.scores = json.value("run_scores", TrainingRunScores{});
         for (const auto& row : json.at("epochs")) {
             TrainingEpochRecord e;
             e.epoch = row.at("epoch").get<int>();
             e.train_loss = row.value("train_loss", 0.0f);
-            e.train_metric = row.value("train_metric", 0.0f);
-            if (row.contains("val_loss")) e.val_loss = row.at("val_loss").get<float>();
-            if (row.contains("val_metric")) e.val_metric = row.at("val_metric").get<float>();
-            record.epochs.push_back(e);
+            const auto number = [&](const char* key) -> std::optional<float> {
+                if (row.contains(key) && row.at(key).is_number()) return row.at(key).get<float>();
+                return std::nullopt;
+            };
+            e.log_line = row.value("log", "");
+            e.train_metric = number("train_metric");
+            e.val_loss = number("val_loss");
+            e.val_metric = number("val_metric");
+            e.train_rmse = number("train_rmse");
+            e.val_rmse = number("val_rmse");
+            e.train_no_pairs = row.value("train_no_pairs", false);
+            e.val_no_pairs = row.value("val_no_pairs", false);
+            e.train_detail = row.value("train_detail", "");
+            e.val_detail = row.value("val_detail", "");
+            if (record.Metric() == RunMetric::Unknown) {
+                // An older untyped zero may be an unused accumulator.
+                e.train_metric.reset();
+                e.val_metric.reset();
+            }
+            record.epochs.push_back(std::move(e));
         }
         if (json.contains("sample")) {
             const auto& s = json.at("sample");

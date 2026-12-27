@@ -28,6 +28,7 @@
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_trace_collector.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/role_transform.h"
 #include "../src/core/time_to_event_target.h"
@@ -1147,8 +1148,34 @@ void CheckBestAcrossResume() {
     straight.SetRunFolder(work / "straight");
     straight.EnableResumeCheckpoints({"tte-straight"}, 100);
     cyxwiz::TrainingMetrics c;
-    straight.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { c = m; });
+    int reported_epoch = 0;
+    float reported_best = -1.f;
+    straight.Train(config.epochs, config.batch_size, nullptr,
+        [&](int epoch, float, float, float, float, float) {
+            const auto live = straight.GetLiveMetrics();
+            if (live.val_c_index > reported_best) {
+                reported_epoch = epoch;
+                reported_best = live.val_c_index;
+            }
+            Check(live.best_c_index_epoch == reported_epoch && live.best_val_c_index == reported_best,
+                  "the dashboard sees this epoch's committed selection, including a new best on the final epoch");
+        },
+        [&](const cyxwiz::TrainingMetrics& m) { c = m; });
     const int best = c.restored_checkpoint_epoch;
+    const auto recorded = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
+    Check(recorded.latest_loss == c.train_loss && recorded.latest_epoch == c.last_executed_epoch,
+          "held-out evaluation must not replace the last training loss or epoch");
+    const auto& scores = recorded.scores;
+    Check(scores.kind == cyxwiz::RunMetric::Concordance && scores.train.value == c.train_c_index &&
+              scores.validation.value == c.val_c_index && scores.best.epoch == best &&
+              scores.best.value == c.best_val_c_index && scores.restored.value == c.best_val_c_index &&
+              scores.test.value == c.test_c_index && scores.test.samples == c.test_sample_count &&
+              scores.restored.step == c.restored_checkpoint_step,
+          "typed train, validation, best, active model and test survive independently");
+    const auto held = std::find_if(recorded.recent_events.begin(), recorded.recent_events.end(),
+                                  [](const auto& event) { return event.stage == "HeldOutTestCompleted"; });
+    Check(held != recorded.recent_events.end() && held->epoch == best,
+          "held-out event must identify the evaluated checkpoint epoch");
     size_t argmax = 0;
     for (size_t i = 1; i < c.val_c_index_history.size(); ++i)
         if (c.val_c_index_history[i] > c.val_c_index_history[argmax]) argmax = i;
@@ -1176,6 +1203,10 @@ void CheckBestAcrossResume() {
     resumed.SetResumeFrom(resume_point);
     cyxwiz::TrainingMetrics b;
     resumed.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { b = m; });
+    const auto continued = cyxwiz::TrainingTraceCollector::Instance().Scores();
+    Check(continued.best.value == c.best_val_c_index && continued.restored.epoch == best &&
+          continued.test.epoch == best && continued.train.epoch == b.last_executed_epoch,
+          "a prior checkpoint survives resume independently of the latest epoch");
     Check(b.restored_checkpoint_epoch == best && b.best_c_index_epoch == best &&
               b.best_val_c_index == c.best_val_c_index && b.terminal_status == c.terminal_status,
           "the resumed run keeps the first part's best C-index and restores it (restored " +
@@ -1352,6 +1383,15 @@ void CheckOtherRunsUnchanged() {
         cyxwiz::TrainingMetrics m;
         executor.Train(config.epochs, config.batch_size, nullptr, nullptr,
                        [&](const cyxwiz::TrainingMetrics& done) { m = done; });
+        const auto result = cyxwiz::TrainingTraceCollector::Instance().Scores();
+        Check(result.best.epoch == m.restored_checkpoint_epoch &&
+              result.best.loss == m.restored_checkpoint_val_loss &&
+              (run.loss == gui::NodeType::MSELoss
+                ? result.kind == cyxwiz::RunMetric::Regression && result.validation.value == m.val_mae &&
+                      result.validation.rmse == m.val_rmse && result.test.rmse == m.test_rmse
+                : result.kind == cyxwiz::RunMetric::Accuracy && result.validation.value == m.val_accuracy &&
+                      result.test.value == m.test_accuracy),
+              "metric type, validation and held-out values follow the compiled objective");
         size_t argmin = 0;
         for (size_t i = 1; i < m.val_loss_history.size(); ++i)
             if (m.val_loss_history[i] < m.val_loss_history[argmin]) argmin = i;

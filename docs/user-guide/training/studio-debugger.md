@@ -149,6 +149,32 @@ shows the selected trace, node or item. **Issues** and **Fixes** list
 findings and recommended changes. Runtime and Diagnostics show details
 for the selected event or watch.
 
+### Identify the weights used for evaluation
+
+Check the run ID in **Overview** and **Runtime > Execution**. A historical
+trace can belong to an earlier training run. **Training** and **Validation**
+give the latest measurements for each split. **Best saved** identifies
+the checkpoint chosen on validation data. **Restored** confirms which
+weights were loaded. **Held-out test** gives the result for the evaluated
+weights and the number of samples.
+
+- Cox Loss uses the highest available validation C-index. A batch can
+  report loss before there are enough results to calculate concordance.
+- For classification, read accuracy as a percentage. For regression,
+  read MAE and RMSE in the target units. These runs select checkpoints
+  by the lowest validation loss.
+- Select a result button to inspect its event while it remains in the
+  trace. Filter **Checkpoints** to distinguish resume writes from a best
+  save or a restore. **Training tasks** excludes unrelated work. Use
+  **Background** to inspect that work separately.
+- **Event device** identifies where that event ran. If the event has no
+  device information, **Run device** gives the run context when available.
+
+In **Training > Loss & metrics** or **Replay**, expand **Run results and
+checkpoint** for the saved recording. Use **Training log** to follow an
+epoch. Older recordings can retain losses without a reliable metric type
+or original epoch messages. See the [worked example](../../tutorials/studio-debugger.md#check-which-epoch-was-tested).
+
 ### Inspect data preparation
 
 Open **Runtime > Data preparation** after **Local Debug** or **Full Workflow**.
