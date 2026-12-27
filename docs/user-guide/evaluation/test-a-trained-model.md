@@ -89,7 +89,8 @@ accuracy cover every row.* See
 [Load recordings with their text](../training/speech-data.md#train-and-test).
 A model trained with a
 [Matching Pairs Loss](../training/losses-and-optimizers.md#matching-pairs)
-has the test loss only.
+has the test loss and its [recalls](../training/recall-of-matching-pairs.md) in
+place of an accuracy.
 
 ## The trained run's classes and weights
 

@@ -194,8 +194,8 @@ void CheckPairs(const json& c) {
         const std::string kind = c.at("name");
         if (kind.rfind("constant", 0) == 0)
             Expect(value.value && guess && near(*value.value, guess->value), at + ": the same numbers in every row score chance");
-        const bool nan = nan_a >= 0 || nan_b >= 0;
-        Expect((value.note.find("NaN") != std::string::npos) == nan, at + ": a NaN is said, and only then");
+        const bool has_nan = nan_a >= 0 || nan_b >= 0;
+        Expect((value.note.find("NaN") != std::string::npos) == has_nan, at + ": a NaN is said, and only then");
         Expect((value.note.find("is always 100 %") != std::string::npos) == (rows <= 10), at + ": so are too few rows");
     }
 }

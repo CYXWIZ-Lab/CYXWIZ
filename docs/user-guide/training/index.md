@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 related:
   - train-and-watch.md
   - checkpoints-and-early-stopping.md
@@ -100,6 +100,8 @@ Search and special kinds of training:
   recordings, trained from clean clips and a folder of noises.
 - [Tell people apart by voice](tell-people-apart-by-voice.md): a voice
   embedding, whole people kept apart in the split, and the equal error rate.
+- [Read the recall of matching pairs](recall-of-matching-pairs.md): how two
+  encoders, such as of recordings and their texts, are judged.
 - [Train a time-to-event model](time-to-event.md): a time column and an event
   column, the Cox Loss and the C-index, or boosted trees on the same loss.
 - [Fit a classic Cox model](classic-cox-model.md): coefficients, hazard ratios

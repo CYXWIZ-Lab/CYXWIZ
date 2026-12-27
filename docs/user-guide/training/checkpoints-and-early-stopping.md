@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 related:
   - train-and-watch.md
   - start-from-pretrained-weights.md
@@ -94,6 +94,10 @@ equal error rate in the same way: the lowest validation rate is the best epoch, 
 the stop code is `validation_eer_plateau_patience_3`. The best checkpoint also keeps
 the threshold and the scores of the Test pairs. See [Tell people apart by
 voice](tell-people-apart-by-voice.md).
+
+A graph with a **Matching Pairs Loss** is judged by its
+[mean recall](recall-of-matching-pairs.md) over the validation rows: the highest is
+the best epoch, and the stop code is `validation_mean_recall_plateau_patience_3`.
 
 A plugin can also end a run early; Run details then shows
 `plugin_requested_early_stop`.

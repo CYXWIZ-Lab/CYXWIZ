@@ -1,0 +1,102 @@
+---
+title: Read the recall of matching pairs
+description: How two encoders are judged by recall@1, 5 and 10 over a whole part, what luck gives, and which numbers can be compared.
+type: explanation
+area: training
+audience: user
+status: stable
+since: 1.0.8
+owner: training
+last_reviewed: 2026-12-27
+related:
+  - losses-and-optimizers.md
+  - speech-data.md
+  - checkpoints-and-early-stopping.md
+  - ../evaluation/test-results.md
+---
+
+A graph that ends two encoders in **Paired Embeddings** and a **Matching Pairs
+Loss** learns which rows of two parts belong together, such as recordings and
+their texts. No answer is right or wrong on its own, so the run has no accuracy.
+It is judged by a search: given a text, how soon does its own recording come up?
+
+## How the recall is counted
+
+After each validation, and in the held-out test and **Run Test**, the Engine
+takes every row of the part, not one batch. For each row of one side it puts all
+rows of the other side in the order of their scores.
+
+- **Recall@k** is the share of the rows that have their own item among the first
+  k. It is counted for k = 1, 5 and 10, from the text to the audio and from the
+  audio to the text. The names are those of the parts that reach the two sides.
+- The **mean recall** is the mean of those six. The run is judged by it: the best
+  checkpoint and early stopping follow the highest validation value.
+- Rows with the same text are one item. Finding any of them counts.
+- Rows with equal scores come in the order of the data. A model that gives every
+  row the same numbers therefore gets what luck gives, never 100 %.
+
+The training rows have no recall. The model changes at each of their steps, and
+their part is larger, so the number would not compare with the validation one.
+
+## Read it beside the number of rows and chance
+
+Recall means little on its own, because luck finds more in a small part. Of 20
+rows, 10 drawn blindly hold the right one half of the time: a recall@10 of 50 %
+says that the model learned nothing.
+
+| Rows, each an item of its own | Recall@1 by luck | Recall@5 by luck | Recall@10 by luck | Mean recall by luck |
+| --- | --- | --- | --- | --- |
+| 20 | 5 % | 25 % | 50 % | 26.7 % |
+| 100 | 1 % | 5 % | 10 % | 5.3 % |
+| 1,000 | 0.1 % | 0.5 % | 1 % | 0.5 % |
+
+So each value comes with the number of rows it is over and the chance level of
+that part. Items that repeat make luck better, and the chance shown counts them.
+
+Compare two models only on the same rows. The same model has a lower recall on a
+larger part.
+
+## Where it shows
+
+The Console gives it for each epoch, then the epoch that leads:
+
+```text
+Epoch 12/30: loss=0.4120, val_loss=0.6350, val_mean_recall=72.1 % (160 rows, chance 3.3 %), text -> audio recall@1/5/10=52.5 % / 78.1 % / 88.1 %, audio -> text recall@1/5/10=50.0 % / 76.9 % / 86.9 % (3.1s, 900 samples/sec)
+Best so far: epoch 12, val_mean_recall=72.1 %
+```
+
+- The [Training Dashboard](../../main-window/training-dashboard.md) has the card
+  **Validation mean recall** and the chart **Mean recall (%)**.
+- **Results > Test** shows the mean recall, each of the six with its chance, the
+  chance of the mean, the rows and the different items. The exported CSV and JSON
+  hold the same figures.
+
+## The recall and the validation loss
+
+The loss compares each row with the other rows of its batch, so it grows with the
+batch size: a model that guesses has a Softmax loss of ln(batch size). Losses of
+two batch sizes do not compare. Recalls do: they are over the whole part whatever
+the batch size.
+
+A [hyperparameter search](hyperparameter-search.md) scores its trials by the
+validation loss, not by the recall. Keep the batch size the same in all trials of
+such a graph.
+
+## Limits
+
+- A part of 10 rows or fewer always has a recall@10 of 100 %. Compile warns about
+  it, and Run Test says it.
+- One row, or rows that all have the same text, have no recall: there is nothing
+  to find. The card then says "nothing to find", and such an epoch is never the
+  best one.
+- Of more than 32,768 rows only the first 32,768 are compared, and Run Test says
+  so.
+- A row for which the model gives a NaN counts as not found.
+
+## Related
+
+- [Matching pairs](losses-and-optimizers.md#matching-pairs): the loss and its two
+  forms.
+- [Load recordings with their text](speech-data.md)
+- [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)
+- [Read test results](../evaluation/test-results.md)

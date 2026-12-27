@@ -1775,7 +1775,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Wire the Data Loader's text to Same item",
             "A larger batch is a harder and better task; its memory grows with the square of the batch",
             "It trains alone: a graph with this loss has no other",
-            "The run shows its loss and no accuracy; the best epoch and early stopping follow the validation loss"
+            "The run is judged by its mean recall over the whole Validation part, not by an accuracy; the best epoch and "
+            "early stopping follow it",
+            "Read a recall beside the number of rows and what luck gives: recall@10 of 20 rows is 50 % by luck"
         },
         "Loss Functions"
     };

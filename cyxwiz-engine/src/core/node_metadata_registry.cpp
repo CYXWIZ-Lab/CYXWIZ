@@ -5151,7 +5151,9 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         "its own, matching or not. The form is the Paired Embeddings'. Rows with the same text are the same item: they "
         "are no wrong answers for each other and are left out. A larger batch is a harder and better task, and its "
         "memory grows with the square of the batch. It trains alone: a graph with this loss has no other. The run "
-        "shows its loss and no accuracy; the best epoch and early stopping follow the validation loss.",
+        "has no accuracy. Its mean recall says how often a row finds its own item among the first 1, 5 and 10 of the "
+        "other side, over the whole Validation or Test part; the best epoch and early stopping follow it. Read it beside "
+        "the number of rows and what luck gives, which is more in a small part.",
         "two encoders -> Paired Embeddings -> Matching Pairs Loss -> AdamW",
         {{"Predictions", PinType::Tensor, true, "Both sides, from a Paired Embeddings"},
          {"Same item", PinType::Labels, true, "The Data Loader's text: rows whose text is the same are the same item"}},

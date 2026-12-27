@@ -104,15 +104,18 @@ clips. The settings that matter most:
 The [Matching Pairs Loss](../../reference/nodes/training/matching-pairs-loss.md)
 teaches two encoders which rows belong together: each row has to find its
 partner among the rows of its batch. No answer is right or wrong on its own, so
-such a run has a loss and no accuracy:
+such a run has no accuracy. It has its loss and its **mean recall**:
 
-- The Training Dashboard, the log and the Runs table show the training and
-  validation loss. The best checkpoint and early stopping follow the validation
-  loss.
+- The mean recall says how often a row finds its own item among the first 1, 5
+  and 10 rows of the other side, over the whole Validation or Test part. The best
+  checkpoint and early stopping follow the highest validation value. Read it
+  beside the number of rows and what luck gives: see
+  [Read the recall of matching pairs](recall-of-matching-pairs.md).
 - In the Softmax form a model that guesses has a loss of ln(batch size), 2.08 for
-  a batch of 8. The loss depends on the batch size, so compare runs with the same
-  one.
-- **Run Test** gives the loss over the test rows and keeps no per-row results.
+  a batch of 8. The loss depends on the batch size, so compare the losses of runs
+  with the same one.
+- **Run Test** gives the recalls and the loss over the test rows and keeps no
+  per-row results.
 - Rows with the same text count as the same item in training, validation and
   Run Test.
 - **Code** exports the graph for PyTorch only: see
@@ -287,6 +290,7 @@ To find a good learning rate or other values automatically, see
 - [Train on unbalanced classes](class-imbalance.md)
 - [Train a time-to-event model](time-to-event.md)
 - [Remove noise from recordings](remove-noise.md)
+- [Read the recall of matching pairs](recall-of-matching-pairs.md)
 - [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)
 - [Learning-rate schedulers](../../reference/nodes/categories/training.md#learning-rate-schedulers)
 - [Regularization nodes](../../reference/nodes/categories/regularization.md)

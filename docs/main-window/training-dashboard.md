@@ -125,10 +125,13 @@ its best epoch. While the next epoch runs, the training cards add the latest
 batches as a second figure. The validation loss card says how far it is from
 the training loss at the same epoch. The last card is the time left while the
 run trains (with the samples per second, timed over the training pass without
-its validation) and the total time once it is done. A run whose loss counts no
-right answers, such as one with a
-[Matching Pairs Loss](../user-guide/training/losses-and-optimizers.md#matching-pairs),
-has no accuracy cards.
+its validation) and the total time once it is done. A run judged by its own
+measure, such as a C-index or an SI-SDR gain, has that measure's cards in place of
+the accuracy cards, and its curve. For a [Matching Pairs
+Loss](../user-guide/training/losses-and-optimizers.md#matching-pairs) that is
+**Validation mean recall**; hover it for the rows it is over and [what luck
+gives](../user-guide/training/recall-of-matching-pairs.md). The training rows have
+no recall.
 
 A token-window run adds a **Sequence Metrics** card with the latest epoch's
 training and validation figures: **Token Accuracy**, then **Entity F1** for
