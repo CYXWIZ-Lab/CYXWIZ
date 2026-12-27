@@ -249,7 +249,7 @@ private:
         // prepares is kept there. With `without_training`: the fit of a
         // graph that trains nothing on those rows (its Test input loads too).
         bool all_rows = false;
-        std::string all_rows_table;  // the table this launch trains from (AllRowsTableName)
+        std::string all_rows_table{};  // the table this launch trains from (AllRowsTableName)
         // Once the queued launch ended (the launcher's on_launch_end): the
         // run started, or why not. Empty: the launch hears only the refusals
         // before its dispatch (not_started).
