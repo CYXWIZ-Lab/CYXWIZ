@@ -1258,6 +1258,10 @@ struct GraphLoopSettings {
     bool from_data_loader = false;  // false: the graph has no Data Loader node, these are the defaults
 };
 
+// A Data Loader setting that makes its batches token sequences. The compiler
+// reads these from the graph; the node's own list of settings has none of them.
+bool IsSequenceLoaderSetting(std::string_view key);
+
 class GraphCompiler {
 public:
     GraphCompiler() = default;

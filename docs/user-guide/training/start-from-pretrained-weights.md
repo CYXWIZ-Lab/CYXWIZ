@@ -144,6 +144,8 @@ the Engine:
   uses `[out, in]`.
 - `part` and `of` take one of several equal blocks of rows, counted from 0,
   after the transpose.
+- `"missing": "zeros"` is for a bias the file leaves out because it is zero. The
+  **Match report** says so. Without it, the layer starts fresh.
 - A parameter you leave out keeps PyTorch's name.
 
 The Engine uses the layout that finds the most parameters of a layer. Your file

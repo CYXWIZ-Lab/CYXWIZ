@@ -1375,6 +1375,10 @@ bool ParamIsEnabled(const std::map<std::string, std::string>& params,
            value == "on";
 }
 
+constexpr const char* kSequenceLoaderKeys[] = {
+    "batch_layout", "word_ids", "pos_ids", "tag_ids", "target_ids", "attention_mask", "sequence_lengths",
+    "ignore_index", "target_ignore_index", "causal_lm_targets", "create_causal_lm_targets", "shifted_targets"};
+
 bool LooksLikeSequenceBatchContract(const gui::MLNode& node,
                                     std::string& matched_key) {
     const auto& params = node.parameters;
@@ -1430,22 +1434,7 @@ bool LooksLikeSequenceBatchContract(const gui::MLNode& node,
     }
 
     if (node.type == gui::NodeType::DataLoader) {
-        const char* sequence_loader_keys[] = {
-            "batch_layout",
-            "word_ids",
-            "pos_ids",
-            "tag_ids",
-            "target_ids",
-            "attention_mask",
-            "sequence_lengths",
-            "ignore_index",
-            "target_ignore_index",
-            "causal_lm_targets",
-            "create_causal_lm_targets",
-            "shifted_targets"
-        };
-
-        for (const char* key : sequence_loader_keys) {
+        for (const char* key : kSequenceLoaderKeys) {
             if (HasParam(params, key)) {
                 matched_key = key;
                 return true;
@@ -12087,6 +12076,11 @@ void GraphCompiler::BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, c
                  "prediction is made from the " + part + ": a model that reads its own target learns to copy it",
                  loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
     }
+}
+
+bool IsSequenceLoaderSetting(std::string_view key) {
+    return key == "max_sequence_length" ||
+           std::find(std::begin(kSequenceLoaderKeys), std::end(kSequenceLoaderKeys), key) != std::end(kSequenceLoaderKeys);
 }
 
 } // namespace cyxwiz

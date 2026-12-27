@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -246,58 +245,6 @@ void CheckPublishedModel(const std::filesystem::path& fixture) {
     std::filesystem::remove(package);
 }
 
-// A real published model, when this PC has one. CYXWIZ_PUBLISHED_LM_DIR: a folder
-// with config.json and model.safetensors. CYXWIZ_PUBLISHED_LM_SCORES: what PyTorch
-// gives, as {"items": [{"ids", "argmax", "top_ids", "top_logits"}]}: the best token
-// at every position, and the last position's highest scores.
-void CheckDownloadedModel() {
-    const char* folder = std::getenv("CYXWIZ_PUBLISHED_LM_DIR");
-    const char* scores = std::getenv("CYXWIZ_PUBLISHED_LM_SCORES");
-    if (!folder || !scores) {
-        std::cout << "A downloaded model: skipped (set CYXWIZ_PUBLISHED_LM_DIR and CYXWIZ_PUBLISHED_LM_SCORES)\n";
-        return;
-    }
-    std::ifstream config_file(std::filesystem::path(folder) / "config.json"), scores_file(scores);
-    if (!Check(config_file.good() && scores_file.good(), "the downloaded model's config and scores are there")) return;
-    const Json config = Json::parse(config_file), items = Json::parse(scores_file).at("items");
-    size_t longest = 0;
-    for (const auto& item : items) longest = std::max(longest, item.at("ids").size());
-
-    std::string error;
-    cyxwiz::TrainingConfiguration compiled;
-    if (!Check(cyxwiz::CompileModelGraph(PublishedGraph(config, longest), compiled, error), "its graph compiles: " + error)) return;
-    auto built = cyxwiz::BuildExecutableFromConfig(compiled);
-    if (!Check(built.ok() && built.model, "it is built: " + built.error_message)) return;
-    cyxwiz::weight_match::Report report;
-    const bool started = cyxwiz::StartFromWeightsFile(std::filesystem::path(folder) / "model.safetensors", *built.model,
-                                                      built.module_provenance, report, error);
-    std::cout << report.Summary() << ", " << report.tensors.size() << " tensors\n";
-    if (!Check(started && report.fresh == 0 && report.unused.empty(), "every tensor reaches the model: " + error)) return;
-    built.model->SetTraining(false);
-
-    size_t positions = 0, same = 0;
-    float gap = 0.0f;
-    for (const auto& item : items) {
-        const auto ids = item.at("ids").get<std::vector<int64_t>>();
-        const auto best = item.at("argmax").get<std::vector<int64_t>>();
-        const auto top_ids = item.at("top_ids").get<std::vector<size_t>>();
-        const auto top_scores = item.at("top_logits").get<std::vector<float>>();
-        const Tensor output = built.model->Forward(Tensor({1, ids.size()}, ids.data(), cyxwiz::DataType::Int64));
-        const size_t vocabulary = output.Shape().back();
-        const float* values = output.Data<float>();
-        for (size_t at = 0; at < ids.size(); ++at) {
-            const float* row = values + at * vocabulary;
-            same += std::max_element(row, row + vocabulary) - row == best.at(at);
-            ++positions;
-        }
-        const float* last = values + (ids.size() - 1) * vocabulary;
-        for (size_t i = 0; i < top_ids.size(); ++i) gap = std::max(gap, std::fabs(last[top_ids[i]] - top_scores[i]));
-    }
-    std::cout << "the same best token at " << same << " of " << positions << " positions; largest score difference " << gap << "\n";
-    Check(positions > 0 && same == positions, "PyTorch's best token at every position");
-    Check(gap < 1e-2f, "PyTorch's highest scores");
-}
-
 // The reinforcement learning trainers check the tensors their Adam step has.
 void CheckTensorCount() {
     const auto count = [](const Parameters& parameters) {
@@ -317,7 +264,6 @@ int main() {
     CheckModule();
     CheckTensorCount();
     CheckPublishedModel(CYXWIZ_PUBLISHED_LM_FIXTURE);
-    CheckDownloadedModel();
     if (failures) {
         std::cerr << failures << " of " << checks << " checks failed\n";
         return 1;

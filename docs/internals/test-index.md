@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 555 | 414 |
+| Engine tests | 556 | 415 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -302,6 +302,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_model_cut_contract` | The model cut contract (model_cut_contract.h). | yes |
 | `test_model_explain` | The Model window's Explain tab against PyTorch (generate_model_explain_fixtures.py). | yes |
 | `test_model_input_normalization` | The graph's Normalize on raw rows outside training. | yes |
+| `test_model_layout_graph` | The graph of a published model, made from its config.json by a model layout: it compiles, takes every weight and gives PyTorch's scores. | yes |
 | `test_model_memory_estimate` | The training-step memory estimate (model_memory_estimate.h). | yes |
 | `test_model_state_layout` | The model's full state as one flat layout for group training: segment order, roles (trainable, statistic, frozen) and the values read and written. | no |
 | `test_model_summary_presentation` | The Model window's Summary against PyTorch. | yes |

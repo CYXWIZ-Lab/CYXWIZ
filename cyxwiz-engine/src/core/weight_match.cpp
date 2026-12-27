@@ -47,6 +47,7 @@ struct FileSource {
     size_t block = 0;
     size_t blocks = 1;
     bool transpose = false;  // stored [in, out], the Engine wants [out, in]
+    bool zeros = false;      // a file without it means zeros
 };
 
 // `layout`: the names of a published family; null, or a parameter it does not
@@ -54,7 +55,8 @@ struct FileSource {
 FileSource SourceOf(const std::string& key, const model_layout::Layout* layout) {
     if (layout) {
         if (const auto it = layout->weights.find(key); it != layout->weights.end())
-            return {it->second.name, it->second.part, it->second.parts, it->second.transpose};
+            return {it->second.name, it->second.part, it->second.parts, it->second.transpose,
+                    it->second.zeros_when_missing};
     }
     if (IsRecurrentKey(key)) return {LeafFileSuffix(key)};
     // A module inside the layer (a transformer block's self_attn, linear1,
@@ -165,6 +167,8 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
     report.file_entries = file.entries.size();
     std::map<std::string, const weight_file::Entry*> by_name;
     for (const auto& entry : file.entries) by_name.emplace(entry.name, &entry);
+    const bool with_values = std::any_of(file.entries.begin(), file.entries.end(),
+                                         [](const weight_file::Entry& entry) { return !entry.values.empty(); });
     std::set<std::string> used;
     std::set<std::string> node_names;
     // A layer whose shape did not fit: its entries are reported as such, not as "no node".
@@ -179,6 +183,7 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
         row.graph_shapes = GraphShapes(layer);
         std::vector<LoadedTensor> tensors;
         std::vector<std::string> taken;
+        std::vector<std::string> zeros;
         // The layout under whose names the file has most of this layer; PyTorch's own names when none has more
         const auto named = [&](const model_layout::Layout* layout) {
             return std::count_if(layer.parameters.begin(), layer.parameters.end(), [&](const auto& parameter) {
@@ -207,6 +212,12 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
                     name = wrapped;
                     found = it;
                 }
+            }
+            if (found == by_name.end() && source.zeros) {
+                zeros.push_back(name + ": not in the file, zeros");
+                tensors.push_back({layer.key_prefix + key, shape,
+                                   std::vector<float>(with_values ? Elements(shape) : 0, 0.0f)});
+                continue;
             }
             if (found == by_name.end()) {
                 if (row.reason.empty()) row.reason = "the file has no " + name;
@@ -265,6 +276,7 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
         // Nothing of this layer is in the file: say that, not which entry was looked for first.
         if (row.file_entries.empty()) row.reason = "not in the file";
         row.loaded = row.reason.empty();
+        row.file_entries.insert(row.file_entries.end(), zeros.begin(), zeros.end());
         if (row.loaded) {
             ++report.loaded;
             for (auto& tensor : tensors) report.tensors.push_back(std::move(tensor));
