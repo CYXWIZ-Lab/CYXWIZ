@@ -50,8 +50,10 @@ For a network that learns its own features, see
 2. In **Properties**, set **Time column** (`duration`) and **Event column**
    (`event`).
 3. Optional: set **Feature columns** (`x1,x2,x3`). Empty uses every number
-   column except the time and the event; name them when the table has a
-   numeric ID column.
+   column except the time, the event and the columns earlier model steps
+   added (another model's prediction, class probabilities or risk); name
+   them when the table has a numeric ID column. A column you name is read
+   even when a model step added it.
 4. Optional: set **Penalizer (L2)**. 0 is the plain Cox model. Try 0.01 to
    0.1 when features are collinear or one feature separates the events. The
    value means what lifelines' `penalizer` means: the fit subtracts rows x
@@ -145,6 +147,11 @@ likelihood**: scale the features or raise the penalizer.
 - The C-index is reported for the fitted, Validation and Test rows; the node
   gives no survival curves. For curves, see
   [Compare time to event in Explore](../data-studio/time-to-event.md).
+- An empty **Feature columns** leaves out the columns earlier model steps
+  added because each such column carries a mark. A step that rebuilds the
+  table between them (an SQL query, or a step that makes new fields) can
+  drop the mark, and the column then counts as a plain number column: name
+  the features in that case.
 
 ## Related
 

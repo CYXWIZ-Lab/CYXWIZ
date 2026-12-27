@@ -235,7 +235,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassificationPredictions(
         ARROW_RETURN_NOT_OK(builder.Finish(&array));
         return input->AddColumn(
             input->num_columns(),
-            arrow::field(prediction_col, arrow::float64()),
+            ModelOutputField(arrow::field(prediction_col, arrow::float64())),
             std::make_shared<arrow::ChunkedArray>(array));
     }
 
@@ -248,7 +248,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassificationPredictions(
     ARROW_RETURN_NOT_OK(builder.Finish(&array));
     return input->AddColumn(
         input->num_columns(),
-        arrow::field(prediction_col, arrow::utf8()),
+        ModelOutputField(arrow::field(prediction_col, arrow::utf8())),
         std::make_shared<arrow::ChunkedArray>(array));
 }
 

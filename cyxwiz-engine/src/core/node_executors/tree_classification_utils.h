@@ -32,6 +32,8 @@ arrow::Status ReadClassificationLabels(
     std::vector<std::string>& class_labels,
     bool& numeric_labels);
 
+// Appends the predicted classes as a column marked as model output
+// (feature_matrix_utils.h).
 arrow::Result<std::shared_ptr<arrow::Table>> AppendClassificationPredictions(
     const std::shared_ptr<arrow::Table>& input,
     const std::string& prediction_col,

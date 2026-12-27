@@ -42,7 +42,7 @@ Learns each column's bounds (IQR, Z-score or Modified Z) from the Train rows, th
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| columns | `columns` | Text | `all` |   | The run | Columns to inspect. |
+| columns | `columns` | Text | `all` |   | The run | Columns to inspect (all = numeric auto-detect, except the columns earlier model steps added) |
 | label_col | `label_col` | Text | (empty) |   | The run | Label column to exclude. |
 | method | `method` | Choice | `iqr` | `iqr`, `zscore`, `modified_z` | The run | Rule: IQR fences, Z-score, or Modified Z (median and MAD) |
 | threshold | `threshold` | Number | `1.5` |   | The run | The rule's factor: IQR multiple (1.5), z (3), modified z (3.5) |

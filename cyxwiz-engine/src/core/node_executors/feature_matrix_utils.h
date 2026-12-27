@@ -4,12 +4,37 @@
 #include "../column_list.h"
 
 #include <arrow/api.h>
+#include <arrow/util/key_value_metadata.h>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace cyxwiz {
+
+// Field metadata key that marks a column a classic model step appended (a
+// prediction, a class probability, a residual, a risk). Auto-detected feature
+// lists leave these columns out, so a second model step does not learn from
+// the first one's output unless the user names the column. A step that
+// rebuilds the table (SQL, new fields) drops field metadata, and the mark with
+// it. Every classic model step marks its columns through ModelOutputField.
+inline constexpr const char* kModelOutputMetadataKey = "cyxwiz.model_output";
+
+inline bool IsModelOutputField(const arrow::Field& field) {
+    const auto& metadata = field.metadata();
+    return metadata && metadata->FindKey(kModelOutputMetadataKey) >= 0;
+}
+
+// The same field with the model-output mark added; other metadata is kept.
+inline std::shared_ptr<arrow::Field> ModelOutputField(
+    const std::shared_ptr<arrow::Field>& field) {
+    if (!field || IsModelOutputField(*field)) return field;
+    std::shared_ptr<arrow::KeyValueMetadata> metadata =
+        field->metadata() ? field->metadata()->Copy()
+                          : std::make_shared<arrow::KeyValueMetadata>();
+    metadata->Append(kModelOutputMetadataKey, "true");
+    return field->WithMetadata(metadata);
+}
 
 // Auto-detect rule used by clustering / PCA / any multi-feature operator
 // that treats the table as "all numeric columns are features".
@@ -35,8 +60,9 @@ inline bool IsNumericChunked(const std::shared_ptr<arrow::ChunkedArray>& col) {
 }
 
 // Resolve the set of feature columns. If explicit_names is non-empty,
-// validate each exists + is numeric. Otherwise auto-detect numeric
-// columns, skipping label_col and __-prefixed metadata.
+// validate each exists + is numeric (a model-output column the user names is
+// taken). Otherwise auto-detect numeric columns, skipping label_col,
+// __-prefixed metadata and the columns earlier model steps added.
 inline arrow::Status ResolveFeatureColumns(
     const std::shared_ptr<arrow::Table>& table,
     const std::vector<std::string>& explicit_names,
@@ -64,6 +90,7 @@ inline arrow::Status ResolveFeatureColumns(
         const std::string& name = field->name();
         if (name == label_col) continue;
         if (name.rfind("__", 0) == 0) continue;
+        if (IsModelOutputField(*field)) continue;
         auto col = table->GetColumnByName(name);
         if (!col || !IsNumericChunked(col)) continue;
         out.push_back(name);

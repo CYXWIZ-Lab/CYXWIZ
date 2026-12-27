@@ -120,6 +120,13 @@ PCA) fit on the Train rows only and then apply to every row. Steps that
 cannot do that yet get a compile warning (`CW-C-0206`). The details are in
 [Steps learn from the Train rows](steps-learn-from-train-rows.md).
 
+A classic model step (a tree, Naive Bayes, KNN, Logistic Regression, SVM,
+regression, the Cox Model, a model predictor) marks the columns it adds: the
+prediction, the class probabilities, a residual, a risk. A later step whose
+feature or column list is empty leaves those columns out, as it leaves out
+the label, so a second model does not learn from the first one's answers. A
+column you name is read, marked or not.
+
 Time series are split in order, never shuffled: shuffling would let the
 model train on the future of the rows it is tested on.
 
@@ -174,6 +181,14 @@ labels.
   reopening the project.
 - A table kept on disk is not marked by partition: its fitted steps learn
   from every row, and a warning says so.
+- The mark on a model step's columns lives in the table's column
+  descriptions. A step that rebuilds the table (an SQL query, or a step that
+  makes new fields) can drop it, and the column then counts as a plain
+  number column for the steps after it: name the feature columns there.
+- PCA, Truncated SVD, Whitening, Linear Solve, Linear Projection and Fill
+  Missing pick their columns with their own rule, and training picks
+  features with its own: an empty column list there still reads a model
+  step's columns.
 
 ## Related
 

@@ -8,10 +8,17 @@
 #include "../src/core/node_executors/classic_model_predictor_operator.h"
 #include "../src/core/node_executors/cox_model_operator.h"
 #include "../src/core/split_partitioning.h"
+#include "../src/core/node_executors/decision_tree_operator.h"
+#include "../src/core/node_executors/feature_matrix_utils.h"
+#include "../src/core/node_executors/gradient_boosting_operator.h"
 #include "../src/core/node_executors/knn_operator.h"
 #include "../src/core/node_executors/logistic_regression_operator.h"
 #include "../src/core/node_executors/naive_bayes_operator.h"
+#include "../src/core/node_executors/random_forest_operator.h"
+#include "../src/core/node_executors/regression_model_predictor_operator.h"
+#include "../src/core/node_executors/regression_operators.h"
 #include "../src/core/node_executors/svm_operators.h"
+#include "../src/core/node_executors/tree_model_predictor_operator.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -661,6 +668,149 @@ void CheckRefusals() {
     Check(!result.ok(), "NB refuses a missing target column");
 }
 
+// One model step's answers are not the next one's features unless named
+// (TOFIX274 274.2a). Naive Bayes adds a prediction column; a Logistic
+// Regression after it with an empty feature list fits on the original
+// feature alone, the same fit as without Naive Bayes; naming the prediction
+// column takes it. A column whose mark was lost (a step rebuilt the field)
+// counts as a plain number column.
+void CheckModelOutputsAreNotFeatures(const fs::path& dir) {
+    std::string error;
+    cyxwiz::NaiveBayesClassifierOperator first;
+    Check(first.Configure({{"target_col", "label"}}, error), "NB configures: " + error);
+    auto chained = first.Apply(NumericLabelTable());
+    Check(chained.ok(), "NB applies: " + chained.status().ToString());
+    const auto with_answers = *chained;
+    Check(cyxwiz::IsModelOutputField(*with_answers->schema()->GetFieldByName("prediction")) &&
+              !cyxwiz::IsModelOutputField(*with_answers->schema()->GetFieldByName("x")),
+          "the prediction column carries the mark, the feature does not");
+
+    std::vector<std::string> resolved;
+    Check(cyxwiz::ResolveFeatureColumns(with_answers, {}, "label", "test", resolved).ok() &&
+              resolved == std::vector<std::string>{"x"},
+          "an empty feature list leaves the marked column out");
+
+    const auto logistic = [&](const std::shared_ptr<arrow::Table>& input, const std::string& features,
+                              const fs::path& model_path) {
+        cyxwiz::LogisticRegressionOperator op;
+        std::string configure_error;
+        Check(op.Configure({{"target_col", "label"}, {"feature_cols", features}, {"prediction_col", "second"},
+                            {"model_path", model_path.string()}},
+                           configure_error),
+              "Logistic configures: " + configure_error);
+        auto result = op.Apply(input);
+        Check(result.ok(), "Logistic applies: " + result.status().ToString());
+        return *result;
+    };
+    const auto after_first = logistic(with_answers, "", dir / "chain_after.cyxclassic.json");
+    const auto alone = logistic(NumericLabelTable(), "", dir / "chain_alone.cyxclassic.json");
+    Check(ReadJson(dir / "chain_after.cyxclassic.json")["model"]["feature_names"] == nlohmann::json::array({"x"}),
+          "the second model's features leave out the first one's prediction");
+    Check(ReadJson(dir / "chain_after.cyxclassic.json")["model"]["parameters"] ==
+                  ReadJson(dir / "chain_alone.cyxclassic.json")["model"]["parameters"] &&
+              after_first->GetColumnByName("second")->Equals(*alone->GetColumnByName("second")),
+          "the second model's fit is the fit on the original feature");
+    logistic(with_answers, "x,prediction", dir / "chain_named.cyxclassic.json");
+    Check(ReadJson(dir / "chain_named.cyxclassic.json")["model"]["feature_names"] ==
+              nlohmann::json::array({"x", "prediction"}),
+          "a named model-output column is taken");
+
+    // The mark lost: the same column read as a plain number column.
+    const int at = with_answers->schema()->GetFieldIndex("prediction");
+    auto stripped = with_answers->SetColumn(at, arrow::field("prediction", arrow::float64()), with_answers->column(at));
+    Check(stripped.ok(), "strip the mark: " + stripped.status().ToString());
+    Check(cyxwiz::ResolveFeatureColumns(*stripped, {}, "label", "test", resolved).ok() &&
+              resolved == std::vector<std::string>{"x", "prediction"},
+          "a column without the mark is a plain number column");
+}
+
+// Every classic model node marks every column it adds (TOFIX274 274.2a).
+void CheckEveryModelMarksItsColumns(const fs::path& dir) {
+    const auto marks = [](const std::string& name, cyxwiz::IPipelineOperator& op,
+                          const std::map<std::string, std::string>& params, const std::shared_ptr<arrow::Table>& input) {
+        std::string error;
+        Check(op.Configure(params, error), name + " configures: " + error);
+        auto result = op.Apply(input);
+        Check(result.ok(), name + " applies: " + result.status().ToString());
+        int added = 0;
+        for (const auto& field : (*result)->schema()->fields()) {
+            if (input->schema()->GetFieldIndex(field->name()) >= 0) {
+                Check(!cyxwiz::IsModelOutputField(*field), name + " leaves the input column '" + field->name() + "' unmarked");
+                continue;
+            }
+            ++added;
+            Check(cyxwiz::IsModelOutputField(*field), name + " marks the column it adds, '" + field->name() + "'");
+        }
+        Check(added > 0, name + " adds a column");
+    };
+    const auto text = TextLabelTable();
+    const auto numbers = NumericLabelTable();
+    const fs::path nb_path = dir / "marks_nb.cyxclassic.json";
+    const fs::path tree_path = dir / "marks_tree.json";
+    const fs::path linear_path = dir / "marks_linear.json";
+    {
+        cyxwiz::NaiveBayesClassifierOperator op;
+        marks("Naive Bayes", op, {{"target_col", "animal"}, {"probability_columns", "true"}, {"model_path", nb_path.string()}},
+              text);
+    }
+    {
+        cyxwiz::KNNClassifierOperator op;
+        marks("KNN", op, {{"target_col", "animal"}, {"n_neighbors", "3"}}, text);
+    }
+    {
+        cyxwiz::LogisticRegressionOperator op;
+        marks("Logistic Regression", op, {{"target_col", "animal"}}, text);
+    }
+    {
+        cyxwiz::SVMClassifierOperator op;
+        marks("SVM classifier", op,
+              {{"target_col", "animal"}, {"kernel", "linear"}, {"probability_columns", "true"}, {"random_state", "3"}},
+              text);
+    }
+    {
+        cyxwiz::SVMRegressorOperator op;
+        marks("SVM regressor", op, {{"target_col", "label"}, {"kernel", "linear"}}, numbers);
+    }
+    {
+        cyxwiz::DecisionTreeClassifierOperator op;
+        marks("Decision Tree", op, {{"target_col", "animal"}, {"model_path", tree_path.string()}}, text);
+    }
+    {
+        cyxwiz::RandomForestClassifierOperator op;
+        marks("Random Forest", op, {{"target_col", "animal"}, {"n_estimators", "5"}}, text);
+    }
+    {
+        cyxwiz::GradientBoostingClassifierOperator op;
+        marks("Gradient Boosting", op, {{"target_col", "animal"}, {"n_estimators", "5"}}, text);
+    }
+    {
+        cyxwiz::LinearRegressionOperator op;
+        marks("Linear Regression", op,
+              {{"target_col", "label"}, {"feature_cols", "x"}, {"model_path", linear_path.string()}}, numbers);
+    }
+    {
+        cyxwiz::PolynomialRegressionOperator op;
+        marks("Polynomial Regression", op, {{"target_col", "label"}, {"feature_col", "x"}, {"degree", "2"}}, numbers);
+    }
+    {
+        cyxwiz::CoxModelOperator op;
+        marks("Cox Model", op, {{"target_col", "duration"}, {"event_column", "event"}}, TimeToEventTable(false));
+    }
+    {
+        cyxwiz::ClassicModelPredictorOperator op;
+        marks("Classic Model Predictor", op, {{"model_path", nb_path.string()}, {"probability_columns", "true"}},
+              ScoringTable(text, "animal"));
+    }
+    {
+        cyxwiz::TreeModelPredictorOperator op;
+        marks("Tree Model Predictor", op, {{"model_path", tree_path.string()}}, ScoringTable(text, "animal"));
+    }
+    {
+        cyxwiz::RegressionModelPredictorOperator op;
+        marks("Regression Model Predictor", op, {{"model_path", linear_path.string()}}, ScoringTable(numbers, "label"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -680,6 +830,8 @@ int main() {
     CheckRefusals();
     CheckCoxModel(dir);
     CheckCoxNotConverged();
+    CheckModelOutputsAreNotFeatures(dir);
+    CheckEveryModelMarksItsColumns(dir);
     fs::remove_all(dir);
     std::cout << "classic ML operator tests passed\n";
     return 0;

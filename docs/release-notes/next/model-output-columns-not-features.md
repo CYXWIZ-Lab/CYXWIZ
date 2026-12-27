@@ -1,0 +1,5 @@
+kind: changed
+area: training
+page: concepts/data-pipeline.md
+
+**A model step no longer reads another model's answers as features unless you name them.** Every classic model node (the trees, Naive Bayes, KNN, Logistic Regression, the SVM classifier and regressor, Linear and Polynomial Regression, the Cox Model and the model predictors) marks the columns it adds: the prediction, the class probabilities, the residual, the risk. A step whose **Feature columns** (or **Columns**) is empty now leaves those columns out, as it leaves out the target: the classic models, the clustering nodes, t-SNE, UMAP, the scalers, the Quantile, Power and Log transforms and the Outlier Detector. Before, a second model after a first one with an empty feature list learned from the first one's prediction column. A column you name is read, marked or not. A step that rebuilds the table (an SQL query, or a step that makes new fields) can drop the mark; the column then counts as a plain number column. PCA, Truncated SVD, Whitening, Linear Solve, Linear Projection, Fill Missing and training pick their columns with their own rule and still read marked columns.
