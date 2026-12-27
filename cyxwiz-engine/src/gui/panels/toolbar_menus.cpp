@@ -991,10 +991,8 @@ void ToolbarPanel::BuildActionHandlers() {
     h["help.api_reference"] = [](const std::string&) { ui::OpenUrl(kApiUrl); };
     h["help.whats_new"] = [](const std::string&) { ui::OpenUrl(kReleaseNotesUrl); };
     h["help.known_issues"] = [](const std::string&) {
-        const std::string& path = KnownIssuesPath();
-        if (path.empty()) return;
-        // No program opens .md files on some machines: then show the file.
-        if (!ui::OpenUrl(path)) ui::ShowInFileManager(path);
+        // No program opens .md files on some machines: then the file is shown.
+        if (const std::string& path = KnownIssuesPath(); !path.empty()) ui::OpenFile(path);
     };
     h["help.open_logs"] = [](const std::string&) {
         const auto log = core::EngineLogPath();
