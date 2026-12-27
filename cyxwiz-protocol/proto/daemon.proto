@@ -281,6 +281,11 @@ message GetConfigResponse {
     string log_level = 8;
     string region = 9;
     bool training_enabled = 10;
+    string cyxwiz_server = 11;   // empty: the two addresses of its services count
+    string server_ca_file = 12;
+    string auth_api_url = 13;
+    int32 http_api_port = 14;
+    bool restart_required = 15;  // some of this counts from the node's next start
 }
 
 // The daemon saves these to its settings file. Jobs and the log follow at once;
@@ -294,6 +299,10 @@ message SetConfigRequest {
     // Unset: kept as it is (a client from before these settings)
     optional string region = 9;
     optional bool training_enabled = 10;
+    optional string cyxwiz_server = 11;
+    optional string server_ca_file = 12;
+    optional string auth_api_url = 13;
+    optional int32 http_api_port = 14;
 }
 
 message SetConfigResponse {

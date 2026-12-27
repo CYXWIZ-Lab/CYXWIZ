@@ -2,6 +2,8 @@
 #include "cli/node_commands.h"
 #include "core/user_folders.h"
 
+#include <spdlog/spdlog.h>
+
 #include <atomic>
 #include <csignal>
 #include <iostream>
@@ -92,6 +94,7 @@ int main(int argc, char** argv) {
     interrupt.sa_handler = OnInterrupt;
     sigaction(SIGINT, &interrupt, nullptr);
 #endif
+    spdlog::set_level(spdlog::level::off);  // it says what it has to say itself
     const auto start_with_computer = cyxwiz::servernode::core::StartOfThisSystem();
     int result = cyxwiz::servernode::cli::Run(arguments, {std::cout, std::cerr, Ask, [] { return g_interrupted.load(); },
                                                           start_with_computer.get(), cyxwiz::core::ExecutableDirectory()});

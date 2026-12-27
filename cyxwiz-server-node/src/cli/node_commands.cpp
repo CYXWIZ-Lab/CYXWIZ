@@ -1,17 +1,14 @@
 #include "cli/node_commands.h"
 
-#include "core/config_manager.h"
 #include "core/node_status.h"
 #include "core/node_words.h"
 #include "core/path_text.h"
+#include "core/start_by_hand.h"
 #include "ipc/job_messages.h"
-#include "node_data_dir.h"
 
 #include <google/protobuf/util/json_util.h>
 #include <grpcpp/grpcpp.h>
 #include <nlohmann/json.hpp>
-#include <spdlog/sinks/ostream_sink.h>
-#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <atomic>
@@ -571,7 +568,7 @@ public:
                 // One that is right stays, whatever folder this is typed in
                 const bool keep = !running && !before.program.empty() && core::WhatIsMissing(before).empty();
                 const auto start = keep ? before : running ? HowItRuns(*running, more) : HowItWouldRun();
-                const auto log = running ? std::filesystem::path() : LogOf(start);
+                const auto log = running ? std::filesystem::path() : core::LogOf(start);
                 entry.On(start);
                 if (!running) {
                     if (!options_.json) out_ << "The node starts...\n" << std::flush;
@@ -661,34 +658,13 @@ private:
         return start;
     }
 
-    // As cyxwiz-server-daemon, typed here, finds its settings
     core::NodeStart HowItWouldRun() const {
-        namespace fs = std::filesystem;
-        const auto program = terminal_.programs / core::kNodeProgram;
-        if (!fs::exists(program)) throw Refused{"The node's program is not there: " + cyxwiz::PathText(program)};
-        const fs::path settings = core::ConfigManager::FindConfigFile();
-        if (!fs::exists(settings)) {
+        const auto start = core::HowItWouldRun(terminal_.programs);
+        if (core::SettingsFile(start).empty()) {
             throw Refused{"The node has no settings file yet. Start it once by hand, or type this in the folder of its "
                           "server_config.yaml."};
         }
-        return {program, fs::current_path(),
-                {"--config=" + cyxwiz::PathText(fs::absolute(settings).lexically_normal())}, core::StartEnvironment()};
-    }
-
-    // Refuses a settings file that the node could not read
-    static std::filesystem::path LogOf(const core::NodeStart& start) {
-        const auto settings = core::SettingsFile(start).string();
-        std::ostringstream said;
-        const auto log = std::make_shared<spdlog::logger>("settings", std::make_shared<spdlog::sinks::ostream_sink_st>(said));
-        log->set_level(spdlog::level::err);
-        log->set_pattern("%v");
-        const auto before = spdlog::default_logger();
-        spdlog::set_default_logger(log);
-        core::NodeConfig config;
-        const bool read = core::ConfigManager().LoadConfig(settings, config);
-        spdlog::set_default_logger(before);
-        if (!read) throw Refused{"The node could not read its settings, " + settings + ":\n" + said.str()};
-        return std::filesystem::absolute(NodeLogFile(config.log_file, settings)).lexically_normal();
+        return start;
     }
 
     void WaitUntilItAnswers(const std::filesystem::path& log) {

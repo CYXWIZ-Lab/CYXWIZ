@@ -92,6 +92,7 @@ set(NODE_COMMAND_SOURCES
     src/core/node_jobs.cpp
     src/core/node_status.cpp
     src/core/node_words.cpp
+    src/core/start_by_hand.cpp
     src/core/start_with_computer.cpp
     src/ipc/job_messages.cpp
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp

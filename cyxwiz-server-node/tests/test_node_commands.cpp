@@ -1,6 +1,7 @@
 // cyxwiz-node: what each command asks the node, what it prints, and the code it
 // ends with, against a node that answers what the case says.
 #include "cli/node_commands.h"
+#include "core/start_by_hand.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <grpcpp/grpcpp.h>
@@ -804,4 +805,53 @@ TEST_CASE("service is for this machine, and for a node that can say how it was s
     Has(older.err, "older than this command");
     CHECK(Ran(&node, {"service"}).code == cli::kRefused);  // a system without such a place
     CHECK(entry.written + entry.removed + entry.started == 0);
+}
+
+namespace {
+
+// Why the node was not started; empty: it was
+std::string NotStarted(const TypedIn& folder, Entry& entry) {
+    try {
+        core::StartInBackground(folder.path / "bin", &entry);
+        return {};
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+}
+
+}  // namespace
+
+TEST_CASE("The window starts the node as its entry does, or for this time", "[service]") {
+    TypedIn folder;
+    Entry entry;
+    const auto program = folder.path / "bin" / core::kNodeProgram;
+    // A program that ends at once
+#ifdef _WIN32
+    fs::copy_file(fs::path(std::getenv("SystemRoot")) / "System32" / "where.exe", program, fs::copy_options::overwrite_existing);
+#else
+    fs::copy_file("/bin/false", program, fs::copy_options::overwrite_existing);
+#endif
+    // Without a settings file too: the node writes one of its own
+    CHECK(NotStarted(folder, entry).find("ended as soon as it started. Its log says why: ") != std::string::npos);
+    CHECK(entry.started == 0);
+
+    // An entry that has a problem starts nothing
+    folder.Settings("logging:\n  file: logs/node.log\n");
+    const auto start = core::HowItWouldRun(folder.path / "bin");
+    CHECK(core::SettingsFile(start) == folder.path / "server_config.yaml");
+    entry.entry = {When::AtSignIn, start, "Its folder is not there.", ""};
+    CHECK_FALSE(NotStarted(folder, entry).empty());
+    CHECK(entry.started == 0);
+
+    entry.entry.problem.clear();
+    CHECK(core::StartInBackground(folder.path / "bin", &entry) == folder.path / "logs" / "node.log");
+    CHECK(entry.started == 1);
+    CHECK(entry.written == 0);
+
+    folder.Settings("logging: [\n");
+    CHECK(NotStarted(folder, entry).find("could not read its settings") != std::string::npos);
+    CHECK(entry.started == 1);
+    fs::remove(program);
+    entry.entry = {};
+    CHECK(NotStarted(folder, entry).find("The node's program is not there: ") == 0);
 }

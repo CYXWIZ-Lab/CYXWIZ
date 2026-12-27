@@ -2,6 +2,8 @@
 #include "ipc/daemon_service.h"
 #include "core/grpc_listen.h"
 #include "auth/account_service.h"
+#include "common/server_address_view.h"
+#include "common/server_ca_view.h"
 #include "core/node_devices.h"
 #include "core/node_jobs.h"
 #include "core/node_memory.h"
@@ -35,6 +37,7 @@
 #include <chrono>
 #include <ctime>
 #include <thread>
+#include <tuple>
 #include <functional>
 
 namespace cyxwiz::servernode::ipc {
@@ -361,6 +364,19 @@ grpc::Status DaemonServiceImpl::StreamJobUpdates(
 // Configuration
 // ============================================================================
 
+namespace {
+
+// These are the ones the daemon started with; the others count at once
+bool CountsFromTheNextStart(const core::NodeConfig& saved) {
+    const auto& running = core::BackendManager::Instance().GetConfig();
+    const auto started = [](const core::NodeConfig& c) {
+        return std::tie(c.node_name, c.region, c.cyxwiz_server, c.server_ca_file, c.central_server, c.auth_api_url, c.http_api_port);
+    };
+    return started(running) != started(saved);
+}
+
+}  // namespace
+
 grpc::Status DaemonServiceImpl::GetConfig(
     grpc::ServerContext* /*context*/,
     const GetConfigRequest* /*request*/,
@@ -377,6 +393,11 @@ grpc::Status DaemonServiceImpl::GetConfig(
     response->set_region(cfg.region);
     response->set_training_enabled(cfg.training_enabled);
     response->set_log_level(cfg.log_level);
+    response->set_cyxwiz_server(cfg.cyxwiz_server);
+    response->set_server_ca_file(cfg.server_ca_file);
+    response->set_auth_api_url(cfg.auth_api_url);
+    response->set_http_api_port(cfg.http_api_port);
+    response->set_restart_required(CountsFromTheNextStart(cfg));
 
     return grpc::Status::OK;
 }
@@ -404,6 +425,27 @@ grpc::Status DaemonServiceImpl::SetConfig(
         return grpc::Status::OK;
     }
 
+    // With a server or a CA that cannot be, the node would start again without a way to its server
+    if (!request->cyxwiz_server().empty()) {
+        using namespace cyxwiz::protocol;
+        const auto problem = DescribeServerAddress(request->cyxwiz_server(), ServiceSet::NodeServices).problem;
+        if (!problem.empty()) {
+            response->set_error_message(problem);
+            return grpc::Status::OK;
+        }
+    }
+    if (!request->server_ca_file().empty()) {
+        std::string problem;
+        if (cyxwiz::protocol::CertificateFingerprint(request->server_ca_file(), &problem).empty()) {
+            response->set_error_message("The certificate authority cannot be used: " + problem);
+            return grpc::Status::OK;
+        }
+    }
+    if (request->has_http_api_port() && (request->http_api_port() < 1 || request->http_api_port() > 65535)) {
+        response->set_error_message("A port is a number from 1 to 65535");
+        return grpc::Status::OK;
+    }
+
     const bool saved = config_->Update([&](core::NodeConfig& cfg) {
         cfg.node_name = request->node_name();
         if (request->has_region()) cfg.region = request->region();
@@ -411,6 +453,10 @@ grpc::Status DaemonServiceImpl::SetConfig(
         if (request->has_training_enabled()) cfg.training_enabled = request->training_enabled();
         cfg.max_concurrent_jobs = request->max_concurrent_jobs();
         cfg.log_level = request->log_level();
+        if (request->has_cyxwiz_server()) cfg.cyxwiz_server = request->cyxwiz_server();
+        if (request->has_server_ca_file()) cfg.server_ca_file = request->server_ca_file();
+        if (request->has_auth_api_url()) cfg.auth_api_url = request->auth_api_url();
+        if (request->has_http_api_port()) cfg.http_api_port = request->http_api_port();
     });
     if (!saved) {
         response->set_success(false);
@@ -421,11 +467,8 @@ grpc::Status DaemonServiceImpl::SetConfig(
     core::SetNodeLogLevel(saved_config.log_level);
     SetJobLimits(saved_config.training_enabled, saved_config.max_concurrent_jobs);
 
-    // The name, the region and the server are the ones the daemon started with
-    const auto& running = core::BackendManager::Instance().GetConfig();
     response->set_success(true);
-    response->set_restart_required(running.node_name != saved_config.node_name || running.region != saved_config.region ||
-                                   running.central_server != saved_config.central_server);
+    response->set_restart_required(CountsFromTheNextStart(saved_config));
 
     return grpc::Status::OK;
 }

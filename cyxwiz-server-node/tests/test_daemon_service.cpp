@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/config_manager.h"
 #include "core/lent_devices.h"
 #include "core/node_jobs.h"
 #include "core/node_memory.h"
@@ -79,14 +80,15 @@ struct Daemon {
     ipc::DaemonClient client;
     std::unique_ptr<cyxwiz::daemon::DaemonService::Stub> calls;  // what only the commands ask
 
-    explicit Daemon(const std::string& central = "127.0.0.1:1", core::NodeMemoryFile& remembers = Nothing())
+    explicit Daemon(const std::string& central = "127.0.0.1:1", core::NodeMemoryFile& remembers = Nothing(),
+                    core::ConfigManager* settings = nullptr)
         : memory(remembers), server(central, "node"), service("node", [this](const std::string& id) {
               const auto job = core::JobsOfThisNode().Find(id);
               if (!job || core::HasEnded(job->phase)) return false;
               stopped.push_back(id);
               core::JobsOfThisNode().RunEnded(id, JobPhase::Stopped, "CANCELLED", "It was stopped on this node.");
               return true;
-          }, [this](bool) { return reserved_until; }, nullptr, &server, remembers, nullptr, nullptr) {
+          }, [this](bool) { return reserved_until; }, nullptr, &server, remembers, nullptr, settings) {
         memory.Load(central);
         server.RememberIn(memory);
         service.SetEndDaemon([this](bool start_again) { ++(start_again ? again : ended); });
@@ -854,4 +856,69 @@ TEST_CASE("The window ends the node, or starts it again", "[daemon_service]") {
     const auto start = std::chrono::steady_clock::now();
     daemon.service.Stop();
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(4));
+}
+
+TEST_CASE("The window changes the node's settings through the node", "[daemon_service][settings]") {
+    TempDir dir;
+    std::filesystem::create_directories(dir.path);
+    const auto file = (dir.path / "server_config.yaml").string();
+    std::ofstream(file) << "network:\n  p2p_address: 127.0.0.1:1234\n";
+    core::ConfigManager settings;
+    REQUIRE(settings.Load(file));
+    Daemon daemon("127.0.0.1:1", Daemon::Nothing(), &settings);
+    const auto now = [&] {
+        grpc::ClientContext context;
+        cyxwiz::daemon::GetConfigResponse config;
+        REQUIRE(daemon.calls->GetConfig(&context, {}, &config).ok());
+        return config;
+    };
+    const auto saved = [&] {
+        core::NodeConfig config;
+        REQUIRE(core::ConfigManager::LoadConfig(file, config));
+        return config;
+    };
+    cyxwiz::daemon::SetConfigRequest request;
+    request.set_node_name(now().node_name());
+    request.set_central_server_address(now().central_server_address());
+    request.set_max_concurrent_jobs(3);
+    request.set_log_level("info");
+    const auto change = [&] {
+        grpc::ClientContext context;
+        cyxwiz::daemon::SetConfigResponse response;
+        REQUIRE(daemon.calls->SetConfig(&context, request, &response).ok());
+        CHECK(response.success() == response.error_message().empty());
+        return response;
+    };
+    CHECK_FALSE(now().restart_required());
+    CHECK(change().success());
+    CHECK_FALSE(now().restart_required());  // the number of jobs counts at once
+    CHECK(saved().max_concurrent_jobs == 3);
+    CHECK(saved().p2p_address == "127.0.0.1:1234");  // what the window does not show stays
+
+    // A server that cannot be never gets into the file
+    request.set_cyxwiz_server("10.0.0.1:8000");
+    CHECK(change().error_message().find("can't be used") != std::string::npos);
+    request.set_cyxwiz_server("https://cloud.example.com");
+    request.set_server_ca_file((dir.path / "no.crt").string());
+    CHECK(change().error_message().find("The certificate authority cannot be used: ") == 0);
+    std::ofstream(dir.path / "no.crt") << "no certificate";
+    CHECK(change().error_message().find("holds no PEM certificate") != std::string::npos);
+    request.clear_server_ca_file();
+    request.set_http_api_port(70000);
+    CHECK(change().error_message() == "A port is a number from 1 to 65535");
+    CHECK(saved().cyxwiz_server.empty());
+
+    request.set_http_api_port(8181);
+    CHECK(change().restart_required());
+    CHECK(saved().cyxwiz_server == "https://cloud.example.com");
+    CHECK(now().cyxwiz_server() == "https://cloud.example.com");
+    CHECK(now().http_api_port() == 8181);
+    CHECK(now().restart_required());  // also for a window that opens later
+
+    // A program from before these settings leaves them as they are
+    request.clear_cyxwiz_server();
+    request.clear_http_api_port();
+    CHECK(change().success());
+    CHECK(saved().cyxwiz_server == "https://cloud.example.com");
+    CHECK(saved().http_api_port == 8181);
 }

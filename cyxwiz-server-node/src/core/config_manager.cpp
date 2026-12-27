@@ -100,9 +100,17 @@ bool ConfigManager::Update(const std::function<void(NodeConfig&)>& change) {
     return true;
 }
 
-bool ConfigManager::LoadConfig(const std::string& path, NodeConfig& config) { return Read(path, config, true); }
+bool ConfigManager::LoadConfig(const std::string& path, NodeConfig& config, std::string* why) {
+    return Read(path, config, true, why);
+}
 
-bool ConfigManager::Read(const std::string& path, NodeConfig& config, bool first_read) {
+bool ConfigManager::Read(const std::string& path, NodeConfig& config, bool first_read, std::string* why) {
+    const auto unreadable = [&](const char* what, const std::exception& e) {
+        if (why) *why = e.what();
+        else spdlog::error("{}: {}", what, e.what());
+        config = GetDefaultConfig();
+        return false;
+    };
     try {
         if (!std::filesystem::exists(path)) {
             spdlog::warn("Config file not found: {}, using defaults", path);
@@ -146,13 +154,9 @@ bool ConfigManager::Read(const std::string& path, NodeConfig& config, bool first
         return true;
 
     } catch (const YAML::Exception& e) {
-        spdlog::error("Failed to parse config file: {}", e.what());
-        config = GetDefaultConfig();
-        return false;
+        return unreadable("Failed to parse config file", e);
     } catch (const std::exception& e) {
-        spdlog::error("Failed to load config: {}", e.what());
-        config = GetDefaultConfig();
-        return false;
+        return unreadable("Failed to load config", e);
     }
 }
 
