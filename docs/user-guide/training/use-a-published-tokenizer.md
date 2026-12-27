@@ -19,6 +19,9 @@ A language model only understands its own token ids. The Engine reads the
 tokenizer that comes with a published model and gives the same ids, so you can
 prepare text for that model without another tool.
 
+To use the whole model, [import it](import-a-published-language-model.md): the
+package gets its tokenizer by itself.
+
 ## Before you start
 
 Download these two files of the model into one folder:

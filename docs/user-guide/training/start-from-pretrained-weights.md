@@ -161,6 +161,10 @@ settings need:
 | Norms | `norm1.gamma`, `norm2.gamma`, and with layer norm `norm1.beta`, `norm2.beta` |
 | Feed-forward | `linear1.weights`, `linear2.weights`, and gated also `ffn_gate.weights`; their biases end in `.bias` |
 
+A layout can also describe the whole network of a family, so that
+[a published language model is imported](import-a-published-language-model.md#add-another-family)
+without placing nodes.
+
 ## Read the summary and the match report
 
 Once the graph compiles without errors, **What the file gives this graph**

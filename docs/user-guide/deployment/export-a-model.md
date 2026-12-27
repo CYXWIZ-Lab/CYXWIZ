@@ -122,6 +122,9 @@ checkpoints with **Train > Test > Load Checkpoint for Testing**. A
 weights-only file has no graph, so **Open its graph** stays off and says
 why. To start a graph from a weights file instead, see
 [Start from pretrained weights](../training/start-from-pretrained-weights.md).
+The `.safetensors` file of a published language model, with its settings and
+tokenizer beside it, is
+[imported](../training/import-a-published-language-model.md) instead.
 
 ## Convert between a file and a folder
 

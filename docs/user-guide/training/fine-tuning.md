@@ -51,6 +51,7 @@ Double-click the **Data Loader**, open the **Checkpoints** tab and set
 | A PyTorch file (`.pth`, `.pt`) or a `.safetensors` file | **A weights file**. Layers are matched by name and shape; a layer that does not fit starts fresh |
 | A model you trained in the Engine | **A checkpoint of an earlier run**. The graph must be exactly the same model |
 | ResNet-18, MobileNetV2 or MobileNetV3 Small from torchvision | Its graph in the **Patterns** panel, then **A weights file** |
+| A published language model (its folder, with `config.json`) | **File > Open Model File...**, then [import it](import-a-published-language-model.md) and **Open its graph** |
 | Your own PyTorch image network | `scripts/examples/torch_to_cyxgraph.py` writes its graph; it names any layer it cannot convert |
 | Word vectors in a text file | The **Embedding** node's **Pretrained Weights** |
 
@@ -85,8 +86,9 @@ does this with ResNet-18 on 25,000 cat and dog photos (GeForce GTX 1050 Ti):
 
 ## Fine-tune a language model
 
-A language model you trained in the Engine can be fine-tuned on prompts and
-answers. [Fine-tune a language model](fine-tune-language-models.md) has the
+A language model you trained in the Engine, or a
+[published one you imported](import-a-published-language-model.md), can be
+fine-tuned on prompts and answers. [Fine-tune a language model](fine-tune-language-models.md) has the
 steps; these points decide whether it works:
 
 - **The same vocabulary.** With another one, every word gets another number
@@ -133,9 +135,9 @@ knew before.
 
 ## Limits
 
-- A downloaded language model has no import window yet. You build its network
-  from nodes, load its [published weights](start-from-pretrained-weights.md)
-  and point the **Text Tokenizer** at [its tokenizer](use-a-published-tokenizer.md).
+- Not every published language model can be imported;
+  [Import a published language model](import-a-published-language-model.md#models-the-engine-can-build)
+  says which.
 - LoRA and other adapters are not supported.
 - An **Embedding** that starts from a weights file or a checkpoint cannot be
   frozen. **Freeze Loaded Weights** applies to the node's own **Pretrained
@@ -143,6 +145,7 @@ knew before.
 
 ## Related
 
+- [Import a published language model](import-a-published-language-model.md)
 - [Start from pretrained weights](start-from-pretrained-weights.md)
 - [Freeze layers while fine-tuning](freeze-layers.md)
 - [Use a published model's tokenizer](use-a-published-tokenizer.md)

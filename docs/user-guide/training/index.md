@@ -78,6 +78,8 @@ Set up how the model learns:
   train, memory and common problems.
 - [Start from pretrained weights](start-from-pretrained-weights.md):
   PyTorch and safetensors weight files.
+- [Import a published language model](import-a-published-language-model.md):
+  one `.cyxmodel` from a downloaded model, to chat with or fine-tune.
 - [Use a published model's tokenizer](use-a-published-tokenizer.md): the
   same token ids as the downloaded model.
 

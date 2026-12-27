@@ -578,6 +578,7 @@ set(ENGINE_SOURCES
     src/core/test_results_export.cpp
     src/core/model_export_presentation.cpp
     src/core/model_open_presentation.cpp
+    src/core/published_model_import.cpp
     src/core/properties_presentation.cpp
     src/core/layer_inside_presentation.cpp
     src/core/audio_input_presentation.cpp  # the audio Data Input, feature nodes and Normalize in words (TOFIX251 251.7)

@@ -24,6 +24,8 @@ std::vector<weight_match::LayerSlot> WeightSlots(IExecutableModel& model,
 using ModuleParameterShapes = std::map<size_t, std::vector<std::pair<std::string, std::vector<size_t>>>>;
 std::vector<weight_match::LayerSlot> WeightSlots(const ModuleParameterShapes& parameters,
                                                  const std::vector<BuiltModuleProvenance>& provenance);
+struct ModelLayers;
+ModuleParameterShapes ParameterShapes(const ModelLayers& layers);
 
 // Reads the file, matches it to the model and sets the weights of the layers
 // that matched. False with the reason when the file cannot be read or no

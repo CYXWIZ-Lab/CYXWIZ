@@ -77,6 +77,13 @@ void LanguageModelLoadDialog::Open(LanguageModelLoadRequest::Source source) {
     RefreshGraphs();
 }
 
+void LanguageModelLoadDialog::OpenPackage(const std::string& path) {
+    if (load_) return;  // one load at a time; it is on screen
+    Open(LanguageModelLoadRequest::Source::Package);
+    package_path_ = path;
+    Start();
+}
+
 void LanguageModelLoadDialog::RefreshGraphs() {
     namespace fs = std::filesystem;
     const fs::path previous = graph_index_ >= 0 && graph_index_ < static_cast<int>(graphs_.size())

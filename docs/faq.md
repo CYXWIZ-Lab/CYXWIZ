@@ -160,6 +160,13 @@ builds with ONNX support. See [Model formats](concepts/model-formats.md).
 Yes, from PyTorch and Safetensors weight files. See
 [Start from pretrained weights](user-guide/training/start-from-pretrained-weights.md).
 
+### Can I use a language model I downloaded?
+
+Yes, a Llama style one with its weights in one `.safetensors` file. **File >
+Open Model File...** makes one `.cyxmodel` of its files, to chat with or
+fine-tune. See
+[Import a published language model](user-guide/training/import-a-published-language-model.md).
+
 ## Plugins and extensions
 
 ### Can I add my own nodes?

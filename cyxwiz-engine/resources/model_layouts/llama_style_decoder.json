@@ -20,6 +20,7 @@
     {"node": "Data Loader", "name": "Batches", "settings": {
       "batch_size": "1",
       "create_causal_lm_targets": "true",
+      "initialize_from_weights_file": {"config": "import.weights", "default": ""},
       "generation_preview_mode": {"config": "import.chat_format", "default": "continuation", "values": {"chatml": "chat", "llama3": "chat", "none": "continuation"}},
       "generation_preview_template": {"config": "import.chat_format", "default": "role_lines", "values": {"chatml": "chatml", "llama3": "llama3", "none": "role_lines"}},
       "generation_preview_system_prompt": {"config": "import.system_prompt", "default": ""},

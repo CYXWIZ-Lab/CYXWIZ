@@ -1,5 +1,6 @@
 #include "weight_start.h"
 
+#include "model_memory_estimate.h"
 #include "weight_file.h"
 
 #include <cyxwiz/sequential.h>
@@ -70,6 +71,15 @@ std::vector<weight_match::LayerSlot> WeightSlots(const ModuleParameterShapes& pa
         slots.push_back(std::move(slot));
     }
     return slots;
+}
+
+ModuleParameterShapes ParameterShapes(const ModelLayers& layers) {
+    ModuleParameterShapes shapes;
+    for (const CutState& tensor : layers.state) {  // "layer<module>.<name>"
+        const size_t dot = tensor.name.find('.');
+        shapes[std::stoul(tensor.name.substr(5, dot - 5))].emplace_back(tensor.name.substr(dot + 1), *tensor.shape);
+    }
+    return shapes;
 }
 
 bool StartFromWeightsFile(const std::filesystem::path& path, IExecutableModel& model,

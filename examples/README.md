@@ -13,6 +13,7 @@ This directory contains public sample inputs and integration examples. Examples 
 - `cyxgraph/noise_removal/` — a [small noise removal model](cyxgraph/noise_removal/README.md): train it on spoken digits under made-up noises, then clean a recording it never heard.
 - `cyxgraph/speaker_verification/` — [tell people apart by voice](cyxgraph/speaker_verification/README.md): train on Mini LibriSpeech (a script downloads it), then compare two recordings.
 - `data/` — small redistributable input samples used by examples and the Engine build.
+- `pretrained_lm/` — [a published language model](pretrained_lm/README.md): import a small chat model, chat with it, and compare its replies.
 - `python/` and `python_tests/` — Python API examples and parity checks.
 - `server-node/` — a server node settings file and a small graph for a first remote training job.
 - `plugins/` — plugin host examples.

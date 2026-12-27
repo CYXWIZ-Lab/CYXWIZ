@@ -111,6 +111,7 @@ To write your own nodes in Python or C++, see
 | [Train a model and watch it](../user-guide/training/train-and-watch.md) | Train, pause, resume and stop; what the Training Dashboard shows while it runs |
 | [Checkpoints and early stopping](../user-guide/training/checkpoints-and-early-stopping.md) | Where checkpoints go, best and last, early stopping, resume |
 | [How fine-tuning works](../user-guide/training/fine-tuning.md) | What a run can start from, how much to train, memory, common problems |
+| [Import a published language model](../user-guide/training/import-a-published-language-model.md) | A downloaded language model as one `.cyxmodel`, to chat with or fine-tune; which models work |
 | [Use a published model's tokenizer](../user-guide/training/use-a-published-tokenizer.md) | A downloaded language model's `tokenizer.json` in the Text Tokenizer, special tokens, Python |
 | [Losses and optimizers](../user-guide/training/losses-and-optimizers.md) | The loss and optimizer nodes, Optimizer Settings, class imbalance |
 | [Normalize from the training rows](../user-guide/training/normalize-from-the-training-rows.md) | Normalize's mean and std measured on the training part at the start of every run, kept with the model; Run Test reuses them |

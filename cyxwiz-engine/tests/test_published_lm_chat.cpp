@@ -7,13 +7,10 @@
 #include "core/graph_document.h"
 #include "core/language_model_chat.h"
 #include "core/language_model_loader.h"
-#include "core/model_builder.h"
-#include "core/model_exporter.h"
-#include "core/model_graph_compile.h"
+#include "core/model_importer.h"
 #include "core/model_layout.h"
 #include "core/published_model_folder.h"
-#include "core/training_export_metadata.h"
-#include "core/weight_start.h"
+#include "core/published_model_import.h"
 
 #include <cyxwiz/tokenizer.h>
 #include <nlohmann/json.hpp>
@@ -24,6 +21,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -107,36 +106,20 @@ bool TokenizerOf(const std::string& graph, std::string& config, std::string& voc
 }
 
 // The folder as a .cyxmodel, opened the way the LM Generation panel opens one
-bool OpenAsPackage(const fs::path& folder, const fs::path& package, std::string& graph, cyxwiz::LoadedLanguageModel& loaded) {
-    std::vector<std::string> notes;
-    std::string error;
-    cyxwiz::TrainingConfiguration compiled;
-    if (!Check(GraphOf(folder, graph, notes, error) && notes.empty(), "the folder's graph is made, with nothing to note: " + error) ||
-        !Check(cyxwiz::CompileModelGraph(graph, compiled, error), "it compiles: " + error))
+bool OpenAsPackage(const fs::path& folder, const fs::path& package, size_t context, cyxwiz::LoadedLanguageModel& loaded) {
+    const auto model = cyxwiz::LookAtPublishedModel(folder / "model.safetensors");
+    if (!Check(model.found && model.problem.empty() && model.notes.empty(),
+               "the folder can be imported: " + model.problem + " " + model.remedy))
         return false;
-    auto built = cyxwiz::BuildExecutableFromConfig(compiled);
-    if (!Check(built.ok() && built.model, "the model is built: " + built.error_message)) return false;
-    cyxwiz::weight_match::Report report;
-    const bool started = cyxwiz::StartFromWeightsFile(folder / "model.safetensors", *built.model, built.module_provenance,
-                                                      report, error);
-    if (!Check(started && report.fresh == 0 && report.unused.empty(), "every tensor reaches the model: " + error)) return false;
-
-    auto& sequence = compiled.sequence_batch;
-    if (!TokenizerOf(graph, sequence.tokenizer_config_json, sequence.tokenizer_vocabulary_artifact)) return false;
-    auto options = cyxwiz::TrainingExportMetadata(compiled);
-    options.include_optimizer_state = false;
-    options.include_training_history = false;
-    const auto exported = cyxwiz::ModelExporter().ExportCyxModel(*built.model, nullptr, nullptr, graph, package.string(), options);
-    if (!Check(exported.success, "it is saved as a .cyxmodel: " + exported.error_message)) return false;
-    built = {};
-
-    cyxwiz::LanguageModelLoadRequest request;
-    request.source = cyxwiz::LanguageModelLoadRequest::Source::Package;
-    request.package_path = package.string();
     try {
+        for (const auto& [name, value] : cyxwiz::ImportPublishedModel(model, {context, package}))
+            std::cout << "  " << name << ": " << value << "\n";
+        cyxwiz::LanguageModelLoadRequest request;
+        request.source = cyxwiz::LanguageModelLoadRequest::Source::Package;
+        request.package_path = package.string();
         loaded = cyxwiz::LoadLanguageModel(request, {}, {});
     } catch (const std::exception& reason) {
-        return Check(false, std::string("the .cyxmodel opens: ") + reason.what());
+        return Check(false, std::string("the .cyxmodel is written and opens: ") + reason.what());
     }
     return Check(loaded.settings_from_graph && loaded.warnings.empty(), "with its graph's generation settings");
 }
@@ -149,7 +132,11 @@ void CheckChats(const fs::path& folder, const fs::path& chat_file, const std::st
     cyxwiz::LoadedLanguageModel loaded;
     if (!Check(truth.is_object(), name + ": its chats are there")) return;
     if (fs::exists(folder / "model.safetensors")) {
-        if (!OpenAsPackage(folder, temporary.path / "model.cyxmodel", graph, loaded)) return;
+        std::vector<std::string> notes;
+        std::string error;
+        if (!Check(GraphOf(folder, graph, notes, error), name + ": the folder's graph is made: " + error) ||
+            !OpenAsPackage(folder, temporary.path / "model.cyxmodel", 0, loaded))
+            return;
         Settings saved = ChatSettingsOf(graph);
         saved.context = loaded.settings.context;
         saved.enabled = true;  // the panel's own: whether training makes samples stays in the graph
@@ -273,12 +260,123 @@ void CheckSettings(const fs::path& fixture) {
     Check(!GraphOf(folder.path, graph, notes, error) && error.find("no config.json") != std::string::npos, "a folder without config.json");
 }
 
+// What the Open Model File window asks and starts
+void CheckImport(const fs::path& fixture) {
+    const auto fact = [](const cyxwiz::ModelFacts& facts, const std::string& name) {
+        for (const auto& [key, value] : facts)
+            if (key == name) return value;
+        return std::string("none");
+    };
+    const TemporaryFolder folder;
+    const auto fresh = [&](const std::string& weights = "model.safetensors") {
+        for (const auto& entry : fs::directory_iterator(folder.path)) fs::remove_all(entry.path());
+        for (const char* name : {"config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json"})
+            fs::copy_file(fixture / name, folder.path / name);
+        fs::copy_file(fixture / "model.safetensors", folder.path / weights);
+        return folder.path / weights;
+    };
+    const auto change = [&](const char* key, const Json& value) {
+        Json config = ReadJson(folder.path / "config.json");
+        config[key] = value;
+        Write(folder.path / "config.json", config.dump());
+    };
+    const auto refused = [&](const cyxwiz::PublishedModel& model, const std::string& reason) {
+        const fs::path package = folder.path / "refused.cyxmodel";
+        bool threw = false;
+        try {
+            cyxwiz::ImportPublishedModel(model, {0, package});
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        Check(model.found && (model.problem + model.remedy).find(reason) != std::string::npos && threw && !fs::exists(package),
+              "refused with \"" + reason + "\", nothing written: " + model.problem + " " + model.remedy);
+    };
+
+    auto weights = fresh();
+    const auto model = cyxwiz::LookAtPublishedModel(weights);
+    Check(model.problem.empty() && model.tensors == 20 && model.longest_context == 256 && model.parameters == 11'088 &&
+              model.cache_bytes_per_token == 2 * 2 * 4 * 2 * 4,
+          "the small model's numbers: " + std::to_string(model.tensors) + ", " + std::to_string(model.longest_context) + ", " +
+              std::to_string(model.parameters) + ", " + std::to_string(model.cache_bytes_per_token));
+    Check(fact(model.facts, "Family") == "llama" && fact(model.facts, "Blocks") == "2, 16 wide, 4 heads (2 key/value)" &&
+              fact(model.facts, "Vocabulary") == "448 tokens" && fact(model.facts, "Chat format") == "ChatML, with its own system prompt",
+          "its facts: " + fact(model.facts, "Blocks") + "; " + fact(model.facts, "Chat format"));
+    Check(cyxwiz::ContextChoices(8192) == std::vector<size_t>({1024, 2048, 4096, 8192}) &&
+              cyxwiz::ContextChoices(3000) == std::vector<size_t>({1024, 2048, 3000}) &&
+              cyxwiz::ContextChoices(256) == std::vector<size_t>({256}),
+          "the contexts to choose from");
+
+    // A shorter context, and a package that opens without the folder it came from
+    const TemporaryFolder elsewhere;
+    cyxwiz::LoadedLanguageModel loaded;
+    std::vector<size_t> steps;
+    const fs::path package = elsewhere.path / "new" / "small.cyxmodel";
+    const auto facts = cyxwiz::ImportPublishedModel(model, {64, package}, {},
+        [&](size_t step) { steps.push_back(step); });
+    Check(steps == std::vector<size_t>({0, 1, 2, 3, 4}) && cyxwiz::ImportSteps(model).size() == 5, "it says each step");
+    Check(fact(facts, "Tokenizer") == "420 tokens, 3 special" && fact(facts, "Context") == "64 tokens" &&
+              fact(facts, "Weights") == "20 of 20 tensors used",
+          "the package's facts: " + fact(facts, "Tokenizer") + "; " + fact(facts, "Context") + "; " + fact(facts, "Weights"));
+    std::string graph;
+    cyxwiz::ModelImporter().ProbeFile(package.string(), &graph);
+    Check(NodeSettings(graph, gui::NodeType::DataLoader)["initialize_from_weights_file"].find("model.safetensors") != std::string::npos,
+          "its graph trains from the published weights");
+    for (const auto& entry : fs::directory_iterator(folder.path)) fs::remove_all(entry.path());
+    cyxwiz::LanguageModelLoadRequest request;
+    request.source = cyxwiz::LanguageModelLoadRequest::Source::Package;
+    request.package_path = package.string();
+    try {
+        loaded = cyxwiz::LoadLanguageModel(request, {}, {});
+    } catch (const std::exception& reason) {
+        std::cerr << reason.what() << "\n";
+    }
+    Check(loaded.model != nullptr && loaded.settings.context == 64, "it opens without the published folder, with the chosen context");
+
+    // Cancelled: nothing written
+    weights = fresh();
+    bool cancelled = false;
+    try {
+        cyxwiz::ImportPublishedModel(cyxwiz::LookAtPublishedModel(weights), {0, folder.path / "never.cyxmodel"}, [] { return true; });
+    } catch (const std::runtime_error& reason) {
+        cancelled = std::string(reason.what()).find("cancelled") != std::string::npos;
+    }
+    Check(cancelled && !fs::exists(folder.path / "never.cyxmodel"), "cancelled, nothing written");
+
+    // What cannot be imported, and why
+    fs::remove(folder.path / "tokenizer.json");
+    const auto waiting = cyxwiz::LookAtPublishedModel(weights);
+    refused(waiting, "tokenizer.json is missing");
+    Check(waiting.missing == folder.path / "tokenizer.json" && fact(waiting.facts, "Blocks") != "none", "it says which file it waits for");
+    weights = fresh();
+    refused(cyxwiz::LookAtPublishedModel(weights, 11'088 * 4 - 1), "take 43.3 KB in Float32, and a .cyxmodel holds at most 43.3 KB");
+    Check(cyxwiz::LookAtPublishedModel(weights, 11'088 * 4).problem.empty(), "a model that just fits is imported");
+    change("model_type", "mamba");
+    refused(cyxwiz::LookAtPublishedModel(weights), "type mamba");
+    weights = fresh();
+    change("rope_scaling", {{"rope_type", "yarn"}});
+    refused(cyxwiz::LookAtPublishedModel(weights), "rope_scaling");
+    weights = fresh();
+    change("num_hidden_layers", 1);
+    refused(cyxwiz::LookAtPublishedModel(weights), "no place for");
+    change("num_hidden_layers", 3);
+    refused(cyxwiz::LookAtPublishedModel(weights), "model.layers.2 does not get its weights");
+    weights = fresh("model-00001-of-00002.safetensors");
+    Write(folder.path / "model.safetensors.index.json", "{}");
+    refused(cyxwiz::LookAtPublishedModel(weights), "several files");
+    weights = fresh();
+    fs::remove(folder.path / "config.json");
+    Check(!cyxwiz::LookAtPublishedModel(weights).found, "weights without a config.json are weights only");
+    Write(folder.path / "config.json", R"({"architecture": "resnet18"})");
+    Check(!cyxwiz::LookAtPublishedModel(weights).found, "so are weights beside another program's config.json");
+}
+
 }  // namespace
 
 int main() {
     if (!Check(cyxwiz::test::BeginOracleTest("test_published_lm_chat"), "requested test device")) return 1;
     const fs::path fixture = fs::path(CYXWIZ_PUBLISHED_LM_FIXTURES) / "published_lm_chat";
     CheckSettings(fixture);
+    CheckImport(fixture);
     CheckChats(fixture, fixture / "chat.json", "the small model");
     // A real published model, when this PC has one: its folder, and the chat.json
     // the generator writes for it (--model FOLDER --chat FILE).

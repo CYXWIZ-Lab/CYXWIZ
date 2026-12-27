@@ -34,7 +34,7 @@ With no model loaded, the panel offers three sources. The same three are in
 | --- | --- |
 | **This session's model** | The model trained in this session, or the one opened with **Train > Test > Load Checkpoint for Testing...**. Off while training runs. Loading it, and a reply, wait while a test, **Model > Explain** or Feature Importance runs on it. |
 | **A training checkpoint** | A saved run of a graph in the project. Pick the **graph** it was trained from and a **run** (newest first, with its weights, epoch, validation loss and date): each run lists its best checkpoint and its newest resume checkpoint. **Choose a folder...** lists the runs of another checkpoint folder. The dialog opens on the newest graph with a saved run. |
-| **A model package (.cyxmodel)** | An exported model. It carries its tokenizer. |
+| **A model package (.cyxmodel)** | An exported model, or a [published one you imported](../training/import-a-published-language-model.md). It carries its tokenizer. |
 
 A checkpoint is built from its graph: the model from the graph's layers
 (its Data Input files load in the background; relative paths are relative

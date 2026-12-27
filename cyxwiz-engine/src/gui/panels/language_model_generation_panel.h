@@ -27,6 +27,11 @@ public:
     ~LanguageModelGenerationPanel() override;
 
     void Render() override;
+    // Shows the panel and loads a .cyxmodel into it.
+    void OpenPackage(const std::string& path) {
+        SetVisible(true);
+        load_dialog_.OpenPackage(path);
+    }
     const char* GetIcon() const override { return "LM"; }
 
 private:

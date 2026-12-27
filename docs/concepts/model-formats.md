@@ -28,7 +28,7 @@ separately, as a `.cyxgraph` file in the project.
 | `.cyxgraph` | Saving the graph | Nodes, settings and links; no weights | Yes, as the graph |
 | `.cyxmodel` | **File > Export Model** (Ctrl+E) | The graph, the weights, the training configuration, optionally the training history, and the assets the model needs | Yes: **File > Open Model File** |
 | Checkpoint folder | A training run (the best validation checkpoint) | The weights and the run's metadata | Yes: **Train > Test > Load Checkpoint for Testing**, or as the start of a new run |
-| `.safetensors` | **File > Export Model** | The weight tensors only | As starting weights for a matching graph |
+| `.safetensors` | **File > Export Model** | The weight tensors only | As starting weights for a matching graph. A published language model with its `config.json` and `tokenizer.json` [is imported](../user-guide/training/import-a-published-language-model.md) into a `.cyxmodel` |
 | Python code | **Code** on the Studio bar | The model as PyTorch, TensorFlow, Keras or PyCyxWiz code | No |
 
 ## The CyxWiz package

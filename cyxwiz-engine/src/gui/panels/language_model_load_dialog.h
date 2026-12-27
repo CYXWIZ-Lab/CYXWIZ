@@ -21,6 +21,8 @@ class LanguageModelLoadDialog {
 public:
     // `source` preselects a source (the empty state's buttons).
     void Open(LanguageModelLoadRequest::Source source = LanguageModelLoadRequest::Source::Checkpoint);
+    // Opens on a package and starts loading it.
+    void OpenPackage(const std::string& path);
     // Draws the dialog while it is open. Returns the loaded model once, on
     // the frame its load finishes (the dialog then closes).
     std::shared_ptr<LoadedLanguageModel> Render();

@@ -181,18 +181,13 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                     // Learnable parameters: state such as BatchNorm's running
                     // statistics is not trained.
                     std::vector<std::pair<std::string, long long>> named;
-                    ModuleParameterShapes shapes;
                     for (const CutState& tensor : layers.state) {
-                        // "layer<module>.<name>"
-                        const size_t dot = tensor.name.find('.');
-                        shapes[std::stoul(tensor.name.substr(5, dot - 5))].emplace_back(tensor.name.substr(dot + 1),
-                                                                                       *tensor.shape);
                         if (tensor.role == ModelStateRole::Statistic) continue;
                         named.emplace_back(tensor.name, std::accumulate(tensor.shape->begin(), tensor.shape->end(), 1LL,
                                                                         std::multiplies<>()));
                     }
                     result->layer_parameters = CountParametersPerLayer(named, CompiledLayerOfModule(layers.provenance));
-                    result->weight_slots = ::cyxwiz::WeightSlots(shapes, layers.provenance);
+                    result->weight_slots = ::cyxwiz::WeightSlots(ParameterShapes(layers), layers.provenance);
                     result->memory = EstimateTrainingMemory(buildable, layers);
                     if (const auto selected = Device::GetProcessDevice()) {
                         const DeviceInfo device = Device(selected->type, selected->device_id).GetInfo();

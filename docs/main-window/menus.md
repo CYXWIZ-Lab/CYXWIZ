@@ -67,7 +67,8 @@ with its key, its status-bar line and why it can be greyed out.
   (Ctrl+Alt+S) saves every open script and the graph. **Auto Save** (a
   check item) saves open scripts and a saved graph every 60 seconds; an
   untitled graph waits until you save it once.
-- **Open Model File...** (Ctrl+I) reads a model file and opens its graph.
+- **Open Model File...** (Ctrl+I) reads a model file and opens its graph, or
+  [imports a published language model](../user-guide/training/import-a-published-language-model.md).
 - **Export Model**: **CyxWiz package (.cyxmodel)** (Ctrl+E), **Weights only
   (.safetensors)**, **ONNX model (.onnx)** (greyed out when the build has no
   ONNX support).

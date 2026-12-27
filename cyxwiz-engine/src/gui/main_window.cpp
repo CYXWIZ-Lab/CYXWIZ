@@ -1842,6 +1842,10 @@ MainWindow::MainWindow()
         return node_editor_->PlayRLPolicy(error);
     });
 
+    import_dialog_->SetChatCallback([this](const std::string& package_path) {
+        if (language_model_generation_panel_) language_model_generation_panel_->OpenPackage(package_path);
+    });
+
     import_dialog_->SetOpenGraphCallback(
         [this](const cyxwiz::ProbeResult& probe,
                const std::string& graph_json,

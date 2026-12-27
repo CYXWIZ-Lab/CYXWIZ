@@ -465,7 +465,7 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Toggle(f, "file.auto_save", "Auto Save", "Saves open scripts, and a graph that has a file, every 60 seconds.", in.auto_save));
         i.push_back(Sep());
         i.push_back(Action(f, "file.import_model", "Open Model File...",
-                           "Reads a model file and opens its graph, without its weights."));
+                           "Reads a model file and opens its graph, or imports a published language model."));
         i.push_back(Sub("file.export", "Export Model", "Exports the trained model. The same menu is in Deploy.",
                         ExportSubmenu(f, in.onnx_export_available)));
         i.push_back(Sep());

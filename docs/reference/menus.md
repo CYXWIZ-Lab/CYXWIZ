@@ -42,7 +42,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
 - **Save As...** (**Ctrl+Shift+S**): Saves the project under a new name. When greyed out, the status bar says "Open or create a project first."
 - **Save All** (**Ctrl+Alt+S**): Saves every open script and the graph.
 - **Auto Save** (check item): Saves open scripts, and a graph that has a file, every 60 seconds.
-- **Open Model File...** (**Ctrl+I**): Reads a model file and opens its graph, without its weights.
+- **Open Model File...** (**Ctrl+I**): Reads a model file and opens its graph, or imports a published language model.
 - **Export Model**: Exports the trained model. The same menu is in Deploy.
   - **CyxWiz package (.cyxmodel)** (**Ctrl+E**): Exports the trained model as a CyxWiz package.
   - **Weights only (.safetensors)**: Exports only the trained weights.
