@@ -1297,7 +1297,7 @@ json SpeechPartsSpec(const std::string& name, const cyxwiz::test::paired_graph::
         // OpenCL (GTX 1050 Ti) when they were written. The first step: at most
         // 2e-6 in the Softmax model and 8e-6 in the Sigmoid model, whose numbers
         // reach 100 (that is two float32 steps of the number it is on, -42.06).
-        // The 20 steps: at most 0.003 (Softmax) and 0.007 (Sigmoid) of the 1e-4
+        // The 20 steps: at most 0.003 (Softmax) and 0.008 (Sigmoid) of the 1e-4
         // below. PyTorch's own run moves by 0.09 of it when its start is moved by
         // rounding, and a decayed scale by more than ten times it.
         spec["step_one"] = {{"tolerance", 1e-5}, {"gradient_tolerance", 1e-4}};
