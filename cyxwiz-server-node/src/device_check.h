@@ -16,10 +16,12 @@ namespace cyxwiz::servernode {
 
 class DeviceCheck {
 public:
-    // `program`: the daemon's own file. `log`: what the two programs print goes
-    // there. `results_are_new`: called on this class's thread after a check that
-    // left results; jobs are still kept out then.
-    DeviceCheck(std::filesystem::path program, std::filesystem::path log, std::function<void()> results_are_new);
+    // `program`: the daemon's own file. `logs`: the folder for what the two
+    // programs print, device-check.log and device-speed.log. Called on this
+    // class's thread: `results_are_new` after a check that left results, with jobs
+    // still kept out; `ended` after each check, when jobs may come again.
+    DeviceCheck(std::filesystem::path program, std::filesystem::path logs, std::function<void()> results_are_new,
+                std::function<void()> ended = {});
     ~DeviceCheck();  // stops a check that runs
 
     // The arguments of the two programs; tests put in others.
@@ -43,8 +45,8 @@ private:
     std::string LastLine() const;
 
     std::filesystem::path program_;
-    std::filesystem::path log_;
-    std::function<void()> results_are_new_;
+    std::filesystem::path logs_, log_;  // `log_`: of the step that runs
+    std::function<void()> results_are_new_, ended_;
     std::vector<std::vector<std::string>> steps_{{"--verify-devices"}, {"--benchmark"}};
     std::atomic<bool> stop_{false};
     mutable std::mutex mutex_;

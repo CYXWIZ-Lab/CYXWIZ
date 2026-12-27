@@ -484,11 +484,12 @@ TEST_CASE("The owner's limits decide which jobs a node takes", "[p2p][job]") {
     CHECK(send("limit_c").rejection_reason() == cyxwiz::servernode::kNodeChecksDevicesRefusal);
     limits.checking_devices = false;
 
-    // Paused a minute ago: this reservation is newer. In a minute: it is older
+    // Paused ten minutes ago: this reservation is newer. A minute ago: the two
+    // clocks may be that far apart, so it may have been there first
     const auto now = static_cast<std::int64_t>(std::time(nullptr));
-    limits.paused_since = now - 60;
+    limits.paused_since = now - 600;
     CHECK(send("limit_c").rejection_reason() == cyxwiz::servernode::kNodePausedRefusal);
-    limits.paused_since = now + 60;
+    limits.paused_since = now - 60;
     CHECK(send("limit_c").accepted());
 }
 
@@ -1460,7 +1461,7 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     REQUIRE(job_resp.accepted());
 
     // Its owner sees until when the machine is taken
-    const auto reserved_for = test.service->ReservedUntil() - static_cast<std::int64_t>(std::time(nullptr));
+    const auto reserved_for = test.service->ReservedUntil(true) - static_cast<std::int64_t>(std::time(nullptr));
     CHECK(reserved_for > 0);
     CHECK(reserved_for <= 4);
 
@@ -1468,7 +1469,7 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     grpc::Status status;
     const auto updates = RunAsEngine(test, job_id, remote, status);
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    CHECK(test.service->ReservedUntil() == 0);
+    CHECK(test.service->ReservedUntil(false) == 0);
 
     bool reservation_ended = false;
     bool completed = false;

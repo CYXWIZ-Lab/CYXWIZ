@@ -68,7 +68,7 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
     SECTION("the server says no") {
         facts.link = {Link::Refused, "This node is not registered", kNow};
         text = "cloud.example.com refused this node: This node is not registered.";
-        step = "Apply your choice of devices again.";
+        step = "If this machine belongs to another account, sign in with that one. The node asks again every minute.";
     }
     SECTION("nobody signed in") {
         facts.signed_in = false;

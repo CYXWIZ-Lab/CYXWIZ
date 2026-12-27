@@ -55,6 +55,7 @@ enum ConnectionStatus {
     CONNECTION_STATUS_CONNECTING = 2;
     CONNECTION_STATUS_CONNECTED = 3;
     CONNECTION_STATUS_AUTH_REQUIRED = 4;  // Token invalid/revoked - user needs to re-login
+    CONNECTION_STATUS_REFUSED = 5;        // It answers, and does not take this node; NodeStatus says why
 }
 
 enum JobStatus {
@@ -343,8 +344,8 @@ message DeviceAllocation {
 // keeps it over a restart.
 message SignInRequest {
     string jwt_token = 1;
-    // Without a token: the node signs in at its server itself. Only for a
-    // caller on the node's own machine.
+    // Without a token: the node signs in at its server itself. This way to the
+    // node is not encrypted, so cyxwiz-node asks for them on its machine only.
     string email = 2;
     string password = 3;
 }
@@ -390,9 +391,9 @@ message GetDevicesResponse {
 
 // Checks every device for training, then measures those that passed. Takes some
 // minutes; GetDevices says how far it is. No job gets in meanwhile, and it does
-// not begin while someone has the machine.
+// not begin while a job is there or someone who has sent one has it reserved.
 message CheckDevicesRequest {
-    bool stop = 1;                   // ends a check that runs; the earlier results stay
+    bool stop = 1;                   // ends a check that runs; what it has not finished keeps its earlier result
 }
 
 message CheckDevicesResponse {

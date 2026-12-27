@@ -33,8 +33,9 @@ namespace ipc {
 using EndDaemon = std::function<void(bool again)>;
 // Stops a job for the node's owner; false: there is no such job
 using StopJob = std::function<bool(const std::string& job_id)>;
-// When the last running reservation ends (Unix time); 0: none runs
-using ReservedUntil = std::function<std::int64_t()>;
+// When the last running reservation ends (Unix time); 0: none runs. With `wait`
+// also one that gets in this moment; without, the answer never waits.
+using ReservedUntil = std::function<std::int64_t(bool wait)>;
 
 class DaemonServiceImpl final : public cyxwiz::daemon::DaemonService::Service {
 public:
@@ -54,6 +55,10 @@ public:
     void SetEndDaemon(EndDaemon end);
     // Before Start. Without one the devices cannot be checked from here.
     void SetDeviceCheck(DeviceCheck& check) { device_check_ = &check; }
+
+    // The node ends: a change now would not be kept, or would bring it back into
+    // the server's list. Everything else is answered until Stop.
+    void NodeEnds() { ending_ = true; }
 
     // How the node is doing now
     core::NodeStatus Status() const;
@@ -173,6 +178,7 @@ private:
     core::MetricsCollector* metrics_;
     core::ConfigManager* config_;
     DeviceCheck* device_check_ = nullptr;
+    std::atomic<bool> ending_{false};
 
     std::unique_ptr<grpc::Server> server_;
     std::atomic<bool> running_{false};

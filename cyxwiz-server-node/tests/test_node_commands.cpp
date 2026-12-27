@@ -202,6 +202,11 @@ TEST_CASE("status says what the window says, and what is lent", "[commands]") {
     Has(idle.out, "  Sign in again.\n");
     Has(idle.out, "Lending    nothing\n");
 
+    node.status.set_central_server_status(daemon::CONNECTION_STATUS_REFUSED);
+    Has(Ran(&node, {"status"}).out, "cloud.example.com, refuses this node\n");
+    node.status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTING);
+    Has(Ran(&node, {"status"}).out, "cloud.example.com, does not answer\n");
+
     // Signed out: the choice stays for the next sign-in, and nobody has the use of it
     node.status.mutable_node()->set_state(daemon::NODE_STATE_SIGNED_OUT);
     node.status.mutable_node()->set_next_step("Sign in with your CyxWiz account.");
@@ -256,6 +261,11 @@ TEST_CASE("lend changes one device and sends the whole choice", "[commands]") {
         CHECK(node.lent.allocations(0).vram_allocated_mb() == 2000);
         CHECK_FALSE(node.lent.allocations(1).is_enabled());
     }
+    SECTION("a number in its name") {
+        node.devices.mutable_devices(0)->mutable_choice()->set_device_name("NVIDIA GeForce RTX 3090");
+        CHECK(Ran(&node, {"lend", "3090"}).code == cli::kDone);
+        CHECK(node.lent.allocations(0).is_enabled());
+    }
     SECTION("its number") {
         CHECK(Ran(&node, {"lend", "2"}).code == cli::kDone);
         CHECK(node.lent.allocations(1).cores_allocated() == 6);  // what the node proposes
@@ -302,6 +312,7 @@ TEST_CASE("A mistake is said, asks the node for nothing, and ends with 2", "[com
         {{"lend", "cpu", "--threads", "4x"}, "whole number, 1 or more"},
         {{"lend", "cpu", "off", "--threads", "4"}, "off goes without"},
         {{"jobs", "--last"}, "--last needs a value"},
+        {{"logs", "--level", "loud"}, "--level is debug, info, warning or error"},
         {{"status", "--now"}, "status has no option --now"},
         {{"status", "now"}, "status does not take \"now\""},
         {{"stop", "--now=yes"}, "--now takes no value"},
@@ -384,6 +395,8 @@ TEST_CASE("check-devices waits for the result", "[commands]") {
     CHECK(node.check_stopped == 0);
     CHECK(Ran(&node, {"check-devices", "--stop"}).code == cli::kDone);
     CHECK(node.check_stopped == 1);
+    node.checks_left = 1000;  // Ctrl+C: a script must not go on as if it had passed
+    CHECK(Ran(&node, {"check-devices"}, {}, [] { return true; }).code == cli::kRefused);
 }
 
 TEST_CASE("sign-in asks for the password, and only on the node's own machine", "[commands]") {

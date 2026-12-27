@@ -151,7 +151,7 @@ and in the header of the terminal interface. Hover it in the window (or open
 | Paused by you | You paused it: nobody can reserve it, and it stays yours to resume | `cyxwiz-node resume` when others may use it again |
 | Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; it takes some minutes |
 | Offline | The central server does not answer, with the time since when | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet |
-| Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices with `cyxwiz-node check-devices`, change the setting, or **Apply** again |
+| Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices with `cyxwiz-node check-devices`, change the setting, or sign in with the account the machine belongs to |
 | Not set up | Signed in, and the machine is not offered to others: nothing lent yet, or **Disconnect** was pressed | Choose what you lend, then **Apply** |
 | Signed out | Nobody signed in, or the sign-in ran out | Sign in |
 
@@ -225,7 +225,7 @@ on, and the Engine shows "The node's owner stopped this job".
 | --- | --- |
 | Engine: "Invalid or expired auth token" | The node's secret differs from the central server's, or the reservation is over. Check the secret file; if the node registered under another id, reserve it again. |
 | The node is not in the Engine's list | Its state says why: see [How the node is doing](#how-the-node-is-doing). |
-| `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-node check-devices` while the node runs, `cyxwiz-server-daemon --verify-devices` while it does not (or Engine **Preferences > Devices**, or the installer). After a graphics driver update the evidence is out of date: verify again. |
+| `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-node check-devices` while the node runs, `cyxwiz-server-daemon --verify-devices` while it does not (or Engine **Preferences > Devices**, or the installer: a node that runs counts their results after a restart). After a graphics driver update the evidence is out of date: verify again. |
 | A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: check the devices (`cyxwiz-node check-devices`), or choose again what you lend. |
 | A job is refused "This node's owner has paused it" | Nobody new gets in while the node is paused. Its owner ends that with `cyxwiz-node resume`. |
 | A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |

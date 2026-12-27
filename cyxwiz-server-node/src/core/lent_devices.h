@@ -53,6 +53,10 @@ struct LentChoice {
     std::string next_step;                      // and what its owner can do
 };
 
+// One name for one device: ArrayFire writes "NVIDIA_GeForce_GTX_1050_Ti", the
+// system "NVIDIA GeForce GTX 1050 Ti".
+std::string NameKey(const std::string& name);
+
 // This machine's paths as jobs may use them: one that fails the training
 // benchmark, or stops it, is not certified for jobs, though its check passed.
 std::vector<cyxwiz::RouteQualificationRecord> PathsForJobs(const cyxwiz::MachineCapability& machine);

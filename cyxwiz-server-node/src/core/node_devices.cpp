@@ -1,7 +1,6 @@
 #include "core/node_devices.h"
 
 #include "core/device_label.h"
-#include "core/lent_devices.h"
 #include "core/processor.h"
 
 #include <algorithm>
@@ -14,7 +13,7 @@ namespace {
 // Of several cards with one name, the first of the choice is the first found
 const ChosenDevice* ChoiceFor(const std::vector<ChosenDevice>& found, size_t at, const std::vector<ChosenDevice>& chosen) {
     const auto same = [&](const ChosenDevice& device) {
-        return device.gpu == found[at].gpu && (!device.gpu || device.name == found[at].name);
+        return device.gpu == found[at].gpu && (!device.gpu || NameKey(device.name) == NameKey(found[at].name));
     };
     auto earlier = std::count_if(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(at), same);
     for (const auto& device : chosen) {
@@ -24,6 +23,22 @@ const ChosenDevice* ChoiceFor(const std::vector<ChosenDevice>& found, size_t at,
 }
 
 }  // namespace
+
+std::vector<ChosenDevice> CardsOf(const std::vector<NodeDeviceMemory>& known) {
+    std::vector<ChosenDevice> cards;
+    for (size_t i = 0; i < known.size(); ++i) {
+        const auto& device = known[i];
+        if (!device.gpu) continue;
+        const auto key = NameKey(device.name);
+        const auto in_this_library = std::count_if(
+            known.begin(), known.begin() + static_cast<std::ptrdiff_t>(i) + 1,
+            [&](const auto& other) { return other.gpu && other.type == device.type && NameKey(other.name) == key; });
+        const auto listed = std::count_if(cards.begin(), cards.end(), [&](const auto& card) { return NameKey(card.name) == key; });
+        if (in_this_library <= listed) continue;
+        cards.push_back({true, static_cast<int>(cards.size()), device.name, false, device.bytes / (1024 * 1024)});
+    }
+    return cards;
+}
 
 std::vector<NodeDevice> DescribeDevices(const std::vector<ChosenDevice>& found, int processor_threads,
                                         const std::vector<ChosenDevice>& chosen,

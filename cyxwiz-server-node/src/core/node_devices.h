@@ -3,6 +3,7 @@
 // window, the terminal and the commands.
 #pragma once
 
+#include "core/lent_devices.h"
 #include "core/machine_capability.h"
 #include "core/node_memory.h"
 
@@ -25,6 +26,10 @@ struct NodeDevice {
     std::string path;                    // what jobs use it through: "OpenCL"; empty: nothing yet
     double tokens_per_second = 0.0;      // through that path; 0: not measured
 };
+
+// The cards among what the compute libraries know, each once: CUDA and OpenCL both
+// list a card, and one library lists two cards of one name twice.
+std::vector<ChosenDevice> CardsOf(const std::vector<NodeDeviceMemory>& known);
 
 // `found`: the machine's devices, cards first; only name, kind, number and
 // memory count. `chosen`: the owner's last choice, matched by name.

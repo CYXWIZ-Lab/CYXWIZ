@@ -70,9 +70,10 @@ public:
     // the reservations; else says why not.
     std::string StartAssignedJob(const cyxwiz::protocol::JobConfig& config);
 
-    // When the last running reservation ends (Unix time); 0: none runs. Never
-    // waits: while the jobs are busy it is the answer of the last time.
-    std::int64_t ReservedUntil() const;
+    // When the last running reservation ends (Unix time); 0: none runs. With
+    // `wait` also one that gets in this moment. Without, it never waits: while
+    // the jobs are busy it is the answer of the last time.
+    std::int64_t ReservedUntil(bool wait) const;
 
     // ========== gRPC Service Methods ==========
 
@@ -133,7 +134,7 @@ private:
         // From the Central Server's token (TOFIX118 gap 2).
         std::string reservation_id;
         int64_t reservation_expires = 0;  // Unix time
-        int64_t reserved_at = 0;          // when the token was written; Unix time
+        int64_t reserved_at = 0;          // when it was made; Unix time
     };
 
     // Reservation limits (minimal - user paid for time, can use it freely)

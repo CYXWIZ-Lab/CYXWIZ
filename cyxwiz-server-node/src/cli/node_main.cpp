@@ -13,8 +13,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-
-#include <io.h>
 #else
 #include <termios.h>
 #include <unistd.h>

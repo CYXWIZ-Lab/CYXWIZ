@@ -383,7 +383,7 @@ int RunBenchmarkCommand(const char* argv0) {
     const auto path = cyxwiz::GetTrainingBenchmarkCachePath();
     if (!cyxwiz::SaveTrainingBenchmarkResults(path, results, error)) {
         std::cerr << error << "\n";
-        return 1;
+        return 2;
     }
     const bool any = std::any_of(results.begin(), results.end(), [](const auto& r) { return r.ok; });
     std::cout << "Saved to " << path.string() << "\n";
@@ -542,6 +542,11 @@ int main(int argc, char** argv) {
     daemon_config.benchmark_route = cli_config.benchmark_route;
     daemon_config.benchmark_out = cli_config.benchmark_out;
 
+    // The last line of these two says how far they are, or what went wrong: to
+    // their owner, and to the node that runs them
+    const bool checks_devices = daemon_config.verify_devices || daemon_config.run_benchmark;
+    if (checks_devices) spdlog::set_level(spdlog::level::err);
+
     spdlog::info("Config loaded from: {}", daemon_config.config_path);
 
     // Install signal handlers
@@ -551,8 +556,9 @@ int main(int argc, char** argv) {
     // Initialize backend
     if (!cyxwiz::Initialize()) {
         spdlog::error("Failed to initialize backend");
-        return 1;
+        return checks_devices ? 2 : 1;  // 1: it ran, and no device passed
     }
+    if (checks_devices) spdlog::set_level(spdlog::level::err);  // Initialize sets its own
 
     if (daemon_config.verify_devices) {
         const int code = cyxwiz::servernode::VerifyDevices(CurrentExecutablePath(argv[0]).parent_path(), std::cout,
@@ -751,7 +757,7 @@ int main(int argc, char** argv) {
         auto daemon_service = std::make_unique<cyxwiz::servernode::ipc::DaemonServiceImpl>(
             node_id,
             [&p2p_service](const std::string& job_id) { return p2p_service->StopForOwner(job_id); },
-            [&p2p_service] { return p2p_service->ReservedUntil(); },
+            [&p2p_service](bool wait) { return p2p_service->ReservedUntil(wait); },
             deployment_manager.get(),
             node_client.get(),
             node_memory,
@@ -767,11 +773,12 @@ int main(int argc, char** argv) {
         // The owner's check of the devices, in programs of their own
         std::error_code no_temp;
         cyxwiz::servernode::DeviceCheck device_check(
-            program,
-            (user_dir.empty() ? std::filesystem::temp_directory_path(no_temp) : user_dir) / "device-check.log", [&] {
+            program, user_dir.empty() ? std::filesystem::temp_directory_path(no_temp) : user_dir / "logs",
+            [&] {
                 LoadDeviceEvidence(devices);
                 daemon_service->GoOn();
-            });
+            },
+            [&] { node_client->BeatNow(); });
         daemon_service->SetDeviceCheck(device_check);
 
         // What was lent before counts again before the first job can come
@@ -921,16 +928,13 @@ int main(int argc, char** argv) {
         }
 
         spdlog::info("Shutting down gracefully...");
+        daemon_service->NodeEnds();
         device_check.Stop();
 
         if (group_worker) {
             spdlog::info("Leaving the training group...");
             group_worker->Stop();
         }
-
-        // Stop services in reverse order
-        spdlog::info("Stopping IPC daemon service...");
-        daemon_service->Stop();
 
         spdlog::info("Stopping the model services...");
         stop_model_services();
@@ -950,6 +954,12 @@ int main(int argc, char** argv) {
         // After the jobs: a server that hangs can hold it up, and their checkpoints
         // must not wait for that
         node_client->StopHeartbeat();
+        node_memory.Finish();
+
+        // Last: who asked for the node's end sees by it that the ports are free, the
+        // checkpoints there and the node's file written
+        spdlog::info("Stopping IPC daemon service...");
+        daemon_service->Stop();
 
         spdlog::info("Shutting down BackendManager (stops MetricsCollector)...");
         backend.Shutdown();
@@ -965,6 +975,5 @@ int main(int argc, char** argv) {
     cyxwiz::Shutdown();
     if (!g_start_again) return 0;
     cyxwiz::servernode::core::UseThreads(0);  // the new one inherits a limit, and decides anew
-    node_memory.Finish();                     // and reads this file
     return StartAgain(program, argv);
 }

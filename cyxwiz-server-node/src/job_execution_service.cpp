@@ -257,9 +257,13 @@ cyxwiz::AdmissionFacts JobExecutionServiceImpl::GatherAdmissionFacts(
     return facts;
 }
 
-std::int64_t JobExecutionServiceImpl::ReservedUntil() const {
-    const std::unique_lock<std::mutex> lock(jobs_mutex_, std::try_to_lock);
-    if (!lock) return reserved_until_;
+std::int64_t JobExecutionServiceImpl::ReservedUntil(bool wait) const {
+    std::unique_lock<std::mutex> lock(jobs_mutex_, std::defer_lock);
+    if (wait) {
+        lock.lock();
+    } else if (!lock.try_lock()) {
+        return reserved_until_;
+    }
     std::int64_t until = 0;
     for (const auto& [id, latest] : reservations_) {
         const auto session = latest.lock();
@@ -324,14 +328,15 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
     const bool accepting = moment == Moment::Accept;
     const auto& limits = cyxwiz::servernode::JobLimits();
     if (accepting) {
-        if (node_stops_) return refuse("This node is stopping.");
+        if (node_stops_) return refuse(cyxwiz::servernode::kNodeStopsRefusal);
         if (cyxwiz::servernode::NodeInGroup().load()) return refuse(cyxwiz::servernode::kNodeInGroupRefusal);
         if (!limits.takes_jobs) return refuse(cyxwiz::servernode::kNodeTakesNoJobsRefusal);
         if (limits.checking_devices) return refuse(cyxwiz::servernode::kNodeChecksDevicesRefusal);
         if (const auto since = limits.paused_since.load(); since > 0) {
             const auto known = reservations_.find(reservation_id);
             const bool has_its_place = known != reservations_.end() && !known->second.expired();
-            if (!has_its_place && (reserved_at == 0 || reserved_at > since)) {
+            constexpr std::int64_t kClocksApart = 120;  // the server's clock wrote the one, this machine's the other
+            if (!has_its_place && (reserved_at == 0 || reserved_at > since + kClocksApart)) {
                 return refuse(cyxwiz::servernode::kNodePausedRefusal);
             }
         }

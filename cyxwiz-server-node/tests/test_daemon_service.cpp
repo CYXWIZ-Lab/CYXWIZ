@@ -84,7 +84,7 @@ struct Daemon {
               stopped.push_back(id);
               core::JobsOfThisNode().RunEnded(id, JobPhase::Stopped, "CANCELLED", "It was stopped on this node.");
               return true;
-          }, [this] { return reserved_until; }, nullptr, &server, remembers, nullptr, nullptr) {
+          }, [this](bool) { return reserved_until; }, nullptr, &server, remembers, nullptr, nullptr) {
         memory.Load(central);
         server.RememberIn(memory);
         service.SetEndDaemon([this](bool start_again) { ++(start_again ? again : ended); });
@@ -424,10 +424,10 @@ TEST_CASE("The devices are checked when nobody has the machine", "[daemon_servic
     Daemon daemon(central.Address(), memory);
     CHECK(daemon.CheckDevices() == "This node cannot check its devices.");
 #ifdef _WIN32
-    DeviceCheck check(std::getenv("ComSpec"), dir.path / "check.log", [&] { ++results; });
+    DeviceCheck check(std::getenv("ComSpec"), dir.path, [&] { ++results; });
     check.SetSteps({{"/d", "/c", "echo Card: 7 of 23 checks&& ping -n 60 127.0.0.1 >nul"}});
 #else
-    DeviceCheck check("/bin/sh", dir.path / "check.log", [&] { ++results; });
+    DeviceCheck check("/bin/sh", dir.path, [&] { ++results; });
     check.SetSteps({{"-c", "echo Card: 7 of 23 checks&& sleep 60"}});
 #endif
     daemon.service.SetDeviceCheck(check);
@@ -442,6 +442,7 @@ TEST_CASE("The devices are checked when nobody has the machine", "[daemon_servic
     CHECK(daemon.CheckDevices() == "A job is on this machine. Check the devices when it has ended.");
     core::JobsOfThisNode().EndedBeforeRun("one", JobPhase::Stopped, "CANCELLED", "");
     CHECK_FALSE(JobLimits().checking_devices);
+    CHECK(daemon.CheckDevices(true) == "No device check runs.");
 
     CHECK(daemon.CheckDevices() == "");
     CHECK(Within(std::chrono::seconds(10), [&] { return !central.offered; }));
@@ -453,6 +454,45 @@ TEST_CASE("The devices are checked when nobody has the machine", "[daemon_servic
     CHECK(daemon.CheckDevices(true) == "");
     CHECK(Within(std::chrono::seconds(10), [&] { return !check.Now().running; }));
     CHECK(results == 0);
+}
+
+TEST_CASE("The threads of the processor that are lent are a limit", "[daemon_service]") {
+    if (!core::CanLimitThreads() || core::ProcessorThreads() < 2) return;
+    Checked machine(true);
+    core::NodeMemoryFile memory;
+    Daemon daemon("127.0.0.1:1", memory);
+    auto lent = TheCard();
+    lent[1].is_enabled = true;
+    lent[1].cpu_cores_allocation = 1;
+    REQUIRE(daemon.client.SetAllocations(lent, Token()).success);
+    CHECK(core::UsedThreads() == 1);
+    lent[1].is_enabled = false;  // the card only: the machine helps it with all it has
+    REQUIRE(daemon.client.SetAllocations(lent, "").success);
+    CHECK(core::UsedThreads() == core::ProcessorThreads());
+}
+
+TEST_CASE("Apply says why a device cannot be lent, and what to do", "[daemon_service]") {
+    Checked machine(false);
+    core::NodeMemoryFile memory;
+    Daemon daemon("127.0.0.1:1", memory);
+    CHECK(daemon.client.SetAllocations(TheCard(), Token()).message ==
+          "Card has not passed this machine's checks, so no job can train on it. "
+          "Check it with cyxwiz-node check-devices, or do not lend it.");
+}
+
+TEST_CASE("A node that ends answers, and changes nothing any more", "[daemon_service]") {
+    Checked machine(true);
+    core::NodeMemoryFile memory;
+    Daemon daemon("127.0.0.1:1", memory);
+    REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
+    const auto before = memory.Get();
+    daemon.service.NodeEnds();
+    ipc::DaemonStatus status;
+    CHECK(daemon.client.GetStatus(status));
+    CHECK(daemon.client.SetAllocations(TheCard(), Token()).message == "This node is stopping.");
+    CHECK(daemon.client.DisconnectFromCentral().message == "This node is stopping.");
+    CHECK(daemon.Pause(true) == "This node is stopping.");
+    CHECK(memory.Get() == before);
 }
 
 TEST_CASE("The node signs in itself with an email and a password", "[daemon_service]") {

@@ -132,7 +132,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     }
     if (link.state == Link::Refused) {
         status.text = ServerName(facts.server) + " refused this node: " + Sentence(link.reason);
-        status.next_step = "Apply your choice of devices again.";
+        status.next_step = "If this machine belongs to another account, sign in with that one. The node asks again every minute.";
         return status;
     }
 

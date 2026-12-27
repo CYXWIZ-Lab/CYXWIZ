@@ -254,6 +254,7 @@ public:
             facts.push_back({"Server", core::ServerName(status.central_server()) +
                                            (link == pb::CONNECTION_STATUS_CONNECTED    ? ", answers"
                                             : link == pb::CONNECTION_STATUS_CONNECTING ? ", does not answer"
+                                            : link == pb::CONNECTION_STATUS_REFUSED    ? ", refuses this node"
                                                                                        : "")});
         }
         const auto lent = LentDevices(Call(&Stub::GetDevices, pb::GetDevicesRequest()));
@@ -341,7 +342,7 @@ public:
             // The last one: the node takes no part any more
             pb::DisconnectFromCentralRequest leave;
             for (const auto& one : answer.devices()) *leave.add_allocations() = one.choice();
-            const auto left = Call(&Stub::DisconnectFromCentral, leave);
+            const auto left = Call(&Stub::DisconnectFromCentral, leave, 30);  // the server hears it first
             if (!left.success()) throw Refused{left.error_message()};
             if (options_.json) return Json(left);
             out_ << "This machine lends nothing any more.\n";
@@ -380,6 +381,10 @@ public:
 
     void Logs() {
         NoWords();
+        const std::vector<std::string> levels = {"", "debug", "info", "warning", "error"};
+        if (std::find(levels.begin(), levels.end(), options_.level) == levels.end()) {
+            throw WrongUse{"--level is debug, info, warning or error."};
+        }
         pb::GetLogsRequest request;
         request.set_limit(options_.last.value_or(20));
         request.set_level_filter(options_.level);
@@ -422,7 +427,7 @@ public:
         if (!answer.success()) throw Refused{answer.error_message()};
         if (options_.stop) {
             if (options_.json) return Json(answer);
-            out_ << "The check stops; the earlier results stay.\n";
+            out_ << "The check stops. What it has not finished keeps its earlier result.\n";
             return;
         }
         if (!options_.json) out_ << "Each device trains small tests, and the results are compared with known answers.\n"
@@ -444,6 +449,7 @@ public:
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
+        throw Refused{"The check goes on in the node. Its result: cyxwiz-node devices"};
     }
 
     void SignIn() {
@@ -508,8 +514,8 @@ public:
         }
         const auto answer = Call(&Stub::Shutdown, pb::ShutdownRequest());
         if (!answer.success()) throw Refused{answer.error_message()};
-        // It stops its jobs with a checkpoint first
-        for (int i = 0; i < 240; ++i) {
+        // It answers until its jobs have their checkpoints and its file is written; a slow disk takes its time
+        for (int i = 0; i < 1200; ++i) {
             grpc::ClientContext context;
             context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
             pb::GetStatusResponse ignored;
@@ -518,7 +524,7 @@ public:
                 out_ << "The node has stopped.\n";
                 return;
             }
-            if (terminal_.interrupted()) return;
+            if (terminal_.interrupted()) throw Refused{"The node goes on stopping."};
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
         throw Refused{"The node was told to stop and still answers. See: cyxwiz-node logs"};
@@ -606,11 +612,8 @@ std::optional<int> FindDevice(const google::protobuf::RepeatedPtrField<pb::NodeD
     const std::string wanted = Lower(name);
     int number = 0;
     const auto [end, error] = std::from_chars(wanted.data(), wanted.data() + wanted.size(), number);
-    if (error == std::errc() && end == wanted.data() + wanted.size()) {
-        if (number >= 1 && number <= devices.size()) return number - 1;
-        problem = "There is no device " + wanted + ". See: cyxwiz-node devices";
-        return std::nullopt;
-    }
+    const bool is_number = error == std::errc() && end == wanted.data() + wanted.size();
+    if (is_number && number >= 1 && number <= devices.size()) return number - 1;
     std::vector<int> fits;
     for (int i = 0; i < devices.size(); ++i) {
         const auto& choice = devices[i].choice();
@@ -620,8 +623,9 @@ std::optional<int> FindDevice(const google::protobuf::RepeatedPtrField<pb::NodeD
         }
     }
     if (fits.size() == 1) return fits.front();
-    problem = fits.empty() ? "No device of this machine is called \"" + name + "\". See: cyxwiz-node devices"
-                           : "Several devices fit \"" + name + "\". Take the number from: cyxwiz-node devices";
+    problem = fits.empty() && is_number ? "There is no device " + wanted + ". See: cyxwiz-node devices"
+              : fits.empty() ? "No device of this machine is called \"" + name + "\". See: cyxwiz-node devices"
+                             : "Several devices fit \"" + name + "\". Take the number from: cyxwiz-node devices";
     return std::nullopt;
 }
 

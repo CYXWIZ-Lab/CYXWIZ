@@ -42,7 +42,6 @@ public:
     void Update() override;
 
     // Get current allocations for registration
-    const std::vector<ResourceAllocation>& GetAllocations() const { return allocations_; }
 
     // Check if any resources are allocated
     bool HasAllocations() const;

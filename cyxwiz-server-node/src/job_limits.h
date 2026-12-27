@@ -28,6 +28,7 @@ inline void SetJobLimits(bool takes_jobs, int max_concurrent_jobs) {
     JobLimits().max_concurrent_jobs = max_concurrent_jobs > 0 ? max_concurrent_jobs : 1;
 }
 
+inline const char* kNodeStopsRefusal = "This node is stopping.";
 inline const char* kNodeTakesNoJobsRefusal = "This node's owner has turned training jobs off (training.enabled)";
 inline const char* kNodePausedRefusal = "This node's owner has paused it. It takes no new job until they resume";
 inline const char* kNodeChecksDevicesRefusal =

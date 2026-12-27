@@ -13,18 +13,6 @@ namespace {
 
 using Record = cyxwiz::RouteQualificationRecord;
 
-// ArrayFire writes "NVIDIA_GeForce_GTX_1050_Ti", the system "NVIDIA GeForce GTX 1050 Ti".
-std::string NameKey(const std::string& name) {
-    std::string key;
-    for (const unsigned char c : name) {
-        const bool space = c == '_' || std::isspace(c);
-        if (space && (key.empty() || key.back() == ' ')) continue;
-        key += space ? ' ' : static_cast<char>(std::tolower(c));
-    }
-    if (!key.empty() && key.back() == ' ') key.pop_back();
-    return key;
-}
-
 bool OnProcessor(const Record& route, const std::vector<OfferedDevice>& offered) {
     if (route.type == cyxwiz::DeviceType::CPU) return true;
     if (route.device_kind_known) return route.device_kind == cyxwiz::DeviceKind::CPU;
@@ -70,6 +58,17 @@ std::string g_problem;
 std::vector<NodeDeviceMemory> g_memory;
 
 }  // namespace
+
+std::string NameKey(const std::string& name) {
+    std::string key;
+    for (const unsigned char c : name) {
+        const bool space = c == '_' || std::isspace(c);
+        if (space && (key.empty() || key.back() == ' ')) continue;
+        key += space ? ' ' : static_cast<char>(std::tolower(c));
+    }
+    if (!key.empty() && key.back() == ' ') key.pop_back();
+    return key;
+}
 
 int AllocationTypeOf(cyxwiz::DeviceType type) {
     switch (type) {

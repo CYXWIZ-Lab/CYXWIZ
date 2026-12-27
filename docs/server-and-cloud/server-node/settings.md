@@ -57,6 +57,7 @@ press **Apply**:
 - **Cores.** The node and the jobs it trains keep to the number of the
   processor's threads that you lend, on Windows and Linux; see
   [Lending some of the processor](commands.md#lending-some-of-the-processor).
+  With only a graphics card lent, there is no such limit.
   The Engine shows the number to whoever chooses a node.
 
 Press **Apply** again after a change: the central server then shows the new
@@ -175,6 +176,7 @@ section, which never had an effect.
 | What the node remembers over a restart: its server, its id there, its sign-in, what you lend and whether it takes part | `node.json` in the same folder |
 | The jobs it had | `jobs.jsonl` in the same folder |
 | The terminal interface's log | `logs/server-node-terminal.log` in the same folder |
+| What the last device check printed, and the speed test after it | `logs/device-check.log` and `logs/device-speed.log` in the same folder |
 | Log, when `logging.file` is empty | `%APPDATA%\CyxWiz\server-node\logs\server-node.log` on Windows, `~/Library/Application Support/CyxWiz/server-node/logs` on macOS, `~/.config/cyxwiz/server-node/logs` on Linux |
 | Dataset files and resume checkpoints of remote jobs | `CYXWIZ_NODE_DATA_DIR`, else `<temp>/cyxwiz-node` |
 | Device verification results | Shared with the Engine on the same machine |

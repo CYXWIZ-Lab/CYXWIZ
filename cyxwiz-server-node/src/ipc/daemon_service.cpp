@@ -119,7 +119,7 @@ core::NodeStatus DaemonServiceImpl::Status() const {
     }
     if (memory_.Get().takes_part) facts.devices_problem = core::LentProblem();  // else nobody wants them lent
     facts.jobs = static_cast<int>(core::JobsOfThisNode().List(false).size());
-    if (reserved_until_) facts.reserved_until = reserved_until_();
+    if (reserved_until_) facts.reserved_until = reserved_until_(false);
     facts.paused = JobLimits().paused_since > 0;
     if (device_check_) {
         const auto check = device_check_->Now();
@@ -141,8 +141,9 @@ grpc::Status DaemonServiceImpl::GetStatus(
     response->set_central_server_status(
         link == core::ServerLink::State::SignInNeeded     ? ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED
         : link == core::ServerLink::State::Connected      ? ConnectionStatus::CONNECTION_STATUS_CONNECTED
-        : memory_.Get().takes_part                        ? ConnectionStatus::CONNECTION_STATUS_CONNECTING
-                                                          : ConnectionStatus::CONNECTION_STATUS_DISCONNECTED);
+        : !memory_.Get().takes_part                       ? ConnectionStatus::CONNECTION_STATUS_DISCONNECTED
+        : link == core::ServerLink::State::Refused        ? ConnectionStatus::CONNECTION_STATUS_REFUSED
+                                                          : ConnectionStatus::CONNECTION_STATUS_CONNECTING);
 
     if (node_client_) response->set_central_server(node_client_->ServerAddress());
     const auto status = Status();
@@ -520,6 +521,10 @@ grpc::Status DaemonServiceImpl::SignIn(
         response->set_error_message("No sign-in was given");
         return grpc::Status::OK;
     }
+    if (ending_) {
+        response->set_error_message(kNodeStopsRefusal);
+        return grpc::Status::OK;
+    }
     std::string token = request->jwt_token();
     if (token.empty()) {
         const auto answer = auth::SignInWithApi(node_client_->AuthApiUrl(), request->email(), request->password());
@@ -554,22 +559,16 @@ grpc::Status DaemonServiceImpl::SignOut(grpc::ServerContext* /*context*/, const 
 }
 
 std::vector<core::ChosenDevice> DaemonServiceImpl::FindDevices() const {
-    constexpr std::uint64_t kMegabyte = 1024 * 1024;
     std::vector<core::ChosenDevice> found;
+#ifdef _WIN32
+    // Windows lists each card once; elsewhere only the compute libraries know them
     if (metrics_) {
         for (const auto& gpu : metrics_->GetCurrentMetrics().gpus) {
-            found.push_back({true, gpu.device_id, gpu.name, false, gpu.vram_total_bytes / kMegabyte});
+            found.push_back({true, gpu.device_id, gpu.name, false, gpu.vram_total_bytes / (1024 * 1024)});
         }
     }
-    if (found.empty()) {
-        // A card the system does not measure (on Linux only NVIDIA's are): as the
-        // compute libraries know it, once
-        for (const auto& device : core::GetNodeDeviceMemory()) {
-            const auto same = [&](const core::ChosenDevice& known) { return known.name == device.name; };
-            if (!device.gpu || std::any_of(found.begin(), found.end(), same)) continue;
-            found.push_back({true, static_cast<int>(found.size()), device.name, false, device.bytes / kMegabyte});
-        }
-    }
+#endif
+    if (found.empty()) found = core::CardsOf(core::GetNodeDeviceMemory());
     found.push_back({false, 0, core::ProcessorName()});
     return found;
 }
@@ -609,15 +608,22 @@ grpc::Status DaemonServiceImpl::CheckDevices(grpc::ServerContext* /*context*/, c
     if (!device_check_) {
         refusal = "This node cannot check its devices.";
     } else if (request->stop()) {
-        device_check_->Stop();
+        if (device_check_->Now().running) {
+            device_check_->Stop();
+        } else {
+            refusal = "No device check runs.";
+        }
+    } else if (ending_) {
+        refusal = kNodeStopsRefusal;
     } else {
         refusal = device_check_->Start([this]() -> std::string {
             if (NodeInGroup()) return "This machine trains in a group. Check the devices when the group has ended.";
+            // First: a job that got in just before jobs were kept out is on the list after it
+            const auto until = reserved_until_ ? reserved_until_(true) : 0;
             if (!core::JobsOfThisNode().List(false).empty()) {
                 return "A job is on this machine. Check the devices when it has ended.";
             }
-            const auto now = static_cast<std::int64_t>(std::time(nullptr));
-            if (const auto until = reserved_until_ ? reserved_until_() : 0; until > now) {
+            if (const auto now = static_cast<std::int64_t>(std::time(nullptr)); until > now) {
                 return "This machine is reserved until " + core::ClockTime(until, now) +
                        ". Check the devices after that.";
             }
@@ -633,6 +639,10 @@ grpc::Status DaemonServiceImpl::CheckDevices(grpc::ServerContext* /*context*/, c
 grpc::Status DaemonServiceImpl::Pause(grpc::ServerContext* /*context*/, const PauseRequest* request,
                                       PauseResponse* response) {
     std::lock_guard<std::mutex> lock(account_mutex_);
+    if (ending_) {
+        response->set_error_message(kNodeStopsRefusal);
+        return grpc::Status::OK;
+    }
     if (request->paused() && !memory_.Get().takes_part) {
         response->set_error_message("This node is not lent to others, so there is nothing to pause.");
         return grpc::Status::OK;
@@ -742,6 +752,7 @@ grpc::Status DaemonServiceImpl::SetAllocations(
         return grpc::Status::OK;
     };
     if (!node_client_) return refuse("NodeClient not initialized");
+    if (ending_) return refuse(kNodeStopsRefusal);
 
     // The sign-in the owner has now, also for a node that takes part: its old
     // one may have run out.
@@ -776,6 +787,10 @@ grpc::Status DaemonServiceImpl::DisconnectFromCentral(
     }
 
     std::lock_guard<std::mutex> lock(account_mutex_);
+    if (ending_) {
+        response->set_error_message(kNodeStopsRefusal);
+        return grpc::Status::OK;
+    }
     node_client_->Disconnect();
     if (!request->allocations().empty()) {
         memory_.Change([&](core::NodeMemory& memory) { memory.devices = Chosen(request->allocations()); });

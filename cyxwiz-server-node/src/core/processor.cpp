@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <thread>
@@ -19,16 +20,11 @@
 #include <unistd.h>
 
 #include <filesystem>
-#include <optional>
 #endif
 
 namespace cyxwiz::servernode::core {
 
 namespace {
-
-// Only then is there something to undo: whoever started this program with some
-// of the threads only meant it.
-bool g_limited = false;
 
 std::string Trimmed(const std::string& text) {
     const auto first = text.find_first_not_of(" \t");
@@ -58,7 +54,34 @@ std::string NameFromTheSystem() {
 #endif
 }
 
-#if !defined(_WIN32) && !defined(__APPLE__)
+#ifndef __APPLE__
+// Only then is there something to undo
+bool g_limited = false;
+#endif
+
+#ifdef _WIN32
+// What this program was started with, asked before the first limit: whoever gave
+// it some of the threads only meant it. 0: Windows does not say.
+DWORD_PTR Allowed() {
+    static const DWORD_PTR first = [] {
+        DWORD_PTR mine = 0, system = 0;
+        return GetProcessAffinityMask(GetCurrentProcess(), &mine, &system) ? mine : DWORD_PTR{0};
+    }();
+    return first;
+}
+#elif !defined(__APPLE__)
+// What this program was started with, asked before the first limit: whoever gave
+// it some of the threads only (a container, taskset) meant it.
+const cpu_set_t& Allowed() {
+    static const cpu_set_t first = [] {
+        cpu_set_t mine;
+        CPU_ZERO(&mine);
+        sched_getaffinity(0, sizeof(mine), &mine);
+        return mine;
+    }();
+    return first;
+}
+
 // A limit holds for one thread, and for those it starts later
 bool ForEveryThread(const cpu_set_t& threads) {
     std::error_code ec;
@@ -70,20 +93,6 @@ bool ForEveryThread(const cpu_set_t& threads) {
     return any;
 }
 
-// What the system gives this process: a container can have fewer than the machine
-cpu_set_t Allowed() {
-    cpu_set_t before, all;
-    CPU_ZERO(&before);
-    CPU_ZERO(&all);
-    sched_getaffinity(0, sizeof(before), &before);
-    for (int i = 0; i < CPU_SETSIZE; ++i) CPU_SET(i, &all);
-    cpu_set_t allowed = before;
-    if (sched_setaffinity(0, sizeof(all), &all) == 0) {
-        sched_getaffinity(0, sizeof(allowed), &allowed);
-        sched_setaffinity(0, sizeof(before), &before);
-    }
-    return allowed;
-}
 #endif
 
 }  // namespace
@@ -97,12 +106,13 @@ std::string ProcessorName() {
 }
 
 int ProcessorThreads() {
-#if !defined(_WIN32) && !defined(__APPLE__)
-    const cpu_set_t allowed = Allowed();  // the standard library counts what is left after UseThreads
-    return std::max(1, CPU_COUNT(&allowed));
-#else
-    return std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+    // Not what the standard library says: on Linux it counts what is left after UseThreads
+#ifdef _WIN32
+    if (CanLimitThreads() && Allowed() != 0) return std::popcount(static_cast<unsigned long long>(Allowed()));
+#elif !defined(__APPLE__)
+    if (const int threads = CPU_COUNT(&Allowed()); threads > 0) return threads;
 #endif
+    return std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
 }
 
 #ifdef _WIN32
@@ -112,22 +122,18 @@ bool CanLimitThreads() { return GetActiveProcessorGroupCount() == 1; }  // more 
 std::string UseThreads(int threads) {
     if (threads <= 0 && !g_limited) return {};
     if (!CanLimitThreads()) return threads > 0 ? "this processor has more than 64 threads" : "";
-    DWORD_PTR mine = 0, system = 0;
-    if (!GetProcessAffinityMask(GetCurrentProcess(), &mine, &system)) {
-        return "Windows error " + std::to_string(GetLastError());
-    }
+    const DWORD_PTR all = Allowed();
+    if (all == 0) return "Windows does not say which threads this program has";
     // The last ones: the first belong to what the owner does meanwhile
     DWORD_PTR chosen = 0;
     int left = threads;
     for (int i = 63; i >= 0 && left > 0; --i) {
         const DWORD_PTR one = DWORD_PTR{1} << i;
-        if (system & one) chosen |= one, --left;
+        if (all & one) chosen |= one, --left;
     }
-    if (threads <= 0 || left > 0) chosen = system;  // it has no more than that
-    if (chosen != mine && !SetProcessAffinityMask(GetCurrentProcess(), chosen)) {
-        return "Windows error " + std::to_string(GetLastError());
-    }
-    g_limited = chosen != system;
+    if (threads <= 0 || left > 0) chosen = all;  // it has no more than that
+    if (!SetProcessAffinityMask(GetCurrentProcess(), chosen)) return "Windows error " + std::to_string(GetLastError());
+    g_limited = chosen != all;
     return {};
 }
 

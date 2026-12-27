@@ -12,8 +12,10 @@
 
 namespace cyxwiz::servernode {
 
-DeviceCheck::DeviceCheck(std::filesystem::path program, std::filesystem::path log, std::function<void()> results_are_new)
-    : program_(std::move(program)), log_(std::move(log)), results_are_new_(std::move(results_are_new)) {}
+DeviceCheck::DeviceCheck(std::filesystem::path program, std::filesystem::path logs, std::function<void()> results_are_new,
+                         std::function<void()> ended)
+    : program_(std::move(program)), logs_(std::move(logs)), results_are_new_(std::move(results_are_new)),
+      ended_(std::move(ended)) {}
 
 DeviceCheck::~DeviceCheck() {
     Stop();
@@ -48,6 +50,7 @@ void DeviceCheck::Run() {
     std::string problem;
     bool results = false;
     for (const auto& arguments : steps_) {
+        log_ = logs_ / (results ? "device-speed.log" : "device-check.log");
         problem = RunStep(arguments);
         if (!problem.empty() || stop_) break;
         results = true;  // of the first step: what passed can train, also when nobody knows how fast
@@ -62,13 +65,14 @@ void DeviceCheck::Run() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         progress_ = {false, "", problem};
+        JobLimits().checking_devices = false;  // in here: a check that starts now sets it anew
     }
-    JobLimits().checking_devices = false;
+    if (ended_) ended_();
 }
 
 std::string DeviceCheck::RunStep(const std::vector<std::string>& arguments) {
     std::error_code ignored;
-    std::filesystem::create_directories(log_.parent_path(), ignored);
+    std::filesystem::create_directories(logs_, ignored);
     cyxwiz::core::ChildProgramStart start;
     start.program = program_;
     start.arguments = arguments;

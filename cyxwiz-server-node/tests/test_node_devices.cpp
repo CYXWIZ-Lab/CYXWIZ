@@ -8,12 +8,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <random>
 #include <thread>
+#include <utility>
 
 using namespace cyxwiz::servernode;
 using namespace cyxwiz::servernode::core;
@@ -119,17 +121,42 @@ TEST_CASE("A device that failed says why", "[devices]") {
         CHECK(devices[0].check == NodeDevice::Check::Passed);
         CHECK(devices[0].problem.empty());
         CHECK(devices[0].path == "OpenCL");
+        std::swap(machine.routes[0], machine.routes[1]);
+        CHECK(DescribeDevices({Card("Card")}, 8, {}, machine)[0].check == NodeDevice::Check::Passed);
     }
+}
+
+TEST_CASE("Two compute libraries list a card, and the machine has it once", "[devices]") {
+    const std::uint64_t memory = std::uint64_t{8000} << 20;
+    const auto cards = CardsOf({{DeviceType::CPU, 0, memory, "Core i5", false},
+                                {DeviceType::CUDA, 0, memory, "NVIDIA_GeForce_GTX_1050_Ti", true},
+                                {DeviceType::CUDA, 1, memory, "NVIDIA_GeForce_GTX_1050_Ti", true},
+                                {DeviceType::OPENCL, 0, memory, "NVIDIA GeForce GTX 1050 Ti", true},
+                                {DeviceType::OPENCL, 1, memory, "NVIDIA GeForce GTX 1050 Ti", true},
+                                {DeviceType::OPENCL, 2, memory, "Iris Xe", true},
+                                {DeviceType::OPENCL, 3, memory, "pthread-Core i5", false}});
+    REQUIRE(cards.size() == 3);
+    CHECK(cards[1].name == "NVIDIA_GeForce_GTX_1050_Ti");
+    CHECK(cards[1].device_id == 1);
+    CHECK(cards[2].name == "Iris Xe");
+    CHECK(cards[2].memory_total_mb == 8000);
+    CHECK(CardsOf({}).empty());
+
+    // The choice made when the system named it goes on when a library names it
+    const auto devices = DescribeDevices({cards[2], cards[0]}, 8, {{true, 0, "NVIDIA GeForce GTX 1050 Ti", true, 8000, 1000}}, {});
+    CHECK_FALSE(devices[0].choice.lent);
+    CHECK(devices[1].choice.lent);
 }
 
 TEST_CASE("The node keeps to the threads that are lent", "[processor]") {
     CHECK_FALSE(ProcessorName().empty());
     const int all = ProcessorThreads();
     REQUIRE(all >= 1);
-    if (!CanLimitThreads() || all < 2) {
+    if (!CanLimitThreads()) {
         CHECK_FALSE(UseThreads(1).empty());
         return;
     }
+    if (all < 2) return;
     CHECK(UseThreads(1) == "");
     CHECK(ProcessorThreads() == all);  // the machine has as many as before
     CHECK(UsedThreads() == 1);
@@ -147,13 +174,15 @@ struct Checks {
     std::filesystem::path folder =
         std::filesystem::temp_directory_path() / ("cyxwiz-device-check-" + std::to_string(std::random_device{}()));
     int results = 0;
+    std::atomic<int> ended{0};
+    bool ended_open = false;  // jobs may come again when that is told
     bool kept_out = false;  // no job got in while the new results were taken over
 #ifdef _WIN32
-    DeviceCheck check{std::getenv("ComSpec"), folder / "check.log", [this] { Results(); }};
+    DeviceCheck check{std::getenv("ComSpec"), folder, [this] { Results(); }, [this] { Ended(); }};
     static std::vector<std::string> Shell(const std::string& script) { return {"/d", "/c", script}; }
     static std::string Wait(int seconds) { return "ping -n " + std::to_string(seconds + 1) + " 127.0.0.1 >nul"; }
 #else
-    DeviceCheck check{"/bin/sh", folder / "check.log", [this] { Results(); }};
+    DeviceCheck check{"/bin/sh", folder, [this] { Results(); }, [this] { Ended(); }};
     static std::vector<std::string> Shell(const std::string& script) { return {"-c", script}; }
     static std::string Wait(int seconds) { return "sleep " + std::to_string(seconds); }
 #endif
@@ -161,12 +190,16 @@ struct Checks {
         ++results;
         kept_out = JobLimits().checking_devices;
     }
-    bool Ends() {
-        return Within(std::chrono::seconds(20), [&] { return !check.Now().running && !JobLimits().checking_devices; });
+    void Ended() {
+        ended_open = !JobLimits().checking_devices;
+        ++ended;
+    }
+    bool Ends(int checks = 1) {
+        return Within(std::chrono::seconds(20), [&] { return ended == checks && !check.Now().running; });
     }
     ~Checks() {
         check.Stop();
-        Ends();
+        Within(std::chrono::seconds(20), [&] { return !check.Now().running; });
         std::error_code ec;
         std::filesystem::remove_all(folder, ec);
     }
@@ -186,9 +219,12 @@ TEST_CASE("The devices are checked while the node runs, and no job gets in", "[d
     REQUIRE(run.Ends());
     CHECK(run.results == 1);
     CHECK(run.kept_out);
+    CHECK(run.ended_open);
     CHECK(run.check.Now().problem.empty());
+    CHECK(std::filesystem::exists(run.folder / "device-check.log"));  // each step's words stay
+    CHECK(std::filesystem::exists(run.folder / "device-speed.log"));
     REQUIRE(run.check.Start(MayStart) == "");  // and again
-    REQUIRE(run.Ends());
+    REQUIRE(run.Ends(2));
     CHECK(run.results == 2);
 }
 

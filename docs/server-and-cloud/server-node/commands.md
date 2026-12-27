@@ -52,15 +52,15 @@ The node remembers all of it: after a restart it goes online by itself.
 | `devices` | The machine's devices, numbered: whether each passed its check, the way jobs use it, its measured speed, and what you lend of it. |
 | `lend DEVICE` | Lends a device; the others stay as they are. `DEVICE` is its number, `cpu`, `gpu`, or a part of its name. `--memory MB` lends some of a card's memory, `--threads N` some of the processor's threads. Without them the node keeps your last choice, or lends all but a part that it leaves to you. |
 | `lend DEVICE off` | Does not lend it any more. After the last one the node is not offered to others. |
-| `check-devices` | Checks every device: each trains small tests, and the results are compared with known answers. Then it measures the speed of those that passed. It takes some minutes, and the node takes no job meanwhile. It does not begin while a job is there or the machine is reserved. `check-devices --stop` ends it; the earlier results stay. |
+| `check-devices` | Checks every device: each trains small tests, and the results are compared with known answers. Then it measures the speed of those that passed. It takes some minutes, and the node takes no job meanwhile. It does not begin while a job is there or its sender still has the machine reserved; somebody who reserved it and has sent no job yet is not known to the node, so look at the time first when the machine is in demand. `check-devices --stop` ends it; what it has not finished keeps its earlier result. |
 | `pause` | Nobody new gets in. Whoever has the machine reserved goes on to the end of the reservation. The pause survives a restart. |
 | `resume` | Ends the pause. |
 | `jobs` | The last ten jobs, how each ended and why. `--last N` shows as many as you say. |
 | `stop-job [ID]` | Stops the job that runs, with a checkpoint. With several jobs, give the id it prints. |
-| `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors), `--follow` (goes on until Ctrl+C). |
+| `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors; also `debug`, `info`, `error`), `--follow` (goes on until Ctrl+C). |
 | `sign-in` | Asks for the email and password and signs the node in. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Only on the node's own machine. |
 | `sign-out` | Signs the node out and takes it out of the list. |
-| `stop` | Ends the node. While a job trains or the machine is reserved it refuses; `--now` ends it all the same, and the job keeps a checkpoint. |
+| `stop` | Ends the node, and waits until its jobs have their checkpoints and its ports are free. While a job trains or the machine is reserved it refuses; `--now` ends it all the same, and the job keeps a checkpoint. |
 | `help` | The list of commands. |
 
 ## Options for every command
@@ -82,8 +82,10 @@ An option takes its value after a space or `=`: `--threads 4`, `--threads=4`.
 | 3 | No node runs at that address |
 
 ```bash
-# Nobody new gets in while the backup runs
-./cyxwiz-node pause && ./backup.sh
+# Nobody new gets in while the backup runs. A node that lends nothing has
+# nothing to pause: it says so and ends with 1, and the backup runs all the same.
+./cyxwiz-node pause
+./backup.sh
 ./cyxwiz-node resume
 ```
 
@@ -93,3 +95,10 @@ An option takes its value after a space or `=`: `--threads 4`, `--threads=4`.
 of the processor's threads, on Windows and Linux. The first threads stay yours.
 macOS cannot limit a program's threads, so there the processor is lent whole or
 not at all; the same holds on Windows for a machine with more than 64 threads.
+
+- With only a graphics card lent there is no limit: preparing the data for it may
+  use the whole processor.
+- The processor's speed is measured on the threads that are lent. After a change
+  of their number, `check-devices` measures it anew.
+- After a higher number, restart the node (`cyxwiz-node stop`, then start it) so
+  that all of its parts use the new threads.
