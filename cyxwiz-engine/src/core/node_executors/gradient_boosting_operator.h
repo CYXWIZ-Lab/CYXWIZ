@@ -18,12 +18,14 @@ public:
                    std::string& error) override;
 
     // Fits on the Train rows when a Data Split marked them (every row
-    // otherwise) and predicts every row, in input order.
+    // otherwise) and predicts every row, in input order: the class with the
+    // objective classes, a float64 number with the objective numbers.
     arrow::Result<std::shared_ptr<arrow::Table>> Apply(
         const std::shared_ptr<arrow::Table>& input) override;
 
     // "Train accuracy 0.932 (1,050 rows), validation ..., test ..., 100
-    // rounds" from the last Apply (part_scores.h).
+    // rounds" (classes) or "Train RMSE 0.412 (1,050 rows), ..." (numbers),
+    // the parts joined by a middle dot, from the last Apply (part_scores.h).
     std::string OutcomeSummary() const override { return outcome_; }
 
     void SetProgressCallback(PipelineOperatorProgressCallback callback) override {
@@ -35,6 +37,7 @@ private:
     std::string target_col_;
     std::string prediction_col_ = "prediction";
     std::string model_path_;
+    GradientBoostingObjective objective_ = GradientBoostingObjective::Classes;
     GradientBoostingTrainingOptions options_;
     PipelineOperatorProgressCallback progress_callback_;
     std::string outcome_;

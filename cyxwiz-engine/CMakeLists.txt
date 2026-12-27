@@ -7938,9 +7938,14 @@ set(CYXWIZ_CLASSIC_ML_SKLEARN_FIXTURE
 )
 add_executable(test_computation_truth_classic_ml
     tests/computation_truth/test_computation_truth_classic_ml.cpp
+    # Gradient Boosting with the objective numbers against GradientBoostingRegressor (TOFIX274 274.2b1)
+    src/core/node_executors/gradient_boosting_trainer.cpp
+    src/core/node_executors/gradient_tree_learner.cpp
+    src/core/node_executors/gradient_boosting_model.cpp
 )
 target_include_directories(test_computation_truth_classic_ml PRIVATE
     ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(test_computation_truth_classic_ml PRIVATE
     nlohmann_json::nlohmann_json

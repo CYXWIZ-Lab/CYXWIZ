@@ -11,6 +11,7 @@
 #include <cyxwiz/layers/transformer.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -3242,11 +3243,54 @@ void CheckClassicalTreeFamilyContract(
               ParameterMatches(forest, "max_features", "enum", "sqrt") &&
               ParameterMatches(forest, "seed", "int", "42"),
           "RandomForest metadata should match every consumed operator field");
-    Check(boosting->parameters.size() == 9 &&
+    Check(boosting->parameters.size() == 14 &&
+              ParameterMatches(boosting, "objective", "enum", "classes") &&
               ParameterMatches(boosting, "n_estimators", "int", "100") &&
               ParameterMatches(boosting, "learning_rate", "float", "0.1") &&
-              ParameterMatches(boosting, "max_depth", "int", "3"),
+              ParameterMatches(boosting, "max_depth", "int", "3") &&
+              ParameterMatches(boosting, "min_samples_split", "int", "2") &&
+              ParameterMatches(boosting, "min_samples_leaf", "int", "1") &&
+              ParameterMatches(boosting, "l2", "float", "0") &&
+              ParameterMatches(boosting, "subsample", "float", "1") &&
+              ParameterMatches(boosting, "colsample", "float", "1") &&
+              ParameterMatches(boosting, "seed", "int", "42"),
           "GradientBoosting metadata should match every consumed operator field");
+    // Properties groups in the order Model, Columns, Output, Trees, Artifact
+    // (a group shows where its first field is), each field with its label.
+    {
+        const std::vector<std::array<std::string, 3>> expected = {
+            {"objective", "Objective", "Model"},
+            {"target_col", "Target column", "Columns"},
+            {"feature_cols", "Feature columns", "Columns"},
+            {"prediction_col", "Prediction column", "Output"},
+            {"n_estimators", "Rounds", "Trees"},
+            {"learning_rate", "Learning rate", "Trees"},
+            {"max_depth", "Max depth", "Trees"},
+            {"min_samples_split", "Min rows to split", "Trees"},
+            {"min_samples_leaf", "Min rows in a leaf", "Trees"},
+            {"l2", "L2 on leaves", "Trees"},
+            {"subsample", "Row share per round", "Trees"},
+            {"colsample", "Column share per tree", "Trees"},
+            {"seed", "Seed", "Trees"},
+            {"model_path", "Save model path", "Artifact"},
+        };
+        Check(boosting->parameters.size() == expected.size(),
+              "GradientBoosting metadata lists every field once");
+        for (size_t i = 0; i < expected.size() && i < boosting->parameters.size(); ++i) {
+            const auto& parameter = boosting->parameters[i];
+            Check(parameter.name == expected[i][0] &&
+                      parameter.display_name == expected[i][1] &&
+                      parameter.group == expected[i][2],
+                  "GradientBoosting field " + std::to_string(i) + " should be " +
+                      expected[i][0] + " '" + expected[i][1] + "' in " +
+                      expected[i][2] + ", not " + parameter.name + " '" +
+                      parameter.display_name + "' in " + parameter.group);
+        }
+        const auto* objective = FindParameter(boosting, "objective");
+        Check(objective != nullptr && objective->enum_values ==
+                  std::vector<std::string>{"classes", "numbers"},
+              "GradientBoosting objective offers classes and numbers");
+    }
     Check(predictor != nullptr && predictor->inputs.size() == 1 &&
               predictor->outputs.size() == 1 &&
               predictor->parameters.size() == 3 &&

@@ -1,13 +1,23 @@
 #include "gradient_boosting_trainer.h"
 #include "gradient_tree_learner.h"
+#include "seed_mix.h"
 
+#include "cyxwiz/portable_random.h"
+
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <numeric>
+#include <random>
 #include <stdexcept>
 #include <utility>
 
 namespace cyxwiz {
 
 namespace {
+
+using Scores = std::vector<std::vector<double>>;  // [row][score column]
+using Rounds = std::vector<std::vector<GradientBoostingRegressionTree>>;
 
 double Sigmoid(double value) {
     if (value >= 35.0) {
@@ -17,6 +27,104 @@ double Sigmoid(double value) {
         return 0.0;
     }
     return 1.0 / (1.0 + std::exp(-value));
+}
+
+// What every objective needs of its rows and its options.
+void CheckFitInput(const std::vector<std::vector<double>>& features,
+                   size_t targets,
+                   const GradientBoostingTrainingOptions& options) {
+    if (features.empty()) {
+        throw std::runtime_error("GradientBoosting: no training rows");
+    }
+    if (features.size() != targets) {
+        throw std::runtime_error("GradientBoosting: feature/target row mismatch");
+    }
+    if (features.front().empty()) {
+        throw std::runtime_error("GradientBoosting: no feature columns");
+    }
+    if (options.n_estimators < 1) {
+        throw std::runtime_error(
+            "GradientBoosting: n_estimators must be >= 1");
+    }
+    if (!(options.learning_rate > 0.0)) {
+        throw std::runtime_error(
+            "GradientBoosting: learning_rate must be > 0");
+    }
+    if (!(options.l2 >= 0.0)) {
+        throw std::runtime_error("GradientBoosting: l2 must be >= 0");
+    }
+    if (!(options.subsample > 0.0 && options.subsample <= 1.0)) {
+        throw std::runtime_error(
+            "GradientBoosting: subsample must be above 0 and at most 1");
+    }
+    if (!(options.colsample > 0.0 && options.colsample <= 1.0)) {
+        throw std::runtime_error(
+            "GradientBoosting: colsample must be above 0 and at most 1");
+    }
+}
+
+// The round loop of every objective. `initial_scores` holds each score column's start (its size is the
+// trees per round); gradient_of(column, scores, g) writes every row's g for one column at the current
+// scores. h = 1 with l2 = 0, both shares 1 gives the classic boosting trees (mean residual leaves,
+// squared-error splits) that saved models hold.
+template <typename GradientOf>
+Rounds BoostRounds(const std::vector<std::vector<double>>& features,
+                   const std::vector<double>& initial_scores,
+                   const GradientBoostingTrainingOptions& options,
+                   GradientOf&& gradient_of) {
+    const size_t row_count = features.size();
+    const size_t width = initial_scores.size();
+    Scores scores(row_count, initial_scores);
+
+    // One learner for the whole fit: the features are sorted once, not once per tree.
+    const GradientTreeLearner learner(features);
+    GradientTreeOptions tree_options;
+    tree_options.max_depth = options.max_depth;
+    tree_options.min_samples_split = options.min_samples_split;
+    tree_options.min_samples_leaf = options.min_samples_leaf;
+    tree_options.l2 = options.l2;
+    tree_options.colsample = options.colsample;
+    std::vector<double> gradients(row_count, 0.0);
+    const std::vector<double> hessians(row_count, 1.0);
+
+    // Below 1 each round learns from a draw of the rows; at 1 the learner takes every row (no list).
+    const bool draw_rows = options.subsample < 1.0;
+    const size_t drawn_rows = std::max<size_t>(
+        1, static_cast<size_t>(std::floor(options.subsample * static_cast<double>(row_count))));
+    std::vector<size_t> shuffled;
+    std::vector<size_t> round_rows;
+
+    Rounds trees;
+    trees.reserve(static_cast<size_t>(options.n_estimators));
+    for (int round_index = 0; round_index < options.n_estimators; ++round_index) {
+        const uint32_t round_seed = MixSeed(options.seed, round_index);
+        if (draw_rows) {
+            shuffled.resize(row_count);
+            std::iota(shuffled.begin(), shuffled.end(), size_t{0});
+            std::mt19937 rng(round_seed);
+            portable::Shuffle(shuffled.begin(), shuffled.end(), rng);
+            round_rows.assign(shuffled.begin(),
+                              shuffled.begin() + static_cast<std::ptrdiff_t>(drawn_rows));
+            std::sort(round_rows.begin(), round_rows.end());
+        }
+        std::vector<GradientBoostingRegressionTree> round_trees;
+        round_trees.reserve(width);
+        for (size_t column = 0; column < width; ++column) {
+            gradient_of(column, scores, gradients);
+            // Each tree's columns: from the round's seed and its column (a class), so the trees of
+            // one round draw different features.
+            const uint64_t column_seed =
+                MixSeed(static_cast<int>(round_seed), static_cast<int>(column));
+            auto tree = learner.Fit(gradients, hessians, tree_options, round_rows, column_seed);
+            for (size_t row = 0; row < row_count; ++row) {
+                scores[row][column] +=
+                    options.learning_rate * tree.PredictValue(features[row]);
+            }
+            round_trees.push_back(std::move(tree));
+        }
+        trees.push_back(std::move(round_trees));
+    }
+    return trees;
 }
 
 } // namespace
@@ -32,26 +140,10 @@ GradientBoostingModel GradientBoostingTrainer::Fit(
     const std::vector<std::string>& feature_names,
     const std::vector<std::string>& class_labels,
     bool numeric_labels) const {
-    if (features.empty()) {
-        throw std::runtime_error("GradientBoosting: no training rows");
-    }
-    if (features.size() != labels.size()) {
-        throw std::runtime_error("GradientBoosting: feature/label row mismatch");
-    }
-    if (features.front().empty()) {
-        throw std::runtime_error("GradientBoosting: no feature columns");
-    }
+    CheckFitInput(features, labels.size(), options_);
     if (class_count < 2) {
         throw std::runtime_error(
             "GradientBoosting: at least two classes are required");
-    }
-    if (options_.n_estimators < 1) {
-        throw std::runtime_error(
-            "GradientBoosting: n_estimators must be >= 1");
-    }
-    if (options_.learning_rate <= 0.0) {
-        throw std::runtime_error(
-            "GradientBoosting: learning_rate must be > 0");
     }
 
     std::vector<size_t> class_counts(class_count, 0);
@@ -71,50 +163,57 @@ GradientBoostingModel GradientBoostingTrainer::Fit(
         initial_scores[cls] = std::log(positives / negatives);
     }
 
-    std::vector<std::vector<double>> scores(
-        features.size(), std::vector<double>(class_count, 0.0));
-    for (auto& row_scores : scores) {
-        row_scores = initial_scores;
-    }
-
-    // One learner for the whole fit: the features are sorted once, not once per tree. Log loss on a
-    // sigmoid gives g = p - y; h = 1 with l2 = 0 keeps the classic trees (mean residual leaves,
-    // squared-error splits) that saved models already hold.
-    const GradientTreeLearner learner(features);
-    GradientTreeOptions tree_options;
-    tree_options.max_depth = options_.max_depth;
-    tree_options.min_samples_split = options_.min_samples_split;
-    tree_options.min_samples_leaf = options_.min_samples_leaf;
-    std::vector<double> gradients(features.size(), 0.0);
-    const std::vector<double> hessians(features.size(), 1.0);
-
-    std::vector<std::vector<GradientBoostingRegressionTree>> trees;
-    trees.reserve(static_cast<size_t>(options_.n_estimators));
-    for (int estimator = 0; estimator < options_.n_estimators; ++estimator) {
-        std::vector<GradientBoostingRegressionTree> round;
-        round.reserve(class_count);
-        for (size_t cls = 0; cls < class_count; ++cls) {
-            for (size_t row = 0; row < features.size(); ++row) {
+    // Log loss on a sigmoid, one against the rest: g = p - y.
+    Rounds trees = BoostRounds(
+        features, initial_scores, options_,
+        [&labels](size_t cls, const Scores& scores, std::vector<double>& g) {
+            for (size_t row = 0; row < g.size(); ++row) {
                 const double y =
                     labels[row] == static_cast<int>(cls) ? 1.0 : 0.0;
-                gradients[row] = Sigmoid(scores[row][cls]) - y;
+                g[row] = Sigmoid(scores[row][cls]) - y;
             }
-            auto tree = learner.Fit(gradients, hessians, tree_options);
-            for (size_t row = 0; row < features.size(); ++row) {
-                scores[row][cls] +=
-                    options_.learning_rate * tree.PredictValue(features[row]);
-            }
-            round.push_back(std::move(tree));
-        }
-        trees.push_back(std::move(round));
-    }
+        });
 
     GradientBoostingModel model;
+    model.SetObjective(GradientBoostingObjective::Classes);
     model.SetInitialScores(std::move(initial_scores));
     model.SetTrees(std::move(trees));
     model.SetLearningRate(options_.learning_rate);
     model.SetFeatureNames(feature_names);
     model.SetClassLabels(class_labels, numeric_labels);
+    return model;
+}
+
+GradientBoostingModel GradientBoostingTrainer::FitNumbers(
+    const std::vector<std::vector<double>>& features,
+    const std::vector<double>& targets,
+    const std::vector<std::string>& feature_names) const {
+    CheckFitInput(features, targets.size(), options_);
+    double sum = 0.0;
+    for (const double target : targets) {
+        if (!std::isfinite(target)) {
+            throw std::runtime_error(
+                "GradientBoosting: every target must be a finite number");
+        }
+        sum += target;
+    }
+    std::vector<double> initial_scores = {sum / static_cast<double>(targets.size())};
+
+    // Squared error: g = score - y, so -G / H is the mean residual of a leaf's rows.
+    Rounds trees = BoostRounds(
+        features, initial_scores, options_,
+        [&targets](size_t, const Scores& scores, std::vector<double>& g) {
+            for (size_t row = 0; row < g.size(); ++row) {
+                g[row] = scores[row][0] - targets[row];
+            }
+        });
+
+    GradientBoostingModel model;
+    model.SetObjective(GradientBoostingObjective::Numbers);
+    model.SetInitialScores(std::move(initial_scores));
+    model.SetTrees(std::move(trees));
+    model.SetLearningRate(options_.learning_rate);
+    model.SetFeatureNames(feature_names);
     return model;
 }
 

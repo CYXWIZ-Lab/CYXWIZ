@@ -3,9 +3,13 @@
 #include "../src/core/node_executors/random_forest_trainer.h"
 #include "../src/core/node_executors/tree_model_artifact.h"
 
+#include <nlohmann/json.hpp>
+
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -124,6 +128,90 @@ void TestGradientBoostingRoundTrip(const std::filesystem::path& root) {
           "GradientBoosting round count should survive artifact round-trip");
     Check(loaded.LearningRate() == model.LearningRate(),
           "GradientBoosting learning rate should survive artifact round-trip");
+    Check(loaded.Objective() == cyxwiz::GradientBoostingObjective::Classes,
+          "GradientBoosting classes objective should survive artifact round-trip");
+}
+
+nlohmann::json ReadJson(const std::filesystem::path& path) {
+    std::ifstream in(path);
+    Check(in.good(), "artifact readable: " + path.string());
+    return nlohmann::json::parse(in);
+}
+
+void WriteJson(const std::filesystem::path& path, const nlohmann::json& document) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << document.dump(2);
+    Check(out.good(), "artifact writable: " + path.string());
+}
+
+// The objective numbers (TOFIX274 274.2b1): one tree a round and a number per
+// row survive save and load; a file without "objective" is a classes model;
+// an unknown objective is refused.
+void TestGradientBoostingObjective(const std::filesystem::path& root) {
+    cyxwiz::GradientBoostingTrainingOptions options;
+    options.n_estimators = 12;
+    options.learning_rate = 0.3;
+    options.max_depth = 2;
+    cyxwiz::GradientBoostingTrainer trainer(options);
+    const auto features = Features();
+    const std::vector<double> targets = {1.0, 2.0, 3.0, 4.5, 10.0, 11.0, 12.5, 13.0};
+    const auto numbers = trainer.FitNumbers(features, targets, FeatureNames());
+    Check(numbers.Objective() == cyxwiz::GradientBoostingObjective::Numbers &&
+              numbers.Trees().size() == 12 && numbers.Trees().front().size() == 1 &&
+              numbers.InitialScores().size() == 1 && numbers.ClassLabels().empty(),
+          "a numbers model has one starting score, one tree a round and no classes");
+
+    const auto numbers_path = root / "gradient_boosting_numbers.cyx-tree.json";
+    std::string error;
+    Check(cyxwiz::SaveGradientBoostingModelArtifact(numbers, numbers_path.string(), &error), error);
+    Check(ReadJson(numbers_path).at("model").at("objective") == "numbers",
+          "a numbers model saves its objective");
+    cyxwiz::GradientBoostingModel loaded;
+    Check(cyxwiz::LoadGradientBoostingModelArtifact(numbers_path.string(), loaded, &error), error);
+    Check(loaded.Objective() == cyxwiz::GradientBoostingObjective::Numbers,
+          "the numbers objective survives the round trip");
+    Check(loaded.PredictNumbers(features) == numbers.PredictNumbers(features),
+          "a numbers model's predictions survive the round trip");
+
+    // Asking a model for what it does not predict is a programming error.
+    bool refused = false;
+    try {
+        (void)loaded.PredictClasses(features);
+    } catch (const std::logic_error&) {
+        refused = true;
+    }
+    Check(refused, "a numbers model refuses to give a class");
+
+    // A classes file saved without "objective" loads as classes.
+    const auto classes = trainer.Fit(features, Labels(), 2, FeatureNames(), ClassLabels(), true);
+    const auto classes_path = root / "gradient_boosting_no_objective.cyx-tree.json";
+    Check(cyxwiz::SaveGradientBoostingModelArtifact(classes, classes_path.string(), &error), error);
+    auto document = ReadJson(classes_path);
+    Check(document.at("model").at("objective") == "classes", "a classes model saves its objective");
+    document["model"].erase("objective");
+    WriteJson(classes_path, document);
+    cyxwiz::GradientBoostingModel old_file;
+    Check(cyxwiz::LoadGradientBoostingModelArtifact(classes_path.string(), old_file, &error), error);
+    Check(old_file.Objective() == cyxwiz::GradientBoostingObjective::Classes &&
+              old_file.PredictClasses(features) == classes.PredictClasses(features),
+          "a file without an objective is a classes model");
+    refused = false;
+    try {
+        (void)old_file.PredictNumbers(features);
+    } catch (const std::logic_error&) {
+        refused = true;
+    }
+    Check(refused, "a classes model refuses to give a number");
+
+    // An objective this Engine does not know is refused in words.
+    document["model"]["objective"] = "ranks";
+    WriteJson(classes_path, document);
+    cyxwiz::GradientBoostingModel unknown;
+    error.clear();
+    Check(!cyxwiz::LoadGradientBoostingModelArtifact(classes_path.string(), unknown, &error),
+          "an unknown objective is refused");
+    Check(error.find("objective") != std::string::npos && error.find("ranks") != std::string::npos,
+          "the refusal names the objective: " + error);
 }
 
 } // namespace
@@ -137,6 +225,7 @@ int main() {
     TestDecisionTreeRoundTrip(root);
     TestRandomForestRoundTrip(root);
     TestGradientBoostingRoundTrip(root);
+    TestGradientBoostingObjective(root);
 
     std::filesystem::remove_all(root);
     std::cout << "Tree model artifact round-trip passed\n";

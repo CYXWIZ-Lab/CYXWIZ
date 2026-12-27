@@ -69,8 +69,8 @@ Double-click to open the Plot window. Only the nodes above the plot run, in the 
 ## A classifier's decision boundary
 
 Linked to a classic classifier's **Model** output (SVM, KNN, Logistic
-Regression, Naive Bayes, Decision Tree, Random Forest, Gradient Boosting),
-the Plot node opens on **Decision boundary** (under **Model results**): the
+Regression, Naive Bayes, Decision Tree, Random Forest, Gradient Boosting
+with the objective Classes), the Plot node opens on **Decision boundary** (under **Model results**): the
 fitted model run on a grid over two of its features, the others held at
 their training median or a training row's values, with the test rows of a
 **Classic Model Predictor** linked from the same Model output on top and the

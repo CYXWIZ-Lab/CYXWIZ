@@ -97,9 +97,10 @@
    "generator_sha256": "34fb89631185383288815f267966740c0b379107fa00b53caf0ebc54041b3f5a"
   },
   "classic_ml_sklearn.json": {
-   "fixture_sha256": "ac6617c71b33117c0d8e7fcfdd176cab9d158951400f5fba32c3379991d99cbf",
+   "fixture_sha256": "a8cfec8082d113b5552636303f8683f45ff292af435decc9865fe9c8bdacb54a",
    "generator": "reference/generate_classic_ml_fixtures.py",
-   "generator_sha256": "27fdaec76893b5fc77c0d400663355b264cb43d506c88cb574ce80165e2cd317"
+   "generator_sha256": "000085969e68a777f4ee73a7795fe6463ac5037bd153348de51420e8fdb0fd1f",
+   "note": "the 20 classic model cases are kept as first generated; the boosted_numbers section was added with scikit-learn 1.8.0, numpy 2.5.5, scipy 1.18.1, where regenerating the old cases moves one probability of one logistic case by 1e-16 (not taken)"
   },
   "classification_metrics_sklearn_pytorch.json": {
    "fixture_sha256": "952fdb7348b14f820bd0aa8669ce49900f1184754b74df1ab6273944e6978ea0",

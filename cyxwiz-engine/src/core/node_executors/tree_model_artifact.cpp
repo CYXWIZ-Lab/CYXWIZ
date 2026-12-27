@@ -213,7 +213,9 @@ bool SaveGradientBoostingModelArtifact(const GradientBoostingModel& model,
         }
         rounds.push_back(std::move(round_json));
     }
+    // "objective" is always written (TOFIX274 274.2b1); a numbers model has no class labels.
     const json payload = {
+        {"objective", GradientBoostingObjectiveName(model.Objective())},
         {"feature_names", model.FeatureNames()},
         {"class_labels", model.ClassLabels()},
         {"numeric_labels", model.HasNumericLabels()},
@@ -235,6 +237,16 @@ bool LoadGradientBoostingModelArtifact(const std::string& path,
             return false;
         }
         const auto& payload = document.at("model");
+        // The file format's default: a model saved without "objective" is a classes model.
+        GradientBoostingObjective objective = GradientBoostingObjective::Classes;
+        if (const auto it = payload.find("objective"); it != payload.end()) {
+            const std::string name = it->get<std::string>();
+            if (!ParseGradientBoostingObjective(name, objective)) {
+                SetError(error, "the model's objective '" + name +
+                                    "' is not one this Engine knows (classes or numbers)");
+                return false;
+            }
+        }
         std::vector<std::vector<GradientBoostingRegressionTree>> rounds;
         for (const auto& round_json : payload.at("trees")) {
             std::vector<GradientBoostingRegressionTree> round;
@@ -243,8 +255,20 @@ bool LoadGradientBoostingModelArtifact(const std::string& path,
             }
             rounds.push_back(std::move(round));
         }
-        model.SetInitialScores(
-            payload.at("initial_scores").get<std::vector<double>>());
+        auto initial_scores = payload.at("initial_scores").get<std::vector<double>>();
+        if (objective == GradientBoostingObjective::Numbers) {
+            // One starting score and one tree a round.
+            bool one_tree_a_round = true;
+            for (const auto& round_trees : rounds) {
+                one_tree_a_round = one_tree_a_round && round_trees.size() == 1;
+            }
+            if (initial_scores.size() != 1 || !one_tree_a_round) {
+                SetError(error, "a numbers model needs one starting score and one tree a round");
+                return false;
+            }
+        }
+        model.SetObjective(objective);
+        model.SetInitialScores(std::move(initial_scores));
         model.SetTrees(std::move(rounds));
         model.SetLearningRate(payload.at("learning_rate").get<double>());
         model.SetFeatureNames(

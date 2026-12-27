@@ -14,15 +14,15 @@ namespace cyxwiz::plot {
 
 struct TreeModelRows {
     std::string model_type;   // "DecisionTreeClassifier", "RandomForestClassifier", "GradientBoostingClassifier"
-    int trees = 0;            // trees in the model (boosting: rounds x classes)
+    int trees = 0;            // trees in the model (boosting: rounds x classes; numbers: rounds)
     // Columns, one entry per node.
     std::vector<int> tree;                // 1-based
-    std::vector<std::string> tree_name;   // "Tree 3", "Round 2 · popular"
+    std::vector<std::string> tree_name;   // "Tree 3", "Round 2 · popular" ("Round 2" for a numbers model)
     std::vector<std::string> node;        // "0: artist_popularity <= 61.5", "leaf 3: popular" (forests: "2.0: ...")
     std::vector<std::string> parent;      // the parent's node text; empty for a root
     std::vector<std::string> rule;        // "artist_popularity <= 61.5" or "leaf"
     std::vector<double> samples;          // training rows at the node (NaN for boosting)
-    std::vector<std::string> cls;         // the predicted class (boosting: the tree's class)
+    std::vector<std::string> cls;         // the predicted class (boosting: the tree's class; numbers: empty)
     std::vector<double> value;            // impurity (classifier trees) or the leaf value (boosting; NaN on splits)
     std::string error;                    // not a tree model, or a broken one
 };

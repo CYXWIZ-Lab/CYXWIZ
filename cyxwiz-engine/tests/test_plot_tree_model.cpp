@@ -76,6 +76,17 @@ int main() {
     Check(r.node[2] == "leaf 1.2: +0.35" && std::abs(r.value[2] - 0.35) < 1e-9, "leaf value: " + r.node[2]);
     Check(r.tree_name[3] == "Round 1 \xC2\xB7 b" && r.cls[3] == "b", "second class tree: " + r.tree_name[3]);
 
+    // Boosting with the objective numbers: one tree a round, no classes; the
+    // title reads the round.
+    const std::string gbn = std::string(R"({"format":"cyxwiz_tree_model","version":1,"model_type":"GradientBoostingClassifier","model":{)") +
+                            R"("objective":"numbers","feature_names":["x"],"class_labels":[],"numeric_labels":false,"initial_scores":[2.5],"learning_rate":0.1,"trees":[[)" +
+                            reg + "],[" + reg + "]]}}";
+    r = ReadTreeModel(gbn);
+    Check(r.error.empty(), "numbers boosting reads: " + r.error);
+    Check(r.trees == 2 && r.node.size() == 6, "two rounds, one tree each");
+    Check(r.tree_name[0] == "Round 1" && r.tree_name[3] == "Round 2" && r.cls[3].empty(),
+          "a numbers tree is named by its round, with no class: " + r.tree_name[3]);
+
     // Large split values read with thousands separators, not 2.391e+05.
     const std::string big = std::string(R"({"format":"cyxwiz_tree_model","version":1,"model_type":"DecisionTreeClassifier","model":{)") +
                             R"("feature_names":["followers"],"class_labels":["a","b"],"numeric_labels":false,"nodes":[)" +

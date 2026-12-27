@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-27
 related:
   - data-bigger-than-memory.md
   - disk-caches.md
@@ -73,7 +73,10 @@ the rows.
 - the Decision Tree, the Random Forest and Gradient Boosting: they fit on
   the Train rows and predict every row, and the outcome line gives the
   accuracy of each part, for example *Train accuracy 0.932 (1,050 rows) ·
-  validation 0.884 (225 rows) · test 0.871 (225 rows) · 100 rounds*.
+  validation 0.884 (225 rows) · test 0.871 (225 rows) · 100 rounds*
+  (Gradient Boosting with **Objective** Numbers gives the RMSE of each part:
+  *Train RMSE 0.412 (1,050 rows) · validation 0.455 (225 rows) · test 0.461
+  (225 rows) · 100 rounds*).
 
 Label and Ordinal Encoder number the categories of every row: no label is
 learned. Changing the Split's shares, seed, label or Stratified prepares the

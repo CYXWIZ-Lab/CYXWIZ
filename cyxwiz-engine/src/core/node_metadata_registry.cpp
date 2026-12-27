@@ -791,7 +791,7 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
     apply_workflow_lane_guidance(
         NodeType::GradientBoostingClassifier,
         "classic_ml",
-        "Table-path boosted classical ML classifier for numeric tabular features.");
+        "Table-path boosted classical ML trees for a class or a number from numeric tabular features.");
     apply_workflow_lane_guidance(
         NodeType::NaiveBayesClassifier,
         "classic_ml",
@@ -2522,30 +2522,41 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"seed", "int", "42", "Random seed", {}, "0-2147483647"}},
         NodeImplementationStatus::Implemented});
 
+    // Objective classes or numbers, and the Trees options (TOFIX274 274.2b1).
     RegisterNode({NodeType::GradientBoostingClassifier, NodeCategory::Analytics, "Gradient Boosting", ICON_FA_CHART_LINE,
-        {"gradient", "boosting", "classifier", "trees", "classic ml"}, 0, false, "Gradient Boosted Trees classifier",
-        "Fits one-vs-rest boosted regression trees. It learns from the Train rows when a Data Split marked them "
+        {"gradient", "boosting", "classifier", "regression", "trees", "classic ml"}, 0, false,
+        "Gradient Boosted Trees that learn a class or a number",
+        "Fits boosted regression trees: with the objective Classes one tree per class each round, one against the "
+        "rest, and the class with the largest score is the prediction; with Numbers one tree each round on the "
+        "squared error, and the prediction is a number. It learns from the Train rows when a Data Split marked them "
         "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
-        "of the Train rows and of the Validation and Test rows, and the number of rounds.", "",
+        "(Classes) or the RMSE (Numbers) of the Train rows and of the Validation and Test rows, and the number of "
+        "rounds.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
-        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
+        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class (Classes) or a Float64 number (Numbers)"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
-        {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
+        {{"objective", "enum", "classes", "What the trees learn. Classes: a class label, as before. Numbers: a number.", {"classes", "numbers"}, "", "Objective", "Model"},
+         {"target_col", "string", "", "The column to learn: a class label (classes) or a number (numbers)", {}, "", "Target column", "Columns", true},
          {"feature_cols", "string", "", "Comma-separated number columns; empty uses every number column except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
-         {"model_path", "string", "", "JSON path to save the fitted boosting artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
-         {"n_estimators", "int", "100", "Number of boosting rounds", {}, "1-2147483647"},
-         {"learning_rate", "float", "0.1", "Positive shrinkage applied to each boosting round", {}, ""},
-         {"max_depth", "int", "3", "Maximum depth of each regression tree", {}, "1-2147483647"},
-         {"min_samples_split", "int", "2", "Minimum samples required to split a node", {}, "2-2147483647"},
-         {"min_samples_leaf", "int", "1", "Minimum samples retained in a leaf", {}, "1-2147483647"}},
+         {"n_estimators", "int", "100", "Number of boosting rounds", {}, "1-2147483647", "Rounds", "Trees"},
+         {"learning_rate", "float", "0.1", "Positive shrinkage applied to each boosting round", {}, "", "Learning rate", "Trees"},
+         {"max_depth", "int", "3", "Maximum depth of each regression tree", {}, "1-2147483647", "Max depth", "Trees"},
+         {"min_samples_split", "int", "2", "Minimum rows required to split a node", {}, "2-2147483647", "Min rows to split", "Trees"},
+         {"min_samples_leaf", "int", "1", "Minimum rows kept in a leaf", {}, "1-2147483647", "Min rows in a leaf", "Trees"},
+         {"l2", "float", "0", "Shrinks each leaf's value towards 0; 0 = none.", {}, "0-3.402823e38", "L2 on leaves", "Trees"},
+         {"subsample", "float", "1", "The share of the Train rows each round draws. 1 = all. Below 1 the draw follows Seed.", {}, "0.000001-1", "Row share per round", "Trees"},
+         {"colsample", "float", "1", "The share of the features each tree may split on. 1 = all. Below 1 the draw follows Seed.", {}, "0.000001-1", "Column share per tree", "Trees"},
+         {"seed", "int", "42", "Seeds the row and column draws: the same seed gives the same model. Not used when both shares are 1.", {}, "0-2147483647", "Seed", "Trees"},
+         {"model_path", "string", "", "JSON path to save the fitted boosting artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::TreeModelPredictor, NodeCategory::Analytics, "Tree Model Predictor", ICON_FA_FILE_IMPORT,
         {"tree", "model", "predict", "predictor", "inference", "artifact", "classic ml"}, 0, false, "Saved tree model inference",
-        "Loads a native CyxWiz tree-family model artifact and appends a prediction column.", "",
+        "Loads a native CyxWiz tree-family model artifact and appends a prediction column: the class, or a Float64 "
+        "number for a Gradient Boosting model saved with the objective Numbers.", "",
         {{"Data", PinType::Dataset, true, "Input table with compatible numeric feature columns"}},
-        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"}},
+        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class, or a Float64 number (Gradient Boosting, Numbers)"}},
         {{"model_path", "string", "", "Saved JSON tree-family artifact to load", {}, "", "Model path", "Artifact", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty uses the artifact's saved feature order", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"}},

@@ -1,9 +1,14 @@
 #include "../src/core/node_executors/gradient_boosting_operator.h"
+#include "../src/core/explore_presentation.h"
+#include "../src/core/node_executors/feature_matrix_utils.h"
 #include "../src/core/split_partitioning.h"
 
 #include <arrow/api.h>
 
+#include <cmath>
 #include <cstdlib>
+#include <limits>
+#include <map>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -300,6 +305,323 @@ void TestTrainRows(const fs::path& dir) {
     Check(all_line.rfind("accuracy ", 0) == 0 &&
               all_line.find(" (12 rows)" + dot + "30 rounds") != std::string::npos,
           "every row unmarked is one part: " + all_line);
+
+    // Default Trees options: both shares 1, so nothing is drawn and the seed
+    // changes nothing; l2 0 keeps the classic leaves.
+    std::string seeded_line;
+    {
+        cyxwiz::GradientBoostingClassifierOperator op;
+        std::string error;
+        Check(op.Configure({{"target_col", "label"},
+                            {"n_estimators", "30"},
+                            {"learning_rate", "0.4"},
+                            {"max_depth", "2"},
+                            {"l2", "0"},
+                            {"subsample", "1"},
+                            {"colsample", "1"},
+                            {"seed", "7"},
+                            {"model_path", (dir / "seeded.json").string()}},
+                           error),
+              error);
+        auto result = op.Apply(PartTable(true, every));
+        Check(result.ok(), result.status().ToString());
+        seeded_line = op.OutcomeSummary();
+    }
+    Check(ReadFile(dir / "seeded.json") == ReadFile(dir / "marked.json") && seeded_line == marked_line,
+          "with both shares 1 the seed changes nothing: the same trees");
+    Check(ReadFile(dir / "marked.json").find("\"objective\": \"classes\"") != std::string::npos,
+          "a saved classes model names its objective");
+}
+
+// ---------------------------------------------------------------- numbers --
+// The objective numbers on a table a Data Split marked: y rises with x and
+// jumps at 8; 10 Train, 3 Validation and 3 Test rows, mixed.
+struct NumberRow {
+    double x;
+    double z;
+    double y;
+    int8_t part;
+};
+
+const std::vector<NumberRow>& NumberRows() {
+    static const std::vector<NumberRow> rows = {
+        {0.0, 3.0, 1.0, 0},   {1.0, 1.0, 3.5, 1},   {2.0, 4.0, 5.0, 0},   {3.0, 1.0, 7.5, 2},
+        {4.0, 5.0, 9.0, 0},   {5.0, 9.0, 11.0, 0},  {6.0, 2.0, 13.5, 1},  {7.0, 6.0, 15.0, 0},
+        {8.0, 5.0, 22.0, 2},  {9.0, 3.0, 24.0, 0},  {10.0, 5.0, 26.5, 0}, {11.0, 8.0, 28.0, 1},
+        {12.0, 9.0, 30.0, 0}, {13.0, 7.0, 32.5, 2}, {14.0, 9.0, 34.0, 0}, {15.0, 3.0, 36.0, 0}};
+    return rows;
+}
+
+// The rows as a table: x, z and the target y (float64), with the partition
+// column when `marked`. `targets` replaces a row's y by its index (NaN: no
+// number; a missing entry keeps y), `null_rows` makes y empty there.
+std::shared_ptr<arrow::Table> NumberTable(bool marked,
+                                          const std::map<size_t, double>& targets = {},
+                                          const std::vector<size_t>& null_rows = {}) {
+    arrow::DoubleBuilder x, z, y;
+    arrow::Int8Builder parts;
+    const auto& rows = NumberRows();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        Check(x.Append(rows[i].x).ok() && z.Append(rows[i].z).ok() && parts.Append(rows[i].part).ok(),
+              "append number row");
+        bool is_null = false;
+        for (const size_t row : null_rows) is_null = is_null || row == i;
+        const auto replaced = targets.find(i);
+        const auto status = is_null ? y.AppendNull()
+                                    : y.Append(replaced != targets.end() ? replaced->second : rows[i].y);
+        Check(status.ok(), "append target");
+    }
+    std::shared_ptr<arrow::Array> xa, za, ya, pa;
+    Check(x.Finish(&xa).ok() && z.Finish(&za).ok() && y.Finish(&ya).ok() && parts.Finish(&pa).ok(),
+          "finish number table");
+    std::vector<std::shared_ptr<arrow::Field>> fields = {
+        arrow::field("x", arrow::float64()), arrow::field("z", arrow::float64()),
+        arrow::field("y", arrow::float64())};
+    std::vector<std::shared_ptr<arrow::Array>> columns = {xa, za, ya};
+    if (marked) {
+        fields.push_back(arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8()));
+        columns.push_back(pa);
+    }
+    return arrow::Table::Make(arrow::schema(fields), columns);
+}
+
+std::map<std::string, std::string> NumberParams() {
+    return {{"objective", "numbers"},
+            {"target_col", "y"},
+            {"feature_cols", "x,z"},
+            {"n_estimators", "20"},
+            {"learning_rate", "0.3"},
+            {"max_depth", "2"},
+            {"min_samples_leaf", "1"}};
+}
+
+// Runs the node; `outcome` gets its outcome line.
+arrow::Result<std::shared_ptr<arrow::Table>> RunNumbers(
+    const std::map<std::string, std::string>& params,
+    const std::shared_ptr<arrow::Table>& table,
+    std::string* outcome = nullptr) {
+    cyxwiz::GradientBoostingClassifierOperator op;
+    std::string error;
+    if (!op.Configure(params, error)) return arrow::Status::Invalid(error);
+    auto result = op.Apply(table);
+    if (outcome) *outcome = op.OutcomeSummary();
+    return result;
+}
+
+std::vector<double> NumberPredictions(const std::shared_ptr<arrow::Table>& table) {
+    std::vector<double> out;
+    for (int64_t row = 0; row < table->num_rows(); ++row) {
+        out.push_back(ReadDoubleValue(table, "prediction", row));
+    }
+    return out;
+}
+
+// One part of an RMSE outcome line computed here from the appended column:
+// "0.4123 (10 rows)". A row with no target number is not counted.
+std::string RmsePart(const std::shared_ptr<arrow::Table>& input,
+                     const std::vector<double>& predicted, int8_t part, bool marked) {
+    const auto& rows = NumberRows();
+    const auto target = std::static_pointer_cast<arrow::DoubleArray>(input->GetColumnByName("y")->chunk(0));
+    double squared = 0.0;
+    size_t count = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (marked && rows[i].part != part) continue;
+        const int64_t row = static_cast<int64_t>(i);
+        if (target->IsNull(row) || !std::isfinite(target->Value(row))) continue;
+        const double difference = predicted[i] - target->Value(row);
+        squared += difference * difference;
+        ++count;
+    }
+    return cyxwiz::explore_view::Figure(std::sqrt(squared / static_cast<double>(count))) + " (" +
+           cyxwiz::explore_view::Count(count, "row", "rows") + ")";
+}
+
+// Numbers on a split table: learns from the Train rows only, predicts every
+// row as a float64 column marked as model output, and the outcome line gives
+// the RMSE of each part.
+void TestNumbersOnSplitTable() {
+    const std::string dot = " \xC2\xB7 ";
+    const auto table = NumberTable(true);
+    std::string line;
+    auto result = RunNumbers(NumberParams(), table, &line);
+    Check(result.ok(), "numbers fit: " + result.status().ToString());
+    const auto out = *result;
+    Check(out->num_rows() == table->num_rows() && out->num_columns() == table->num_columns() + 1,
+          "numbers: every row is predicted, one column added");
+    const auto field = out->schema()->GetFieldByName("prediction");
+    Check(field && field->type()->id() == arrow::Type::DOUBLE, "numbers: the prediction column is float64");
+    Check(cyxwiz::IsModelOutputField(*field), "numbers: the prediction column is marked as model output");
+    const auto predicted = NumberPredictions(out);
+    for (const double value : predicted) Check(std::isfinite(value), "numbers: every prediction is a number");
+
+    const std::string expected = "Train RMSE " + RmsePart(table, predicted, 0, true) + dot + "validation " +
+                                 RmsePart(table, predicted, 1, true) + dot + "test " +
+                                 RmsePart(table, predicted, 2, true) + dot + "20 rounds";
+    Check(line == expected, "numbers: the outcome line gives each part's RMSE: " + line + " (expected " +
+                                expected + ")");
+
+    // The Validation and Test targets never reach the fit: nonsense there
+    // changes no prediction.
+    std::map<size_t, double> nonsense;
+    for (size_t i = 0; i < NumberRows().size(); ++i) {
+        if (NumberRows()[i].part != 0) nonsense[i] = 1.0e6 + static_cast<double>(i);
+    }
+    auto changed = RunNumbers(NumberParams(), NumberTable(true, nonsense));
+    Check(changed.ok(), "numbers with nonsense held-out targets: " + changed.status().ToString());
+    Check(NumberPredictions(*changed) == predicted,
+          "numbers: the held-out rows' targets change no prediction (the fit reads the Train rows)");
+
+    // A Test row with no target is predicted and left out of the test RMSE.
+    const size_t test_row = 3;  // part 2
+    auto missing = RunNumbers(NumberParams(), NumberTable(true, {}, {test_row}), &line);
+    Check(missing.ok(), "numbers with an empty Test target: " + missing.status().ToString());
+    Check(NumberPredictions(*missing) == predicted, "numbers: an empty Test target changes no prediction");
+    Check(line.find(dot + "test ") != std::string::npos && line.find(" (2 rows)" + dot + "20 rounds") != std::string::npos,
+          "numbers: the Test row with no target is not counted: " + line);
+}
+
+// Numbers on a table no Data Split marked: one RMSE part over every row.
+void TestNumbersOnUnmarkedTable() {
+    const std::string dot = " \xC2\xB7 ";
+    const auto table = NumberTable(false);
+    std::string line;
+    auto result = RunNumbers(NumberParams(), table, &line);
+    Check(result.ok(), "numbers unmarked fit: " + result.status().ToString());
+    const auto predicted = NumberPredictions(*result);
+    const std::string expected = "RMSE " + RmsePart(table, predicted, 0, false) + dot + "20 rounds";
+    Check(line == expected, "numbers unmarked: one RMSE part: " + line + " (expected " + expected + ")");
+}
+
+// What the node refuses, each in words that name the field.
+void TestNumbersRefusals() {
+    // A text target with the objective numbers.
+    {
+        arrow::StringBuilder text;
+        for (const auto& row : NumberRows()) {
+            Check(text.Append(std::to_string(row.y)).ok(), "append text target");
+        }
+        std::shared_ptr<arrow::Array> text_array;
+        Check(text.Finish(&text_array).ok(), "finish text target");
+        auto table = NumberTable(false);
+        auto replaced = table->SetColumn(2, arrow::field("y", arrow::utf8()),
+                                         std::make_shared<arrow::ChunkedArray>(text_array));
+        Check(replaced.ok(), "text target table");
+        auto result = RunNumbers(NumberParams(), *replaced);
+        Check(!result.ok(), "numbers refuses a text target");
+        const std::string message = result.status().message();
+        Check(message.find("numbers objective") != std::string::npos && message.find("'y'") != std::string::npos,
+              "the text-target refusal names the objective and the column: " + message);
+    }
+    // A Train row with no target: empty, or NaN.
+    {
+        auto result = RunNumbers(NumberParams(), NumberTable(true, {}, {0}));
+        Check(!result.ok(), "numbers refuses an empty Train target");
+        const std::string message = result.status().message();
+        const std::string note = " (in the Train rows)";
+        Check(message.find("target column") != std::string::npos && message.size() >= note.size() &&
+                  message.compare(message.size() - note.size(), note.size(), note) == 0,
+              "the empty-target refusal names the target column and the Train rows: " + message);
+        auto nan_target = RunNumbers(NumberParams(),
+                                     NumberTable(false, {{2, std::numeric_limits<double>::quiet_NaN()}}));
+        Check(!nan_target.ok() && nan_target.status().message().find("target column") != std::string::npos &&
+                  nan_target.status().message().find("Train rows") == std::string::npos,
+              "a NaN target is refused, without the Train rows note on an unmarked table: " +
+                  nan_target.status().ToString());
+    }
+    // Each option out of range, and an unknown objective.
+    const std::vector<std::pair<std::string, std::string>> bad = {
+        {"l2", "-1"},        {"subsample", "0"}, {"subsample", "1.5"}, {"colsample", "0"},
+        {"colsample", "2"},  {"seed", "-1"},     {"objective", "ranks"}};
+    for (const auto& [name, value] : bad) {
+        auto params = NumberParams();
+        params[name] = value;
+        cyxwiz::GradientBoostingClassifierOperator op;
+        std::string error;
+        Check(!op.Configure(params, error), "refuses " + name + " = " + value);
+        Check(error.find(name) != std::string::npos,
+              "the refusal of " + name + " = " + value + " names it: " + error);
+    }
+}
+
+// l2 shrinks each leaf: one round of depth 1 with learning rate 1 gives each
+// row mean + sum(residual) / (rows + l2), exactly (halves only).
+void TestNumbersL2() {
+    arrow::DoubleBuilder x, y;
+    const std::vector<double> xs = {0, 0, 0, 0, 10, 10, 10, 10};
+    const std::vector<double> ys = {1, 2, 3, 6, 20, 30, 40, 54};  // mean 19.5
+    Check(x.AppendValues(xs).ok() && y.AppendValues(ys).ok(), "l2 table values");
+    std::shared_ptr<arrow::Array> xa, ya;
+    Check(x.Finish(&xa).ok() && y.Finish(&ya).ok(), "l2 table");
+    const auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("x", arrow::float64()), arrow::field("y", arrow::float64())}), {xa, ya});
+    const std::map<std::string, std::string> base = {{"objective", "numbers"}, {"target_col", "y"},
+                                                     {"feature_cols", "x"},    {"n_estimators", "1"},
+                                                     {"learning_rate", "1"},   {"max_depth", "1"}};
+    for (const double l2 : {0.0, 2.0}) {
+        auto params = base;
+        params["l2"] = l2 == 0.0 ? "0" : "2";
+        auto result = RunNumbers(params, table);
+        Check(result.ok(), "l2 fit: " + result.status().ToString());
+        const auto predicted = NumberPredictions(*result);
+        // Residuals y - mean: left 18.5 + ... = -66 summed as g = mean - y, so
+        // the left leaf is -66 / (4 + l2) and the right one +66 / (4 + l2).
+        const double left = 19.5 - 66.0 / (4.0 + l2);
+        const double right = 19.5 + 66.0 / (4.0 + l2);
+        for (size_t i = 0; i < predicted.size(); ++i) {
+            Check(predicted[i] == (i < 4 ? left : right),
+                  "l2 " + std::to_string(l2) + ": row " + std::to_string(i) + " is " +
+                      std::to_string(predicted[i]) + ", expected " + std::to_string(i < 4 ? left : right));
+        }
+    }
+}
+
+// Row and column shares below 1 draw from the seed: the same seed gives the
+// same model, another seed another one, and both differ from the shares-1
+// model.
+void TestNumbersShares() {
+    arrow::DoubleBuilder b1, b2, b3, b4, by;
+    for (int i = 0; i < 40; ++i) {
+        const double x1 = i;
+        const double x2 = (i * 7) % 11;
+        const double x3 = ((i * 3) % 5) * 0.5;
+        const double x4 = (i % 4) * 2.0;
+        Check(b1.Append(x1).ok() && b2.Append(x2).ok() && b3.Append(x3).ok() && b4.Append(x4).ok() &&
+                  by.Append(0.5 * x1 + x2 - 2.0 * x3 + x4 * x4 * 0.25 + (i % 3)).ok(),
+              "shares table values");
+    }
+    std::shared_ptr<arrow::Array> a1, a2, a3, a4, ay;
+    Check(b1.Finish(&a1).ok() && b2.Finish(&a2).ok() && b3.Finish(&a3).ok() && b4.Finish(&a4).ok() &&
+              by.Finish(&ay).ok(),
+          "shares table");
+    const auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("x1", arrow::float64()), arrow::field("x2", arrow::float64()),
+                       arrow::field("x3", arrow::float64()), arrow::field("x4", arrow::float64()),
+                       arrow::field("y", arrow::float64())}),
+        {a1, a2, a3, a4, ay});
+    const auto run = [&](const std::string& objective, const std::string& target, const std::string& features,
+                         const std::string& shares, const std::string& seed) {
+        std::map<std::string, std::string> params = {{"objective", objective}, {"target_col", target},
+                                                     {"feature_cols", features},  {"n_estimators", "10"},
+                                                     {"learning_rate", "0.3"},    {"max_depth", "2"},
+                                                     {"subsample", shares},       {"colsample", shares},
+                                                     {"seed", seed}};
+        auto result = RunNumbers(params, table);
+        Check(result.ok(), "shares fit: " + result.status().ToString());
+        return *result;
+    };
+    const std::string all = "x1,x2,x3,x4";
+    const auto first = NumberPredictions(run("numbers", "y", all, "0.5", "1"));
+    const auto again = NumberPredictions(run("numbers", "y", all, "0.5", "1"));
+    const auto other = NumberPredictions(run("numbers", "y", all, "0.5", "2"));
+    const auto whole = NumberPredictions(run("numbers", "y", all, "1", "1"));
+    Check(first == again, "shares: the same seed gives the same predictions");
+    Check(first != other, "shares: another seed gives other predictions");
+    Check(first != whole && other != whole, "shares: a draw differs from the shares-1 model");
+
+    // Classes draw too (the trees of a round share its rows): x4 as a class.
+    const auto classes_first = run("classes", "x4", "x1,x2,x3", "0.5", "3");
+    const auto classes_again = run("classes", "x4", "x1,x2,x3", "0.5", "3");
+    Check(classes_first->Equals(*classes_again), "shares with classes: the same seed gives the same model");
 }
 
 } // namespace
@@ -311,6 +633,11 @@ int main() {
     const fs::path dir = fs::temp_directory_path() / "cyxwiz_gradient_boosting_operator";
     fs::create_directories(dir);
     TestTrainRows(dir);
+    TestNumbersOnSplitTable();
+    TestNumbersOnUnmarkedTable();
+    TestNumbersRefusals();
+    TestNumbersL2();
+    TestNumbersShares();
     fs::remove_all(dir);
     std::cout << "Gradient boosting operator passed\n";
     return 0;
