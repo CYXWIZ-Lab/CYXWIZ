@@ -130,7 +130,7 @@ RegressionModelPredictorOperator::Apply(
     ARROW_RETURN_NOT_OK(builder.Finish(&predictions));
     return input->AddColumn(
         input->num_columns(),
-        arrow::field(prediction_col_, arrow::float32()),
+        ModelOutputField(arrow::field(prediction_col_, arrow::float32())),
         std::make_shared<arrow::ChunkedArray>(predictions));
 }
 

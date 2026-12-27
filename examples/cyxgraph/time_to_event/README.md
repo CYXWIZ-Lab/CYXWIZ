@@ -1,9 +1,12 @@
 # Time to event (Cox Loss and the C-index)
 
-**Graphs:** `time_to_event.cyxgraph` (a network and the Cox Loss) and
+**Graphs:** `time_to_event.cyxgraph` (a network and the Cox Loss),
+`time_to_event_cross_validation.cyxgraph` (the same network with its
+cross-validation settings kept in the graph) and
 `time_to_event_cox_model.cyxgraph` (the classic Cox model). **Guides:**
 [Train a time-to-event model](../../../docs/user-guide/training/time-to-event.md),
 [Fit a classic Cox model](../../../docs/user-guide/training/classic-cox-model.md),
+[Cross-validate a graph](../../../docs/user-guide/evaluation/cross-validation-and-learning-curves.md),
 [Compare time to event in Explore](../../../docs/user-guide/data-studio/time-to-event.md).
 
 A network gives each row one number, its log risk (higher: the event is
@@ -92,6 +95,58 @@ Split's Train rows (70%, seed 7).
 Fitted on every row (delete the Data Split), it gives lifelines'
 `CoxPHFitter` figures above: coefficients 0.850, -0.520 and 0.038, C-index
 0.732.
+
+## Cross-validate it
+
+One split gives one C-index, and another seed moves it by a few hundredths.
+Cross-validation trains the graph once per fold and reports the mean and the
+spread, so two models can be told apart.
+
+`time_to_event_cross_validation.cyxgraph` is the network graph with a
+**Cross-Validation** node after the rows:
+
+```
+Rows -> Cross-Validation (5 folds, seed 42) -> Data Split -> Data Loader -> Dense 16 -> ReLU -> Log risk -> Cox Loss -> Adam
+```
+
+Data passes through the node unchanged, so **Train** trains as before. The
+node keeps the settings in the graph: 5 folds that keep the share of events,
+a validation part that picks each fold's best epoch (`validation_part`
+`auto`), and the C-index scored inside each `variant` (the Cox Loss's strata
+column).
+
+1. Open the graph and choose **Train > Evaluate > Cross-validate** (or
+   **Run** in **Data Studio > Results > Cross-validation**). The settings
+   line reads *From the graph's node "Cross-Validation": 5 folds, event
+   shares kept, validation part 18% of the training rows, strata variant,
+   seed 42*.
+2. The folds use the 1,275 rows the Data Split does not keep for its test
+   (777 events); the graph's 225 test rows stay out. Each fold trains on
+   about 840 rows, picks its best epoch on 180 validation rows and is scored
+   on the 255 rows it held out (155 or 156 events).
+3. The answer, about two minutes later on an integrated graphics card:
+   **C-index 0.723 ± 0.012 over 5 folds**, with *variant A 0.743 · B 0.703*,
+   *range 0.709 .. 0.737* and *best epoch 51 (42 .. 74)*. The results are
+   also a table, `cross_validation_results`, one row per fold.
+4. Click **Train on all rows...**, then **Train**: the graph trains once
+   more on all 1,275 rows for 51 epochs (the folds' median best epoch), with
+   no validation part. The Training Dashboard shows the run, and its last
+   lines read *Held-out test: C-index 0.719 (A 0.735, B 0.702)* on the 225
+   test rows no fold saw.
+
+The classic Cox model needs no node for this: open
+`time_to_event_cox_model.cyxgraph` and choose **Train > Evaluate >
+Cross-validate**. Nothing trains; the Cox Model is fitted once per fold, in
+under a second: **C-index 0.733 ± 0.012 over 5 folds** (*range 0.713 ..
+0.745*). **Fit on all rows...**, then **Fit**, answers *Fitted on all rows:
+1,275 rows (777 events). C-index on the 225 test rows (142 events): 0.727.*
+
+On these rows the two models are within one spread of each other, and both
+are near the true log risk's 0.732: the data was made with a linear risk, so
+the network has nothing more to find. The network's figures are from the
+OpenCL device of an Intel UHD 630 and can move a little on another device;
+the Cox model is fitted on the processor, so its figures do not depend on
+the device.
 
 ## Look at the rows first
 

@@ -56,6 +56,7 @@ std::string PipelineTypeName(gui::NodeType type) {
         case NodeType::StringManipulation: return "StringManipulation";
         case NodeType::MathFormula: return "MathFormula";
         case NodeType::RuleEngine: return "RuleEngine";
+        case NodeType::CombinePredictions: return "CombinePredictions";
         default: return "Unknown";
     }
 }

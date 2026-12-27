@@ -43,7 +43,7 @@ Maps each column through its quantiles onto a uniform 0 .. 1 or a normal shape (
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-|   | columns | `columns` | Text | (empty) |   | The run | Columns to transform (empty = numeric auto-detect) |
+|   | columns | `columns` | Text | (empty) |   | The run | Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added) |
 |   | label_col | `label_col` | Text | (empty) |   | The run | Label column to exclude. |
 |   | exclude_columns | `exclude_columns` | Text | (empty) |   | The run | Additional columns to exclude from numeric auto-detect (comma-separated) |
 |   | output_distribution | `output_distribution` | Choice | `uniform` | `uniform`, `normal` | The run | Shape of the output. |

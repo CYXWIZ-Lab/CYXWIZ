@@ -18,7 +18,7 @@ namespace cyxwiz {
 using namespace training_input;
 
 std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::MLNode>& nodes,
-                                                         const std::vector<gui::NodeLink>& links) {
+                                                         const std::vector<gui::NodeLink>& links, bool in_order_too) {
     const auto* split = FindTrainingSplit(nodes);
     if (!split) return std::nullopt;
 
@@ -72,6 +72,27 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     if (time_to_event) {
         policy.continuous_target = false;
         policy.stratify_column = last_source ? EventColumnOf(*last_source, split) : EventColumnOf(*split, nullptr);
+    } else if (const auto models = FittedCoxModels(nodes, links); !models.empty()) {
+        // A graph that trains nothing, its Cox Model fitted by the steps: by
+        // the Data Split's own Event column when it names one; else by its
+        // own Label Column when it names one other than the Cox Model's time
+        // and event (a classifier after the Split reads that label; by the
+        // time it would be one group per distinct time); else by the Cox
+        // Model's event column, as a Cox Loss graph is by its event column
+        // (owner D7; TOFIX272 272.3).
+        const gui::MLNode& model = *models.front();
+        const std::string split_label = param(*split, "label_column");
+        const bool own_label = !split_label.empty() && split_label != param(model, "target_col") &&
+                               split_label != EventColumnOf(model, nullptr);
+        if (const std::string split_event = EventColumnOf(*split, nullptr); !split_event.empty())
+            policy.stratify_column = split_event;
+        else if (!own_label) {
+            policy.stratify_column = EventColumnOf(model, nullptr);
+            // A Cox Model event the steps make (a Rename Columns before it):
+            // the Data Input's own event column, when the source has it.
+            if (last_source) policy.stratify_fallback_column = EventColumnOf(*last_source, nullptr);
+            if (policy.stratify_fallback_column == policy.stratify_column) policy.stratify_fallback_column.clear();
+        }
     }
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2
@@ -94,7 +115,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         policy.train = std::max(0.0f, 1.0f - policy.val - policy.test);
         return policy;
     }
-    if (!policy.stratified && !policy.shuffle && !policy.whole_classes) return std::nullopt;
+    if (!policy.stratified && !policy.shuffle && !policy.whole_classes && !in_order_too) return std::nullopt;
     return policy;
 }
 

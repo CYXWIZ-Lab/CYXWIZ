@@ -17,6 +17,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,9 +27,12 @@ namespace cyxwiz {
 class DataRegistry;
 class PipelineExecutor;
 
-// The graph's policy (see training_split_policy.h).
+// The graph's policy (see training_split_policy.h). `in_order_too`: also
+// for a Data Split that neither shuffles nor stratifies (its test rows are
+// its last ones), for a run that marks folds (a cross-validation).
 std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::MLNode>& nodes,
-                                                         const std::vector<gui::NodeLink>& links);
+                                                         const std::vector<gui::NodeLink>& links,
+                                                         bool in_order_too = false);
 
 // The graph as the PipelineExecutor reads it: nodes (type names, parameters)
 // and links with pin indices. Plot and Dashboard nodes are left out (they
@@ -53,6 +57,9 @@ struct PreparedStepResult {
     std::string error;
     bool from_disk = false;
     bool ran = false;  // the steps ran here
+    // The steps' outcome lines, by the graph's node id, when they ran here (a
+    // Cox Model's C-index and the features it left out).
+    std::map<int, std::string> outcomes;
 };
 
 // A run of the steps with another split than the graph's: one fold of a

@@ -181,9 +181,11 @@ if ! command -v ninja &> /dev/null; then
 fi
 
 FREE_GB=$(df -Pk . | awk 'NR == 2 { print int($4 / 1048576) }')
-if [[ ! -f "$BUILD_DIR/CMakeCache.txt" && "${FREE_GB:-999}" -lt 25 ]]; then
+NEEDED_GB=25
+[[ "$OS" == "linux" ]] && NEEDED_GB=6
+if [[ ! -f "$BUILD_DIR/CMakeCache.txt" && "${FREE_GB:-999}" -lt $NEEDED_GB ]]; then
     echo "[WARNING] This drive has $FREE_GB GB free. A first build of a fresh clone needs"
-    echo "          about 25 GB, most of it for the vcpkg libraries."
+    echo "          about $NEEDED_GB GB, most of it for the vcpkg libraries."
     echo ""
 fi
 
@@ -194,6 +196,10 @@ if [[ "$BUILD_TYPE" == "Release" ]] && { [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]] 
         grep -q "^VCPKG_OVERLAY_TRIPLETS:.*/release-only$" "$BUILD_DIR/CMakeCache.txt"; }; then
     OVERLAY_TRIPLETS="$PWD/vcpkg-triplets/release-only"
 fi
+
+# What vcpkg says of the libraries; one of an earlier run says nothing of this one.
+LIBRARY_LOG="$BUILD_DIR/vcpkg-manifest-install.log"
+rm -f "$LIBRARY_LOG"
 
 # Overlay folders as absolute paths: CMake keeps them as given, and a rebuild
 # that re-runs CMake by itself does so from the build folder.
@@ -211,16 +217,29 @@ if ! cmake -B "$BUILD_DIR" -S . \
     echo "[ERROR] CMake configuration failed!"
     echo ""
     FREE_GB=$(df -Pk . | awk 'NR == 2 { print int($4 / 1048576) }')
+    LIBRARY=""
+    if [[ -f "$LIBRARY_LOG" ]]; then
+        LIBRARY=$(sed -n 's/^error: building \([^:]*\):.* failed with.*/\1/p' "$LIBRARY_LOG" | tail -n 1)
+    fi
     if [[ "${FREE_GB:-999}" -lt 5 ]]; then
         echo "[ERROR] This drive has $FREE_GB GB free, which is probably why: a library that"
         echo "        runs out of space is reported as failed to build. Free some space and"
         echo "        run the same command again; the libraries built so far are kept."
-        echo ""
+    elif [[ -n "$LIBRARY" ]] && grep -q "Download failed" "$LIBRARY_LOG"; then
+        echo "[ERROR] The source of the library $LIBRARY could not be downloaded: its server"
+        echo "        refused or did not answer. The line with \"curl:\" above says which. Wait"
+        echo "        a few minutes and run the same command again; the libraries built so"
+        echo "        far are kept."
+    elif [[ -n "$LIBRARY" ]]; then
+        echo "[ERROR] The library $LIBRARY did not build. What went wrong is above, before"
+        echo "        \"error: building $LIBRARY\", and in vcpkg/buildtrees/$LIBRARY/."
+        echo "        Messages after it about Ninja or the compiler only follow from it."
+    else
+        echo "Common fixes:"
+        echo "  1. Run ./setup.sh to ensure vcpkg is installed"
+        echo "  2. Check that C++ compiler is installed"
+        echo "  3. Try: ./build.sh --clean"
     fi
-    echo "Common fixes:"
-    echo "  1. Run ./setup.sh to ensure vcpkg is installed"
-    echo "  2. Check that C++ compiler is installed"
-    echo "  3. Try: ./build.sh --clean"
     echo ""
     exit 1
 fi

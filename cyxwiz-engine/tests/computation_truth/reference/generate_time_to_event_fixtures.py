@@ -32,6 +32,20 @@ inverse negative Hessian. Cases: distinct times (Efron = Breslow), tied times
 with features on different scales, a penalizer, heavy censoring, Breslow with
 tied times.
 
+Cox model with an L1 share (TOFIX274 274.3): lifelines'
+CoxPHFitter(penalizer=p, l1_ratio=r), Efron's ties, fitted to the same tight
+tolerance. Its penalty, as its code computes it (the half on the L2 part only,
+the elastic net of scikit-learn; its documentation writes the half on both
+parts), is n * p * (r * |b| + 0.5 * (1 - r) * b^2) summed over the
+standardised coefficients, the absolute value smoothed ever more sharply with
+each step: so a coefficient the exact solution sets to 0 comes out near 1e-12,
+never exactly 0, and counts as zero here when its standardised value is below
+1e-8. One table (400 rows, 6 features on different scales, two of them without
+effect, tied times) at four settings that leave 1, 3, 1 and 5 coefficients at
+zero: coefficients, standard errors (lifelines' are those of the non-zero set:
+its smoothed penalty's curvature at a zero coefficient is so large that the
+coefficient drops out of the inverse) and the penalised log-likelihood.
+
 Kaplan-Meier and log-rank (core/time_to_event_explore.h, TOFIX269 269.3):
 lifelines' KaplanMeierFitter (each observed time's survival, number at risk,
 events and censored rows; the median survival time, inf when not reached) and
@@ -284,6 +298,25 @@ def cox_model_cases():
     return cases
 
 
+def cox_l1_cases():
+    rng = np.random.default_rng(2743)
+    x, time, event = cox_data(rng, 400, 6, [1.0, 100.0, 0.01, 5.0, 1.0, 2.0], [0.9, -0.6, 0.35, 0.15, 0.0, 0.0], True, 0.8)
+    names = [f"x{k + 1}" for k in range(x.shape[1])]
+    frame = pd.DataFrame(x, columns=names).assign(time=time, event=event)
+    sd = x.std(0, ddof=1)
+    cases = []
+    for penalizer, l1_ratio in [(0.05, 0.5), (0.1, 1.0), (0.02, 0.9), (0.3, 1.0)]:
+        fitter = CoxPHFitter(penalizer=penalizer, l1_ratio=l1_ratio)
+        fitter.fit(frame, "time", "event", fit_options={"precision": 1e-12, "r_precision": 1e-14, "max_steps": 500})
+        coef = fitter.params_.values
+        cases.append({"name": f"penalizer {penalizer}, L1 share {l1_ratio}", "penalizer": penalizer, "l1_ratio": l1_ratio,
+                      "coef": floats(coef), "zero": [bool(abs(b) < 1e-8) for b in coef * sd],
+                      "standard_error": floats(fitter.standard_errors_.values),
+                      "penalised_log_likelihood": round(float(fitter.log_likelihood_), 12)})
+    return {"oracle": "lifelines CoxPHFitter " + __import__("lifelines").__version__, "ties": "efron", "features": names,
+            "x": [floats(row) for row in x], "time": floats(time), "event": floats(event), "cases": cases}
+
+
 def kaplan_meier_case(name, time, event):
     time, event = f32(time), f32(event)
     kmf = KaplanMeierFitter().fit(time, event)
@@ -367,6 +400,7 @@ def main():
         "cox_loss": cox_cases(),
         "concordance": concordance_cases(),
         "cox_model": cox_model_cases(),
+        "cox_model_l1": cox_l1_cases(),
         "kaplan_meier": kaplan_meier_cases(),
         "log_rank": log_rank_cases(),
     }

@@ -44,7 +44,7 @@ Fits a kernel support vector machine on the selected device (scikit-learn's SVC;
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Columns | Target column | `target_col` | Text | (empty) |   | The run | Target label column in the input table. Required. |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added. |
 | Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
 | Output | Probability columns | `probability_columns` | On / off | `false` |   | The run | Also append one probability column per class, named &lt;prediction column>_p_&lt;class> (for ROC and precision-recall) |
 | Model | Random state | `random_state` | Integer | `0` | `0-2147483647` | The run | Seed of the 5-fold split that calibrates the probabilities (scikit-learn random_state); used with Probability columns. |

@@ -7,10 +7,13 @@
 
 #include <cyxwiz/classic_ml.h>
 
+#include "core/node_executors/gradient_boosting_trainer.h"
+
 #include <nlohmann/json.hpp>
 
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -229,6 +232,68 @@ void RunSVR(const json& c, const std::string& name) {
         CheckValue(held_out[i], expected_test[i], name + " predict test", SolvedTolerance());
 }
 
+// Gradient Boosting with the objective numbers (TOFIX274 274.2b1) against
+// GradientBoostingRegressor(loss="squared_error", criterion="squared_error",
+// subsample=1, max_features=None): the same mean start, the same mean-residual
+// leaves and squared-error splits, so every prediction agrees to rounding
+// (1e-9). The training rows are compared in every case. scikit-learn still
+// orders the features at random when two splits are equally good, so a case
+// compares held-out rows only when the generator fitted it with random_state
+// 0..7 and the 8 held-out prediction sets agreed within 1e-12 (no tie
+// decides a split); those cases keep min_samples_leaf >= 5. The case with
+// min_samples_leaf 1 compares the training rows only. The trainer runs on the
+// CPU: the device does not enter.
+size_t RunBoostedNumbers(const json& fixture) {
+    Check(fixture.contains("boosted_numbers") && fixture.at("boosted_numbers").is_array() &&
+              !fixture.at("boosted_numbers").empty(),
+          "the classic ML fixture has no boosted_numbers section: regenerate it with "
+          "generate_classic_ml_fixtures.py");
+    size_t cases = 0;
+    for (const auto& c : fixture.at("boosted_numbers")) {
+        const std::string name = "boosted numbers " + c.at("label").get<std::string>();
+        cyxwiz::GradientBoostingTrainingOptions options;
+        options.n_estimators = c.at("n_estimators").get<int>();
+        options.learning_rate = c.at("learning_rate").get<double>();
+        options.max_depth = c.at("max_depth").get<int>();
+        options.min_samples_split = c.at("min_samples_split").get<int>();
+        options.min_samples_leaf = c.at("min_samples_leaf").get<int>();
+        const auto x = c.at("x").get<Matrix>();
+        const auto y = c.at("y").get<std::vector<double>>();
+        std::vector<std::string> names;
+        for (size_t f = 0; f < x.front().size(); ++f) names.push_back("x" + std::to_string(f));
+        cyxwiz::GradientBoostingModel model;
+        try {
+            model = cyxwiz::GradientBoostingTrainer(options).FitNumbers(x, y, names);
+        } catch (const std::exception& ex) {
+            Check(false, name + " fit: " + ex.what());
+        }
+        const auto compare = [&](const Matrix& rows, const json& expected_json, const std::string& what) {
+            const auto expected = expected_json.get<std::vector<double>>();
+            const auto predicted = model.PredictNumbers(rows);
+            Check(predicted.size() == expected.size(), name + " " + what + ": count");
+            double worst = 0.0;
+            size_t worst_row = 0;
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const double difference = std::abs(predicted[i] - expected[i]);
+                if (!(difference <= worst)) {
+                    worst = difference;
+                    worst_row = i;
+                }
+            }
+            std::cout << name << " " << what << ": worst difference " << worst << " (row " << worst_row << ")"
+                      << std::endl;
+            Check(worst <= 1e-9, name + " " + what + ": worst difference " + std::to_string(worst) + " at row " +
+                                     std::to_string(worst_row) + " is above 1e-9");
+        };
+        compare(x, c.at("predict"), "training rows");
+        if (c.value("held_out", false)) {
+            compare(c.at("x_test").get<Matrix>(), c.at("predict_test"), "held-out rows");
+        }
+        ++cases;
+    }
+    return cases;
+}
+
 }  // namespace
 
 int main(int, char** argv) {
@@ -249,6 +314,7 @@ int main(int, char** argv) {
         else Check(false, "unknown case " + op);
         ++passed;
     }
+    passed += RunBoostedNumbers(fixture);
 
     // Refusals: a class with no rows, a label out of range, a feature-count mismatch.
     Check(!ClassicML::FitGaussianNB({{0.0}, {1.0}}, {0, 0}, 2).success, "an empty class is refused");

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -281,6 +281,24 @@ limits of a feature are described on the feature's page.
   and optimizer), and compare the exported model's layers with the graph before
   you train it. See
   [What each framework writes](concepts/model-formats.md#what-each-framework-writes).
+- **Status:** open.
+
+## Data pipeline
+
+### Clustering and most classic model nodes learn from every row
+
+- **Affects:** **K-Means**, **DBSCAN**, **Hierarchical Clustering**, **GMM
+  Clustering**, **Linear Regression**, **Polynomial Regression**, **Naive
+  Bayes**, **KNN Classifier**, **Logistic Regression**, **SVM Classifier**
+  and **SVM Regressor**, placed before a Data Split.
+- **What happens:** these nodes fit on every row they are given, the
+  Validation and Test rows too, so the scores of those rows read better
+  than new data would. Compile warns (*CW-C-0206*). The **Decision Tree**,
+  **Random Forest**, **Gradient Boosting** and **Cox Model** fit on the
+  Train rows and are not affected.
+- **What to do:** put the node after the Data Split, or give the model and
+  a model predictor separate inputs. See
+  [Steps learn from the Train rows](concepts/steps-learn-from-train-rows.md).
 - **Status:** open.
 
 ## Tools

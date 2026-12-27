@@ -1,6 +1,7 @@
 #include "pipeline_runtime_capabilities.h"
 #include "data_input_formats.h"
 #include "data_convert_formats.h"
+#include "fitted_state_link.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -773,6 +774,7 @@ GetPipelineLegacyRuntimeCapabilities() {
         {"RowAppender", gui::NodeType::RowAppender},
         {"ColumnAppender", gui::NodeType::ColumnAppender},
         {"Unpivot", gui::NodeType::Unpivot},
+        {"CombinePredictions", gui::NodeType::CombinePredictions},
     };
     return capabilities;
 }
@@ -906,6 +908,7 @@ GetPipelineRequiredParameterRuntimeCapabilities() {
         {"Binning", {"columns"}},
         {"StringManipulation", {"column"}},
         {"MathFormula", {"formula"}},
+        {"CombinePredictions", {"columns"}},
         {"RenameColumns", {"mapping"}},
         {"CellExtractor", {"column"}},
         {"CellUpdater", {"column", "value"}},
@@ -926,7 +929,8 @@ GetPipelineRequiredParameterRuntimeCapabilities() {
         {"PolynomialRegressionNode", {"feature_col", "target_col"}},
         {"DecisionTreeClassifier", {"target_col"}},
         {"RandomForestClassifier", {"target_col"}},
-        {"GradientBoostingClassifier", {"target_col"}},
+        // event_column only when Objective shows it (parameter_visibility.h).
+        {"GradientBoostingClassifier", {"target_col", "event_column"}},
         {"TreeModelPredictor", {"model_path"}},
         {"NaiveBayesClassifier", {"target_col"}},
         {"KNNClassifier", {"target_col"}},
@@ -1003,6 +1007,7 @@ GetPipelineAllowedParameterValuesRuntimeCapabilities() {
         {"WordEmbeddings", "unseen_words", "pieces", {"pieces", "missing"}},
         {"TextVectorize", "method", "count", {"count"}},
         {"StringManipulation", "operation", "trim", {"trim", "upper", "lower", "replace", "substring"}},
+        {"CombinePredictions", "method", "rank_average", {"rank_average", "mean"}},
         {"CountVectorizer", "norm", "l2", {"l1", "l2", "none"}},
         {"CountVectorizer", "ngram_range", "1,1", {"1,1", "1,2", "1,3", "2,2", "2,3", "3,3"}},
         {"CountVectorizer", "stop_words", "english", {"english", "none"}},
@@ -1015,6 +1020,7 @@ GetPipelineAllowedParameterValuesRuntimeCapabilities() {
         {"TFIDFVectorizer", "output_format", "dense", {"dense", "sparse"}},
         {"TFIDFVectorizer", "operation_mode", "fit_transform", {"fit_transform", "transform_only"}},
         {"DecisionTreeClassifier", "criterion", "gini", {"gini", "entropy"}},
+        {"GradientBoostingClassifier", "objective", "classes", {"classes", "numbers", "time_to_event"}},
         {"KNNClassifier", "weights", "uniform", {"uniform", "distance"}},
         {"KNNClassifier", "metric", "euclidean", {"euclidean", "manhattan", "cosine"}},
         {"SVMClassifier", "kernel", "rbf", {"rbf", "linear", "poly", "sigmoid"}},
@@ -1151,6 +1157,7 @@ GetPipelineIntegerParameterRuntimeCapabilities() {
         {"GradientBoostingClassifier", "max_depth", 1, false},
         {"GradientBoostingClassifier", "min_samples_split", 2, false},
         {"GradientBoostingClassifier", "min_samples_leaf", 1, false},
+        {"GradientBoostingClassifier", "seed", 0, false},
         {"TimeSeriesDecomposition", "period", -1, false, {0, 1}},
         {"TimeSeriesDecomposition", "seasonal_window", 3, false},
         {"ARIMAForecaster", "horizon", 0, false},
@@ -1183,6 +1190,10 @@ GetPipelineFloatParameterRuntimeCapabilities() {
         {"TimeSeriesSegment", "gap_threshold_seconds",
          0.0, std::nullopt, false},
         {"GradientBoostingClassifier", "learning_rate", 0.0, std::nullopt, false},
+        {"GradientBoostingClassifier", "l2", 0.0, std::nullopt},
+        {"GradientBoostingClassifier", "min_child_weight", 0.0, std::nullopt},
+        {"GradientBoostingClassifier", "subsample", 0.0, 1.0, false, true},
+        {"GradientBoostingClassifier", "colsample", 0.0, 1.0, false, true},
         {"NaiveBayesClassifier", "var_smoothing", 0.0, std::nullopt},
         {"LogisticRegressionNode", "C", 0.0, std::nullopt, false},
         {"LogisticRegressionNode", "tol", 0.0, std::nullopt, false},
@@ -1192,6 +1203,7 @@ GetPipelineFloatParameterRuntimeCapabilities() {
         {"SVMRegressor", "tol", 0.0, std::nullopt, false},
         {"SVMRegressor", "epsilon", 0.0, std::nullopt},
         {"CoxModel", "penalizer", 0.0, std::nullopt},
+        {"CoxModel", "l1_ratio", 0.0, 1.0},
         {"CoxModel", "tol", 0.0, std::nullopt, false},
         {"DBSCANCluster", "eps", 0.0, std::nullopt, false},
         {"FFTNode", "sample_rate", 0.0, std::nullopt, false},
@@ -1958,14 +1970,53 @@ bool PipelineStepLearnsFromEveryRow(gui::NodeType type) {
         case NodeType::GMMCluster:
         case NodeType::LinearRegressionNode:
         case NodeType::PolynomialRegressionNode:
-        case NodeType::DecisionTreeClassifier:
-        case NodeType::RandomForestClassifier:
-        case NodeType::GradientBoostingClassifier:
         case NodeType::NaiveBayesClassifier:
         case NodeType::KNNClassifier:
         case NodeType::LogisticRegressionNode:
         case NodeType::SVMClassifier:
         case NodeType::SVMRegressor:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Declared in fitted_state_link.h; defined here, beside the steps that learn
+// from the Train rows, so a target that compiles this table alone links.
+bool IsFitCapableNode(gui::NodeType type) {
+    using gui::NodeType;
+    switch (type) {
+        case NodeType::StandardScaler:
+        case NodeType::MinMaxScaler:
+        case NodeType::RobustScaler:
+        case NodeType::MaxAbsScaler:
+        case NodeType::QuantileTransform:
+        case NodeType::PowerTransform:
+        case NodeType::PCANode:
+        case NodeType::TruncatedSVD:
+        case NodeType::Whitening:
+        case NodeType::FillMissingValues:
+        case NodeType::CountVectorizer:
+        case NodeType::TFIDFVectorizer:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool PipelineStepLearnsFromTrainRows(gui::NodeType type) {
+    using gui::NodeType;
+    if (IsFitCapableNode(type)) return true;
+    switch (type) {
+        case NodeType::TargetEncoder:
+        case NodeType::OutlierDetector:
+        case NodeType::TextTokenizer:
+        case NodeType::LinearSolve:
+        case NodeType::PortfolioWeights:
+        case NodeType::CoxModel:
+        case NodeType::DecisionTreeClassifier:
+        case NodeType::RandomForestClassifier:
+        case NodeType::GradientBoostingClassifier:
             return true;
         default:
             return false;
@@ -2106,6 +2157,7 @@ bool IsPipelineRunTrainingStep(gui::NodeType node_type) {
         case gui::NodeType::SampleRows:
         case gui::NodeType::BinningNode:
         case gui::NodeType::PolynomialFeaturesNode:
+        case gui::NodeType::CombinePredictions:
             return true;
         default:
             return false;

@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 548 | 407 |
+| Engine tests | 554 | 413 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 24 | 23 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -287,6 +287,7 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_active_model_use` | The active model's turns: Explain, Feature Importance and generation from this session's model take turns with Train, Test and each other. | yes |
 | `test_code_export` | The graph code export. | yes |
+| `test_cox_model_l1` | The Cox Model's L1 share. | yes |
 | `test_cyxmodel_archive` | Checks `core/formats/cyxmodel_archive.h` *(no description in the source yet)* | no |
 | `test_cyxmodel_layernorm_roundtrip` | Checks `core/formats/cyxmodel_archive.h` *(no description in the source yet)* | no |
 | `test_cyxmodel_mha_roundtrip` | Checks `core/model_exporter.h` *(no description in the source yet)* | no |
@@ -354,6 +355,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_fit_on_train_rows` | Fit on the Train rows. | yes |
 | `test_freeze_actions` | The canvas Freeze actions and the Trainable / Frozen count on a small graph: stem convolution, BatchNorm, ReLU, a second convolution, a head. | yes |
 | `test_gradient_boosting_operator` | Checks `core/node_executors/gradient_boosting_operator.h` *(no description in the source yet)* | no |
+| `test_gradient_boosting_time_to_event` | Gradient Boosting's time-to-event objective against PyTorch and xgboost. | yes |
+| `test_gradient_tree_learner` | Checks the gradient tree learner against slow reference searches written here. | yes |
 | `test_graph_compiler_loss_form` | The loss against the model's last operation: one case per cell of the loss / prediction-form table in loss_prediction_form.h. | yes |
 | `test_graph_compiler_multi_loss` | Several losses in one graph at Compile. | yes |
 | `test_graph_training_job` | Headless graph training. | yes |
@@ -652,7 +655,10 @@ its own program and exits with a non-zero code when a check fails.
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
 | `test_clean_model` | A trained noise removal model that cleans recordings, loaded from a checkpoint folder alone. | yes |
+| `test_combine_predictions` | Combine Predictions blends several prediction columns into one new column. | yes |
 | `test_conv1d_branches` | Conv1D, the 1-D pools and Batch Norm in graphs that branch. | yes |
+| `test_cross_validation_all_rows` | Train on all rows after a cross-validation. | yes |
+| `test_cross_validation_cox_model` | Cross-validation of a Cox Model graph. | yes |
 | `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |
 | `test_cross_validation_refit` | Cross-validation of a graph with data steps before its Data Split. | yes |
 | `test_cross_validation_time_to_event` | Cross-validation of a time-to-event graph. | yes |

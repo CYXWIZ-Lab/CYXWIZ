@@ -15,6 +15,7 @@
 #include "../../core/cross_validation_runner.h"
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -63,6 +64,28 @@ public:
     // show only while the graph it ran on is open, and are dropped once
     // another graph is loaded, the graph is cleared or the project changes.
     std::function<std::string()> graph_identity;
+    // Train on all rows (TOFIX272 272.4): after a finished cross-validation of
+    // the open graph, MainWindow trains it once through Train on the rows the
+    // folds used, for `epochs` (a graph that trains nothing: its Cox Model is
+    // fitted once on them, its test rows scored inside the run's strata
+    // column); "" when it took it, else why not.
+    using AllRowsRequest = folds_view::AllRowsRequest;
+    std::function<std::string(const AllRowsRequest& request)> train_all_rows;
+    // The open graph's model fingerprint: the card's Train waits for a run
+    // again once the graph changed since the run.
+    std::function<std::string()> graph_fingerprint;
+    std::function<void()> open_dashboard;  // the Training Dashboard, shown
+    // The card's Cancel while it starts or fits: stops the launch's data
+    // steps, its preparation or the fit.
+    std::function<void()> cancel_all_rows;
+    // From MainWindow (any thread): the model fingerprint of the graph the
+    // run being started trains; a Train on all rows that really started
+    // (its own training and test rows), or stopped before it did, and why; a
+    // fit on all rows that ended.
+    void RunFingerprint(std::string fingerprint);
+    void AllRowsStarted(int64_t train_rows, int64_t test_rows, int epochs);
+    void AllRowsNotStarted(const std::string& why);
+    void AllRowsFitted(const AllRowsFit& fit);
     // Train > Cross-validate / Learning curve: Run on the next frame.
     void RequestRun() { run_requested_ = true; }
     bool IsLearningCurve() const { return mode_ == Mode::LearningCurve; }
@@ -84,6 +107,11 @@ private:
     void RenderCrossValidation(const CrossValidationOutcome& o);
     void RenderLearningCurve(const CrossValidationOutcome& o);
     void Export();
+    // Train on all rows: its button (last in the buttons row), why it cannot
+    // start, and its card.
+    void RenderAllRowsButton();
+    std::string AllRowsWhy();
+    void RenderAllRows();
 
     Mode mode_;
     // Settings (typed).
@@ -119,9 +147,32 @@ private:
 
     std::string note_;
     bool note_failed_ = false;
+    // note_ says Add to the graph added the node: it goes when the node,
+    // once there, is gone (Ctrl+Z on the canvas, or deleted).
+    enum class AddedNode { None, Waiting, Seen };
+    AddedNode added_node_ = AddedNode::None;
     std::optional<CrossValidationSettings> pending_run_;  // pressed this frame (called after the lock)
     bool run_requested_ = false;                          // Train menu
     bool pending_cancel_ = false;
+
+    // Train on all rows: the card's words for the outcome shown, its Epochs
+    // field, and what became of the last Train (or Fit) pressed.
+    enum class AllRowsState { Closed, Open, Starting, Started, Fitting, Ended };
+    AllRowsState all_rows_ = AllRowsState::Closed;
+    folds_view::AllRowsCard all_rows_card_;
+    uint64_t all_rows_card_version_ = UINT64_MAX;
+    int all_rows_epochs_ = 1;
+    std::string all_rows_line_;
+    bool all_rows_failed_ = false;
+    std::string run_fingerprint_;               // the graph the last run trained ("" unknown)
+    // The same graph with the node Add to the graph put in after the run
+    // ("" none): the run stands for both. add_on_run_graph_: Add was pressed
+    // on the run's own graph, and its node is not in the graph yet.
+    std::string run_fingerprint_with_node_;
+    bool add_on_run_graph_ = false;
+    std::optional<AllRowsRequest> pending_all_rows_;  // Train pressed this frame (called after the lock)
+    bool pending_dashboard_ = false;            // Open Training Dashboard pressed (after the lock)
+    bool pending_all_rows_cancel_ = false;      // the card's Cancel pressed (after the lock)
 };
 
 }  // namespace cyxwiz

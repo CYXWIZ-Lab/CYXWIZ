@@ -197,14 +197,16 @@ std::unordered_set<int> RecordingsInputIds(const std::vector<gui::MLNode>& nodes
 std::vector<int> CollectDataInputsToLoad(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
-    const std::function<bool(const std::string& dataset_name)>& is_loaded) {
+    const std::function<bool(const std::string& dataset_name)>& is_loaded,
+    std::vector<int> readers) {
 
-    std::vector<int> loaders;
-    for (const auto& node : nodes)
-        if (node.type == gui::NodeType::DataLoader) loaders.push_back(node.id);
-    if (loaders.empty()) return {};
-    // Those that feed a Data Loader, and those of a recordings pin.
-    auto read = CollectAncestorsOf(loaders, BuildIncomingNodeMap(links));
+    // What the run reads: the given nodes, else training's Data Loaders.
+    if (readers.empty())
+        for (const auto& node : nodes)
+            if (node.type == gui::NodeType::DataLoader) readers.push_back(node.id);
+    if (readers.empty()) return {};
+    // Those that feed a reader, and those of a recordings pin.
+    auto read = CollectAncestorsOf(readers, BuildIncomingNodeMap(links));
     for (const int id : RecordingsInputIds(nodes, links)) read.insert(id);
     std::vector<int> ids;
     for (const auto& node : nodes) {

@@ -43,7 +43,7 @@ Divides each column by its largest absolute value, into -1 .. 1; zeros stay zero
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-|   | columns | `columns` | Text | (empty) |   | The run | Columns to transform (empty = numeric auto-detect) |
+|   | columns | `columns` | Text | (empty) |   | The run | Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added) |
 |   | label_col | `label_col` | Text | (empty) |   | The run | Label column to exclude. |
 |   | exclude_columns | `exclude_columns` | Text | (empty) |   | The run | Additional columns to exclude from numeric auto-detect (comma-separated) |
 |   | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform` (Fit + Transform), `transform_only` (Transform Only) | The run | Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits. |

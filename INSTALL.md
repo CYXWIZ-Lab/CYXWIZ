@@ -10,7 +10,7 @@ CyxWiz is pre-release software. Signed alpha installers are published on the [Re
 - Ninja on Linux and macOS (the presets use it)
 - platform OpenGL/GLFW development libraries
 - ArrayFire 3.10.0 for the desktop Engine runtime (on Windows [this installer](https://arrayfire.gateway.scarf.sh/windows/3.10.0/ArrayFire.exe), not 3.10.1: see [Troubleshooting](#troubleshooting))
-- about 25 GB of free disk space, and several hours, for the first build with its vcpkg libraries
+- about 25 GB of free disk space (about 6 GB on Linux), and several hours, for the first build with its vcpkg libraries
 
 Python scripting is optional; CMake accepts Python 3.12 or 3.13 (3.12 is preferred).
 
@@ -281,7 +281,7 @@ cmake --build build/windows-release --config Release --parallel 4
 ctest --test-dir build/windows-release -C Release --output-on-failure
 ```
 
-On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. A tree you configured yourself needs `-DCYXWIZ_BUILD_TESTS=ON`. Tests prove only the paths and device placements they exercise.
+On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. A tree you configured yourself needs `-DCYXWIZ_BUILD_TESTS=ON`. Every test program needs far more than the Engine alone: on a two-core Linux laptop another 4 hours and about 16 GB of disk space. Tests prove only the paths and device placements they exercise.
 
 ## Troubleshooting
 
@@ -301,6 +301,7 @@ Specific messages:
 
 - **"The ArrayFire in ... brings its own fmt.dll"**, or a program that stops with "entry point not found" (0xC0000139): ArrayFire 3.10.1 for Windows is installed. Its `fmt.dll` and `spdlog.dll` have the names of the Engine's and other versions, and Windows loads the Engine's for both. Uninstall it, install [ArrayFire 3.10.0](https://arrayfire.gateway.scarf.sh/windows/3.10.0/ArrayFire.exe) and build again; the libraries vcpkg has built are kept. A tree that was built with the other ArrayFire needs its own code compiled again, which a plain build does not see: `cmake --build build/windows-release --config Release --clean-first --target cyxwiz-engine --parallel 4` keeps the libraries.
 - **"error: building <library> failed with: BUILD_FAILED"** on a drive that is nearly full: vcpkg does not say that the space ran out, and offers to report a bug. `build.bat` and `build.sh` name the free space when it is low. Free some and run the same command again; the libraries built so far are kept.
+- **"Download failed"** or **"curl: (22) The requested URL returned error: 429"** while a library is built: the server that holds its source refused for a while, or the connection dropped. Wait a few minutes and run the same command again; the libraries built so far are kept. `build.bat` and `build.sh` name the library.
 - **"detected dubious ownership in repository"** from Git on Windows: the drive is exFAT or FAT32, which record no owner. Clone to an NTFS drive, or run the `git config --global --add safe.directory <path>` line Git prints.
 - **"could not find any instance of Visual Studio"** after vcpkg has built its libraries: the build tree asks for a Visual Studio that is not installed. Run `build.bat --clean`; the libraries come back from vcpkg's cache.
 - **"building boost-locale:x64-windows failed with: BUILD_FAILED"**, with "source_group ... is not a prefix of file" in its log: vcpkg is newer than the project's libraries and used CMake 4.5. Run `git -C vcpkg checkout 594ad8871e1e8e45f8e626c015fd611163430207`, then `vcpkg\bootstrap-vcpkg.bat` (`./vcpkg/bootstrap-vcpkg.sh` on Linux and macOS), and build again with `--clean`.
