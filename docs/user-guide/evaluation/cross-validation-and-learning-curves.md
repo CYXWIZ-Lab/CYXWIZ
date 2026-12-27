@@ -130,12 +130,14 @@ others in
 [Steps learn from the Train rows](../../concepts/steps-learn-from-train-rows.md))
 cannot give the answer: they have seen the rows a fold holds out. For the
 same reason a model step that reads what one of them gave (a KNN's class, a
-cluster id, a regression's residual) is refused, also when it reads it
-through another model step or a blend. A model step with no **Feature
-columns** takes a cluster id, as it takes any number column. When a data step
-stands between such a step and the model, Run refuses the graph too, because
-that step may have given the column another name: move the KNN or K-Means
-after the model step.
+cluster id, a UMAP's columns, a regression's residual) is refused, also when
+it reads it through another model step or a blend, and so is a blend that
+ranks inside a cluster id. A model step with no **Feature columns** takes a
+cluster id or a UMAP's columns, as it takes any number column. When a data
+step stands between such a step and the model, Run refuses the graph too,
+because that step may have given the column another name: move the KNN or
+K-Means after the model step. (A Row Count Check changes no table, so it is no
+reason.)
 
 An answer is followed by its column's name. A blend has to name the column
 the model step wrote: a copy of it under another name (a **Rename Columns** or

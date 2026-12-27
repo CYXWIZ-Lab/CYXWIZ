@@ -474,6 +474,27 @@ void CheckArrangements(const Rows& rows) {
         const auto surrogate = AnswerOf({Clusters("Groups", "x1,x2"), Tree("Classes", "cluster_id", "class", "")});
         Check(surrogate && surrogate->refusal.empty() && surrogate->target_column == "cluster_id",
               "a cluster id may be the target");
+        // A column of the data that only begins like one of a mixture's.
+        const Step mixture{gui::NodeType::GMMCluster, "Mixture", {{"feature_cols", "x1,x2"}, {"probabilities", "true"}}};
+        for (const std::string own : {"probability_of_default", "probability_"}) {
+            const auto beside = AnswerOf({mixture, Cox("A", "risk_a", "x1," + own)});
+            Check(beside && beside->refusal.empty(), "'" + own + "' is no column of a Gaussian Mixture");
+        }
+        Step off = mixture;
+        off.parameters["probabilities"] = "false";
+        const auto without = AnswerOf({off, Cox("A", "risk_a", "x1,probability_0")});
+        Check(without && without->refusal.empty(), "nor is 'probability_0' when it writes none");
+        // Steps that hand their table on as it is rename nothing.
+        const auto checked = AnswerOf({Clusters("Groups", "x1,x2"), {gui::NodeType::RowCountCheck, "Count", {}},
+                                       {gui::NodeType::CrossValidationNode, "Folds", {}}, Cox("A", "risk_a", "x1,x2")});
+        Check(checked && checked->refusal.empty() && checked->risk_column == "risk_a",
+              "a row count check between a K-Means and a Cox Model that does not read it is no reason to refuse" +
+                  (checked ? ": " + checked->refusal : std::string()));
+        // Mean reads no group column.
+        Step mean = Blend("Mix", "risk_a, risk_b", "mix", "mean");
+        mean.parameters["group_col"] = "cluster_id";
+        const auto averaged = AnswerOf({Clusters("Groups", "x1,x2"), Cox("A", "risk_a", "x1"), Cox("B", "risk_b", "x2"), mean});
+        Check(averaged && averaged->refusal.empty(), "nor is a group column that a mean does not read");
     }
     {
         // Only what a node shows decides its kind: an event column left from
@@ -518,6 +539,11 @@ void CheckRefusals(const Rows& rows) {
     const Step rename{gui::NodeType::RenameColumns, "Rename", {{"mapping", "near:other"}}};
     const Step line{gui::NodeType::LinearRegressionNode, "Line", {{"target_col", "number"}, {"feature_cols", "x1"}}};
     const std::string seen_rows = "has seen the rows a fold holds out";
+    Step grouped = Blend("Mix", "risk_a, risk_b", "mix", "rank_average");
+    grouped.parameters["group_col"] = "cluster_id";
+    const Step map{gui::NodeType::UMAPNode, "Map", {}};
+    const Step near_map{gui::NodeType::TSNENode, "Near map", {{"feature_cols", "x1,x2"}, {"n_components", "3"}}};
+    const Step mixture{gui::NodeType::GMMCluster, "Mixture", {{"feature_cols", "x1,x2"}, {"probabilities", "true"}}};
     Step no_target = Boosted("Trees", "classes", "", "class", "x1,x4");
     Step no_time = Boosted("Trees", "time_to_event", "", "risk", "x1,x4");
     Step no_event = Boosted("Trees", "time_to_event", "time", "risk", "x1,x4");
@@ -556,7 +582,23 @@ void CheckRefusals(const Rows& rows) {
          {"'A' reads the answer of 'Neighbours' (KNN Classifier)", seen_rows}},
         {"a tree with no feature list, which takes a cluster id",
          {Clusters("Groups", "x1,x2"), Tree("Classes", "label", "class", "")},
-         {"'Classes' reads the answer of 'Groups' (K-Means)", seen_rows}},
+         {"'Classes' has no Feature columns, so it reads the answer of 'Groups' (K-Means)", seen_rows,
+          "name the features of 'Classes' without that answer, or take 'Groups' out"}},
+        {"a tree with no feature list, which takes a UMAP's columns",
+         {map, Tree("Classes", "label", "class", "")},
+         {"'Classes' has no Feature columns, so it reads the answer of 'Map' (UMAP)", seen_rows}},
+        {"a Cox Model that names a t-SNE's third column",
+         {near_map, Cox("A", "risk_a", "x1,tsne_2")},
+         {"'A' reads the answer of 'Near map'", seen_rows}},
+        {"a tree that learns the cluster from the mixture's own probabilities",
+         {mixture, Tree("Classes", "cluster_id", "class", "")},
+         {"'Classes' has no Feature columns, so it reads the answer of 'Mixture'", seen_rows}},
+        {"a Cox Model that names a mixture's probability",
+         {mixture, Cox("A", "risk_a", "x1,probability_1")},
+         {"'A' reads the answer of 'Mixture'", seen_rows}},
+        {"a blend that ranks inside a K-Means' clusters",
+         {Clusters("Groups", "x1,x2"), Cox("A", "risk_a", "x1"), Cox("B", "risk_b", "x2"), grouped},
+         {"'Mix' ranks inside the groups of 'Groups' (K-Means)", seen_rows, "choose another column in Rank inside each"}},
         {"a line's residual, which gives the target back",
          {line, Boosted("Trees", "numbers", "number", "number_a", "prediction,residual")},
          {"'Trees' reads the answer of 'Line'", seen_rows}},

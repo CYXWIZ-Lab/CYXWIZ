@@ -5,6 +5,7 @@
 #include "graph_topology_utils.h"
 #include "loss_node_types.h"
 #include "node_executors/gradient_boosting_model.h"
+#include "node_executors/pipeline_operator_factory.h"
 #include "node_executors/tree_classification_utils.h"
 #include "node_metadata_registry.h"
 #include "parameter_visibility.h"
@@ -12,6 +13,7 @@
 #include "training_input_graph.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <map>
 #include <unordered_set>
 #include <utility>
@@ -52,9 +54,13 @@ struct AnswerStep {
     std::vector<std::string> columns;  // the answer first (a regression step adds its residual)
     std::vector<std::string> reads;    // the columns it names: its features, or what it blends
     std::unordered_set<int> before;    // the steps before it, and itself
+    // The columns it can add beside `columns`, by how their names begin: one
+    // per class ("<answer>_p_<class>"), and numbered ones ("umap_<k>").
+    std::string per_class, numbered;
     // A step with no feature list reads its columns: they are not marked as
     // model output (a cluster id is a feature by intent).
     bool read_unnamed = false;
+    std::string ranks_inside;          // a blend's group column, when it ranks
     FittedModelMember model;           // a model step
     CombinePredictionsChoices blend;   // a Combine Predictions
 };
@@ -64,8 +70,12 @@ bool IsClustering(gui::NodeType type) {
            type == gui::NodeType::HierarchicalCluster || type == gui::NodeType::GMMCluster;
 }
 
+bool IsProjection(gui::NodeType type) { return type == gui::NodeType::TSNENode || type == gui::NodeType::UMAPNode; }
+
 std::vector<std::string> AnswerColumns(gui::NodeType type, const std::string& prediction_column) {
     if (IsClustering(type)) return {"cluster_id"};
+    if (type == gui::NodeType::TSNENode) return {"tsne_0", "tsne_1"};
+    if (type == gui::NodeType::UMAPNode) return {"umap_0", "umap_1"};
     if (type == gui::NodeType::LinearRegressionNode || type == gui::NodeType::PolynomialRegressionNode)
         return {"prediction", "residual"};
     if (!prediction_column.empty()) return {prediction_column};
@@ -110,11 +120,18 @@ AnswerStep AnswerStepOf(const gui::MLNode& node, const IncomingNodeMap& incoming
         step.blend = ReadCombinePredictionsChoices(shown);
         step.columns = {step.blend.output_col};
         step.reads = step.blend.columns;
+        if (step.blend.method == "rank_average") step.ranks_inside = param("group_col");
         return step;
     }
     step.gives = IsFittedModel(node.type) ? AnswerStep::Gives::Fitted : AnswerStep::Gives::SeenEveryRow;
     step.columns = AnswerColumns(node.type, param("prediction_col"));
-    step.read_unnamed = IsClustering(node.type);
+    step.read_unnamed = IsClustering(node.type) || IsProjection(node.type);
+    if (const std::string wanted = param("probability_columns");
+        step.gives == AnswerStep::Gives::SeenEveryRow && (wanted == "true" || wanted == "1"))
+        step.per_class = step.columns.front() + "_p_";
+    if (node.type == gui::NodeType::GMMCluster && param("probabilities") == "true") step.numbered = "probability_";
+    if (node.type == gui::NodeType::TSNENode) step.numbered = "tsne_";
+    if (node.type == gui::NodeType::UMAPNode) step.numbered = "umap_";
     step.reads = ParseColumnList(param("feature_cols"));
     if (std::string one = param("feature_col"); !one.empty()) step.reads.push_back(std::move(one));
     step.model.node = node.id;
@@ -126,14 +143,15 @@ AnswerStep AnswerStepOf(const gui::MLNode& node, const IncomingNodeMap& incoming
     return step;
 }
 
-// `name` is a column of this step's answer. A classifier that learns from
-// every row can add one probability column per class, "<answer>_p_<class>",
-// and a Gaussian Mixture one per cluster, "probability_<k>".
+// `name` is a column of this step's answer.
 bool HoldsColumn(const AnswerStep& step, const std::string& name) {
     if (std::find(step.columns.begin(), step.columns.end(), name) != step.columns.end()) return true;
-    if (step.gives != AnswerStep::Gives::SeenEveryRow) return false;
-    if (step.node->type == gui::NodeType::GMMCluster) return name.rfind("probability_", 0) == 0;
-    return name.rfind(step.columns.front() + "_p_", 0) == 0;
+    const auto begins = [&name](const std::string& with) {
+        return !with.empty() && name.size() > with.size() && name.rfind(with, 0) == 0;
+    };
+    return begins(step.per_class) ||
+           (begins(step.numbered) && std::all_of(name.begin() + static_cast<std::ptrdiff_t>(step.numbered.size()), name.end(),
+                                                 [](char c) { return c >= '0' && c <= '9'; }));
 }
 
 // `later` reads a column of `answer`, a step before it: it names one, or it
@@ -141,7 +159,10 @@ bool HoldsColumn(const AnswerStep& step, const std::string& name) {
 bool Uses(const AnswerStep& later, const AnswerStep& answer) {
     if (later.node == answer.node || later.before.count(answer.node->id) == 0) return false;
     if (later.reads.empty() && later.gives != AnswerStep::Gives::Blend)
-        return answer.read_unnamed && !HoldsColumn(answer, later.model.target_column);
+        return answer.read_unnamed &&
+               (!answer.numbered.empty() ||  // several columns: its target is one of them at most
+                std::any_of(answer.columns.begin(), answer.columns.end(),
+                            [&later](const std::string& name) { return name != later.model.target_column; }));
     return std::any_of(later.reads.begin(), later.reads.end(),
                        [&answer](const std::string& name) { return HoldsColumn(answer, name); });
 }
@@ -182,6 +203,20 @@ void AddBlendSources(const AnswerStep& blend, const std::vector<AnswerStep>& ste
 // "'Neighbours' (KNN Classifier)".
 std::string NameAndKind(const AnswerStep& step) { return Quoted(step.node->name) + " (" + step.model.model + ")"; }
 
+// `reader` is a blend that ranks inside the groups of a column of `step`.
+bool RanksInside(const AnswerStep& reader, const AnswerStep& step) {
+    return !reader.ranks_inside.empty() && reader.before.count(step.node->id) > 0 && HoldsColumn(step, reader.ranks_inside);
+}
+
+// A step that can write a column under another name: not one that answers, and
+// not one that hands its table on as it is (a row count check, the
+// cross-validation settings).
+bool CanRename(const gui::MLNode& node, const std::vector<AnswerStep>& steps) {
+    if (std::any_of(steps.begin(), steps.end(), [&node](const AnswerStep& step) { return step.node->id == node.id; })) return false;
+    const auto operation = PipelineOperatorFactory::Instance().Create(node.type);
+    return !operation || !operation->PassesInputThrough();
+}
+
 // Why the folds of `reader`'s answer would score rows it has seen, "" when
 // they would not: it, or a step whose answer it reads (`walked`: each once),
 // reads the answer of a step that learns from every row, or may read it under
@@ -192,21 +227,26 @@ std::string SeenRowsRefusal(const AnswerStep& reader, const std::vector<AnswerSt
     const std::string whose = Quoted(reader.node->name);
     for (const AnswerStep& step : steps) {
         if (step.gives != AnswerStep::Gives::SeenEveryRow || reader.before.count(step.node->id) == 0) continue;
+        const std::string seen = ", a step that learns from every row, so it has seen the rows a fold holds out: ";
+        if (RanksInside(reader, step))
+            return whose + " ranks inside the groups of " + NameAndKind(step) + seen +
+                   "choose another column in Rank inside each, or clear it";
+        if (Uses(reader, step) && reader.reads.empty())
+            return whose + " has no Feature columns, so it reads the answer of " + NameAndKind(step) + seen +
+                   "name the features of " + whose + " without that answer, or take " + Quoted(step.node->name) + " out";
         if (Uses(reader, step))
-            return whose + " reads the answer of " + NameAndKind(step) +
-                   ", a step that learns from every row, so it has seen the rows a fold holds out: take that column out of " +
-                   whose + ", or use a model step that learns from the Train rows (" + kFittedModelNames + ")";
+            return whose + " reads the answer of " + NameAndKind(step) + seen + "take that column out of " + whose +
+                   ", or use a model step that learns from the Train rows (" + kFittedModelNames + ")";
         for (const gui::MLNode& node : nodes) {
-            const bool data_step = std::none_of(steps.begin(), steps.end(),
-                                                [&node](const AnswerStep& other) { return other.node->id == node.id; });
-            if (data_step && reader.before.count(node.id) > 0 && CollectAncestorNodeIds(node.id, incoming).count(step.node->id) > 0)
+            if (reader.before.count(node.id) > 0 && CollectAncestorNodeIds(node.id, incoming).count(step.node->id) > 0 &&
+                CanRename(node, steps))
                 return NameAndKind(step) + " learns from every row, the rows a fold holds out too, and " + Quoted(node.name) +
                        ", between it and " + whose + ", can pass its answer on under another name: move " +
                        Quoted(step.node->name) + " after " + whose + ", or take it out";
         }
     }
     for (const AnswerStep& step : steps)
-        if (Uses(reader, step))
+        if (Uses(reader, step) || RanksInside(reader, step))
             if (std::string refusal = SeenRowsRefusal(step, steps, nodes, incoming, walked); !refusal.empty()) return refusal;
     return "";
 }
