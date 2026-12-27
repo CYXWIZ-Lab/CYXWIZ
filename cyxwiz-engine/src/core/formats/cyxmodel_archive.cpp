@@ -70,13 +70,22 @@ std::string PortablePath(const std::string& name, const CyxModelArchiveLimits& l
     return folded;
 }
 
-void ValidateInventory(const CyxModelAssets& assets, const CyxModelArchiveLimits& limits) {
-    Require(!assets.empty() && assets.size() <= limits.entries, "asset count exceeds limit or is empty");
+// Each entry's name and size, those passed over included
+using Inventory = std::map<std::string, uint64_t>;
+
+Inventory InventoryOf(const CyxModelAssets& assets) {
+    Inventory inventory;
+    for (const auto& [name, data] : assets) inventory.emplace(name, data.size());
+    return inventory;
+}
+
+void ValidateInventory(const Inventory& inventory, const CyxModelArchiveLimits& limits) {
+    Require(!inventory.empty() && inventory.size() <= limits.entries, "asset count exceeds limit or is empty");
     uint64_t total = 0;
     std::set<std::string> names;
-    for (const auto& [name, data] : assets) {
-        Require(data.size() <= limits.payload_bytes - total, "combined payload exceeds byte limit");
-        total += data.size();
+    for (const auto& [name, size] : inventory) {
+        Require(size <= limits.payload_bytes - total, "combined payload exceeds byte limit");
+        total += size;
         Require(names.insert(PortablePath(name, limits)).second, "colliding asset paths");
     }
     for (const auto& name : names) {
@@ -144,8 +153,10 @@ bool CyxModelArchive::IsV3(const fs::path& path) {
     catch (const std::exception&) { return false; }
 }
 
-CyxModelAssets CyxModelArchive::Read(const fs::path& path, const CyxModelArchiveLimits& limits) {
+CyxModelAssets CyxModelArchive::Read(const fs::path& path, const CyxModelArchiveLimits& limits,
+                                     const std::function<bool(const std::string&)>& wanted) {
     CyxModelAssets assets;
+    Inventory inventory;
     uint64_t total = 0;
     Require(!fs::is_symlink(fs::symlink_status(path)), "source symlink is not supported");
     if (fs::is_directory(path)) {
@@ -155,11 +166,13 @@ CyxModelAssets CyxModelArchive::Read(const fs::path& path, const CyxModelArchive
             Require(entry.is_regular_file(), "package contains a non-regular file");
             const auto name = fs::relative(entry.path(), path).generic_string();
             PortablePath(name, limits);
-            Require(assets.size() < limits.entries, "asset count exceeds limit");
+            Require(inventory.size() < limits.entries, "asset count exceeds limit");
             const auto size = entry.file_size();
             Require(size <= limits.payload_bytes - total && size <= std::numeric_limits<size_t>::max(),
                     "combined payload exceeds byte limit");
             total += size;
+            inventory.emplace(name, size);
+            if (wanted && !wanted(name)) continue;
             std::vector<uint8_t> data(static_cast<size_t>(size));
             std::ifstream input(entry.path(), std::ios::binary);
             ReadBytes(input, reinterpret_cast<char*>(data.data()), data.size());
@@ -193,7 +206,12 @@ CyxModelAssets CyxModelArchive::Read(const fs::path& path, const CyxModelArchive
             std::string name(static_cast<size_t>(name_size),'\0');
             ReadBytes(input,name.data(),name.size());
             PortablePath(name, limits);
-            Require(assets.count(name) == 0, "duplicate asset path");
+            Require(inventory.emplace(name, data_size).second, "duplicate asset path");
+            if (wanted && !wanted(name)) {
+                input.seekg(static_cast<std::streamoff>(data_size), std::ios::cur);
+                Require(static_cast<bool>(input), "truncated asset");
+                continue;
+            }
             std::vector<uint8_t> data(static_cast<size_t>(data_size));
             ReadBytes(input,reinterpret_cast<char*>(data.data()),data.size());
             Require(Digest(name,data) == expected, "asset SHA-256 mismatch: " + name);
@@ -201,13 +219,13 @@ CyxModelAssets CyxModelArchive::Read(const fs::path& path, const CyxModelArchive
         }
         Require(consumed == size && input.peek() == std::char_traits<char>::eof(), "trailing archive bytes");
     }
-    ValidateInventory(assets,limits);
+    ValidateInventory(inventory,limits);
     return assets;
 }
 
 void CyxModelArchive::WriteBinary(const fs::path& path, const CyxModelAssets& assets,
                                 const CyxModelArchiveLimits& limits) {
-    ValidateInventory(assets,limits);
+    ValidateInventory(InventoryOf(assets),limits);
     Require(!fs::is_directory(path), "binary destination is a directory; choose a new file path");
     StagingDirectory stage(path);
     const auto staged = stage.path / "package";
@@ -229,7 +247,7 @@ void CyxModelArchive::WriteBinary(const fs::path& path, const CyxModelAssets& as
 
 void CyxModelArchive::WriteDirectory(const fs::path& path, const CyxModelAssets& assets,
                                    const CyxModelArchiveLimits& limits) {
-    ValidateInventory(assets,limits);
+    ValidateInventory(InventoryOf(assets),limits);
     Require(!fs::exists(path), "directory destination exists; choose a new package path");
     StagingDirectory stage(path);
     for (const auto& [name,data] : assets) {

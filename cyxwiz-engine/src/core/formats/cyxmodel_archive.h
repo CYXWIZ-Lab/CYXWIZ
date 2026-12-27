@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -22,8 +23,13 @@ struct CyxModelArchiveLimits {
 class CyxModelArchive {
 public:
     static bool IsV3(const std::filesystem::path& path);
+    // With `wanted`, only the entries it says yes to: the others are passed
+    // over (their names, sizes and place in the file are checked, their bytes
+    // are not read), so a small entry comes at once from a package of any size.
+    // Every entry returned was checked against its SHA-256.
     static CyxModelAssets Read(const std::filesystem::path& path,
-                              const CyxModelArchiveLimits& limits = {});
+                              const CyxModelArchiveLimits& limits = {},
+                              const std::function<bool(const std::string&)>& wanted = {});
     static void WriteBinary(const std::filesystem::path& path,
                             const CyxModelAssets& assets,
                             const CyxModelArchiveLimits& limits = {});

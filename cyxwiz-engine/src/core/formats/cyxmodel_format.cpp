@@ -697,7 +697,7 @@ bool CyxModelFormat::Extract(
     CyxModelServingAssets* serving
 ) {
     CyxModelAssets files;
-    if (!ReadPackage(input_path, files)) {
+    if (!ReadPackage(input_path, files, true)) {
         return false;
     }
 
@@ -830,7 +830,7 @@ bool CyxModelFormat::Extract(
 }
 
 // Probe file for metadata
-ProbeResult CyxModelFormat::Probe(const std::string& input_path, std::string* graph_json) {
+ProbeResult CyxModelFormat::Probe(const std::string& input_path, std::string* graph_json, bool check_all) {
     if (graph_json) graph_json->clear();
     ProbeResult result;
 
@@ -855,7 +855,7 @@ ProbeResult CyxModelFormat::Probe(const std::string& input_path, std::string* gr
 
     // Try to read manifest.json
     std::map<std::string, std::vector<uint8_t>> files;
-    if (!ReadPackage(input_path,files)) { result.error_message=last_error_; return result; }
+    if (!ReadPackage(input_path,files,check_all)) { result.error_message=last_error_; return result; }
     auto probe = ProbeInventory(files, CyxModelArchive::IsV3(PathFromText(input_path)), std::move(result));
     if (graph_json && probe.valid && probe.has_graph) {
         const auto graph = files.find("graph.cyxgraph");
@@ -958,7 +958,7 @@ ProbeResult CyxModelFormat::ProbeInventory(const CyxModelAssets& files, bool bin
 // Extract graph only
 std::string CyxModelFormat::ExtractGraphOnly(const std::string& input_path) {
     std::map<std::string,std::vector<uint8_t>> files;
-    if (!ReadPackage(input_path,files)) return {};
+    if (!ReadPackage(input_path,files,false)) return {};
     const auto found=files.find("graph.cyxgraph");
     if (found==files.end()) { last_error_="No graph.cyxgraph found"; return {}; }
     return std::string(found->second.begin(),found->second.end());
@@ -980,7 +980,7 @@ bool CyxModelFormat::ExtractTextTokenizerAssets(
     std::string& model_data
 ) {
     std::map<std::string, std::vector<uint8_t>> files;
-    if (!ReadPackage(input_path, files)) {
+    if (!ReadPackage(input_path, files, false)) {
         return false;
     }
 
@@ -1024,7 +1024,7 @@ bool CyxModelFormat::ExtractSequenceVocabularyAssets(
     std::string& tag_vocab_text
 ) {
     std::map<std::string, std::vector<uint8_t>> files;
-    if (!ReadPackage(input_path, files)) {
+    if (!ReadPackage(input_path, files, false)) {
         return false;
     }
 
@@ -1064,7 +1064,7 @@ bool CyxModelFormat::ExtractTreeModelArtifact(
     std::string& artifact_json
 ) {
     std::map<std::string, std::vector<uint8_t>> files;
-    if (!ReadPackage(input_path, files)) {
+    if (!ReadPackage(input_path, files, false)) {
         return false;
     }
 
@@ -1086,7 +1086,7 @@ bool CyxModelFormat::ExtractTreeModelArtifact(
 
 bool CyxModelFormat::ExtractRLPolicy(const std::string& input_path, std::string& policy_json) {
     std::map<std::string, std::vector<uint8_t>> files;
-    if (!ReadPackage(input_path, files)) return false;
+    if (!ReadPackage(input_path, files, false)) return false;
     policy_json.clear();
     const auto it = files.find("rl/policy.json");
     if (it == files.end()) {
@@ -1100,8 +1100,15 @@ bool CyxModelFormat::ExtractRLPolicy(const std::string& input_path, std::string&
 // Directory-based storage (simple fallback)
 bool CyxModelFormat::ReadPackage(
     const std::string& input_path,
-    std::map<std::string, std::vector<uint8_t>>& files) {
-    try { files = CyxModelArchive::Read(PathFromText(input_path)); return true; }
+    std::map<std::string, std::vector<uint8_t>>& files, bool tensors) {
+    const auto small = [](const std::string& name) {
+        return !name.ends_with(".bin") || !(name.starts_with("weights/") || name.starts_with("optimizer/"));
+    };
+    try {
+        files = tensors ? CyxModelArchive::Read(PathFromText(input_path))
+                        : CyxModelArchive::Read(PathFromText(input_path), {}, small);
+        return true;
+    }
     catch (const std::exception& e) { last_error_ = e.what(); return false; }
 }
 

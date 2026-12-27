@@ -1763,7 +1763,7 @@ MainWindow::MainWindow()
             probe.format = options.format;
             if (result.success && inspection_supported) {
                 cyxwiz::ModelImporter importer;
-                probe = importer.ProbeFile(result.output_path, is_cyxmodel ? &input.artifact_graph_content : nullptr);
+                probe = importer.ProbeFile(result.output_path, is_cyxmodel ? &input.artifact_graph_content : nullptr, true);
             }
             input.observed = ObserveModelArtifact(
                 result.output_path,

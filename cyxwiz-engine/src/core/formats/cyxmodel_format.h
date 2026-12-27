@@ -113,7 +113,9 @@ public:
      * @return ProbeResult with metadata
      */
     // Optional graph bytes come from the same inventory as the metadata.
-    ProbeResult Probe(const std::string& input_path, std::string* graph_json = nullptr);
+    // `check_all` also reads the weights, to see that no byte of them changed;
+    // without it a package says what it holds at once, whatever its size.
+    ProbeResult Probe(const std::string& input_path, std::string* graph_json = nullptr, bool check_all = false);
 
     /**
      * Extract only the graph JSON from a .cyxmodel file
@@ -215,8 +217,9 @@ private:
     bool CreateArchive(const std::string& output_path,
                        const std::map<std::string, std::vector<uint8_t>>& files,
                        bool compress);
+    // `tensors` false leaves out the weights' and the optimizer's values, all but a few kilobytes of a package
     bool ReadPackage(const std::string& input_path,
-                     std::map<std::string, std::vector<uint8_t>>& files);
+                     std::map<std::string, std::vector<uint8_t>>& files, bool tensors);
 
     // Utility
     std::string GetTimestamp();

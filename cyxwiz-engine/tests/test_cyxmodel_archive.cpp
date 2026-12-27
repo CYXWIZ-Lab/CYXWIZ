@@ -2,6 +2,7 @@
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/model_converter.h"
 #include <cyxwiz/utilities.h>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -78,6 +79,22 @@ int main(int argc,char** argv) {
         Reject([&]{CyxModelArchive::Read(path,tiny);},"payload budget ignored");
         tiny={}; tiny.entries=1;
         Reject([&]{CyxModelArchive::Read(path,tiny);},"entry budget ignored");
+        // Only the entries asked for: the others keep their place but not their bytes
+        const auto only=[](const std::string& name) {
+            return [name](const std::string& entry) { return entry==name; };
+        };
+        Check(CyxModelArchive::Read(path,{},only("manifest.json"))==CyxModelAssets{{"manifest.json",{'{','}'}}},
+              "a wanted entry alone");
+        Check(CyxModelArchive::Read(path,{},only("absent")).empty(),"an entry the package lacks is not an error");
+        modified=original; modified.back()^=1; Put(bad,modified);
+        Check(CyxModelArchive::Read(bad,{},only("manifest.json")).size()==1,"another entry's damage does not matter");
+        Reject([&]{CyxModelArchive::Read(bad,{},only("sub/bytes.bin"));},"a wanted entry's damage accepted");
+        modified=original; modified.pop_back(); Put(bad,modified);
+        Reject([&]{CyxModelArchive::Read(bad,{},only("manifest.json"));},"cut package accepted by a partial read");
+        modified=original; modified.push_back(0); Put(bad,modified);
+        Reject([&]{CyxModelArchive::Read(bad,{},only("manifest.json"));},"trailing bytes accepted by a partial read");
+        tiny={}; tiny.payload_bytes=3;
+        Reject([&]{CyxModelArchive::Read(path,tiny,only("manifest.json"));},"payload budget ignored by a partial read");
         // Recreate the original v3 layout and contiguous digest input independently.
         auto raw_archive = [](const std::string& name, const std::string& data = "x") {
             std::vector<uint8_t> bytes;
@@ -148,6 +165,17 @@ int main(int argc,char** argv) {
         }
         Check(metadata.at("total_bytes") == serialized_bytes &&
               metadata.at("total_tensors") == weights.size(), "serialized weight totals");
+        // What a package says about itself needs none of its weights; loading and a full check do
+        auto hurt=Bytes(typed);
+        const std::string last_name="weights/uint8.bin";
+        const auto at=std::search(hurt.begin(),hurt.end(),last_name.begin(),last_name.end());
+        Check(at!=hurt.end(),"fixture tensor not found");
+        *(at+static_cast<std::ptrdiff_t>(last_name.size()+16))^=1; Put(bad,hurt);
+        std::string probed_graph;
+        const auto probe=format.Probe(bad.string(),&probed_graph);
+        Check(probe.valid && probe.layer_shapes.size()==weights.size() && probed_graph==graph,"facts and graph without the weights");
+        Check(!format.Probe(bad.string(),nullptr,true).valid,"a full check accepted a damaged weight");
+        Check(!format.Extract(bad.string(),manifest,graph,config,nullptr,loaded,loaded_shapes,nullptr,{}),"a damaged weight was loaded");
         const auto before_compress=Bytes(typed);
         options.compress=true;
         Check(!format.Create(typed.string(),manifest,graph,config,nullptr,weights,shapes,nullptr,options,&dtypes),"unimplemented compression must reject");

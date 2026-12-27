@@ -52,7 +52,6 @@ void ImportDialog::StartJob(const std::string& path, bool extract) {
     job_ = job;
     workers_.emplace_back(std::thread([job]() {
         ModelImporter importer;
-        // One read gives both: a package is checked whole each time
         job->probe = importer.ProbeFile(job->path, job->extract ? &job->graph_json : nullptr);
         if (!job->extract && job->probe.valid && !job->probe.has_graph) job->published = LookAtPublishedModel(job->path);
         job->done = true;

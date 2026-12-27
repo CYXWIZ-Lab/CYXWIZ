@@ -41,7 +41,8 @@ public:
      * @return ProbeResult with format, metadata, and layer info
      */
     // An optional graph output is empty for errors and packages without a graph.
-    ProbeResult ProbeFile(const std::string& input_path, std::string* graph_json = nullptr);
+    // `check_all`: a .cyxmodel's weights are read too, to see that they are as they were written
+    ProbeResult ProbeFile(const std::string& input_path, std::string* graph_json = nullptr, bool check_all = false);
 
     /**
      * Import a model from the specified file
