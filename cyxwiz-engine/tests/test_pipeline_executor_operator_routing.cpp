@@ -5522,6 +5522,52 @@ int main(int argc, char** argv) {
           "GradientBoostingClassifier missing target_col validation should be specific: " +
               missing_gradient_boosting_target_executor.GetLastError());
 
+    // The event column is required by the objective that reads it (the runs
+    // above learn classes without one).
+    const std::string missing_gradient_boosting_event_json =
+        R"({"nodes":[)"
+        R"({"id":220,"type":"DataInput","name":"Input","parameters":{)"
+        R"("source_type":"file","file_path":")" + JsonEscapePath(csv_path.string()) +
+        R"(","type":"csv","has_header":"true"}},)"
+        R"({"id":221,"type":"GradientBoostingClassifier","name":"MissingEvent","parameters":{)"
+        R"("objective":"time_to_event","target_col":"y","feature_cols":"x,z"}})"
+        R"(],"links":[{"start_node":220,"end_node":221}]})";
+
+    cyxwiz::PipelineExecutor missing_gradient_boosting_event_executor;
+    Check(!missing_gradient_boosting_event_executor.ExecutePipeline(
+              missing_gradient_boosting_event_json) &&
+              missing_gradient_boosting_event_executor.GetLastError().find(
+                  "missing required parameter 'event_column'") != std::string::npos,
+          "GradientBoostingClassifier with time to event and no event_column should fail validation: " +
+              missing_gradient_boosting_event_executor.GetLastError());
+
+    // A value kept in a field the objective does not show is not read: it
+    // stops the objective that reads it and no other.
+    for (const bool reads_it : {false, true}) {
+        const std::string objective = reads_it ? "time_to_event" : "classes";
+        const std::string hidden_value_json =
+            R"({"nodes":[)"
+            R"({"id":220,"type":"DataInput","name":"Input","parameters":{)"
+            R"("source_type":"file","file_path":")" + JsonEscapePath(decision_tree_csv_path.string()) +
+            R"(","type":"csv","has_header":"true"}},)"
+            R"({"id":221,"type":"GradientBoostingClassifier","name":"HiddenValue","parameters":{)"
+            R"("objective":")" + objective +
+            R"(","target_col":"label","event_column":"label","feature_cols":"x,z",)"
+            R"("n_estimators":"2","min_child_weight":"-1"}})"
+            R"(],"links":[{"start_node":220,"end_node":221}]})";
+        cyxwiz::PipelineExecutor hidden_value_executor;
+        const bool ran = hidden_value_executor.ExecutePipeline(hidden_value_json);
+        if (!reads_it) {
+            Check(ran, "a Min leaf weight the classes objective does not read stops nothing: " +
+                           hidden_value_executor.GetLastError());
+        } else {
+            Check(!ran && hidden_value_executor.GetLastError().find("min_child_weight must be a number") !=
+                              std::string::npos,
+                  "a Min leaf weight below 0 is refused by the objective that reads it: " +
+                      hidden_value_executor.GetLastError());
+        }
+    }
+
     const std::string missing_naive_bayes_target_json =
         R"({"nodes":[)"
         R"({"id":9603,"type":"DataInput","name":"Input","parameters":{)"

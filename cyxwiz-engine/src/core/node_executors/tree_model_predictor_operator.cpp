@@ -1,5 +1,6 @@
 #include "tree_model_predictor_operator.h"
 #include "../profiler_trace.h"
+#include "classic_model_common.h"
 #include "decision_tree_model.h"
 #include "dense_feature_memory_preflight.h"
 #include "feature_matrix_utils.h"
@@ -19,6 +20,37 @@
 namespace cyxwiz {
 
 namespace {
+
+// The input plus the model's prediction for each row of `features`: the class (its text or number) of a
+// classifier.
+template <typename ModelT>
+arrow::Result<std::shared_ptr<arrow::Table>> AppendTreePredictions(
+    const std::shared_ptr<arrow::Table>& input,
+    const ModelT& model,
+    const std::vector<std::vector<double>>& features,
+    const std::string& prediction_col,
+    const std::string& op_name) {
+    return AppendClassificationPredictions(
+        input, prediction_col, model.ClassLabels(), model.HasNumericLabels(),
+        model.PredictClasses(features), op_name);
+}
+
+// A boosted model predicts by its objective (TOFIX274 274.2b1): a class, or a float64 column marked as
+// model output with a numbers model's number or a time-to-event model's risk (274.2b2).
+arrow::Result<std::shared_ptr<arrow::Table>> AppendTreePredictions(
+    const std::shared_ptr<arrow::Table>& input,
+    const GradientBoostingModel& model,
+    const std::vector<std::vector<double>>& features,
+    const std::string& prediction_col,
+    const std::string& op_name) {
+    if (model.Objective() != GradientBoostingObjective::Classes) {
+        return AppendNumericPredictions(
+            input, prediction_col, model.PredictNumbers(features), op_name);
+    }
+    return AppendClassificationPredictions(
+        input, prediction_col, model.ClassLabels(), model.HasNumericLabels(),
+        model.PredictClasses(features), op_name);
+}
 
 template <typename ModelT>
 arrow::Result<std::shared_ptr<arrow::Table>> PredictWithLoadedModel(
@@ -105,20 +137,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> PredictWithLoadedModel(
                     0,
                     static_cast<uint64_t>(n_samples),
                     estimated_matrix_bytes);
-    const std::vector<int> predictions = model.PredictClasses(features);
-    report_progress("Appending predictions",
-                    "Appending tree model predictions",
-                    0.90,
-                    static_cast<uint64_t>(n_samples),
-                    static_cast<uint64_t>(n_samples),
-                    estimated_matrix_bytes);
-    return AppendClassificationPredictions(
-        input,
-        prediction_col,
-        model.ClassLabels(),
-        model.HasNumericLabels(),
-        predictions,
-        op_name);
+    return AppendTreePredictions(input, model, features, prediction_col, op_name);
 }
 
 } // namespace

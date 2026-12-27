@@ -243,6 +243,20 @@ std::shared_ptr<arrow::Table> CheckSVR(const fs::path& model_path) {
               doc["model"]["target"] == "y",
           "SVR artifact names its target and epsilon");
 
+    // A prediction column name already taken: refused before the fit, so the
+    // model saved above stays.
+    const auto saved_at = fs::last_write_time(model_path);
+    cyxwiz::SVMRegressorOperator taken_name;
+    Check(taken_name.Configure({{"target_col", "y"}, {"kernel", "linear"}, {"prediction_col", "y"},
+                                {"model_path", model_path.string()}},
+                               error),
+          "SVR configures with a taken name: " + error);
+    const auto taken = taken_name.Apply(table);
+    Check(!taken.ok() && taken.status().message().find("'y' already exists") != std::string::npos,
+          "SVR refuses a prediction column the table has: " + taken.status().ToString());
+    Check(fs::last_write_time(model_path) == saved_at && ReadJson(model_path) == doc,
+          "the refused SVR run leaves the saved model as it was");
+
     cyxwiz::SVMRegressorOperator text_target;
     Check(text_target.Configure({{"target_col", "animal"}}, error), "SVR configures on text");
     Check(!text_target.Apply(TextLabelTable()).ok(), "SVR refuses a text target");

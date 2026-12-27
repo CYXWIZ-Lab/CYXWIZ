@@ -30,7 +30,7 @@ public:
     // GL^2 / (HL + l2) + GR^2 / (HR + l2) - G^2 / (H + l2). With h = 1 and l2 = 0 these are the mean
     // residual and the drop in squared error of the classic boosting tree.
     // A node splits on the first split, in (feature, threshold) order, with the largest gain; gains
-    // that differ by less than a billionth of the node's sum of g^2 / (h + l2) count as equal, and one
+    // that differ by less than a billionth of the node's sum of g^2 / (mean h + l2) count as equal, and one
     // that small as none (a leaf), so splits that are equal up to rounding are not told apart by it.
     // `rows`: the rows this tree learns from, a row listed twice counting twice (row sampling is the
     // caller's); empty = every row. `column_seed` draws the tree's features when colsample < 1.

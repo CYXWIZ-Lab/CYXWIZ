@@ -23,7 +23,8 @@ sooner. It learns nothing: it only ranks and averages the columns it is
 given.
 
 For the models that make the columns, see
-[Fit a classic Cox model](classic-cox-model.md).
+[Fit a classic Cox model](classic-cox-model.md) and
+[boosted trees for a time to event](time-to-event.md#with-boosted-trees).
 
 ## Before you start
 

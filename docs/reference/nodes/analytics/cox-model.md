@@ -45,7 +45,7 @@ Fits the classic Cox proportional hazards model (time to event, also called surv
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Columns | Time column | `target_col` | Column of the incoming data | (empty) |   | The run | Time column: the time to the event, or to the end of follow-up for a censored row; a number above 0 on every row. Required. |
-| Columns | Event column | `event_column` | Column of the incoming data | (empty) |   | The run | Event column: 1 = the event happened at that time, 0 = censored (no event yet when follow-up ended) Required. |
+| Columns | Event column | `event_column` | Column of the incoming data | (empty) |   | The run | Event column: 1 = the event happened at that time, 0 = censored (no event yet when follow-up ended). Required. |
 | Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty uses every number column except the time, the event and the columns earlier model steps added (name the features when the table has a numeric id column). A feature with one value in every fitted row is left out of the fit (coefficient 0) and named on the outcome line. |
 | Output | Risk column | `prediction_col` | Text | `risk` |   | The run | Name of the appended risk column (log partial hazard; higher = the event sooner) |
 | Artifact | Save model path | `model_path` | Text | (empty) |   | The run | JSON path to save the fitted model; empty saves it in the project's artifacts. |

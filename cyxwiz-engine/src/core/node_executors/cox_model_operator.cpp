@@ -2,17 +2,14 @@
 
 #include "feature_matrix_utils.h"
 #include "part_scores.h"
+#include "time_to_event_step.h"
 #include "tree_classification_utils.h"
 
-#include "../concordance_index.h"
 #include "../split_partitioning.h"
-#include "../time_to_event_target.h"
 
 #include <spdlog/spdlog.h>
 
-#include <algorithm>
 #include <cmath>
-#include <numeric>
 
 namespace cyxwiz {
 
@@ -28,17 +25,6 @@ std::shared_ptr<arrow::Array> DoubleArray(const std::vector<double>& values) {
     return array;
 }
 
-// A column's values as float64 (NaN: missing or not a number).
-std::vector<double> NumbersOf(const arrow::Table& table, const std::string& name) {
-    std::vector<double> values;
-    const auto column = table.GetColumnByName(name);
-    if (!column) return values;
-    std::vector<int64_t> rows(static_cast<size_t>(table.num_rows()));
-    std::iota(rows.begin(), rows.end(), int64_t{0});
-    ColumnNumbersAt(*column, 0, rows, values);
-    return values;
-}
-
 }  // namespace
 
 bool CoxModelOperator::Configure(const std::map<std::string, std::string>& params, std::string& error) {
@@ -51,9 +37,8 @@ bool CoxModelOperator::Configure(const std::map<std::string, std::string>& param
     if (const auto it = params.find("feature_cols"); it != params.end()) ParseCommaList(it->second, feature_cols_);
     if (const auto it = params.find("target_col"); it != params.end()) time_col_ = TrimAscii(it->second);
     if (const auto it = params.find("event_column"); it != params.end()) event_col_ = TrimAscii(it->second);
-    if (time_col_.empty()) return error = GetName() + ": choose the Time column", false;
-    if (event_col_.empty()) return error = GetName() + ": choose the Event column (1 = the event happened, 0 = censored)", false;
-    if (time_col_ == event_col_) return error = GetName() + ": the Time and Event columns must differ", false;
+    if (const std::string problem = TimeToEventColumnsProblem(time_col_, event_col_); !problem.empty())
+        return error = GetName() + ": " + problem, false;
     if (const auto it = params.find("prediction_col"); it != params.end() && !TrimAscii(it->second).empty())
         prediction_col_ = TrimAscii(it->second);
     if (const auto it = params.find("model_path"); it != params.end()) model_path_ = TrimAscii(it->second);
@@ -78,35 +63,17 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     coefficients_.reset();
     outcome_.clear();
     if (!input) return arrow::Status::Invalid(GetName() + ": input table is null");
-    if (input->schema()->GetFieldIndex(prediction_col_) >= 0)
-        return arrow::Status::Invalid(GetName() + ": the risk column '" + prediction_col_ + "' is already in the table");
 
     // Features: every number column but the time, the event and the run's own columns.
     std::vector<std::string> features;
-    if (feature_cols_.empty()) {
-        ARROW_RETURN_NOT_OK(ResolveFeatureColumns(input, {}, time_col_, GetName(), features));
-        features.erase(std::remove(features.begin(), features.end(), event_col_), features.end());
-        if (features.empty())
-            return arrow::Status::Invalid(GetName() + ": no number column is left for features besides the time and "
-                                                      "the event");
-    } else {
-        ARROW_RETURN_NOT_OK(ResolveFeatureColumns(input, feature_cols_, time_col_, GetName(), features));
-        for (const auto& name : features)
-            if (name == time_col_ || name == event_col_)
-                return arrow::Status::Invalid(GetName() + ": '" + name + "' is the time or the event, not a feature");
-    }
+    ARROW_RETURN_NOT_OK(ResolveTimeToEventFeatures(input, feature_cols_, time_col_, event_col_, prediction_col_,
+                                                   GetName(), features));
 
     // The rows it learns from: the Train rows when a Data Split marked them.
     ARROW_ASSIGN_OR_RAISE(const auto train, TrainRowsOf(input));
     const bool split = input->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
-    const std::string where = split ? "the Train rows" : "";
-    TimeToEventCounts counts;
-    std::string error;
-    if (!CheckTimeToEventTable(*train, time_col_, event_col_, counts, error))
-        return arrow::Status::Invalid(GetName() + ": " + error);
-    const TimeToEventCheck words(time_col_, event_col_);
-    if (std::string problem = words.Problem(counts, where); !problem.empty())
-        return arrow::Status::Invalid(GetName() + ": " + problem);
+    TimeToEventTargets targets;
+    ARROW_RETURN_NOT_OK(ReadTimeToEventTargets(*train, time_col_, event_col_, split, GetName(), targets));
 
     // The fit is float64 (cox_model.h), but ReadFeatureMatrix reads the
     // features as float32, as for every classic model node: the coefficients
@@ -114,12 +81,9 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     ClassicMatrix x;
     int64_t n = 0;
     ARROW_RETURN_NOT_OK(ReadFeatureMatrix(train, features, GetName(), x, n, GetCancellationQuery()));
-    if (n <= 0) return arrow::Status::Invalid(GetName() + ": " + (split ? "the Train rows are empty" : "the table has no rows"));
-    const std::vector<double> times = NumbersOf(*train, time_col_);
-    const std::vector<double> events = NumbersOf(*train, event_col_);
     ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
 
-    const CoxFit fit = FitCoxModel(x, times, events, options_, features);
+    const CoxFit fit = FitCoxModel(x, targets.times, targets.events, options_, features);
     if (!fit.success)
         return arrow::Status::Invalid(GetName() + ": " + fit.error + (split ? " (in the Train rows)" : ""));
     if (!fit.converged) spdlog::warn("CoxModel: {}", fit.not_converged);
@@ -133,29 +97,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     int64_t all_n = 0;
     ARROW_RETURN_NOT_OK(ReadFeatureMatrix(input, features, GetName(), all_x, all_n, GetCancellationQuery()));
     const std::vector<double> risk = CoxLogPartialHazard(all_x, fit.coef, fit.mean);
-    const std::vector<double> all_times = NumbersOf(*input, time_col_);
-    const std::vector<double> all_events = NumbersOf(*input, event_col_);
-    ARROW_ASSIGN_OR_RAISE(
-        const PartScores scores,
-        ScoreEachPart(input, "C-index", [&](const std::vector<int64_t>& rows) {
-            std::vector<double> t, e, r;
-            for (const int64_t row : rows) {
-                const size_t i = static_cast<size_t>(row);
-                // Rows a C-index can read: a time above 0, an event 0 / 1 and a risk.
-                if (!(all_times[i] > 0.0) || !std::isfinite(all_times[i]) || !std::isfinite(risk[i])) continue;
-                if (all_events[i] != 0.0 && all_events[i] != 1.0) continue;
-                t.push_back(all_times[i]);
-                e.push_back(all_events[i]);
-                r.push_back(risk[i]);
-            }
-            PartScore score;
-            score.rows = t.size();
-            if (t.empty()) return score;
-            const ConcordanceResult result = ConcordanceIndex(t, e, r);
-            score.value = result.index;
-            score.text = DescribeConcordance(result);
-            return score;
-        }));
+    ARROW_ASSIGN_OR_RAISE(const PartScores scores, ScoreConcordanceOfEachPart(input, time_col_, event_col_, risk));
     nlohmann::json c_index = nlohmann::json::object();
     const char* part_names[3] = {"train", "validation", "test"};
     for (size_t part = 0; part < scores.values.size(); ++part) {
@@ -208,6 +150,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
             {"converged", fit.converged},
             {"c_index", c_index},
         };
+        std::string error;
         if (!SaveClassicModelArtifact(model_path_, GetName(), data, parameters, &error))
             return arrow::Status::IOError(GetName() + ": failed to save the model: " + error);
     }

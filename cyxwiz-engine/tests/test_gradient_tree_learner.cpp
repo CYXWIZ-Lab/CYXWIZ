@@ -1,8 +1,8 @@
 // Checks the gradient tree learner (TOFIX274 slice 1) against slow reference searches written here:
 // the classic boosting tree (every threshold tried by partitioning the rows, squared error on residuals),
 // the second-order formulas, row subsets and column sampling; that splits equal up to rounding go to the
-// first one; that the classes trainer's trees are those trees on its residuals; and it prints the time
-// of one large tree.
+// first one; that one row with almost no second derivative hides no split; that the classes trainer's
+// trees are those trees on its residuals; and it prints the time of one large tree.
 #include "../src/core/node_executors/gradient_boosting_trainer.h"
 #include "../src/core/node_executors/gradient_tree_learner.h"
 
@@ -187,15 +187,18 @@ double SquaredError(const Problem& p, const std::vector<size_t>& rows, size_t fe
     return error;
 }
 
-// The most the rows could gain at all (each in a leaf of its own): the scale of the learner's gain
-// tolerance. First order: the sum of the squared residuals.
-double ReferenceMostGain(const Problem& p, const std::vector<size_t>& rows) {
-    double sum = 0.0;
+// The scale of the learner's gain tolerance: the squared gradients over the rows' average weight (with one
+// weight for all, the most the rows could gain, each in a leaf of its own). First order: the sum of the
+// squared residuals.
+double ReferenceGainScale(const Problem& p, const std::vector<size_t>& rows) {
+    double squares = 0.0;
+    double weights = 0.0;
     for (size_t row : rows) {
-        const double weight = p.rules.first_order ? 1.0 : p.h[row] + p.rules.l2;
-        if (weight > 0.0) sum += p.g[row] * p.g[row] / weight;
+        squares += p.g[row] * p.g[row];
+        weights += p.h[row];
     }
-    return sum;
+    const double mean = weights / static_cast<double>(rows.size()) + p.rules.l2;
+    return p.rules.first_order ? squares : squares / mean;
 }
 
 struct Scored {
@@ -286,7 +289,7 @@ struct WalkState {
 
 // Walks the learner's tree in depth-first order and checks every node against the reference applied to
 // the rows that reach it: its value (the same double: the sums run in the same order), whether it
-// splits, and its split. The learner counts gains within a billionth of the rows' most possible gain as
+// splits, and its split. The learner counts gains within a billionth of ReferenceGainScale as
 // equal (the first split in feature, threshold order wins) and a gain that small as none (a leaf); the
 // reference compares exactly, as the old search did. So a different split, or a leaf where the
 // reference splits, is accepted only when the reference's own gains say it is such a case (within that
@@ -312,7 +315,7 @@ void Walk(const Problem& p, const std::vector<Node>& nodes, int index,
 
     Split best;
     if (!ReferenceStops(p, rows.size(), depth)) best = ReferenceBestSplit(p, rows);
-    const double tolerance = 1.01e-9 * ReferenceMostGain(p, rows);
+    const double tolerance = 1.01e-9 * ReferenceGainScale(p, rows);
     const bool reference_splits = best.valid && best.gain > 0.0;
     if (!reference_splits) {
         Check(node.is_leaf, where + " (" + std::to_string(rows.size()) +
@@ -689,7 +692,34 @@ void TestRoundingPicksNothing() {
     }
 }
 
-// 6. The classes trainer: each tree of a fitted model is the classic boosting tree on the residuals of
+// 6. One row with almost no second derivative does not hide the splits of the rows around it: 100 rows on
+// each side of the middle pull apart, and the right side also holds an early event whose h is near 0.
+void TestRowWithAlmostNoWeight() {
+    Table table(201, std::vector<double>(1, 1.0));
+    std::vector<double> g(table.size(), -0.5);
+    std::vector<double> h(table.size(), 0.25);
+    for (size_t row = 0; row < 100; ++row) {
+        table[row][0] = 0.0;
+        g[row] = 0.5;
+    }
+    g[200] = -1.0;
+    h[200] = 1e-12;
+    for (const double min_child_weight : {0.0, 1.0}) {
+        Rules rules;
+        rules.first_order = false;
+        rules.max_depth = 1;
+        rules.min_child_weight = min_child_weight;
+        rules.allowed = AllFeatures(table);
+        const cyxwiz::GradientTreeLearner learner(table);
+        const auto tree = learner.Fit(g, h, ToOptions(rules));
+        const std::string name = "a row with almost no weight, min_child_weight " + Num(min_child_weight);
+        total_tolerance_choices += CheckTree(name, Problem{table, g, h, rules}, tree, AllRows(table));
+        Check(tree.Nodes().size() == 3, name + ": expected the split at the middle, found " +
+                                            std::to_string(tree.Nodes().size()) + " node(s)");
+    }
+}
+
+// 7. The classes trainer: each tree of a fitted model is the classic boosting tree on the residuals of
 // the model so far (g = p - y, h = 1), stored round by round and class by class.
 void TestTrainerTrees() {
     const Table table = MakeTable(500, "ccr", 71);
@@ -766,7 +796,7 @@ void TestTrainerTrees() {
                                                                                    : ""));
 }
 
-// 7. Speed of one depth-3 tree on 100,000 rows x 20 features. Printed; only a far slower run fails.
+// 8. Speed of one depth-3 tree on 100,000 rows x 20 features. Printed; only a far slower run fails.
 void TestSpeed() {
     const Table table = MakeTable(100000, std::string(20, 'c'), 51);
     const std::vector<double> g = MakeGradients(table, 151);
@@ -800,6 +830,7 @@ int main() {
     TestRowsSubset();
     TestColumnSampling();
     TestRoundingPicksNothing();
+    TestRowWithAlmostNoWeight();
     TestTrainerTrees();
     TestSpeed();
     std::cout << "nodes the gain tolerance settled in all reference comparisons: "

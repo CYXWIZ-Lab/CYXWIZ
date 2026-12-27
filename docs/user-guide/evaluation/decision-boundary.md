@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-27
 related:
   - plot-node.md
   - model-result-plots.md
@@ -28,7 +28,7 @@ class, and every wrong prediction is ringed.
 
 - A classifier node fitted in the graph: **SVM Classifier**, **KNN
   Classifier**, **Logistic Regression**, **Naive Bayes**, **Decision Tree**,
-  **Random Forest** or **Gradient Boosting**. For a network you train in the
+  **Random Forest** or **Gradient Boosting** (with **Objective** Classes). For a network you train in the
   Engine, see [A network trained in the Engine](#a-network-trained-in-the-engine).
 - Optional: a **Classic Model Predictor** whose **Model** input is linked
   from the classifier's **Model** output and whose **Data** input reads other
@@ -187,7 +187,7 @@ default with *(default)*.
 | Message | What to do |
 | --- | --- |
 | A decision boundary needs a fitted classifier | Link the Plot to a classifier's **Model** output, not its **Predictions**. |
-| ... predicts numbers, not classes | An **SVM Regressor** has no classes to draw. |
+| ... predicts numbers, not classes | An **SVM Regressor**, or **Gradient Boosting** with **Objective** Numbers or Time to event, has no classes to draw. |
 | Decision boundary not available for this model | The reason follows. Images: two pixels say nothing about how a model tells images apart; link a layer into a **Projector**. A network that is a regressor, reads sequences, has several inputs, learns a metric or reads sparse rows has no grid of two columns to draw. |
 | No test rows: link the Model output into a Classic Model Predictor | Add one with its **Data** input on other rows, then **Refresh**. |
 | Not trained yet | A network: click **Train** in the banner (or the canvas toolbar). |

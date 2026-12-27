@@ -69,6 +69,12 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassicPredictions(const std:
                                                                      const ClassicPrediction& prediction,
                                                                      const std::string& op_name);
 
+// Refuses a number prediction column whose name the input already has. A step
+// that fits or saves a model asks before it starts, so a taken name costs no
+// fit and overwrites no saved model.
+arrow::Status CheckNumericPredictionColumn(const arrow::Table& input, const std::string& prediction_col,
+                                           const std::string& op_name);
+
 // The input plus a float64 prediction column (regressors), marked as model
 // output (feature_matrix_utils.h); refuses a column name already in the input.
 arrow::Result<std::shared_ptr<arrow::Table>> AppendNumericPredictions(const std::shared_ptr<arrow::Table>& input,
