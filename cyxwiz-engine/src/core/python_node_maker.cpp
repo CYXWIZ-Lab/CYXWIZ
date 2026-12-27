@@ -241,7 +241,7 @@ bool IsModuleName(const std::string& name) {
     static const std::set<std::string> names = {
         "forward", "backward", "build", "output_shape", "f", "df", "add_parameter", "add_state",
         "backward_working_elements_per_sample", "cached_elements_per_sample", "freeze", "unfreeze",
-        "get_gradients", "get_name", "get_parameters", "get_state_names", "gradient", "has_parameters",
+        "get_gradients", "get_name", "get_no_decay_names", "get_parameters", "get_state_names", "gradient", "has_parameters",
         "is_trainable", "is_training", "parameter", "parameter_names", "set_gradient", "set_parameters",
         "set_state", "set_training", "state", "state_names", "gradcheck", "gradcheck_loss"};
     return names.count(name) > 0;

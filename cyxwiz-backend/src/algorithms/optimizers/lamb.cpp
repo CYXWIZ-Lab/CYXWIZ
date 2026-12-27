@@ -157,7 +157,7 @@ void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
             adam_update.eval();
 
             // Add weight decay to update (LAMB uses decoupled weight decay)
-            if (wd > 0) {
+            if (wd > 0 && !no_decay_parameters_.count(name)) {
                 adam_update = adam_update + wd * param_gpu;
                 adam_update.eval();
             }

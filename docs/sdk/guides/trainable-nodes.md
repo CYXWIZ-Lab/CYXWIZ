@@ -422,6 +422,9 @@ short:
   the weights without training it (a running mean, as BatchNorm does) goes in
   `GetParameters` and `SetParameters` only, so saved models keep it, and
   `GetStateNames` names those keys: they need no gradient.
+- `GetNoDecayNames` names the trained keys that weight decay and an L1 or L2
+  penalty must leave alone, such as a learned scale. Without it they shrink
+  like every other weight.
 - `SetParameters` may receive only some of your keys (the gradient check
   sets one at a time): update the ones it holds and keep the others, as
   `SnakeModule` does.

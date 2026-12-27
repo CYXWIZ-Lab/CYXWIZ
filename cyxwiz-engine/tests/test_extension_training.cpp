@@ -97,7 +97,8 @@ private:
 };
 
 // Scale that also keeps, untrained, how many batches it has seen (a
-// running statistic): state without a gradient, declared by GetStateNames.
+// running statistic): state without a gradient, declared by GetStateNames. Its
+// weight takes no decay (GetNoDecayNames).
 class ScaleWithStateModule : public ScaleModule {
 public:
     explicit ScaleWithStateModule(float initial) : ScaleModule(initial) {
@@ -122,6 +123,7 @@ public:
         if (it != params.end()) seen_ = it->second;
     }
     std::vector<std::string> GetStateNames() const override { return {"seen"}; }
+    std::vector<std::string> GetNoDecayNames() const override { return {"a"}; }
     std::string GetName() const override { return "ScaleWithState"; }
 
 private:
@@ -345,12 +347,16 @@ int main() {
             Check(!module->GetGradients().count("seen"), "the state has no gradient");
         }
         bool saved = false;
+        std::string without_decay;
         if (result.model) {
             for (const auto& [key, value] : result.model->GetParameters()) {
                 saved = saved || (key.rfind("layer", 0) == 0 && key.find(".seen") != std::string::npos);
             }
+            for (const auto& name : result.model->GetNoDecayParameterNames()) without_decay += name + " ";
         }
         Check(saved, "the model keeps the state among what it saves");
+        Check(without_decay.rfind("layer", 0) == 0 && without_decay.find(".a ") == without_decay.size() - 3,
+              "of the model's weights, the one the module names takes no weight decay: " + without_decay);
     }
 
     std::cout << "a module that returns the wrong shape stops training at the node\n";

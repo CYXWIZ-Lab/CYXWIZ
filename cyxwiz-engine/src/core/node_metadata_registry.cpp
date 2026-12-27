@@ -3089,7 +3089,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
              "scale", "matching", "search"}, 0, false,
             "Ends two encoders, so that a Matching Pairs Loss can compare every row of one with every row of the other",
             "Scales each row of A and of B to length 1, so only its direction counts, and holds the learned scale of "
-            "their scores: score = scale x cos(A, B), plus a learned bias in the Sigmoid form. Both sides leave "
+            "their scores: score = scale x cos(A, B), plus a learned bias in the Sigmoid form. Weight decay and a "
+            "regularization node leave the scale and the bias alone. Both sides leave "
             "together by one output, which only a Matching Pairs Loss reads. A and B need the same size: end both "
             "encoders with a Dense of that size. Each side has to be made from its own part of the row (the text, the "
             "audio); a part that reaches both would give the answer away.",
@@ -4769,7 +4770,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"weight_decay", "float", "0", "L2 weight decay added to the gradient (weight_decay x weight); 0.0001 to 0.0005 "
           "is usual for CNNs. 0 = off.", {}, "", "Weight Decay"},
          {"weight_decay_exclude", "enum", "none", "Parameters that skip weight decay. norms_and_biases: every 1-D tensor - "
-          "biases and normalization scales. none: decay everything (torch.optim.SGD's default).",
+          "biases and normalization scales. none: decay everything (torch.optim.SGD's default). A Paired Embeddings' "
+          "learned scale and bias never decay.",
           {"none", "norms_and_biases"}, "", "Weight Decay Exclude", "Schedule", false, false},
          {"lr_schedule", "enum", "none", "Learning-rate schedule over optimizer updates. none: constant learning_rate. warmup_cosine (the usual LLM recipe): rise linearly from 0 to learning_rate over warmup_ratio of the updates, then follow a cosine down to min_lr_ratio x learning_rate. warmup_linear: linear decay instead. warmup_constant: warmup, then constant. one_cycle (torch OneCycleLR, the usual CNN recipe with SGD): a cosine from learning_rate / 25 up to learning_rate over warmup_ratio of the updates (0.3 is usual), then a cosine down to learning_rate / 250,000; min_lr_ratio is not used.", {"none", "warmup_cosine", "warmup_linear", "warmup_constant", "one_cycle"}, "",
           "LR Schedule", "Schedule", false, false},
@@ -4799,7 +4801,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
           "Minimum LR Ratio", "Schedule", false, false},
          {"grad_clip_norm", "float", "0", "Clip gradients by their global L2 norm before each update (1.0 is the usual LLM value); 0 = off. Language-model (sequence) training shows the norm in its training log.", {}, "0.0-1000000.0",
           "Gradient Clip Norm", "Schedule", false, false},
-         {"weight_decay_exclude", "enum", "none", "Parameters that skip weight decay. norms_and_biases (standard for transformers): every 1-D tensor - biases and normalization scales. norms_biases_embeddings: also token and learned-position embedding tables and a Cyx Transformer Decoder's step embedding. none: decay everything (previous behaviour).", {"none", "norms_and_biases", "norms_biases_embeddings"}, "",
+         {"weight_decay_exclude", "enum", "none", "Parameters that skip weight decay. norms_and_biases (standard for transformers): every 1-D tensor - biases and normalization scales. norms_biases_embeddings: also token and learned-position embedding tables and a Cyx Transformer Decoder's step embedding. none: decay everything (previous behaviour). A Paired Embeddings' learned scale and bias never decay.", {"none", "norms_and_biases", "norms_biases_embeddings"}, "",
           "Weight Decay Exclude", "Schedule", false, false}},
         NodeImplementationStatus::Implemented});
 
@@ -4922,7 +4924,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"l1", "lasso", "penalty", "regularization"}, 0, false,
         "Adds lambda x the sum of absolute parameter values to the loss",
         "loss = loss + lambda x sum(|w|) over every trainable parameter (weights and biases), as in PyTorch's "
-        "loss + lam * sum(p.abs().sum() for p in model.parameters()). Its gradient lambda x sign(w) joins every "
+        "loss + lam * sum(p.abs().sum() for p in model.parameters()). A Paired Embeddings' learned scale and bias are "
+        "left out. Its gradient lambda x sign(w) joins every "
         "optimizer step before gradient clipping. The reported training loss is the data loss without the penalty.", "",
         {penalty_input}, {penalty_output},
         {{"lambda", "float", "0.01", "Penalty strength", {}, "0.0-1000000.0", "Lambda", "Penalty"}},
@@ -4932,7 +4935,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"l2", "ridge", "penalty", "regularization"}, 0, false,
         "Adds lambda x the sum of squared parameter values to the loss",
         "loss = loss + lambda x sum(w^2) over every trainable parameter (weights and biases), as in PyTorch's "
-        "loss + lam * sum(p.pow(2).sum() for p in model.parameters()). Its gradient 2 x lambda x w joins every "
+        "loss + lam * sum(p.pow(2).sum() for p in model.parameters()). A Paired Embeddings' learned scale and bias are "
+        "left out. Its gradient 2 x lambda x w joins every "
         "optimizer step before gradient clipping. With SGD this equals the optimizer's weight_decay = 2 x lambda; "
         "with Adam the penalty passes through the moment estimates, and AdamW's weight_decay is decoupled, so "
         "they differ. The reported training loss is the data loss without the penalty.", "",
@@ -4944,7 +4948,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"elasticnet", "elastic net", "penalty", "regularization"}, 0, false,
         "Adds a mix of the L1 and L2 penalties to the loss",
         "loss = loss + lambda x (l1_ratio x sum(|w|) + (1 - l1_ratio) x sum(w^2)) over every trainable parameter "
-        "(weights and biases). l1_ratio 1 is L1 Regularization, 0 is L2 Regularization. The gradient joins every "
+        "(weights and biases; a Paired Embeddings' learned scale and bias are left out). l1_ratio 1 is L1 Regularization, "
+        "0 is L2 Regularization. The gradient joins every "
         "optimizer step before gradient clipping. The reported training loss is the data loss without the penalty.", "",
         {penalty_input}, {penalty_output},
         {{"lambda", "float", "0.01", "Penalty strength", {}, "0.0-1000000.0", "Lambda", "Penalty"},

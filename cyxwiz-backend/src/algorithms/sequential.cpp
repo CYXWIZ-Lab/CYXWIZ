@@ -396,6 +396,15 @@ std::set<std::string> SequentialModel::GetFrozenParameterNames() const {
     return names;
 }
 
+std::set<std::string> SequentialModel::GetNoDecayParameterNames() const {
+    std::set<std::string> names;
+    for (size_t i = 0; i < modules_.size(); ++i) {
+        if (!modules_[i]->HasParameters()) continue;
+        for (const auto& name : modules_[i]->GetNoDecayNames()) names.insert("layer" + std::to_string(i) + "." + name);
+    }
+    return names;
+}
+
 void SequentialModel::UpdateParameters(Optimizer* optimizer) {
     if (!optimizer) {
         spdlog::error("SequentialModel::UpdateParameters: No optimizer provided");
@@ -406,6 +415,7 @@ void SequentialModel::UpdateParameters(Optimizer* optimizer) {
     auto params = GetTrainableParameters();
     auto grads = GetGradients();
 
+    optimizer->AddNoDecayParameters(GetNoDecayParameterNames());
     optimizer->Step(params, grads);
 
     SetParameters(params);

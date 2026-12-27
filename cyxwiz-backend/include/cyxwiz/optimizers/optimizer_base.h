@@ -8,7 +8,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -89,6 +91,18 @@ public:
     /** Tensors of a parameter's shape kept per parameter (Adam: m and v), for memory estimates. */
     virtual size_t StateTensorsPerParameter() const { return 0; }
 
+    /**
+     * The parameters that take no weight decay, by name: typically biases,
+     * normalization scales and embedding tables. An optimizer without weight
+     * decay ignores them.
+     */
+    void SetNoDecayParameters(std::set<std::string> names) { no_decay_parameters_ = std::move(names); }
+    /** These too, beside the ones already set (a model's own: SequentialModel::GetNoDecayParameterNames). */
+    void AddNoDecayParameters(const std::set<std::string>& names) {
+        no_decay_parameters_.insert(names.begin(), names.end());
+    }
+    const std::set<std::string>& GetNoDecayParameters() const { return no_decay_parameters_; }
+
     void SetLearningRate(double lr) { learning_rate_ = lr; }
     double GetLearningRate() const { return learning_rate_; }
     int GetStepCount() const { return step_count_; }
@@ -99,6 +113,7 @@ protected:
 
     double learning_rate_;
     int step_count_;
+    std::set<std::string> no_decay_parameters_;
 
 private:
     const ParameterObserver* on_stepped_ = nullptr;  // during StepEach

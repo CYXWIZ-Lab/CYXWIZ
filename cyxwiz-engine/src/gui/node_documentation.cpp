@@ -396,7 +396,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "End both encoders with a Dense of the same size",
             "Give each side its own part of the row: a part that reaches both gives the answer away",
-            "The Matching Pairs Loss after it takes the form from here"
+            "The Matching Pairs Loss after it takes the form from here",
+            "Weight decay and a regularization node leave the scale and the bias alone"
         },
         "Core Layers"
     };
@@ -1839,7 +1840,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"momentum", "Momentum coefficient in [0, 1)"},
             {"nesterov", "Look-ahead momentum; needs momentum above 0"},
             {"weight_decay", "L2 decay added to the gradient; 0 = off"},
-            {"weight_decay_exclude", "none, or norms_and_biases (1-D tensors skip the decay)"}
+            {"weight_decay_exclude", "none, or norms_and_biases (1-D tensors skip the decay); a Paired Embeddings' learned scale "
+                                     "and bias never decay"}
         },
         {
             "Use momentum >= 0.9 for better convergence",
@@ -1876,7 +1878,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"beta1", "First-moment decay coefficient"},
             {"beta2", "Second-moment decay coefficient"},
             {"epsilon", "Positive numerical-stability constant"},
-            {"weight_decay", "Weight decay coefficient (0.01 typical)"}
+            {"weight_decay", "Weight decay coefficient (0.01 typical); a Paired Embeddings' learned scale and bias never "
+                             "decay"}
         },
         {
             "Preferred over Adam when using weight decay",
@@ -2027,8 +2030,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "L1 Regularization (Lasso)",
         "Adds lambda x the sum of absolute parameter values to the training loss. Pushes weights "
         "towards exactly zero. Wire it between the loss and the optimizer: Loss -> L1 -> Optimizer.",
-        "loss = loss + lambda * sum(|w|) over every trainable parameter (weights and biases); the "
-        "gradient lambda * sign(w) joins every optimizer step before gradient clipping, as PyTorch's "
+        "loss = loss + lambda * sum(|w|) over every trainable parameter (weights and biases; a Paired Embeddings' "
+        "learned scale and bias are left out); the gradient lambda * sign(w) joins every optimizer step before gradient clipping, as PyTorch's "
         "loss + lam * sum(p.abs().sum() for p in model.parameters()).",
         {
             {"lambda", "Penalty strength (0 or above)"}
@@ -2044,8 +2047,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "L2 Regularization (Ridge)",
         "Adds lambda x the sum of squared parameter values to the training loss. Keeps weights small. "
         "Wire it between the loss and the optimizer: Loss -> L2 -> Optimizer.",
-        "loss = loss + lambda * sum(w^2) over every trainable parameter (weights and biases); the "
-        "gradient 2 * lambda * w joins every optimizer step before gradient clipping.",
+        "loss = loss + lambda * sum(w^2) over every trainable parameter (weights and biases; a Paired Embeddings' "
+        "learned scale and bias are left out); the gradient 2 * lambda * w joins every optimizer step before gradient clipping.",
         {
             {"lambda", "Penalty strength (0 or above)"}
         },
@@ -2062,7 +2065,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Adds a mix of the L1 and L2 penalties to the training loss. Wire it between the loss and the "
         "optimizer: Loss -> Elastic Net -> Optimizer.",
         "loss = loss + lambda * (l1_ratio * sum(|w|) + (1 - l1_ratio) * sum(w^2)) over every trainable "
-        "parameter. l1_ratio 1 is L1 Regularization, 0 is L2 Regularization.",
+        "parameter but a Paired Embeddings' learned scale and bias. l1_ratio 1 is L1 Regularization, 0 is L2 Regularization.",
         {
             {"lambda", "Penalty strength (0 or above)"},
             {"l1_ratio", "Share of the L1 term, 0 to 1"}

@@ -247,6 +247,7 @@ void DistributedDataParallel::UpdateParameters(Optimizer* optimizer) {
     auto synced_grads = SyncGradients();
 
     // Apply optimizer step
+    optimizer->AddNoDecayParameters(model_->GetNoDecayParameterNames());
     optimizer->Step(params, synced_grads);
 
     // Update model parameters

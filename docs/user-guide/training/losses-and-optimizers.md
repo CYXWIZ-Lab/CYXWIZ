@@ -229,7 +229,7 @@ The settings shared by every optimizer, under **Schedule** in Properties:
 | `warmup_ratio` | 0.02 | The share of the updates spent warming up (with `one_cycle`, the share spent rising; 0.3 is usual). |
 | `min_lr_ratio` | 0.1 | Where the decay ends, as a fraction of the learning rate. |
 | `grad_clip_norm` | 0 (off) | Clips the gradients by their global norm before each update; see [Gradient clipping](../../reference/nodes/categories/training.md#gradient-clipping). |
-| `weight_decay_exclude` | `none` | AdamW and SGD: parameters that skip weight decay (`norms_and_biases`; AdamW also `norms_biases_embeddings`). |
+| `weight_decay_exclude` | `none` | AdamW and SGD: parameters that skip weight decay (`norms_and_biases`; AdamW also `norms_biases_embeddings`). The learned scale and bias of a **Paired Embeddings** never decay, whatever it says. |
 
 An optimizer's `lr_schedule` and a scheduler node both set the learning
 rate, so Compile refuses the pair: set `lr_schedule` to `none` or remove the

@@ -60,6 +60,9 @@ Checkpoint code serializes this envelope without reaching into concrete optimize
 - `virtual bool ExportState(OptimizerState& state, std::string& error) const`: Export complete state required for the next optimizer step.
 - `virtual bool ImportState(const OptimizerState& state, std::string& error)`: Import state transactionally; failure must not mutate the optimizer.
 - `virtual size_t StateTensorsPerParameter() const`: Tensors of a parameter's shape kept per parameter (Adam: m and v), for memory estimates.
+- `void SetNoDecayParameters(std::set<std::string> names)`: The parameters that take no weight decay, by name: typically biases, normalization scales and embedding tables. An optimizer without weight decay ignores them.
+- `void AddNoDecayParameters(const std::set<std::string>& names)`: These too, beside the ones already set (a model's own: SequentialModel::GetNoDecayParameterNames).
+- `const std::set<std::string>& GetNoDecayParameters() const`
 - `void SetLearningRate(double lr)`
 - `double GetLearningRate() const`
 - `int GetStepCount() const`

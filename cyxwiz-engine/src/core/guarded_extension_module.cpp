@@ -115,6 +115,8 @@ bool GuardedExtensionModule::HasParameters() const { return inner_->HasParameter
 
 std::vector<std::string> GuardedExtensionModule::GetStateNames() const { return inner_->GetStateNames(); }
 
+std::vector<std::string> GuardedExtensionModule::GetNoDecayNames() const { return inner_->GetNoDecayNames(); }
+
 size_t GuardedExtensionModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     return inner_->CachedElementsPerSample(sample_input_shape);
 }

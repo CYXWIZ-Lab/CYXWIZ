@@ -63,6 +63,10 @@ GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
     // Frozen layers are neither stepped nor written back (their weights stay
     // as loaded; no penalty, no optimizer state).
     auto params = model.GetTrainableParameters();
+    // The weights a layer keeps out of every decay (a learned scale): the
+    // optimizer's own decay and the penalty below read this one list.
+    const auto no_decay = model.GetNoDecayParameterNames();
+    optimizer.AddNoDecayParameters(no_decay);
     // Regularization node (TOFIX140 A4): the gradient of
     // l1 x sum(|w|) + l2 x sum(w^2), once per step and before clipping, as
     // torch's backward of loss + penalty gives it.
@@ -71,7 +75,7 @@ GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
     if (l1 > 0.0f || l2 > 0.0f) {
         for (auto& [name, grad] : gradients) {
             const auto found = params.find(name);
-            if (found == params.end()) continue;
+            if (found == params.end() || no_decay.count(name)) continue;
             const Tensor weight = found->second.Shape() == grad.Shape()
                 ? found->second
                 : found->second.Reshape(grad.Shape());
@@ -80,9 +84,9 @@ GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
         }
         // A trainable parameter no loss reached this step has no gradient
         // (GraphExecutableModel::GetGradients), but torch's penalty sums over
-        // every parameter, so its gradient is the penalty's alone.
+        // every parameter given to it, so its gradient is the penalty's alone.
         for (const auto& [name, weight] : params) {
-            if (gradients.count(name)) continue;
+            if (gradients.count(name) || no_decay.count(name)) continue;
             Tensor penalty = l1 > 0.0f ? weight.Sign() * l1 : weight * (2.0f * l2);
             if (l1 > 0.0f && l2 > 0.0f) penalty = penalty + weight * (2.0f * l2);
             gradients.emplace(name, std::move(penalty));

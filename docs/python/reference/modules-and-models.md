@@ -147,6 +147,7 @@ Base class of every module. Subclass it in Python to write your own: define forw
 | `freeze(self: Module) -> None` | Freeze module (disable parameter updates) |
 | `get_gradients(self: Module) -> dict[str, Tensor]` | Get parameter gradients |
 | `get_name(self: Module) -> str` | Get module name |
+| `get_no_decay_names(self: Module) -> list[str]` | Names of the get_parameters entries that weight decay and an L1 or L2 penalty always leave alone, such as a learned scale |
 | `get_parameters(self: Module) -> dict[str, Tensor]` | Get module parameters |
 | `get_state_names(self: Module) -> list[str]` | Names of the get_parameters entries kept but not trained (no gradient) |
 | `gradient(self: Module, name: str) -> Tensor` | The last gradient stored for a parameter |

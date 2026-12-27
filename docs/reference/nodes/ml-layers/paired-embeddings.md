@@ -17,7 +17,7 @@ related:
 
 Ends two encoders, so that a Matching Pairs Loss can compare every row of one with every row of the other.
 
-Scales each row of A and of B to length 1, so only its direction counts, and holds the learned scale of their scores: score = scale x cos(A, B), plus a learned bias in the Sigmoid form. Both sides leave together by one output, which only a Matching Pairs Loss reads. A and B need the same size: end both encoders with a Dense of that size. Each side has to be made from its own part of the row (the text, the audio); a part that reaches both would give the answer away.
+Scales each row of A and of B to length 1, so only its direction counts, and holds the learned scale of their scores: score = scale x cos(A, B), plus a learned bias in the Sigmoid form. Weight decay and a regularization node leave the scale and the bias alone. Both sides leave together by one output, which only a Matching Pairs Loss reads. A and B need the same size: end both encoders with a Dense of that size. Each side has to be made from its own part of the row (the text, the audio); a part that reaches both would give the answer away.
 
 | | |
 | --- | --- |
@@ -86,3 +86,4 @@ score of row i of A with row j of B = scale x cos(A_i, B_j), plus a learned bias
 - End both encoders with a Dense of the same size.
 - Give each side its own part of the row: a part that reaches both gives the answer away.
 - The Matching Pairs Loss after it takes the form from here.
+- Weight decay and a regularization node leave the scale and the bias alone.

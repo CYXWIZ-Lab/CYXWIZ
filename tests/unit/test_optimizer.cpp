@@ -8,8 +8,11 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <arrayfire.h>
@@ -97,6 +100,44 @@ TEST_CASE("SGD weight decay and Nesterov momentum match torch.optim.SGD", "[opti
     REQUIRE(saved.hyperparameters == std::map<std::string, double>{{"momentum", 0.9}});
     REQUIRE(plain.ImportState(saved, error));
     REQUIRE_FALSE(nesterov.ImportState(saved, error));
+}
+
+// Every optimizer that decays leaves the named parameters out, and the ones a
+// layer keeps out (a learned scale) join those already set.
+TEST_CASE("Named parameters take no weight decay", "[optimizer][truth]") {
+    const float start[] = {1.0f, -2.0f, 0.5f}, gradient[] = {0.2f, -0.1f, 0.3f};
+    using Tensors = std::map<std::string, cyxwiz::Tensor>;
+    const auto stepped = [&](cyxwiz::Optimizer& optimizer) {
+        Tensors params, grads;
+        for (const char* name : {"weight", "bias", "scale"}) {
+            params.emplace(name, cyxwiz::Tensor({3}, start, cyxwiz::DataType::Float32));
+            grads.emplace(name, cyxwiz::Tensor({3}, gradient, cyxwiz::DataType::Float32));
+        }
+        optimizer.Step(params, grads);
+        std::map<std::string, std::vector<float>> out;
+        for (const auto& [name, tensor] : params) {
+            const float* values = tensor.ReadData<float>();
+            out[name] = {values, values + 3};
+        }
+        return out;
+    };
+    using Make = std::function<std::unique_ptr<cyxwiz::Optimizer>(double)>;
+    const std::vector<std::pair<std::string, Make>> optimizers = {
+        {"SGD", [](double decay) { return std::make_unique<cyxwiz::SGDOptimizer>(0.1, 0.0, decay); }},
+        {"AdamW", [](double decay) { return std::make_unique<cyxwiz::AdamWOptimizer>(0.1, 0.9, 0.999, 1e-8, decay); }},
+        {"LAMB", [](double decay) { return std::make_unique<cyxwiz::LAMBOptimizer>(0.1, 0.9, 0.999, 1e-6, decay); }}};
+    for (const auto& [name, make] : optimizers) {
+        INFO(name);
+        const auto decaying = make(0.5), plain = make(0.0), everything = make(0.5);
+        decaying->SetNoDecayParameters({"bias"});
+        decaying->AddNoDecayParameters({"scale"});
+        REQUIRE(decaying->GetNoDecayParameters() == std::set<std::string>{"bias", "scale"});
+        const auto got = stepped(*decaying), without = stepped(*plain), all = stepped(*everything);
+        REQUIRE(got.at("bias") == without.at("bias"));
+        REQUIRE(got.at("scale") == without.at("scale"));
+        REQUIRE(got.at("weight") == all.at("weight"));
+        REQUIRE(got.at("weight") != without.at("weight"));
+    }
 }
 
 TEST_CASE("SGD validates the complete step before mutating parameters",

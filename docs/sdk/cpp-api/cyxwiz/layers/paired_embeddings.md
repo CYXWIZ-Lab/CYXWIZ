@@ -72,7 +72,7 @@ BackwardInputs returns the gradients of A and of B.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
-- `std::vector<std::string> GetNoDecayNames() const override`: The names among GetParameters() that weight decay must leave alone, whatever the training's settings: single values with a meaning of their own, such as a learned scale, which a pull towards 0 would change.
+- `std::vector<std::string> GetNoDecayNames() const override`: The names among GetParameters() that weight decay, and an L1 or L2 penalty in the loss, must leave alone, whatever the training's settings: single values with a meaning of their own, such as a learned scale, which a pull towards 0 would change.
 
 - `std::string GetName() const override`: Get module name for debugging.
 

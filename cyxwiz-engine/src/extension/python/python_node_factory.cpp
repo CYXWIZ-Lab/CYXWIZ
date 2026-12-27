@@ -182,6 +182,7 @@ public:
     std::map<std::string, Tensor> GetGradients() override { return target_->GetGradients(); }
     bool HasParameters() const override { return target_->HasParameters(); }
     std::vector<std::string> GetStateNames() const override { return target_->GetStateNames(); }
+    std::vector<std::string> GetNoDecayNames() const override { return target_->GetNoDecayNames(); }
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override {
         return target_->CachedElementsPerSample(sample_input_shape);
     }

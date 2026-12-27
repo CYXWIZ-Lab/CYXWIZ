@@ -54,6 +54,7 @@ and the Python one ([python-modules.md](../../sdk/guides/python-modules.md),
 | Parameter names are part of saved models | | | A trained model saves its parameters by name; renaming one breaks loading older `.cyxmodel` packages |
 | Report whether there are parameters | `HasParameters()` | automatic once `add_parameter` was called | Modules without parameters are skipped by the optimizer |
 | State kept beside the weights, not trained (running statistics) is named | `GetStateNames()` lists those `GetParameters` keys | `add_state(name, value)`; read with `state(name)`, update with `set_state(name, value)` | No gradient is expected for them; saved with the weights. Any other key without a gradient fails the check |
+| Weights that must not shrink (a learned scale) are named | `GetNoDecayNames()` lists those `GetParameters` keys | override `get_no_decay_names(self)` | Weight decay and a regularization node's penalty leave them alone, whatever the optimizer node says |
 | Do not change the input tensor | | | Other modules may hold it |
 | Use tensor operations, not raw device arrays | `cyxwiz::Tensor` ([tensor-operations.md](../../sdk/tensor-operations.md)) | `pycyxwiz.Tensor` and the pycyxwiz functions | Same results on every device |
 | Honour training mode when behaviour differs in training (as Dropout does) | `SetTraining(bool)` | `set_training(self, training)` / `is_training(self)` | Evaluation and inference switch it off |

@@ -3274,8 +3274,7 @@ void TrainingExecutor::ConfigureWeightDecayExclusions() {
     }
     spdlog::info("TrainingExecutor: {} weight decay skips {} of {} parameter tensors ({})", adam ? "AdamW" : "SGD",
                  excluded.size(), total, config_.weight_decay_exclude);
-    if (adam) adam->SetNoDecayParameters(std::move(excluded));
-    else sgd->SetNoDecayParameters(std::move(excluded));
+    optimizer_->SetNoDecayParameters(std::move(excluded));
 }
 
 void TrainingExecutor::EnableResumeCheckpoints(RunIdentity identity, int keep, int every_optimizer_steps) {
