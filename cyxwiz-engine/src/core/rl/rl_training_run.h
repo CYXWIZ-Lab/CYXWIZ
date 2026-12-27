@@ -162,9 +162,19 @@ public:
     bool Comparing() const { return comparing_.load(std::memory_order_relaxed); }
     // Ends the comparison; the last policy is kept
     void SkipComparison();
-    // After the run: Trained gives the best policy (true) or the last one.
-    // False when the run kept no best policy apart from its last one.
+    // After the run: Trained gives the best policy (true) or the last one, and
+    // the run's folder says which. False when the run kept no best policy
+    // apart from its last one.
     bool KeepBest(bool best);
+    // After the run, when it kept a best policy apart from its last one: the
+    // two as the training saw them (where each was, and the mean return of the
+    // last 100 episodes there), and which one Trained gives
+    struct TwoPolicies {
+        bool two = false;
+        Best best, last;
+        bool keeps_best = false;
+    };
+    TwoPolicies Policies() const;
 
     // Where a run that goes on started from
     struct ResumedFrom {
@@ -244,6 +254,7 @@ private:
     // writer; for a run that goes on, its checkpoint opened (the newest one
     // whose files are whole). False with the reason.
     bool PrepareKeeping(const std::string& run_id, std::string& error);
+    std::filesystem::path RunFolder() const;  // the run's own folder; empty: it keeps none
     // The folder is this process's to write: its lock, taken. busy: another
     // process, or another run of this one, trains in it.
     bool TakeRunFolder(const std::filesystem::path& folder, bool& busy, std::string& error);
@@ -334,6 +345,7 @@ private:
     core::ExclusiveFile run_lock_;                 // held while the run uses its folder
     std::unique_ptr<OpenedRunCheckpoint> resume_;  // what the run goes on from
     bool began_ = false;                           // BeginTraining was reached
+    std::string ended_at_;                         // when the folder was told how the run ended; empty: it was not
     bool copy_failed_ = false;                     // the policy could not be copied (said once)
     int64_t last_save_ = 0;                        // when a checkpoint was last handed over (steady clock ticks)
     std::atomic<bool> save_now_{false};            // SaveNow

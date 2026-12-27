@@ -109,10 +109,13 @@ def runs(folder):
     """The training runs a checkpoints folder holds, the one saved last first.
 
     Each is a dict by the run's newest checkpoint: folder (the run's own, for
-    resume()), checkpoint, learner, environment, update, steps, total_steps,
-    mean_return, best_update, best_mean_return, saved_utc, seconds,
-    same_copies, ended ("finished", "stopped" or "failed"; None when it was cut
-    off or trains now) and training (a process trains it now).
+    resume()), checkpoint, learner, environment, copies, update, steps,
+    total_steps, mean_return, best_update, best_mean_return, saved_utc,
+    seconds, same_copies, ended ("finished", "stopped" or "failed"; None when
+    it was cut off or trains now), kept ("best" or "last" when the ended run
+    had a best policy apart from its last one, else None), policy (the file of
+    the policy it kept, for load_policy()) and training (a process trains it
+    now).
     """
     return _native().runs(folder)
 

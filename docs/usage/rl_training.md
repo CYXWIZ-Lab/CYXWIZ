@@ -767,7 +767,9 @@ checkpoint.
 When a run ends by itself and its best policy is not its last one, both play
 the same starts without exploration, and the run keeps the better one. A
 difference within chance keeps the last one, which has trained longer.
-`run.compared` holds both results, and `policy()` gives the one kept.
+`run.compared` holds both results, and `policy()` gives the one kept. The run's
+folder remembers the choice: `rl.runs(folder)` gives `kept` (`best` or `last`)
+and `policy`, the file of the kept policy for `rl.load_policy`.
 
 **The policy.** `rl.load_policy(file)` loads a saved one. `policy.act(observations)`
 takes one observation or a row for each copy and gives the best actions;

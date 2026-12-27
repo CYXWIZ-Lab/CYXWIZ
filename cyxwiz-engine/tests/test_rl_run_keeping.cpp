@@ -1095,6 +1095,8 @@ void CheckBestPolicy(const fs::path& root) {
             if (!run.Comparing() || !run.Active() || run.Trained() || now.state != Compared::Playing || now.total != 40 ||
                 now.played != 0 || now.best.update != 6 || now.last.update != 10)
                 *during = "the run does not say that it compares";
+            else if (run.Policies().two)
+                *during = "the run offers its two policies before it has compared them";
             else if (g_live.load() != 1)
                 *during = "the lanes it trained on are still there while it compares";
             else if (runs.size() != 1 || runs[0].ended != "finished" || runs[0].training)
@@ -1116,20 +1118,44 @@ void CheckBestPolicy(const fs::path& root) {
               "both play the same 20 starts: what each made, with its quartiles, and the difference start by start (" +
                   std::to_string(wins.best.mean) + ", " + std::to_string(wins.last.mean) + ", " +
                   std::to_string(wins.difference.mean) + ")");
+        // The run's folder says which one was kept, for a later session
+        const auto kept = [&root](const char* folder) {
+            const auto runs = ListCheckpointedRuns(root / folder);
+            return runs.size() == 1 ? runs[0].kept : std::string("not one run");
+        };
         Check(!wins.within_chance && wins.keeps_best && !run.Comparing() && Reports(run.Trained()) == 6 &&
-                  run.Trained()->steps == 768,
-              "the best policy did better than chance allows: it is the one the run gives");
+                  run.Trained()->steps == 768 && kept("wins") == "best",
+              "the best policy did better than chance allows: it is the one the run gives, and its folder says so (" +
+                  kept("wins") + ")");
         const auto best = run.Trained();
-        Check(run.KeepBest(false) && Reports(run.Trained()) == 10 && !run.Compared().keeps_best && run.KeepBest(true) &&
-                  run.Trained() == best && run.Compared().keeps_best,
-              "and the user may take the last one, or the best one again");
+        // The two as the training saw them, for the screen that offers the choice
+        const Run::TwoPolicies both = run.Policies();
+        Check(both.two && both.keeps_best && both.best.update == 6 && both.best.steps == 768 && both.last.update == 10 &&
+                  both.last.steps == 1280 && both.best.mean_return > both.last.mean_return,
+              "after the run it names its two policies: where each was and its mean return in training (" +
+                  std::to_string(both.best.mean_return) + " at update " + std::to_string(both.best.update) + ", " +
+                  std::to_string(both.last.mean_return) + " at update " + std::to_string(both.last.update) + ")");
+        const bool follows = run.KeepBest(false) && Reports(run.Trained()) == 10 && !run.Compared().keeps_best &&
+                             !run.Policies().keeps_best && kept("wins") == "last" && run.KeepBest(true) &&
+                             run.Trained() == best && run.Compared().keeps_best && run.Policies().keeps_best &&
+                             kept("wins") == "best";
+        Check(follows, "and the user may take the last one, or the best one again: the folder follows (" + kept("wins") + ")");
+        {
+            // Both policies are files of the run's last checkpoint
+            const auto runs = ListCheckpointedRuns(root / "wins");
+            Check(runs.size() == 1 && fs::is_regular_file(rl::RunCheckpointPolicyFile(runs[0].folder)) &&
+                      fs::is_regular_file(rl::RunCheckpointPolicyFile(runs[0].folder, true)) &&
+                      rl::RunCheckpointPolicyFile(runs[0].folder, true) != rl::RunCheckpointPolicyFile(runs[0].folder),
+                  "the checkpoint holds both policies as files");
+        }
 
         // Both make the same: the last one, which has trained longer, is kept
         Run same;
         const Run::BestOrLast equal = Compare(same, root / "same", 1.0f, 1.0f);
         Check(equal.state == Compared::Done && Near(equal.difference.mean, 0.0) && equal.within_chance && !equal.keeps_best &&
-                  Reports(same.Trained()) == 10 && same.KeepBest(true) && Reports(same.Trained()) == 6,
-              "a difference within chance keeps the last policy; the best one can still be taken");
+                  Reports(same.Trained()) == 10 && kept("same") == "last" && same.KeepBest(true) &&
+                  Reports(same.Trained()) == 6 && kept("same") == "best",
+              "a difference within chance keeps the last policy; the best one can still be taken (" + kept("same") + ")");
 
         // The last one makes more: it is kept
         Run later;
@@ -1162,8 +1188,9 @@ void CheckBestPolicy(const fs::path& root) {
         const Run::BestOrLast skip = Compare(skipped, root / "skipped", 2.0f, 1.0f, [&skipped](int batch, int step) {
             if (batch == 2 && step == 2) skipped.SkipComparison();
         });
+        const auto kept_in = [&root](const char* folder) { return ListCheckpointedRuns(root / folder).front().kept; };
         Check(skip.state == Compared::Skipped && !skip.keeps_best && skip.total == 40 && skip.played < 40 &&
-                  Reports(skipped.Trained()) == 10 && skipped.KeepBest(true),
+                  Reports(skipped.Trained()) == 10 && kept_in("skipped") == "last" && skipped.KeepBest(true),
               "Skip ends the comparison and keeps the last policy");
         Run stopped;
         const Run::BestOrLast stop = Compare(stopped, root / "stopped", 2.0f, 1.0f, [&stopped](int batch, int step) {
@@ -1199,17 +1226,28 @@ void CheckBestPolicy(const fs::path& root) {
         Run run;
         Graph g = PpoGraph();
         g.config->keeping.compare_starts = 20;
-        Check(Ends(run, g, {}, Run::State::Finished, "the run whose last policy is its best one finishes") &&
-                  run.BestSoFar().update == 10 && run.Compared().state == Compared::None && g_script.batches == 1 &&
-                  !run.KeepBest(true) && Reports(run.Trained()) == 10,
-              "a run whose last policy is its best one compares nothing");
+        const auto kept = [&root](const char* folder) {
+            const auto runs = ListCheckpointedRuns(root / folder);
+            return runs.size() == 1 ? runs[0].ended + ":" + runs[0].kept : std::string("not one run");
+        };
+        const bool one = Ends(run, g, {root / "one", {}}, Run::State::Finished,
+                              "the run whose last policy is its best one finishes") &&
+                         run.BestSoFar().update == 10 && run.Compared().state == Compared::None && g_script.batches == 1 &&
+                         !run.KeepBest(true) && Reports(run.Trained()) == 10 && !run.Policies().two &&
+                         kept("one") == "finished:";
+        Check(one, "a run whose last policy is its best one compares nothing, and its folder names no choice (" +
+                       kept("one") + ")");
         g_script = {};
         g_script.pay = RisesThenFalls;
         Run none;
-        Check(Ends(none, PpoGraph(), {}, Run::State::Finished, "the run that asks for no comparison finishes") &&
-                  none.BestSoFar().update == 6 && none.Compared().state == Compared::None && g_script.batches == 1 &&
-                  Reports(none.Trained()) == 10 && none.KeepBest(true) && Reports(none.Trained()) == 6,
-              "with no starts to compare on the last policy is kept, and the best one can be taken");
+        const bool two = Ends(none, PpoGraph(), {root / "two", {}}, Run::State::Finished,
+                              "the run that asks for no comparison finishes") &&
+                         none.BestSoFar().update == 6 && none.Compared().state == Compared::None && g_script.batches == 1 &&
+                         Reports(none.Trained()) == 10 && kept("two") == "finished:last" && none.Policies().two &&
+                         !none.Policies().keeps_best && none.Policies().best.update == 6 && none.KeepBest(true) &&
+                         Reports(none.Trained()) == 6 && none.Policies().keeps_best && kept("two") == "finished:best";
+        Check(two, "with no starts to compare on the last policy is kept, and the best one can be taken (" + kept("two") +
+                       ")");
     }
     // ---- SAC: what the lanes pay while the actions are still random is not the learner's.
     // Its first 250 steps of two lanes are random and pay five times what the

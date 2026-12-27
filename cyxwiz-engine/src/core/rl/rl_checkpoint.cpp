@@ -530,11 +530,23 @@ std::vector<Found> FindCheckpoints(const fs::path& run_folder) {
     return found;
 }
 
-std::string EndedState(const fs::path& run_folder) {
+// What the run folder says of its end; null: nothing that can be read
+json EndedOf(const fs::path& run_folder) {
     std::string text;
     if (!ReadFile(run_folder / kEndedFile, text)) return {};
-    const json ended = json::parse(text, nullptr, false);
-    return ended.is_object() ? ended.value("state", std::string()) : std::string();
+    json ended = json::parse(text, nullptr, false);
+    return ended.is_object() ? ended : json();
+}
+
+std::string Text(const json& object, const char* key) {
+    return object.is_object() && object.contains(key) && object[key].is_string() ? object[key].get<std::string>()
+                                                                               : std::string();
+}
+
+bool WriteEnded(const fs::path& run_folder, const json& ended) {
+    std::ofstream out(run_folder / kEndedFile, std::ios::binary | std::ios::trunc);
+    out << ended.dump(2);
+    return static_cast<bool>(out.flush());
 }
 
 }  // namespace
@@ -801,13 +813,21 @@ void KeepNewestRunCheckpoints(const fs::path& run_folder, int keep, const fs::pa
     }
 }
 
-void MarkRunEnded(const fs::path& run_folder, const std::string& state, const std::string& message) {
+std::string MarkRunEnded(const fs::path& run_folder, const std::string& state, const std::string& message) {
     std::error_code ec;
     fs::create_directories(run_folder, ec);
-    const json ended = {{"state", state}, {"message", message}, {"at", CheckpointUtcNow()}};
-    std::ofstream out(run_folder / kEndedFile, std::ios::binary | std::ios::trunc);
-    out << ended.dump(2);
-    if (!out.flush()) spdlog::warn("Checkpoints: how the run ended was not written into {}", PathText(run_folder));
+    const std::string at = CheckpointUtcNow();
+    if (WriteEnded(run_folder, {{"state", state}, {"message", message}, {"at", at}})) return at;
+    spdlog::warn("Checkpoints: how the run ended was not written into {}", PathText(run_folder));
+    return {};
+}
+
+void NoteRunKept(const fs::path& run_folder, const std::string& at, const std::string& kept) {
+    json ended = EndedOf(run_folder);
+    if (at.empty() || Text(ended, "at") != at || Text(ended, "kept") == kept) return;
+    ended["kept"] = kept;
+    if (!WriteEnded(run_folder, ended))
+        spdlog::warn("Checkpoints: which policy the run kept was not written into {}", PathText(run_folder));
 }
 
 void ClearRunEnded(const fs::path& run_folder) {
@@ -817,6 +837,10 @@ void ClearRunEnded(const fs::path& run_folder) {
 
 fs::path RunLockFile(const fs::path& run_folder) { return run_folder / kLockFile; }
 fs::path RunCheckpointGraphFile(const fs::path& checkpoint_folder) { return checkpoint_folder / kGraphPath; }
+
+fs::path RunCheckpointPolicyFile(const fs::path& checkpoint_folder, bool best) {
+    return checkpoint_folder / (best ? kBestPath : kPolicyPath);
+}
 
 RunCheckpointWriter::RunCheckpointWriter(CheckpointedRun run, int keep)
     : run_(std::move(run)), keep_(std::max(1, keep)), worker_([this] { Work(); }) {}
@@ -967,11 +991,23 @@ bool ReadInfo(const fs::path& folder, const CheckpointManifestV2& manifest, RunC
         const json& plan = runtime.at("plan");
         info.plan_json = plan.dump();
         info.total_steps = plan.at("free").value("total_timesteps", int64_t{0});
+        if (plan.contains("environment") && plan["environment"].is_object())
+            info.copies = plan["environment"].value("copies", 0);
+        if (plan.contains("settings") && plan["settings"].is_object()) {
+            if (info.learner == "PPO")
+                info.steps_per_update = plan["settings"].value("n_steps", int64_t{0}) * info.copies;
+            else
+                info.learning_starts = plan["settings"].value("learning_starts", int64_t{0});
+        }
         if (runtime.contains("best") && runtime["best"].is_object()) {
             info.best_update = runtime["best"].value("update", 0);
+            info.best_steps = runtime["best"].value("steps", int64_t{0});
             info.best_mean_return = static_cast<float>(ReadNumber(runtime["best"].at("mean_return")));
         }
-        info.ended = EndedState(folder.parent_path());
+        const json ended = EndedOf(folder.parent_path());
+        info.ended = Text(ended, "state");
+        info.ended_message = Text(ended, "message");
+        info.kept = Text(ended, "kept");
         return true;
     } catch (const std::exception& e) {
         error = std::string(kRuntimePath) + " cannot be read: " + e.what();

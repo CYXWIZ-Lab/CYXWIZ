@@ -172,8 +172,11 @@ check(part.state == "finished" and part.folder is not None and part.saved["steps
 listed = rl.runs(runs_in)
 check(len(listed) == 1 and listed[0]["folder"] == part.folder and listed[0]["checkpoint"] == part.saved["checkpoint"] and
       listed[0]["steps"] == 2048 and listed[0]["total_steps"] == 2048 and listed[0]["ended"] == "finished" and
-      not listed[0]["training"] and listed[0]["learner"] == "PPO" and listed[0]["environment"] == graph.environment,
+      not listed[0]["training"] and listed[0]["learner"] == "PPO" and listed[0]["environment"] == graph.environment and
+      listed[0]["copies"] >= 1 and listed[0]["kept"] in (None, "best", "last") and os.path.isfile(listed[0]["policy"]),
       "the folder lists the run: %s" % ascii(listed))
+kept = rl.load_policy(listed[0]["policy"])
+check(kept.environment == graph.environment and kept.steps <= 2048, "and the policy it kept loads from its file")
 check(run.folder is None and run.saved is None and "no checkpoints" in refusal(run.save_now),
       "a run without a checkpoints folder writes none")
 check("trained all its steps" in refusal(lambda: rl.resume(part.folder)), "a run at its end goes on only for more steps")

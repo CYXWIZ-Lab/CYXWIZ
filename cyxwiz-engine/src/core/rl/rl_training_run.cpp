@@ -131,6 +131,7 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
         part_started_ = part_ended_ = paused_since_ = paused_total_ = 0;
     }
     storage_ = storage;
+    ended_at_.clear();
     save_now_ = false;
     comparing_ = false;
     // The trained policy keeps which code its task's Python terms ran
@@ -251,7 +252,33 @@ bool RLTrainingRun::KeepBest(bool best) {
     if (!best_trained_ || !last_trained_) return false;
     trained_ = best ? best_trained_ : last_trained_;
     compared_.keeps_best = best;
+    NoteRunKept(saved_.run_folder, ended_at_, best ? "best" : "last");  // the worker has ended: nobody waits for the lock
     return true;
+}
+
+RLTrainingRun::TwoPolicies RLTrainingRun::Policies() const {
+    TwoPolicies out;
+    if (Active()) return out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!best_trained_ || !last_trained_) return out;
+    const auto of = [](const TrainedPolicy& policy) {
+        Best at;
+        at.update = policy.IsOffPolicy() ? (policy.reports.empty() ? 0 : policy.reports.back().report)
+                                         : (policy.updates.empty() ? 0 : policy.updates.back().update);
+        at.steps = policy.steps;
+        at.mean_return = policy.mean_return;
+        return at;
+    };
+    out.two = true;
+    out.best = of(*best_trained_);
+    out.last = of(*last_trained_);
+    out.keeps_best = trained_ == best_trained_;
+    return out;
+}
+
+std::filesystem::path RLTrainingRun::RunFolder() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return saved_.run_folder;
 }
 
 RLTrainingRun::ResumedFrom RLTrainingRun::Resumed() const {
@@ -692,7 +719,7 @@ void RLTrainingRun::EndKeeping(const char* state, const std::string& message) {
             // The folder holds a checkpoint of this run: it says how the run
             // ended, when this part of it trained and could write
             const bool holds = resume_ != nullptr || written > 0;
-            if (wrote && began_ && holds) MarkRunEnded(run_.folder, state, message);
+            if (wrote && began_ && holds) ended_at_ = MarkRunEnded(run_.folder, state, message);
             run_lock_.Release();
             if (!holds) {  // a new run that wrote nothing leaves nothing
                 std::error_code ec;
@@ -1285,6 +1312,8 @@ void RLTrainingRun::Run() {
             batch.reset();  // the training's copies leave before the comparison makes its own
             keeps_best = CompareBestAndLast(best, trained);
         }
+        // A run with two policies says in its folder which one it kept
+        if (best) NoteRunKept(RunFolder(), ended_at_, keeps_best ? "best" : "last");
         std::lock_guard<std::mutex> lock(mutex_);
         trained_ = keeps_best ? std::move(best) : std::move(trained);
         if (stopped) {

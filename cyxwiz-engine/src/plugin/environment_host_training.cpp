@@ -620,8 +620,13 @@ py::list CheckpointedRuns(const std::filesystem::path& folder) {
         d["saved_utc"] = run.saved_utc;
         d["seconds"] = run.seconds;
         d["same_copies"] = run.same_copies;
+        d["copies"] = run.copies;
         // How it ended; None: it was cut off, or a process trains it now
         d["ended"] = run.ended.empty() ? py::object(py::none()) : py::object(py::str(run.ended));
+        // An ended run with a best policy apart from its last one: the one it kept, and that one's
+        // file; otherwise the last policy's
+        d["kept"] = run.kept.empty() ? py::object(py::none()) : py::object(py::str(run.kept));
+        d["policy"] = TextOrNone(rl::RunCheckpointPolicyFile(run.folder, run.kept == "best"));
         d["training"] = run.training;
         out.append(d);
     }

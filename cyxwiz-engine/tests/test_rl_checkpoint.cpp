@@ -486,19 +486,41 @@ void CheckPpo(const fs::path& root) {
         const auto& info = listed[0];
         Check(info.folder == folder && info.run_id == "ppo-1" && info.learner == "PPO" && info.environment == "Reach" &&
                   info.steps == 40 && info.update == 4 && info.same_copies && info.best_update == 3 &&
+                  info.best_steps == 30 && info.learning_starts == 0 &&
                   info.best_mean_return == -20.0f && info.mean_return == -12.5f && info.seconds == 61.5 &&
                   info.total_steps == run.config->ppo.total_timesteps && !info.saved_utc.empty() &&
-                  !info.engine_version.empty() && !info.backend_version.empty(),
-              "the list says what the checkpoint is");
+                  !info.engine_version.empty() && !info.backend_version.empty() && info.copies == run.config->copies &&
+                  info.copies > 0 &&
+                  info.steps_per_update == static_cast<int64_t>(run.config->ppo.n_steps) * run.config->copies,
+              "the list says what the checkpoint is, with the run's copies and the steps of one update");
         Check(rl::RunPlanDifferences(info.plan_json, rl::RunPlanJson(*run.config)).empty(), "and holds the run's plan");
         Check(info.ended.empty(), "a run folder that does not say how it ended was cut off");
     }
-    rl::MarkRunEnded(run.folder, "stopped", "by the user");
+    const std::string at = rl::MarkRunEnded(run.folder, "stopped", "by the user");
     listed = rl::ListRunCheckpoints(run.folder);
-    Check(listed.size() == 1 && listed[0].ended == "stopped", "a run that ended says how");
+    Check(!at.empty() && listed.size() == 1 && listed[0].ended == "stopped" && listed[0].ended_message == "by the user" &&
+              listed[0].kept.empty(),
+          "a run that ended says how, and what it said");
+    // Which of its two policies it kept is noted into that end, and only into that one
+    rl::NoteRunKept(run.folder, at, "best");
+    listed = rl::ListRunCheckpoints(run.folder);
+    Check(listed.size() == 1 && listed[0].ended == "stopped" && listed[0].kept == "best", "and which policy it kept");
+    rl::NoteRunKept(run.folder, "2001-01-01T00:00:00Z", "last");
+    rl::NoteRunKept(run.folder, "", "last");
+    listed = rl::ListRunCheckpoints(run.folder);
+    Check(listed.size() == 1 && listed[0].kept == "best", "a note for another end of the run is left out");
+    rl::NoteRunKept(run.folder, at, "last");
+    listed = rl::ListRunCheckpoints(run.folder);
+    Check(listed.size() == 1 && listed[0].kept == "last" && listed[0].ended == "stopped", "the choice can change");
     rl::ClearRunEnded(run.folder);
+    rl::NoteRunKept(run.folder, at, "best");
     listed = rl::ListRunCheckpoints(run.folder);
-    Check(listed.size() == 1 && listed[0].ended.empty(), "and no longer when it goes on");
+    Check(listed.size() == 1 && listed[0].ended.empty() && listed[0].ended_message.empty() && listed[0].kept.empty() &&
+              !fs::exists(run.folder / "ended.json"),
+          "and no longer when it goes on: a note that comes late makes no end");
+    Check(rl::RunCheckpointPolicyFile(folder) == folder / "model/policy.cyxmodel" &&
+              rl::RunCheckpointPolicyFile(folder, true) == folder / "best/policy.cyxmodel",
+          "the checkpoint's policy files have names");
 
     rl::OpenedRunCheckpoint opened;
     Check(rl::OpenRunCheckpoint(folder, opened, error), "the checkpoint opens", error);
@@ -659,6 +681,14 @@ void CheckReplay(const fs::path& root) {
     Check(written[0].replay.size() == 1 && written[0].replay[0].file == "replay/rows-000000000000-6.bin" &&
               written[0].replay[0].bytes == 32 + 6 * kWidth * sizeof(float),
           "a segment is named by its first transition and its count");
+    {
+        const auto listed = rl::ListRunCheckpoints(run.folder);
+        Check(!listed.empty() && listed[0].learner == "SAC" && listed[0].copies == run.config->copies &&
+                  listed[0].steps_per_update == 0 && listed[0].learning_starts == run.config->sac.learning_starts &&
+                  listed[0].learning_starts > 0,
+              "a SAC run is listed with its copies and its random steps, and without steps of an update: its reports are "
+              "named by their steps");
+    }
     if (written[2].replay.size() == 3) {
         Check(Shared(written[0].folder / written[0].replay[0].file, written[2].folder / written[2].replay[0].file) &&
                   Shared(written[1].folder / written[1].replay[1].file, written[2].folder / written[2].replay[1].file),

@@ -131,13 +131,21 @@ void KeepNewestRunCheckpoints(const std::filesystem::path& run_folder, int keep,
                               const std::filesystem::path& writing = {});
 
 // How the run ended ("finished", "stopped", "failed", with what it said), for
-// the next session; ClearRunEnded when it goes on.
-void MarkRunEnded(const std::filesystem::path& run_folder, const std::string& state, const std::string& message);
+// the next session; ClearRunEnded when it goes on. Gives the time it wrote
+// (empty: it could not write).
+std::string MarkRunEnded(const std::filesystem::path& run_folder, const std::string& state, const std::string& message);
 void ClearRunEnded(const std::filesystem::path& run_folder);
+// Which of its two policies an ended run kept ("best" or "last"), into what
+// MarkRunEnded wrote at `at`. Left alone when the folder says another end by
+// now (a run went on from it since).
+void NoteRunKept(const std::filesystem::path& run_folder, const std::string& at, const std::string& kept);
 // The file the process that trains the run holds while it does
 std::filesystem::path RunLockFile(const std::filesystem::path& run_folder);
 // The graph a checkpoint holds, as it was saved: a .cyxgraph file to read or open
 std::filesystem::path RunCheckpointGraphFile(const std::filesystem::path& checkpoint_folder);
+// The policy file a checkpoint holds: its last policy, or its best one (a
+// checkpoint of a run that kept none apart from the last has no such file)
+std::filesystem::path RunCheckpointPolicyFile(const std::filesystem::path& checkpoint_folder, bool best = false);
 
 // Writes checkpoints on its own thread, one at a time, and prunes after each.
 class RunCheckpointWriter {
@@ -203,9 +211,17 @@ struct RunCheckpointInfo {
     int64_t steps = 0;
     int64_t total_steps = 0;  // the saved run's
     int update = 0;
+    int copies = 0;  // the environment's copies it trained on
+    // PPO: the steps of one update, of all the copies together; 0: SAC, TD3
+    // and DQN, whose reports are named by their steps
+    int64_t steps_per_update = 0;
+    // SAC, TD3, DQN: the steps of random actions before they learn (a run
+    // saved before them holds untrained networks); 0: PPO
+    int64_t learning_starts = 0;
     bool same_copies = false;  // it holds the environment's copies: a run goes on with the same bits
     float mean_return = std::numeric_limits<float>::quiet_NaN();
     int best_update = 0;  // 0: none kept
+    int64_t best_steps = 0;
     float best_mean_return = std::numeric_limits<float>::quiet_NaN();
     double seconds = 0.0;
     std::string plan_json;
@@ -214,6 +230,10 @@ struct RunCheckpointInfo {
     // How the run ended ("finished", "stopped", "failed"), or empty: it was
     // cut off, or a process trains it now (`training`: it holds the run's lock)
     std::string ended;
+    std::string ended_message;  // what the run said at its end (a failed run: why)
+    // An ended run with a best policy apart from its last one: the one it kept
+    // ("best", "last"). Empty: it has the one policy, or did not end.
+    std::string kept;
     bool training = false;
 };
 
