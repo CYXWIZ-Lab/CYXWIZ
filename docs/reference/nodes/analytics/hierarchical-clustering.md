@@ -42,7 +42,7 @@ Clusters selected numeric features and appends an Int32 cluster_id column. Ward 
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added. |
 | Columns | Label column | `label_col` | Text | (empty) |   | The run | Optional label column excluded from automatic feature detection. |
 |   | n_clusters | `n_clusters` | Integer | `3` | `1-2147483647` | The run | Number of clusters. |
 |   | linkage | `linkage` | Choice | `ward` | `ward`, `complete`, `average`, `single` | The run | Linkage method. |

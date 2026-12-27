@@ -68,7 +68,8 @@ listed for others to reserve.
 5. On the **Allocation** page, choose the devices, memory and cores to lend
    and press **Apply**. The node registers with the central server and
    starts its heartbeat; from then on it is listed in the Engine's **Server
-   Connection** window.
+   Connection** window. Jobs train only on what you lend: see
+   [What you lend](settings.md#what-you-lend).
 
 On another machine of your network, start the daemon there with the same
 server address and its own copy of the secret file.
@@ -145,6 +146,17 @@ that one, whichever is asked for.
 5. The node reports each job's result and the end of the reservation to the
    central server.
 
+**When the connection is lost**, the job stops with a checkpoint and the
+reservation keeps its place on the node until its end. The Engine connects
+again with the same reservation and sends the job again, and it goes on from
+that batch; it can also send another job. Whatever it sends takes over from
+the earlier run, which never stands in its way.
+
+**When the node is stopped** (Ctrl+C), a running
+job stops with a checkpoint too, and the Engine shows "The node was stopped".
+The checkpoint stays on the node. The node does not end the reservation: the
+central server ends it at its time.
+
 A Parquet file larger than a quarter of the node's data budget stays on
 disk and is read one row group at a time, as in the Engine. See
 [Data bigger than memory](../../concepts/data-bigger-than-memory.md).
@@ -156,7 +168,8 @@ disk and is read one row group at a time, as in the Engine. See
 | Engine: "Invalid or expired auth token" | The node's secret differs from the central server's, or the reservation is over. Check the secret file; if the node registered under another id, restart the GUI and **Apply** again. |
 | The node is not in the Engine's list | Not registered yet (**Apply** in the GUI), or the node cannot reach the central server. |
 | `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-server-daemon --verify-devices` (or Engine **Preferences > Devices**, or the installer). After a graphics driver update the evidence is out of date: verify again. |
-| A job is refused "Device problem" or "Out of memory" | The node's admission check: the job does not fit, or its route is not verified. |
+| A job is refused "Device problem" or "Out of memory" | The node's admission check: the job needs more memory than you lend, or its route is not verified. |
+| **Apply** says that a device "has not passed this machine's device check" | Verify it with `cyxwiz-server-daemon --verify-devices` and restart the daemon, or switch the device off. |
 | A deployed model is not loaded: "the Server Node cannot run extension nodes yet" | The model uses a plugin or Python node the node does not have. Serve it from the Engine instead. |
 | The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |
 | The daemon exits: "--p2p-secret= puts the secret where every user ... can read it" | Write the secret to a file and pass `--p2p-secret-file=PATH`. |

@@ -99,3 +99,4 @@ curves stay at 1 and there is nothing to compare.
 - [Test hypotheses and fit regressions](statistics.md)
 - [Train a time-to-event model](../training/time-to-event.md)
 - [Fit a classic Cox model](../training/classic-cox-model.md)
+- [Combine predictions](../training/combine-predictions.md)

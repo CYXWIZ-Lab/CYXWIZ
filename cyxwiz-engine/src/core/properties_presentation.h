@@ -87,7 +87,7 @@ struct Setting {
     const ParameterDefinition* param = nullptr;
     std::string key;
     std::string label;              // short form (the group's words dropped)
-    std::string full_label;         // the metadata's display name
+    std::string full_label;         // the metadata's display name, or what another setting makes of it
     std::string value;
     bool stored = false;            // the node has a value for this key
     bool required = false;

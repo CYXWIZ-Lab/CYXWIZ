@@ -1,0 +1,82 @@
+// lent_devices.h - what this node's owner lends, as the paths jobs train on.
+//
+// The owner chooses devices (a graphics card, the processor); a job trains on a
+// compute path (arrayfire_cuda:0). A card can have several paths, and only one
+// that passed this machine's check is used.
+#pragma once
+
+#include "core/machine_capability.h"
+#include "core/route_qualification_snapshot.h"
+
+#include <cyxwiz/device_type.h>
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace cyxwiz::servernode::core {
+
+// Allocation device types, as DeviceAllocation::device_type carries them to the
+// central server, which routes jobs by them.
+constexpr int kAllocCpu = 0;
+constexpr int kAllocCuda = 1;
+constexpr int kAllocOpenCl = 2;
+constexpr int kAllocMetal = 3;
+constexpr int kAllocNone = -1;
+
+// oneAPI devices are registered as OpenCL until the protocol carries oneAPI;
+// Vulkan is not a training runtime here.
+int AllocationTypeOf(cyxwiz::DeviceType type);
+
+// A device of this machine as the owner sees it, in the order of the window.
+struct OfferedDevice {
+    bool gpu = false;
+    std::string name;
+    bool lent = false;
+    std::uint64_t memory_total_mb = 0;  // a card's; 0: not given
+    std::uint64_t memory_lent_mb = 0;
+};
+
+// A path on a lent device that passed this machine's check.
+struct LentPath {
+    cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
+    int device_id = 0;
+    bool gpu = false;
+    double memory_share = 1.0;  // of the device's memory
+};
+
+struct LentChoice {
+    std::vector<LentPath> paths;                // on lent devices, the best for training first
+    std::vector<std::optional<LentPath>> best;  // for each offered device; empty: not lent
+    std::string refusal;                        // why the choice cannot be taken over; empty: it can
+};
+
+// This machine's paths as jobs may use them: one that fails the training
+// benchmark, or stops it, is not certified for jobs, though its check passed.
+std::vector<cyxwiz::RouteQualificationRecord> PathsForJobs(const cyxwiz::MachineCapability& machine);
+
+// Which paths a choice of devices opens. A device is known by its name; of
+// several with one name the first is the first path of each backend, and so on.
+LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered,
+                              const std::vector<cyxwiz::RouteQualificationRecord>& routes);
+
+// The choice this process works with, for every thread: at least one path, or
+// nothing while the owner has not chosen since the daemon started.
+void SetLentPaths(std::vector<LentPath> paths);
+std::optional<std::vector<LentPath>> GetLentPaths();
+
+// The memory of this machine's devices, read once at start: reading it again
+// could switch the backend under a running job.
+struct NodeDeviceMemory {
+    cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
+    int device_id = 0;
+    std::uint64_t bytes = 0;
+};
+void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices);
+std::uint64_t NodeDeviceBytes(cyxwiz::DeviceType type, int device_id);  // 0: not known
+
+// What the owner lends of that memory; all of it while nothing is chosen.
+std::uint64_t LentDeviceBytes(cyxwiz::DeviceType type, int device_id);
+
+}  // namespace cyxwiz::servernode::core

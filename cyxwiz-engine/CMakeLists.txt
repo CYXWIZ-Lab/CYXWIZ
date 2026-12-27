@@ -316,6 +316,7 @@ set(ENGINE_SOURCES
     src/core/dashboard/text_words.cpp
     src/core/dashboard/dashboard_session.cpp
     src/core/pipeline_executor.cpp  # Unified Canvas Phase 2: Moved from data_studio
+    src/core/combine_predictions.cpp  # Combine Predictions SQL builder (TOFIX274 274.4a)
     src/core/filter_condition.cpp  # Row Filter condition language (TOFIX129 B-5)
     src/core/dataset_lineage.cpp
     src/core/sql_transform.cpp  # TOFIX101 package C SQL step
@@ -449,7 +450,10 @@ set(ENGINE_SOURCES
     src/core/node_executors/gradient_boosting_model.cpp      # Tool-to-Node Band 1
     src/core/node_executors/gradient_boosting_trainer.cpp    # Tool-to-Node Band 1
     src/core/node_executors/gradient_boosting_operator.cpp   # Tool-to-Node Band 1
+    src/core/node_executors/gradient_tree_learner.cpp        # TOFIX274 gradient trees on (g, h)
     src/core/node_executors/tree_model_predictor_operator.cpp # Tool-to-Node Band 1
+    src/core/node_executors/part_scores.cpp                  # TOFIX274 score of each part, outcome line
+    src/core/node_executors/time_to_event_step.cpp           # TOFIX274 what the Cox Model and boosting on times share
     src/core/node_executors/signal_processing_operators.cpp  # Tool-to-Node Band 1
     src/core/node_executors/regression_operators.cpp         # Tool-to-Node Band 1
     src/core/node_executors/hypothesis_test_operator.cpp
@@ -988,6 +992,8 @@ set(ENGINE_HEADERS
     src/core/sparse_feature_dataset_batcher.h
     src/core/duckdb_connector.h
     src/core/pipeline_executor.h  # Unified Canvas Phase 2: Moved from data_studio
+    src/core/combine_predictions.h  # Combine Predictions SQL builder (TOFIX274 274.4a)
+    src/core/sql_identifier.h  # DuckDB identifier quoting shared by the SQL steps
     src/core/node_metadata.h       # Node Browser: node metadata structures
     src/core/node_metadata_registry.h  # Node Browser: metadata registry
     src/core/texture_manager.h
@@ -1053,7 +1059,9 @@ set(ENGINE_HEADERS
     src/core/node_executors/gradient_boosting_model.h
     src/core/node_executors/gradient_boosting_trainer.h
     src/core/node_executors/gradient_boosting_operator.h
+    src/core/node_executors/gradient_tree_learner.h
     src/core/node_executors/tree_model_predictor_operator.h
+    src/core/node_executors/part_scores.h
     src/core/node_executors/signal_processing_operators.h
     src/core/node_executors/regression_operators.h
     src/core/node_executors/hypothesis_test_operator.h
@@ -2864,6 +2872,60 @@ set_target_properties(test_gradient_boosting_operator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: Gradient tree learner on (g, h) (TOFIX274 slice 1) =====
+add_executable(test_gradient_tree_learner
+    tests/test_gradient_tree_learner.cpp
+)
+target_link_libraries(test_gradient_tree_learner PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_gradient_tree_learner PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(test_gradient_tree_learner PRIVATE
+    Arrow::arrow_shared
+    nlohmann_json::nlohmann_json
+    spdlog::spdlog
+    fmt::fmt
+    cyxwiz-backend
+)
+if(WIN32)
+    target_compile_definitions(test_gradient_tree_learner PRIVATE
+        _CRT_SECURE_NO_WARNINGS
+        NOMINMAX
+    )
+endif()
+set_target_properties(test_gradient_tree_learner PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME gradient_tree_learner COMMAND test_gradient_tree_learner)
+
+# ===== Oracle: Gradient Boosting's time-to-event objective (TOFIX274 274.2b2) =====
+# CoxRowGradients against PyTorch and GradientBoostingTrainer::FitTimeToEvent
+# against xgboost's survival:cox (fixtures/gradient_boosting_time_to_event.json,
+# reference/generate_gradient_boosting_time_to_event_fixtures.py). Plain C++ on
+# the host: no Engine or backend library is linked. Registered with the oracle
+# tests below.
+add_executable(test_gradient_boosting_time_to_event
+    tests/test_gradient_boosting_time_to_event.cpp
+    src/core/cox_model.cpp
+    src/core/concordance_index.cpp
+    src/core/node_executors/gradient_boosting_model.cpp
+    src/core/node_executors/gradient_boosting_trainer.cpp
+    src/core/node_executors/gradient_tree_learner.cpp
+)
+target_include_directories(test_gradient_boosting_time_to_event PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(test_gradient_boosting_time_to_event PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(test_gradient_boosting_time_to_event PRIVATE
+    CYXWIZ_GRADIENT_BOOSTING_TIME_TO_EVENT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/gradient_boosting_time_to_event.json")
+if(WIN32)
+    target_compile_definitions(test_gradient_boosting_time_to_event PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_gradient_boosting_time_to_event PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: Decision boundary of the classic models (TOFIX134 decision boundary S1) =====
 add_executable(test_decision_boundary_source
     tests/test_decision_boundary_source.cpp
@@ -3527,6 +3589,23 @@ if(WIN32)
 endif()
 set_target_properties(test_fit_on_train_rows PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME fit_on_train_rows COMMAND test_fit_on_train_rows)
+
+# Combine Predictions: the builder's refusals, pipeline runs worked by hand,
+# and the node against pandas (TOFIX274 274.4a).
+add_executable(test_combine_predictions
+    tests/test_combine_predictions.cpp
+    tests/support/stb_image_impl.cpp
+)
+target_link_libraries(test_combine_predictions PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_combine_predictions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_combine_predictions PRIVATE cyxwiz-training-core cyxwiz-backend Arrow::arrow_shared
+    Parquet::parquet_shared duckdb nlohmann_json::nlohmann_json ${OpenCV_LIBS} spdlog::spdlog fmt::fmt)
+target_compile_definitions(test_combine_predictions PRIVATE
+    CYXWIZ_COMBINE_PREDICTIONS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/combine_predictions_pandas.json")
+if(WIN32)
+    target_compile_definitions(test_combine_predictions PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_combine_predictions PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # Fitted state as a graph link (TOFIX253): the State pin, its rules on the
 # canvas and at Compile, and fit on Train / apply to Test in a pipeline run.
@@ -4462,6 +4541,27 @@ endif()
 set_target_properties(test_graph_training_sequence_preflight PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+# The NER example's prepared data, which test_text_gui_training_launch and
+# test_saved_ner_sequence_smoke read where the example's graph names it. It is
+# not in the repository: the example's own script makes it, once. A file that is
+# there is never made again, it may be the user's from a larger set.
+set(_ner_example "${CMAKE_SOURCE_DIR}/examples/cyxgraph/NER")
+if(NOT EXISTS "${_ner_example}/generated/ner_sentences.csv")
+    if(Python3_EXECUTABLE)
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" "${_ner_example}/prepare_ner_demo.py"
+            RESULT_VARIABLE _ner_result OUTPUT_QUIET ERROR_VARIABLE _ner_error)
+    else()
+        set(_ner_result 1)
+        set(_ner_error "no Python was found")
+    endif()
+    if(NOT _ner_result EQUAL 0)
+        message(WARNING "The NER example's data was not made, so test_text_gui_training_launch and "
+                        "test_saved_ner_sequence_smoke will fail: ${_ner_error}\n"
+                        "Run python examples/cyxgraph/NER/prepare_ner_demo.py")
+    endif()
+endif()
 
 # ===== Test: Text GUI Training Launch Helper =====
 add_executable(test_text_gui_training_launch
@@ -6055,6 +6155,16 @@ target_compile_definitions(test_cross_validation_cox_model PRIVATE
     CYXWIZ_CROSS_VALIDATION_COX_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_cox_model.json"
     CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_time_to_event.json")
 
+# Train on all rows after a cross-validation: the pool trains, the test rows
+# stay for Test; a Cox Model graph's one fit against lifelines (TOFIX272 272.4)
+add_executable(test_cross_validation_all_rows
+    tests/test_cross_validation_all_rows.cpp)
+target_link_libraries(test_cross_validation_all_rows PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_all_rows)
+target_compile_definitions(test_cross_validation_all_rows PRIVATE
+    CYXWIZ_CROSS_VALIDATION_COX_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_cox_model.json"
+    CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_time_to_event.json")
+
 # Cross-validation and learning curves that train the graph, against PyTorch (TOFIX129 D4)
 add_executable(test_computation_truth_cross_validation
     tests/computation_truth/test_computation_truth_cross_validation.cpp)
@@ -7225,6 +7335,20 @@ set_target_properties(test_computation_truth_time_to_event PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: the Cox Model's L1 share (TOFIX274 274.3) =====
+# FitCoxModel with an L1 part (core/cox_model.cpp, plain C++, nothing else
+# linked) against the test's own partial likelihood and gradient (Efron,
+# Breslow): optimality to 1e-8, a proximal gradient solver within 1e-6, exact
+# zeros, L1 share 0 the same fit as the setting left out, the non-zero set's
+# standard errors.
+add_executable(test_cox_model_l1 tests/test_cox_model_l1.cpp src/core/cox_model.cpp)
+target_include_directories(test_cox_model_l1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_cox_model_l1 PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_cox_model_l1 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME cox_model_l1 COMMAND test_cox_model_l1)
+
 # ===== Test: the Conv1D section's windows reading each row's length (TOFIX251 251.10b) =====
 # Conv1DModule (dilation, groups), MaxPool1DModule, AvgPool1DModule and the
 # section's closing SequencePoolModule on padded [L,C,N] batches, against
@@ -7917,9 +8041,15 @@ set(CYXWIZ_CLASSIC_ML_SKLEARN_FIXTURE
 )
 add_executable(test_computation_truth_classic_ml
     tests/computation_truth/test_computation_truth_classic_ml.cpp
+    # Gradient Boosting with the objective numbers against GradientBoostingRegressor (TOFIX274 274.2b1)
+    src/core/node_executors/gradient_boosting_trainer.cpp
+    src/core/node_executors/gradient_tree_learner.cpp
+    src/core/node_executors/gradient_boosting_model.cpp
+    src/core/cox_model.cpp    # the trainer's time-to-event gradients
 )
 target_include_directories(test_computation_truth_classic_ml PRIVATE
     ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(test_computation_truth_classic_ml PRIVATE
     nlohmann_json::nlohmann_json
@@ -10649,6 +10779,9 @@ set(CYXWIZ_ORACLE_TESTS
     test_cross_validation_folds
     test_cross_validation_time_to_event
     test_cross_validation_cox_model
+    test_cross_validation_all_rows
+    test_combine_predictions
+    test_gradient_boosting_time_to_event
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping
@@ -10754,6 +10887,7 @@ set(CYXWIZ_ORACLE_TESTS
 # entry, labelled cpu and host.
 set(CYXWIZ_ORACLE_HOST_TESTS
     test_computation_truth_text
+    test_gradient_boosting_time_to_event
     test_grouped_split
     test_computation_truth_utilities
     test_computation_truth_vec_normalize

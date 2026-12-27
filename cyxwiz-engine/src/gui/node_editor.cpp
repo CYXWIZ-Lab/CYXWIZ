@@ -4781,12 +4781,17 @@ std::vector<std::string> NodeEditor::InputColumns(int node_id) const {
     const MLNode* feeder = nullptr;
     for (const auto& link : links_)
         if (link.to_node == node_id && link.to_pin == node->inputs.front().id) feeder = FindNodeById(link.from_node);
-    if (!feeder) return {};
+    return feeder ? OutputColumns(feeder->id) : std::vector<std::string>{};
+}
+
+std::vector<std::string> NodeEditor::OutputColumns(int node_id) const {
+    const MLNode* node = FindNodeById(node_id);
+    if (!node) return {};
     std::string dataset;
-    if (feeder->type == NodeType::DataInput) {
-        const auto name = feeder->parameters.find("dataset_name");
-        if (name != feeder->parameters.end()) dataset = name->second;
-    } else if (const auto result = LastRunResult(feeder->id)) {
+    if (node->type == NodeType::DataInput) {
+        const auto name = node->parameters.find("dataset_name");
+        if (name != node->parameters.end()) dataset = name->second;
+    } else if (const auto result = LastRunResult(node_id)) {
         dataset = *result;
     }
     std::shared_ptr<arrow::Schema> schema;

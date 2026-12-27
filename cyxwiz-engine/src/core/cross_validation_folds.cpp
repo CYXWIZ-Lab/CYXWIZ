@@ -267,4 +267,11 @@ arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<
     return split_partition_detail::AppendPartitionColumn(filtered.table(), kept);
 }
 
+arrow::Result<std::shared_ptr<arrow::Table>> JoinValidationToTrain(const std::shared_ptr<arrow::Table>& table) {
+    std::vector<int8_t> marks = PartitionValues(table);
+    if (std::find(marks.begin(), marks.end(), kFoldValidation) == marks.end()) return table;
+    std::replace(marks.begin(), marks.end(), kFoldValidation, kFoldTrain);
+    return split_partition_detail::AppendPartitionColumn(table, marks);
+}
+
 }  // namespace cyxwiz

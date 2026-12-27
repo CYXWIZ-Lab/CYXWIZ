@@ -47,7 +47,7 @@ Picks an environment from the ones the Engine and the loaded plugins offer (Cart
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Environment | Environment | `environment` | Text | `cyxwiz.builtin:CartPole-v1` |   | The run | The environment, as &lt;provider>:&lt;id> (the built-in ones are cyxwiz.builtin) Required. |
+| Environment | Environment | `environment` | Text | `cyxwiz.builtin:CartPole-v1` |   | The run | The environment, as &lt;provider>:&lt;id> (the built-in ones are cyxwiz.builtin). Required. |
 | Environment | Copies | `copies` | Integer | `8` | `1-1024` | The run | Copies stepped side by side; one rollout is copies x steps per copy. Required. |
 | Task | Model | `task_model` | Text | (empty) |   | The run | The model the graph's task is about, as its plugin names it. Picked in Properties from the plugin's models. |
 | Task | Task numbers | `task_fields` | Text (several lines) | (empty) |   | The run | The task's own numbers (how many model steps one step takes, the episode limit), as JSON. Set in Properties. |

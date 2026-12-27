@@ -44,7 +44,7 @@ Fits an L2-regularised logistic regression on the selected device (scikit-learn'
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Columns | Target column | `target_col` | Text | (empty) |   | The run | Target label column in the input table. Required. |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added. |
 | Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
 | Output | Probability columns | `probability_columns` | On / off | `false` |   | The run | Also append one probability column per class, named &lt;prediction column>_p_&lt;class> (for ROC and precision-recall) |
 | Artifact | Save model path | `model_path` | Text | (empty) |   | The run | JSON path to save the fitted model; empty saves it in the project's artifacts. |

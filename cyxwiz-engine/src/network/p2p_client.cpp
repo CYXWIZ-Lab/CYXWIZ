@@ -408,11 +408,13 @@ void P2PClient::StreamingThreadFunc(const std::string& job_id) {
                 error_callback_(message, is_fatal);
             }
 
+            dataset_files_.UnregisterJob(update.job_id());
             if (is_fatal) {
-                dataset_files_.UnregisterJob(update.job_id());
                 StopTrainingStream();
                 break;
             }
+            // The job failed or was refused; the reservation goes on and takes another
+            waiting_for_new_job_ = true;
         }
         else if (update.has_log()) {
             const auto& log = update.log();
@@ -515,11 +517,13 @@ bool P2PClient::SendNewJobConfig(const cyxwiz::protocol::JobConfig& config) {
     cyxwiz::protocol::TrainingCommand cmd;
     *cmd.mutable_new_job_config() = config;
 
-    bool success = SendTrainingCommand(cmd);
+    // Cleared before the job goes out: the node's refusal can be here first
+    const bool was_waiting = waiting_for_new_job_.exchange(false);
+    const bool success = SendTrainingCommand(cmd);
     if (success) {
-        waiting_for_new_job_ = false;
         spdlog::debug("P2PClient: New job config sent successfully");
     } else {
+        waiting_for_new_job_ = was_waiting;
         spdlog::error("P2PClient: Failed to send new job config");
     }
     return success;

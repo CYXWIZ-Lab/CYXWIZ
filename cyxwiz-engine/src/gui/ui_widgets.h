@@ -34,8 +34,9 @@ void SectionHeader(const char* title, const char* subtitle = nullptr);
 // content. Always pair with EndCard. `id` must be a stable identity (a
 // device name, a pack id), never a loop index. `raised`: a step lighter than a
 // popup's surface (a card inside a popup or a panel card, which would otherwise
-// share its tone).
-void BeginCard(const char* id, bool raised = false);
+// share its tone). `width` 0: the full width; else that width (a card of a
+// few lines that would read badly stretched across a wide panel).
+void BeginCard(const char* id, bool raised = false, float width = 0.0f);
 void EndCard();
 // Header line inside a card: title, muted subtitle, optional status at the right.
 void CardHeader(const char* title, const char* subtitle = nullptr, const StatusStyle* status = nullptr);

@@ -41,8 +41,8 @@ float32.
 | [Power Transform](../preprocessing/power-transform.md) | Box-Cox `(x^λ - 1) / λ` (values above 0) or Yeo-Johnson (any value), λ per column by maximum likelihood or typed | `scipy.stats.boxcox` / `yeojohnson` |
 | [Log Transform](../preprocessing/log-transform.md) | ln, log10 or log2 of x, or of 1 + x | |
 
-Each takes **Columns** (empty = every number column except the label and the
-excluded columns). A missing value stays missing; the fit uses the values
+Each takes **Columns** (empty = every number column except the label, the
+excluded columns and the columns earlier model steps added). A missing value stays missing; the fit uses the values
 present, as scikit-learn does. A zero scale (a constant column or zero
 spread) divides by 1.
 

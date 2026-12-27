@@ -2,6 +2,7 @@
 // graph: Dense (128), the Data Loader with dialog-owned truths, the Data Input
 // (dialog-only) and the MSE loss, plus the empty state and the cache key.
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/node_metadata_registry.h"
 #include "../src/core/properties_presentation.h"
 #include "../src/core/rl_graph_compile.h"
 
@@ -541,6 +542,45 @@ int main() {
         rl->learner_node_id = 8;
         v = Build(in);
         Check(checkpoints() && checkpoints()->notes.empty(), "a learner the compile does not train says nothing of the disk");
+    }
+
+    // ---- Gradient Boosting: the rows follow the objective, and a required
+    //      field the objective does not read is not missing (TOFIX274 274.2b2)
+    {
+        std::vector<gui::MLNode> nodes{MakeNode(8, gui::NodeType::GradientBoostingClassifier, "Gradient Boosting")};
+        nodes[0].parameters["target_col"] = "days";
+        auto& registry = NodeMetadataRegistry::Instance();
+        registry.Initialize();
+        Inputs in;
+        in.node = &nodes[0];
+        in.metadata = registry.GetMetadata(gui::NodeType::GradientBoostingClassifier);
+        in.nodes = &nodes;
+        Check(in.metadata != nullptr, "Gradient Boosting is registered");
+        for (const char* objective : {"classes", "numbers"}) {
+            nodes[0].parameters["objective"] = objective;
+            const View v = Build(in);
+            const Setting* target = FindRow(v, "target_col");
+            Check(target && target->full_label == "Target column" && target->validation_error.empty(),
+                  std::string(objective) + ": the target column by its own name");
+            Check(!FindRow(v, "event_column") && !FindRow(v, "min_child_weight"),
+                  std::string(objective) + ": no Event column to fill and no Min leaf weight");
+        }
+        nodes[0].parameters["objective"] = "time_to_event";
+        View v = Build(in);
+        const Setting* time = FindRow(v, "target_col");
+        const Setting* event = FindRow(v, "event_column");
+        const Setting* risk = FindRow(v, "prediction_col");
+        const Setting* weight = FindRow(v, "min_child_weight");
+        Check(time && time->full_label == "Time column" && risk && risk->full_label == "Risk column",
+              "time to event: the Time column and the Risk column");
+        Check(event && event->full_label == "Event column" && event->required && !event->validation_error.empty(),
+              "time to event: an empty Event column is missing");
+        Check(weight && weight->value == "1" && !weight->differs_from_default && weight->validation_error.empty(),
+              "time to event: Min leaf weight shows its default, 1");
+        nodes[0].parameters["event_column"] = "event";
+        v = Build(in);
+        event = FindRow(v, "event_column");
+        Check(event && event->validation_error.empty(), "time to event: a chosen Event column is not missing");
     }
 
     // ---- Cache key --------------------------------------------------------------

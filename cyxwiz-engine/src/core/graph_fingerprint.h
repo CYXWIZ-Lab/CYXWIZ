@@ -28,6 +28,12 @@ uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector
 // The same, as kept with a model (lower-case hex, no leading zeros).
 std::string ModelGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 
+// ModelGraphHash over an editor's whole graph: the canvas's nodes and links,
+// then every subgraph's own. A collapsed recipe keeps its steps apart from
+// the canvas's nodes, so an edit of one moves this and not the canvas's hash.
+uint64_t EditorGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                         const std::vector<gui::SubgraphData>& subgraphs);
+
 // What one pipeline step's run depends on: ModelGraphHash over the node, every
 // node upstream of it and their links, and the graph's Data Splits (their
 // ratios and seed pick a step's Train rows). A node's last run is out of date

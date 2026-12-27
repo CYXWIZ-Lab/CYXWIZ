@@ -2,6 +2,8 @@
 #pragma once
 
 #include "core/backend_manager.h"
+#include <functional>
+#include <mutex>
 #include <string>
 
 namespace cyxwiz::servernode::core {
@@ -11,23 +13,22 @@ public:
     ConfigManager();
     ~ConfigManager() = default;
 
-    // Load config from YAML file into internal cache
+    // Reads the settings file and keeps it: GetConfig() and Update() are about
+    // this file from now on. A key the file leaves out has its default.
     bool Load(const std::string& path);
+    NodeConfig GetConfig() const;
 
-    // Load config from YAML file
+    // Changes the settings file: reads it again, so what another program changed
+    // meanwhile (the window writes the same file) is kept, applies `change` and
+    // saves. False, with nothing changed, when the file cannot be read or written.
+    bool Update(const std::function<void(NodeConfig&)>& change);
+
     bool LoadConfig(const std::string& path, NodeConfig& config);
-
-    // Save cached config to file
-    bool Save();
-
-    // Save config to YAML file
     bool SaveConfig(const NodeConfig& config, const std::string& path);
 
-    // Get cached config
-    const NodeConfig& GetConfig() const { return cached_config_; }
-
-    // Set cached config
-    void SetConfig(const NodeConfig& config) { cached_config_ = config; }
+    // Sets in `into` what differs between `before` and `after`: a window saves
+    // what its user changed, not everything it showed.
+    static void CopyChanges(const NodeConfig& before, const NodeConfig& after, NodeConfig& into);
 
     // Get default config
     static NodeConfig GetDefaultConfig();
@@ -36,7 +37,11 @@ public:
     static std::string FindConfigFile();
 
 private:
-    std::string last_loaded_path_;
+    // first_read: also says what is wrong in the file
+    static bool Read(const std::string& path, NodeConfig& config, bool first_read);
+
+    mutable std::mutex mutex_;  // guards the two below
+    std::string path_;
     NodeConfig cached_config_;
 };
 

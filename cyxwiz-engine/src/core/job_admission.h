@@ -21,6 +21,7 @@ struct AdmissionFacts {
     bool route_verified = false;    // certified in this machine's route evidence
     std::uint64_t device_memory = 0;  // total bytes; 0 = unknown
     std::uint64_t job_memory = 0;     // the job's measured need; 0 = not given
+    std::string memory_note;          // why device_memory is less than the device has; empty = it is all
 };
 
 struct AdmissionDecision {
@@ -51,7 +52,7 @@ inline AdmissionDecision EvaluateJobAdmission(const AdmissionFacts& facts) {
         return {false, TrainingFailureKind::OutOfMemory,
                 "the job needs about " + gigabytes(need) + " of device memory (training " +
                     gigabytes(facts.job_memory) + " + runtime); " + facts.route + " has " +
-                    gigabytes(facts.device_memory)};
+                    gigabytes(facts.device_memory) + facts.memory_note};
     }
     return {};
 }

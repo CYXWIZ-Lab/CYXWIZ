@@ -41,7 +41,7 @@ Split a tensor in two along a sample dimension.
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Split | Split size | `split_size` | Integer | `2` | `1-1048576` | The run | Entries in Output 1; Output 2 takes the rest. Required. |
-| Split | Dimension | `dim` | Integer | `1` |   | The run | Batched dimension to split (1 = features; 0, the batch, is refused) Required. |
+| Split | Dimension | `dim` | Integer | `1` |   | The run | Batched dimension to split (1 = features; 0, the batch, is refused). Required. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

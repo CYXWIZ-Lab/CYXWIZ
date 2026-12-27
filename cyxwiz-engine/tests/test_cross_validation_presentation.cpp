@@ -10,6 +10,10 @@
 // events (M7), the live table and the node's settings line. A classifier's
 // folds with a validation part publish their best epoch's validation loss;
 // CSV names and texts with a comma or quote are quoted (RFC 4180).
+// Train on all rows (TOFIX272 272.4, approved mockup): the card's words on
+// the same figures, the Epochs field's start (the folds' median best epoch,
+// or the graph's without a validation part), the started line, a Cox Model
+// graph's fit card and result lines, and why the button is disabled.
 
 #include "../src/core/cross_validation_presentation.h"
 #include "../src/core/test_executor.h"
@@ -435,6 +439,18 @@ void CheckTimeToEvent() {
               std::abs(GraphTargetOf({cox}, {}).validation_share - 0.1 / 0.9) < 1e-9 && !from_nodes.fitted,
           "a Cox Loss graph is time to event");
 
+    // The strata choices: the data steps' table once they ran (a column a
+    // step makes is one, a column a step drops is not), else the Data
+    // Input's; never the target, the event or the split's own column.
+    const std::vector<std::string> source_columns = {"age", "site", "time", "event", "__partition__"};
+    const std::vector<std::string> not_strata = {"time", "event", "__partition__"};
+    Check(StrataChoices(source_columns, {}, not_strata) == std::vector<std::string>{"age", "site"},
+          "before the steps ran the strata choices are the Data Input's columns");
+    Check(StrataChoices(source_columns, {"age", "age_group", "time", "event", "__partition__"}, not_strata) ==
+              std::vector<std::string>{"age", "age_group"},
+          "once the steps ran the strata choices are their table's columns");
+    Check(StrataChoices({}, {}, not_strata).empty(), "no table gives no strata choice");
+
     // A graph that trains nothing, its Data Split's rows through a Cox Model
     // (rows -> Cox Model -> Data Split): time to event, fitted, no validation
     // part (no epochs), its strata the settings' only.
@@ -521,6 +537,217 @@ void CheckTimeToEvent() {
     Check(CurveScores(CrossValidationTarget::Numbers)[0] == CurveScore::Mae, "numbers' curve scores");
 }
 
+void CheckAllRows() {
+    // The mockup's figures: 15 trainings, best epochs 29 .. 100 (median 74),
+    // each given 100 epochs, batch 1050 and Adam at 0.005.
+    CrossValidationOutcome o = TimeToEventFolds();
+    o.graph_epochs = 100;
+    o.batch_size = 1050;
+    o.optimizer = "Adam 0.005";
+    const AllRowsEpochs e = AllRowsEpochsOf(o);
+    Check(e.measured && e.epochs == 74 && e.low == 29 && e.high == 100 && e.runs == 15,
+          "Epochs starts at the median best epoch: " + std::to_string(e.epochs));
+    const AllRowsCard card = BuildAllRowsCard(o);
+    Check(!card.fitted && card.button == "Train on all rows..." && card.title == "Train on all rows" && card.action == "Train",
+          "the trained graph's button, title and action");
+    Check(card.button_hint == "Train the graph once on the rows these folds used, with no validation part, keeping the "
+                              "graph's test rows for Test.",
+          "the button's hover: " + card.button_hint);
+    Check(card.paragraph == "Trains the graph once on the 1,275 rows these folds used (781 events), with fresh weights and no "
+                            "validation part. The graph's 225 test rows stay out, so Test can still score the result.",
+          "the card's paragraph, as the mockup: " + card.paragraph);
+    Check(card.epochs == 74 && card.epochs_note == "median best epoch of the 15 runs (29 .. 100); the graph says 100",
+          "the Epochs note: " + card.epochs_note);
+    Check(card.rows == "1,275 \xC2\xB7 no validation part \xC2\xB7 test rows 225 kept out", "the Rows row: " + card.rows);
+    Check(card.settings == "from the graph (batch 1050, Adam 0.005, selected device)", "the settings row: " + card.settings);
+    Check(card.warning == "It runs as Train does: the model it makes replaces the trained model in use, and the Training "
+                          "Dashboard shows the run.",
+          "the warning: " + card.warning);
+    Check(card.action_hint == "Train the graph with these epochs through Train", "the Train hover: " + card.action_hint);
+    Check(card.epochs_key == "Epochs" && card.rows_key == "Rows" && card.settings_key == "Batch, optimiser, device",
+          "the facts table's keys");
+    Check(card.epochs_hint == "Epochs of the one training on all rows; it starts at the median best epoch of the folds, "
+                              "or the graph's epochs without a validation part",
+          "the Epochs hover: " + card.epochs_hint);
+    Check(card.busy == "Starting the training..." && card.cancel == "Cancel" && card.close == "Close" &&
+              card.open_dashboard == "Open Training Dashboard" && card.unavailable == "Not available.",
+          "the spinner line and the buttons");
+    // The started line counts the launch's own table, not the folds' rows.
+    Check(AllRowsStartedLine(o, 1276, 224, 74) == "Training on all rows started: 1,276 rows, 74 epochs. Watch it in the "
+                                                  "Training Dashboard; Test scores it on the 224 test rows when it ends.",
+          "the started line: " + AllRowsStartedLine(o, 1276, 224, 74));
+    Check(AllRowsStartedLine(o, 1275, 1, 1) == "Training on all rows started: 1,275 rows, 1 epoch. Watch it in the "
+                                               "Training Dashboard; Test scores it on the 1 test row when it ends.",
+          "one epoch and one test row are singular");
+
+    // One run picked a best epoch; none did.
+    CrossValidationOutcome one = o;
+    for (size_t i = 1; i < one.runs.size(); ++i) one.runs[i].best_epoch = 0;
+    Check(BuildAllRowsCard(one).epochs == 74 &&
+              BuildAllRowsCard(one).epochs_note == "best epoch of the one run (74); the graph says 100",
+          "one best epoch: " + BuildAllRowsCard(one).epochs_note);
+    CrossValidationOutcome none = o;
+    for (auto& run : none.runs) run.best_epoch = 0;
+    Check(BuildAllRowsCard(none).epochs == 100 &&
+              BuildAllRowsCard(none).epochs_note == "no best epoch was measured; the graph says 100",
+          "no best epoch measured: " + BuildAllRowsCard(none).epochs_note);
+
+    // Validation part off: the graph's epochs.
+    CrossValidationOutcome off = o;
+    off.validation_part = false;
+    const AllRowsEpochs off_epochs = AllRowsEpochsOf(off);
+    Check(!off_epochs.measured && off_epochs.epochs == 100, "without a validation part, the graph's epochs");
+    Check(BuildAllRowsCard(off).epochs == 100 &&
+              BuildAllRowsCard(off).epochs_note == "no best epoch was measured (validation part off)",
+          "validation part off: " + BuildAllRowsCard(off).epochs_note);
+    off.graph_epochs = 0;
+    Check(AllRowsEpochsOf(off).epochs == 1, "never fewer than one epoch");
+
+    // Classes: the same card, no events; no test rows.
+    CrossValidationOutcome classes = PenguinsFolds();
+    classes.graph_epochs = 40;
+    classes.batch_size = 16;
+    classes.optimizer = "Adam 0.01";
+    classes.test_rows_left_out = 0;
+    const AllRowsCard classes_card = BuildAllRowsCard(classes);
+    Check(classes_card.paragraph == "Trains the graph once on the 333 rows these folds used, with fresh weights and no "
+                                    "validation part. The graph has no test rows among them, so Test can score the "
+                                    "result only on a separate Test input.",
+          "classes without test rows: " + classes_card.paragraph);
+    Check(classes_card.rows == "333 \xC2\xB7 no validation part \xC2\xB7 no test rows" && classes_card.epochs == 40 &&
+              classes_card.epochs_note == "no best epoch was measured (validation part off)" &&
+              classes_card.settings == "from the graph (batch 16, Adam 0.01, selected device)",
+          "classes: rows, epochs and settings: " + classes_card.rows);
+    Check(AllRowsStartedLine(classes, 333, 0, 40) == "Training on all rows started: 333 rows, 40 epochs. Watch it in "
+                                                     "the Training Dashboard.",
+          "no test rows: the started line says nothing of Test: " + AllRowsStartedLine(classes, 333, 0, 40));
+
+    // A separate Test input on the Data Split, which the folds never read and
+    // their left-out count does not hold: the card names it, the started
+    // line too.
+    CrossValidationOutcome input = classes;
+    input.test_input = true;
+    input.test_input_rows = 299;
+    const AllRowsCard input_card = BuildAllRowsCard(input);
+    Check(input_card.paragraph == "Trains the graph once on the 333 rows these folds used, with fresh weights and no "
+                                  "validation part. The graph's test rows, its separate Test input (299 rows), stay out, "
+                                  "so Test can still score the result.",
+          "a Test input: " + input_card.paragraph);
+    Check(input_card.rows == "333 \xC2\xB7 no validation part \xC2\xB7 test rows from the Test input (299) kept out",
+          "a Test input's Rows row: " + input_card.rows);
+    Check(AllRowsStartedLine(input, 333, 0, 40) == "Training on all rows started: 333 rows, 40 epochs. Watch it in the "
+                                                   "Training Dashboard; Test scores it on the separate Test input when "
+                                                   "it ends.",
+          "a Test input: the started line: " + AllRowsStartedLine(input, 333, 0, 40));
+    input.test_input_rows = 0;
+    Check(BuildAllRowsCard(input).rows == "333 \xC2\xB7 no validation part \xC2\xB7 test rows from the Test input kept out" &&
+              Has(BuildAllRowsCard(input).paragraph, "its separate Test input, stay out"),
+          "a Test input not in memory: no count");
+    input.test_rows_left_out = 51;
+    input.test_input_rows = 299;
+    Check(Has(BuildAllRowsCard(input).paragraph, "The graph's 51 test rows and its separate Test input (299 rows) stay out,") &&
+              Has(BuildAllRowsCard(input).rows, "test rows 51 and the Test input (299) kept out"),
+          "a test share and a Test input: " + BuildAllRowsCard(input).paragraph);
+
+    // A Cox Model graph: Fit on all rows.
+    CrossValidationOutcome fitted = o;
+    fitted.fitted = true;
+    const AllRowsCard fit_card = BuildAllRowsCard(fitted);
+    Check(fit_card.fitted && fit_card.button == "Fit on all rows..." && fit_card.title == "Fit on all rows" &&
+              fit_card.action == "Fit",
+          "the fitted graph's button, title and action");
+    Check(fit_card.button_hint == "Fit the graph's Cox Model once on the rows these folds used, and score the graph's test "
+                                  "rows by its C-index. Nothing is kept.",
+          "the fit button's hover: " + fit_card.button_hint);
+    Check(fit_card.paragraph == "Fits the graph's Cox Model once on the 1,275 rows these folds used (781 events), through "
+                                "the graph's data steps. The graph's 225 test rows stay out of the fit and are scored by "
+                                "its C-index.",
+          "the fit paragraph: " + fit_card.paragraph);
+    Check(fit_card.rows == "1,275 \xC2\xB7 no validation part \xC2\xB7 test rows 225 kept out", "the fit's Rows row");
+    Check(fit_card.warning == "Nothing is kept: the trained model in use, the project's prepared data and the Cox Model's "
+                              "model file stay as they are.",
+          "the fit warning: " + fit_card.warning);
+    Check(fit_card.action_hint == "Run the graph's data steps once with these rows as the training rows",
+          "the Fit hover: " + fit_card.action_hint);
+    Check(fit_card.busy == "Fitting on all rows..." && fit_card.epochs_key.empty() && fit_card.open_dashboard.empty(),
+          "a fit: its spinner line, no Epochs row, no dashboard");
+    fitted.test_rows_left_out = 0;
+    Check(Has(BuildAllRowsCard(fitted).paragraph, "The graph has no test rows, so there is no C-index to score."),
+          "a fitted graph without test rows: " + BuildAllRowsCard(fitted).paragraph);
+    // Its Data Split's separate Test input: scored by the fit, so the card
+    // must not say there is nothing to score.
+    fitted.test_input = true;
+    fitted.test_input_rows = 299;
+    const AllRowsCard input_fit = BuildAllRowsCard(fitted);
+    Check(input_fit.paragraph == "Fits the graph's Cox Model once on the 1,275 rows these folds used (781 events), through "
+                                 "the graph's data steps. The graph's test rows, its separate Test input (299 rows), stay "
+                                 "out of the fit and are scored by its C-index.",
+          "a fitted graph with a Test input: " + input_fit.paragraph);
+    Check(input_fit.rows == "1,275 \xC2\xB7 no validation part \xC2\xB7 test rows from the Test input (299) kept out",
+          "its Rows row: " + input_fit.rows);
+
+    // The fit's result lines.
+    AllRowsFit fit;
+    fit.ok = true;
+    fit.rows = 1201;
+    fit.events = 736;
+    fit.test_rows = 299;
+    fit.test_events = 183;
+    fit.test_c_index = 0.7203;
+    fit.test_c_index_text = "0.720";
+    Check(AllRowsFittedLine(fit).text == "Fitted on all rows: 1,201 rows (736 events). C-index on the 299 test rows (183 "
+                                         "events): 0.720." &&
+              !AllRowsFittedLine(fit).failed,
+          "the fitted line: " + AllRowsFittedLine(fit).text);
+    AllRowsFit noted = fit;
+    noted.note = "left out of the fit, one value in every row: 'flag' (coefficient 0)";
+    Check(AllRowsFittedLine(noted).text == "Fitted on all rows: 1,201 rows (736 events). C-index on the 299 test rows (183 "
+                                           "events): 0.720. Left out of the fit, one value in every row: 'flag' "
+                                           "(coefficient 0).",
+          "a column left out: " + AllRowsFittedLine(noted).text);
+    AllRowsFit pairs = fit;
+    pairs.test_c_index.reset();
+    Check(Has(AllRowsFittedLine(pairs).text, "(183 events): no comparable pairs."),
+          "no comparable pairs: " + AllRowsFittedLine(pairs).text);
+    AllRowsFit untested = fit;
+    untested.test_rows = 0;
+    untested.test_c_index.reset();
+    Check(AllRowsFittedLine(untested).text == "Fitted on all rows: 1,201 rows (736 events). The graph has no test rows to "
+                                              "score.",
+          "no test rows: " + AllRowsFittedLine(untested).text);
+    AllRowsFit failed;
+    failed.error = "the graph's split leaves no rows to fit on";
+    Check(AllRowsFittedLine(failed).failed &&
+              AllRowsFittedLine(failed).text == "Could not fit on all rows: the graph's split leaves no rows to fit on",
+          "a failed fit: " + AllRowsFittedLine(failed).text);
+    AllRowsFit cancelled;
+    cancelled.cancelled = true;
+    Check(!AllRowsFittedLine(cancelled).failed && AllRowsFittedLine(cancelled).text == "Fit on all rows cancelled.",
+          "a cancelled fit");
+
+    // The run stands for its own graph, and for that graph with the node Add
+    // to the graph put in since; any other graph is a changed one.
+    Check(!GraphChangedSinceRun("a1", "a1", ""), "the run's own graph is unchanged");
+    Check(GraphChangedSinceRun("b2", "a1", ""), "another graph is a changed one");
+    Check(!GraphChangedSinceRun("b2", "a1", "b2"), "the run's graph with the added node is unchanged");
+    Check(!GraphChangedSinceRun("a1", "a1", "b2"), "and so is the run's graph once the node is taken out again");
+    Check(GraphChangedSinceRun("c3", "a1", "b2"), "an edit after the node was added is a change");
+    Check(!GraphChangedSinceRun("b2", "", ""), "a run whose graph is unknown never counts as changed");
+
+    // Why the button is disabled, first reason first.
+    CrossValidationOutcome series = o;
+    series.time_series = true;
+    Check(AllRowsBlocker(series, true, "Training is running", true) ==
+              "A time series is cut in time order by its own split, and training on all rows marks the rows by the "
+              "shared split rule: train it with Train",
+          "a time series comes first: it never applies");
+    Check(AllRowsBlocker(o, true, "Training is running", true) == "The graph changed since this run: run again first",
+          "a changed graph comes next");
+    Check(AllRowsBlocker(o, false, "Training is running", true) == "Training is running", "then the launch's reason");
+    Check(AllRowsBlocker(o, false, "", true) == "It is fitting", "then a fit going");
+    Check(AllRowsBlocker(o, false, "", false).empty(), "otherwise enabled");
+}
+
 }  // namespace
 
 int main() {
@@ -529,8 +756,9 @@ int main() {
     CheckRegression();
     CheckProgressAndShares();
     CheckTimeToEvent();
+    CheckAllRows();
     std::cout << "cross-validation presentation: headline, range and single test, standing-out fold, learning curve, regression, "
                  "progress, shares, time to event with repeats, filter, chips, strata, too few events, best val loss, "
-                 "validation share, quoted csv, frozen columns, finished run, graph-bound results. OK\n";
+                 "validation share, quoted csv, frozen columns, finished run, graph-bound results, train on all rows. OK\n";
     return 0;
 }

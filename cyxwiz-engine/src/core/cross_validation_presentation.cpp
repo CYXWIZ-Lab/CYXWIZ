@@ -704,6 +704,14 @@ GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes, const std::vect
     return target;
 }
 
+std::vector<std::string> StrataChoices(const std::vector<std::string>& source, const std::vector<std::string>& prepared,
+                                       const std::vector<std::string>& not_strata) {
+    std::vector<std::string> choices;
+    for (const auto& column : prepared.empty() ? source : prepared)
+        if (std::find(not_strata.begin(), not_strata.end(), column) == not_strata.end()) choices.push_back(column);
+    return choices;
+}
+
 std::string FoldSettingsBlocker(const GraphTarget& target, const CrossValidationSettings& settings) {
     if (target.kind != CrossValidationTarget::TimeToEvent || !target.events || settings.folds < 1 || !settings.train_shares.empty())
         return "";
@@ -749,6 +757,176 @@ std::string NodeSettingsLine(const std::string& node_name, const CrossValidation
         }
     }
     return line + ", seed " + std::to_string(s.seed) + ". Edit them in the node.";
+}
+
+namespace {
+
+// "1,275 rows (781 events)".
+std::string RowsAndEvents(int64_t rows, int64_t events) {
+    return Count(static_cast<double>(rows)) + (rows == 1 ? " row (" : " rows (") + Count(static_cast<double>(events)) +
+           (events == 1 ? " event)" : " events)");
+}
+
+std::string Epochs(int n) { return std::to_string(n) + (n == 1 ? " epoch" : " epochs"); }
+
+// " (299 rows)" when the separate Test input's rows are known, else "".
+std::string TestInputRows(const CrossValidationOutcome& o) {
+    if (o.test_input_rows <= 0) return "";
+    return " (" + Count(static_cast<double>(o.test_input_rows)) + (o.test_input_rows == 1 ? " row)" : " rows)");
+}
+
+// The graph's test rows, as the card's paragraph names them before "stay
+// out": its own share left out of the folds, a separate Test input the folds
+// never read, or both; "" when it has none.
+std::string TestRowsSubject(const CrossValidationOutcome& o) {
+    const std::string share = Count(static_cast<double>(o.test_rows_left_out));
+    if (o.test_rows_left_out > 0 && o.test_input)
+        return "The graph's " + share + " test rows and its separate Test input" + TestInputRows(o);
+    if (o.test_rows_left_out > 0) return "The graph's " + share + " test rows";
+    if (o.test_input) return "The graph's test rows, its separate Test input" + TestInputRows(o) + ",";
+    return "";
+}
+
+}  // namespace
+
+AllRowsEpochs AllRowsEpochsOf(const CrossValidationOutcome& outcome) {
+    AllRowsEpochs e;
+    std::vector<int> best;
+    for (const auto& run : outcome.runs)
+        if (run.best_epoch > 0) best.push_back(run.best_epoch);
+    if (outcome.validation_part && !best.empty()) {
+        e.measured = true;
+        e.epochs = Median(best);
+        e.low = *std::min_element(best.begin(), best.end());
+        e.high = *std::max_element(best.begin(), best.end());
+        e.runs = static_cast<int>(best.size());
+    } else {
+        e.epochs = std::max(1, outcome.graph_epochs);
+    }
+    return e;
+}
+
+AllRowsCard BuildAllRowsCard(const CrossValidationOutcome& o) {
+    AllRowsCard card;
+    card.fitted = o.fitted;
+    const bool time_to_event = o.kind == CrossValidationTarget::TimeToEvent;
+    // "1,275 rows these folds used (781 events)", as the mockup says it.
+    const std::string pool = Count(static_cast<double>(o.rows)) + (o.rows == 1 ? " row" : " rows") +
+                             " these folds used" +
+                             (time_to_event ? " (" + Count(static_cast<double>(o.events)) +
+                                                  (o.events == 1 ? " event)" : " events)")
+                                            : std::string());
+    const std::string share = Count(static_cast<double>(o.test_rows_left_out));
+    const std::string input = "the Test input" + (o.test_input_rows > 0
+                                                      ? " (" + Count(static_cast<double>(o.test_input_rows)) + ")"
+                                                      : std::string());
+    std::string kept_out = "no test rows";
+    if (o.test_rows_left_out > 0 && o.test_input) kept_out = "test rows " + share + " and " + input + " kept out";
+    else if (o.test_rows_left_out > 0) kept_out = "test rows " + share + " kept out";
+    else if (o.test_input) kept_out = "test rows from " + input + " kept out";
+    card.rows = Count(static_cast<double>(o.rows)) + " \xC2\xB7 no validation part \xC2\xB7 " + kept_out;
+    const std::string subject = TestRowsSubject(o);
+    card.rows_key = "Rows";
+    card.cancel = "Cancel";
+    card.close = "Close";
+    card.unavailable = "Not available.";
+    if (o.fitted) {
+        // Nothing trains: the Cox Model is fitted once, through the data steps.
+        card.button = "Fit on all rows...";
+        card.button_hint = "Fit the graph's Cox Model once on the rows these folds used, and score the graph's test rows "
+                           "by its C-index. Nothing is kept.";
+        card.title = "Fit on all rows";
+        card.paragraph = "Fits the graph's Cox Model once on the " + pool + ", through the graph's data steps. " +
+                         (subject.empty() ? std::string("The graph has no test rows, so there is no C-index to score.")
+                                          : subject + " stay out of the fit and are scored by its C-index.");
+        card.warning = "Nothing is kept: the trained model in use, the project's prepared data and the Cox Model's model "
+                       "file stay as they are.";
+        card.action = "Fit";
+        card.action_hint = "Run the graph's data steps once with these rows as the training rows";
+        card.busy = "Fitting on all rows...";
+        return card;
+    }
+    card.button = "Train on all rows...";
+    card.button_hint = "Train the graph once on the rows these folds used, with no validation part, keeping the graph's "
+                       "test rows for Test.";
+    card.title = "Train on all rows";
+    card.paragraph = "Trains the graph once on the " + pool + ", with fresh weights and no validation part. " +
+                     (subject.empty() ? std::string("The graph has no test rows among them, so Test can score the "
+                                                    "result only on a separate Test input.")
+                                      : subject + " stay out, so Test can still score the result.");
+    const AllRowsEpochs e = AllRowsEpochsOf(o);
+    card.epochs = e.epochs;
+    const std::string graph_says = "the graph says " + std::to_string(std::max(1, o.graph_epochs));
+    if (e.measured) {
+        card.epochs_note = (e.runs == 1 ? std::string("best epoch of the one run (") + std::to_string(e.low) + ")"
+                                        : "median best epoch of the " + std::to_string(e.runs) + " runs (" +
+                                              std::to_string(e.low) + " .. " + std::to_string(e.high) + ")") +
+                           "; " + graph_says;
+    } else {
+        card.epochs_note = o.validation_part ? "no best epoch was measured; " + graph_says
+                                             : std::string("no best epoch was measured (validation part off)");
+    }
+    card.settings = "from the graph (batch " + std::to_string(o.batch_size) + ", " + o.optimizer + ", selected device)";
+    card.warning = "It runs as Train does: the model it makes replaces the trained model in use, and the Training "
+                   "Dashboard shows the run.";
+    card.action = "Train";
+    card.action_hint = "Train the graph with these epochs through Train";
+    card.epochs_key = "Epochs";
+    card.settings_key = "Batch, optimiser, device";
+    card.epochs_hint = "Epochs of the one training on all rows; it starts at the median best epoch of the folds, or the "
+                       "graph's epochs without a validation part";
+    card.busy = "Starting the training...";
+    card.open_dashboard = "Open Training Dashboard";
+    return card;
+}
+
+std::string AllRowsStartedLine(const CrossValidationOutcome& o, int64_t train_rows, int64_t test_rows, int epochs) {
+    std::string line = "Training on all rows started: " + Count(static_cast<double>(train_rows)) +
+                       (train_rows == 1 ? " row, " : " rows, ") + Epochs(epochs) + ". Watch it in the Training Dashboard";
+    if (test_rows > 0)
+        line += "; Test scores it on the " + Count(static_cast<double>(test_rows)) +
+                (test_rows == 1 ? " test row when it ends" : " test rows when it ends");
+    else if (o.test_input)
+        line += "; Test scores it on the separate Test input when it ends";
+    return line + ".";
+}
+
+AllRowsFitLine AllRowsFittedLine(const AllRowsFit& fit) {
+    AllRowsFitLine out;
+    if (fit.cancelled) {
+        out.text = "Fit on all rows cancelled.";
+        return out;
+    }
+    if (!fit.ok) {
+        out.failed = true;
+        out.text = "Could not fit on all rows: " + fit.error;
+        return out;
+    }
+    out.text = "Fitted on all rows: " + RowsAndEvents(fit.rows, fit.events) + ". ";
+    if (fit.test_rows == 0) {
+        out.text += "The graph has no test rows to score.";
+    } else {
+        out.text += "C-index on the " + Count(static_cast<double>(fit.test_rows)) +
+                    (fit.test_rows == 1 ? " test row (" : " test rows (") + Count(static_cast<double>(fit.test_events)) +
+                    (fit.test_events == 1 ? " event): " : " events): ") +
+                    (fit.test_c_index ? fit.test_c_index_text : std::string("no comparable pairs")) + ".";
+    }
+    if (!fit.note.empty()) out.text += " " + Capitalised(fit.note) + ".";
+    return out;
+}
+
+bool GraphChangedSinceRun(const std::string& now, const std::string& run, const std::string& run_with_node) {
+    if (run.empty() || now == run) return false;
+    return run_with_node.empty() || now != run_with_node;
+}
+
+std::string AllRowsBlocker(const CrossValidationOutcome& outcome, bool graph_changed, const std::string& launch_blocker,
+                           bool fitting) {
+    if (outcome.time_series) return Capitalised(kAllRowsTimeSeriesRefusal);
+    if (graph_changed) return "The graph changed since this run: run again first";
+    if (!launch_blocker.empty()) return launch_blocker;
+    if (fitting) return "It is fitting";
+    return "";
 }
 
 }  // namespace cyxwiz::folds_view

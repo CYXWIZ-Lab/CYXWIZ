@@ -7,6 +7,7 @@
 #include "graph_node_factory.h"
 #include "graph_topology_utils.h"
 #include "noise_removal.h"
+#include "parameter_visibility.h"
 #include "prepared_audio_set.h"
 #include "rl_graph_compile.h"
 #include "rl_graph_presentation.h"
@@ -57,7 +58,12 @@ std::string HumanizeParameterName(const std::string& name) {
     return label.empty() ? name : label;
 }
 
-std::string ParameterLabel(const ParameterDefinition& param) {
+// The label under the node's current values (parameter_visibility.h: Gradient
+// Boosting's target column is the Time column when it learns a time to event),
+// else the registry's, else the parameter's name as words.
+std::string ParameterLabel(const gui::MLNode& node, const ParameterDefinition& param) {
+    std::string label = ParameterLabelFor(node.type, param.name, node.parameters);
+    if (!label.empty()) return label;
     return param.display_name.empty() ? HumanizeParameterName(param.name) : param.display_name;
 }
 
@@ -463,7 +469,7 @@ View Build(const Inputs& in) {
             row.param = &param;
             row.key = param.name;
             const std::string group_name = param.advanced ? "Advanced settings" : param.group;
-            row.full_label = ParameterLabel(param);
+            row.full_label = ParameterLabel(node, param);
             row.label = ShortLabel(row.full_label, group_name);
             const auto it = node.parameters.find(param.name);
             row.stored = it != node.parameters.end() && !it->second.empty();

@@ -97,9 +97,10 @@
    "generator_sha256": "34fb89631185383288815f267966740c0b379107fa00b53caf0ebc54041b3f5a"
   },
   "classic_ml_sklearn.json": {
-   "fixture_sha256": "ac6617c71b33117c0d8e7fcfdd176cab9d158951400f5fba32c3379991d99cbf",
+   "fixture_sha256": "a8cfec8082d113b5552636303f8683f45ff292af435decc9865fe9c8bdacb54a",
    "generator": "reference/generate_classic_ml_fixtures.py",
-   "generator_sha256": "27fdaec76893b5fc77c0d400663355b264cb43d506c88cb574ce80165e2cd317"
+   "generator_sha256": "000085969e68a777f4ee73a7795fe6463ac5037bd153348de51420e8fdb0fd1f",
+   "note": "the 20 classic model cases are kept as first generated; the boosted_numbers section was added with scikit-learn 1.8.0, numpy 2.5.5, scipy 1.18.1, where regenerating the old cases moves one probability of one logistic case by 1e-16 (not taken)"
   },
   "classification_metrics_sklearn_pytorch.json": {
    "fixture_sha256": "952fdb7348b14f820bd0aa8669ce49900f1184754b74df1ab6273944e6978ea0",
@@ -115,6 +116,12 @@
    "fixture_sha256": "4523869e5fd9f40a8c0e6da0db292292b9313aa443f68aac110281c4d6364b64",
    "generator": "reference/generate_cnn_graph_fixtures.py",
    "generator_sha256": "2ff2e3cf6053f9dccff253b934956bf4ae42397dd54612b4f39b219940d19f43"
+  },
+  "combine_predictions_pandas.json": {
+   "fixture_sha256": "9fdf3d90ef21afb7f72efb6d418a91c54af6e56dc1f0a30cfef0c533d9f3baf9",
+   "generator": "reference/generate_combine_predictions_fixtures.py",
+   "generator_sha256": "aad1cde5abcd9ac04aaaeb32d913609929e8c1b74c49e11296cf0506a52ae3f9",
+   "note": "pandas rank(pct=True), inside groups with groupby, and weighted means on 200 rows with ties, missing values and rows without a group; read by test_combine_predictions"
   },
   "conv1d_graph_pytorch.json": {
    "fixture_sha256": "7d9b1a2ee5aa5c1fc73fae98954af7a60244a32054f3f0809d5f411b1e7cd79b",
@@ -137,10 +144,10 @@
    "generator_sha256": "2e8fe0a49e7881f8ed73924c1cfa8bc5f98f218d8408dec311d1930a4da04d07"
   },
   "cross_validation_cox_model.json": {
-   "fixture_sha256": "669cb82c5bca1f596d18b2ae5baf2ffe0f1c266676de3525ca4a530ee2ad7bc4",
+   "fixture_sha256": "2b1ea5c63155ea9a846c030a7cab08b02cf4aa29aefd637d4eee759f6f7bad11",
    "generator": "reference/generate_cross_validation_cox_model_fixtures.py",
-   "generator_sha256": "0745ca046162a83f26682df696ec7d549dc7fcc3308835343457d13b76c892df",
-   "note": "reads the rows and repeat 1's folds from cross_validation_time_to_event.json (re-run this generator when that fixture changes); lifelines CoxPHFitter per fold (penalizer 0 and 0.1, Efron) on float32-rounded features, held-out concordance_index plain and per variant; one fold with a column left out. test_cross_validation_cox_model: each fold's C-index within 1e-6, coefficients within 1e-6 + 1e-6 |reference|. lifelines_k_fold is a sanity figure only (its own folds), not compared."
+   "generator_sha256": "65db413b7ef853490a14bde06a55c328d62f9d84f02cac7b224d3e56e69e8308",
+   "note": "reads the rows and repeat 1's folds from cross_validation_time_to_event.json (re-run this generator when that fixture changes); lifelines CoxPHFitter per fold (penalizer 0 and 0.1, Efron) on float32-rounded features, held-out concordance_index plain and per variant; one fold with a column left out. test_cross_validation_cox_model: each fold's C-index within 1e-6, coefficients within 1e-6 + 1e-6 |reference|. all_rows: one fit on every row outside repeat 1's fold 5 (penalizer 0.1), that fold scored as the test rows; test_cross_validation_all_rows: the fit on all rows' coefficients within 1e-6 + 1e-6 |reference|, the test rows' C-index (plain and per variant) within 1e-6, counts exact. lifelines_k_fold is a sanity figure only (its own folds), not compared."
   },
   "cross_validation_pytorch.json": {
    "fixture_sha256": "41f5abc4fd2e8733006ec0e3b216215bbf633d6828c4ea260a7c696d7be4a917",
@@ -230,6 +237,12 @@
    "fixture_sha256": "562ff506cf3931543938576234e86f177ea6478ee93ef4648ede02245df40023",
    "generator": "reference/generate_glove_fixtures.py",
    "generator_sha256": "4a410dfdb49bb2d9e5742378fc23d4b05ac7b3ffa57d354727557048822194c6"
+  },
+  "gradient_boosting_time_to_event.json": {
+   "fixture_sha256": "931fe486ed59d52d7ebb071698ed6bfd78a07c2054f44746f7fea0b173e4b75c",
+   "generator": "reference/generate_gradient_boosting_time_to_event_fixtures.py",
+   "generator_sha256": "15777d7748d352e3cb20257588f399afe39bab4e602e9d7b86f81111586dbf72",
+   "note": "per-row Breslow g and h by torch autograd (7 cases, with and without ties); xgboost survival:cox margins on a tie-free table of 300 rows (5 settings); helpers from generate_time_to_event_fixtures.py; read by test_gradient_boosting_time_to_event"
   },
   "gradient_clipping_pytorch.json": {
    "fixture_sha256": "61a5be5218cf2be1c0039a80ee20d5e86c4eb27d4dbd25368e36155ee81f601b",
@@ -561,9 +574,9 @@
    "generator_sha256": "079aee832c7fb114f96a2ca42c8398821eff198a2322d694b639aaab8b672e0e"
   },
   "time_to_event_pytorch_lifelines.json": {
-   "fixture_sha256": "a465deaf50e2d2ac3790c78367b10f1356d8849851d282ddcb9a41686911f10d",
+   "fixture_sha256": "48602a21807346902674b44f4a3d64314788f57603a751df0b8a50e3d1207356",
    "generator": "reference/generate_time_to_event_fixtures.py",
-   "generator_sha256": "bed1372c44f70ea83d9aa74a0944c96659069a5a854b030af7756859059fc83b"
+   "generator_sha256": "2b7ebdc1b0a386bf1a77e34fa5f748d5f445f8c07f9d2a274680c07e6da24686"
   },
   "tiny_tts_pitch_pytorch.json": {
    "fixture_sha256": "53240d9ee36124a992f1c4b4c5d8497cea45551202c64ae223116cd2fcd8c27e",
