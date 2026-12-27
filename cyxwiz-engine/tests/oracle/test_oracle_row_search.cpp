@@ -155,7 +155,7 @@ void CheckPairs(const json& c) {
     const std::vector<size_t> found[2] = {c.at("dot").at("found").get<std::vector<size_t>>(),
                                           c.at("pairs").at("back").get<std::vector<size_t>>()};
     const std::vector<double> chance = c.at("pairs").at("chance").get<std::vector<double>>();
-    const auto near = [](double actual, double wanted) { return std::fabs(actual - wanted) <= 1e-12; };
+    const auto equal_to = [](double actual, double wanted) { return std::fabs(actual - wanted) <= 1e-12; };
     // Seven at a time leaves a short last batch in every case of more rows.
     for (const size_t size : {rows, size_t{7}, size_t{1}}) {
         const std::string at = name + ", batches of " + std::to_string(size);
@@ -188,12 +188,12 @@ void CheckPairs(const json& c) {
             }
         }
         const auto* guess = value.Figure("chance");
-        Expect(value.value && near(*value.value, sum), at + ": the mean of the six");
-        Expect(guess && near(guess->value, luck), at + ": chance " + (guess ? std::to_string(guess->value) : "missing") +
+        Expect(value.value && equal_to(*value.value, sum), at + ": the mean of the six");
+        Expect(guess && equal_to(guess->value, luck), at + ": chance " + (guess ? std::to_string(guess->value) : "missing") +
                                                       ", the reference " + std::to_string(luck));
         const std::string kind = c.at("name");
         if (kind.rfind("constant", 0) == 0)
-            Expect(value.value && guess && near(*value.value, guess->value), at + ": the same numbers in every row score chance");
+            Expect(value.value && guess && equal_to(*value.value, guess->value), at + ": the same numbers in every row score chance");
         const bool has_nan = nan_a >= 0 || nan_b >= 0;
         Expect((value.note.find("NaN") != std::string::npos) == has_nan, at + ": a NaN is said, and only then");
         Expect((value.note.find("is always 100 %") != std::string::npos) == (rows <= 10), at + ": so are too few rows");
