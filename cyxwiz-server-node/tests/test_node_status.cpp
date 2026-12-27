@@ -36,6 +36,14 @@ TEST_CASE("A node that works is online and free", "[node_status]") {
     CHECK(status.since == kNow - 60);
 }
 
+TEST_CASE("A node is free since its last job, not since it went online", "[node_status]") {
+    auto facts = Working();
+    facts.not_free_until = kNow - 5;
+    CHECK(StatusOf(facts, kNow).since == kNow - 5);
+    facts.not_free_until = kNow - 600;  // before the server answered again
+    CHECK(StatusOf(facts, kNow).since == kNow - 60);
+}
+
 TEST_CASE("A server that does not answer is said, with its name and the time", "[node_status]") {
     auto facts = Working();
     facts.link = {Link::NotAnswering, "Deadline Exceeded", kNow - 60};

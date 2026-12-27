@@ -39,6 +39,7 @@ struct NodeFacts {
     bool checking = false;        // its devices, on its owner's word
     std::string check_step;       // what the check does now
     bool on_battery = false;      // this computer, and so it may go to sleep
+    std::int64_t not_free_until = 0;  // the last moment it was known to be in use, paused or offline; 0: never
 };
 
 enum class NodeState {

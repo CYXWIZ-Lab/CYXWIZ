@@ -1,5 +1,6 @@
 #include "core/node_status.h"
 
+#include <algorithm>
 #include <ctime>
 
 namespace cyxwiz::servernode::core {
@@ -180,6 +181,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         case Link::Connected:
             status.state = NodeState::Online;
             status.title = "Online and free";
+            status.since = std::max(link.since, facts.not_free_until);  // free since its last job, not since it went online
             status.text = "Ready for the next job. People with a CyxWiz account can reserve this machine; the node takes "
                           "their job by itself.";
             if (facts.on_battery) status.next_step = kPlugIn;

@@ -135,7 +135,11 @@ core::NodeStatus DaemonServiceImpl::Status() const {
         facts.checking = check.running;
         facts.check_step = check.now;
     }
-    return core::StatusOf(facts, static_cast<std::int64_t>(std::time(nullptr)));
+    facts.not_free_until = not_free_until_;
+    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    auto status = core::StatusOf(facts, now);
+    if (status.state != core::NodeState::Online) not_free_until_ = now;
+    return status;
 }
 
 grpc::Status DaemonServiceImpl::GetStatus(
