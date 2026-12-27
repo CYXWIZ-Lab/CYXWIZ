@@ -303,11 +303,11 @@ nlohmann::json RuntimeMetricRow(const TrainingConfiguration& config) {
         return row;
     }
     if (UsesPairTargets(config)) {
-        row["metrics"] = nlohmann::json::array({"loss"});
+        row["metrics"] = nlohmann::json::array({"mean_recall"});
         row["decision_rule"] = "each row should score highest with its own partner among the rows of its batch";
         row["why_misleading"][1] =
-            "The loss grows with the batch size: a model that guesses has ln(batch size) in the Softmax form, so losses "
-            "of two batch sizes do not compare.";
+            "The mean recall is a search over the whole validation pass, and says little without its number of rows; the "
+            "loss is over the batch and grows with its size, so losses of two batch sizes do not compare.";
         return row;
     }
     if (UsesContinuousTargetMetrics(config)) {

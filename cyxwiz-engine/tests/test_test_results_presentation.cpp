@@ -182,6 +182,24 @@ void CheckEvaluationTables() {
     Check(tables.confusion->num_rows() == 0 && tables.per_class->num_rows() == 0, "regression: no class tables");
     Check(text(tables.worst_rows, "dataset_row", 0) == "10" && Contains(text(tables.worst_rows, "error", 0), "3"),
           "regression worst rows: the largest error first");
+
+    // A run judged by its own measure: no accuracy of 0, and the names of the
+    // exported files.
+    TestingMetrics own;
+    own.is_complete = true;
+    own.total_samples = 3;
+    own.test_loss = 1.5f;
+    RunMeasure measure;
+    measure.key = "gain";
+    measure.name = "Gain";
+    own.measure = std::make_shared<const RunMeasure>(measure);
+    own.test_measure.value = 8.25;
+    own.test_measure.figures = {{"before", 4.5, "Before the model", "4.5", ""}, {"clips", 3.0, "", "", ""}};
+    Check(BuildTestEvaluationTables(own, 20, tables, error), "a measure's tables: " + error);
+    Check(tables.metrics->num_rows() == 4 && text(tables.metrics, "metric", 0) == "gain" &&
+              Contains(text(tables.metrics, "value", 0), "8.25") && text(tables.metrics, "metric", 1) == "gain_before" &&
+              text(tables.metrics, "metric", 2) == "loss" && text(tables.metrics, "metric", 3) == "rows",
+          "a run's own measure and its named figures, and no accuracy");
 }
 
 // A regression run's kept rows: bias and the largest errors (TOFIX157).

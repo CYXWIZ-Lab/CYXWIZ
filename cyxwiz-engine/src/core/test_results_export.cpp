@@ -21,7 +21,6 @@ std::string Objective(const TestingMetrics& m) {
     if (m.causal_lm_mode) return "causal_lm";
     if (m.regression_mode) return "regression";
     if (MeasuredInsteadOfAccuracy(m.measure)) return m.measure->task;
-    if (m.matching_pairs_mode) return "matching_pairs";
     return m.metric_learning_mode ? "metric_learning" : "classification";
 }
 
@@ -121,8 +120,8 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
     if (m.causal_lm_mode) {
         out << "Valid target tokens," << m.total_target_values << "\n";
         out << "Token accuracy," << m.test_accuracy << "\n";
-    } else if (MeasuredInsteadOfAccuracy(m.measure) || m.matching_pairs_mode) {
-        // The measure's lines or the loss alone: no accuracy, MAE or RMSE.
+    } else if (MeasuredInsteadOfAccuracy(m.measure)) {
+        // The measure's lines: no accuracy, MAE or RMSE.
     } else if (m.regression_mode) {
         out << "Target values," << m.total_target_values << "\n";
         out << "MAE," << m.test_mae << "\n";
@@ -339,7 +338,7 @@ std::string ClassLabel(const TestingMetrics& m, int index) {
 std::vector<RowPrediction> RowPredictionChoices(const TestingMetrics& m) {
     if (m.causal_lm_mode || m.metric_learning_mode) return {};
     if (m.time_to_event_mode || m.regression_mode) return {RowPrediction::Value};
-    if (!m.Classifies()) return {};  // its measure or its loss alone
+    if (!m.Classifies()) return {};  // its measure
     return {RowPrediction::Class, RowPrediction::Probability};
 }
 

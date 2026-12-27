@@ -114,7 +114,7 @@ RunMeasure EqualErrorRateMeasure(const TrainingConfiguration& config);
 std::optional<RunMeasure> RunMeasureByKey(std::string_view key);
 
 // The run's measure; null when it has none (its loss, with accuracy or MAE
-// and RMSE; a Matching Pairs Loss has its loss alone). Shared: a run's live state is copied each batch and each frame.
+// and RMSE). Shared: a run's live state is copied each batch and each frame.
 std::shared_ptr<const RunMeasure> RunMeasureOf(const TrainingConfiguration& config);
 // The run shows its measure and no accuracy, MAE or RMSE.
 inline bool MeasuredInsteadOfAccuracy(const std::shared_ptr<const RunMeasure>& measure) {
@@ -124,16 +124,12 @@ inline bool MeasuredInsteadOfAccuracy(const std::shared_ptr<const RunMeasure>& m
 inline bool MeasuresHeldOutClasses(const std::shared_ptr<const RunMeasure>& measure) {
     return measure && measure->held_out_classes;
 }
-// The Train rows show the measure and no accuracy, MAE or RMSE.
+// The Train rows show their loss, with the measure where they have a value of it
+// (has_train_value), and no accuracy, MAE or RMSE.
 inline bool TrainMeasuredOnly(const std::shared_ptr<const RunMeasure>& measure) {
     return MeasuredInsteadOfAccuracy(measure) && !MeasuresHeldOutClasses(measure);
 }
 
-// The Train rows have no accuracy, MAE or RMSE: the run shows its loss, with
-// its own measure (TrainMeasuredOnly) or alone (a Matching Pairs Loss: the
-// model gives two rows per sample to compare, no answer that is right or
-// near).
-bool LossOrMeasureOnly(const TrainingConfiguration& config);
 // The run's answers are counted as right or wrong.
 bool HasAccuracy(const TrainingConfiguration& config);
 

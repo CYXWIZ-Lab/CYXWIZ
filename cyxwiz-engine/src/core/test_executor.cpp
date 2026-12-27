@@ -211,7 +211,7 @@ bool TestExecutor::Initialize(int /*batch_size*/) {
 
     // Classification-only detail structures. Continuous targets use
     // MAE/RMSE across every output value instead of class decisions.
-    if (regression_mode || UsesPairTargets(config_) || MeasuredInsteadOfAccuracy(RunMeasureOf(config_)) ||
+    if (regression_mode || MeasuredInsteadOfAccuracy(RunMeasureOf(config_)) ||
         config_.sequence_batch.create_causal_lm_targets) {
         return true;
     }
@@ -379,23 +379,21 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
 
     // Setup metrics
     // A time-to-event model is scored by its C-index, a noise removal model by
-    // its SI-SDR gain and a model tested on classes it has no output for by its
-    // equal error rate, never by its class outputs. A model that compares
-    // pairs gives its loss alone.
+    // its SI-SDR gain, a model tested on classes it has no output for by its
+    // equal error rate and a model that compares pairs by its mean recall, never
+    // by its class outputs.
     const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config_);
     const bool time_to_event = UsesTimeToEventTargets(config_);
     const bool regression_mode = UsesContinuousTargetMetrics(config_);
-    const bool matching_pairs = UsesPairTargets(config_);
-    const bool value_mode = regression_mode || matching_pairs || MeasuredInsteadOfAccuracy(measure);
+    const bool value_mode = regression_mode || MeasuredInsteadOfAccuracy(measure);
     const std::string& source_dataset = role.source_dataset;
     const std::vector<size_t> kept_shape = UsesSpatialSequentialInput(config_) ? config_.input_shape : std::vector<size_t>{};
     const bool classifier_decision = !config_.decision.Empty() && !value_mode && config_.metric_sampling == MetricSampling::None;
     const std::string applied = classifier_decision ? DescribeModelDecision(config_.decision, {}) : std::string();
     const bool calibrated = classifier_decision && config_.decision.calibration != ModelDecision::Calibration::None;
-    UpdateMetrics([regression_mode, time_to_event, matching_pairs, &measure, &source_dataset, &kept_shape, &applied,
+    UpdateMetrics([regression_mode, time_to_event, &measure, &source_dataset, &kept_shape, &applied,
                    calibrated](TestingMetrics& m) {
         m.time_to_event_mode = time_to_event;
-        m.matching_pairs_mode = matching_pairs;
         m.measure = measure;
         m.test_measure = {};
         m.current_batch = 0;
@@ -637,7 +635,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     if (std::isfinite(final_metrics.test_loss)) spdlog::info("  Loss: {:.4f}", final_metrics.test_loss);
     if (final_metrics.measure)
         spdlog::info("  {}: {}", final_metrics.measure->name, MeasureTestWords(*final_metrics.measure, final_metrics.test_measure));
-    if (MeasuredInsteadOfAccuracy(final_metrics.measure) || final_metrics.matching_pairs_mode) {
+    if (MeasuredInsteadOfAccuracy(final_metrics.measure)) {
         // No accuracy, MAE or RMSE.
     } else if (final_metrics.regression_mode) {
         spdlog::info("  MAE: {:.4f}", final_metrics.test_mae);

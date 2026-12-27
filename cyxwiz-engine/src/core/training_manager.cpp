@@ -1127,7 +1127,7 @@ void TrainingManager::TrainingThreadFunc(
         const auto epochs_done = ResumedEpochs(restored);
         const bool regression = UsesRegressionMetrics(exec->GetConfig());
         const std::shared_ptr<const RunMeasure> measure = run.measure;
-        const bool loss_or_measure_only = LossOrMeasureOnly(exec->GetConfig());
+        const bool measured_only = TrainMeasuredOnly(measure);
         {
             std::lock_guard<std::mutex> lock(metrics_mutex_);
             // One value an epoch, NaN where the pass had nothing to measure.
@@ -1135,7 +1135,7 @@ void TrainingManager::TrainingThreadFunc(
             cached_metrics_.val_measure_history = run.val_measure_history;
             for (const auto& e : epochs_done) {
                 cached_metrics_.loss_history.push_back(static_cast<float>(e.train_loss));
-                if (loss_or_measure_only) {
+                if (measured_only) {
                     // No accuracy, MAE or RMSE.
                 } else if (regression) {
                     cached_metrics_.mae_history.push_back(static_cast<float>(e.train_mae));
@@ -1153,7 +1153,7 @@ void TrainingManager::TrainingThreadFunc(
                 panel->AddEpochLossParts(e.epoch, e.train_losses, e.val_losses);
                 if (measure && e.train_measure) panel->AddMeasurePoint(*measure, false, e.epoch, *e.train_measure);
                 if (measure && e.val_measure) panel->AddMeasurePoint(*measure, true, e.epoch, *e.val_measure);
-                if (loss_or_measure_only) {
+                if (measured_only) {
                     // No accuracy, MAE or RMSE.
                 } else if (regression) {
                     panel->AddCustomMetric("Train MAE", e.epoch, e.train_mae);
@@ -1198,10 +1198,10 @@ void TrainingManager::TrainingThreadFunc(
         // measure, without a loss.
         const bool measure_validated = validated || (objective_metrics.last_validated_epoch == epoch &&
                                                      MeasuresHeldOutClasses(objective_metrics.measure));
-        // The run's own measure (run_measure.h), and whether the run has no
-        // accuracy, MAE and RMSE: the measure in their place, or its loss alone.
+        // The run's own measure (run_measure.h), and whether it stands in
+        // place of accuracy, MAE and RMSE.
         const std::shared_ptr<const RunMeasure> measure = objective_metrics.measure;
-        const bool loss_or_measure_only = exec && LossOrMeasureOnly(exec->GetConfig());
+        const bool measured_only = TrainMeasuredOnly(measure);
         // The run judges this epoch after this callback, by the same rule: the
         // best shown is not one epoch behind.
         if (measure && measure->judges_run && measure_validated &&
@@ -1227,7 +1227,7 @@ void TrainingManager::TrainingThreadFunc(
                 cached_metrics_.best_val_measure = objective_metrics.best_val_measure;
                 cached_metrics_.best_measure_epoch = objective_metrics.best_measure_epoch;
             }
-            if (loss_or_measure_only) {
+            if (measured_only) {
                 // No accuracy, MAE or RMSE.
             } else if (regression_mode) {
                 cached_metrics_.train_mae = objective_metrics.train_mae;
@@ -1248,7 +1248,7 @@ void TrainingManager::TrainingThreadFunc(
                 cached_metrics_.has_validation_metrics = true;
             }
             if (val_acc >= 0.0f) {
-                if (loss_or_measure_only) {
+                if (measured_only) {
                     // No accuracy, MAE or RMSE.
                 } else if (regression_mode) {
                     cached_metrics_.val_mae = objective_metrics.val_mae;
@@ -1305,7 +1305,7 @@ void TrainingManager::TrainingThreadFunc(
             // Each loss of several (TOFIX251 251.15), its validation when the epoch validated.
             panel->AddEpochLossParts(epoch, objective_metrics.train_loss_parts,
                                      validated ? objective_metrics.val_loss_parts : std::vector<float>{});
-            if (loss_or_measure_only) {
+            if (measured_only) {
                 panel->ShowAccuracyPlot(false);
             } else if (regression_mode) {
                 panel->ShowAccuracyPlot(false);
@@ -1423,7 +1423,7 @@ void TrainingManager::TrainingThreadFunc(
         // The measure beside accuracy or MAE and RMSE (nothing without one).
         const std::string beside =
             (objective_metrics.angular_margin.empty() ? std::string() : ", margin=" + objective_metrics.angular_margin) +
-            (measure && !loss_or_measure_only
+            (measure && !measured_only
                  ? MeasureLogWords(*measure, &objective_metrics.train_measure,
                                    measure_validated ? &objective_metrics.val_measure : nullptr)
                  : std::string());
@@ -1431,9 +1431,7 @@ void TrainingManager::TrainingThreadFunc(
             const bool nothing = !measure_validated || !objective_metrics.val_measure.value;
             spdlog::info("Epoch {}: loss={:.4f}, acc={:.2f}%{}{} ({:.1f}s)", epoch, train_loss, train_acc * 100, beside,
                          nothing ? ", val_" + measure->key + "=" + measure->none_log : std::string(), epoch_time);
-        } else if (loss_or_measure_only && !measure) {
-            spdlog::info("Epoch {}: loss={:.4f}, val_loss={} ({:.1f}s)", epoch, train_loss, val_loss_text, epoch_time);
-        } else if (loss_or_measure_only) {
+        } else if (measured_only) {
             spdlog::info("Epoch {}: loss={:.4f}{}, val_loss={}, val_{}={} ({:.1f}s)", epoch, train_loss,
                          measure->has_train_value
                              ? ", " + measure->key + "=" + MeasureLogText(*measure, objective_metrics.train_measure)

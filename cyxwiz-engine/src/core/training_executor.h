@@ -277,7 +277,7 @@ inline bool EpochValidated(float val_loss) { return !std::isnan(val_loss); }
 // count none, so no record of a run that ends early holds one.
 inline TrainingMetrics StartMetrics(const TrainingConfiguration& config) {
     TrainingMetrics m;
-    if (LossOrMeasureOnly(config))
+    if (TrainMeasuredOnly(RunMeasureOf(config)))
         m.train_accuracy = m.report_accuracy = m.val_accuracy = m.test_accuracy = kNoAccuracy;
     return m;
 }

@@ -7,7 +7,10 @@
 //
 //   Metrics      metric, value      accuracy, macro precision / recall / F1,
 //                                   weighted F1, AUC, loss, rows (a classifier);
-//                                   MAE, RMSE, bias, loss, rows (regression)
+//                                   MAE, RMSE, bias, loss, rows (regression);
+//                                   the run's own measure under its key, and its
+//                                   named figures under <key>_<figure>, as the
+//                                   exported files name them
 //   Confusion    true, predicted, count   (a classifier; empty for regression)
 //   Per class    class, rows, precision, recall, f1   (a classifier)
 //   Worst rows   dataset_row, true, predicted, confidence   the most confident

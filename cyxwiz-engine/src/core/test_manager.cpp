@@ -11,7 +11,6 @@ std::string TestingTaskMetricSummary(const TestingMetrics& metrics) {
         metrics.measure ? " - " + metrics.measure->name + ": " + MeasureTestWords(*metrics.measure, metrics.test_measure)
                         : std::string();
     if (MeasuredInsteadOfAccuracy(metrics.measure)) return measured;
-    if (metrics.matching_pairs_mode) return " - Loss: " + std::to_string(metrics.test_loss);
     if (metrics.regression_mode) {
         return " - MAE: " + std::to_string(metrics.test_mae) +
                " - RMSE: " + std::to_string(metrics.test_rmse) + measured;
@@ -256,8 +255,6 @@ void TestManager::TestingThreadFunc(
                          MeasureTestWords(*final_metrics.measure, final_metrics.test_measure));
         if (MeasuredInsteadOfAccuracy(final_metrics.measure)) {
             // No accuracy, MAE or RMSE.
-        } else if (final_metrics.matching_pairs_mode) {
-            spdlog::info("TestManager: Testing completed! Loss: {:.4f}", final_metrics.test_loss);
         } else if (final_metrics.regression_mode) {
             spdlog::info(
                 "TestManager: Regression testing completed! "

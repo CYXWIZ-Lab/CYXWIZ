@@ -944,9 +944,8 @@ void TrainingExecutor::Train(
     const bool preference = config_.loss_type == gui::NodeType::PreferencePairLoss;
     // The run's own measure (run_measure.h); null: none.
     const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config_);
-    // The run shows no accuracy, MAE or RMSE: its measure instead, or its loss
-    // alone.
-    const bool loss_or_measure_only = LossOrMeasureOnly(config_);
+    // The run shows its measure and no accuracy, MAE or RMSE.
+    const bool measured_only = TrainMeasuredOnly(measure);
     UpdateMetrics([epochs, initial_learning_rate, preference, &measure](TrainingMetrics& m) {
         m.total_epochs = epochs;
         m.current_epoch = 0;
@@ -2162,7 +2161,7 @@ void TrainingExecutor::Train(
             m.samples_per_second = samples_per_sec;
             m.loss_history.push_back(m.train_loss);
             if (measure) m.measure_history.push_back(measured(m.train_measure));
-            if (loss_or_measure_only) {
+            if (measured_only) {
                 // No accuracy, MAE or RMSE.
             } else if (regression_metrics) {
                 m.mae_history.push_back(m.train_mae);
@@ -2190,7 +2189,7 @@ void TrainingExecutor::Train(
             if (validation_ran_this_epoch && measure) m.val_measure_history.push_back(measured(m.val_measure));
             if (validation_has_loss) {
                 m.val_loss_history.push_back(m.val_loss);
-                if (loss_or_measure_only) {
+                if (measured_only) {
                     // No accuracy, MAE or RMSE.
                 } else if (regression_metrics) {
                     m.val_mae_history.push_back(m.val_mae);
@@ -2229,7 +2228,7 @@ void TrainingExecutor::Train(
         // The run's measure beside other figures (nothing without one).
         const std::string beside =
             (current.angular_margin.empty() ? std::string() : ", margin=" + current.angular_margin) +
-            (measure && !loss_or_measure_only
+            (measure && !measured_only
                  ? MeasureLogWords(*measure, &current.train_measure, validation_ran_this_epoch ? &current.val_measure : nullptr)
                  : std::string());
         const std::string train_words = measure && measure->has_train_value
@@ -2245,17 +2244,7 @@ void TrainingExecutor::Train(
                          epoch_time, samples_per_sec);
             TrainingTraceCollector::Instance().RecordRuntimeEvent(
                 "Validation", "epoch " + std::to_string(epoch) + ": " + MeasureHeaderWords(*measure, current.val_measure));
-        } else if (loss_or_measure_only && !measure) {
-            // Its loss alone.
-            spdlog::info("Epoch {}/{}: loss={:.4f}, {} ({:.1f}s, {:.0f} samples/sec)", epoch, epochs, current.train_loss,
-                         validation_ran_this_epoch
-                             ? fmt::format("val_loss={:.4f}", current.val_loss)
-                             : fmt::format("validation skipped (validation_freq={})", validation_freq),
-                         epoch_time, samples_per_sec);
-            if (validation_ran_this_epoch)
-                TrainingTraceCollector::Instance().RecordValidationMetrics(
-                    epoch, current.train_loss, kNoAccuracy, current.val_loss, kNoAccuracy, epoch_time * 1000.0f);
-        } else if (validation_ran_this_epoch && loss_or_measure_only) {
+        } else if (validation_ran_this_epoch && measured_only) {
             // Without a Train value the line ends with Validation's figures, or
             // with why it has none.
             const RunMeasureValue& val = current.val_measure;
@@ -2289,7 +2278,7 @@ void TrainingExecutor::Train(
                 current.val_loss,
                 current.val_accuracy,
                 epoch_time * 1000.0f);
-        } else if (loss_or_measure_only) {
+        } else if (measured_only) {
             spdlog::info("Epoch {}/{}: loss={:.4f}{}, validation skipped (validation_freq={}){} ({:.1f}s, {:.0f} "
                          "samples/sec)",
                          epoch, epochs, current.train_loss, train_words, validation_freq,
@@ -2429,10 +2418,10 @@ void TrainingExecutor::Train(
             record.epoch = epoch;
             record.train_loss = m.train_loss;
             // No metric for a run that has neither an accuracy nor an MAE.
-            if (!loss_or_measure_only) record.train_metric = regression_metrics ? m.train_mae : m.train_accuracy;
+            if (!measured_only) record.train_metric = regression_metrics ? m.train_mae : m.train_accuracy;
             if (validation_has_loss) {
                 record.val_loss = m.val_loss;
-                if (!loss_or_measure_only) record.val_metric = regression_metrics ? m.val_mae : m.val_accuracy;
+                if (!measured_only) record.val_metric = regression_metrics ? m.val_mae : m.val_accuracy;
             }
             snapshot_run_record_.run_id = training_run_id;
             if (layer_snapshot_schedule_) snapshot_run_record_.graph_name = layer_snapshot_schedule_->graph_name;
@@ -2773,7 +2762,7 @@ void TrainingExecutor::Train(
                 test_evaluation.accuracy,
                 final_metrics.active_model_provenance,
                 final_metrics.checkpoint_used);
-            if (loss_or_measure_only) {
+            if (measured_only) {
                 spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}{} ({} samples)",
                              test_evaluation.loss, test_beside, num_test_samples);
             } else if (regression_metrics) {

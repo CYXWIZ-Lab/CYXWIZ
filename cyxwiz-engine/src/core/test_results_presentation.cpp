@@ -128,7 +128,6 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     View v;
     v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression"
            : MeasuredInsteadOfAccuracy(m.measure) ? m.measure->task
-           : m.matching_pairs_mode ? "matching_pairs"
            : m.metric_learning_mode ? "metric_learning" : "classification";
     v.classification = m.Classifies();
     v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples") +
@@ -167,9 +166,6 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         if (m.batches_without_event > 0)
             v.chips.push_back({Count(static_cast<long long>(m.batches_without_event)) + " batches with no event",
                                Tone::Warning});
-    } else if (m.matching_pairs_mode) {
-        v.headline = "Test loss " + Fixed(m.test_loss, 4);
-        v.headline_tone = Tone::Neutral;
     } else if (m.regression_mode) {
         v.headline = "MAE " + Fixed(m.test_mae, 4);
         v.headline_tone = Tone::Neutral;

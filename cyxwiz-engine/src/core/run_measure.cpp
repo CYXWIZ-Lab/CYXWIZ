@@ -104,12 +104,8 @@ std::shared_ptr<const RunMeasure> RunMeasureOf(const TrainingConfiguration& conf
     return nullptr;
 }
 
-bool LossOrMeasureOnly(const TrainingConfiguration& config) {
-    return UsesPairTargets(config) || TrainMeasuredOnly(RunMeasureOf(config));
-}
-
 bool HasAccuracy(const TrainingConfiguration& config) {
-    return !UsesContinuousTargetMetrics(config) && !LossOrMeasureOnly(config);
+    return !UsesContinuousTargetMetrics(config) && !TrainMeasuredOnly(RunMeasureOf(config));
 }
 
 std::string MeasureMidName(const RunMeasure& measure) {
