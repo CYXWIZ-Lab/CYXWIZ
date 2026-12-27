@@ -146,11 +146,12 @@ step behind it. The steps must learn the same thing: risks of the same time
 and event columns, or numbers of the same target with **Combine by** set to
 **mean** (a rank average of numbers is not on the target's scale). A model
 step's risk cannot be listed in **Lower means sooner**: a higher risk means
-the event sooner already. Class labels cannot be combined. The example graph
+the event sooner already. Class labels cannot be combined. A blend may also
+name a column of the data beside the model steps' answers. The rank average
+ranks every row of a group in the fold's table, whatever part the row is in,
+as in a pipeline run. The example graph
 `examples/cyxgraph/time_to_event/time_to_event_blend.cyxgraph` blends a Cox
-Model and boosted trees; its README compares the blend with each of them. A blend may also name a column of the data beside
-the model steps' answers. The rank average ranks every row of a group in the
-fold's table, whatever part the row is in, as in a pipeline run.
+Model and boosted trees; its README compares the blend with each of them.
 
 - There are no epochs, so there is no **Validation part** (the setting is
   not shown) and the results have no best-epoch or epoch columns.
