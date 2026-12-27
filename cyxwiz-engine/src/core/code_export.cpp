@@ -22,6 +22,7 @@
 #include "sequence_length_readers.h"
 #include "speaker_layers.h"
 #include "sequence_paths.h"
+#include "sequence_projection_configuration_policy.h"
 #include "spatial_layer_shapes.h"
 
 #include <spdlog/spdlog.h>
@@ -4491,7 +4492,7 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
                 }
                 code = "nn.Linear(" + width + ", " + units + ", bias=False)";
             } else {
-                code = "nn.LazyLinear(" + units + ")";
+                code = "nn.LazyLinear(" + units + (SequenceProjectionHasBias(node.parameters) ? ")" : ", bias=False)");
             }
             break;
         }

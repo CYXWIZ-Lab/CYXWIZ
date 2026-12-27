@@ -108,7 +108,8 @@ right shape, so the settings matter:
   `model.embed_tokens` and the **LayerNorm** after the last block
   `model.norm`, with **Normalization** set to **RMS norm**. When the
   `config.json` has `tie_word_embeddings` true, turn on **Tie to Embedding**
-  in the **TimeDistributed Dense** that gives the scores.
+  in the **TimeDistributed Dense** that gives the scores; else name it `lm_head`
+  and turn its **Bias** off.
 - A classifier with another number of classes (the file has 1000, your
   graph 2) starts fresh. That is what fine-tuning wants: the new head is
   trained on your data.

@@ -63,6 +63,12 @@ inline std::optional<std::string> ValidatePositiveInt(
 
 } // namespace sequence_projection_configuration_policy_detail
 
+// TimeDistributed Dense's "use_bias": on unless the node says false.
+inline bool SequenceProjectionHasBias(const std::map<std::string, std::string>& parameters) {
+    const auto it = parameters.find("use_bias");
+    return it == parameters.end() || it->second != "false";
+}
+
 // Parameter validation shared by compiler, training construction, and test
 // construction for the executable sequence lookup/projection pair.
 inline std::optional<std::string>
@@ -88,6 +94,10 @@ ResolveInvalidSequenceProjectionConfigurationReason(
             return std::string(
                 "TimeDistributed Dense units conflicts with legacy "
                 "out_features. Keep one effective per-timestep output width.");
+        }
+        const std::string* bias = FindNonEmpty(parameters, "use_bias");
+        if (bias && *bias != "true" && *bias != "false") {
+            return "TimeDistributed Dense use_bias must be true or false, not " + *bias + ".";
         }
         return std::nullopt;
     }

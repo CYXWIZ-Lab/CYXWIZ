@@ -418,6 +418,8 @@ void CheckLanguageModels() {
           "a tied output projection has no table of its own");
     Check(!plain.units[UnitNamed(plain, head)].tied_to && plain.units[UnitNamed(plain, head)].state.size() == 2,
           "an untied one has");
+    const auto unbiased = DescribeExample(model, {{head, {{"use_bias", "false"}}}});
+    Check(unbiased.units[UnitNamed(unbiased, head)].state.size() == 1, "without Bias, its weight only");
     Check(Says(MayCutBetweenMachines(tied, block), CutVerdict::No, "both must be in one part"),
           "no cut between a tied projection and its Embedding");
 

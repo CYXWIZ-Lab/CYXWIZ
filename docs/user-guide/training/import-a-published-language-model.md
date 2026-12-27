@@ -68,8 +68,6 @@ It comes with a layout for Llama style decoders, the types `llama` and
 `qwen2`. The network must have:
 
 - weights in one `.safetensors` file;
-- an output layer that shares the embedding's table
-  (`tie_word_embeddings` is on);
 - plain rotary positions, without `rope_scaling`;
 - no sliding window.
 

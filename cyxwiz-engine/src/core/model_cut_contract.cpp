@@ -9,6 +9,7 @@
 #include "sequence_conv_section.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
+#include "sequence_projection_configuration_policy.h"
 #include "sha256_digest.h"
 #include "spatial_layer_shapes.h"
 #include "speaker_layers.h"
@@ -210,7 +211,7 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
             const size_t fallback = Size(layer, "out_features", config.output_size > 0 ? config.output_size : 64);
             const size_t units = layer.units > 0 ? static_cast<size_t>(layer.units) : Size(layer, "units", fallback, 1);
             weight("weight", Shape({units, width}));
-            weight("bias", Shape({units}));
+            if (SequenceProjectionHasBias(layer.parameters)) weight("bias", Shape({units}));
             break;
         }
         case T::Concatenate:  // the word and part-of-speech tables fused in one layer

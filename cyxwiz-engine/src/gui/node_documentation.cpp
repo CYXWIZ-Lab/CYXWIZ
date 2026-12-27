@@ -828,14 +828,15 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::TimeDistributed] = {
         "TimeDistributed Dense",
-        "Applies one shared bias-enabled Dense projection to every timestep.",
+        "Applies one shared Dense projection to every timestep.",
         "Input [batch, sequence, features] becomes [batch, sequence, units]. "
         "This node is a specific Dense sequence head, not a generic layer wrapper.",
         {{"units", "Per-timestep output features/classes"},
+         {"use_bias", "A learned value added to each output (on by default)"},
          {"tie_embedding", "Language-model head: reuse the upstream Embedding table (logits = h E^T, no bias)"}},
         {
             "Use after a sequence-producing recurrent or transformer layer",
-            "All timesteps share the same weights and bias",
+            "All timesteps share the same weights and bias; turn Bias off for a published output layer without one",
             "tie_embedding needs input width = embedding_dim and units = vocabulary size; PyTorch export does not cover this node yet"
         },
         "Recurrent"

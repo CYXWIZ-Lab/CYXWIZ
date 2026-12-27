@@ -1249,7 +1249,7 @@ bool BuildSequential(
                 if (describe) described = "TimeDistributedDense";
                 else model.Add<TimeDistributedDenseModule>(current_input_size,
                                                            out_features,
-                                                           true);
+                                                           SequenceProjectionHasBias(layer_cfg.parameters));
                 CYXWIZ_BUILDER_INFO("  [{}] TimeDistributedDense({} -> {}) - output "
                              "[batch, seq_len, {}]",
                              i, current_input_size, out_features,

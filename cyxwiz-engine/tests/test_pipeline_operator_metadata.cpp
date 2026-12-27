@@ -6328,8 +6328,9 @@ int main() {
           "TimeDistributed metadata should expose tensor logits output");
     Check(time_distributed_meta->inputs.size() == 1 &&
               time_distributed_meta->inputs[0].required &&
-              time_distributed_meta->parameters.size() == 2 &&
+              time_distributed_meta->parameters.size() == 3 &&
               ParameterMatches(time_distributed_meta, "units", "int", "128") &&
+              ParameterMatches(time_distributed_meta, "use_bias", "bool", "true") &&
               ParameterMatches(time_distributed_meta, "tie_embedding", "bool", "false") &&
               time_distributed_meta->help_text.find("not a generic wrapper") !=
                   std::string::npos,
@@ -6377,6 +6378,12 @@ int main() {
     Check(cyxwiz::ResolveInvalidSequenceProjectionConfigurationReason(
               gui::NodeType::TimeDistributed, conflicting_head).has_value(),
           "conflicting TimeDistributed width aliases should fail closed");
+    const auto head_reason = [](const char* bias) {
+        return cyxwiz::ResolveInvalidSequenceProjectionConfigurationReason(
+            gui::NodeType::TimeDistributed, {{"units", "4"}, {"use_bias", bias}});
+    };
+    Check(!head_reason("true") && !head_reason("false") && head_reason("maybe").has_value(),
+          "TimeDistributed Bias is true or false");
 
     // TOFIX134 P2: the Plot node replaced Bar Chart and the plot templates.
     const auto* plot_meta = metadata.GetMetadata(gui::NodeType::Plot);

@@ -241,6 +241,10 @@ void CheckRecurrentAndLoss() {
     tagger.Connect(token_loss, tagger_opt);
     Check(Contains(PyTorchOf(tagger), "loss = criterion(output.flatten(0, -2), target.flatten())"),
           "a per-token head: the cross-entropy over every token");
+    Check(Contains(PyTorchOf(tagger), "nn.LazyLinear(4)"), "a per-token head has a bias");
+    for (auto& node : tagger.nodes)
+        if (node.id == tags) node.parameters["use_bias"] = "false";
+    Check(Contains(PyTorchOf(tagger), "nn.LazyLinear(4, bias=False)"), "a per-token head without Bias");
 
     const std::string bce = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::BCEWithLogits,
                                                 {{"pos_weight", "3.0"}}));

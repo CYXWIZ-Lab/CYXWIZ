@@ -5,8 +5,7 @@
   "requires": {
     "rope_scaling": [null],
     "rope_parameters.rope_type": ["default"],
-    "use_sliding_window": [false],
-    "tie_word_embeddings": [true]
+    "use_sliding_window": [false]
   },
   "graph": [
     {"node": "Data Input", "name": "Text", "from": []},
@@ -63,6 +62,7 @@
     }},
     {"node": "TimeDistributed Dense", "name": "lm_head", "settings": {
       "units": {"config": "vocab_size"},
+      "use_bias": "false",
       "tie_embedding": {"config": "tie_word_embeddings", "default": "false"}
     }},
     {"node": "Output", "name": "Scores", "settings": {"num_classes": {"config": "vocab_size"}}},

@@ -5,8 +5,9 @@
 Llama's architecture with random weights: 2 blocks, 16 wide, 4 heads with 2 key/value heads, a gated SiLU
 feed-forward, RMSNorm, RoPE, no biases, and an output that shares the embedding table. Stored as bfloat16.
 And one of Qwen2's: the same, with biases on the query, key and value but not on the attention's output.
+And one of Llama's whose output has weights of its own (no bias), as larger models do.
 
-Files (tests/computation_truth/fixtures/published_lm, and published_lm_qwen2):
+Files (tests/computation_truth/fixtures/published_lm, published_lm_qwen2 and published_lm_untied):
   config.json, model.safetensors   as the model library saves them
   expected.json                    every tensor's shape and values, and the scores (logits) of one sequence of
                                    token ids, computed in float32 on the CPU
@@ -130,6 +131,9 @@ def main() -> None:
                       mlp_bias=False))
     write(out / "published_lm_qwen2", Qwen2ForCausalLM,
           Qwen2Config(**same, rms_norm_eps=1e-6, rope_theta=1000000.0, tie_word_embeddings=True))
+    write(out / "published_lm_untied", LlamaForCausalLM,
+          LlamaConfig(**same, rms_norm_eps=1e-5, rope_theta=10000.0, tie_word_embeddings=False, attention_bias=False,
+                      mlp_bias=False))
     write_chat_model(out / "published_lm_chat", same)
 
 

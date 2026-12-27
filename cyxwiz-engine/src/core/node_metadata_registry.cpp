@@ -3312,13 +3312,16 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
     RegisterNode({NodeType::TimeDistributed, NodeCategory::Recurrent, "TimeDistributed Dense", ICON_FA_REPEAT,
         {"time", "distributed", "sequence", "token", "ner", "token classifier"}, 0, false,
         "Apply one shared Dense token-classifier projection independently to every timestep",
-        "This is a specific bias-enabled Dense sequence head, not a generic wrapper. "
+        "This is a specific Dense sequence head, not a generic wrapper. "
         "It reshapes [batch, sequence, features] to token rows, uses the existing "
         "trainable LinearModule, and restores the sequence shape.", "",
         {{"Input", PinType::Tensor, true, "Float32 sequence features [batch, sequence, features]."}},
         {{"Output", PinType::Tensor, true, "Float32 token outputs [batch, sequence, units]."}},
         {{"units", "int", "128", "Shared Dense output width for every timestep", {},
           "1-2147483647", "Per-timestep Output Units", "Projection", true, false},
+         {"use_bias", "bool", "true", "Adds a learned value to each output. Turn it off for a published language model "
+          "whose output layer has weights of its own but no bias. A tied projection has none either way", {}, "",
+          "Bias", "Projection", false, false},
          {"tie_embedding", "bool", "false", "Language-model head: reuse the upstream Embedding table as this projection (tied input/output embeddings, GPT-2 and most small LMs), logits = h E^T with no bias. Needs input width = embedding_dim and units = vocabulary size. Saves vocabulary x width parameters (about 1M for an 8,192-token, width-128 model).", {}, "",
           "Tie to Embedding", "Projection", false, false}},
         NodeImplementationStatus::Implemented});

@@ -131,7 +131,6 @@ void CheckGraph(const std::filesystem::path& fixture) {
     refused("rope_parameters", Json{{"rope_type", "yarn"}, {"rope_theta", 1.0}}, "rope_parameters.rope_type is yarn");
     refused("use_sliding_window", true, "use_sliding_window is true");
     refused("hidden_act", "gelu", "hidden_act is gelu");
-    refused("tie_word_embeddings", false, "tie_word_embeddings is false");
     refused("vocab_size", Json(Json::value_t::discarded), "has no vocab_size");
     refused("hidden_size", Json::array({1, 2}), "hidden_size is not a single value");
     refused("num_hidden_layers", 0, "0 blocks");
@@ -242,6 +241,7 @@ int main() {
     CheckGraph(fixtures / "published_lm");
     CheckFixture(fixtures / "published_lm", 4, 0);
     CheckFixture(fixtures / "published_lm_qwen2", 4, 2);
+    CheckFixture(fixtures / "published_lm_untied", 5, 0);
     CheckDownloadedModel();
     if (failures) {
         std::cerr << failures << " of " << checks << " checks failed\n";
