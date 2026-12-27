@@ -5,7 +5,9 @@ graph this harness:
   1. exports the code headless (cyxwiz-engine --export-code pytorch ...),
   2. runs the generated script (model, optimizer and LR-schedule setup),
   3. imports GeneratedModel and runs forward + backward on synthetic input
-     shaped from the graph's Data Input,
+     shaped from the graph's Data Input; a graph on a paired speech Data
+     Loader's named pins runs one step of the script's own example loop instead,
+     its loss and optimizer included, on a batch of made-up parts,
   4. compares its parameter count with the model CyxWiz itself builds for the
      graph from the same sample shape (cyxwiz-graph-compile-check --parameters
      --input-shape): offline no data sets the Data Input's shape.
@@ -31,6 +33,10 @@ import torch
 # template names the type instead.
 EMBEDDING = (21, "Embedding")
 CONCATENATE = (46, "Concatenate")
+DATA_LOADER = (104, "DataLoader")
+# A paired speech Data Loader's pins, in their order.
+SPEECH_PINS = ("text", "speaker", "audio", "durations")
+LOOP_MARKER = "    # Example training loop:\n"
 
 
 def load_graph(path: Path) -> dict:
@@ -152,6 +158,51 @@ def synthetic_input(graph_json: dict, batch: int = 2):
     raise NoOfflineInput("the input width is set by preprocessing and unknown offline")
 
 
+def speech_parts(graph_json: dict) -> dict:
+    """A batch of three rows with the parts the graph reads from a paired speech
+    Data Loader, by the names the exported loop unpacks; empty for any other
+    graph. The last row says the first one's text again, and the second is
+    shorter: the text and the durations are padded with 0, and so is the audio,
+    a frame for each of its characters' durations, as wide as its Mel node."""
+    nodes = {n["id"]: n for n in graph_json["nodes"]}
+    readers = {SPEECH_PINS[l.get("from_pin_index", 0)]: nodes[l["to_node"]] for l in graph_json["links"]
+               if nodes[l["from_node"]].get("type") in DATA_LOADER and
+               nodes[l["from_node"]]["parameters"].get("batch_parts") == "paired_speech" and
+               nodes[l["to_node"]].get("type") in EMBEDDING + (149, "MelSpectrogram")}
+    if "text" not in readers:
+        return {}
+    lengths = torch.tensor([6, 4, 6])
+    real = torch.arange(6)[None, :] < lengths[:, None]
+    text = torch.randint(1, int(readers["text"]["parameters"]["num_embeddings"]), (3, 6)) * real
+    text[2] = text[0]
+    durations = torch.randint(1, 4, (3, 6)) * real
+    frames = durations.sum(dim=1)
+    parts = {"text": text, "durations": durations, "durations_lengths": lengths, "audio_lengths": frames}
+    if "speaker" in readers:
+        parts["speaker"] = torch.randint(0, int(readers["speaker"]["parameters"]["num_embeddings"]), (3,))
+    if "audio" in readers:
+        real_frames = torch.arange(int(frames.max()))[None, :, None] < frames[:, None, None]
+        parts["audio"] = torch.randn(3, int(frames.max()), int(readers["audio"]["parameters"]["n_mels"])) * real_frames
+        parts["voiced"] = real_frames.float()
+        parts["pitch"] = torch.randn(3, int(frames.max()), 1) * real_frames
+    return parts
+
+
+def one_step(code: str, parts: dict):
+    """(model, first output, loss) after one step of the script's example loop
+    on the batch `parts`: its setup, then the loop without its comment marks."""
+    setup, loop = code.split(LOOP_MARKER)
+    names = re.search(r"for batch_idx, \((.*)\) in enumerate\(train_loader\)", loop).group(1).split(", ")
+    if missing := [n for n in names if n not in parts]:
+        raise NoOfflineInput(f"no made-up {', '.join(missing)} for the example loop")
+    scope = {"__name__": "__main__"}
+    exec(compile(setup, "setup", "exec"), scope)
+    scope.update(train_loader=[tuple(parts[n] for n in names)], num_epochs=1)
+    exec(compile("".join(line.replace("    # ", "", 1) for line in loop.splitlines(keepends=True)), "loop", "exec"), scope)
+    output = re.search(r"#\s+(\w+).* = model\(", loop).group(1)
+    return scope["model"], scope[output], scope["loss"]
+
+
 def check(graph: Path, bin_dir: Path, work: Path):
     result = {"graph": graph.name}
     # A pattern the Engine marks not ready is refused on open, saying why.
@@ -196,14 +247,18 @@ def check(graph: Path, bin_dir: Path, work: Path):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         torch.manual_seed(0)
-        model = module.GeneratedModel()
-        x, vocab, sample_shape = synthetic_input(load_graph(graph))
-        y = model(x)  # materializes lazy layers
-        if vocab is not None and y.dim() == 3 and y.shape[-1] == vocab:  # next-token logits (a tagger's are tags)
-            loss = torch.nn.functional.cross_entropy(y.reshape(-1, y.shape[-1]), x.reshape(-1))
+        if parts := speech_parts(load_graph(graph)):
+            model, y, loss = one_step(text, parts)
+            sample_shape = list(parts["text"].shape[1:])
         else:
-            loss = y.float().pow(2).mean()
-        loss.backward()
+            model = module.GeneratedModel()
+            x, vocab, sample_shape = synthetic_input(load_graph(graph))
+            y = model(x)  # materializes lazy layers
+            if vocab is not None and y.dim() == 3 and y.shape[-1] == vocab:  # next-token logits (a tagger's are tags)
+                loss = torch.nn.functional.cross_entropy(y.reshape(-1, y.shape[-1]), x.reshape(-1))
+            else:
+                loss = y.float().pow(2).mean()
+            loss.backward()
         params = list(model.parameters())
         missing = sum(1 for p in params if p.requires_grad and p.grad is None)
         # The Engine lists a BatchNorm's running mean and variance with its
