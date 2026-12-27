@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace cyxwiz;
@@ -109,8 +110,9 @@ bool Never(const rl::RunCheckpointInfo&) { return false; }
 void CheckTimes() {
     Check(UtcTime("1970-01-01T00:00:00Z") == 0 && UtcTime("2000-01-01T00:00:00Z") == 946684800,
           "a checkpoint's time is read as UTC");
+    // ... and one with an offset is not read as if it were
     for (const char* bad : {"", "yesterday", "2026-12-26 14:32:10", "2026-12-26T14:32:10", "2026-13-26T14:32:10Z",
-                            "2026-12-00T14:32:10Z"})
+                            "2026-12-00T14:32:10Z", "2026-12-26T14:32:10+01:00"})
         Check(UtcTime(bad) == static_cast<std::time_t>(-1), std::string("'") + bad + "' is not a time");
 }
 
@@ -134,6 +136,17 @@ void CheckKeptLine() {
         Same(BuildKeptLine(f).saved, "Saved 2 hours ago, at update 136.");
         f.now = UtcTime("2026-12-27T15:00:00Z");
         Same(BuildKeptLine(f).saved, "Saved 1 day ago, at update 136.");
+        // Each unit starts at its own first second
+        for (const auto& [at, want] : std::vector<std::pair<const char*, const char*>>{
+                 {"2026-12-26T14:33:09Z", "Saved just now, at update 136."},
+                 {"2026-12-26T14:33:10Z", "Saved 1 minute ago, at update 136."},
+                 {"2026-12-26T15:32:09Z", "Saved 59 minutes ago, at update 136."},
+                 {"2026-12-26T15:32:10Z", "Saved 1 hour ago, at update 136."},
+                 {"2026-12-27T14:32:09Z", "Saved 23 hours ago, at update 136."},
+                 {"2026-12-27T14:32:10Z", "Saved 1 day ago, at update 136."}}) {
+            f.now = UtcTime(at);
+            Same(BuildKeptLine(f).saved, want);
+        }
         // A clock set back, or a time that cannot be read: no guess
         f.now = UtcTime("2026-12-26T14:00:00Z");
         Same(BuildKeptLine(f).saved, "Saved at update 136.");
@@ -274,6 +287,19 @@ void CheckComparison() {
     Same(c.count, "64 of 200 episodes");
     Same(c.skip, "Skip, keep the last");
     Check(!BuildChoice(f).shown, "the choice waits for the comparison");
+    {
+        // ... also once the run has its two policies
+        RunFacts two = f;
+        two.policies.two = true;
+        two.policies.best = {131, 536576, 4812.0f};
+        two.policies.last = {250, 1024000, 4302.0f};
+        Check(!BuildChoice(two).shown, "the choice of a run with two policies waits for their comparison");
+        // The bar stops at its end, and a comparison of no episodes is at its start
+        two.compared.played = 300;
+        Check(Near(BuildComparison(two).progress, 1.0), "the comparison's bar does not pass its end");
+        two.compared.total = 0;
+        Check(Near(BuildComparison(two).progress, 0.0), "a comparison of no episodes is at its start");
+    }
     f.by_steps = true;
     f.compared.total = 2;
     f.compared.played = 0;
@@ -336,6 +362,13 @@ void CheckChoice() {
     Same(choice.title, "The last policy is kept: it did better on the same 100 starts");
     Same(choice.difference, "Start by start the last policy made 300.0 more than the best one on average. Chance alone "
                             "explains up to 200.0.");
+    // The bar the two share ends at the higher of the two highest: here the last one's 6,000
+    f.compared.last = {250, 1024000, 5090.0, 4100.0, 4900.0, 5100.0, 5300.0, 6000.0};
+    choice = BuildChoice(f);
+    Check(choice.rows.size() == 2 && Near(choice.rows[0].from, 0.3) && Near(choice.rows[0].to, 0.45) &&
+              Near(choice.rows[0].mark, 0.4) && Near(choice.rows[1].from, 0.45) && Near(choice.rows[1].to, 0.65) &&
+              Near(choice.rows[1].mark, 0.55),
+          "the shared bar reaches the last one's highest when that is the higher");
     f = Compared(0.0, 0.0);
     Same(BuildChoice(f).difference, "Start by start the two made the same on average.");
     // One start, and both made the same on it: no room on the bar
@@ -439,6 +472,13 @@ void CheckCutOff() {
               ", saved today at 00:30: "),
           "today is the computer's day");
     {
+        // A total that is no whole number of updates: the update that passes it is a whole one
+        rl::RunCheckpointInfo run = Listed();
+        run.total_steps = 1000000;
+        Check(Has(BuildCutOff({run}, Always, now, UtcClock).line, ": update 136 of 245, 557,056 steps, "),
+              "a run's updates are counted up to the one that passes its total steps");
+    }
+    {
         rl::RunCheckpointInfo run = Listed("not a time");
         run.mean_return = kNone;
         run.steps_per_update = 0;
@@ -462,6 +502,9 @@ void CheckCutOff() {
         Same(card.line, "SAC on Pendulum \xC3\x97 1, saved today at 14:32: 5,000 of 20,000 steps.");
         Check(Has(card.play_tooltip, "had not started to learn") && Has(card.play_tooltip, "its first 10,000 steps are random actions"),
               "a run saved before it learned says that its policy is untrained: " + card.play_tooltip);
+        run.steps = 10000;  // its last random step: nothing was learned from it yet
+        Check(Has(BuildCutOff({run}, Always, now, UtcClock).play_tooltip, "had not started to learn"),
+              "nor has a run saved at its last random step learned");
         run.steps = 10001;
         Check(!Has(BuildCutOff({run}, Always, now, UtcClock).play_tooltip, "untrained"), "one that learned does not");
     }
