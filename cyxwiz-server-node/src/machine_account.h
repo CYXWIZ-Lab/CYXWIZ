@@ -37,6 +37,8 @@ public:
 
     // The account of the present sign-in lists this machine
     bool Known() const;
+    // What the owner reads there
+    const std::string& Name() const { return name_; }
     // Why it does not yet, for the owner; empty: it was not asked, or not refused
     std::string Problem() const;
 

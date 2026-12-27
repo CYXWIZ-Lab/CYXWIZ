@@ -42,6 +42,7 @@ service DaemonService {
     rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
     rpc CheckDevices(CheckDevicesRequest) returns (CheckDevicesResponse);
     rpc Pause(PauseRequest) returns (PauseResponse);
+    rpc AskServer(AskServerRequest) returns (AskServerResponse);
     rpc SetAllocations(SetAllocationsRequest) returns (SetAllocationsResponse);
     rpc DisconnectFromCentral(DisconnectFromCentralRequest) returns (DisconnectFromCentralResponse);
 }
@@ -85,6 +86,7 @@ message GPUMetrics {
     float temperature_celsius = 11;
     float power_watts = 12;
     bool is_nvidia = 13;           // NVML available
+    bool usage_known = 14;         // this system says how busy the card is
 }
 
 message SystemMetrics {
@@ -159,6 +161,19 @@ enum NodeState {
     NODE_STATE_TRAINING = 6;         // for someone, or reserved by them
     NODE_STATE_PAUSED = 7;           // by its owner
     NODE_STATE_CHECKING = 8;         // its devices
+    NODE_STATE_CONNECTING = 9;       // asked the server, and has no answer yet
+}
+
+// NodeStatus.next_step for a button, or for a command
+enum NodeStep {
+    NODE_STEP_NONE = 0;
+    NODE_STEP_SIGN_IN = 1;
+    NODE_STEP_CHOOSE_DEVICES = 2;    // what is lent
+    NODE_STEP_CHECK_DEVICES = 3;
+    NODE_STEP_CHECK_OR_CHOOSE = 4;   // either of the two before
+    NODE_STEP_ALLOW_TRAINING = 5;    // in the settings
+    NODE_STEP_RESUME = 6;
+    NODE_STEP_OTHER_ACCOUNT = 7;     // sign in with the one that has this machine
 }
 
 message NodeStatus {
@@ -167,6 +182,9 @@ message NodeStatus {
     string text = 3;        // why, and what it means
     string next_step = 4;   // what the owner can do; empty: nothing to do
     int64 since = 5;        // Unix seconds; 0: not known
+    NodeStep step = 6;
+    int64 reserved_until = 7;  // Unix seconds; 0: nobody has this machine
+    bool paused = 8;        // by its owner, also while someone's job goes on
 }
 
 // How the running node was started, so that its next start can be the same
@@ -192,6 +210,8 @@ message GetStatusResponse {
     bool machine_known = 12;     // the owner's account lists this machine
     string machine_problem = 13; // why it does not yet, for the owner; empty: not asked, or not refused
     NodeStart started = 14;
+    string machine_name = 15;    // what the owner's account calls it
+    string accounts_address = 16;  // the accounts service it signs in at, "https://cloud.example.com/api"
 }
 
 // Metrics
@@ -447,6 +467,15 @@ message PauseRequest {
 
 message PauseResponse {
     bool success = 1;
+    string error_message = 2;
+}
+
+// Asks the central server at once, not at the next round, and waits for what
+// that gives, at most some seconds. GetStatus says it.
+message AskServerRequest {}
+
+message AskServerResponse {
+    bool success = 1;                // False: this node takes no part, so there is nothing to ask
     string error_message = 2;
 }
 

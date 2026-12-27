@@ -599,6 +599,7 @@ static bool IsPDHInitialized(const LUID& adapter_luid) {
 }
 
 // Fallback: Get GPU usage via D3DKMT running time (works for Intel and other non-NVIDIA/AMD GPUs)
+// Below 0: this system does not say
 static float GetD3DKMTGpuUsage(const LUID& adapter_luid, const std::string& adapter_name) {
     // First try PDH (Windows 10+, more accurate)
     float pdh_usage = GetPDHGpuUsage(adapter_luid, adapter_name);
@@ -611,7 +612,7 @@ static float GetD3DKMTGpuUsage(const LUID& adapter_luid, const std::string& adap
 
     // Fall back to D3DKMT if PDH doesn't work
     if (!pD3DKMTQueryStatistics) {
-        return 0.0f;
+        return -1.0f;
     }
 
     // Create unique key from LUID
@@ -635,12 +636,12 @@ static float GetD3DKMTGpuUsage(const LUID& adapter_luid, const std::string& adap
             spdlog::debug("D3DKMT: {} has {} GPU nodes", adapter_name, state.node_count);
         } else {
             spdlog::debug("D3DKMT: Failed to query adapter info for {}", adapter_name);
-            return 0.0f;
+            return -1.0f;
         }
     }
 
     if (state.node_count == 0) {
-        return 0.0f;
+        return -1.0f;
     }
 
     // Query running time for each GPU node
@@ -1034,6 +1035,7 @@ void MetricsCollector::CollectAllGPUMetrics(SystemMetrics& metrics) {
                         nvmlUtilization_t util;
                         if (pNvmlDeviceGetUtilizationRates(device, &util) == NVML_SUCCESS) {
                             gpu.usage_3d = util.gpu / 100.0f;
+                            gpu.usage_known = true;
                             gpu.memory_usage = util.memory / 100.0f;
                         }
                     }
@@ -1108,6 +1110,7 @@ void MetricsCollector::CollectAllGPUMetrics(SystemMetrics& metrics) {
                         activity.iSize = sizeof(ADLPMActivity);
                         if (pADL_Overdrive5_CurrentActivity_Get(adl_adapter_idx, &activity) == ADL_OK) {
                             gpu.usage_3d = activity.iActivityPercent / 100.0f;
+                            gpu.usage_known = true;
                         }
                     }
 
@@ -1137,7 +1140,9 @@ void MetricsCollector::CollectAllGPUMetrics(SystemMetrics& metrics) {
             } else {
                 // Non-NVIDIA/AMD GPU (Intel) - use D3DKMT for usage metrics
                 // D3DKMT is the Windows Display Driver Model kernel thunk (same as Task Manager)
-                gpu.usage_3d = GetD3DKMTGpuUsage(desc.AdapterLuid, name);
+                const float usage = GetD3DKMTGpuUsage(desc.AdapterLuid, name);
+                gpu.usage_known = usage >= 0.0f;
+                gpu.usage_3d = std::max(usage, 0.0f);
                 gpu.vram_used_bytes = 0;  // D3DKMT doesn't easily expose memory usage
                 gpu.usage_copy = 0.0f;    // Would need per-engine query (TODO)
                 gpu.usage_video_encode = 0.0f;
@@ -1204,9 +1209,10 @@ void MetricsCollector::CollectAllGPUMetrics(SystemMetrics& metrics) {
             }
 
 #ifdef __APPLE__
-            // GPU usage via IOKit: an estimate from GPU activity, less
-            // detailed than Windows DXGI
-            gpu.usage_3d = GetMacOSGPUUtilization(device_info.device_id);
+            // GPU usage via IOKit, where the driver says it
+            const float usage = GetMacOSGPUUtilization(device_info.device_id);
+            gpu.usage_known = usage >= 0.0f;
+            gpu.usage_3d = std::max(usage, 0.0f);
 #else
             gpu.usage_3d = 0.0f;  // Linux: no utilisation counter here
 #endif
@@ -1364,11 +1370,11 @@ float MetricsCollector::GetMacOSGPUUtilization(int device_id) {
             &iterator);
 
         if (result != kIOReturnSuccess) {
-            return 0.0f;
+            return -1.0f;
         }
     }
 
-    float utilization = 0.0f;
+    float utilization = -1.0f;  // below 0: this system does not say
     int current_device = 0;
     io_service_t service;
 
@@ -1428,16 +1434,7 @@ float MetricsCollector::GetMacOSGPUUtilization(int device_id) {
 
     IOObjectRelease(iterator);
 
-    // Fallback: estimate GPU usage based on GPU memory activity
-    // This is a rough approximation for when detailed stats aren't available
-    if (utilization == 0.0f) {
-        // Use a simple heuristic: assume 10-30% baseline for integrated GPU
-        // This prevents showing 0% when GPU is actually in use
-        // In production, you might want to use activity monitor APIs
-        utilization = 0.15f;  // Conservative 15% baseline estimate
-    }
-
-    return std::clamp(utilization, 0.0f, 1.0f);
+    return std::min(utilization, 1.0f);
 }
 
 float MetricsCollector::CollectNetworkIn() {

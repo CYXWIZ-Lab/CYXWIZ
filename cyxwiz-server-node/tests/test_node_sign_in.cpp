@@ -326,15 +326,39 @@ TEST_CASE("A node that starts before its server joins it later", "[sign_in]") {
     NodeClient node("127.0.0.1:" + std::to_string(port), "node-1");
     node.SetAuthToken(ada);
     node.OfferDevices({Card()});
+    const auto offered = node.Link().state;
     node.StartHeartbeat(1);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-    CHECK(node.Link().state == Link::NotAnswering);
+    CHECK(Within(std::chrono::seconds(10), [&] { return node.Link().state == Link::NotAnswering; }));
+    CHECK(offered == Link::Connecting);  // nobody has asked yet, so nobody is away
 
     RunningCentral central(port);
     REQUIRE(central.server);
     central.service.Accept(ada);
     CHECK(Within(std::chrono::seconds(20), [&] { return central.service.accepted > 0; }));
     CHECK(node.Link().state == Link::Connected);
+}
+
+TEST_CASE("Asked by its owner, the node asks its server at once and says what that gave", "[sign_in]") {
+    using Link = core::ServerLink::State;
+    int port = 0;
+    { port = RunningCentral().port; }
+    const auto ada = Token("ada");
+    NodeClient node("127.0.0.1:" + std::to_string(port), "node-1");
+    node.SetAuthToken(ada);
+    node.OfferDevices({Card()});
+    node.StartHeartbeat(600);
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return node.Link().state == Link::NotAnswering; }));
+
+    RunningCentral central(port);
+    REQUIRE(central.server);
+    central.service.Accept(ada);
+    node.AskNow(std::chrono::seconds(15));
+    CHECK(node.Link().state == Link::Connected);  // at the first try, also after a while of failures
+    const auto heard = central.service.accepted.load();
+    const auto asked = std::chrono::steady_clock::now();
+    node.AskNow(std::chrono::seconds(15));
+    CHECK(central.service.accepted > heard);  // before it came back
+    CHECK(std::chrono::steady_clock::now() - asked < std::chrono::seconds(5));
 }
 
 TEST_CASE("A server that lost its list of nodes gets this one again", "[sign_in]") {

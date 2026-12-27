@@ -59,11 +59,29 @@ std::string ServerName(const std::string& address) {
     return name.empty() ? "The server" : name;
 }
 
+std::string StepInTerminal(NodeStep step, std::string words) {
+    const char* command = nullptr;
+    switch (step) {
+        case NodeStep::SignIn: command = "cyxwiz-node sign-in"; break;
+        case NodeStep::ChooseDevices: command = "cyxwiz-node lend DEVICE"; break;
+        case NodeStep::CheckDevices: command = "cyxwiz-node check-devices"; break;
+        case NodeStep::CheckOrChoose: command = "cyxwiz-node check-devices, cyxwiz-node lend DEVICE"; break;
+        case NodeStep::Resume: command = "cyxwiz-node resume"; break;
+        case NodeStep::AllowTraining:
+        case NodeStep::OtherAccount:
+        case NodeStep::None: return words;
+    }
+    if (words.ends_with('.')) words.pop_back();
+    return words + ": " + command;
+}
+
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     using Link = ServerLink::State;
     const auto& link = facts.link;
     NodeStatus status;
     status.since = link.since;
+    status.reserved_until = facts.reserved_until > now ? facts.reserved_until : 0;
+    status.paused = facts.paused && link.state != Link::NotJoined;
 
     if (facts.in_group) {
         status.state = NodeState::Training;
@@ -75,7 +93,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     // Someone's job goes on whatever happens to the server, so it comes first
     if (facts.jobs > 0 || facts.reserved_until > now) {
         status.state = NodeState::Training;
-        status.title = "Training for someone";
+        status.title = facts.jobs > 0 ? "Training for someone" : "Reserved for someone";
         status.since = 0;
         if (facts.reserved_until > now) {
             status.text = "This machine is reserved until " + ClockTime(facts.reserved_until, now) + " and " +
@@ -87,10 +105,11 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
                                           : std::to_string(facts.jobs) + " jobs are on this machine.";
         }
         if (link.state == Link::NotAnswering || link.state == Link::NoSignInService) {
-            status.text += " " + NotAnswering(facts, now) + " The job goes on.";
+            status.text += " " + NotAnswering(facts, now) + (facts.jobs > 0 ? " The job goes on." : "");
         } else if (link.state == Link::SignInNeeded) {
-            status.text += " " + SignInOver(link) + " The job goes on.";
+            status.text += " " + SignInOver(link) + (facts.jobs > 0 ? " The job goes on." : "");
             status.next_step = "Sign in again.";
+            status.step = NodeStep::SignIn;
         }
         if (facts.paused) status.text += " You paused this node: nobody else gets in afterwards.";
         return status;
@@ -110,6 +129,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         status.title = "Signed out";
         status.text = SignInOver(link) + " Nobody can reserve this machine.";
         status.next_step = "Sign in again.";
+        status.step = NodeStep::SignIn;
         return status;
     }
     if (!facts.signed_in) {
@@ -117,6 +137,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         status.title = "Signed out";
         status.text = "Nobody can reserve this machine.";
         status.next_step = "Sign in with your CyxWiz account.";
+        status.step = NodeStep::SignIn;
         return status;
     }
 
@@ -125,6 +146,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     if (!facts.training_allowed) {
         status.text = "Training is switched off in the settings, so this node refuses every job.";
         status.next_step = "Switch it on in the settings.";
+        status.step = NodeStep::AllowTraining;
         return status;
     }
     if (!facts.device_verified) {
@@ -132,17 +154,20 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
                           ? "No device of this machine passed its check yet, so this node refuses every job."
                           : "Jobs would train on " + facts.device +
                                 ", which has not passed its check on this machine. Until then this node refuses them.";
-        status.next_step = "Check the devices: cyxwiz-node check-devices";
+        status.next_step = "Check the devices.";
+        status.step = NodeStep::CheckDevices;
         return status;
     }
     if (!facts.devices_problem.empty()) {
         status.text = facts.devices_problem;
-        status.next_step = "Check the devices (cyxwiz-node check-devices), or choose again what you lend.";
+        status.next_step = "Check the devices, or choose again what you lend.";
+        status.step = NodeStep::CheckOrChoose;
         return status;
     }
     if (link.state == Link::Refused) {
         status.text = ServerName(facts.server) + " refused this node: " + Sentence(link.reason);
         status.next_step = "If this machine belongs to another account, sign in with that one. The node asks again every minute.";
+        status.step = NodeStep::OtherAccount;
         return status;
     }
 
@@ -154,11 +179,19 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.text += " " + NotAnswering(facts, now);
         }
         status.next_step = "Resume when others may use it again.";
+        status.step = NodeStep::Resume;
         status.since = 0;
         return status;
     }
 
     switch (link.state) {
+        case Link::Connecting:
+            status.state = NodeState::Connecting;
+            status.title = "Connecting";
+            status.text = "This node asked " + ServerName(facts.server) +
+                          " and waits for its answer. Nobody can reserve this machine before that.";
+            status.since = 0;
+            break;
         case Link::NotAnswering:
         case Link::NoSignInService:
             status.state = NodeState::Offline;
@@ -177,6 +210,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.title = "Not set up";
             status.text = "This machine is not offered to others.";
             status.next_step = "Choose what you lend, then apply it.";
+            status.step = NodeStep::ChooseDevices;
     }
     return status;
 }

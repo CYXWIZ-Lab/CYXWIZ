@@ -12,6 +12,7 @@ namespace cyxwiz::servernode::core {
 struct ServerLink {
     enum class State {
         NotJoined,     // it does not take part yet, or its owner took it out
+        Connecting,    // asked, or asked at once, and no answer yet
         Connected,
         NotAnswering,  // unreachable, or too slow
         NoSignInService,  // the sign-in ran out, and the service that renews it does not answer
@@ -49,6 +50,19 @@ enum class NodeState {
     Training,        // for someone, or reserved by them
     Paused,          // by its owner
     Checking,        // its devices
+    Connecting,      // to its server: nobody knows yet
+};
+
+// next_step for a button, or for a command
+enum class NodeStep {
+    None,
+    SignIn,
+    ChooseDevices,  // what is lent
+    CheckDevices,
+    CheckOrChoose,  // either of the two before
+    AllowTraining,  // in the settings
+    Resume,
+    OtherAccount,   // sign in with the one that has this machine
 };
 
 struct NodeStatus {
@@ -57,9 +71,16 @@ struct NodeStatus {
     std::string text;       // why, and what it means
     std::string next_step;  // what the owner can do; empty: nothing to do
     std::int64_t since = 0;
+    NodeStep step = NodeStep::None;
+    std::int64_t reserved_until = 0;  // 0: nobody has it
+    bool paused = false;    // by its owner, also while someone's job goes on
 };
 
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now);
+
+// "Resume when others may use it again: cyxwiz-node resume": the step with the
+// command that does it, for who reads it in a terminal
+std::string StepInTerminal(NodeStep step, std::string words);
 
 // "20:52" of today, "25 Dec 20:52" of another day, in this machine's time
 std::string ClockTime(std::int64_t at, std::int64_t now);

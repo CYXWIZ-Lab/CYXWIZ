@@ -40,8 +40,4 @@ int Run(const std::vector<std::string>& arguments, const Terminal& terminal);
 std::optional<int> FindDevice(const google::protobuf::RepeatedPtrField<cyxwiz::daemon::NodeDevice>& devices,
                               const std::string& name, std::string& problem);
 
-std::string Grouped(std::uint64_t number);               // 6048 -> "6,048"
-std::string Took(std::int64_t seconds);                  // "40 s", "31 min", "2 h 5 min"
-std::string When(std::int64_t at, std::int64_t now);     // "Today 17:05", "Yesterday 09:12", "24 Dec 17:05"
-
 }  // namespace cyxwiz::servernode::cli

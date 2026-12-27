@@ -264,6 +264,7 @@ TEST_CASE("status says what the window says, and what is lent", "[commands]") {
     // Signed out: the choice stays for the next sign-in, and nobody has the use of it
     node.status.mutable_node()->set_state(daemon::NODE_STATE_SIGNED_OUT);
     node.status.mutable_node()->set_next_step("Sign in with your CyxWiz account.");
+    node.status.mutable_node()->set_step(daemon::NODE_STEP_SIGN_IN);
     node.devices.mutable_devices(0)->mutable_choice()->set_is_enabled(true);
     const auto out = Ran(&node, {"status"});
     Has(out.out, "  Sign in with your CyxWiz account: cyxwiz-node sign-in\n");
@@ -589,25 +590,6 @@ TEST_CASE("Without a node every command ends with 3", "[commands]") {
     }
 }
 
-TEST_CASE("Numbers and times read as a person writes them", "[commands]") {
-    CHECK(cli::Grouped(0) == "0");
-    CHECK(cli::Grouped(999) == "999");
-    CHECK(cli::Grouped(6048) == "6,048");
-    CHECK(cli::Grouped(1234567) == "1,234,567");
-    CHECK(cli::Took(40) == "40 s");
-    CHECK(cli::Took(1860) == "31 min");
-    CHECK(cli::Took(7200) == "2 h");
-    CHECK(cli::Took(7500) == "2 h 5 min");
-    std::tm noon{};
-    noon.tm_year = 126, noon.tm_mon = 11, noon.tm_mday = 27, noon.tm_hour = 12, noon.tm_isdst = -1;
-    const auto now = static_cast<std::int64_t>(std::mktime(&noon));
-    CHECK(cli::When(now - 3600, now) == "Today 11:00");
-    CHECK(cli::When(now - 13 * 3600, now) == "Yesterday 23:00");
-    CHECK(cli::When(now - 36 * 3600, now) == "Yesterday 00:00");
-    CHECK(cli::When(now - 72 * 3600, now) == "24 Dec 12:00");
-    CHECK(cli::When(0, now) == "-");
-}
-
 // ===== service: the node starts with the computer =====
 
 namespace {
@@ -696,6 +678,7 @@ TEST_CASE("service on: the entry starts the node as the one that runs", "[comman
     node.status.mutable_node()->set_state(daemon::NODE_STATE_SIGNED_OUT);
     node.status.mutable_node()->set_title("Signed out");
     node.status.mutable_node()->set_next_step("Sign in with your CyxWiz account.");
+    node.status.mutable_node()->set_step(daemon::NODE_STEP_SIGN_IN);
     Has(Ran(&node, {"service", "on"}, {}, kNobody, &entry).out,
         "\n  Signed out. Sign in with your CyxWiz account: cyxwiz-node sign-in\n");
 

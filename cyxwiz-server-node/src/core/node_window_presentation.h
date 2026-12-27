@@ -1,0 +1,151 @@
+// node_window_presentation.h - what the node's window shows, made of the node's
+// answers. No ImGui, no question to anyone, no clock of its own, so that the
+// window draws exactly what the test checks.
+#pragma once
+
+#include "core/node_jobs.h"
+#include "daemon.pb.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace cyxwiz::servernode::core {
+
+// A colour of the theme
+enum class WindowTone { Dim, Good, Running, Waiting, Caution, Warning, Bad };
+
+// What the buttons of the overview do
+enum class NodeAction {
+    StartNode,
+    SignIn,
+    ChooseDevices,  // goes to the devices
+    CheckDevices,
+    StopCheck,
+    Pause,
+    Resume,
+    TryNow,         // asks the server now
+    OpenSettings,
+};
+
+// What the window knows
+struct NodeAnswers {
+    enum class Node {
+        Asked,    // for the first time
+        Answers,
+        Late,     // it runs, and does not answer in time
+        None,     // none runs
+    };
+    Node node = Node::Asked;
+    std::int64_t answered_at = 0;  // the last time
+    cyxwiz::daemon::GetStatusResponse status;
+    std::optional<cyxwiz::daemon::GetDevicesResponse> devices;  // empty: not known yet
+    std::optional<std::vector<NodeJob>> jobs;                   // the newest first, also ended ones
+    std::optional<NodeAction> doing;  // what the owner asked for and is not done yet
+    std::string refusal;              // why the last thing was not done
+};
+
+struct WindowButton {
+    NodeAction action = NodeAction::Pause;
+    std::string label;
+    std::string hint;
+    bool primary = false;
+    bool enabled = true;
+};
+
+struct WindowNotice {
+    WindowTone tone = WindowTone::Warning;
+    std::string text;
+};
+
+struct CheckNow {
+    std::string text;       // "Checking Intel Iris Xe Graphics (OpenCL)"
+    std::string count;      // "7 of 23"; empty: no number to show
+    float fraction = 0.0f;
+};
+
+struct JobNow {
+    struct Point {
+        int epoch = 0;
+        float loss = 0.0f;
+        float height = 0.0f;  // of the highest: 0 to 1
+    };
+    std::string name;
+    std::string state;      // "epoch 7 of 20", "loading its data"
+    float fraction = 0.0f;
+    std::vector<std::pair<std::string, std::string>> facts;  // "Time left", "about 11 min"
+    std::string loss;       // the last one; empty: not known
+    std::vector<Point> curve;  // two or more, or none
+};
+
+struct LentDevice {
+    std::string name;
+    std::string amount;     // "6,048 MB", "Not lent"
+    bool lent = false;
+};
+
+struct MachineUse {
+    std::string name;       // "Graphics"
+    std::string device;     // which one; can be empty
+    std::string text;       // "94%", "11.1 of 23.7 GB"
+    float fraction = 0.0f;
+};
+
+struct EndedJob {
+    std::string name, device, when, took, result;
+    WindowTone tone = WindowTone::Good;
+};
+
+struct NodeWindow {
+    bool runs = false;        // a node answers, or did a moment ago
+    bool signed_out = false;  // the sign-in is all there is to show
+    WindowTone tone = WindowTone::Waiting;
+    std::string title;
+    std::string text;
+    std::vector<WindowButton> actions;
+    std::vector<WindowNotice> notices;
+
+    std::string machine;       // its name; can be empty
+    std::string devices_mark;  // in the navigation; empty: none
+    std::string jobs_mark;
+
+    std::optional<CheckNow> check;
+    std::vector<JobNow> jobs;
+    std::vector<LentDevice> lent;  // empty: not known yet
+    std::vector<MachineUse> use;   // what this machine measures, and no other row
+    bool jobs_known = false;
+    std::vector<EndedJob> ended;   // the last three
+};
+
+NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now);
+
+// ---- The sign-in card. The node signs itself in; the window only asks it to.
+
+struct SignInNow {
+    bool with_password = false;  // email and password instead of a code
+    bool asked = false;          // the node, and it has not answered
+    std::string address, code;   // where to enter it; empty: there is none
+    std::int64_t code_ends = 0;
+    std::string problem;         // why the last sign-in failed
+};
+
+struct SignInView {
+    std::string title;
+    std::string text;
+    std::optional<WindowNotice> notice;
+    bool shows_code = false;
+    std::string code_text;     // what to do with it
+    std::string code_time;     // "Valid for 9 minutes"
+    bool shows_fields = false;
+    std::string button;        // "Sign in", "Signing in..."
+    bool button_enabled = true;
+    std::string other_way;     // the link that goes from one way to the other
+    std::string server;        // "cloud.example.com"
+};
+
+// `filled`: both fields have something in them
+SignInView ShowSignIn(const NodeAnswers& answers, const SignInNow& sign_in, bool filled, std::int64_t now);
+
+}  // namespace cyxwiz::servernode::core

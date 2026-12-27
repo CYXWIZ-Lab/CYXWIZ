@@ -138,7 +138,7 @@ TEST_CASE("Cards that a name does not tell apart", "[lent]") {
 TEST_CASE("A choice that cannot work is refused with its reason", "[lent]") {
     CHECK(ResolveLentDevices({Card("Intel(R) Iris(R) Xe Graphics", false), Processor(false)}, kLaptop).refusal.find("No device is chosen") == 0);
     CHECK(ResolveLentDevices({}, kLaptop).refusal.find("No device is chosen") == 0);
-    CHECK(ResolveLentDevices({Processor(true)}, {}).next_step.find("cyxwiz-node check-devices") != std::string::npos);
+    CHECK(ResolveLentDevices({Processor(true)}, {}).next_step == "Check the devices, or do not lend it.");
     CHECK(ResolveLentDevices({Card("Intel(R) Iris(R) Xe Graphics", true, 4096, 0)}, kLaptop).refusal == "None of the memory of Intel(R) Iris(R) Xe Graphics is lent.");
 
     // One lent device without a checked path refuses the whole choice

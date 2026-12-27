@@ -1,0 +1,587 @@
+// What the node's window shows in each state, from what a node really answers: a
+// laptop with an Intel Iris Xe and an i5-1135G7.
+#include "core/node_status.h"
+#include "core/node_window_presentation.h"
+#include "core/node_words.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+
+namespace daemon = cyxwiz::daemon;
+using namespace cyxwiz::servernode::core;
+
+namespace {
+
+// 27 December 2026, 20:58 where this runs
+std::int64_t Evening() {
+    std::tm time{};
+    time.tm_year = 126, time.tm_mon = 11, time.tm_mday = 27, time.tm_hour = 20, time.tm_min = 58, time.tm_isdst = -1;
+    return static_cast<std::int64_t>(std::mktime(&time));
+}
+const std::int64_t kNow = Evening();
+constexpr std::uint64_t kGigabyte = 1024ull * 1024 * 1024;
+
+daemon::NodeDevice Device(bool gpu, const char* name, bool lent, int total, int given) {
+    daemon::NodeDevice device;
+    auto& choice = *device.mutable_choice();
+    choice.set_device_type(gpu ? daemon::DEVICE_TYPE_GPU : daemon::DEVICE_TYPE_CPU);
+    choice.set_device_name(name);
+    choice.set_is_enabled(lent);
+    if (gpu) {
+        choice.set_vram_total_mb(static_cast<std::uint64_t>(total));
+        choice.set_vram_allocated_mb(static_cast<std::uint64_t>(given));
+        device.set_memory_for_jobs_mb(static_cast<std::uint64_t>(given));
+        device.set_path("OpenCL");
+        device.set_tokens_per_second(4333.4);
+    } else {
+        choice.set_cores_total(total);
+        choice.set_cores_allocated(given);
+    }
+    device.set_check(daemon::DEVICE_CHECK_PASSED);
+    return device;
+}
+
+// The facts go through the node's own rules, so that these are its real words
+void Set(NodeAnswers& answers, const NodeFacts& facts) {
+    const auto status = StatusOf(facts, kNow);
+    auto& node = *answers.status.mutable_node();
+    node.set_state(static_cast<daemon::NodeState>(static_cast<int>(status.state) + 1));
+    node.set_title(status.title);
+    node.set_text(status.text);
+    node.set_next_step(status.next_step);
+    node.set_since(status.since);
+    node.set_step(static_cast<daemon::NodeStep>(status.step));
+    node.set_reserved_until(status.reserved_until);
+    node.set_paused(status.paused);
+    answers.status.set_active_jobs(facts.jobs);
+}
+
+NodeFacts Working() {
+    NodeFacts facts;
+    facts.link = {ServerLink::State::Connected, "", kNow - 3600};
+    facts.server = "https://cloud.example.com";
+    facts.signed_in = true;
+    facts.device = "Intel Iris Xe Graphics";
+    facts.device_verified = true;
+    return facts;
+}
+
+NodeJob Ended(const char* name, JobPhase phase, std::int64_t received, std::int64_t took, const char* reason = "") {
+    NodeJob job;
+    job.id = "job-1";
+    job.name = name;
+    job.device = "Intel Iris Xe Graphics";
+    job.phase = phase;
+    job.reason = reason;
+    job.received_at = received;
+    job.started_at = took > 0 ? received : 0;
+    job.ended_at = received + took;
+    job.epochs = 20;
+    return job;
+}
+
+NodeAnswers Laptop(const NodeFacts& facts) {
+    NodeAnswers answers;
+    answers.node = NodeAnswers::Node::Answers;
+    answers.answered_at = kNow;
+    answers.status.set_central_server(facts.server);
+    answers.status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTED);
+    answers.status.set_machine_known(true);
+    answers.status.set_machine_name("Office laptop");
+    auto& metrics = *answers.status.mutable_metrics();
+    metrics.set_cpu_usage(0.31f);
+    metrics.set_ram_total_bytes(static_cast<std::uint64_t>(23.7 * kGigabyte));
+    metrics.set_ram_used_bytes(static_cast<std::uint64_t>(11.1 * kGigabyte));
+    auto& gpu = *metrics.add_gpus();
+    gpu.set_name("Intel(R) Iris(R) Xe Graphics");
+    gpu.set_usage_3d(0.94f);
+    gpu.set_usage_known(true);
+    answers.devices.emplace();
+    *answers.devices->add_devices() = Device(true, "Intel Iris Xe Graphics", true, 12159, 6048);
+    *answers.devices->add_devices() = Device(false, "Intel Core i5-1135G7", false, 8, 6);
+    answers.jobs.emplace();
+    answers.jobs->push_back(Ended("Flowers, image classifier", JobPhase::Finished, kNow - 70 * 60, 1860));
+    answers.jobs->push_back(Ended("Speech commands", JobPhase::Stopped, kNow - 233 * 60, 3600, "The reservation ended."));
+    answers.jobs->push_back(Ended("Text model, small", JobPhase::Failed, kNow - 26 * 3600, 0, "Not enough memory."));
+    answers.jobs->push_back(Ended("House prices", JobPhase::Finished, kNow - 30 * 3600, 240));
+    Set(answers, facts);
+    return answers;
+}
+
+NodeJob Digits() {
+    NodeJob job;
+    job.id = "job-7";
+    job.name = "Digits classifier";
+    job.device = "Intel Iris Xe Graphics";
+    job.phase = JobPhase::Training;
+    job.epochs = 20;
+    job.last = {7, 0.071, 0.981, 0.08, 0.978};
+    job.progress = 0.35;
+    job.losses = {2.3f, 0.9f, 0.45f, 0.24f, 0.15f, 0.1f, 0.071f};
+    job.losses_from = 1;
+    job.received_at = kNow - 370;
+    job.started_at = kNow - 360;
+    return job;
+}
+
+std::vector<std::string> Labels(const NodeWindow& window) {
+    std::vector<std::string> labels;
+    for (const auto& button : window.actions) labels.push_back((button.primary ? "*" : "") + button.label);
+    return labels;
+}
+
+std::string Fact(const JobNow& job, const std::string& name) {
+    for (const auto& [fact, value] : job.facts) {
+        if (fact == name) return value;
+    }
+    return {};
+}
+
+bool Says(const std::string& text, const std::string& words) { return text.find(words) != std::string::npos; }
+
+using Strings = std::vector<std::string>;
+
+}  // namespace
+
+TEST_CASE("Online and free", "[window]") {
+    const auto window = ShowNode(Laptop(Working()), kNow);
+    CHECK(window.runs);
+    CHECK_FALSE(window.signed_out);
+    CHECK(window.title == "Online and free");
+    CHECK(window.tone == WindowTone::Good);
+    CHECK(Says(window.text, "Ready for the next job."));
+    CHECK(Labels(window) == Strings{"Pause"});
+    CHECK(window.machine == "Office laptop");
+    CHECK(window.jobs_mark.empty());
+    CHECK(window.devices_mark.empty());
+    CHECK(window.notices.empty());
+    CHECK(window.jobs.empty());
+    CHECK_FALSE(window.check);
+
+    REQUIRE(window.lent.size() == 2);
+    CHECK(window.lent[0].name == "Intel Iris Xe Graphics");
+    CHECK(window.lent[0].amount == "6,048 MB");
+    CHECK(window.lent[1].amount == "Not lent");
+    CHECK_FALSE(window.lent[1].lent);
+
+    REQUIRE(window.use.size() == 3);
+    CHECK(window.use[0].name == "Graphics");
+    CHECK(window.use[0].text == "94%");
+    CHECK(window.use[1].text == "31%");
+    CHECK(window.use[2].text == "11.1 of 23.7 GB");
+    CHECK(std::abs(window.use[2].fraction - 11.1f / 23.7f) < 0.001f);
+
+    REQUIRE(window.ended.size() == 3);  // of four
+    CHECK(window.ended[0].name == "Flowers, image classifier");
+    CHECK(window.ended[0].when == "Today 19:48");
+    CHECK(window.ended[0].took == "31 min");
+    CHECK(window.ended[0].result == "Finished");
+    CHECK(window.ended[0].tone == WindowTone::Good);
+    CHECK(window.ended[1].result == "Stopped: The reservation ended.");
+    CHECK(window.ended[1].tone == WindowTone::Caution);
+    CHECK(window.ended[2].result == "Failed: Not enough memory.");
+    CHECK(window.ended[2].took == "-");  // it never trained
+    CHECK(window.ended[2].tone == WindowTone::Bad);
+}
+
+TEST_CASE("Only what the machine measures is shown", "[window]") {
+    auto answers = Laptop(Working());
+    auto& metrics = *answers.status.mutable_metrics();
+    metrics.mutable_gpus(0)->set_usage_known(false);  // Linux does not say it
+    metrics.clear_ram_total_bytes();
+    auto window = ShowNode(answers, kNow);
+    REQUIRE(window.use.size() == 1);
+    CHECK(window.use[0].name == "Processor");
+
+    metrics.mutable_gpus(0)->set_usage_known(true);
+    auto& second = *metrics.add_gpus();
+    second.set_name("Fast Card");
+    second.set_usage_known(true);
+    window = ShowNode(answers, kNow);
+    REQUIRE(window.use.size() == 3);
+    CHECK(window.use[0].name == "Graphics 1");
+    CHECK(window.use[1].name == "Graphics 2");
+    CHECK(window.use[1].device == "Fast Card");
+
+    answers.status.clear_metrics();
+    answers.devices.reset();
+    answers.jobs.reset();
+    window = ShowNode(answers, kNow);
+    CHECK(window.use.empty());
+    CHECK(window.lent.empty());
+    CHECK_FALSE(window.jobs_known);  // not the same as "no job yet"
+}
+
+TEST_CASE("Training for someone", "[window]") {
+    auto facts = Working();
+    facts.jobs = 1;
+    facts.reserved_until = kNow + 42 * 60;
+    auto answers = Laptop(facts);
+    answers.jobs->insert(answers.jobs->begin(), Digits());
+    auto window = ShowNode(answers, kNow);
+    CHECK(window.title == "Training for someone");
+    CHECK(window.tone == WindowTone::Running);
+    CHECK(window.text == "This machine is reserved until 21:40 and has one job.");
+    CHECK(Labels(window) == Strings{"Pause after this job"});
+    CHECK(window.jobs_mark == "1");
+    CHECK(window.ended.size() == 3);
+    REQUIRE(window.jobs.size() == 1);
+    const auto& job = window.jobs.front();
+    CHECK(job.name == "Digits classifier");
+    CHECK(job.state == "epoch 7 of 20");
+    CHECK(job.fraction == 0.35f);
+    CHECK(Fact(job, "Time left") == "about 11 min");
+    CHECK(Fact(job, "Runs on") == "Intel Iris Xe Graphics");
+    CHECK(Fact(job, "Validation accuracy") == "97.8%");
+    CHECK(Fact(job, "Reservation ends") == "21:40, in 42 min");
+    CHECK(job.loss == "0.071");
+    REQUIRE(job.curve.size() == 7);
+    CHECK(job.curve.front().height == 1.0f);
+    CHECK(job.curve.back().epoch == 7);
+    CHECK(std::abs(job.curve.back().height - 0.071f / 2.3f) < 0.001f);  // from 0 up, not from the lowest
+
+    // Its owner paused: the button takes that back
+    facts.paused = true;
+    Set(answers, facts);
+    window = ShowNode(answers, kNow);
+    CHECK(Labels(window) == Strings{"Resume"});
+    CHECK(window.actions[0].action == NodeAction::Resume);
+}
+
+TEST_CASE("What a job does not say yet is left out", "[window]") {
+    auto facts = Working();
+    facts.jobs = 1;
+    auto answers = Laptop(facts);
+    NodeJob job = Digits();
+    job.last = {};
+    job.last.epoch = 0;
+    job.losses = {};
+    job.progress = 0.002;
+    job.started_at = kNow - 4;
+    answers.jobs = std::vector<NodeJob>{job};
+    auto window = ShowNode(answers, kNow);
+    REQUIRE(window.jobs.size() == 1);
+    CHECK(window.jobs[0].state == "first of 20 epochs");
+    CHECK(window.jobs[0].facts.size() == 1);  // the device
+    CHECK(window.jobs[0].loss.empty());
+    CHECK(window.jobs[0].curve.empty());
+    CHECK(window.ended.empty());
+    CHECK(window.jobs_known);
+
+    job.phase = JobPhase::LoadingData;
+    job.device.clear();
+    job.name.clear();
+    answers.jobs = std::vector<NodeJob>{job};
+    window = ShowNode(answers, kNow);
+    CHECK(window.jobs[0].name == "job-7");
+    CHECK(window.jobs[0].state == "loading data");
+    CHECK(window.jobs[0].facts.empty());
+
+    // A regression has no accuracy; one curve point is no line
+    job = Digits();
+    job.last.validation_accuracy = std::numeric_limits<double>::quiet_NaN();
+    job.last.validation_loss = 0.0834;
+    job.losses = {0.5f, std::numeric_limits<float>::quiet_NaN()};
+    answers.jobs = std::vector<NodeJob>{job};
+    window = ShowNode(answers, kNow);
+    CHECK(Fact(window.jobs[0], "Validation accuracy").empty());
+    CHECK(Fact(window.jobs[0], "Validation loss") == "0.083");
+    CHECK(window.jobs[0].curve.empty());
+}
+
+TEST_CASE("The time left counts what this run did itself", "[window]") {
+    auto facts = Working();
+    facts.jobs = 1;
+    auto answers = Laptop(facts);
+    NodeJob job = Digits();  // went on from epoch 10 of 20
+    job.losses_from = 11;
+    job.losses = {0.3f, 0.2f};
+    job.last.epoch = 12;
+    job.progress = 0.6;
+    job.started_at = kNow - 120;  // two epochs in two minutes: eight more
+    answers.jobs = std::vector<NodeJob>{job};
+    CHECK(Fact(ShowNode(answers, kNow).jobs[0], "Time left") == "about 8 min");
+}
+
+TEST_CASE("Reserved, and no job yet", "[window]") {
+    auto facts = Working();
+    facts.reserved_until = kNow + 42 * 60;
+    const auto window = ShowNode(Laptop(facts), kNow);
+    CHECK(window.title == "Reserved for someone");
+    CHECK(window.tone == WindowTone::Running);
+    CHECK(window.text == "This machine is reserved until 21:40 and waits for a job.");
+    CHECK(Labels(window) == Strings{"Pause afterwards"});
+    CHECK(window.jobs.empty());
+    CHECK(window.jobs_mark.empty());
+}
+
+TEST_CASE("Paused", "[window]") {
+    auto facts = Working();
+    facts.paused = true;
+    const auto window = ShowNode(Laptop(facts), kNow);
+    CHECK(window.title == "Paused by you");
+    CHECK(window.tone == WindowTone::Waiting);
+    CHECK(Labels(window) == Strings{"*Resume"});
+}
+
+TEST_CASE("Needs attention: a button for each thing its owner can do, and no command", "[window]") {
+    auto facts = Working();
+    Strings buttons;
+    std::string says, mark;
+    SECTION("the device is not checked") {
+        facts.device_verified = false;
+        buttons = {"*Check devices"};
+        says = "has not passed its check on this machine";
+        mark = "!";
+    }
+    SECTION("what was lent cannot be lent now") {
+        facts.devices_problem = "Intel Iris Xe Graphics has not passed this machine's checks, so no job can train on it.";
+        buttons = {"Change what you lend", "*Check devices"};
+        says = "no job can train on it";
+        mark = "!";
+    }
+    SECTION("training is switched off") {
+        facts.training_allowed = false;
+        buttons = {"*Open the settings"};
+        says = "switched off in the settings";
+    }
+    SECTION("the server refuses the node") {
+        facts.link = {ServerLink::State::Refused, "This node is registered to another account", kNow};
+        buttons = {"Use another account", "*Try now"};
+        says = "If this machine belongs to another account, sign in with that one.";
+    }
+    const auto window = ShowNode(Laptop(facts), kNow);
+    CHECK(window.title == "Needs attention");
+    CHECK(window.tone == WindowTone::Warning);
+    CHECK(Labels(window) == buttons);
+    INFO(window.text);
+    CHECK(Says(window.text, says));
+    CHECK_FALSE(Says(window.text, "cyxwiz-node"));
+    CHECK(window.devices_mark == mark);
+}
+
+TEST_CASE("Why the last check left no result shows while the devices need one", "[window]") {
+    auto facts = Working();
+    auto answers = Laptop(facts);
+    answers.devices->set_check_problem("The device check was stopped.");
+    CHECK(ShowNode(answers, kNow).notices.empty());
+    facts.device_verified = false;
+    Set(answers, facts);
+    const auto window = ShowNode(answers, kNow);
+    REQUIRE(window.notices.size() == 1);
+    CHECK(window.notices[0].text == "The device check was stopped.");
+}
+
+TEST_CASE("Checking the devices", "[window]") {
+    auto facts = Working();
+    facts.checking = true;
+    facts.check_step = "Intel Iris Xe Graphics (OpenCL): 7 of 23 checks";
+    auto answers = Laptop(facts);
+    answers.devices->set_checking(true);
+    answers.devices->set_check_step(facts.check_step);
+    auto window = ShowNode(answers, kNow);
+    CHECK(window.title == "Checking devices");
+    CHECK(window.tone == WindowTone::Running);
+    CHECK(Labels(window) == Strings{"Stop"});
+    CHECK_FALSE(Says(window.text, "7 of 23"));  // that is below
+    REQUIRE(window.check);
+    CHECK(window.check->text == "Checking Intel Iris Xe Graphics (OpenCL)");
+    CHECK(window.check->count == "7 of 23");
+    CHECK(std::abs(window.check->fraction - 7.0f / 23.0f) < 0.001f);
+
+    answers.devices->set_check_step("Intel Iris Xe Graphics (OpenCL): speed");
+    window = ShowNode(answers, kNow);
+    CHECK(window.check->text == "Measuring Intel Iris Xe Graphics (OpenCL)");
+    CHECK(window.check->count.empty());
+
+    answers.devices->set_check_step("");  // it begins
+    CHECK(ShowNode(answers, kNow).check->text == "Checking the devices");
+}
+
+TEST_CASE("Offline, and connecting", "[window]") {
+    auto facts = Working();
+    facts.link = {ServerLink::State::NotAnswering, "Deadline Exceeded", kNow - 360};
+    auto window = ShowNode(Laptop(facts), kNow);
+    CHECK(window.title == "Offline");
+    CHECK(window.tone == WindowTone::Caution);
+    CHECK(Says(window.text, "cloud.example.com does not answer since 20:52."));
+    CHECK(Labels(window) == Strings{"Server settings", "*Try now"});
+
+    facts.link = {ServerLink::State::Connecting, "", kNow};
+    window = ShowNode(Laptop(facts), kNow);
+    CHECK(window.title == "Connecting");
+    CHECK(window.tone == WindowTone::Waiting);
+    CHECK(window.actions.empty());
+}
+
+TEST_CASE("Signed in, and nothing lent yet", "[window]") {
+    auto facts = Working();
+    facts.link = {};
+    const auto window = ShowNode(Laptop(facts), kNow);
+    CHECK(window.title == "Not set up");
+    CHECK_FALSE(window.signed_out);
+    CHECK(Labels(window) == Strings{"*Choose what you lend"});
+    REQUIRE(window.lent.size() == 2);
+    CHECK(window.lent[0].amount == "Not lent");  // the node names what it would lend
+}
+
+TEST_CASE("A machine that the account does not list yet says why", "[window]") {
+    auto answers = Laptop(Working());
+    answers.status.set_machine_known(false);
+    CHECK(ShowNode(answers, kNow).notices.empty());  // it has only just asked
+    answers.status.set_machine_problem("This account has too many machines.");
+    const auto window = ShowNode(answers, kNow);
+    REQUIRE(window.notices.size() == 1);
+    CHECK(Says(window.notices[0].text, "too many machines"));
+}
+
+TEST_CASE("No node runs", "[window]") {
+    NodeAnswers answers;
+    CHECK(ShowNode(answers, kNow).title == "Asking the node");
+    CHECK(ShowNode(answers, kNow).actions.empty());
+    answers.node = NodeAnswers::Node::None;
+    auto window = ShowNode(answers, kNow);
+    CHECK_FALSE(window.runs);
+    CHECK_FALSE(window.signed_out);
+    CHECK(window.title == "The node is not running");
+    CHECK(Labels(window) == Strings{"*Start the node"});
+    CHECK(window.lent.empty());
+
+    answers.doing = NodeAction::StartNode;
+    window = ShowNode(answers, kNow);
+    CHECK(Labels(window) == Strings{"*Starting..."});
+    CHECK_FALSE(window.actions[0].enabled);
+    answers.doing.reset();
+    answers.refusal = "The node has no settings file yet.";
+    window = ShowNode(answers, kNow);
+    REQUIRE(window.notices.size() == 1);
+    CHECK(window.notices[0].text == "The node has no settings file yet.");
+
+    // One that went away while the window was open: nothing old stays
+    auto gone = Laptop(Working());
+    gone.node = NodeAnswers::Node::None;
+    CHECK(ShowNode(gone, kNow).title == "The node is not running");
+    CHECK(ShowNode(gone, kNow).ended.empty());
+}
+
+TEST_CASE("A slow node keeps what it said, with its time", "[window]") {
+    auto answers = Laptop(Working());
+    answers.node = NodeAnswers::Node::Late;
+    answers.answered_at = kNow - 120;
+    const auto window = ShowNode(answers, kNow);
+    CHECK(window.title == "Online and free");
+    REQUIRE(window.notices.size() == 1);
+    CHECK(Says(window.notices[0].text, "has not answered since 20:56"));
+}
+
+TEST_CASE("One thing at a time", "[window]") {
+    auto facts = Working();
+    facts.link = {ServerLink::State::NotAnswering, "", kNow - 360};
+    auto answers = Laptop(facts);
+    answers.doing = NodeAction::TryNow;
+    const auto window = ShowNode(answers, kNow);
+    CHECK(Labels(window) == Strings{"Server settings", "*Asking..."});
+    CHECK_FALSE(window.actions[0].enabled);
+    CHECK_FALSE(window.actions[1].enabled);
+}
+
+TEST_CASE("Signed out", "[window]") {
+    auto facts = Working();
+    facts.signed_in = false;
+    facts.link = {};
+    auto answers = Laptop(facts);
+    answers.status.set_central_server_status(daemon::CONNECTION_STATUS_DISCONNECTED);
+    CHECK(ShowNode(answers, kNow).signed_out);
+
+    SignInNow sign_in;
+    auto card = ShowSignIn(answers, sign_in, false, kNow);
+    CHECK(card.title == "Sign in to lend this machine");
+    CHECK(card.server == "cloud.example.com");
+    CHECK_FALSE(card.notice);
+    CHECK_FALSE(card.shows_code);
+    CHECK_FALSE(card.shows_fields);
+    CHECK(card.button == "Sign in");
+    CHECK(card.button_enabled);
+    CHECK(card.other_way == "Use email and password instead");
+
+    sign_in.asked = true;
+    card = ShowSignIn(answers, sign_in, false, kNow);
+    CHECK(card.button == "Signing in...");
+    CHECK_FALSE(card.button_enabled);
+
+    sign_in = {false, false, "https://example.test/activate", "BCDF-GHJK", kNow + 560, ""};
+    card = ShowSignIn(answers, sign_in, false, kNow);
+    CHECK(card.shows_code);
+    CHECK(Says(card.code_time, "valid for 9 minutes"));
+    CHECK(card.button.empty());
+
+    sign_in = {};
+    sign_in.problem = "The code ran out.";
+    card = ShowSignIn(answers, sign_in, false, kNow);
+    REQUIRE(card.notice);
+    CHECK(card.notice->text == "The code ran out.");
+    CHECK(card.notice->tone == WindowTone::Bad);
+    CHECK(card.button_enabled);
+
+    sign_in = {};
+    sign_in.with_password = true;
+    card = ShowSignIn(answers, sign_in, false, kNow);
+    CHECK(card.shows_fields);
+    CHECK_FALSE(card.button_enabled);
+    CHECK(ShowSignIn(answers, sign_in, true, kNow).button_enabled);
+    CHECK(card.other_way == "Sign in with a code instead");
+}
+
+TEST_CASE("A sign-in that ended says why", "[window]") {
+    auto facts = Working();
+    facts.signed_in = false;
+    facts.link = {ServerLink::State::SignInNeeded, "this machine was removed from its account", kNow};
+    auto answers = Laptop(facts);
+    answers.status.set_central_server_status(daemon::CONNECTION_STATUS_AUTH_REQUIRED);
+    auto card = ShowSignIn(answers, {}, false, kNow);
+    REQUIRE(card.notice);
+    CHECK(Says(card.notice->text, "This machine was removed from its account."));
+
+    // While a job trains the overview stays, with the way to the card
+    facts.jobs = 1;
+    Set(answers, facts);
+    const auto window = ShowNode(answers, kNow);
+    CHECK_FALSE(window.signed_out);
+    CHECK(Labels(window) == Strings{"Pause after this job", "*Sign in"});
+}
+
+TEST_CASE("Numbers and times read as a person writes them", "[words]") {
+    CHECK(Grouped(0) == "0");
+    CHECK(Grouped(999) == "999");
+    CHECK(Grouped(6048) == "6,048");
+    CHECK(Grouped(1234567) == "1,234,567");
+    CHECK(Took(40) == "40 s");
+    CHECK(Took(1860) == "31 min");
+    CHECK(Took(7200) == "2 h");
+    CHECK(Took(7500) == "2 h 5 min");
+    const auto noon = kNow - 8 * 3600 - 58 * 60;
+    CHECK(When(noon - 3600, noon) == "Today 11:00");
+    CHECK(When(noon - 13 * 3600, noon) == "Yesterday 23:00");
+    CHECK(When(noon - 36 * 3600, noon) == "Yesterday 00:00");
+    CHECK(When(noon - 72 * 3600, noon) == "24 Dec 12:00");
+    CHECK(When(0, noon) == "-");
+    CHECK(CodeTime(600) == "10 minutes");
+    CHECK(CodeTime(80) == "1 minute");
+    CHECK(CodeTime(-5) == "1 minute");
+}
+
+TEST_CASE("What is known of the server reads the same everywhere", "[words]") {
+    daemon::GetStatusResponse status;
+    CHECK(ServerWords(status).empty());
+    status.set_central_server("https://cloud.example.com:443");
+    CHECK(ServerWords(status) == "cloud.example.com");
+    status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTED);
+    CHECK(ServerWords(status) == "cloud.example.com, answers");
+    status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTING);
+    CHECK(ServerWords(status) == "cloud.example.com, does not answer");
+    status.mutable_node()->set_state(daemon::NODE_STATE_CONNECTING);
+    CHECK(ServerWords(status) == "cloud.example.com, has not answered yet");
+}

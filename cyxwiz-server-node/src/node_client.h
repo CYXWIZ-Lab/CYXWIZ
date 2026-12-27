@@ -90,6 +90,9 @@ public:
     bool SendHeartbeat(bool leaving = false);
     // Whether the node takes new jobs has changed: tell the central server now
     void BeatNow();
+    // Asks it now and waits until that round is over, at most `limit`: Link()
+    // says what it gave
+    void AskNow(std::chrono::seconds limit);
     // Others can get this machine now: the central server knows it, and offers it
     bool OffersJobs() const;
 
@@ -270,6 +273,7 @@ private:
     std::condition_variable heartbeat_due_;
     std::mutex heartbeat_due_mutex_;
     bool heartbeat_due_now_ = false;  // heartbeat_due_mutex_
+    std::uint64_t rounds_begun_ = 0, rounds_done_ = 0;  // of the heartbeat; heartbeat_due_mutex_
 
     core::ServerLink link_;  // link_mutex_, taken last
     mutable std::mutex link_mutex_;

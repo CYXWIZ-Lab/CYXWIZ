@@ -110,6 +110,35 @@ std::int64_t DaemonServiceImpl::HeldUntil(bool wait) const {
     return std::max(reserved_until_ ? reserved_until_(wait) : 0, node_client_ ? node_client_->ReservedUntil() : 0);
 }
 
+static void Fill(cyxwiz::daemon::SystemMetrics* message, const core::SystemMetrics& m) {
+    message->set_cpu_usage(m.cpu_usage);
+    message->set_gpu_usage(m.gpu_usage);
+    message->set_ram_usage(m.ram_usage);
+    message->set_vram_usage(m.vram_usage);
+    message->set_ram_total_bytes(m.ram_total_bytes);
+    message->set_ram_used_bytes(m.ram_used_bytes);
+    message->set_vram_total_bytes(m.vram_total_bytes);
+    message->set_vram_used_bytes(m.vram_used_bytes);
+    message->set_gpu_count(m.gpu_count);
+    for (const auto& gpu : m.gpus) {
+        auto* one = message->add_gpus();
+        one->set_device_id(gpu.device_id);
+        one->set_name(gpu.name);
+        one->set_vendor(gpu.vendor);
+        one->set_usage_3d(gpu.usage_3d);
+        one->set_usage_known(gpu.usage_known);
+        one->set_usage_copy(gpu.usage_copy);
+        one->set_usage_video_decode(gpu.usage_video_decode);
+        one->set_usage_video_encode(gpu.usage_video_encode);
+        one->set_memory_usage(gpu.memory_usage);
+        one->set_vram_used_bytes(gpu.vram_used_bytes);
+        one->set_vram_total_bytes(gpu.vram_total_bytes);
+        one->set_temperature_celsius(gpu.temperature_celsius);
+        one->set_power_watts(gpu.power_watts);
+        one->set_is_nvidia(gpu.is_nvidia);
+    }
+}
+
 core::NodeStatus DaemonServiceImpl::Status() const {
     core::NodeFacts facts;
     if (node_client_) {
@@ -152,10 +181,14 @@ grpc::Status DaemonServiceImpl::GetStatus(
         : link == core::ServerLink::State::Refused        ? ConnectionStatus::CONNECTION_STATUS_REFUSED
                                                           : ConnectionStatus::CONNECTION_STATUS_CONNECTING);
 
-    if (node_client_) response->set_central_server(node_client_->ServerAddress());
+    if (node_client_) {
+        response->set_central_server(node_client_->ServerAddress());
+        response->set_accounts_address(node_client_->AuthApiUrl());
+    }
     if (machine_account_) {
         response->set_machine_known(machine_account_->Known());
         response->set_machine_problem(machine_account_->Problem());
+        response->set_machine_name(machine_account_->Name());
     }
     auto* started = response->mutable_started();
     started->set_program(cyxwiz::PathText(start_.program));
@@ -166,12 +199,16 @@ grpc::Status DaemonServiceImpl::GetStatus(
     auto* node = response->mutable_node();
     // The message's states are these, after "unspecified"
     static_assert(static_cast<int>(core::NodeState::SignedOut) + 1 == NODE_STATE_SIGNED_OUT &&
-                  static_cast<int>(core::NodeState::Checking) + 1 == NODE_STATE_CHECKING);
+                  static_cast<int>(core::NodeState::Connecting) + 1 == NODE_STATE_CONNECTING);
+    static_assert(static_cast<int>(core::NodeStep::OtherAccount) == NODE_STEP_OTHER_ACCOUNT);
     node->set_state(static_cast<NodeState>(static_cast<int>(status.state) + 1));
     node->set_title(status.title);
     node->set_text(status.text);
     node->set_next_step(status.next_step);
     node->set_since(status.since);
+    node->set_step(static_cast<NodeStep>(status.step));
+    node->set_reserved_until(status.reserved_until);
+    node->set_paused(status.paused);
 
     response->set_uptime_seconds(
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_).count());
@@ -185,34 +222,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
     // Metrics
     if (metrics_) {
         auto m = metrics_->GetCurrentMetrics();
-        auto* metrics_pb = response->mutable_metrics();
-        metrics_pb->set_cpu_usage(m.cpu_usage);
-        metrics_pb->set_gpu_usage(m.gpu_usage);
-        metrics_pb->set_ram_usage(m.ram_usage);
-        metrics_pb->set_vram_usage(m.vram_usage);
-        metrics_pb->set_ram_total_bytes(m.ram_total_bytes);
-        metrics_pb->set_ram_used_bytes(m.ram_used_bytes);
-        metrics_pb->set_vram_total_bytes(m.vram_total_bytes);
-        metrics_pb->set_vram_used_bytes(m.vram_used_bytes);
-        metrics_pb->set_gpu_count(m.gpu_count);
-
-        // Per-GPU metrics
-        for (const auto& gpu : m.gpus) {
-            auto* gpu_pb = metrics_pb->add_gpus();
-            gpu_pb->set_device_id(gpu.device_id);
-            gpu_pb->set_name(gpu.name);
-            gpu_pb->set_vendor(gpu.vendor);
-            gpu_pb->set_usage_3d(gpu.usage_3d);
-            gpu_pb->set_usage_copy(gpu.usage_copy);
-            gpu_pb->set_usage_video_decode(gpu.usage_video_decode);
-            gpu_pb->set_usage_video_encode(gpu.usage_video_encode);
-            gpu_pb->set_memory_usage(gpu.memory_usage);
-            gpu_pb->set_vram_used_bytes(gpu.vram_used_bytes);
-            gpu_pb->set_vram_total_bytes(gpu.vram_total_bytes);
-            gpu_pb->set_temperature_celsius(gpu.temperature_celsius);
-            gpu_pb->set_power_watts(gpu.power_watts);
-            gpu_pb->set_is_nvidia(gpu.is_nvidia);
-        }
+        Fill(response->mutable_metrics(), m);
 
         // GPU info from first GPU or default
         if (!m.gpus.empty()) {
@@ -241,34 +251,7 @@ grpc::Status DaemonServiceImpl::GetMetrics(
     }
 
     auto m = metrics_->GetCurrentMetrics();
-    auto* metrics_pb = response->mutable_metrics();
-    metrics_pb->set_cpu_usage(m.cpu_usage);
-    metrics_pb->set_gpu_usage(m.gpu_usage);
-    metrics_pb->set_ram_usage(m.ram_usage);
-    metrics_pb->set_vram_usage(m.vram_usage);
-    metrics_pb->set_ram_total_bytes(m.ram_total_bytes);
-    metrics_pb->set_ram_used_bytes(m.ram_used_bytes);
-    metrics_pb->set_vram_total_bytes(m.vram_total_bytes);
-    metrics_pb->set_vram_used_bytes(m.vram_used_bytes);
-    metrics_pb->set_gpu_count(m.gpu_count);
-
-    // Per-GPU metrics
-    for (const auto& gpu : m.gpus) {
-        auto* gpu_pb = metrics_pb->add_gpus();
-        gpu_pb->set_device_id(gpu.device_id);
-        gpu_pb->set_name(gpu.name);
-        gpu_pb->set_vendor(gpu.vendor);
-        gpu_pb->set_usage_3d(gpu.usage_3d);
-        gpu_pb->set_usage_copy(gpu.usage_copy);
-        gpu_pb->set_usage_video_decode(gpu.usage_video_decode);
-        gpu_pb->set_usage_video_encode(gpu.usage_video_encode);
-        gpu_pb->set_memory_usage(gpu.memory_usage);
-        gpu_pb->set_vram_used_bytes(gpu.vram_used_bytes);
-        gpu_pb->set_vram_total_bytes(gpu.vram_total_bytes);
-        gpu_pb->set_temperature_celsius(gpu.temperature_celsius);
-        gpu_pb->set_power_watts(gpu.power_watts);
-        gpu_pb->set_is_nvidia(gpu.is_nvidia);
-    }
+    Fill(response->mutable_metrics(), m);
 
     // History (get 60 samples for graph)
     auto cpu_hist = metrics_->GetHistory(core::MetricType::CPU, 60);
@@ -298,11 +281,7 @@ grpc::Status DaemonServiceImpl::StreamMetrics(
             MetricsUpdate update;
             update.set_timestamp(std::chrono::system_clock::now().time_since_epoch().count());
 
-            auto* metrics_pb = update.mutable_metrics();
-            metrics_pb->set_cpu_usage(m.cpu_usage);
-            metrics_pb->set_gpu_usage(m.gpu_usage);
-            metrics_pb->set_ram_usage(m.ram_usage);
-            metrics_pb->set_vram_usage(m.vram_usage);
+            Fill(update.mutable_metrics(), m);
 
             if (!writer->Write(update)) {
                 break;
@@ -589,7 +568,7 @@ grpc::Status DaemonServiceImpl::SignInWithCode(grpc::ServerContext* context, con
     if (!node_client_ || !machine_account_) return refuse("This node cannot sign in.");
     if (ending_) return refuse(kNodeStopsRefusal);
     if (node_client_->KeepsItsAccount()) {
-        return refuse("This node works for an account already. To change that, sign it out first: cyxwiz-node sign-out.");
+        return refuse("This node works for an account already. To change that, sign it out first.");
     }
     const auto code = machine_account_->AskForCode();
     if (code.http_status == 404 || code.http_status == 501) {
@@ -629,7 +608,7 @@ grpc::Status DaemonServiceImpl::SignInWithCode(grpc::ServerContext* context, con
     for (auto next = Clock::now() + pause; !context->IsCancelled();) {
         if (const auto why = over(); !why.empty()) return refuse(why);
         const auto now = Clock::now();
-        if (now >= runs_out) return refuse("The code ran out. Run the command again for a new one.");
+        if (now >= runs_out) return refuse("The code ran out. Ask for a new one.");
         if (now < next) {
             std::this_thread::sleep_for(std::min<Clock::duration>(next - now, std::chrono::milliseconds(100)));
             continue;
@@ -648,7 +627,7 @@ grpc::Status DaemonServiceImpl::SignInWithCode(grpc::ServerContext* context, con
             const auto why = over();
             return refuse(why.empty() ? kOtherAccount : why);
         }
-        if (answer.http_status == 410) return refuse("The code ran out. Run the command again for a new one.");
+        if (answer.http_status == 410) return refuse("The code ran out. Ask for a new one.");
         // Its own no is the end; anything else can pass by itself
         if (answer.in_its_words && answer.http_status < 500 && answer.http_status != 429) return refuse(answer.error);
     }
@@ -767,6 +746,19 @@ grpc::Status DaemonServiceImpl::Pause(grpc::ServerContext* /*context*/, const Pa
     spdlog::info(request->paused() ? "Paused: nobody new gets in" : "Resumed");
     if (node_client_) node_client_->BeatNow();
     response->set_success(true);
+    return grpc::Status::OK;
+}
+
+grpc::Status DaemonServiceImpl::AskServer(grpc::ServerContext* /*context*/, const AskServerRequest* /*request*/,
+                                          AskServerResponse* response) {
+    if (ending_) {
+        response->set_error_message(kNodeStopsRefusal);
+    } else if (!node_client_ || !node_client_->TakesPart()) {
+        response->set_error_message("This node is not lent to others, so there is nothing to ask the server.");
+    } else {
+        node_client_->AskNow(std::chrono::seconds(20));  // a renewal of the sign-in and a call, each with its own end
+        response->set_success(true);
+    }
     return grpc::Status::OK;
 }
 

@@ -440,7 +440,7 @@ void NodeClient::TakeToken(const std::string& token) {
     refresh_after_ = 0;
     const auto state = Link().state;
     if (state == core::ServerLink::State::SignInNeeded || state == core::ServerLink::State::NoSignInService) {
-        StoreLink(takes_part_ ? core::ServerLink::State::NotAnswering : core::ServerLink::State::NotJoined);
+        StoreLink(takes_part_ ? core::ServerLink::State::Connecting : core::ServerLink::State::NotJoined);
     }
 }
 
@@ -505,6 +505,18 @@ void NodeClient::BeatNow() {
     heartbeat_due_.notify_all();
 }
 
+void NodeClient::AskNow(std::chrono::seconds limit) {
+    // After failures the channel waits before it dials again, and until then a call
+    // fails without having asked anybody
+    grpc::experimental::ChannelResetConnectionBackoff(channel_.get());
+    channel_->WaitForConnected(std::chrono::system_clock::now() + std::min(limit, std::chrono::seconds(5)));
+    std::unique_lock<std::mutex> lock(heartbeat_due_mutex_);
+    const auto next = rounds_begun_ + 1;  // one that runs already can have an older answer
+    heartbeat_due_now_ = true;
+    heartbeat_due_.notify_all();
+    heartbeat_due_.wait_for(lock, limit, [&] { return should_stop_heartbeat_ || rounds_done_ >= next; });
+}
+
 bool NodeClient::OffersJobs() const {
     return takes_part_ && Link().state == core::ServerLink::State::Connected && TakesNewJobs() && !NodeInGroup();
 }
@@ -515,7 +527,7 @@ void NodeClient::OfferDevices(const std::vector<DeviceAllocation>& allocations) 
         devices_ = allocations;
         must_register_ = true;
         takes_part_ = true;
-        if (!is_registered_) SetLink(core::ServerLink::State::NotAnswering);  // until it has
+        if (!is_registered_) SetLink(core::ServerLink::State::Connecting);
     }
     Wish(true);
     BeatNow();
@@ -661,10 +673,6 @@ void NodeClient::StartHeartbeat(int interval_seconds) {
     if (heartbeat_thread_.joinable()) return;  // running already
     heartbeat_interval_seconds_ = interval_seconds;
     should_stop_heartbeat_ = false;
-    {
-        std::lock_guard<std::mutex> due(heartbeat_due_mutex_);
-        heartbeat_due_now_ = false;  // the first round comes now anyway
-    }
     heartbeat_thread_ = std::thread([this]() { HeartbeatLoop(); });
 }
 
@@ -917,6 +925,14 @@ void NodeClient::HeartbeatLoop() {
     constexpr std::chrono::seconds kAfterRefusal{60};
     bool online = false;
     core::SaidOnce said;
+    const auto begin = [this] {  // heartbeat_due_mutex_
+        heartbeat_due_now_ = false;
+        ++rounds_begun_;
+    };
+    {
+        std::lock_guard<std::mutex> lock(heartbeat_due_mutex_);
+        begin();  // one that was due comes now
+    }
 
     while (!should_stop_heartbeat_) {
         const bool worth_sending = RefreshAuthTokenIfDue();
@@ -950,8 +966,10 @@ void NodeClient::HeartbeatLoop() {
         }
 
         std::unique_lock<std::mutex> lock(heartbeat_due_mutex_);
+        rounds_done_ = rounds_begun_;
+        heartbeat_due_.notify_all();  // who waits for this round
         heartbeat_due_.wait_for(lock, pause, [this] { return heartbeat_due_now_; });
-        heartbeat_due_now_ = false;
+        begin();
     }
 }
 

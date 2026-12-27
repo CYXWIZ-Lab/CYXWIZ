@@ -305,15 +305,7 @@ bool DaemonClient::GetStatus(DaemonStatus& status) {
     status.active_deployments = response.active_deployments();
     status.gpu_name = response.gpu_name();
     status.gpu_count = response.gpu_count();
-    const auto& node = response.node();
-    if (node.state() == NODE_STATE_UNSPECIFIED) {
-        status.node = {core::NodeState::NeedsAttention, "Older version",
-                       "The node that runs is an older version than this program and does not say how it is doing.",
-                       "Restart the node."};
-    } else {
-        status.node = {static_cast<core::NodeState>(static_cast<int>(node.state()) - 1), node.title(), node.text(),
-                       node.next_step(), node.since()};
-    }
+    status.node = ReadNodeStatus(response.node());
 
     if (response.has_metrics()) {
         auto& m = response.metrics();

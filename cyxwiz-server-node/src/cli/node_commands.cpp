@@ -2,6 +2,7 @@
 
 #include "core/config_manager.h"
 #include "core/node_status.h"
+#include "core/node_words.h"
 #include "core/path_text.h"
 #include "ipc/job_messages.h"
 #include "node_data_dir.h"
@@ -29,6 +30,7 @@
 namespace cyxwiz::servernode::cli {
 
 namespace pb = cyxwiz::daemon;
+using core::Capital, core::Grouped, core::JobName, core::Outcome, core::Took, core::When;
 
 namespace {
 
@@ -184,13 +186,8 @@ void PrintTable(std::ostream& out, const std::vector<std::vector<std::string>>& 
 }
 
 std::string Lent(const pb::NodeDevice& device) {
-    const auto& choice = device.choice();
-    if (!choice.is_enabled()) return "no";
-    if (choice.device_type() == pb::DEVICE_TYPE_GPU) return Grouped(device.memory_for_jobs_mb()) + " MB";
-    if (choice.cores_allocated() > 0 && choice.cores_total() > 0) {
-        return std::to_string(choice.cores_allocated()) + " of " + std::to_string(choice.cores_total()) + " threads";
-    }
-    return "yes";
+    const auto amount = core::LentAmount(device);
+    return amount.empty() ? "no" : amount;
 }
 
 const std::string kNothing = "nothing";
@@ -204,34 +201,9 @@ std::string LentDevices(const pb::GetDevicesResponse& devices) {
     return list.empty() ? kNothing : list;
 }
 
-// With the command that does it, where the node's words are about its window
 std::string NextStep(const pb::NodeStatus& node) {
-    const char* command = node.state() == pb::NODE_STATE_SIGNED_OUT   ? "cyxwiz-node sign-in"
-                          : node.state() == pb::NODE_STATE_NOT_SET_UP ? "cyxwiz-node lend DEVICE"
-                          : node.state() == pb::NODE_STATE_PAUSED     ? "cyxwiz-node resume"
-                                                                      : nullptr;
-    std::string words = node.next_step();
-    if (!command) return words;
-    if (words.ends_with('.')) words.pop_back();
-    return words + ": " + command;
+    return core::StepInTerminal(static_cast<core::NodeStep>(node.step()), node.next_step());
 }
-
-std::string Sentence(std::string words) {
-    if (!words.empty()) words[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(words[0])));
-    return words;
-}
-
-// "Finished", "Training, epoch 7 of 20", "Stopped: The reservation ended."
-std::string Outcome(const core::NodeJob& job) {
-    std::string words = Sentence(core::JobPhaseName(job.phase));
-    if (core::Runs(job.phase) && job.epochs > 0) {
-        words += ", epoch " + std::to_string(job.last.epoch) + " of " + std::to_string(job.epochs);
-    }
-    if (job.phase != core::JobPhase::Finished && core::HasEnded(job.phase) && !job.reason.empty()) words += ": " + job.reason;
-    return words;
-}
-
-std::string JobName(const core::NodeJob& job) { return job.name.empty() ? job.id : job.name; }
 
 using Start = core::StartEntry::When;
 
@@ -253,17 +225,6 @@ const char* StartsJson(Start when) {
 }
 
 std::int64_t Now() { return static_cast<std::int64_t>(std::time(nullptr)); }
-
-std::tm LocalTime(std::int64_t at) {
-    const auto time = static_cast<std::time_t>(at);
-    std::tm local{};
-#ifdef _WIN32
-    localtime_s(&local, &time);
-#else
-    localtime_r(&time, &local);
-#endif
-    return local;
-}
 
 class Commands {
 public:
@@ -295,14 +256,7 @@ public:
         out_ << "\n";
 
         std::vector<std::vector<std::string>> facts;
-        if (!status.central_server().empty()) {
-            const auto link = status.central_server_status();
-            facts.push_back({"Server", core::ServerName(status.central_server()) +
-                                           (link == pb::CONNECTION_STATUS_CONNECTED    ? ", answers"
-                                            : link == pb::CONNECTION_STATUS_CONNECTING ? ", does not answer"
-                                            : link == pb::CONNECTION_STATUS_REFUSED    ? ", refuses this node"
-                                                                                       : "")});
-        }
+        if (const auto server = core::ServerWords(status); !server.empty()) facts.push_back({"Server", server});
         const auto lent = LentDevices(Call(&Stub::GetDevices, pb::GetDevicesRequest()));
         const bool offered = node.state() != pb::NODE_STATE_SIGNED_OUT && node.state() != pb::NODE_STATE_NOT_SET_UP;
         facts.push_back({offered || lent == kNothing ? "Lending" : "Chosen", lent});  // still there for the next sign-in
@@ -509,9 +463,8 @@ public:
                 else Json(update.code(), true);
             } else if (update.has_code()) {
                 const auto& code = update.code();
-                const int minutes = std::max(1, (code.seconds() + 30) / 60);
                 out_ << "Open  " << code.address() << "\nCode  " << code.code() << "\n\nWaiting for you to allow this machine ("
-                     << minutes << (minutes == 1 ? " minute" : " minutes") << ")...\n";
+                     << core::CodeTime(code.seconds()) << ")...\n";
             }
             out_ << std::flush;
         });
@@ -816,7 +769,7 @@ private:
         if (options_.json) {
             Json(entry);
         } else {
-            out_ << When(entry.timestamp(), Now()) << "  " << Padded(Sentence(entry.level()), 8) << "  " << entry.message() << "\n";
+            out_ << When(entry.timestamp(), Now()) << "  " << Padded(Capital(entry.level()), 8) << "  " << entry.message() << "\n";
         }
         out_ << std::flush;
     }
@@ -828,31 +781,6 @@ private:
 };
 
 }  // namespace
-
-std::string Grouped(std::uint64_t number) {
-    std::string text = std::to_string(number);
-    for (auto at = static_cast<std::ptrdiff_t>(text.size()) - 3; at > 0; at -= 3) text.insert(static_cast<size_t>(at), ",");
-    return text;
-}
-
-std::string Took(std::int64_t seconds) {
-    if (seconds < 60) return std::to_string(std::max<std::int64_t>(seconds, 0)) + " s";
-    const auto minutes = (seconds + 30) / 60;
-    if (minutes < 60) return std::to_string(minutes) + " min";
-    return std::to_string(minutes / 60) + " h" + (minutes % 60 ? " " + std::to_string(minutes % 60) + " min" : "");
-}
-
-std::string When(std::int64_t at, std::int64_t now) {
-    if (at <= 0) return "-";
-    const auto day = [](std::int64_t time) {
-        const auto local = LocalTime(time);
-        return std::pair(local.tm_year, local.tm_yday);
-    };
-    const std::string text = core::ClockTime(at, now);
-    if (day(at) == day(now)) return "Today " + text;
-    if (day(at) == day(now - LocalTime(now).tm_hour * 3600 - 7200)) return "Yesterday " + core::ClockTime(at, at);
-    return text;
-}
 
 std::optional<int> FindDevice(const google::protobuf::RepeatedPtrField<pb::NodeDevice>& devices, const std::string& name,
                               std::string& problem) {

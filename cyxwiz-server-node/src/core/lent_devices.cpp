@@ -159,7 +159,7 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
     for (size_t d = 0; d < offered.size(); ++d) {
         if (offered[d].lent && !choice.best[d]) {
             return refuse(offered[d].name + " has not passed this machine's checks, so no job can train on it.",
-                          "Check it with cyxwiz-node check-devices, or do not lend it.");
+                          "Check the devices, or do not lend it.");
         }
     }
     return choice;

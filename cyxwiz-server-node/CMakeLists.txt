@@ -80,6 +80,7 @@ set(IPC_SERVER_SOURCES
 # Daemon client (client-side) - only for GUI
 set(IPC_CLIENT_SOURCES
     src/core/node_jobs.cpp
+    src/core/node_status.cpp
     src/ipc/daemon_client.cpp
     src/ipc/job_messages.cpp
 )
@@ -90,6 +91,7 @@ set(NODE_COMMAND_SOURCES
     src/core/config_manager.cpp
     src/core/node_jobs.cpp
     src/core/node_status.cpp
+    src/core/node_words.cpp
     src/core/start_with_computer.cpp
     src/ipc/job_messages.cpp
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
@@ -621,6 +623,21 @@ if(CYXWIZ_BUILD_TESTS)
     target_link_libraries(test_node_status PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
     target_compile_features(test_node_status PRIVATE cxx_std_20)
     add_test(NAME test_node_status COMMAND test_node_status)
+
+    # What the node's window shows, state by state, made of the node's answers
+    add_executable(test_node_window_presentation
+        tests/test_node_window_presentation.cpp
+        src/core/node_jobs.cpp
+        src/core/node_status.cpp
+        src/core/node_window_presentation.cpp
+        src/core/node_words.cpp
+        src/ipc/job_messages.cpp
+    )
+    target_include_directories(test_node_window_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_window_presentation PRIVATE cyxwiz-protocol nlohmann_json::nlohmann_json
+        spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_window_presentation PRIVATE cxx_std_20)
+    add_test(NAME test_node_window_presentation COMMAND test_node_window_presentation)
 
     # The commands against a node that answers what the test says
     add_executable(test_node_commands tests/test_node_commands.cpp ${NODE_COMMAND_SOURCES})

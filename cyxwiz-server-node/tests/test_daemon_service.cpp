@@ -116,6 +116,12 @@ struct Daemon {
         REQUIRE(calls->CheckDevices(&context, request, &response).ok());
         return response.error_message();
     }
+    std::string AskServer() {
+        grpc::ClientContext context;
+        cyxwiz::daemon::AskServerResponse response;
+        REQUIRE(calls->AskServer(&context, {}, &response).ok());
+        return response.error_message();
+    }
     static core::NodeMemoryFile& Nothing() {
         static core::NodeMemoryFile none;
         none.Load("nowhere");
@@ -532,7 +538,7 @@ TEST_CASE("Apply says why a device cannot be lent, and what to do", "[daemon_ser
     Daemon daemon("127.0.0.1:1", memory);
     CHECK(daemon.client.SetAllocations(TheCard(), Token()).message ==
           "Card has not passed this machine's checks, so no job can train on it. "
-          "Check it with cyxwiz-node check-devices, or do not lend it.");
+          "Check the devices, or do not lend it.");
 }
 
 TEST_CASE("A node that ends answers, and changes nothing any more", "[daemon_service]") {
@@ -623,6 +629,11 @@ TEST_CASE("The window reads whether the account lists the machine", "[daemon_ser
         REQUIRE(daemon.client.GetStatus(status));
         CHECK_FALSE(status.machine_known);
         CHECK(status.machine_problem.empty());  // nobody signed in, so nobody was asked
+        grpc::ClientContext context;
+        cyxwiz::daemon::GetStatusResponse whole;
+        REQUIRE(daemon.calls->GetStatus(&context, {}, &whole).ok());
+        CHECK(whole.machine_name() == "Desk");
+        CHECK(whole.accounts_address() == "http://127.0.0.1:" + std::to_string(port) + "/api");
         REQUIRE(daemon.client.SignIn(Token()));
         CHECK(Within(std::chrono::seconds(10), [&] {
             return daemon.client.GetStatus(status) &&
@@ -657,6 +668,26 @@ TEST_CASE("A choice made while the server is away counts when it is back", "[dae
     daemon.server.StartHeartbeat(1);
     CHECK(Within(std::chrono::seconds(20), [&] { return daemon.client.GetStatus(status) && status.connected_to_central; }));
     CHECK(central.registered == 1);
+}
+
+TEST_CASE("The owner has the server asked at once", "[daemon_service]") {
+    Checked machine(true);
+    int port = 0;
+    { port = Central().port; }
+    core::NodeMemoryFile memory;
+    Daemon daemon("127.0.0.1:" + std::to_string(port), memory);
+    CHECK(daemon.AskServer() == "This node is not lent to others, so there is nothing to ask the server.");
+    REQUIRE(daemon.client.SetAllocations(TheCard(), Token()).success);
+    daemon.server.StartHeartbeat(600);
+
+    Central central(port);
+    REQUIRE(central.server);
+    CHECK(daemon.AskServer() == "");
+    ipc::DaemonStatus status;
+    REQUIRE(daemon.client.GetStatus(status));
+    CHECK(status.connected_to_central);  // as soon as the question is answered, not some rounds later
+    daemon.service.NodeEnds();
+    CHECK(daemon.AskServer() == "This node is stopping.");
 }
 
 TEST_CASE("The server's no reaches the owner", "[daemon_service]") {

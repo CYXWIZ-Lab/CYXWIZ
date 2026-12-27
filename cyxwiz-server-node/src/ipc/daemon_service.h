@@ -165,6 +165,10 @@ public:
         const daemon::PauseRequest* request,
         daemon::PauseResponse* response) override;
 
+    grpc::Status AskServer(grpc::ServerContext* context,
+        const daemon::AskServerRequest* request,
+        daemon::AskServerResponse* response) override;
+
     grpc::Status SetAllocations(grpc::ServerContext* context,
         const cyxwiz::daemon::SetAllocationsRequest* request,
         cyxwiz::daemon::SetAllocationsResponse* response) override;

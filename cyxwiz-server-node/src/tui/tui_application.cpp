@@ -639,7 +639,7 @@ Component TUIApplication::CreateSettingsView() {
                         (shown_.connected ? color(Color::Green) : color(Color::Yellow)),
                 }),
                 paragraph(shown_.node_status.text),
-                paragraph(shown_.node_status.next_step),
+                paragraph(core::StepInTerminal(shown_.node_status.step, shown_.node_status.next_step)),
             }) | border,
 
             // Action Buttons

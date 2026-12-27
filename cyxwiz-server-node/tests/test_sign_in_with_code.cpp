@@ -223,7 +223,7 @@ TEST_CASE("A code that was refused, or ran out, signs nobody in", "[sign_in_with
         Command sign_in(node);
         CHECK(sign_in.Code() == cli::kRefused);
         Has(sign_in.out.str(), "(1 minute)...");
-        Has(sign_in.err.str(), "The code ran out. Run the command again for a new one.");
+        Has(sign_in.err.str(), "The code ran out. Ask for a new one.");
         CHECK(AsksNoMore(net.accounts));
     }
     SECTION("ran out while nobody answers") {
@@ -408,7 +408,7 @@ TEST_CASE("A node that works for an account shows no code", "[sign_in_with_code]
     node.Lend();
     Command sign_in(node);
     CHECK(sign_in.Code() == cli::kRefused);
-    Has(sign_in.err.str(), "This node works for an account already. To change that, sign it out first: cyxwiz-node sign-out.");
+    Has(sign_in.err.str(), "This node works for an account already. To change that, sign it out first.");
     CHECK(net.accounts.codes == 0);
 }
 

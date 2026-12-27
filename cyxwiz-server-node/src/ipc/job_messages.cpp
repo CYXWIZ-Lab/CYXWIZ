@@ -101,4 +101,24 @@ core::NodeJob ReadJobInfo(const cyxwiz::daemon::JobInfo& message) {
     return job;
 }
 
+core::NodeStatus ReadNodeStatus(const cyxwiz::daemon::NodeStatus& message) {
+    core::NodeStatus status;
+    if (message.state() == cyxwiz::daemon::NODE_STATE_UNSPECIFIED) {
+        status.state = core::NodeState::NeedsAttention;
+        status.title = "Older version";
+        status.text = "The node that runs is an older version than this program and does not say how it is doing.";
+        status.next_step = "Restart the node.";
+        return status;
+    }
+    status.state = static_cast<core::NodeState>(static_cast<int>(message.state()) - 1);
+    status.title = message.title();
+    status.text = message.text();
+    status.next_step = message.next_step();
+    status.since = message.since();
+    status.step = static_cast<core::NodeStep>(message.step());
+    status.reserved_until = message.reserved_until();
+    status.paused = message.paused();
+    return status;
+}
+
 }  // namespace cyxwiz::servernode::ipc

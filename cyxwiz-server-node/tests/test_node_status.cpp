@@ -49,26 +49,31 @@ TEST_CASE("A server that does not answer is said, with its name and the time", "
 TEST_CASE("What only the owner can solve comes with the next step", "[node_status]") {
     auto facts = Working();
     std::string title = "Needs attention", text, step;
+    NodeStep kind = NodeStep::None;
     SECTION("no device is checked") {
         facts.device_verified = false;
         facts.device.clear();
         text = "No device of this machine passed its check";
-        step = "Check the devices: cyxwiz-node check-devices";
+        step = "Check the devices.";
+        kind = NodeStep::CheckDevices;
     }
     SECTION("the device jobs would use is not checked") {
         facts.device_verified = false;
         text = "Fast Card, which has not passed its check";
-        step = "Check the devices: cyxwiz-node check-devices";
+        step = "Check the devices.";
+        kind = NodeStep::CheckDevices;
     }
     SECTION("training is switched off") {
         facts.training_allowed = false;
         text = "switched off in the settings";
         step = "Switch it on in the settings.";
+        kind = NodeStep::AllowTraining;
     }
     SECTION("the server says no") {
         facts.link = {Link::Refused, "This node is not registered", kNow};
         text = "cloud.example.com refused this node: This node is not registered.";
         step = "If this machine belongs to another account, sign in with that one. The node asks again every minute.";
+        kind = NodeStep::OtherAccount;
     }
     SECTION("nobody signed in") {
         facts.signed_in = false;
@@ -76,12 +81,14 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         title = "Signed out";
         text = "Nobody can reserve this machine";
         step = "Sign in with your CyxWiz account.";
+        kind = NodeStep::SignIn;
     }
     SECTION("the sign-in ran out") {
         facts.link = {Link::SignInNeeded, "", kNow};
         title = "Signed out";
         text = "Your sign-in ran out. Nobody can reserve this machine.";
         step = "Sign in again.";
+        kind = NodeStep::SignIn;
     }
     SECTION("its owner removed the machine on the website") {
         facts.signed_in = false;
@@ -89,6 +96,7 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         title = "Signed out";
         text = "This machine was removed from its account. Nobody can reserve this machine.";
         step = "Sign in again.";
+        kind = NodeStep::SignIn;
     }
     SECTION("nobody renews the sign-in now") {
         facts.link = {Link::NoSignInService, "Could not establish connection", kNow};
@@ -100,13 +108,15 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         title = "Not set up";
         text = "is not offered to others";
         step = "Choose what you lend, then apply it.";
+        kind = NodeStep::ChooseDevices;
     }
     SECTION("a device that was lent before the start fails its check now") {
         facts.link = {};
         facts.devices_problem = "Old card has not passed this machine's checks.";
         title = "Needs attention";
         text = "Old card has not passed this machine's checks.";
-        step = "Check the devices (cyxwiz-node check-devices), or choose again what you lend.";
+        step = "Check the devices, or choose again what you lend.";
+        kind = NodeStep::CheckOrChoose;
     }
     const auto status = StatusOf(facts, kNow);
     CHECK(status.title == title);
@@ -114,6 +124,7 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
     CHECK(Says(status.text, text));
     CHECK_FALSE(Says(status.text, ".."));
     CHECK(status.next_step == step);
+    CHECK(status.step == kind);
 }
 
 TEST_CASE("A paused node says so, also while its server is away", "[node_status]") {
@@ -140,6 +151,28 @@ TEST_CASE("A paused node says so, also while its server is away", "[node_status]
     CHECK(Says(status.text, "nobody else gets in afterwards"));
 }
 
+TEST_CASE("A server that was asked and has not answered yet is not called away", "[node_status]") {
+    auto facts = Working();
+    facts.link = {Link::Connecting, "", kNow};
+    const auto status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Connecting);
+    CHECK(status.title == "Connecting");
+    CHECK(Says(status.text, "cloud.example.com and waits for its answer"));
+    CHECK_FALSE(Says(status.text, "does not answer"));
+    CHECK(status.next_step.empty());
+    facts.jobs = 1;
+    CHECK(StatusOf(facts, kNow).text == "One job is on this machine.");
+}
+
+TEST_CASE("In a terminal the next step comes with its command", "[node_status]") {
+    CHECK(StepInTerminal(NodeStep::CheckDevices, "Check the devices.") == "Check the devices: cyxwiz-node check-devices");
+    CHECK(StepInTerminal(NodeStep::SignIn, "Sign in again.") == "Sign in again: cyxwiz-node sign-in");
+    CHECK(StepInTerminal(NodeStep::CheckOrChoose, "Check, or choose.") ==
+          "Check, or choose: cyxwiz-node check-devices, cyxwiz-node lend DEVICE");
+    CHECK(StepInTerminal(NodeStep::AllowTraining, "Switch it on in the settings.") == "Switch it on in the settings.");
+    CHECK(StepInTerminal(NodeStep::None, "").empty());
+}
+
 TEST_CASE("A check of the devices says what it does now", "[node_status]") {
     auto facts = Working();
     facts.checking = true;
@@ -163,10 +196,22 @@ TEST_CASE("Someone's job comes first", "[node_status]") {
 
     facts.reserved_until = kNow + 600;
     CHECK(StatusOf(facts, kNow).text == "This machine is reserved until " + ClockTime(kNow + 600, kNow) + " and has 2 jobs.");
+    CHECK(StatusOf(facts, kNow).title == "Training for someone");
+    CHECK(StatusOf(facts, kNow).reserved_until == kNow + 600);
     facts.jobs = 0;
+    CHECK(StatusOf(facts, kNow).state == NodeState::Training);
+    CHECK(StatusOf(facts, kNow).title == "Reserved for someone");  // nothing trains yet
     CHECK(Says(StatusOf(facts, kNow).text, "waits for a job"));
+    facts.link = {Link::NotAnswering, "", kNow - 60};
+    CHECK_FALSE(Says(StatusOf(facts, kNow).text, "The job goes on"));  // there is none
+    facts.link = Working().link;
+    CHECK_FALSE(StatusOf(facts, kNow).paused);
+    facts.paused = true;
+    CHECK(StatusOf(facts, kNow).paused);
+    facts.paused = false;
     facts.reserved_until = kNow - 1;  // over
     CHECK(StatusOf(facts, kNow).state == NodeState::Online);
+    CHECK(StatusOf(facts, kNow).reserved_until == 0);
 
     facts.jobs = 1;
     facts.link = {Link::NotAnswering, "", kNow - 60};
