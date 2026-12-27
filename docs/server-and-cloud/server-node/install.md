@@ -58,9 +58,11 @@ contain the Engine only; a server node is built from the source tree.
 ## Prepare the machine
 
 1. **Choose a data folder.** A remote job writes the dataset files it
-   receives, its model and its resume checkpoints under `CYXWIZ_NODE_DATA_DIR`, or
-   under the system temp folder (`cyxwiz-node`) when that is not set. Set
-   the variable to a drive with room for your largest datasets.
+   receives, its model and its resume checkpoints to the folder
+   `cyxwiz-node` in `CYXWIZ_NODE_DATA_DIR`, or in the system temp folder
+   when that is not set. Set the variable to a drive with room for your
+   largest datasets. The node cleans `cyxwiz-node` at every start and leaves
+   what lies beside it alone.
 2. **Get the P2P secret** from whoever runs the central server you will
    register with, and save it in a file only your user can read (on Linux
    and macOS, `chmod 600`). The daemon does not start without it. See

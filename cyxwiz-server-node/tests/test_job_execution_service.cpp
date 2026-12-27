@@ -1634,6 +1634,9 @@ TEST_CASE("Another reservation cannot take a job's stream", "[p2p][streaming]") 
 TEST_CASE("What jobs leave on the node's disk", "[job][data]") {
     namespace fs = std::filesystem;
     using namespace cyxwiz::servernode;
+    // The folder that is cleaned is the node's own, wherever its owner puts it
+    CHECK(NodeDataRoot().filename() == "cyxwiz-node");
+
     // A job's name never leads out of the node's folders
     for (const char* name : {"../../evil", "..\\..\\evil", "C:/evil", "/evil", ".."}) {
         CHECK(NodeJobModelDir(name).parent_path() == NodeDataRoot() / "models");
@@ -1642,7 +1645,7 @@ TEST_CASE("What jobs leave on the node's disk", "[job][data]") {
 
     const fs::path root = fs::temp_directory_path() / ("cyxwiz_leftovers_" + std::to_string(std::time(nullptr)));
     const auto now = fs::file_time_type::clock::now();
-    for (const char* folder : {"jobs/a", "models/a", "checkpoints/yesterday", "checkpoints/last_month"}) {
+    for (const char* folder : {"jobs/a", "models/a", "groups/a", "checkpoints/yesterday", "checkpoints/last_month"}) {
         fs::create_directories(root / folder / "inside");
     }
     fs::last_write_time(root / "checkpoints/yesterday", now - std::chrono::hours(24));
@@ -1657,6 +1660,7 @@ TEST_CASE("What jobs leave on the node's disk", "[job][data]") {
     DeleteLeftoversOfJobs(root, true);
     CHECK_FALSE(fs::exists(root / "jobs"));
     CHECK_FALSE(fs::exists(root / "models"));
+    CHECK_FALSE(fs::exists(root / "groups"));
     CHECK(fs::exists(root / "checkpoints/yesterday/inside"));
     fs::remove_all(root);
     DeleteLeftoversOfJobs(root, true);  // no folder yet: nothing to do

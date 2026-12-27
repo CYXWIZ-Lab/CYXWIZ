@@ -456,7 +456,7 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         REQUIRE(coordinator.updates.size() == 3);
         CHECK(coordinator.updates[1].header.samples() == 6);
         CHECK(coordinator.updates[2].header.samples() == 6);
-        CHECK_FALSE(fs::exists(node_data / "groups" / "scripted-group"));
+        CHECK_FALSE(fs::exists(node_data / "cyxwiz-node" / "groups" / "scripted-group"));
     }
 
     SECTION("a part from CyxCloud that is not the file the job names ends the worker") {

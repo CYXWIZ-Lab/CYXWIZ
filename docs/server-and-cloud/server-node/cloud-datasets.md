@@ -57,6 +57,6 @@ minutes, so a leaked job does not open the account's other data.
 ## Where the files go
 
 `<job data folder>/<dataset name>.<arrow|parquet>`, next to the files the
-Engine sends (the job data folder is `CYXWIZ_NODE_DATA_DIR`, else
-`<temp>/cyxwiz-node`). The job's graph is pointed at those paths before
+Engine sends (the job data folder is `cyxwiz-node` in
+`CYXWIZ_NODE_DATA_DIR`, else in the system temp folder). The job's graph is pointed at those paths before
 training starts, exactly as for Engine-sent files.

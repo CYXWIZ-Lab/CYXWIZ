@@ -9,11 +9,12 @@
 
 namespace cyxwiz::servernode {
 
-// Where remote jobs put their fetched dataset files: CYXWIZ_NODE_DATA_DIR if
-// set (put it on a data drive), else the temp folder.
+// The node's own folder for what remote jobs bring and make, in
+// CYXWIZ_NODE_DATA_DIR if set (put it on a data drive), else in the temp
+// folder. It is cleaned at every start, so it never is the folder the owner named.
 inline std::filesystem::path NodeDataRoot() {
     if (const char* configured = std::getenv("CYXWIZ_NODE_DATA_DIR"); configured && *configured) {
-        return configured;
+        return std::filesystem::path(configured) / "cyxwiz-node";
     }
     return std::filesystem::temp_directory_path() / "cyxwiz-node";
 }
@@ -84,8 +85,7 @@ inline void DeleteLeftoversOfJobs(const std::filesystem::path& root, bool starti
     namespace fs = std::filesystem;
     std::error_code ec;
     if (starting) {
-        fs::remove_all(root / "jobs", ec);
-        fs::remove_all(root / "models", ec);
+        for (const char* folder : {"jobs", "models", "groups"}) fs::remove_all(root / folder, ec);
     }
     const auto oldest = fs::file_time_type::clock::now() - kNodeCheckpointsKept;
     std::vector<fs::path> old;
