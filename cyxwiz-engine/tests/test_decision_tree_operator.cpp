@@ -339,6 +339,34 @@ void TestTrainRows(const fs::path& dir) {
                   ReadFile(dir / "note.json") == ReadFile(dir / "marked.json"),
               "a column the tree does not read changes nothing: " + note_line);
     }
+
+    // Train rows of one class while Validation and Test hold the other: the
+    // error says the one class is in the Train rows. An unmarked table of one
+    // class is refused without those words.
+    {
+        const auto refusal = [&dir](const std::shared_ptr<arrow::Table>& table) {
+            cyxwiz::DecisionTreeClassifierOperator op;
+            std::string error;
+            Check(op.Configure({{"target_col", "label"},
+                                {"model_path", (dir / "one_class.json").string()}},
+                               error),
+                  error);
+            const auto result = op.Apply(table);
+            Check(!result.ok(), "a fit on one class is refused");
+            return result.ok() ? std::string() : result.status().message();
+        };
+        const std::string in_train = refusal(PartTable(true, [](const PartRow& row) {
+            return row.part != 0 || std::string(row.label) == "a";
+        }));
+        Check(in_train.find("at least two classes (in the Train rows)") != std::string::npos,
+              "one class in the Train rows is refused in those words: " + in_train);
+        const std::string plain = refusal(PartTable(false, [](const PartRow& row) {
+            return std::string(row.label) == "a";
+        }));
+        Check(plain.find("at least two classes") != std::string::npos &&
+                  plain.find("Train rows") == std::string::npos,
+              "one class in an unmarked table is refused without naming the Train rows: " + plain);
+    }
 }
 
 } // namespace

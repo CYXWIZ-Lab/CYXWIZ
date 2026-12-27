@@ -176,7 +176,8 @@ arrow::Status ReadClassificationLabels(
     const std::string& op_name,
     std::vector<int>& labels,
     std::vector<std::string>& class_labels,
-    bool& numeric_labels) {
+    bool& numeric_labels,
+    const std::string& rows_note) {
     ARROW_ASSIGN_OR_RAISE(const auto column, TargetColumn(table, target_col, op_name));
     numeric_labels = IsNumericType(column->type());
 
@@ -188,7 +189,7 @@ arrow::Status ReadClassificationLabels(
     ARROW_RETURN_NOT_OK(VisitLabelKeys(*column, [&](const std::string* key) {
         if (!key) {
             return arrow::Status::Invalid(
-                op_name + ": target column contains null labels");
+                op_name + ": target column contains null labels" + rows_note);
         }
         auto it = label_to_id.find(*key);
         if (it == label_to_id.end()) {
@@ -202,7 +203,7 @@ arrow::Status ReadClassificationLabels(
 
     if (class_labels.size() < 2) {
         return arrow::Status::Invalid(
-            op_name + ": target column must contain at least two classes");
+            op_name + ": target column must contain at least two classes" + rows_note);
     }
     return arrow::Status::OK();
 }

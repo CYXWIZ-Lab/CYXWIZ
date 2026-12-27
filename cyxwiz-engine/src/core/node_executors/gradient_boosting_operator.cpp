@@ -184,7 +184,8 @@ GradientBoostingClassifierOperator::Apply(
     std::vector<std::string> class_labels;
     bool numeric_labels = false;
     ARROW_RETURN_NOT_OK(ReadClassificationLabels(
-        train, target_col_, GetName(), labels, class_labels, numeric_labels));
+        train, target_col_, GetName(), labels, class_labels, numeric_labels,
+        split ? " (in the Train rows)" : ""));
     // The fit holds its matrix and its labels: the copy of the Train rows goes.
     train.reset();
     if (labels.size() != static_cast<size_t>(n_samples)) {

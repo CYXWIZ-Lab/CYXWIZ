@@ -24,13 +24,17 @@ bool ParseDoubleParam(const std::map<std::string, std::string>& params,
                       const std::string& op_name,
                       std::string& error);
 
+// `rows_note` ends an error about the labels: " (in the Train rows)" when
+// `table` is the Train part of a split table, whose whole column may well
+// hold what these rows lack.
 arrow::Status ReadClassificationLabels(
     const std::shared_ptr<arrow::Table>& table,
     const std::string& target_col,
     const std::string& op_name,
     std::vector<int>& labels,
     std::vector<std::string>& class_labels,
-    bool& numeric_labels);
+    bool& numeric_labels,
+    const std::string& rows_note = {});
 
 // Appends the predicted classes as a column marked as model output
 // (feature_matrix_utils.h).
