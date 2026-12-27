@@ -2,8 +2,10 @@
 
 **Graphs:** `time_to_event.cyxgraph` (a network and the Cox Loss),
 `time_to_event_cross_validation.cyxgraph` (the same network with its
-cross-validation settings kept in the graph) and
-`time_to_event_cox_model.cyxgraph` (the classic Cox model). **Guides:**
+cross-validation settings kept in the graph),
+`time_to_event_cox_model.cyxgraph` (the classic Cox model) and
+`time_to_event_blend.cyxgraph` (the Cox model and boosted trees, blended).
+**Guides:**
 [Train a time-to-event model](../../../docs/user-guide/training/time-to-event.md),
 [Fit a classic Cox model](../../../docs/user-guide/training/classic-cox-model.md),
 [Cross-validate a graph](../../../docs/user-guide/evaluation/cross-validation-and-learning-curves.md),
@@ -147,6 +149,46 @@ the network has nothing more to find. The network's figures are from the
 OpenCL device of an Intel UHD 630 and can move a little on another device;
 the Cox model is fitted on the processor, so its figures do not depend on
 the device.
+
+## Boosted trees, and a blend
+
+`time_to_event_blend.cyxgraph` fits two models of different kinds on the same
+rows and combines their risks:
+
+```
+Rows -> Cox Model (risk) -> Boosted Trees (risk_trees) -> Blend (combined) -> Data Split
+```
+
+- **Boosted Trees** is a **Gradient Boosting** node with **Objective** time to
+  event: 50 rounds, learning rate 0.1, trees of depth 2. It reads the same
+  three measures, not the Cox Model's risk.
+- **Blend** is a **Combine Predictions** node: each risk becomes its rank among
+  the rows, and `combined` is the average of the two ranks. The two risks are
+  on different scales, and ranks do not mind.
+
+1. Open the graph and click **Execute Pipeline**. The Cox Model's outcome line
+   is the one above; the Boosted Trees' reads *Train C-index 0.752 (1,050
+   rows) · validation 0.733 (225 rows) · test 0.719 (225 rows) · 50 rounds*.
+   The trees fit the Train rows better than the Cox Model (0.732) and new rows
+   no better: that gap is what cross-validation measures.
+2. Choose **Train > Evaluate > Cross-validate**. Each fold fits both models on
+   its own training rows and is scored by the blend's `combined`:
+   **C-index 0.730 ± 0.012 over 5 folds** (*range 0.713 .. 0.744*).
+   **Fit on all rows...**, then **Fit**, answers *C-index of 'Blend' on the 225
+   test rows (142 events): 0.723.*
+
+The same five folds for each model alone, and for the blend:
+
+| Graph | C-index over 5 folds |
+| --- | --- |
+| Cox Model alone | 0.733 ± 0.012 |
+| Boosted Trees alone | 0.723 ± 0.012 |
+| The blend | 0.730 ± 0.012 |
+
+The blend does not win here, and it should not: the data was made with a
+linear risk, which is what a Cox model assumes, so the trees have nothing to add.
+Cross-validate a blend against its best single model before you keep it. A
+blend helps when the models are about equally good and err on different rows.
 
 ## Look at the rows first
 
