@@ -1139,7 +1139,7 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
     } else if (node.type == NodeType::Normalize && param.name == "statistics") {
         RenderNormalizeStatistics(node, value, changed);
     } else if ((param.type == "enum" || param.type == "dropdown") && !param.enum_values.empty()) {
-        int current = 0;
+        int current = -1;  // a stored value that is none of the choices: no choice is lit, and any of them can be set
         for (size_t i = 0; i < param.enum_values.size(); ++i) {
             if (param.enum_values[i] == value) current = static_cast<int>(i);
         }
@@ -1164,7 +1164,8 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
             }
         } else {
             ImGui::SetNextItemWidth(editor_width);
-            if (ImGui::BeginCombo("##value", shown(static_cast<size_t>(current)))) {
+            const char* preview = current >= 0 ? shown(static_cast<size_t>(current)) : value.empty() ? shown(0) : value.c_str();
+            if (ImGui::BeginCombo("##value", preview)) {
                 for (size_t i = 0; i < param.enum_values.size(); ++i) {
                     if (ImGui::Selectable(shown(i), static_cast<int>(i) == current)) {
                         value = param.enum_values[i];
