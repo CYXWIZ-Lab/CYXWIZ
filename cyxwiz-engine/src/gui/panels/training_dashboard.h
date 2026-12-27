@@ -225,6 +225,7 @@ private:
     bool run_details_open_ = false;
     bool code_words_open_ = false;
     bool open_clear_all_ = false;
+    bool clear_confirmed_ = false;  // Clear all was confirmed: the reset waits for the end of the frame
     bool pending_export_ = false;
     std::string export_note_;
     bool export_failed_ = false;

@@ -435,6 +435,7 @@ void TrainingDashboardPanel::Render() {
     for (const auto& name : order_) metrics_[name].view->DrawOwnWindow(MetricOptions(name));
     term_view_->DrawOwnWindow(TermChartOptions());
     RunPendingExport();
+    if (std::exchange(clear_confirmed_, false)) ResetRLMetrics();
 }
 
 void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::Header& header) {
@@ -518,7 +519,8 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
         bullets.push_back("Play policy and Save policy... of this run go with it: save the policy first to keep it.");
     if (ui::ConfirmDialog(kClearTitle, "This clears the run's figures and charts from the dashboard.", "Clear all", true,
                           bullets) == ui::DialogResult::Primary) {
-        ResetRLMetrics();
+        // After this frame: the cards and charts still to draw read the lists a reset frees
+        clear_confirmed_ = true;
     }
     Wrapped(export_failed_ ? t.error : t.success, export_note_);
 
