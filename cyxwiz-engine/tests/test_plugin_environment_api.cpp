@@ -21,9 +21,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -788,6 +790,486 @@ void CheckEnvironmentOnlyPlugins() {
     }
 }
 
+// ---------------------------------------------------------------- copies saved and taken back
+
+// Counters: copy i of a batch reset with a seed starts at seed + i and counts on by its action. The ones
+// that save give their counters as bytes and take them back (plugin/interfaces/i_environment_batch_state.h).
+class Counters final : public IEnvironmentBatch, public IEnvironmentBatchState {
+public:
+    Counters(int count, bool saves) : saves_(saves), at_(static_cast<size_t>(count)) {}
+    int Count() const override { return static_cast<int>(at_.size()); }
+    int ObservationSize() const override { return 1; }
+    int ActionSize() const override { return 1; }
+    bool Reset(uint64_t seed, float* observations) override {
+        for (size_t i = 0; i < at_.size(); ++i) observations[i] = at_[i] = static_cast<float>(seed + i);
+        started_ = true;
+        return true;
+    }
+    bool Step(const float* actions, const PluginEnvironmentStepBuffers& out) override {
+        if (!started_) {
+            error_ = "Reset the counters first.";
+            return false;
+        }
+        for (size_t i = 0; i < at_.size(); ++i) {
+            out.observations[i] = at_[i] += actions[i];
+            out.rewards[i] = 1.0f;
+            out.terminated[i] = out.truncated[i] = 0;
+        }
+        return true;
+    }
+    std::string LastError() const override { return error_; }
+    void Release() override { delete this; }
+
+    bool CanSaveState() const override { return saves_; }
+    bool SaveState(std::vector<uint8_t>& state) override {
+        if (jammed) throw std::runtime_error("The counters are jammed.");
+        state.resize(at_.size() * sizeof(float));
+        std::memcpy(state.data(), at_.data(), state.size());
+        return true;
+    }
+    bool RestoreState(const uint8_t* state, size_t size) override {
+        if (size != at_.size() * sizeof(float)) {
+            error_ = "These are " + std::to_string(size / sizeof(float)) + " counters, not " + std::to_string(at_.size()) + ".";
+            return false;
+        }
+        std::memcpy(at_.data(), state, size);
+        started_ = true;
+        return true;
+    }
+
+    static inline bool jammed = false;  // SaveState throws
+
+private:
+    const bool saves_;
+    bool started_ = false;
+    std::vector<float> at_;
+    std::string error_;
+};
+
+struct CounterPlugin final : IEnvironmentProvider {
+    std::vector<PluginEnvironmentInfo> GetEnvironments() override {
+        PluginEnvironmentInfo saved;
+        saved.id = "Counters-v0";
+        saved.name = "Counters";
+        saved.observation = {{"Count", 1}};
+        saved.actions = {{.low = -1.0f, .high = 1.0f}};
+        PluginEnvironmentInfo plain = saved;
+        plain.id = "PlainCounters-v0";
+        plain.name = "Plain counters";
+        return {saved, plain};
+    }
+    PluginEnvironmentCreateResult CreateEnvironments(const std::string& id, const std::map<std::string, std::string>&,
+                                                     int count) override {
+        return {new Counters(count, id == "Counters-v0"), {}};
+    }
+};
+
+// What a batch gives over some steps
+struct Played {
+    std::vector<float> observations, rewards, final_observations;
+    std::vector<uint8_t> terminated, truncated;
+    bool operator==(const Played&) const = default;
+};
+
+// Steps `batch` with `actions` (a row of the count's actions a step) and adds what it gives to `played`
+bool Play(EnvironmentBatch& batch, int observation_size, const std::vector<std::vector<float>>& actions, Played& played,
+          std::string& error) {
+    const size_t count = static_cast<size_t>(batch.Count());
+    std::vector<float> observations(count * static_cast<size_t>(observation_size)), final_observations(observations.size()),
+        rewards(count);
+    std::vector<uint8_t> terminated(count), truncated(count);
+    PluginEnvironmentStepBuffers out;
+    out.observations = observations.data();
+    out.final_observations = final_observations.data();
+    out.rewards = rewards.data();
+    out.terminated = terminated.data();
+    out.truncated = truncated.data();
+    for (const auto& row : actions) {
+        std::fill(final_observations.begin(), final_observations.end(), 0.0f);
+        if (!batch.Step(row.data(), out, error)) return false;
+        played.observations.insert(played.observations.end(), observations.begin(), observations.end());
+        played.final_observations.insert(played.final_observations.end(), final_observations.begin(), final_observations.end());
+        played.rewards.insert(played.rewards.end(), rewards.begin(), rewards.end());
+        played.terminated.insert(played.terminated.end(), terminated.begin(), terminated.end());
+        played.truncated.insert(played.truncated.end(), truncated.begin(), truncated.end());
+    }
+    return true;
+}
+
+// The C++ classes: a batch that is an IEnvironmentBatchState offers its state by name, and the Engine's batch
+// saves and takes back through it
+void CheckSavedCopiesOfClasses() {
+    CounterPlugin counters;
+    PluginEnvironments plugin(&counters);
+    const std::string id = "com.example.counters";
+    auto& registry = PluginEnvironmentRegistry::Instance();
+    Check(registry.Register(id, plugin.Api(), nullptr).listed == 2, "the counters are added");
+
+    // The functions themselves, as a plugin gives them
+    {
+        const EnvironmentClient client(id, plugin.Api(), nullptr);
+        text::Question asked;
+        asked.environment = "Counters-v0";
+        asked.count = 2;
+        PluginReply reply = PluginReply::Refused;
+        std::string words;
+        const CyxwizEnvironmentBatch* made = client.Create(asked, reply, words);
+        Check(made != nullptr, "counters are made: " + words);
+        if (made) {
+            const auto* state = static_cast<const CyxwizEnvironmentState*>(made->extension(made->self, CYXWIZ_ENVIRONMENT_STATE_NAME));
+            Check(state && state->size == sizeof(CyxwizEnvironmentState) && state->save && state->restore,
+                  "a batch that is an IEnvironmentBatchState gives its state functions by their name");
+            Check(!made->extension(made->self, "cyxwiz.environment.state.2") && !made->extension(made->self, "") &&
+                      !made->extension(made->self, nullptr),
+                  "and nothing by another name");
+            ReleaseEnvironmentBatch(id, made);
+        }
+        asked.environment = "PlainCounters-v0";
+        made = client.Create(asked, reply, words);
+        Check(made && !made->extension(made->self, CYXWIZ_ENVIRONMENT_STATE_NAME),
+              "a batch that says it cannot save gives none: " + words);
+        if (made) ReleaseEnvironmentBatch(id, made);
+    }
+
+    std::string error;
+    auto first = registry.Create(id + ":Counters-v0", {}, 3, error);
+    auto second = registry.Create(id + ":Counters-v0", {}, 3, error);
+    auto fewer = registry.Create(id + ":Counters-v0", {}, 2, error);
+    auto plain = registry.Create(id + ":PlainCounters-v0", {}, 3, error);
+    Check(first && second && fewer && plain, "batches of counters: " + error);
+    if (!first || !second || !fewer || !plain) return;
+    Check(first->CanSaveState() && !plain->CanSaveState(), "the Engine's batch knows which of them saves its copies");
+    std::vector<uint8_t> state{1, 2, 3};
+    Check(!plain->SaveState(state, error) && error == "Plain counters does not save its copies." && state.empty() &&
+              !plain->RestoreState(state, error) && error == "Plain counters does not take saved copies back.",
+          "one that does not is not asked: " + error);
+    Check(!first->SaveState(state, error) && error == "Reset the environments before their copies are saved.",
+          "copies are saved after a Reset: " + error);
+    float at[3];
+    const std::vector<std::vector<float>> moves{{1.0f, 0.5f, -1.0f}, {0.25f, 0.25f, 0.25f}};
+    Played before, played_first, played_second;
+    Check(first->Reset(5, at, error) && Play(*first, 1, moves, before, error) && first->SaveState(state, error) &&
+              state.size() == 3 * sizeof(float),
+          "counters save their copies: " + error);
+    float saved[3] = {};
+    if (state.size() == sizeof(saved)) std::memcpy(saved, state.data(), sizeof(saved));
+    Check(saved[0] == 6.25f && saved[1] == 6.75f && saved[2] == 6.25f, "the bytes are the plugin's own, whole");
+    // A batch that was never reset takes them and goes on as the first does
+    Check(second->RestoreState(state, error) && Play(*first, 1, moves, played_first, error) &&
+              Play(*second, 1, moves, played_second, error) && played_first == played_second &&
+              played_second.observations.size() == 6 && played_second.observations[3] == 7.5f,
+          "a batch that takes them back steps to the same numbers: " + error);
+    Check(!fewer->RestoreState(state, error) && error == "These are 3 counters, not 2.",
+          "the plugin's reason for refusing them is the Engine's: " + error);
+    Played none;
+    const uint8_t which[2] = {1, 0};
+    Check(!Play(*fewer, 1, {{0.0f, 0.0f}}, none, error) &&
+              error == "Reset the environments before stepping them: they did not take their saved copies back." &&
+              !fewer->RestartCopies(which, at, error) && error == "Reset the environments before a copy is started again." &&
+              !fewer->SaveState(state, error) && error == "Reset the environments before their copies are saved.",
+          "copies that were refused wait for a Reset: " + error);
+    Check(fewer->Reset(1, at, error) && Play(*fewer, 1, {{0.0f, 0.0f}}, none, error) && fewer->SaveState(state, error) &&
+              state.size() == 2 * sizeof(float),
+          "and go on after it: " + error);
+    Counters::jammed = true;
+    Check(!first->SaveState(state, error) && error == "The counters are jammed." && state.empty(),
+          "what the plugin's code throws while it saves is the reason: " + error);
+    Counters::jammed = false;
+    first.reset();
+    second.reset();
+    fewer.reset();
+    plain.reset();
+    registry.RemoveByPlugin(id);
+}
+
+// A plugin written against the C functions, which gives them wrongly. Its state functions are the test's.
+struct WrongState {
+    static inline const CyxwizEnvironmentState* offers = nullptr;  // what its batches' `extension` answers
+    static inline bool extension_crashes = false;
+    static inline std::function<int32_t(const CyxwizBytes*, const CyxwizText*)> save;
+    static inline std::function<int32_t(const uint8_t*, uint64_t, const CyxwizText*)> restore;
+    static inline int saves = 0;
+
+    static int32_t Save(void*, const CyxwizBytes* bytes, const CyxwizText* say) {
+        ++saves;
+        return save(bytes, say);
+    }
+    static int32_t Restore(void*, const uint8_t* bytes, uint64_t size, const CyxwizText* say) { return restore(bytes, size, say); }
+    static const void* Extension(void*, const char* name) {
+        if (extension_crashes) {
+            volatile int* nowhere = nullptr;
+            *nowhere = 1;
+        }
+        return name && std::string(name) == CYXWIZ_ENVIRONMENT_STATE_NAME ? offers : nullptr;
+    }
+};
+
+void CheckSavedCopiesOfWrongPlugins() {
+    auto& registry = PluginEnvironmentRegistry::Instance();
+    Wrong wrong;
+    wrong.answer = [](const std::string& question, const CyxwizText* say) {
+        if (question == "environments") return Say(say, std::string(R"({"environments":[)") + kLine + "]}");
+        if (question == "describe") return Say(say, kLine);
+        return question == "create" ? CYXWIZ_DONE : CYXWIZ_UNKNOWN;
+    };
+    wrong.batch = {sizeof(CyxwizEnvironmentBatch), &wrong, 2, 1, 1, 0, 0, 0,
+                   [](void*, uint64_t, float* out, const CyxwizText*) -> int32_t { return out[0] = out[1] = 0.0f, CYXWIZ_DONE; },
+                   [](void*, const CyxwizEnvironmentStep* step, const CyxwizText*) -> int32_t {
+                       for (int i = 0; i < 2; ++i) {
+                           step->observations[i] = step->rewards[i] = 1.0f;
+                           step->terminated[i] = step->truncated[i] = 0;
+                       }
+                       return CYXWIZ_DONE;
+                   },
+                   [](void*, const uint8_t*, float*, const CyxwizText*) -> int32_t { return CYXWIZ_UNKNOWN; },
+                   [](void*, float*, float*, const CyxwizText*) -> int32_t { return CYXWIZ_UNKNOWN; },
+                   [](void*, const char*, const char*, const CyxwizText*) -> int32_t { return CYXWIZ_UNKNOWN; },
+                   &WrongState::Extension,
+                   [](void* self) { ++static_cast<Wrong*>(self)->released; }};
+    Check(registry.Register(kId, &wrong.api, nullptr).listed == 1, "a plugin of C functions is added");
+    const std::string key = std::string(kId) + ":Line-v0";
+    std::string error;
+    const auto make = [&] { return registry.Create(key, {}, 2, error); };
+
+    WrongState::offers = nullptr;
+    auto batch = make();
+    Check(batch && !batch->CanSaveState(), "copies that offer no state are trained on, and not saved: " + error);
+    CyxwizEnvironmentState group{sizeof(CyxwizEnvironmentState), &WrongState::Save, &WrongState::Restore};
+    WrongState::offers = &group;
+    group.size = 16;
+    batch = make();
+    Check(batch && !batch->CanSaveState(), "state functions that are not all there are not called: " + error);
+    group.size = sizeof(CyxwizEnvironmentState);
+    group.restore = nullptr;
+    batch = make();
+    Check(batch && !batch->CanSaveState(), "nor a null one: " + error);
+    group.restore = &WrongState::Restore;
+    WrongState::offers = reinterpret_cast<const CyxwizEnvironmentState*>(uintptr_t{8});
+    batch = make();
+    Check(!batch && error.find("crashed during create environments") != std::string::npos,
+          "state functions that are nowhere are the plugin's failure: " + error);
+    WrongState::offers = &group;
+    WrongState::extension_crashes = true;
+    batch = make();
+    Check(!batch && error.find("crashed during create environments") != std::string::npos,
+          "as is an `extension` that crashes: " + error);
+    WrongState::extension_crashes = false;
+
+    batch = make();
+    Check(batch && batch->CanSaveState(), "right state functions are taken: " + error);
+    if (!batch) return;
+    std::vector<uint8_t> state;
+    float x[2];
+    WrongState::saves = 0;
+    WrongState::save = [](const CyxwizBytes*, const CyxwizText*) { return CYXWIZ_DONE; };
+    Check(!batch->SaveState(state, error) && WrongState::saves == 0, "the plugin is not asked to save copies that were never reset");
+    Check(batch->Reset(1, x, error), "its copies are reset: " + error);
+    // Bytes in pieces, with pieces of nothing among them
+    WrongState::save = [](const CyxwizBytes* bytes, const CyxwizText*) {
+        const uint8_t pieces[] = {7, 8, 9};
+        bytes->write(bytes->to, pieces, 2);
+        bytes->write(bytes->to, nullptr, 5);
+        bytes->write(bytes->to, pieces, 0);
+        bytes->write(bytes->to, pieces + 2, 1);
+        return CYXWIZ_DONE;
+    };
+    Check(batch->SaveState(state, error) && state == std::vector<uint8_t>{7, 8, 9}, "bytes given in pieces are joined: " + error);
+    WrongState::save = [](const CyxwizBytes* bytes, const CyxwizText* say) {
+        const uint8_t half[] = {1, 2};
+        bytes->write(bytes->to, half, 2);
+        return Say(say, "The disk of the rail is full.", CYXWIZ_REFUSED);
+    };
+    Check(!batch->SaveState(state, error) && error == "The disk of the rail is full." && state.empty(),
+          "a save that is refused says why, and leaves no bytes: " + error);
+    WrongState::save = [](const CyxwizBytes*, const CyxwizText*) { return CYXWIZ_UNKNOWN; };
+    Check(!batch->SaveState(state, error) && error == "The plugin com.example.wrong did not save the copies of Line.",
+          "one that gives no reason is named: " + error);
+    WrongState::save = [](const CyxwizBytes*, const CyxwizText*) -> int32_t {
+        volatile int* nowhere = nullptr;
+        *nowhere = 1;
+        return CYXWIZ_DONE;
+    };
+    Check(!batch->SaveState(state, error) &&
+              error.find("The plugin com.example.wrong failed to save the copies of Line: ") == 0 &&
+              error.find("crashed") != std::string::npos,
+          "a save that crashes is the plugin's failure: " + error);
+    // More than the Engine takes: the bytes past its limit are not even read
+    WrongState::save = [](const CyxwizBytes* bytes, const CyxwizText*) {
+        const uint8_t one = 1;
+        bytes->write(bytes->to, &one, 1);
+        bytes->write(bytes->to, &one, EnvironmentBatch::kMaxStateBytes);
+        bytes->write(bytes->to, &one, 1);
+        return CYXWIZ_DONE;
+    };
+    Check(!batch->SaveState(state, error) && error == "The plugin com.example.wrong gives more than 1 GB for the copies of Line." &&
+              state.empty(),
+          "copies of more than 1 GB are not taken: " + error);
+
+    // Taken back: the plugin gets the bytes as they are
+    static std::vector<uint8_t> given;
+    WrongState::restore = [](const uint8_t* bytes, uint64_t size, const CyxwizText*) {
+        given.assign(bytes, bytes + size);
+        return CYXWIZ_DONE;
+    };
+    auto fresh = make();
+    Played played;
+    Check(fresh && fresh->RestoreState({4, 5, 6}, error) && given == std::vector<uint8_t>{4, 5, 6} &&
+              Play(*fresh, 1, {{0.0f, 0.0f}}, played, error),
+          "copies taken back are stepped without a Reset: " + error);
+    WrongState::restore = [](const uint8_t*, uint64_t, const CyxwizText* say) {
+        return Say(say, "These are the copies of another rail.", CYXWIZ_REFUSED);
+    };
+    Check(batch->RestoreState({4, 5, 6}, error) == false && error == "These are the copies of another rail." &&
+              !Play(*batch, 1, {{0.0f, 0.0f}}, played, error) &&
+              error == "Reset the environments before stepping them: they did not take their saved copies back.",
+          "copies that are refused back say why, and wait for a Reset: " + error);
+    Check(batch->Reset(1, x, error) && Play(*batch, 1, {{0.0f, 0.0f}}, played, error), "which lets them go on: " + error);
+    WrongState::restore = [](const uint8_t*, uint64_t, const CyxwizText*) -> int32_t {
+        volatile int* nowhere = nullptr;
+        *nowhere = 1;
+        return CYXWIZ_DONE;
+    };
+    Check(!batch->RestoreState({4, 5, 6}, error) &&
+              error.find("The plugin com.example.wrong failed to take back the copies of Line: ") == 0,
+          "a restore that crashes is the plugin's failure: " + error);
+    batch.reset();
+    fresh.reset();
+    WrongState::offers = nullptr;
+    WrongState::save = nullptr;
+    WrongState::restore = nullptr;
+    registry.RemoveByPlugin(kId);
+}
+
+// The Engine's own Cart Pole: copies taken back go on bit for bit, and what is not theirs is refused
+void CheckSavedCartPole() {
+    auto& registry = PluginEnvironmentRegistry::Instance();
+    const std::string key = "cyxwiz.builtin:CartPole-v1";
+    std::string error;
+    const auto make = [&](int count, const std::map<std::string, std::string>& settings = {}) {
+        auto batch = registry.Create(key, settings, count, error);
+        if (batch && !batch->SelectQuantities({"pole.angle", "episode.steps"}, error)) batch.reset();
+        Check(batch != nullptr, "Cart Pole copies: " + error);
+        return batch;
+    };
+    // Episodes of 20 steps: a copy pushed one way falls before, one pushed to and fro is cut at the limit
+    const std::map<std::string, std::string> twenty{{"max_episode_steps", "20"}};
+    auto first = make(5, twenty), second = make(5, twenty), running = make(5, twenty), fewer = make(4, twenty),
+         longer_episodes = make(5, {{"max_episode_steps", "50"}});
+    if (!first || !second || !running || !fewer || !longer_episodes) return;
+    Check(first->CanSaveState(), "Cart Pole saves its copies");
+    const auto pushes = [](int steps, int from) {
+        std::vector<std::vector<float>> rows;
+        for (int s = from; s < from + steps; ++s) {
+            rows.emplace_back();
+            for (int i = 0; i < 5; ++i) rows.back().push_back(i >= 3 ? static_cast<float>(i - 3) : static_cast<float>((s / (i + 1)) % 2));
+        }
+        return rows;
+    };
+    std::vector<float> start(20);
+    Played before, on_first, on_second, on_running, other;
+    std::vector<uint8_t> state, end_first, end_second;
+    // On to the next step that ends an episode: the copies are saved with one of them at its end, whose last
+    // numbers its final quantities still give
+    int played = 133;
+    bool stepped = first->Reset(7, start.data(), error) && Play(*first, 4, pushes(played, 0), before, error);
+    const auto one_ended = [&] {
+        for (size_t i = before.terminated.size() - 5; i < before.terminated.size(); ++i)
+            if (before.terminated[i] || before.truncated[i]) return true;
+        return false;
+    };
+    while (stepped && !one_ended() && played < 200) {
+        stepped = Play(*first, 4, pushes(1, played), before, error);
+        ++played;
+    }
+    Check(stepped && one_ended() && first->SaveState(state, error),
+          "copies in the middle of their episodes are saved, one of them at its end: " + error);
+    int fell = 0, cut = 0;
+    for (const uint8_t ended : before.terminated) fell += ended;
+    for (const uint8_t ended : before.truncated) cut += ended;
+    Check(fell > 5 && cut > 5, "episodes ended by a fall and at the step limit before: " + std::to_string(fell) + ", " + std::to_string(cut));
+    float values[10] = {}, final_values[10] = {}, restored[10] = {}, restored_final[10] = {};
+    Check(second->RestoreState(state, error) && first->ReadQuantities(values, final_values, error) &&
+              second->ReadQuantities(restored, restored_final, error) && std::equal(values, values + 10, restored) &&
+              std::equal(final_values, final_values + 10, restored_final) &&
+              std::any_of(final_values, final_values + 10, [](float value) { return value != 0.0f; }),
+          "a batch that takes them back has their quantities, and the last ones of the copy that ended: " + error);
+    Check(Play(*first, 4, pushes(200, played), on_first, error) && Play(*second, 4, pushes(200, played), on_second, error) &&
+              on_first == on_second && first->SaveState(end_first, error) && second->SaveState(end_second, error) &&
+              end_first == end_second && !end_first.empty(),
+          "and goes on to the same numbers, bit for bit, through episodes that end: " + error);
+    // One that has run on its own takes them as well
+    Check(running->Reset(99, start.data(), error) && Play(*running, 4, pushes(40, 3), other, error) &&
+              running->RestoreState(state, error) && Play(*running, 4, pushes(200, played), on_running, error) &&
+              on_running == on_first,
+          "a batch that was already stepped takes them too: " + error);
+
+    Check(!fewer->RestoreState(state, error) && error == "The saved copies are 5 of episodes of 20 steps; these are 4 of 20.",
+          "copies of another count are refused: " + error);
+    Check(!longer_episodes->RestoreState(state, error) &&
+              error == "The saved copies are 5 of episodes of 20 steps; these are 5 of 50.",
+          "as are those of other settings: " + error);
+    const auto refused = [&](std::vector<uint8_t> bytes, const std::string& words, const std::string& what) {
+        auto batch = make(5, twenty);
+        Check(batch && !batch->RestoreState(bytes, error) && error == words, what + ": " + error);
+    };
+    refused({}, "These are not the saved copies of a Cart Pole of this Engine.", "no bytes are no copies");
+    refused({'n', 'o', 't', ' ', 'm', 'i', 'n', 'e', 0, 0, 0, 0}, "These are not the saved copies of a Cart Pole of this Engine.",
+            "nor are another program's");
+    refused(std::vector<uint8_t>(state.begin(), state.end() - 1), "The saved copies of Cart Pole are damaged.",
+            "copies cut short are refused");
+    auto longer = state;
+    longer.push_back(0);
+    refused(longer, "The saved copies of Cart Pole are damaged.", "as are copies with more behind them");
+    auto not_a_number = state;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    std::memcpy(not_a_number.data() + 12, &nan, sizeof(nan));  // the first copy's cart position
+    refused(not_a_number, "The saved copies of Cart Pole are damaged.", "and copies that hold what is not a number");
+    // After the 12 bytes of the head each copy is 81: its steps are at byte 40, and its last one says whether it
+    // ended in the step before
+    const auto with_steps = [&](int32_t steps) {
+        auto bytes = state;
+        std::memcpy(bytes.data() + 12 + 40, &steps, sizeof(steps));
+        return bytes;
+    };
+    refused(with_steps(20), "The saved copies of Cart Pole are damaged.", "a copy at a step its episodes never reach");
+    refused(with_steps(-1), "The saved copies of Cart Pole are damaged.", "or before its start");
+    auto neither = state;
+    neither[12 + 80] = 2;
+    refused(neither, "The saved copies of Cart Pole are damaged.", "and a yes or no that is neither");
+}
+
+// A plugin's own library, written against the C++ classes: its copies are saved and taken back across the door
+void CheckSavedCopiesOfLibrary() {
+    auto& manager = PluginManager::Instance();
+    auto& registry = PluginEnvironmentRegistry::Instance();
+    const fs::path folder = PluginFolder("lamps", CPP_PLUGIN, R"(["Training"])");
+    std::ofstream(folder / "lights.txt") << 5;  // episodes of five steps
+    const bool started = manager.LoadPlugin(folder) && manager.InitializePlugin("com.test.lamps");
+    Check(started, "a plugin whose batches save their copies starts");
+    if (started) {
+        std::string error;
+        auto first = registry.Create("com.test.lamps:Lights-v0", {}, 2, error);
+        auto second = registry.Create("com.test.lamps:Lights-v0", {}, 2, error);
+        auto three = registry.Create("com.test.lamps:Lights-v0", {}, 3, error);
+        std::vector<uint8_t> state;
+        float seen[3];
+        Played before, on_first, on_second;
+        const std::vector<std::vector<float>> sides{{0.0f, 1.0f}, {1.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}};
+        Check(first && second && three && first->CanSaveState() && first->Reset(4, seen, error) &&
+                  Play(*first, 1, sides, before, error) && first->SaveState(state, error) && !state.empty(),
+              "its library saves its copies: " + error);
+        Check(second && second->RestoreState(state, error) && Play(*first, 1, sides, on_first, error) &&
+                  Play(*second, 1, sides, on_second, error) && on_first == on_second,
+              "and a batch that takes them back goes on to the same numbers, through an episode's end: " + error);
+        int cut = 0;
+        for (const uint8_t ended : on_second.truncated) cut += ended;
+        Check(cut == 2, "both copies' episodes ended on the way (" + std::to_string(cut) + ")");
+        Check(three && !three->RestoreState(state, error) && error == "These are not the lights of 3 copies.",
+              "what its code says of copies it refuses is the reason: " + error);
+    }
+    manager.UnloadPlugin("com.test.lamps");
+}
+
 // A plugin the Engine holds by its C++ class, which gives its environments through the same functions
 void CheckMixedPlugin() {
     auto& manager = PluginManager::Instance();
@@ -819,8 +1301,12 @@ int main() {
     CheckReading();
     CheckDamagedText();
     CheckWrongPlugins();
+    CheckSavedCopiesOfClasses();
+    CheckSavedCopiesOfWrongPlugins();
+    CheckSavedCartPole();
     CheckTasksAlone();
     CheckEnvironmentOnlyPlugins();
+    CheckSavedCopiesOfLibrary();
     CheckMixedPlugin();
     std::error_code ignored;
     fs::remove_all(TestFolder(), ignored);

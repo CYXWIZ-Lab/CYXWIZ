@@ -9,6 +9,7 @@
 
 #include "../../core/rl/engine_terms.h"
 #include "../environment_client.h"
+#include "../environment_state_api.h"
 #include "../interfaces/i_environment_evaluation_provider.h"
 #include "../interfaces/i_environment_provider.h"
 #include "../interfaces/i_environment_rules_provider.h"
@@ -79,6 +80,20 @@ public:
     // it for the copies their endings end). False with the reason.
     bool RestartCopies(const uint8_t* which, float* observations, std::string& error);
 
+    // The copies in the middle of their episodes, as bytes of the plugin's own
+    // (plugin/environment_state_api.h), for a training that goes on later.
+    // CanSaveState: the plugin offers it and the task has no Python terms,
+    // whose code may remember what no one can save. SaveState: after a Reset
+    // or a Step that returned true. RestoreState: bytes SaveState gave for a
+    // batch of the same key, settings and count; the next Step then gives
+    // what the saved batch's would have. False with the reason: the copies
+    // are in no known state, and every call but Reset is refused until one
+    // returned true.
+    static constexpr uint64_t kMaxStateBytes = uint64_t{1} << 30;
+    bool CanSaveState() const { return state_.save != nullptr && !terms_; }
+    bool SaveState(std::vector<uint8_t>& state, std::string& error);
+    bool RestoreState(const std::vector<uint8_t>& state, std::string& error);
+
 private:
     friend class PluginEnvironmentRegistry;
     EnvironmentBatch();
@@ -98,8 +113,10 @@ private:
     int quantity_width_ = 0;
     std::vector<int> quantity_sizes_;
     bool quantities_selected_ = false;
-    bool started_ = false;  // a Reset returned true
+    bool started_ = false;  // a Reset or a RestoreState returned true
+    bool lost_ = false;     // a RestoreState was refused: the copies wait for a Reset
     std::unique_ptr<rl::EngineTermRun> terms_;  // null: the task has no Python terms
+    CyxwizEnvironmentState state_{};            // save null: the plugin does not offer its copies' state
     const CyxwizEnvironmentBatch* batch_ = nullptr;
     std::shared_ptr<void> library_lease_;  // declared last: released after the batch
 };

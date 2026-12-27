@@ -189,6 +189,9 @@ second_half = list(whole)
 check(whole.state == "finished" and whole.resumed["steps"] == 2048 and whole.folder == part.folder and
       whole.policy().steps == 4096 and rl.runs(runs_in)[0]["steps"] == 4096,
       "it goes on from its folder to the new end: %s %s" % (ascii(whole.resumed), second_half[-1:]))
+# Cart Pole saves its copies, so the run went on in the middle of their episodes
+check(listed[0]["same_copies"] and whole.resumed["same_copies"] and whole.resumed["copies_note"] == "",
+      "and in the same episodes: %s" % ascii(whole.resumed))
 # What it gives is the run as it is now: the updates its checkpoint held, then the new ones
 check([u["steps"] for u in second_half[:len(first_half)]] == [u["steps"] for u in first_half] and
       [u["update"] for u in second_half] == list(range(1, len(second_half) + 1)) and second_half[-1]["steps"] == 4096 and

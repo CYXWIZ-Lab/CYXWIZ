@@ -252,7 +252,9 @@ A SAC, TD3 or DQN run ends on such numbers too, and says whose they were:
   is not counted: nothing of it reaches the replay buffer, the observation
   statistics or the networks. The policy as it was before that step is kept,
   so you can play or save it, and the run's last checkpoint holds it. A run
-  that goes on from that checkpoint starts new episodes.
+  that goes on from that checkpoint starts new episodes, also in an
+  environment that saves its copies: with the saved ones it would come to
+  the same number again.
 - **A number of the networks' own**: a weight that became NaN or infinite,
   from a learning rate too high, or from rewards or observations too large
   for the networks. The message is *The networks became NaN/inf after
@@ -721,6 +723,23 @@ it started), where it continues, when it was saved, and whether it can go on.
 | **Can't resume** | The graph on the canvas is not the one the run was trained with; the line under the table names the first difference. **Open the run's graph** opens the graph the checkpoint holds, as a copy. |
 | **Training now** | The run is training, in this Engine or another one. |
 
+A run goes on exactly when its environment saves its copies in the middle of
+their episodes:
+
+- The built-in CartPole-v1 does.
+- The Simulation (MuJoCo) plugin's environments do, with any of their
+  robustness settings. The exception is a model that turns on MuJoCo's
+  sleeping bodies or its IPC flex contacts, or that uses MuJoCo plugins.
+- Another plugin's environment does when its author wrote it
+  ([Saving the copies](../sdk/plugin-api-reference.md#saving-the-copies-so-that-a-run-goes-on-exactly-api-19)).
+- A task with terms written in Python does not: its run starts new episodes.
+
+A run that ended on a failure shows **New episodes** although its checkpoint
+holds the copies: with the saved ones it would come to the same step again.
+When an environment does not take its saved copies back, as after an update
+of its plugin, the run goes on with new episodes, and the hover text of the
+header's *Resumed at* line says why.
+
 **Details** lists the checkpoint, its folder, the steps, the mean return, the
 best so far, the training time, how the run ended and its policy file.
 
@@ -730,7 +749,8 @@ another mean return (**Stop at a mean return**, **Target return**); its
 **Train** always starts a new run.
 
 After a resume the header says where the run went on (*Resumed at update 137,
-with new episodes.*). The charts hold the updates the checkpoint had, then the
+with new episodes.* or *in the same episodes.*). The charts hold the updates
+the checkpoint had, then the
 new ones; the updates the first part made after its last checkpoint are not
 in the record. The **Time** card counts both parts together.
 
@@ -872,7 +892,7 @@ print(run.resumed["steps"], run.resumed["same_copies"])
 | `saved` | the last checkpoint: `checkpoint` (its folder, `None` before the first), `update`, `steps`, `saved_utc`, and `error` when the last one could not be written |
 | `save_now()` | writes a checkpoint at the next update, whatever the interval |
 | `best` | the update with the highest mean return over 100 episodes so far: `update`, `steps`, `mean_return`; `None` before 100 episodes ended |
-| `resumed` | where a run that goes on started: `update`, `steps`, `same_copies` and `note`; `None` for a new run |
+| `resumed` | where a run that goes on started: `update`, `steps`, `same_copies`, `copies_note` and `note`; `None` for a new run |
 | `compared` | the end of a run whose best policy is not its last one: `state`, `keeps` (`best` or `last`) and, when done, `best`, `last`, `starts`, `difference` and `within_chance` |
 | `skip_comparison()` | ends that comparison; the last policy is kept |
 | `keep("best")`, `keep("last")` | which policy `policy()` gives, after the run |
@@ -883,8 +903,11 @@ change the return to stop at and the report interval. A run that would differ
 in anything else is refused, and the message names what differs.
 `graph.train(resume=folder)` does the same with a graph you loaded. The run
 goes on with the same networks, optimizers, statistics, replay buffer and
-random numbers. Its copies start new episodes, unless the environment can save
-its own state: `resumed["same_copies"]` says which. Iterating a run that goes
+random numbers. Its copies go on in their episodes when the environment saves
+them, as CartPole-v1 and the MuJoCo plugin's environments do; otherwise they
+start new episodes. `resumed["same_copies"]` says which, and
+`resumed["copies_note"]` says why when the checkpoint held the copies and they
+started new episodes all the same. Iterating a run that goes
 on gives the updates its checkpoint held first, then the new ones: the record
 of the run as it is now, without the updates that were lost after its last
 checkpoint.

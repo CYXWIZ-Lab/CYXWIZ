@@ -250,6 +250,18 @@ void CheckKeptLine() {
         f.by_steps = true;
         f.resumed.same_copies = false;
         Same(BuildKeptLine(f).resumed, "Resumed at step 557,056, with new episodes.");
+        // The checkpoint held the copies and they start anew all the same: the hover says why, once
+        f.resumed.copies_note = "The copies were saved with MuJoCo 401 and this is MuJoCo 402";
+        line = BuildKeptLine(f);
+        Check(Has(line.resumed_tooltip, "each loses at most the one it was in. The copies were saved with MuJoCo 401 and "
+                                        "this is MuJoCo 402."),
+              "why saved copies start new episodes: " + line.resumed_tooltip);
+        f.resumed.copies_note = "The lanes were repainted.";
+        Check(Has(BuildKeptLine(f).resumed_tooltip, "it was in. The lanes were repainted.") &&
+                  !Has(BuildKeptLine(f).resumed_tooltip, "repainted.."),
+              "a reason that ends with a stop keeps one");
+        f.resumed.same_copies = true;
+        Check(!Has(BuildKeptLine(f).resumed_tooltip, "repainted"), "copies that go on have no such reason");
     }
     // ---- After the run
     {
@@ -676,6 +688,23 @@ void CheckResumeRuns() {
             for (const auto& [key, value] : list.rows[0].details) said |= key == "Ended" && Has(value, "Failed: The gradient became");
             Check(said, "its details say why it failed");
         }
+        // One that holds its copies starts new episodes all the same: with them it is the same run again
+        run.same_copies = true;
+        list = BuildResumeRunList(folder, {run}, now, UtcClock);
+        Check(list.rows.size() == 1 && list.rows[0].can_resume && !list.rows[0].exact, "a run that failed does not go on exactly");
+        if (list.rows.size() == 1) {
+            Same(list.rows[0].status, "New episodes");
+            Check(Has(list.rows[0].line, "Its 16 copies start new episodes: with the saved ones the run would fail again at "
+                                         "the same step. It ended on a failure (The gradient became"),
+                  list.rows[0].line);
+            Check(Has(list.rows[0].status_tooltip, "start new episodes"), "and its hover says what starts again");
+        }
+        run.copies = 1;
+        list = BuildResumeRunList(folder, {run}, now, UtcClock);
+        if (list.rows.size() == 1)
+            Check(Has(list.rows[0].line, "Its copy starts a new episode: with the saved one the run would fail again at the "
+                                         "same step."),
+                  list.rows[0].line);
     }
     {
         // A graph that does not compile: nothing can go on

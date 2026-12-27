@@ -183,6 +183,7 @@ public:
         int update = 0;  // of the checkpoint: the run goes on with the next
         int64_t steps = 0;
         bool same_copies = false;  // the environment's copies go on in their episodes; false: they start new ones
+        std::string copies_note;   // why they start new ones although the checkpoint holds them; empty: it does not
         std::string note;          // a newer checkpoint that could not be used, and why
     };
     ResumedFrom Resumed() const;

@@ -73,6 +73,10 @@ struct World {
     }
 };
 
+// A check's own: the environment refuses its saved copies back, and how often it was reset
+bool g_refuses_copies = false;
+int g_resets = 0;
+
 rl::TrainingEnvironment Reach(std::shared_ptr<World> w, int copies, bool choice, bool can_save) {
     w->x.resize(copies);
     w->target.resize(copies);
@@ -91,6 +95,7 @@ rl::TrainingEnvironment Reach(std::shared_ptr<World> w, int copies, bool choice,
     env.info.endings = {"on target"};
     env.count = copies;
     env.reset = [w](uint64_t seed, float* obs, std::string&) {
+        ++g_resets;
         w->rng = seed * 2654435761ull + 1;
         for (size_t i = 0; i < w->x.size(); ++i) {
             w->Start(i);
@@ -133,6 +138,10 @@ rl::TrainingEnvironment Reach(std::shared_ptr<World> w, int copies, bool choice,
         return true;
     };
     env.restore = [w](const std::vector<uint8_t>& state, std::string& error) {
+        if (g_refuses_copies) {
+            error = "its plugin changed";
+            return false;
+        }
         const size_t n = w->x.size();
         if (state.size() != 8 + 12 * n) {
             error = "another number of copies";
@@ -521,6 +530,30 @@ void CheckRefusals() {
     }
 }
 
+// An environment that does not take its copies back (another version of its plugin wrote them, say) costs
+// the run the episodes they were in: it goes on from a reset, bit for bit as a run whose copies were never
+// saved does
+template <class LeftState, class Run>
+void CheckCopiesRefused(const std::string& what, const Run& run, int64_t total) {
+    LeftState with, without;
+    const End first = run(true, Cut::BetweenUpdates, &with, nullptr);
+    const End plain = run(false, Cut::BetweenUpdates, &without, nullptr);
+    const bool held = with.progress.copies.has_value() && !without.progress.copies.has_value();
+    g_refuses_copies = true;
+    g_resets = 0;
+    const End second = run(true, Cut::Never, nullptr, &with);
+    const int resets = g_resets;
+    g_refuses_copies = false;
+    const End other = run(false, Cut::Never, nullptr, &without);
+    Check(first.ok && plain.ok && held && second.ok && other.ok && second.timesteps == total && resets == 1,
+          what + ": copies that are refused back do not end the run; it resets them once (" + std::to_string(resets) +
+              ") " + second.error);
+    if (!second.ok || !other.ok) return;
+    const std::string differ = Differences(other.weights, second.weights);
+    Check(differ.empty() && second.episodes == other.episodes && second.mean_return == other.mean_return,
+          what + ": it goes on as a run whose copies were not saved; other: " + differ);
+}
+
 void CheckReplayRows() {
     rl::ReplayBuffer buffer(10, 2, 1, "SAC");
     const auto add = [&](int from, int count) {
@@ -588,6 +621,15 @@ int main() {
     CheckLearner<Left<rl::Td3TrainedState>>("TD3", TrainTd3, kOffPolicySteps);
     CheckLearner<Left<rl::DqnTrainedState>>("DQN", TrainDqn, kOffPolicySteps);
     CheckRefusals();
+    CheckCopiesRefused<PpoLeft>(
+        "PPO", [](bool can_save, Cut cut, PpoLeft* left, PpoLeft* from) { return TrainPpo({.can_save = can_save}, cut, left, from); },
+        kPpoSteps);
+    CheckCopiesRefused<Left<rl::SacTrainedState>>(
+        "SAC",
+        [](bool can_save, Cut cut, Left<rl::SacTrainedState>* left, Left<rl::SacTrainedState>* from) {
+            return TrainSac({}, can_save, cut, left, from);
+        },
+        kOffPolicySteps);
     if (failures == 0) std::printf("test_rl_run_progress: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

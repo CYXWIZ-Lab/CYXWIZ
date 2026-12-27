@@ -25,7 +25,9 @@ or the cart leaves [-2.4, 2.4], cut at 500 steps; one step is 0.02 s. Its one
 setting is `max_episode_steps` (0 keeps 500). The **Task rules** tab of the
 [RL Training Dashboard](rl_training.md#the-task-rules-tab) says the same in
 words, as it does for a plugin's environments. Each step replayed in Gymnasium
-gives the same observation, reward and ending to 1e-5.
+gives the same observation, reward and ending to 1e-5. It saves its copies, so
+a run on it that is resumed goes on in the same episodes
+([Resume a run](rl_training.md#resume-a-run)).
 
 ## The MuJoCo plugin's environments
 
@@ -39,6 +41,16 @@ They are Gymnasium's MuJoCo tasks (version 5): the same model files
 rewards, endings and start-state noise, so returns compare with Gymnasium's.
 Replayed in Gymnasium from the same start state with the same actions they
 give the same observations and rewards to 1e-5.
+
+They save their copies in the middle of their episodes: MuJoCo's state of
+each copy, its random numbers, its ground, thrown objects and factors, and the
+curriculum. A run that is resumed takes them back and steps to the same
+numbers as a run that was never stopped
+([Resume a run](rl_training.md#resume-a-run)). Copies saved by another
+version of the plugin or of MuJoCo, with other settings, or in a model file of
+another size are not taken back: the run then starts new episodes and says
+why. A model that turns on MuJoCo's sleeping bodies or its IPC flex contacts,
+or that uses MuJoCo plugins, does not save its copies.
 
 Settings (every one is checked: a word where a number belongs, a value under
 its minimum, a fraction where a whole number belongs, or a name the

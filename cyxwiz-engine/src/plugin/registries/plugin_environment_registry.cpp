@@ -183,6 +183,7 @@ bool EnvironmentBatch::ResetPlugin(uint64_t seed, float* observations, std::stri
     const bool ok = Run(
         "reset", [&](const CyxwizText* words) { return batch_->reset(batch_->self, seed, observations, words); }, error);
     started_ = started_ || ok;
+    lost_ = lost_ && !ok;
     return ok;
 }
 
@@ -209,7 +210,7 @@ bool EnvironmentBatch::RestartCopies(const uint8_t* which, float* observations, 
 }
 
 bool EnvironmentBatch::RestartPlugin(const uint8_t* which, float* observations, std::string& error) {
-    if (!started_) {
+    if (!started_ || lost_) {
         error = "Reset the environments before a copy is started again.";
         return false;
     }
@@ -218,7 +219,64 @@ bool EnvironmentBatch::RestartPlugin(const uint8_t* which, float* observations, 
         [&](const CyxwizText* words) { return batch_->restart(batch_->self, which, observations, words); }, error);
 }
 
+namespace {
+
+// Collects the bytes a plugin gives during one call
+struct PluginBytes {
+    std::vector<uint8_t>& bytes;
+    bool too_many = false;
+    static void Write(void* to, const uint8_t* piece, uint64_t size) noexcept {
+        auto& all = *static_cast<PluginBytes*>(to);
+        if (!piece || size == 0 || all.too_many) return;
+        all.too_many = size > EnvironmentBatch::kMaxStateBytes - all.bytes.size();
+        if (all.too_many) return;
+        try {
+            all.bytes.insert(all.bytes.end(), piece, piece + size);
+        } catch (...) {  // no memory for it
+            all.too_many = true;
+        }
+    }
+};
+
+}  // namespace
+
+bool EnvironmentBatch::SaveState(std::vector<uint8_t>& state, std::string& error) {
+    state.clear();
+    if (!CanSaveState()) {
+        error = info_.name + " does not save its copies.";
+        return false;
+    }
+    if (!started_ || lost_) {
+        error = "Reset the environments before their copies are saved.";
+        return false;
+    }
+    PluginBytes given{state};
+    const CyxwizBytes sink{&given, &PluginBytes::Write};
+    const bool ok = Run(
+        "save the copies of", [&](const CyxwizText* words) { return state_.save(batch_->self, &sink, words); }, error);
+    if (ok && given.too_many) error = "The plugin " + plugin_id_ + " gives more than 1 GB for the copies of " + info_.name + ".";
+    if (!ok || given.too_many) state.clear();
+    return ok && !given.too_many;
+}
+
+bool EnvironmentBatch::RestoreState(const std::vector<uint8_t>& state, std::string& error) {
+    if (!CanSaveState()) {
+        error = info_.name + " does not take saved copies back.";
+        return false;
+    }
+    const bool ok = Run(
+        "take back the copies of",
+        [&](const CyxwizText* words) { return state_.restore(batch_->self, state.data(), state.size(), words); }, error);
+    started_ = started_ || ok;
+    lost_ = !ok;  // refused or failed: the copies are in no known state until a Reset
+    return ok;
+}
+
 bool EnvironmentBatch::StepPlugin(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error) {
+    if (lost_) {
+        error = "Reset the environments before stepping them: they did not take their saved copies back.";
+        return false;
+    }
     const CyxwizEnvironmentStep step{sizeof(CyxwizEnvironmentStep), actions,         out.observations,
                                      out.rewards,                   out.terminated,  out.truncated,
                                      out.final_observations,        out.reward_terms, out.ended_by};
@@ -324,7 +382,7 @@ bool EnvironmentBatch::SelectQuantities(const std::vector<std::string>& names, s
 
 bool EnvironmentBatch::ReadQuantities(float* values, float* final_values, std::string& error) {
     if (quantity_width_ == 0) return true;
-    if (!started_) {
+    if (!started_ || lost_) {
         error = "Reset the environments before their quantities are read.";
         return false;
     }
@@ -613,6 +671,23 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
                 ". Try again; if it stays, the plugin is at fault.";
         return nullptr;
     }
+    // The copies' own state, when the plugin offers it (plugin/environment_state_api.h): its functions are
+    // read here once. A group without them is the plugin's fault, and its copies are trained on all the same.
+    bool broken_state = false;
+    const auto state = security::SafeExecute(batch->plugin_id_, "create environments", [&] {
+        const auto* group =
+            static_cast<const CyxwizEnvironmentState*>(table.extension(table.self, CYXWIZ_ENVIRONMENT_STATE_NAME));
+        if (!group) return;
+        if (group->size >= sizeof(CyxwizEnvironmentState) && group->save && group->restore) batch->state_ = *group;
+        else broken_state = true;
+    });
+    if (!state.success) {
+        error = who + " failed to create " + info.name + ": " + state.error_message;
+        return nullptr;
+    }
+    if (broken_state)
+        spdlog::warn("{} offers the state of {} copies without its functions: a training that goes on starts new episodes",
+                     who, info.name);
     std::vector<rl::EngineTerm> terms;
     if (!rl::ReadEngineTerms(engine_terms, terms, error)) return nullptr;
     if (!terms.empty()) {

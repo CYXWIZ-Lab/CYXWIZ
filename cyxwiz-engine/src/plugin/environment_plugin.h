@@ -5,7 +5,9 @@
 // Environments of a C++ plugin (plugin API 1.9). Derive from
 // IEnvironmentProvider (and, optional, IEnvironmentRulesProvider,
 // IEnvironmentEvaluationProvider, ITaskProvider): this file makes of it the
-// functions the Engine calls (plugin/environment_api.h).
+// functions the Engine calls (plugin/environment_api.h). A batch that also
+// derives from IEnvironmentBatchState offers its copies' state
+// (plugin/environment_state_api.h).
 
 // A plugin that is only environments:
 //
@@ -31,7 +33,9 @@
 // old layout must not meet the Engine's.)
 
 #include "environment_api.h"
+#include "environment_state_api.h"
 #include "environment_text.h"
+#include "interfaces/i_environment_batch_state.h"
 #include "interfaces/i_environment_evaluation_provider.h"
 #include "interfaces/i_environment_provider.h"
 #include "interfaces/i_environment_rules_provider.h"
@@ -46,6 +50,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace cyxwiz::plugin {
 namespace CYXWIZ_OWN_COPY door {
@@ -92,7 +97,7 @@ public:
         return CYXWIZ_DONE;
     }
 
-    explicit Batch(IEnvironmentBatch* batch) : batch_(batch) {
+    explicit Batch(IEnvironmentBatch* batch) : batch_(batch), state_(StateOf(batch)) {
         table_ = {sizeof(CyxwizEnvironmentBatch), this, batch->Count(), batch->ObservationSize(), batch->ActionSize(),
                   batch->RewardTermCount(), batch->EndingCount(), 0, &Reset, &Step, &Restart, &ReadQuantities, &Ask,
                   &Extension, &Release};
@@ -156,7 +161,36 @@ private:
             return CYXWIZ_UNKNOWN;
         });
     }
-    static const void* Extension(void*, const char*) { return nullptr; }
+    // The copies' state: of a batch that is an IEnvironmentBatchState and says it can
+    static IEnvironmentBatchState* StateOf(IEnvironmentBatch* batch) {
+#ifdef __cpp_rtti
+        auto* state = dynamic_cast<IEnvironmentBatchState*>(batch);
+        return state && state->CanSaveState() ? state : nullptr;
+#else
+        static_cast<void>(batch);
+        return nullptr;  // built without run-time type information: no state is offered
+#endif
+    }
+    static int32_t SaveState(void* self, const CyxwizBytes* bytes, const CyxwizText* words) {
+        return Run(words, [&] {
+            Batch& it = Of(self);
+            std::vector<uint8_t> state;
+            if (!it.state_->SaveState(state)) return Refuse(words, it.batch_->LastError());
+            if (bytes && bytes->write && !state.empty()) bytes->write(bytes->to, state.data(), state.size());
+            return CYXWIZ_DONE;
+        });
+    }
+    static int32_t RestoreState(void* self, const uint8_t* bytes, uint64_t size, const CyxwizText* words) {
+        return Run(words, [&] {
+            Batch& it = Of(self);
+            return it.state_->RestoreState(bytes, static_cast<size_t>(size)) ? CYXWIZ_DONE
+                                                                             : Refuse(words, it.batch_->LastError());
+        });
+    }
+    static const void* Extension(void* self, const char* name) {
+        static const CyxwizEnvironmentState state{sizeof(CyxwizEnvironmentState), &SaveState, &RestoreState};
+        return Of(self).state_ && name && std::string_view(name) == CYXWIZ_ENVIRONMENT_STATE_NAME ? &state : nullptr;
+    }
     static void Release(void* self) {
         const std::unique_ptr<Batch> batch(&Of(self));
         Run(nullptr, [&] {
@@ -166,6 +200,7 @@ private:
     }
 
     IEnvironmentBatch* batch_;
+    IEnvironmentBatchState* state_;  // null: it does not save its copies
     CyxwizEnvironmentBatch table_{};
 };
 

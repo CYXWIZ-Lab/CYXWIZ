@@ -20,7 +20,8 @@ struct TrainingEnvironment {
     std::function<bool(const float* actions, const plugin::PluginEnvironmentStepBuffers& out, std::string& error)> step;
     // Every copy in the middle of its episode, as bytes of the environment's
     // own, and put back so that each goes on as it would have. Null when the
-    // environment cannot: a run that goes on then starts new episodes.
+    // environment cannot: a run that goes on then starts new episodes, as it
+    // does when restore refuses the bytes (reset comes next).
     std::function<bool(std::vector<uint8_t>& state, std::string& error)> save;
     std::function<bool(const std::vector<uint8_t>& state, std::string& error)> restore;
 };

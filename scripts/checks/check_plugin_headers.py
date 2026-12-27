@@ -13,8 +13,8 @@ of the shared headers with those of the last release, kept as hashes in
 plugin_headers.json, and fails when they differ while such a plugin would still
 load.
 
-plugin/environment_api.h is another matter: it is frozen, and its declarations
-must never change at all.
+plugin/environment_api.h and plugin/environment_state_api.h are another matter:
+they are frozen, and their declarations must never change at all.
 
 --release records a release (run it when one is published). --harmless says of
 a changed header that no layout changed, for example when a function that is
@@ -31,11 +31,12 @@ import subprocess
 import sys
 
 RECORD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugin_headers.json")
-FROZEN = "plugin/environment_api.h"
+FROZEN = ("plugin/environment_api.h", "plugin/environment_state_api.h")
 FINGERPRINT = "cyxwiz-engine/src/plugin/plugin_fingerprint.h"
 # Compiled into the plugin, and nothing of them reaches the Engine (plugin/environment_plugin.h)
 AUTHOR_SIDE = {"plugin/environment_plugin.h", "plugin/environment_text.h",
-               "plugin/interfaces/i_environment_provider.h", "plugin/interfaces/i_environment_rules_provider.h",
+               "plugin/interfaces/i_environment_provider.h", "plugin/interfaces/i_environment_batch_state.h",
+               "plugin/interfaces/i_environment_rules_provider.h",
                "plugin/interfaces/i_environment_evaluation_provider.h", "plugin/interfaces/i_task_provider.h"}
 
 
@@ -64,13 +65,15 @@ def oldest_minor(text):
 
 def problems(record, now, oldest):
     released, found = record["release"], []
-    if now.get(FROZEN) != record["frozen"][FROZEN]:
-        found.append(FROZEN + " is frozen: its declarations must not change. Add a key to a description, a question, "
-                     "a field at the end of CyxwizEnvironmentStep or an extension instead (the file says how).")
+    for name in FROZEN:
+        if now.get(name) != record["frozen"].get(name):
+            found.append(name + " is frozen: its declarations must not change. Add a key to a description, a "
+                         "question, a field at the end of CyxwizEnvironmentStep or an extension instead "
+                         "(plugin/environment_api.h says how).")
     if oldest > released["api_minor"]:
         return found
     for name, before in released["headers"].items():
-        if name != FROZEN and now.get(name) not in (before, record["harmless"].get(name)):
+        if name not in FROZEN and now.get(name) not in (before, record["harmless"].get(name)):
             found.append("{} changed since CyxWiz {} (plugin API 1.{}), and a plugin built for that release still "
                          "loads. If a class or struct in it changed its members or its virtual functions, raise "
                          "kFingerprintOldestApiMinor and the plugin API's minor to 1.{}. If not, run this check with "
@@ -111,13 +114,14 @@ def main(arguments):
         record["harmless"] = {}
     elif mode == "--harmless":
         for name in arguments[2:]:
-            if name not in record["release"]["headers"] or name == FROZEN:
+            if name not in record["release"]["headers"] or name in FROZEN:
                 sys.exit(name + " is not a header a released plugin shares with the Engine.")
             record["harmless"][name] = now[name]
     elif mode:
         sys.exit(__doc__)
     if mode:
-        record["frozen"].setdefault(FROZEN, now[FROZEN])
+        for name in FROZEN:
+            record["frozen"].setdefault(name, now[name])
         with open(RECORD, "w", encoding="utf-8", newline="\n") as file:
             json.dump(record, file, indent=1)
             file.write("\n")

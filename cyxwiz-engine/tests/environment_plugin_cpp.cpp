@@ -3,17 +3,20 @@
 // long an episode is, so its folder must be the one the Engine gives it.
 // Signals-v0 also asks for the light's colour, a second choice, and tells a
 // value network the answer. Dimmer-v0 asks for a side and a brightness.
+// Its batches save their copies (IEnvironmentBatchState), as text.
 #include "plugin/environment_plugin.h"
 
+#include <bit>
 #include <fstream>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
 
 using namespace cyxwiz::plugin;
 
-class Lights final : public IEnvironmentBatch {
+class Lights final : public IEnvironmentBatch, public IEnvironmentBatchState {
 public:
     Lights(int count, int steps, int observed, int acted)
         : length_(steps), observed_(observed), acted_(acted), light_(static_cast<size_t>(count)), steps_(light_.size()) {}
@@ -44,8 +47,48 @@ public:
         }
         return true;
     }
-    std::string LastError() const override { return {}; }
+    std::string LastError() const override { return error_; }
     void Release() override { delete this; }
+
+    // Each copy's light, steps and random engine
+    bool SaveState(std::vector<uint8_t>& state) override {
+        if (random_.size() != light_.size()) {
+            error_ = "The lights were never switched on.";
+            return false;
+        }
+        std::ostringstream text;
+        text << light_.size();
+        for (size_t i = 0; i < light_.size(); ++i)
+            text << ' ' << std::bit_cast<uint32_t>(light_[i]) << ' ' << steps_[i] << ' ' << random_[i];
+        const std::string all = text.str();
+        state.assign(all.begin(), all.end());
+        return true;
+    }
+    bool RestoreState(const uint8_t* state, size_t size) override {
+        std::istringstream text(std::string(reinterpret_cast<const char*>(state), size));
+        size_t count = 0;
+        text >> count;
+        if (!text || count != light_.size()) {
+            error_ = "These are not the lights of " + std::to_string(light_.size()) + " copies.";
+            return false;
+        }
+        std::vector<float> light(count);
+        std::vector<int> steps(count);
+        std::vector<std::mt19937> random(count);
+        for (size_t i = 0; i < count; ++i) {
+            uint32_t bits = 0;
+            text >> bits >> steps[i] >> random[i];
+            light[i] = std::bit_cast<float>(bits);
+        }
+        if (!text) {
+            error_ = "The saved lights are damaged.";
+            return false;
+        }
+        light_ = std::move(light);
+        steps_ = std::move(steps);
+        random_ = std::move(random);
+        return true;
+    }
 
 private:
     // Moves copy i's light and writes the copy's row: where it is, and the answer
@@ -60,6 +103,7 @@ private:
     std::vector<float> light_;
     std::vector<int> steps_;
     std::vector<std::mt19937> random_;
+    std::string error_;
 };
 
 class LightsPlugin final : public IEnvironmentProvider {

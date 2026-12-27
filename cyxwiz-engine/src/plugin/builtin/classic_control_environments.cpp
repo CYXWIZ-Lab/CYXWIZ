@@ -4,9 +4,11 @@
 
 #include <array>
 #include <charconv>
+#include <cmath>
+#include <cstring>
 #include <map>
 #include <string>
-#include <cmath>
+#include <type_traits>
 #include <vector>
 
 namespace cyxwiz::plugin {
@@ -31,10 +33,26 @@ public:
         Random mix(seed ^ (0xD1B54A32D192ED03ull * (static_cast<uint64_t>(copy) + 1)));
         return mix.Next();
     }
+    // Where the stream is: Random(State()) goes on with the same numbers
+    uint64_t State() const { return state_; }
 
 private:
     uint64_t state_;
 };
+
+// Plain values to bytes and back, for a batch's saved copies
+template <class T> void Put(std::vector<uint8_t>& bytes, const T& value) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    const auto* from = reinterpret_cast<const uint8_t*>(&value);
+    bytes.insert(bytes.end(), from, from + sizeof(T));
+}
+template <class T> bool Take(const uint8_t*& at, const uint8_t* end, T& value) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    if (static_cast<size_t>(end - at) < sizeof(T)) return false;
+    std::memcpy(&value, at, sizeof(T));
+    at += sizeof(T);
+    return true;
+}
 
 constexpr const char* kCartPoleId = "CartPole-v1";
 constexpr int kCartPoleSteps = 500;
@@ -44,11 +62,13 @@ constexpr int kCartPoleObservation = 4;
 constexpr int kCartPoleQuantityCount = 5;
 constexpr const char* kCartPoleQuantities[kCartPoleQuantityCount] = {"cart.position", "cart.speed", "pole.angle",
                                                                     "pole.speed", "episode.steps"};
+// What its saved copies start with: "CPB" and the number of their layout
+constexpr uint32_t kCartPoleSaved = 0x01425043u;
 
 // Gymnasium 1.2.3 classic_control/cartpole.py: Euler steps of 0.02 s; +1
 // every step, the last included; ends when the cart leaves [-2.4, 2.4] or
 // the pole leans past 12 degrees.
-class CartPoleBatch final : public IEnvironmentBatch {
+class CartPoleBatch final : public IEnvironmentBatch, public IEnvironmentBatchState {
 public:
     CartPoleBatch(int count, int max_steps)
         : count_(count),
@@ -160,6 +180,77 @@ public:
             ended_steps_[i] = steps_[i];
             Start(i, observations + 4 * i);
         }
+        error_.clear();
+        return true;
+    }
+
+    // The copies in the middle of their episodes (IEnvironmentBatchState): each one's four numbers, its
+    // random stream and its steps, and what ReadQuantities says of the last Step
+    bool SaveState(std::vector<uint8_t>& state) override {
+        state.clear();
+        if (!started_) {
+            error_ = "Reset the environments before their copies are saved.";
+            return false;
+        }
+        Put(state, kCartPoleSaved);
+        Put(state, static_cast<int32_t>(count_));
+        Put(state, static_cast<int32_t>(max_steps_));
+        for (int i = 0; i < count_; ++i) {
+            Put(state, state_[i]);
+            Put(state, random_[i].State());
+            Put(state, static_cast<int32_t>(steps_[i]));
+            Put(state, ended_state_[i]);
+            Put(state, static_cast<int32_t>(ended_steps_[i]));
+            Put(state, ended_last_[i]);
+        }
+        error_.clear();
+        return true;
+    }
+    // A refusal leaves the batch as it was
+    bool RestoreState(const uint8_t* state, size_t size) override {
+        const uint8_t* at = state;
+        const uint8_t* const end = state + size;
+        uint32_t saved = 0;
+        int32_t count = 0, max_steps = 0;
+        if (!state || !Take(at, end, saved) || saved != kCartPoleSaved || !Take(at, end, count) || !Take(at, end, max_steps)) {
+            error_ = "These are not the saved copies of a Cart Pole of this Engine.";
+            return false;
+        }
+        if (count != count_ || max_steps != max_steps_) {
+            error_ = "The saved copies are " + std::to_string(count) + " of episodes of " + std::to_string(max_steps) +
+                     " steps; these are " + std::to_string(count_) + " of " + std::to_string(max_steps_) + ".";
+            return false;
+        }
+        auto states = state_, ended_states = ended_state_;
+        auto steps = steps_, ended_steps = ended_steps_;
+        auto ended_last = ended_last_;
+        std::vector<uint64_t> streams(static_cast<size_t>(count_));
+        const auto finite = [](const std::array<double, 4>& numbers) {
+            for (const double number : numbers)
+                if (!std::isfinite(number)) return false;
+            return true;
+        };
+        bool whole = true;
+        for (int i = 0; i < count_ && whole; ++i) {
+            int32_t copy_steps = 0, copy_ended_steps = 0;
+            whole = Take(at, end, states[i]) && Take(at, end, streams[i]) && Take(at, end, copy_steps) &&
+                    Take(at, end, ended_states[i]) && Take(at, end, copy_ended_steps) && Take(at, end, ended_last[i]) &&
+                    copy_steps >= 0 && copy_steps < max_steps_ && copy_ended_steps >= 0 && copy_ended_steps <= max_steps_ &&
+                    finite(states[i]) && finite(ended_states[i]) && ended_last[i] <= 1;
+            steps[i] = copy_steps;
+            ended_steps[i] = copy_ended_steps;
+        }
+        if (!whole || at != end) {
+            error_ = "The saved copies of Cart Pole are damaged.";
+            return false;
+        }
+        state_ = std::move(states);
+        ended_state_ = std::move(ended_states);
+        steps_ = std::move(steps);
+        ended_steps_ = std::move(ended_steps);
+        ended_last_ = std::move(ended_last);
+        for (int i = 0; i < count_; ++i) random_[i] = Random(streams[i]);
+        started_ = true;
         error_.clear();
         return true;
     }

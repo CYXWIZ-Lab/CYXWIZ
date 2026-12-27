@@ -1264,10 +1264,31 @@ void RLTrainingRun::Run() {
         env.step = [batch](const float* actions, const plugin::PluginEnvironmentStepBuffers& out, std::string& e) {
             return batch->Step(actions, out, e);
         };
+        // An environment that saves its copies (plugin/environment_state_api.h): a run that goes on later
+        // continues in the middle of their episodes. One that refuses them back says why, and they start anew.
+        if (batch->CanSaveState()) {
+            env.save = [batch](std::vector<uint8_t>& state, std::string& e) { return batch->SaveState(state, e); };
+            env.restore = [this, batch](const std::vector<uint8_t>& state, std::string& e) {
+                if (batch->RestoreState(state, e)) return true;
+                std::lock_guard<std::mutex> lock(mutex_);
+                resumed_.same_copies = false;
+                resumed_.copies_note = e;
+                return false;
+            };
+        }
         if (resume_) {
+            std::string why;
+            if (resume_->progress.copies && resume_->info.ended == "failed") {
+                // With the same copies the run is the same bit for bit: it would fail again at the same step
+                resume_->progress.copies.reset();
+                why = "The run ended on a failure: with the same copies it would meet it again at the same step.";
+            } else if (resume_->progress.copies && !env.restore) {
+                why = env.info.name + " does not take saved copies back.";
+            }
             // The copies go on in their episodes when the checkpoint holds them and the environment takes them back
             std::lock_guard<std::mutex> lock(mutex_);
-            resumed_.same_copies = resume_->info.same_copies && static_cast<bool>(env.restore);
+            resumed_.same_copies = resume_->progress.copies.has_value() && static_cast<bool>(env.restore);
+            resumed_.copies_note = why;
         }
         std::shared_ptr<TrainedPolicy> trained;
         const bool ok = off_policy ? TrainOffPolicy(batch, std::move(env), preview_network, trained, error)

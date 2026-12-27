@@ -136,6 +136,9 @@ KeptLine BuildKeptLine(const RunFacts& f) {
                   "they were: the run continues as if it had never stopped."
                 : "The networks, optimizers, running averages and random numbers go on as they were. The environment's "
                   "copies start new episodes: each loses at most the one it was in.";
+        // The checkpoint held the copies, and they start anew all the same: why
+        if (!f.resumed.same_copies && !f.resumed.copies_note.empty())
+            line.resumed_tooltip += " " + WithStop(f.resumed.copies_note);
         line.resumed_note = f.resumed.note;
     }
 
@@ -393,17 +396,23 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const std:
             row.line = problem;
         } else {
             row.can_resume = true;
-            row.exact = run.same_copies;
+            // A run that failed starts new episodes: with the copies it saved it is the same run bit for bit
+            const bool failed = run.ended == "failed";
+            row.exact = run.same_copies && !failed;
             row.status = row.exact ? "Exact" : "New episodes";
             row.line = row.run + " continues at " + place + " and trains to " + Count(now.total_steps, "step", "steps") + ". ";
             const std::string copies = "Its " + Copies(std::max(1, run.copies));
             if (row.exact)
                 row.line += copies + (run.copies == 1 ? " goes on in the middle of its episode" : " go on in the middle of their episodes") +
                             ": the run continues as if it had never stopped.";
+            else if (run.same_copies)
+                row.line += copies + (run.copies == 1 ? " starts a new episode: with the saved one"
+                                                      : " start new episodes: with the saved ones") +
+                            " the run would fail again at the same step.";
             else
                 row.line += copies + (run.copies == 1 ? " starts a new episode, so it loses at most the one it was in."
                                                       : " start new episodes, so each loses at most the one it was in.");
-            if (run.ended == "failed")
+            if (failed)
                 row.line += " It ended on a failure" + (run.ended_message.empty() ? std::string() : " (" + WithoutStop(run.ended_message) + ")") +
                             ": with the same settings it may fail the same way.";
         }

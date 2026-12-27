@@ -46,6 +46,8 @@ SDK installs, with the types it declares, is listed in
 | `plugin/interfaces/i_simulation_provider.h` | `ISimulationProvider`, `PluginSimulationNodeInfo`, `PluginSimulationGraphNode`, `PluginSimulationBeginResult` (graph simulation runs, API 1.4) |
 | `plugin/environment_plugin.h` | `CYXWIZ_ENVIRONMENT_PLUGIN`, `EnvironmentHost`, `PluginEnvironments` (how a plugin's environments reach the Engine, API 1.9). Includes the four interfaces below |
 | `plugin/environment_api.h` | `CyxwizEnvironmentApi`, `CyxwizEnvironmentBatch`, `CyxwizEnvironmentStep`, `CyxwizEnvironmentHost`, `CyxwizText` (the same in plain C, for other languages; frozen, API 1.9) |
+| `plugin/environment_state_api.h` | `CyxwizEnvironmentState`, `CyxwizBytes` (a batch's copies as bytes, in plain C; frozen, API 1.9) |
+| `plugin/interfaces/i_environment_batch_state.h` | `IEnvironmentBatchState` (a batch that saves its copies, so that a run goes on exactly; optional, API 1.9) |
 | `plugin/environment_text.h` | The keys of the descriptions that cross as text (used by `environment_plugin.h`) |
 | `plugin/interfaces/i_environment_provider.h` | `IEnvironmentProvider`, `IEnvironmentBatch`, `PluginEnvironmentInfo`, `PluginObservationGroup`, `PluginEnvironmentAction`, `PluginEnvironmentQuantity`, `PluginEnvironmentSetting`, `PluginSettingKind`, `PluginSettingOption`, `PluginEnvironmentStat`, `PluginEnvironmentStepBuffers`, `PluginEnvironmentCreateResult` (environments for reinforcement learning, API 1.4) |
 | `plugin/interfaces/i_environment_evaluation_provider.h` | `IEnvironmentEvaluationProvider`, `PluginEnvironmentEvaluation`, `PluginEvaluationCondition`, `PluginTrainingCoverage` (how to test a policy fairly, optional) |
@@ -843,6 +845,77 @@ you cut at the step limit in the same step is not in `which`, since it started
 again already. `cyxwiz-plugin-check` restarts one copy of each environment that
 says it can, in two batches of the same seed; an environment that takes its task
 from the graph is not stepped there.
+
+#### Saving the copies, so that a run goes on exactly (API 1.9)
+
+A training that was stopped can go on later from its checkpoint
+([Resume a run](../usage/rl_training.md#resume-a-run)). The networks and the
+statistics are the Engine's to keep. The copies are yours: without them the
+run starts new episodes, and each copy loses the episode it was in. A batch
+that saves its copies lets the run go on as if it had never stopped, and
+**Resume a run** then says **Exact**. Derive the batch from
+`IEnvironmentBatchState` as well
+(`plugin/interfaces/i_environment_batch_state.h`):
+
+<!-- not compiled: a sketch; whole batches of this kind are cyxwiz-engine/tests/environment_plugin_cpp.cpp and plugins/simulation/mujoco/src/env/mj_env_batch.cpp -->
+```cpp
+class PendulumBatch : public IEnvironmentBatch, public IEnvironmentBatchState {
+public:
+    bool SaveState(std::vector<uint8_t>& state) override;           // every copy as it is now
+    bool RestoreState(const uint8_t* state, size_t size) override;  // bytes SaveState gave
+    // ...
+};
+```
+
+| Function | What you write |
+| --- | --- |
+| `bool SaveState(std::vector<uint8_t>& state)` | Every copy as it is now, in bytes that only your plugin reads. Called between two steps, after a `Reset` or a `Step` that returned true, by the thread that steps the batch: at every update of a PPO run and every report of the others, so keep it cheap. Return false, with the reason in `LastError`, when you cannot; a run that goes on later then starts new episodes |
+| `bool RestoreState(const uint8_t* state, size_t size)` | Bytes a `SaveState` gave, for a batch made with the same environment, settings and count, new or already stepped. Return true only when every copy goes on as the saved one would have: the next `Step` writes the numbers it would have written. Return false, with the reason in `LastError`, for bytes you do not take. The Engine then resets the batch before it steps it again, and shows your reason |
+| `bool CanSaveState() const` | Optional (default: true). Return false when this batch cannot save its copies after all, as for a model whose simulation keeps more than you can read. Asked once, when the batch is made |
+
+What to save:
+
+- Everything the next `Step` reads: each copy's simulation state, its random
+  generator, its steps so far, and what your rewards, endings and quantities
+  remember from earlier steps. Also what the copies share, such as a
+  curriculum.
+- Not the view: which copy `ShowCopy` shows, or what the user does to it
+  there.
+
+What makes it exact:
+
+- A `Step` must read nothing that a restored copy does not have. A value your
+  simulation derives from its state, and that is one step old when `Step`
+  reads it, is fresh after a restore: compute it from the state where you
+  read it, or save it.
+- Test it: step a batch, save, step it further; make a second batch, restore
+  and step it the same way. Every number must be the same bit for bit, and
+  the two must save the same bytes at the end. Let episodes end on both
+  sides of the save.
+
+What to refuse:
+
+- Start the bytes with a mark of your own and the number of their layout, and
+  refuse another layout, another count of copies, other settings, or bytes
+  that end early. They may come from an older version of your plugin, or from
+  a file that was damaged.
+- Check all of it before you change a copy. The Engine resets a batch that
+  refused before it steps it again, so the batch must still take a `Reset`.
+- Words a user can act on (*The copies were saved with MuJoCo 401 and this is
+  MuJoCo 402*): the dashboard shows them in the hover text of the run's
+  *Resumed at* line.
+
+The Engine takes at most 1 GB of bytes from a batch. A task with terms
+written in Python is trained without saved copies, whatever its environment
+offers. A plugin built without run-time type information (`/GR-`,
+`-fno-rtti`) offers no saved copies: `environment_plugin.h` finds the class
+with `dynamic_cast`.
+
+**In C**, a batch's `extension` answers the name
+`CYXWIZ_ENVIRONMENT_STATE_NAME` with a `CyxwizEnvironmentState`
+(`plugin/environment_state_api.h`): its `save` writes the bytes to a
+`CyxwizBytes`, as text is written to a `CyxwizText`, and its `restore` takes
+them. The file is frozen as `plugin/environment_api.h` is.
 
 ### `IEnvironmentRulesProvider` (an environment's rules in words, optional)
 

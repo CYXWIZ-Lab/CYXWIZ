@@ -449,6 +449,7 @@ public:
         d["update"] = from.update;
         d["steps"] = from.steps;
         d["same_copies"] = from.same_copies;
+        d["copies_note"] = from.copies_note;
         d["note"] = from.note;
         return d;
     }
@@ -796,7 +797,8 @@ void BindHostTraining(py::module_& m) {
                                "mean_return; None before there is one")
         .def_property_readonly("resumed", &Run::ResumedFrom,
                                "Where a run that goes on started: update, steps, same_copies (False: the copies "
-                               "started new episodes) and note; None for a new run")
+                               "started new episodes), copies_note (why they did although the checkpoint held "
+                               "them; else empty) and note; None for a new run")
         .def_property_readonly("compared", &Run::Compared,
                                "The end of a run whose best policy is not its last: both played on the same starts. "
                                "state (playing, done, skipped, failed), keeps (best or last) and, when done, best, "

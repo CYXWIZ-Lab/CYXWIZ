@@ -97,8 +97,10 @@ def resume(folder, changes=None):
     is how a run is made longer, and change the return it stops at and the
     report interval; a run that would differ in anything else is refused with
     what differs. run.resumed says where it started; its copies start new
-    episodes unless the environment can save its own state
-    (resumed["same_copies"]). Iterating the run gives the updates its
+    episodes unless the environment saves its copies, as CartPole-v1 and
+    the MuJoCo plugin's environments do (resumed["same_copies"]; when the
+    checkpoint held them and they started anew all the same,
+    resumed["copies_note"] says why). Iterating the run gives the updates its
     checkpoint held first, then the new ones. Load the environment's plugin
     first.
     """

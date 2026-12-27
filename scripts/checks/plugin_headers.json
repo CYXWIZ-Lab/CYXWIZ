@@ -92,6 +92,7 @@
  },
  "harmless": {},
  "frozen": {
-  "plugin/environment_api.h": "e0a00b1be27919d0"
+  "plugin/environment_api.h": "e0a00b1be27919d0",
+  "plugin/environment_state_api.h": "e8979c866b519323"
  }
 }

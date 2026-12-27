@@ -7,7 +7,10 @@
 // how many are kept, a run without a folder, what is refused (another graph,
 // no steps left, a run that trains now), a changed file and a cut write, a
 // run that fails, the best policy kept and gone on with, and the best policy
-// against the last one at the run's end, each way it can come out.
+// against the last one at the run's end, each way it can come out. Lanes
+// that save their copies: a run that goes on in the same episodes ends as
+// the run that was never stopped; copies that are refused back, and those of
+// a run that failed, start new episodes.
 
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
@@ -29,6 +32,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -54,6 +58,8 @@ using Compared = RLTrainingRun::BestOrLast::State;
 constexpr const char* kPlugin = "com.example.fake";
 constexpr const char* kLane = "com.example.fake:Lane-v0";
 constexpr const char* kLaneChoice = "com.example.fake:LaneChoice-v0";
+// The same lanes, which save their copies (plugin/interfaces/i_environment_batch_state.h)
+constexpr const char* kLaneKept = "com.example.fake:LaneKept-v0";
 int failures = 0;
 
 void Check(bool ok, const std::string& what) {
@@ -77,6 +83,9 @@ struct Script {
     std::function<float(int batch, int step)> stretch{};
     int fails_batch = 0, fails_at = 0;  // a batch's step that fails; 0: none
     bool no_lanes = false;              // no batch can be made
+    bool refuses_copies = false;        // no batch takes saved copies back
+    bool forgot_copies = false;         // no batch offers its copies any more, as after a plugin dropped it
+    int restored = 0;                   // the times a batch took saved copies back
     int batches = 0;
     std::vector<uint64_t> seeds;  // what each batch was last reset with
 };
@@ -85,11 +94,13 @@ std::atomic<int> g_live{0};  // the batches there are now
 
 // Copy i of a batch reset with a seed is 3 + (seed + i) % 4 steps from the end
 // of its lane and comes one closer a step. At the end its episode ends
-// ("arrived") and the next one starts a step longer, or at 3 after 6.
-class LaneBatch final : public plugin::IEnvironmentBatch {
+// ("arrived") and the next one starts a step longer, or at 3 after 6. The
+// kept ones save their copies: the steps the batch has made, and each lane.
+class LaneBatch final : public plugin::IEnvironmentBatch, public plugin::IEnvironmentBatchState {
 public:
-    LaneBatch(int count, bool choice)
-        : number_(++g_script.batches), choice_(choice), left_(static_cast<size_t>(count)), length_(left_.size()) {
+    LaneBatch(int count, bool choice, bool kept)
+        : number_(++g_script.batches), choice_(choice), kept_(kept), left_(static_cast<size_t>(count)),
+          length_(left_.size()) {
         ++g_live;
     }
     ~LaneBatch() { --g_live; }
@@ -97,7 +108,31 @@ public:
     int ObservationSize() const override { return 2; }
     int ActionSize() const override { return 1; }
     int EndingCount() const override { return 1; }
-    std::string LastError() const override { return "The lane is closed."; }
+    std::string LastError() const override { return error_; }
+    bool CanSaveState() const override { return kept_ && !g_script.forgot_copies; }
+    bool SaveState(std::vector<uint8_t>& state) override {
+        std::vector<int32_t> numbers{step_};
+        numbers.insert(numbers.end(), left_.begin(), left_.end());
+        numbers.insert(numbers.end(), length_.begin(), length_.end());
+        state.resize(numbers.size() * sizeof(int32_t));
+        std::memcpy(state.data(), numbers.data(), state.size());
+        return true;
+    }
+    bool RestoreState(const uint8_t* state, size_t size) override {
+        std::vector<int32_t> numbers(1 + 2 * left_.size());
+        if (g_script.refuses_copies || size != numbers.size() * sizeof(int32_t)) {
+            error_ = "The lanes were repainted.";
+            return false;
+        }
+        std::memcpy(numbers.data(), state, size);
+        step_ = numbers[0];
+        for (size_t i = 0; i < left_.size(); ++i) {
+            left_[i] = numbers[1 + i];
+            length_[i] = numbers[1 + left_.size() + i];
+        }
+        ++g_script.restored;
+        return true;
+    }
     void Release() override { delete this; }
     bool Reset(uint64_t seed, float* observations) override {
         if (g_script.seeds.size() < static_cast<size_t>(number_)) g_script.seeds.resize(static_cast<size_t>(number_));
@@ -112,7 +147,10 @@ public:
     bool Step(const float* actions, const plugin::PluginEnvironmentStepBuffers& out) override {
         ++step_;
         if (g_script.before_step) g_script.before_step(number_, step_);
-        if (number_ == g_script.fails_batch && step_ == g_script.fails_at) return false;
+        if (number_ == g_script.fails_batch && step_ == g_script.fails_at) {
+            error_ = "The lane is closed.";
+            return false;
+        }
         for (size_t i = 0; i < left_.size(); ++i) {
             const float action = choice_ ? (actions[i] == 2.0f ? 1.0f : 0.0f) : actions[i];
             out.rewards[i] = g_script.pay(number_, step_, static_cast<int>(i)) + g_script.action_part(number_) * action;
@@ -139,9 +177,10 @@ private:
     }
 
     const int number_;
-    const bool choice_;
+    const bool choice_, kept_;
     int step_ = 0;
     std::vector<int> left_, length_;
+    std::string error_ = "The lane is closed.";
 };
 
 class LaneProvider final : public plugin::IEnvironmentProvider {
@@ -158,12 +197,15 @@ public:
         choice.id = "LaneChoice-v0";
         choice.name = "Lane of choices";
         choice.actions = {{.choices = 3}};
-        return {lane, choice};
+        plugin::PluginEnvironmentInfo kept = lane;
+        kept.id = "LaneKept-v0";
+        kept.name = "Kept lane";
+        return {lane, choice, kept};
     }
     plugin::PluginEnvironmentCreateResult CreateEnvironments(const std::string& id, const std::map<std::string, std::string>&,
                                                              int count) override {
         if (g_script.no_lanes) return {nullptr, "No lane is free."};
-        return {new LaneBatch(count, Has(id, "Choice")), {}};
+        return {new LaneBatch(count, Has(id, "Choice"), Has(id, "Kept")), {}};
     }
 };
 LaneProvider g_provider;
@@ -217,10 +259,10 @@ Graph Compile(const rl_graph_test::Graph& g) {
 }
 
 // PPO on 8 lanes: rollouts of 16 steps (128 a update), ten updates
-Graph PpoGraph(int total_steps = 1280, int batch_size = 64) {
+Graph PpoGraph(int total_steps = 1280, int batch_size = 64, const char* lane = kLane) {
     rl_graph_test::Ids id;
     auto g = rl_graph_test::Pattern(id, 16);
-    g.At(id.env).parameters["environment"] = kLane;
+    g.At(id.env).parameters["environment"] = lane;
     g.At(id.env).parameters["copies"] = "8";
     auto& ppo = g.At(id.ppo).parameters;
     ppo["n_steps"] = "16";
@@ -240,7 +282,7 @@ Graph PpoGraph(int total_steps = 1280, int batch_size = 64) {
 // and a replay buffer of 150, which has gone round after 150. TD3's networks
 // have a Layer Norm each, whose scale and shift are trained, saved and kept
 // in the target copies as a layer's weights are.
-Graph OffPolicyGraph(NodeType learner, bool normalize = false) {
+Graph OffPolicyGraph(NodeType learner, bool normalize = false, const char* lane = kLane) {
     rl_graph_test::Ids id;
     const bool dqn = learner == NodeType::DQN;
     auto g = dqn ? rl_graph_test::DqnPattern(id, 16) : rl_graph_test::Pattern(id, 16, NodeType::ReLU, learner);
@@ -253,7 +295,7 @@ Graph OffPolicyGraph(NodeType learner, bool normalize = false) {
         g.Link(id.v1, q_norm);
         g.Link(q_norm, id.va1);
     }
-    g.At(id.env).parameters["environment"] = dqn ? kLaneChoice : kLane;
+    g.At(id.env).parameters["environment"] = dqn ? kLaneChoice : lane;
     g.At(id.env).parameters["copies"] = "2";
     auto& node = g.At(id.ppo).parameters;
     node["total_timesteps"] = "240";
@@ -607,7 +649,35 @@ void CheckLearnersGoOn(const fs::path& root) {
     });
 }
 
-// ---------------------------------------------------------------- when it writes
+// ---------------------------------------------------------------- the same episodes
+
+// A run stopped at its training batch's step `stop_at`, then gone on from its folder to its end: what it
+// trained and how it went on. Null when a part does not end as meant. `second`: set on the script before
+// the second part.
+std::shared_ptr<TrainedPolicy> StoppedAndGoneOn(const std::string& name, const Graph& g, int stop_at, const fs::path& folder,
+                                                Run::ResumedFrom& from, const std::function<void()>& second = {}) {
+    Run::Storage storage{folder, {}};
+    g_script = {};
+    Run first;
+    g_script.before_step = [&first, stop_at](int batch, int step) {
+        if (batch == 1 && step == stop_at) first.Stop();
+    };
+    if (!Ends(first, g, storage, Run::State::Stopped, name + ": the run is stopped")) return nullptr;
+    storage.resume = first.SavedSoFar().run_folder;
+    g_script = {};
+    if (second) second();
+    Run goes_on;
+    if (!Ends(goes_on, g, storage, Run::State::Finished, name + ": it goes on to its end")) return nullptr;
+    from = goes_on.Resumed();
+    return goes_on.Trained();
+}
+
+std::shared_ptr<TrainedPolicy> NeverStopped(const std::string& name, const Graph& g, const fs::path& folder) {
+    g_script = {};
+    Run run;
+    if (!Ends(run, g, {folder, {}}, Run::State::Finished, name + ": the run that is never stopped finishes")) return nullptr;
+    return run.Trained();
+}
 
 // At the start of a rollout of the training: the checkpoint in hand is
 // written before the next update is due, so each one that is due is written
@@ -615,6 +685,104 @@ void LetItWrite(Run& run, int batch, int step) {
     if (batch != 1 || step % 16 != 1) return;
     while (run.SavedSoFar().saving) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
+
+// Lanes that save their copies: a run that goes on takes them back, and ends as the run that was never
+// stopped. Copies that are refused back, and those of a run that failed, start new episodes.
+void CheckSameEpisodes(const fs::path& root) {
+    // PPO, stopped in its fifth rollout: its checkpoint is as its fourth update left it, the copies too
+    const Graph ppo = PpoGraph(1280, 64, kLaneKept);
+    {
+        Run::ResumedFrom from;
+        const auto went_on = StoppedAndGoneOn("ppo on kept lanes", ppo, 69, root / "same-ppo", from);
+        const int restored = g_script.restored;
+        const auto whole = NeverStopped("ppo on kept lanes", ppo, root / "whole-ppo");
+        Check(went_on && from.resumed && from.steps == 512 && from.same_copies && from.copies_note.empty() && restored == 1,
+              "ppo: a run whose environment saves its copies goes on in the same episodes " + from.copies_note);
+        if (went_on && whole) {
+            const std::string numbers = NumbersDiffer(*went_on, *whole), reports = ReportsDiffer(*went_on, *whole);
+            Check(numbers.empty() && reports.empty(),
+                  "ppo: stopped and gone on in the same episodes, it ends as the run that was never stopped " + numbers + " " +
+                      reports);
+        }
+    }
+    // The lanes refuse their copies back: the run goes on all the same, as one whose lanes never saved does
+    {
+        Run::ResumedFrom from, plain_from;
+        const auto refused = StoppedAndGoneOn("ppo, copies refused", ppo, 69, root / "refused-ppo", from,
+                                              [] { g_script.refuses_copies = true; });
+        const int restored = g_script.restored;
+        const Graph plain_graph = PpoGraph();
+        const auto plain = StoppedAndGoneOn("ppo on lanes that do not save", plain_graph, 69, root / "plain-ppo", plain_from);
+        Check(refused && from.resumed && from.steps == 512 && !from.same_copies &&
+                  from.copies_note == "The lanes were repainted." && restored == 0,
+              "ppo: copies that are refused back start new episodes, and the run says why: " + from.copies_note);
+        Check(plain && plain_from.resumed && !plain_from.same_copies && plain_from.copies_note.empty(),
+              "ppo: lanes that do not save start new episodes, with nothing to say " + plain_from.copies_note);
+        if (refused && plain) {
+            const std::string numbers = NumbersDiffer(*refused, *plain), reports = ReportsDiffer(*refused, *plain);
+            Check(numbers.empty() && reports.empty(),
+                  "ppo: with its copies refused the run ends as one whose lanes never saved " + numbers + " " + reports);
+        }
+    }
+    // The lanes save their copies no more (their plugin dropped it): the run goes on with new episodes, and says so
+    {
+        Run::ResumedFrom from;
+        const auto forgot = StoppedAndGoneOn("ppo, lanes that save no more", ppo, 69, root / "forgot-ppo", from,
+                                             [] { g_script.forgot_copies = true; });
+        Check(forgot && from.resumed && from.steps == 512 && !from.same_copies && g_script.restored == 0 &&
+                  from.copies_note == "Kept lane does not take saved copies back.",
+              "ppo: lanes that save no more start new episodes, and the run says so: " + from.copies_note);
+    }
+    // A run that failed holds its copies, and the run that goes on from it starts new episodes all the
+    // same: with the saved ones it would come to the same step again
+    {
+        // A checkpoint at every update, each written before the next rollout: a step that fails leaves no
+        // policy, so what the folder holds is the last update that was written
+        Graph often = PpoGraph(1280, 64, kLaneKept);
+        often.config->keeping.save_every_seconds = 1e-6;
+        Run run;
+        g_script = {};
+        g_script.fails_batch = 1;
+        g_script.fails_at = 100;  // in its seventh rollout
+        g_script.before_step = [&run](int batch, int step) { LetItWrite(run, batch, step); };
+        Run::Storage storage{root / "failed-kept", {}};
+        const bool failed = Ends(run, often, storage, Run::State::Failed, "ppo on kept lanes: the run fails at a step");
+        const auto runs = ListCheckpointedRuns(storage.checkpoints);
+        Check(failed && runs.size() == 1 && runs[0].ended == "failed" && runs[0].steps == 768 && runs[0].same_copies,
+              "ppo: a run that failed keeps its last update with its copies (" + std::to_string(runs.size()) + " runs" +
+                  (runs.empty() ? "" : ", " + std::to_string(runs[0].steps) + " steps, " + runs[0].ended) + ")");
+        storage.resume = run.SavedSoFar().run_folder;
+        g_script = {};
+        Run goes_on;
+        const bool finished = Ends(goes_on, often, storage, Run::State::Finished, "ppo on kept lanes: a run goes on from it");
+        const Run::ResumedFrom from = goes_on.Resumed();
+        Check(finished && from.resumed && from.steps == 768 && !from.same_copies && g_script.restored == 0 &&
+                  from.copies_note == "The run ended on a failure: with the same copies it would meet it again at the same step.",
+              "ppo: the run that goes on from a failed one starts new episodes, and says why: " + from.copies_note);
+    }
+    // SAC with observation statistics, stopped at its 100th step of two lanes, between two reports: the
+    // Stop cuts the training call of that step, and its copies are the ones that step left
+    {
+        Graph sac = OffPolicyGraph(NodeType::SAC, true, kLaneKept);
+        sac.config->keeping.save_every_seconds = 1e-6;
+        Run::ResumedFrom from;
+        const auto went_on = StoppedAndGoneOn("sac on kept lanes", sac, 100, root / "same-sac", from);
+        const int restored = g_script.restored;
+        const auto whole = NeverStopped("sac on kept lanes", sac, root / "whole-sac");
+        Check(went_on && from.resumed && from.steps == 200 && from.same_copies && from.copies_note.empty() && restored == 1,
+              "sac: a run whose environment saves its copies goes on in the same episodes " + from.copies_note);
+        if (went_on && whole && !went_on->reports.empty() && !whole->reports.empty()) {
+            const std::string numbers = NumbersDiffer(*went_on, *whole);
+            const OffPolicyUpdateMetrics& a = went_on->reports.back();
+            const OffPolicyUpdateMetrics& b = whole->reports.back();
+            Check(numbers.empty() && a.timesteps == b.timesteps && a.updates == b.updates && a.episodes == b.episodes &&
+                      Same(a.mean_episode_return, b.mean_episode_return) && Same(a.critic_loss, b.critic_loss),
+                  "sac: stopped and gone on in the same episodes, it ends as the run that was never stopped " + numbers);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- when it writes
 
 void CheckWhenItWrites(const fs::path& root) {
     // ---- No folder, or none kept: nothing is written
@@ -1299,7 +1467,7 @@ int main() {
     SelectCpu();
     plugin::PluginEnvironments offered(&g_provider);
     const auto offer = plugin::PluginEnvironmentRegistry::Instance().Register(kPlugin, offered.Api(), nullptr);
-    if (offer.listed != 2) {
+    if (offer.listed != 3) {
         std::printf("FAIL the lanes are offered: %s\n", offer.words.c_str());
         return EXIT_FAILURE;
     }
@@ -1310,6 +1478,7 @@ int main() {
     fs::create_directories(root, ec);
     try {
         CheckLearnersGoOn(root);
+        CheckSameEpisodes(root);
         CheckWhenItWrites(root);
         CheckRefusalsAndFiles(root);
         CheckBestPolicy(root);

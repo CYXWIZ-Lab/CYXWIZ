@@ -52,7 +52,7 @@ struct RunFacts {
 // 1 minute ago, at update 136. Best so far: 4812.0 at update 131." and Save now
 struct KeptLine {
     std::string resumed;          // empty: a new run
-    std::string resumed_tooltip;  // what goes on as it was, and what does not
+    std::string resumed_tooltip;  // what goes on as it was, and what does not (and why not)
     std::string resumed_note;     // a newer checkpoint the run could not use, and why
     std::string saved;
     Tone saved_tone = Tone::Faint;

@@ -72,8 +72,9 @@ std::optional<CopiesProgress> NoteCopies(const TrainingEnvironment& environment,
 
 // The loop's episodes and statistics put back where `progress` left them, and
 // its copies: in the middle of their episodes when it holds them and the
-// environment can put them back, else at new episodes from a seed the run
-// draws itself. False with the reason.
+// environment puts them back, else (it cannot, or it refuses these: a
+// warning says why) at new episodes from a seed the run draws itself. False
+// with the reason.
 bool ContinueCopies(const TrainingEnvironment& environment, const RunProgress& progress, SplitMix64& random,
                     VecNormalize& normalizer, EpisodeTermLog& terms, const LoopCopies& loop, std::string& error);
 
