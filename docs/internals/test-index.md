@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 549 | 408 |
+| Engine tests | 550 | 409 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 14 | 13 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -653,6 +653,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_class_weights` | Class weights in the run's label policy. | yes |
 | `test_clean_model` | A trained noise removal model that cleans recordings, loaded from a checkpoint folder alone. | yes |
 | `test_conv1d_branches` | Conv1D, the 1-D pools and Batch Norm in graphs that branch. | yes |
+| `test_cross_validation_all_rows` | Train on all rows after a cross-validation. | yes |
 | `test_cross_validation_cox_model` | Cross-validation of a Cox Model graph. | yes |
 | `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |
 | `test_cross_validation_refit` | Cross-validation of a graph with data steps before its Data Split. | yes |

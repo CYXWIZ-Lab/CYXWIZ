@@ -22,6 +22,11 @@ mean of those with a comparable pair).
 Left-out column: on repeat 1's folds with features x1 x2 x3 flag, p = 0.1. Fold 2's training rows hold
 flag = 0 only: lifelines fits that fold without flag (the Engine's coefficient for it must be 0, the
 others and the C-index these); the other folds with it.
+Fit on all rows (after a cross-validation, TOFIX272 272.4): the Cox Model fitted once on the pool, every
+row but repeat 1's fold 5, p = 0.1, x1 x2 x3; the test rows are that fold, which the C++ test hands to the
+Engine as the Data Split's separate Test input. Its coefficients and the test rows' C-index, plain and
+inside variant, with the pool's and the test rows' counts (key "all_rows", added after the others so
+their values stay as they were).
 Sanity figure only (not compared): lifelines' own k_fold_cross_validation(CoxPHFitter(penalizer=0.1),
 k=5, scoring_method="concordance_index", seed 272) on x1 x2 x3, which draws unstratified folds of its
 own.
@@ -44,6 +49,8 @@ STRATA = "variant"
 FIT_OPTIONS = {"precision": 1e-12, "r_precision": 1e-14, "max_steps": 500}
 FLAG_FOLD = 2  # 1-based: the fold whose training rows hold one value of flag
 FLAG_PENALIZER = 0.1
+ALL_ROWS_TEST_FOLD = 5  # 1-based: repeat 1's fold that is the test rows of the fit on all rows
+ALL_ROWS_PENALIZER = 0.1
 
 here = os.path.dirname(os.path.abspath(__file__))
 fixtures = os.path.join(here, "..", "fixtures")
@@ -140,6 +147,17 @@ out = {"schema_version": 1,
        "left_out": left_out_run,
        "lifelines_k_fold": {"k": FOLDS, "penalizer": 0.1, "seed": 272, "scores": [float(s) for s in sanity],
                             "mean": float(np.mean(sanity)), "sd": float(np.std(sanity, ddof=1))}}
+
+# Fit on all rows: one fit on the pool (every row outside the test fold), the test fold scored.
+all_rows_fit = fit_fold(fold_sets[1], ALL_ROWS_TEST_FOLD - 1, ["x1", "x2", "x3"], ALL_ROWS_PENALIZER)
+assert not all_rows_fit["left_out"]
+pool = fold_sets[1] != ALL_ROWS_TEST_FOLD - 1
+out["all_rows"] = {"test_fold_of_repeat_1": ALL_ROWS_TEST_FOLD, "penalizer": ALL_ROWS_PENALIZER,
+                   "features": ["x1", "x2", "x3"], "pool_rows": all_rows_fit["train_rows"],
+                   "pool_events": int(event[pool].sum()), "test_rows": all_rows_fit["val_rows"],
+                   "test_events": all_rows_fit["val_events"], "coef": all_rows_fit["coef"],
+                   "c_index": all_rows_fit["c_index"], "c_index_strata": all_rows_fit["c_index_strata"],
+                   "strata": all_rows_fit["strata"]}
 path = os.path.join(fixtures, "cross_validation_cox_model.json")
 with open(path, "w") as f:
     json.dump(out, f, indent=1)
@@ -153,3 +171,7 @@ for run in runs + [left_out_run]:
                  " (left out: %s)" % ", ".join(fold["left_out"]) if fold["left_out"] else ""))
 print("lifelines k_fold_cross_validation (its own folds, sanity only): %.4f +- %.4f" % (out["lifelines_k_fold"]["mean"],
                                                                                          out["lifelines_k_fold"]["sd"]))
+a = out["all_rows"]
+print("fit on all rows: %d pool rows (%d events), %d test rows (%d events), C %.6f, strata C %.6f, coef %s"
+      % (a["pool_rows"], a["pool_events"], a["test_rows"], a["test_events"], a["c_index"], a["c_index_strata"],
+         " ".join("%s %.6f" % (k, v) for k, v in a["coef"].items())))

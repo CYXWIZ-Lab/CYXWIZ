@@ -119,7 +119,7 @@ the message; **Close** (or Escape) closes it. Examples:
 | --- | --- |
 | **No optimizer in this graph** | **Train > Optimizer Settings...** on a graph with no optimizer node |
 | **No test results** | Exporting a test report before any test ran |
-| **Cannot run test** | **Run Test** with no trained or loaded model, while another run is active, or after the graph changed |
+| **Cannot run test** | **Run Test** with no trained or loaded model, while another run is active or being prepared, or after the graph changed |
 | **Cannot load checkpoint** | Loading a checkpoint while a run is active, on an empty canvas, or into a graph that does not compile or does not match |
 | **Cannot** + the project command | **New Project**, **Open Project** or **Close Project** while the graph trains, tests or runs |
 

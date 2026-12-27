@@ -395,7 +395,7 @@ void MainWindow::RenderCompileResultPopup() {
         train_after_missing_values_fix_ = true;
         train_after_from_dashboard_ = false;
     }
-    if (train && node_editor_) {
+    if (train && node_editor_ && !TrainPressRefused()) {
         pending_resume_from_.clear();  // Train starts a new run
         StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
         if (training_plot_panel_) training_plot_panel_->SetVisible(true);
