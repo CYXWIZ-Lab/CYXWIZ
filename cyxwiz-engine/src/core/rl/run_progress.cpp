@@ -21,13 +21,15 @@ bool ImportOptimizerStates(const std::vector<std::pair<const char*, Optimizer*>>
 }
 
 std::optional<CopiesProgress> NoteCopies(const TrainingEnvironment& environment, const VecNormalize& normalizer,
-                                         const EpisodeTermLog& terms, const LoopCopies& loop, const char* learner) {
-    if (!environment.save || !environment.restore) return std::nullopt;
+                                         const EpisodeTermLog& terms, LoopCopies& loop, const char* learner) {
+    if (!environment.save || !environment.restore || loop.save_failed) return std::nullopt;
     CopiesProgress now;
     std::string error;
     if (!environment.save(now.environment, error)) {
-        spdlog::warn("{}: {} did not save its copies ({}); a run that goes on starts new episodes", learner,
-                     environment.info.id, error);
+        loop.save_failed = true;
+        spdlog::warn("{}: {} did not save its copies ({}); it is not asked again in this run, and a run that goes "
+                     "on from it starts new episodes",
+                     learner, environment.info.id, error);
         return std::nullopt;
     }
     now.observations = loop.observations;

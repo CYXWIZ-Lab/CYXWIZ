@@ -63,12 +63,15 @@ struct LoopCopies {
     std::vector<float>* raw_observations;  // null: the loop does not keep them (PPO)
     std::vector<double>& episode_returns;
     std::vector<int>& episode_lengths;
+    bool save_failed = false;  // the environment did not save its copies: NoteCopies asks it no more
 };
 
 // The copies as they are, for a run that goes on later; empty when the
-// environment cannot save them, or when that failed (a warning names learner)
+// environment cannot save them, or when that failed: a warning names learner,
+// and the environment is not asked again in this run (a plugin that fails
+// there, or crashed in it, would at every update)
 std::optional<CopiesProgress> NoteCopies(const TrainingEnvironment& environment, const VecNormalize& normalizer,
-                                         const EpisodeTermLog& terms, const LoopCopies& loop, const char* learner);
+                                         const EpisodeTermLog& terms, LoopCopies& loop, const char* learner);
 
 // The loop's episodes and statistics put back where `progress` left them, and
 // its copies: in the middle of their episodes when it holds them and the

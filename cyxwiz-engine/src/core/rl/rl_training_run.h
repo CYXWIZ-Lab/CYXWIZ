@@ -264,9 +264,14 @@ private:
     // device; and its best policy so far (null with the reason in `note`)
     std::unique_ptr<TrainedPolicy> LoadResumed(std::string& error);
     std::shared_ptr<const BestPolicy> LoadBest(std::string& note);
-    // Right before the trainer trains: a run that goes on sets its folder's
-    // later checkpoints aside and is no longer one that ended; the clock starts
-    bool BeginTraining(std::string& error);
+    // Right before the trainer trains: the clock starts
+    void BeginTraining();
+    // From the trainer (its BeforeFirstStep), when it has all it starts from:
+    // a run that goes on sets its folder's later checkpoints aside and is no
+    // longer one that ended. Until then the folder is as the run before left
+    // it, so a run that cannot start changes nothing in it. False with the
+    // reason.
+    bool BeginWriting(std::string& error);
     void EndTraining();
     // From a report (the thread that trains, between two updates): a new best
     // policy is copied, and a checkpoint that is due is handed to the writer
@@ -275,9 +280,13 @@ private:
     // the run's last checkpoint, written when this returns
     void KeepAtEnd(const KeepNow& now);
     // One checkpoint handed to the writer, which is free; `snapshot`: the
-    // policy's copy when the caller has one. False (logged) when the policy
+    // policy's copy when the caller has one. False (NotKept) when the policy
     // cannot be copied.
     bool HandOver(const KeepNow& now, const char* why, PolicySnapshot* snapshot);
+    // A checkpoint that was due could not be handed to the writer: said in
+    // the log and as the run's save error (SavedSoFar), and tried again after
+    // the interval, not at every report. Keeping never ends a training.
+    void NotKept(int64_t steps, const std::string& why);
     // How the run ended goes into its folder, which is let go. Before the
     // run's state says so: a run that has ended can be gone on from at once.
     void EndKeeping(const char* state, const std::string& message);
@@ -346,7 +355,7 @@ private:
     CheckpointedRun run_;                          // its folder and name; empty: nothing is kept
     core::ExclusiveFile run_lock_;                 // held while the run uses its folder
     std::unique_ptr<OpenedRunCheckpoint> resume_;  // what the run goes on from
-    bool began_ = false;                           // BeginTraining was reached
+    bool began_ = false;                           // BeginWriting was reached: the run trains in its folder
     std::string ended_at_;                         // when the folder was told how the run ended; empty: it was not
     bool copy_failed_ = false;                     // the policy could not be copied (said once)
     int64_t last_save_ = 0;                        // when a checkpoint was last handed over (steady clock ticks)
@@ -355,6 +364,7 @@ private:
     // Guarded by mutex_
     std::unique_ptr<RunCheckpointWriter> writer_;  // null: nothing is written. The worker makes and ends it.
     Saved saved_;                                  // where it writes; after the run, its last checkpoint
+    std::string keep_error_;                       // NotKept's reason; empty once a checkpoint is handed over
     std::shared_ptr<const BestPolicy> best_;       // set by the worker alone
     std::shared_ptr<TrainedPolicy> last_trained_;  // after the run: its last policy,
     std::shared_ptr<TrainedPolicy> best_trained_;  // and its best one when that is another (KeepBest)

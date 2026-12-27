@@ -266,6 +266,13 @@ A SAC, TD3 or DQN run ends on such numbers too, and says whose they were:
   its checkpoints and the best policy saved in them are from report N or
   before.
 
+A run whose environment fails a step, as when its plugin stops with an error,
+ends there with the environment's words. Its policy is kept, so you can play
+or save it, and the run's last checkpoint holds it: a PPO run keeps the
+networks and statistics of its last update, and a SAC, TD3 or DQN run reports
+where it is first, as at a Stop. A run that goes on from that checkpoint
+starts new episodes.
+
 ## Where it trains
 
 PPO, SAC, TD3 and DQN train on the device chosen in **Preferences > Devices**, the same choice
@@ -671,7 +678,8 @@ kept: *Saved 2 minutes ago, at update 136. Best so far: 4812.0 at update
   is the highest of the run. The run keeps that policy beside its last one.
 - When a checkpoint cannot be written, as on a full disk, the line says so in
   red with the reason and names the newest checkpoint on disk. The training
-  goes on.
+  goes on, and the line stays after the run has ended. The run's last
+  checkpoint is tried a second time, whole, when the first try fails.
 - A run whose **Keep resume checkpoints** is 0 says that it writes none.
 
 ### At the end: the best policy or the last one

@@ -85,6 +85,8 @@ struct Script {
     bool no_lanes = false;              // no batch can be made
     bool refuses_copies = false;        // no batch takes saved copies back
     bool forgot_copies = false;         // no batch offers its copies any more, as after a plugin dropped it
+    bool fails_saving = false;          // no batch saves its copies when it is asked to
+    int saves = 0;                      // the times a batch was asked to save its copies
     int restored = 0;                   // the times a batch took saved copies back
     int batches = 0;
     std::vector<uint64_t> seeds;  // what each batch was last reset with
@@ -111,6 +113,11 @@ public:
     std::string LastError() const override { return error_; }
     bool CanSaveState() const override { return kept_ && !g_script.forgot_copies; }
     bool SaveState(std::vector<uint8_t>& state) override {
+        ++g_script.saves;
+        if (g_script.fails_saving) {
+            error_ = "The lanes are being repainted.";
+            return false;
+        }
         std::vector<int32_t> numbers{step_};
         numbers.insert(numbers.end(), left_.begin(), left_.end());
         numbers.insert(numbers.end(), length_.begin(), length_.end());
@@ -736,8 +743,8 @@ void CheckSameEpisodes(const fs::path& root) {
     // A run that failed holds its copies, and the run that goes on from it starts new episodes all the
     // same: with the saved ones it would come to the same step again
     {
-        // A checkpoint at every update, each written before the next rollout: a step that fails leaves no
-        // policy, so what the folder holds is the last update that was written
+        // A checkpoint at every update, each written before the next rollout: the folder holds the last
+        // update before the step that fails
         Graph often = PpoGraph(1280, 64, kLaneKept);
         often.config->keeping.save_every_seconds = 1e-6;
         Run run;
@@ -809,9 +816,21 @@ void CheckWhenItWrites(const fs::path& root) {
         };
         const Run::Storage storage{root / "nothing", {}};
         Check(Ends(run, PpoGraph(), storage, Run::State::Stopped, "a run is stopped before its first update") &&
-                  !run.Trained() && !run.SavedSoFar().on && run.SavedSoFar().run_folder.empty() &&
-                  fs::exists(storage.checkpoints) && fs::is_empty(storage.checkpoints),
+                  !run.Trained() && run.SavedSoFar().run_folder.empty() && fs::exists(storage.checkpoints) &&
+                  fs::is_empty(storage.checkpoints),
               "a run stopped before its first update leaves no folder of its own");
+        const Run::Saved saved = run.SavedSoFar();
+        Check(saved.on && saved.folder.empty() && saved.error.empty() && saved.steps == 0,
+              "and still says that it was to write checkpoints, with none written");
+    }
+    // ---- A run that will write checkpoints says so from its start, before its folder is made
+    {
+        g_script = {};
+        Run run;
+        const bool started = Starts(run, PpoGraph(), {root / "from-the-start", {}}, "the run to ask at its start starts");
+        const bool on = run.SavedSoFar().on;
+        run.StopAndWait();
+        Check(started && on, "a run that will write checkpoints says so from its start");
     }
     // ---- Only at the end: one checkpoint, none while it trains; Save now makes one at the next update
     {
@@ -895,6 +914,115 @@ void CheckWhenItWrites(const fs::path& root) {
         Check(run.BestSoFar().update == 6 && runs.size() == 1 && runs[0].best_update == 6 && run.KeepBest(true) &&
                   Reports(run.Trained()) == 6 && run.KeepBest(false) && Reports(run.Trained()) == 8,
               "and the best policy it had, to take");
+    }
+    // ---- A run whose environment fails a step ends there with its last update: the policy stays to
+    // play and save, its folder holds it though no checkpoint was due, and a run goes on from it
+    {
+        g_script = {};
+        g_script.fails_batch = 1;
+        g_script.fails_at = 100;  // in its seventh rollout, after update 6
+        Run run;
+        Run::Storage storage{root / "closed", {}};
+        const bool failed = Ends(run, PpoGraph(), storage, Run::State::Failed, "the run ends on the step its lanes fail");
+        const auto runs = ListCheckpointedRuns(storage.checkpoints);
+        Check(failed && Has(run.Message(), "The lane is closed.") && Reports(run.Trained()) == 6 && runs.size() == 1 &&
+                  runs[0].ended == "failed" && runs[0].update == 6 && runs[0].steps == 768 && !runs[0].training &&
+                  run.SavedSoFar().steps == 768 && run.SavedSoFar().error.empty(),
+              "a run whose environment fails a step keeps its last update, on disk too, and its folder says it failed: " +
+                  run.Message());
+        storage.resume = run.SavedSoFar().run_folder;
+        g_script = {};
+        Run goes_on;
+        const bool finished = Ends(goes_on, PpoGraph(), storage, Run::State::Finished, "a run goes on from it to its end");
+        Check(finished && goes_on.Resumed().resumed && goes_on.Resumed().steps == 768 && Reports(goes_on.Trained()) == 10,
+              "and a run goes on from that update to its end");
+    }
+    // ---- So does a SAC run: it reports where it is, as at a Stop, and ends with its networks as they
+    // were before that step
+    {
+        g_script = {};
+        g_script.fails_batch = 1;
+        g_script.fails_at = 53;  // after 104 steps: it reported at 30, 60 and 90, and reports where it ended
+        Run run;
+        const Run::Storage storage{root / "closed-sac", {}};
+        const bool failed = Ends(run, OffPolicyGraph(NodeType::SAC), storage, Run::State::Failed,
+                                 "the SAC run ends on the step its lanes fail");
+        const auto runs = ListCheckpointedRuns(storage.checkpoints);
+        Check(failed && Has(run.Message(), "The lane is closed.") && Reports(run.Trained()) == 4 && runs.size() == 1 &&
+                  runs[0].ended == "failed" && runs[0].update == 4 && runs[0].steps == 104 && !runs[0].same_copies &&
+                  run.SavedSoFar().steps == 104,
+              "a SAC run whose environment fails a step keeps its policy as it was before that step, on disk too: " +
+                  run.Message());
+    }
+    // ---- A run that goes on and cannot start (its lanes refuse their copies back, and the reset that
+    // follows gives a number that is not finite) leaves the folder as the run before left it: that one is
+    // still a run that was stopped, and the next one takes its copies back
+    {
+        const Graph sac = OffPolicyGraph(NodeType::SAC, false, kLaneKept);
+        Run::Storage storage{root / "cannot-start", {}};
+        g_script = {};
+        Run first;
+        g_script.before_step = [&first](int batch, int step) {
+            if (batch == 1 && step == 100) first.Stop();
+        };
+        const bool stopped = Ends(first, sac, storage, Run::State::Stopped, "the run to go on with is stopped");
+        storage.resume = first.SavedSoFar().run_folder;
+        g_script = {};
+        g_script.refuses_copies = true;
+        g_script.stretch = [](int, int step) { return step == 0 ? std::numeric_limits<float>::infinity() : 1.0f; };
+        Run cannot;
+        const bool ended = Ends(cannot, sac, storage, Run::State::Failed, "the run that goes on ends before its first step");
+        const auto after = ListCheckpointedRuns(storage.checkpoints);
+        Check(stopped && ended && after.size() == 1 && after[0].ended == "stopped" && after[0].steps == 200 &&
+                  after[0].same_copies,
+              "a run that goes on and ends before its first step leaves the folder as it was: the run before is "
+              "still one that was stopped (it says: " + (after.empty() ? std::string("no run") : after[0].ended) + ")");
+        g_script = {};
+        Run goes_on;
+        const bool finished = Ends(goes_on, sac, storage, Run::State::Finished, "the next run goes on to its end");
+        Check(finished && goes_on.Resumed().same_copies && g_script.restored == 1,
+              "and the next one takes its copies back " + goes_on.Resumed().copies_note);
+    }
+    // ---- Lanes that fail to save their copies are asked once: the run trains to its end, and its
+    // checkpoint holds no copies
+    {
+        g_script = {};
+        g_script.fails_saving = true;
+        Run run;
+        const Run::Storage storage{root / "no-copies", {}};
+        const bool finished = Ends(run, PpoGraph(1280, 64, kLaneKept), storage, Run::State::Finished,
+                                   "a run whose lanes fail to save their copies finishes");
+        const auto runs = ListCheckpointedRuns(storage.checkpoints);
+        Check(finished && g_script.saves == 1 && runs.size() == 1 && runs[0].steps == 1280 && !runs[0].same_copies,
+              "lanes that fail to save their copies are asked once, and the run's checkpoint holds none (asked " +
+                  std::to_string(g_script.saves) + " times)");
+    }
+    // ---- The checkpoint before the last one is removed by hand. The last one needs its replay files:
+    // it is not written, the writer asks for the whole buffer, and the run's end brings it at once
+    {
+        g_script = {};
+        Run run;
+        g_script.before_step = [&run](int batch, int step) {
+            if (batch != 1) return;
+            if (step == 100) run.SaveNow();  // written at the next report, after 210 steps
+            if (step == 112) {               // it is written: it goes
+                while (run.SavedSoFar().saving || run.SavedSoFar().asked) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                const fs::path checkpoint = run.SavedSoFar().folder;
+                std::error_code ec;
+                if (!checkpoint.empty()) fs::remove_all(checkpoint, ec);
+            }
+        };
+        const Run::Storage storage{root / "gone-before", {}};
+        const bool finished = Ends(run, OffPolicyGraph(NodeType::SAC), storage, Run::State::Finished,
+                                   "the run whose checkpoint was removed finishes");
+        const auto runs = ListCheckpointedRuns(storage.checkpoints);
+        const Run::Saved saved = run.SavedSoFar();
+        OpenedRunCheckpoint opened;
+        std::string why;
+        Check(finished && runs.size() == 1 && runs[0].steps == 240 && runs[0].ended == "finished" && saved.steps == 240 &&
+                  saved.error.empty() && OpenRunCheckpoint(runs[0].folder, opened, why),
+              "a last checkpoint whose checkpoint before was removed is written whole at the second try: " + saved.error +
+                  " " + why);
     }
     // ---- A SAC run whose environment pays a reward that is not finite ends there with its networks as
     // they were before that step: its policy stays, its folder holds it, and a run goes on from it

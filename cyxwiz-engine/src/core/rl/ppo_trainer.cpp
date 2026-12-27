@@ -185,6 +185,7 @@ bool PpoTrainer::CheckSetup(std::string& error) const {
 bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_update, std::string& error) {
     error.clear();
     ended_on_nonfinite_gradient_ = false;
+    ended_on_failed_step_ = false;
     if (!CheckSetup(error)) return false;
     const auto& info = environment_.info;
     const bool discrete = info.OneChoice();
@@ -317,7 +318,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
         return {std::move(policy_grads), backward(*value_, value_fused_, x, value_grad)};
     };
 
-    const LoopCopies copies{obs, nullptr, episode_return, episode_length};
+    LoopCopies copies{obs, nullptr, episode_return, episode_length};
     try {
         if (continue_) {  // a run that goes on
             if (!normalizer_->RestoreObservationStats(continue_normalizer_->ObservationStats())) {
@@ -336,6 +337,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
             if (!environment_.reset(config_.seed, obs.data(), error)) return false;
             normalizer_->Reset(obs.data());
         }
+        if (before_first_step_ && !before_first_step_(error)) return false;
 
         while (metrics.timesteps < config_.total_timesteps && !stop_) {
             // The observation statistics before this update's rollout learns
@@ -388,7 +390,13 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 std::copy_n(logps, n, logp_buf.begin() + row);
                 std::copy_n(values, n, value_buf.begin() + row);
 
-                if (!environment_.step(env_actions.data(), out, error)) return false;
+                if (!environment_.step(env_actions.data(), out, error)) {
+                    // The rollout it failed in is left out, its observations too, as a Stop leaves one
+                    // out. The networks were not touched by it: the run ends as its last update left it
+                    *normalizer_ = normalizer_before;
+                    ended_on_failed_step_ = true;
+                    return false;
+                }
                 term_log.Step(terminated.data(), truncated.data());
                 for (size_t i = 0; i < n; ++i) {  // what the environment paid, for the episode's return
                     episode_return[i] += rewards[i];

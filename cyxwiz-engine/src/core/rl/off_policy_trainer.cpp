@@ -222,6 +222,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                         std::string& error) {
     error.clear();
     ended_on_environment_number_ = false;
+    ended_on_failed_step_ = false;
     const auto& info = environment_.info;
     const auto& s = settings_;
     const size_t n = static_cast<size_t>(environment_.count);
@@ -266,7 +267,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                      algorithm_, info.id, n, s.total_timesteps, buffer.Capacity(),
                      static_cast<double>(buffer.Bytes()) / 1e6);
 
-        const LoopCopies copies{obs, &raw_obs, episode_return, episode_length};
+        LoopCopies copies{obs, &raw_obs, episode_return, episode_length};
         int64_t vec_steps = 0, last_report = 0;
         int next_gradient_step = -1;  // 0 or more: a Stop cut the training call before this step of it
         bool learned_since_report = false;
@@ -317,6 +318,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             raw_obs = obs;
             normalizer_->Reset(obs.data());
         }
+        if (before_first_step_ && !before_first_step_(error)) return false;
         auto report_start = std::chrono::steady_clock::now();
         // Why a run ends whose networks hold a NaN or an infinity; `seen`: where it showed
         const auto networks_not_finite = [&metrics](const std::string& seen) {
@@ -453,7 +455,19 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                 env_actions[i] = discrete ? actions[i]
                                           : low[j] + 0.5f * (actions[i] + 1.0f) * (high[j] - low[j]);
             }
-            if (!environment_.step(env_actions.data(), out, error)) return false;
+            if (!environment_.step(env_actions.data(), out, error)) {
+                // A step the environment failed is not counted. Where the run is, as a Stop reports it,
+                // but without the copies, which are in no known state: the networks are sound
+                const std::string why = error;
+                if (metrics.timesteps > last_report || learned_since_report) {
+                    if (!report(false)) return false;
+                } else if (progress_) {
+                    progress_->copies.reset();
+                }
+                error = why;
+                ended_on_failed_step_ = true;
+                return false;
+            }
             // The environment's numbers, before they count: a NaN or an
             // infinity among them ends the run with this step left out of the
             // replay buffer, the statistics and the episodes

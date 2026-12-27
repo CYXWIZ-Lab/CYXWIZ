@@ -123,6 +123,10 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
         preview_holds_update_ = 0;
         preview_holds_steps_ = 0;
         saved_ = {};
+        // Whether it writes checkpoints is known now, before its folder is made: the screens say so while
+        // the run starts or waits for the GPU
+        saved_.on = config->keeping.keep > 0 && (!storage.resume.empty() || !storage.checkpoints.empty());
+        keep_error_.clear();
         best_.reset();
         compared_ = {};
         resumed_ = {};
@@ -217,7 +221,7 @@ RLTrainingRun::Saved RLTrainingRun::SavedSoFar() const {
             out.steps = last.steps;
             out.saved_utc = last.saved_utc;
         }
-        out.error = last.error;
+        out.error = keep_error_.empty() ? last.error : keep_error_;
         out.saving = !writer_->Free();
         out.asked = save_now_.load(std::memory_order_relaxed);
     }
@@ -593,7 +597,15 @@ std::shared_ptr<const BestPolicy> RLTrainingRun::LoadBest(std::string& note) {
     return nullptr;
 }
 
-bool RLTrainingRun::BeginTraining(std::string& error) {
+void RLTrainingRun::BeginTraining() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    part_started_ = Ticks();
+    part_ended_ = 0;
+    paused_total_ = 0;
+    paused_since_ = part_started_;  // a run paused before it began is paused from here
+}
+
+bool RLTrainingRun::BeginWriting(std::string& error) {
     if (resume_ && writer_) {
         // The run writes these steps again: what its folder holds of later
         // ones is set aside, and the run is no longer one that ended
@@ -601,11 +613,6 @@ bool RLTrainingRun::BeginTraining(std::string& error) {
         ClearRunEnded(run_.folder);
     }
     began_ = true;
-    std::lock_guard<std::mutex> lock(mutex_);
-    part_started_ = Ticks();
-    part_ended_ = 0;
-    paused_total_ = 0;
-    paused_since_ = part_started_;  // a run paused before it began is paused from here
     return true;
 }
 
@@ -615,46 +622,72 @@ void RLTrainingRun::EndTraining() {
     if (paused_) paused_total_ += part_ended_ - paused_since_;
 }
 
+void RLTrainingRun::NotKept(int64_t steps, const std::string& why) {
+    spdlog::warn("{}: step {} is not saved: {}", Learner(), steps, why);
+    last_save_ = Ticks();
+    save_now_ = false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    keep_error_ = why.empty() ? std::string("the policy could not be copied") : why;
+}
+
 void RLTrainingRun::KeepAfterReport(const KeepNow& now) {
-    const bool better =
-        now.counts && std::isfinite(now.mean_return) && (!best_ || now.mean_return > best_->mean_return);
-    RunCheckpointWriter* writer = now.progress ? writer_.get() : nullptr;
     const char* why = nullptr;
-    if (writer) {
-        const double every = config_->keeping.save_every_seconds;
-        if (save_now_.load(std::memory_order_relaxed)) why = "asked";
-        else if (every > 0.0 && SecondsOf(Ticks() - last_save_) >= every) why = "timed";
-        // One at a time: a checkpoint due while the one before is still
-        // being written waits for a later report, and so does one asked for
-        if (why && !writer->Free()) why = nullptr;
+    // What goes wrong while the run keeps itself (a copy that does not fit in memory, a record that cannot
+    // be written down) never ends a training that is sound: it is said, and the run goes on
+    try {
+        const bool better =
+            now.counts && std::isfinite(now.mean_return) && (!best_ || now.mean_return > best_->mean_return);
+        RunCheckpointWriter* writer = now.progress ? writer_.get() : nullptr;
+        if (writer) {
+            const double every = config_->keeping.save_every_seconds;
+            if (save_now_.load(std::memory_order_relaxed)) why = "asked";
+            else if (every > 0.0 && SecondsOf(Ticks() - last_save_) >= every) why = "timed";
+            // One at a time: a checkpoint due while the one before is still
+            // being written waits for a later report, and so does one asked for
+            if (why && !writer->Free()) why = nullptr;
+        }
+        if (!better && !why) return;
+        // One copy of the policy for both; the best one keeps no optimizers
+        PolicyParts parts;
+        PolicySnapshot snapshot;
+        std::string error;
+        if (!now.parts(parts, error, why != nullptr) || !SnapshotPolicy(parts, snapshot, error)) {
+            if (why) NotKept(now.steps, error);
+            else if (!copy_failed_) spdlog::warn("{}: the policy is not kept at step {}: {}", Learner(), now.steps, error);
+            copy_failed_ = true;
+            return;
+        }
+        if (better) {
+            auto best = std::make_shared<BestPolicy>();
+            best->snapshot = why ? WithoutOptimizers(snapshot) : std::move(snapshot);
+            best->update = now.number;
+            best->steps = now.steps;
+            best->mean_return = now.mean_return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            best_ = std::move(best);
+        }
+        if (why) HandOver(now, why, &snapshot);
+    } catch (const std::exception& e) {
+        if (why) NotKept(now.steps, e.what());
+        else spdlog::warn("{}: the best policy is not kept at step {}: {}", Learner(), now.steps, e.what());
     }
-    if (!better && !why) return;
-    // One copy of the policy for both; the best one keeps no optimizers
-    PolicyParts parts;
-    PolicySnapshot snapshot;
-    std::string error;
-    if (!now.parts(parts, error, why != nullptr) || !SnapshotPolicy(parts, snapshot, error)) {
-        if (!copy_failed_) spdlog::warn("{}: the policy is not kept at step {}: {}", Learner(), now.steps, error);
-        copy_failed_ = true;
-        return;
-    }
-    if (better) {
-        auto best = std::make_shared<BestPolicy>();
-        best->snapshot = why ? WithoutOptimizers(snapshot) : std::move(snapshot);
-        best->update = now.number;
-        best->steps = now.steps;
-        best->mean_return = now.mean_return;
-        std::lock_guard<std::mutex> lock(mutex_);
-        best_ = std::move(best);
-    }
-    if (why) HandOver(now, why, &snapshot);
 }
 
 void RLTrainingRun::KeepAtEnd(const KeepNow& now) {
     RunCheckpointWriter* writer = now.progress ? writer_.get() : nullptr;
     if (!writer) return;
-    writer->Wait();  // what the last one holds of the replay buffer is known once it is written
-    if (HandOver(now, stop_requested_ ? "stop" : "end", nullptr)) writer->Wait();
+    // As above: a last checkpoint that cannot be written is said, and the run still ends with its policy
+    try {
+        const char* why = stop_requested_ ? "stop" : "end";
+        writer->Wait();  // what the last one holds of the replay buffer is known once it is written
+        if (!HandOver(now, why, nullptr)) return;
+        writer->Wait();
+        // The checkpoint before had gone (removed by hand, or its disk): that write failed, and the writer
+        // now asks for the whole buffer. No later report brings it: once more
+        if (!writer->Last().error.empty() && HandOver(now, why, nullptr)) writer->Wait();
+    } catch (const std::exception& e) {
+        NotKept(now.steps, e.what());
+    }
 }
 
 bool RLTrainingRun::HandOver(const KeepNow& now, const char* why, PolicySnapshot* snapshot) {
@@ -666,7 +699,7 @@ bool RLTrainingRun::HandOver(const KeepNow& now, const char* why, PolicySnapshot
         PolicyParts parts;
         std::string error;
         if (!now.parts(parts, error, true) || !SnapshotPolicy(parts, contents->policy, error)) {
-            spdlog::warn("{}: step {} is not saved: {}", Learner(), now.steps, error);
+            NotKept(now.steps, error);
             return false;
         }
     }
@@ -690,6 +723,8 @@ bool RLTrainingRun::HandOver(const KeepNow& now, const char* why, PolicySnapshot
     if (std::strcmp(why, "asked") == 0) save_now_ = false;
     writer.Write(std::move(contents));
     last_save_ = Ticks();
+    std::lock_guard<std::mutex> lock(mutex_);
+    keep_error_.clear();
     return true;
 }
 
@@ -710,7 +745,7 @@ void RLTrainingRun::EndKeeping(const char* state, const std::string& message) {
                     saved_.steps = last.steps;
                     saved_.saved_utc = last.saved_utc;
                 }
-                saved_.error = last.error;
+                saved_.error = keep_error_.empty() ? last.error : keep_error_;
                 writer = std::move(writer_);
             }
         }
@@ -726,8 +761,12 @@ void RLTrainingRun::EndKeeping(const char* state, const std::string& message) {
                 std::error_code ec;
                 fs::remove(RunLockFile(run_.folder), ec);
                 fs::remove(run_.folder, ec);
+                // Nothing of it is on disk. What stays is that it was to write, and why it did not
                 std::lock_guard<std::mutex> lock(mutex_);
-                saved_ = {};
+                Saved nothing;
+                nothing.on = saved_.on;
+                nothing.error = saved_.error;
+                saved_ = std::move(nothing);
             }
         }
     } catch (const std::exception& e) {
@@ -904,7 +943,8 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
     if (saved && !trainer.ContinueFrom(std::move(*saved), resume_->progress, error)) return false;
     if (writer_) trainer.KeepProgress();
     trainer.ReportPartTo(&learning_);
-    if (!BeginTraining(error)) return false;
+    trainer.BeforeFirstStep([this](std::string& why) { return BeginWriting(why); });
+    BeginTraining();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         updates_ = history;  // a run that goes on shows what it did before
@@ -964,10 +1004,10 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
     EndTraining();
     EndRawWatch(*batch, raw_shown);
     if (!ok) {
-        // A gradient that became NaN or infinite ends the run with the last
-        // good update's networks: they stay for playback and Save, and the
-        // run's last checkpoint holds them
-        if (trainer.EndedOnNonFiniteGradient() && !history.empty()) {
+        // A gradient that became NaN or infinite, or a step the environment
+        // failed, ends the run with the last good update's networks: they
+        // stay for playback and Save, and the run's last checkpoint holds them
+        if (trainer.EndedWithSoundNetworks() && !history.empty()) {
             KeepAtEnd(keep(history.back()));
             PpoTrainedState state;
             std::string take_error;
@@ -1012,7 +1052,8 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
                          error))
             return false;
         if (writer_) trainer.Loop().KeepProgress();
-        if (!BeginTraining(error)) return false;
+        trainer.Loop().BeforeFirstStep([this](std::string& why) { return BeginWriting(why); });
+        BeginTraining();
         {
             std::lock_guard<std::mutex> lock(mutex_);
             reports_ = history;  // a run that goes on shows what it did before
@@ -1072,18 +1113,19 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
         EndTraining();
         EndRawWatch(*batch, raw_shown);
         if (ok) CloseComputeRecord();
-        // A run that ended on a number of the environment's that is not finite
-        // reported where it is first, with sound networks: its last checkpoint
-        // holds them, as that of a run that trained to its end or was stopped
-        if ((ok || trainer.Loop().EndedOnEnvironmentNumber()) && !history.empty()) KeepAtEnd(keep(history.back()));
+        // A run that ended on a step the environment failed, or on a number of
+        // its that is not finite, reported where it is first, with sound
+        // networks: its last checkpoint holds them, as that of a run that
+        // trained to its end or was stopped
+        if ((ok || trainer.Loop().EndedWithSoundNetworks()) && !history.empty()) KeepAtEnd(keep(history.back()));
         return ok;
     };
     // The policy stays for playback and Save. A run stopped before its first
     // gradient step has none (a Stop reports where it stopped); one that
-    // failed leaves its own only when its networks are sound: it ended on a
-    // number of the environment's.
+    // failed leaves its own only when its networks are sound: it ended on the
+    // environment (a step it failed, or a number of its that is not finite).
     const auto leaves_policy = [&history](bool ok, const OffPolicyLoop& loop) {
-        return (ok || loop.EndedOnEnvironmentNumber()) && !history.empty() && history.back().updates > 0;
+        return (ok || loop.EndedWithSoundNetworks()) && !history.empty() && history.back().updates > 0;
     };
     // The networks a run leaves; `error` keeps the reason a failed run ended with
     const auto take = [&error, learner](auto& trainer, auto& state, bool ok) {
@@ -1300,10 +1342,10 @@ void RLTrainingRun::Run() {
             }
         }
         if (!ok) {
-            // A failed run keeps a policy only when its networks are sound: PPO's
-            // ended on a non-finite gradient (its last good update), SAC's, TD3's
-            // or DQN's on a number of the environment's that is not finite. With
-            // it, the best one it had
+            // A failed run keeps a policy only when its networks are sound: the
+            // environment failed a step, PPO's ended on a non-finite gradient (its
+            // last good update), or SAC's, TD3's or DQN's on a number of the
+            // environment's that is not finite. With it, the best one it had
             if (trained) {
                 std::shared_ptr<TrainedPolicy> best = BestToPlay(*trained);
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -1332,7 +1374,17 @@ void RLTrainingRun::Run() {
         bool keeps_best = false;
         if (best && !stopped && c.keeping.compare_starts > 0) {
             batch.reset();  // the training's copies leave before the comparison makes its own
-            keeps_best = CompareBestAndLast(best, trained);
+            try {
+                keeps_best = CompareBestAndLast(best, trained);
+            } catch (const std::exception& e) {
+                // The training ended well: a comparison that cannot be made keeps the last policy, and says why
+                comparing_ = false;
+                spdlog::warn("{}: the best policy and the last one were not compared: {}; the last one is kept", learner,
+                             e.what());
+                std::lock_guard<std::mutex> lock(mutex_);
+                compared_.state = BestOrLast::State::Failed;
+                compared_.message = e.what();
+            }
         }
         // A run with two policies says in its folder which one it kept
         if (best) NoteRunKept(RunFolder(), ended_at_, keeps_best ? "best" : "last");

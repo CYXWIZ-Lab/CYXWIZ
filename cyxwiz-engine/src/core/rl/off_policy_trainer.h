@@ -170,14 +170,16 @@ public:
     // Runs to total_timesteps, the target return, or a Stop. False with the
     // reason on an environment or device failure (the replay buffer not
     // fitting included), and on a number that is NaN or infinite:
-    // - one the environment gave (an observation, a reward, what a copy ended
-    //   on). That step is not counted: nothing of it reaches the replay
-    //   buffer, the statistics or the networks. The run reports where it is,
-    //   as at a Stop, but without its copies (one of them holds that number:
-    //   a run that goes on from there starts new episodes), and
-    //   EndedOnEnvironmentNumber is true: the networks are sound, and as the
-    //   last report says. A reset that gives one (the run's first, or the one
-    //   a run goes on with) ends the run before a step, with nothing to keep.
+    // - a step the environment failed (EndedOnFailedStep), or a number it
+    //   gave that is not finite: an observation, a reward, what a copy ended
+    //   on (EndedOnEnvironmentNumber). That step is not counted: nothing of it
+    //   reaches the replay buffer, the statistics or the networks. The run
+    //   reports where it is, as at a Stop, but without its copies (they are in
+    //   no known state, or one of them holds that number: a run that goes on
+    //   from there starts new episodes), and EndedWithSoundNetworks is true:
+    //   the networks are sound, and as the last report says. A reset that
+    //   fails or gives such a number (the run's first, or the one a run goes
+    //   on with) ends the run before a step, with nothing to keep.
     // - one of the learner's: in its actions (looked at before the
     //   environment gets them) or in its weights (read once per report,
     //   before the report is given). The run ends without another report, so
@@ -186,6 +188,13 @@ public:
     bool Run(OffPolicyLearner& learner, const std::function<void(const OffPolicyUpdateMetrics&)>& on_report,
              std::string& error);
     bool EndedOnEnvironmentNumber() const { return ended_on_environment_number_; }
+    bool EndedOnFailedStep() const { return ended_on_failed_step_; }
+    bool EndedWithSoundNetworks() const { return ended_on_environment_number_ || ended_on_failed_step_; }
+    // Before Run: called once, on the thread that trains, when the run has
+    // all it starts from (its replay buffer filled, its statistics and copies
+    // put back, or its first reset done) and before its first step or
+    // gradient step. False from it, with the reason, ends Run there.
+    void BeforeFirstStep(std::function<bool(std::string&)> hook) { before_first_step_ = std::move(hook); }
     // Before Run: a run that goes on where `progress` left it, with the
     // observation statistics of `normalizer`. replay: puts its transitions
     // back into the buffer, which is empty.
@@ -219,6 +228,8 @@ private:
     bool keep_progress_ = false;
     std::optional<RunProgress> progress_;
     bool ended_on_environment_number_ = false;
+    bool ended_on_failed_step_ = false;
+    std::function<bool(std::string&)> before_first_step_;  // BeforeFirstStep
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};
 };

@@ -145,13 +145,24 @@ public:
     bool Parts(PolicyParts& out, std::string& error, bool optimizers = true);
 
     // Runs to total_timesteps, or until Stop, which undoes the update it
-    // cuts: the run ends as it was after the last one it reported. False with the reason on an
-    // environment or device failure, or when an update's gradient became NaN
-    // or infinite: then the networks, the optimizers and the observation and
-    // reward statistics are put back as they were after the last good update
-    // (TakeTrained gives them) and EndedOnNonFiniteGradient is true.
+    // cuts: the run ends as it was after the last one it reported. False with
+    // the reason on an environment or device failure. After two of them the
+    // networks, the optimizers and the observation and reward statistics are
+    // as they were after the last good update (TakeTrained gives them), and
+    // EndedWithSoundNetworks is true:
+    // - an update's gradient became NaN or infinite (EndedOnNonFiniteGradient):
+    //   that update is undone;
+    // - the environment failed a step (EndedOnFailedStep): the rollout it was
+    //   in is left out, as a Stop leaves one out.
     bool Train(const std::function<void(const PpoUpdateMetrics&)>& on_update, std::string& error);
     bool EndedOnNonFiniteGradient() const { return ended_on_nonfinite_gradient_; }
+    bool EndedOnFailedStep() const { return ended_on_failed_step_; }
+    bool EndedWithSoundNetworks() const { return ended_on_nonfinite_gradient_ || ended_on_failed_step_; }
+    // Before Train: called once, on the thread that trains, when the run has
+    // all it starts from (its statistics and copies put back, or its first
+    // reset done) and before its first step. False from it, with the reason,
+    // ends Train there.
+    void BeforeFirstStep(std::function<bool(std::string&)> hook) { before_first_step_ = std::move(hook); }
 
     void Stop() { stop_ = true; }
     void Pause() { paused_ = true; }
@@ -187,6 +198,8 @@ private:
     std::atomic<bool> paused_{false};
     std::atomic<bool>* learning_ = nullptr;  // ReportPartTo
     bool ended_on_nonfinite_gradient_ = false;
+    bool ended_on_failed_step_ = false;
+    std::function<bool(std::string&)> before_first_step_;  // BeforeFirstStep
     std::unique_ptr<VecNormalize> continue_normalizer_;  // ContinueFrom's, until Train
     std::optional<RunProgress> continue_;                // the same
     bool keep_progress_ = false;
