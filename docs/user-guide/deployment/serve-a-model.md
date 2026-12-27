@@ -71,6 +71,7 @@ Engine runs the server in its own process; it stops when the Engine quits.
 | `repetition_penalty`, `frequency_penalty`, `presence_penalty`, `no_repeat_ngram_size` | Penalties on tokens already generated; they apply under both decodings | 1.0, 0.0, 0.0, 0 (off) |
 | `seed` | The sampler's seed, for a repeatable sample | 5489 |
 | `stop` | Up to 8 stop texts; generation ends when the new text holds one | none |
+| `blocked_token_ids` | Up to 64 token IDs that are never written; `[]` blocks nothing | the tokenizer's padding token |
 
 ```bash
 curl -s http://localhost:8080/v1/generate \
@@ -83,12 +84,19 @@ curl -s http://localhost:8080/v1/generate \
 The reply holds `text` (the prompt followed by the continuation), `new_text`
 (the continuation alone, with the stop text when one matched: cut it on the
 client), `prompt_token_ids`, `new_token_ids`, `generated_token_ids` (both
-together), `eos_token_id`, `max_new_tokens`, `decoding`, `stop_reason`
-(`max_tokens`, `eos`, `stop_text`) and `latency_ms`. A value out of
-range is refused with `invalid_parameter` and a message naming the field.
+together), `eos_token_id`, `blocked_token_ids`, `max_new_tokens`, `decoding`,
+`stop_reason` (`max_tokens`, `eos`, `stop_text`) and `latency_ms`. A value out
+of range is refused with `invalid_parameter` and a message naming the field.
 
 A stop text is checked on the decoded new tokens after every step, so a stop
 text that spans the end of the prompt and the first new token is not seen.
+
+The padding token is never written. It is not text (it decodes to nothing, so
+a reply that held it would silently lose a piece), yet a model can prefer it:
+with an Embedding that has a padding index and an output layer tied to it, the
+padding token scores exactly 0 at every position, above every real token
+wherever the model is unsure of them all. To see what the model itself would
+write, send `"blocked_token_ids": []`; the end token cannot be blocked.
 
 The prompt is tokenized with the package's tokenizer and must fit the
 tokenizer's maximum length (`max_sequence_length` in `/v1/model`); a longer

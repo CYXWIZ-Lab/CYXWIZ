@@ -87,6 +87,14 @@ int main() {
     Check(r.tree_name[0] == "Round 1" && r.tree_name[3] == "Round 2" && r.cls[3].empty(),
           "a numbers tree is named by its round, with no class: " + r.tree_name[3]);
 
+    // The objective time to event: the same shape, read the same way.
+    const std::string gbt = std::string(R"({"format":"cyxwiz_tree_model","version":1,"model_type":"GradientBoostingClassifier","model":{)") +
+                            R"("objective":"time_to_event","feature_names":["x"],"class_labels":[],"numeric_labels":false,"initial_scores":[0],"learning_rate":0.1,"trees":[[)" +
+                            reg + "],[" + reg + "]]}}";
+    r = ReadTreeModel(gbt);
+    Check(r.error.empty() && r.trees == 2 && r.tree_name[0] == "Round 1" && r.tree_name[3] == "Round 2" && r.cls[3].empty(),
+          "a time-to-event tree is named by its round, with no class: " + r.error);
+
     // Large split values read with thousands separators, not 2.391e+05.
     const std::string big = std::string(R"({"format":"cyxwiz_tree_model","version":1,"model_type":"DecisionTreeClassifier","model":{)") +
                             R"("feature_names":["followers"],"class_labels":["a","b"],"numeric_labels":false,"nodes":[)" +

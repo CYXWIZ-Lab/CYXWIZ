@@ -24,7 +24,9 @@ coefficient, a hazard ratio and a p-value, and each row gets a **risk**
 lifelines' `CoxPHFitter`.
 
 For a network that learns its own features, see
-[Train a time-to-event model](time-to-event.md).
+[Train a time-to-event model](time-to-event.md); for boosted trees that
+learn the same kind of risk, see
+[With boosted trees](time-to-event.md#with-boosted-trees).
 
 ## Before you start
 

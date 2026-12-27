@@ -35,15 +35,15 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendTreePredictions(
         model.PredictClasses(features), op_name);
 }
 
-// A boosted model predicts by its objective (TOFIX274 274.2b1): a class, or a float64 number marked as
-// model output for a numbers model.
+// A boosted model predicts by its objective (TOFIX274 274.2b1): a class, or a float64 column marked as
+// model output with a numbers model's number or a time-to-event model's risk (274.2b2).
 arrow::Result<std::shared_ptr<arrow::Table>> AppendTreePredictions(
     const std::shared_ptr<arrow::Table>& input,
     const GradientBoostingModel& model,
     const std::vector<std::vector<double>>& features,
     const std::string& prediction_col,
     const std::string& op_name) {
-    if (model.Objective() == GradientBoostingObjective::Numbers) {
+    if (model.Objective() != GradientBoostingObjective::Classes) {
         return AppendNumericPredictions(
             input, prediction_col, model.PredictNumbers(features), op_name);
     }

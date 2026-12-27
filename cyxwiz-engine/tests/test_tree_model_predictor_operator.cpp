@@ -264,6 +264,41 @@ void TestGradientBoostingNumbersInference(const std::filesystem::path& root) {
           "the numbers follow the targets (low rows low, high rows high)");
 }
 
+// A Gradient Boosting model saved with the objective time to event (TOFIX274
+// 274.2b2) gives each row's risk, a float64 marked as model output.
+void TestGradientBoostingTimeToEventInference(const std::filesystem::path& root) {
+    cyxwiz::GradientBoostingTrainingOptions options;
+    options.n_estimators = 10;
+    options.learning_rate = 0.5;
+    options.max_depth = 1;
+    // Four rows weigh less than 2 together, so a least leaf weight of 1 would
+    // leave no split.
+    options.min_child_weight = 0.0;
+    options.l2 = 1.0;
+    cyxwiz::GradientBoostingTrainer trainer(options);
+    auto model = trainer.FitTimeToEvent(Features(), {8.0, 7.0, 2.0, 1.0}, {1.0, 1.0, 1.0, 1.0}, FeatureNames());
+
+    const auto path = root / "gradient_boosting_time_to_event.cyx-tree.json";
+    std::string error;
+    Check(cyxwiz::SaveGradientBoostingModelArtifact(model, path.string(), &error), error);
+
+    cyxwiz::TreeModelPredictorOperator op;
+    Check(op.Configure({{"model_path", path.string()}, {"prediction_col", "gb_risk"}}, error), error);
+    auto result = op.Apply(MakeInferenceTable());
+    Check(result.ok(), result.status().ToString());
+    auto output = result.ValueOrDie();
+    const auto field = output->schema()->GetFieldByName("gb_risk");
+    Check(field && field->type()->id() == arrow::Type::DOUBLE && cyxwiz::IsModelOutputField(*field),
+          "a time-to-event model gives a float64 risk marked as model output");
+    const auto expected = model.PredictNumbers(Features());
+    for (int64_t row = 0; row < output->num_rows(); ++row) {
+        Check(ReadDoubleValue(output, "gb_risk", row) == expected[static_cast<size_t>(row)],
+              "the predictor gives the model's risk for row " + std::to_string(row));
+    }
+    Check(ReadDoubleValue(output, "gb_risk", 3) > ReadDoubleValue(output, "gb_risk", 0),
+          "the row whose event came first has the higher risk");
+}
+
 void TestValidation(const std::filesystem::path& root) {
     cyxwiz::TreeModelPredictorOperator op;
     std::string error;
@@ -303,6 +338,7 @@ int main() {
     TestRandomForestStringLabelInference(root);
     TestGradientBoostingExplicitFeatureInference(root);
     TestGradientBoostingNumbersInference(root);
+    TestGradientBoostingTimeToEventInference(root);
     TestValidation(root);
 
     std::filesystem::remove_all(root);

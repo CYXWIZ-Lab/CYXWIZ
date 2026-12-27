@@ -213,7 +213,7 @@ bool SaveGradientBoostingModelArtifact(const GradientBoostingModel& model,
         }
         rounds.push_back(std::move(round_json));
     }
-    // "objective" is always written (TOFIX274 274.2b1); a numbers model has no class labels.
+    // "objective" is always written (TOFIX274 274.2b1); a numbers or time-to-event model has no class labels.
     const json payload = {
         {"objective", GradientBoostingObjectiveName(model.Objective())},
         {"feature_names", model.FeatureNames()},
@@ -243,7 +243,7 @@ bool LoadGradientBoostingModelArtifact(const std::string& path,
             const std::string name = it->get<std::string>();
             if (!ParseGradientBoostingObjective(name, objective)) {
                 SetError(error, "the model's objective '" + name +
-                                    "' is not one this Engine knows (classes or numbers)");
+                                    "' is not one this Engine knows (classes, numbers or time_to_event)");
                 return false;
             }
         }
@@ -256,14 +256,15 @@ bool LoadGradientBoostingModelArtifact(const std::string& path,
             rounds.push_back(std::move(round));
         }
         auto initial_scores = payload.at("initial_scores").get<std::vector<double>>();
-        if (objective == GradientBoostingObjective::Numbers) {
-            // One starting score and one tree a round.
+        if (objective != GradientBoostingObjective::Classes) {
+            // One number a row: one starting score and one tree a round.
             bool one_tree_a_round = true;
             for (const auto& round_trees : rounds) {
                 one_tree_a_round = one_tree_a_round && round_trees.size() == 1;
             }
             if (initial_scores.size() != 1 || !one_tree_a_round) {
-                SetError(error, "a numbers model needs one starting score and one tree a round");
+                SetError(error, std::string("a ") + GradientBoostingObjectiveName(objective) +
+                                    " model needs one starting score and one tree a round");
                 return false;
             }
         }

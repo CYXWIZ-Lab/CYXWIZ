@@ -101,7 +101,7 @@ Search and special kinds of training:
 - [Tell people apart by voice](tell-people-apart-by-voice.md): a voice
   embedding, whole people kept apart in the split, and the equal error rate.
 - [Train a time-to-event model](time-to-event.md): a time column and an event
-  column, the Cox Loss and the C-index.
+  column, the Cox Loss and the C-index, or boosted trees on the same loss.
 - [Fit a classic Cox model](classic-cox-model.md): coefficients, hazard ratios
   and p-values of the Cox proportional hazards model, and each row's risk.
 - [Combine predictions](combine-predictions.md): several models' risks or

@@ -139,20 +139,22 @@ TreeModelRows ReadTreeModel(const std::string& json_text) {
             }
         } else if (out.model_type == "GradientBoostingClassifier") {
             // trees[round][class]: one regression tree per class each round (one against the rest). A
-            // numbers model (TOFIX274 274.2b1) has one tree a round and no classes: "Round 3".
+            // numbers or time-to-event model (TOFIX274 274.2b1, 274.2b2) has one tree a round and no
+            // classes: "Round 3".
             const auto features = Names(model, "feature_names");
             const json& rounds = model.at("trees");
-            const bool numbers = model.value("objective", std::string("classes")) == "numbers";
+            const std::string objective = model.value("objective", std::string("classes"));
+            const bool one_tree_a_round = objective == "numbers" || objective == "time_to_event";
             int number = 0;
             for (size_t r = 0; r < rounds.size(); ++r)
                 for (size_t c = 0; c < rounds[r].size(); ++c) {
                     ++number;
                     const std::string round_name = "Round " + std::to_string(r + 1);
-                    const std::string cls = numbers ? std::string()
+                    const std::string cls = one_tree_a_round ? std::string()
                                             : rounds[r].size() == 1 && classes.size() == 2 ? classes[1]
                                             : At(classes, static_cast<long long>(c), std::to_string(c));
                     AddTree(out, rounds[r][c].at("nodes"), features, classes, number,
-                            numbers ? round_name : round_name + " \xC2\xB7 " + cls, std::to_string(number) + ".", true, cls);
+                            one_tree_a_round ? round_name : round_name + " \xC2\xB7 " + cls, std::to_string(number) + ".", true, cls);
                 }
             out.trees = number;
         } else {

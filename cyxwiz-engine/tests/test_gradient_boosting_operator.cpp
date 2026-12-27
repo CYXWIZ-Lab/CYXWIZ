@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -736,6 +737,297 @@ void TestNumbersShares() {
     Check(classes_first->Equals(*classes_again), "shares with classes: the same seed gives the same model");
 }
 
+// ----------------------------------------------------------- time to event --
+// The objective time to event on a table a Data Split marked: the larger x,
+// the sooner the event, with a few rows out of order and a few censored; 14
+// Train, 5 Validation and 5 Test rows, mixed.
+struct TimedRow {
+    double x;
+    double z;
+    double time;
+    double event;
+    int8_t part;
+};
+
+const std::vector<TimedRow>& TimedRows() {
+    static const std::vector<TimedRow> rows = {
+        {0.0, 3.0, 30.0, 0.0, 0},  {1.0, 1.0, 26.0, 1.0, 1},  {2.0, 4.0, 28.0, 1.0, 0},  {3.0, 1.0, 20.0, 1.0, 2},
+        {4.0, 5.0, 24.0, 0.0, 0},  {5.0, 9.0, 22.0, 1.0, 0},  {6.0, 2.0, 21.0, 1.0, 1},  {7.0, 6.0, 19.0, 1.0, 0},
+        {8.0, 5.0, 16.0, 0.0, 2},  {9.0, 3.0, 17.0, 1.0, 0},  {10.0, 5.0, 15.0, 1.0, 0}, {11.0, 8.0, 18.0, 1.0, 1},
+        {12.0, 9.0, 12.0, 1.0, 0}, {13.0, 7.0, 9.0, 1.0, 2},  {14.0, 9.0, 11.0, 0.0, 0}, {15.0, 3.0, 8.0, 1.0, 0},
+        {16.0, 6.0, 7.0, 1.0, 0},  {17.0, 2.0, 10.0, 1.0, 2}, {18.0, 8.0, 6.0, 1.0, 0},  {19.0, 4.0, 13.0, 0.0, 1},
+        {20.0, 7.0, 4.0, 1.0, 0},  {21.0, 1.0, 5.0, 1.0, 0},  {22.0, 5.0, 3.0, 1.0, 1},  {23.0, 2.0, 2.0, 1.0, 2}};
+    return rows;
+}
+
+// The rows as a table: x, z, time and event (float64), with the partition
+// column when `marked`.
+std::shared_ptr<arrow::Table> TimedTable(const std::vector<TimedRow>& rows, bool marked) {
+    std::vector<double> x, z, time, event;
+    arrow::Int8Builder parts;
+    for (const auto& row : rows) {
+        x.push_back(row.x);
+        z.push_back(row.z);
+        time.push_back(row.time);
+        event.push_back(row.event);
+        Check(parts.Append(row.part).ok(), "append part");
+    }
+    std::shared_ptr<arrow::Array> part_array;
+    Check(parts.Finish(&part_array).ok(), "finish parts");
+    std::vector<std::shared_ptr<arrow::Field>> fields = {
+        arrow::field("x", arrow::float64()), arrow::field("z", arrow::float64()),
+        arrow::field("time", arrow::float64()), arrow::field("event", arrow::float64())};
+    std::vector<std::shared_ptr<arrow::Array>> columns = {FinishDoubleArray(x), FinishDoubleArray(z),
+                                                          FinishDoubleArray(time), FinishDoubleArray(event)};
+    if (marked) {
+        fields.push_back(arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8()));
+        columns.push_back(part_array);
+    }
+    return arrow::Table::Make(arrow::schema(fields), columns);
+}
+
+std::map<std::string, std::string> TimedParams() {
+    return {{"objective", "time_to_event"}, {"target_col", "time"},     {"event_column", "event"},
+            {"feature_cols", "x,z"},        {"prediction_col", "risk"}, {"n_estimators", "20"},
+            {"learning_rate", "0.3"},       {"max_depth", "2"}};
+}
+
+std::vector<double> Risks(const std::shared_ptr<arrow::Table>& table) {
+    std::vector<double> out;
+    for (int64_t row = 0; row < table->num_rows(); ++row) {
+        out.push_back(ReadDoubleValue(table, "risk", row));
+    }
+    return out;
+}
+
+// One part of a C-index outcome line counted here pair by pair: "0.912 (14
+// rows)". A pair counts when the earlier row had the event (at equal times,
+// when only one had it); equal risks count half.
+std::string ConcordancePart(const std::vector<double>& risks, int8_t part, bool marked) {
+    const auto& rows = TimedRows();
+    double right = 0.0;
+    double pairs = 0.0;
+    size_t count = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (marked && rows[i].part != part) continue;
+        ++count;
+        if (rows[i].event != 1.0) continue;
+        for (size_t j = 0; j < rows.size(); ++j) {
+            if (marked && rows[j].part != part) continue;
+            const bool sooner = rows[i].time < rows[j].time ||
+                                (rows[i].time == rows[j].time && rows[j].event == 0.0);
+            if (!sooner) continue;
+            pairs += 1.0;
+            right += risks[i] > risks[j] ? 1.0 : risks[i] == risks[j] ? 0.5 : 0.0;
+        }
+    }
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.3f", right / pairs);
+    return std::string(text) + " (" + cyxwiz::explore_view::Count(count, "row", "rows") + ")";
+}
+
+// Time to event on a split table: learns from the Train rows only, gives every
+// row its risk as a float64 column marked as model output, and the outcome
+// line gives the C-index of each part.
+void TestTimeToEventOnSplitTable(const fs::path& dir) {
+    const std::string dot = " \xC2\xB7 ";
+    const auto table = TimedTable(TimedRows(), true);
+    auto params = TimedParams();
+    params["model_path"] = (dir / "timed.json").string();
+    std::string line;
+    auto result = RunNumbers(params, table, &line);
+    Check(result.ok(), "time to event fit: " + result.status().ToString());
+    const auto out = *result;
+    Check(out->num_rows() == table->num_rows() && out->num_columns() == table->num_columns() + 1,
+          "time to event: every row is predicted, one column added");
+    const auto field = out->schema()->GetFieldByName("risk");
+    Check(field && field->type()->id() == arrow::Type::DOUBLE, "time to event: the risk column is float64");
+    Check(cyxwiz::IsModelOutputField(*field), "time to event: the risk column is marked as model output");
+    const auto risks = Risks(out);
+    for (const double value : risks) Check(std::isfinite(value), "time to event: every risk is a number");
+    Check(risks.back() > risks.front(), "time to event: the row whose event came first has the higher risk");
+
+    const std::string expected = "Train C-index " + ConcordancePart(risks, 0, true) + dot + "validation " +
+                                 ConcordancePart(risks, 1, true) + dot + "test " + ConcordancePart(risks, 2, true) +
+                                 dot + "20 rounds";
+    Check(line == expected, "time to event: the outcome line gives each part's C-index: " + line + " (expected " +
+                                expected + ")");
+    Check(ReadFile(dir / "timed.json").find("\"objective\": \"time_to_event\"") != std::string::npos,
+          "a saved time-to-event model names its objective");
+
+    // The Validation and Test times and events never reach the fit: nonsense
+    // there changes no risk. The one row whose nonsense is no time and no
+    // event is left out of its part's C-index.
+    auto nonsense = TimedRows();
+    for (size_t i = 0; i < nonsense.size(); ++i) {
+        if (nonsense[i].part == 0) continue;
+        nonsense[i].time = 1.0e6 + static_cast<double>(i);
+        nonsense[i].event = 1.0 - nonsense[i].event;
+    }
+    nonsense[1].time = -3.0;  // part 1
+    nonsense[1].event = 7.0;
+    auto changed = RunNumbers(TimedParams(), TimedTable(nonsense, true), &line);
+    Check(changed.ok(), "time to event with nonsense held-out rows: " + changed.status().ToString());
+    Check(Risks(*changed) == risks,
+          "time to event: the held-out rows' times and events change no risk (the fit reads the Train rows)");
+    Check(line.find(dot + "validation ") != std::string::npos && line.find(" (4 rows)" + dot + "test ") != std::string::npos,
+          "time to event: a held-out row with no time is not counted: " + line);
+
+    // An empty feature list takes every number column but the time and the
+    // event: here x and z.
+    auto automatic = TimedParams();
+    automatic["feature_cols"] = "";
+    auto detected = RunNumbers(automatic, table);
+    Check(detected.ok(), "time to event with no feature list: " + detected.status().ToString());
+    Check(Risks(*detected) == risks, "time to event: an empty feature list leaves out the time and the event");
+}
+
+// Time to event on a table no Data Split marked: one C-index over every row.
+void TestTimeToEventOnUnmarkedTable() {
+    const std::string dot = " \xC2\xB7 ";
+    std::string line;
+    auto result = RunNumbers(TimedParams(), TimedTable(TimedRows(), false), &line);
+    Check(result.ok(), "time to event unmarked fit: " + result.status().ToString());
+    const std::string expected = "C-index " + ConcordancePart(Risks(*result), 0, false) + dot + "20 rounds";
+    Check(line == expected, "time to event unmarked: one C-index: " + line + " (expected " + expected + ")");
+}
+
+// What the node refuses with time to event, each in words.
+void TestTimeToEventRefusals() {
+    const auto contains = [](const std::string& text, const std::string& part) {
+        return text.find(part) != std::string::npos;
+    };
+    // The settings.
+    struct BadSetting {
+        const char* name;
+        const char* value;
+        const char* words;
+    };
+    for (const BadSetting& bad : {BadSetting{"target_col", "", "choose the Time column"},
+                                  BadSetting{"event_column", "", "choose the Event column"},
+                                  BadSetting{"event_column", "time", "the Time and Event columns must differ"},
+                                  BadSetting{"min_child_weight", "-1", "min_child_weight"},
+                                  BadSetting{"min_child_weight", "heavy", "min_child_weight"}}) {
+        auto params = TimedParams();
+        params[bad.name] = bad.value;
+        cyxwiz::GradientBoostingClassifierOperator op;
+        std::string error;
+        Check(!op.Configure(params, error), std::string("time to event refuses ") + bad.name + " = '" + bad.value + "'");
+        Check(contains(error, bad.words), std::string("the refusal of ") + bad.name + " = '" + bad.value + "': " + error);
+    }
+
+    // The table: what `change` does to the rows (or the settings) ends in a
+    // refusal that holds `words`.
+    const auto refused = [&](const std::string& what, const std::function<void(std::vector<TimedRow>&)>& change,
+                             bool marked, const std::map<std::string, std::string>& settings,
+                             const std::vector<std::string>& words) {
+        auto rows = TimedRows();
+        change(rows);
+        auto params = TimedParams();
+        for (const auto& [name, value] : settings) params[name] = value;
+        auto result = RunNumbers(params, TimedTable(rows, marked));
+        Check(!result.ok(), "time to event refuses " + what);
+        const std::string message = result.status().message();
+        for (const auto& part : words) {
+            Check(contains(message, part), "the refusal of " + what + " says '" + part + "': " + message);
+        }
+    };
+    const auto nothing = [](std::vector<TimedRow>&) {};
+    refused("a missing time column", nothing, false, {{"target_col", "days"}},
+            {"the time column 'days' is not in the table"});
+    refused("a missing event column", nothing, false, {{"event_column", "seen"}},
+            {"the event column 'seen' is not in the table"});
+    refused("an event that is not 0 or 1", [](std::vector<TimedRow>& rows) { rows[2].event = 2.0; }, true, {},
+            {"the event column 'event' holds values other than 0 and 1", "in the Train rows"});
+    refused("a time of 0", [](std::vector<TimedRow>& rows) { rows[2].time = 0.0; }, false, {},
+            {"the time column 'time'", "not a number above 0"});
+    refused("Train rows with no event",
+            [](std::vector<TimedRow>& rows) {
+                for (auto& row : rows) row.event = row.part == 0 ? 0.0 : 1.0;
+            },
+            true, {}, {"the event column 'event' holds no event (1) in the Train rows"});
+    refused("the event as a feature", nothing, true, {{"feature_cols", "x,event"}},
+            {"'event' is the time or the event, not a feature"});
+    refused("a risk column the table has", nothing, true, {{"prediction_col", "z"}},
+            {"the risk column 'z' is already in the table"});
+}
+
+// Min leaf weight: only time to event reads it, and a very small one may stop
+// the fit in words but never gives a risk that is not a number.
+void TestMinLeafWeight(const fs::path& dir) {
+    // Numbers does not read it: a value time to event refuses is nothing to it.
+    const auto numbers = RunNumbers(NumberParams(), NumberTable(true));
+    auto weighted_params = NumberParams();
+    weighted_params["min_child_weight"] = "-1";
+    const auto weighted = RunNumbers(weighted_params, NumberTable(true));
+    Check(numbers.ok() && weighted.ok() && NumberPredictions(*numbers) == NumberPredictions(*weighted),
+          "numbers does not read Min leaf weight");
+
+    // Time to event does: 1 is the default, and 1000 leaves no split, so every
+    // row has the starting risk.
+    const auto timed = TimedTable(TimedRows(), true);
+    const auto standard = RunNumbers(TimedParams(), timed);
+    auto one = TimedParams();
+    one["min_child_weight"] = "1";
+    const auto written = RunNumbers(one, timed);
+    Check(standard.ok() && written.ok() && Risks(*standard) == Risks(*written), "Min leaf weight is 1 unless it is set");
+    auto heavy = TimedParams();
+    heavy["min_child_weight"] = "1000";
+    const auto flat = RunNumbers(heavy, timed);
+    Check(flat.ok(), "a large Min leaf weight: " + flat.status().ToString());
+    for (const double risk : Risks(*flat)) Check(std::fabs(risk) < 1e-9, "no leaf holds a weight of 1000: every risk is 0");
+
+    // One row alone at the far end of x has its event long before the others:
+    // with Min leaf weight 0 and no L2 a leaf of that row alone has a second
+    // derivative near 0 and a value near the number of rows.
+    std::vector<TimedRow> alone = {{1000.0, 0.0, 0.5, 1.0, 0}};
+    for (int i = 1; i < 40; ++i) {
+        alone.push_back({static_cast<double>(i % 10), static_cast<double>((i * 3) % 7),
+                         10.0 + static_cast<double>((i * 7) % 39), i % 3 == 0 ? 0.0 : 1.0, 0});
+    }
+    auto params = TimedParams();
+    params["n_estimators"] = "50";
+    params["max_depth"] = "3";
+    const auto guarded = RunNumbers(params, TimedTable(alone, false));
+    Check(guarded.ok(), "one early event alone, Min leaf weight 1: " + guarded.status().ToString());
+    for (const double risk : Risks(*guarded)) Check(std::isfinite(risk), "one early event alone: every risk is a number");
+
+    params["n_estimators"] = "200";
+    params["learning_rate"] = "1";
+    params["min_child_weight"] = "0";
+    params["l2"] = "0";
+    params["model_path"] = (dir / "alone.json").string();
+    const auto loose = RunNumbers(params, TimedTable(alone, false));
+    if (loose.ok()) {
+        for (const double risk : Risks(*loose)) {
+            Check(std::isfinite(risk), "one early event alone, Min leaf weight 0: every risk is a number");
+        }
+    } else {
+        const std::string message = loose.status().message();
+        Check(message.find("ran away in round") != std::string::npos &&
+                  message.find("Min leaf weight") != std::string::npos,
+              "one early event alone, Min leaf weight 0: the fit stops in words: " + message);
+        Check(!fs::exists(dir / "alone.json"), "a fit that stopped saves no model");
+    }
+    std::cout << "one early event alone, Min leaf weight 0: "
+              << (loose.ok() ? std::string("finite risks") : loose.status().message()) << "\n";
+
+    // A learning rate no leaf value survives: the fit must stop, in the first
+    // round, and save nothing.
+    params["learning_rate"] = "1e308";
+    params["model_path"] = (dir / "ran_away.json").string();
+    const auto ran_away = RunNumbers(params, TimedTable(alone, false));
+    Check(!ran_away.ok(), "scores that run away stop the fit");
+    if (!ran_away.ok()) {
+        const std::string message = ran_away.status().message();
+        Check(message.find("the scores ran away in round 1 ") != std::string::npos &&
+                  message.find("Min leaf weight") != std::string::npos &&
+                  message.find("Learning rate") != std::string::npos,
+              "scores that run away: the round and what to change: " + message);
+    }
+    Check(!fs::exists(dir / "ran_away.json"), "scores that run away: no model is saved");
+}
+
 } // namespace
 
 int main() {
@@ -753,6 +1045,10 @@ int main() {
     TestColumnShareByHand();
     TestClassTreesShareTheirRows();
     TestNumbersShares();
+    TestTimeToEventOnSplitTable(dir);
+    TestTimeToEventOnUnmarkedTable();
+    TestTimeToEventRefusals();
+    TestMinLeafWeight(dir);
     fs::remove_all(dir);
     std::cout << "Gradient boosting operator passed\n";
     return 0;
