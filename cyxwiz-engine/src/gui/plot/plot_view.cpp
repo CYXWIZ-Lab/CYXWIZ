@@ -1483,9 +1483,9 @@ void PlotView::DrawPlot(ImVec2 size) {
             ImPlot::PopPlotClipRect();
             break;
         }
-        // Returned above (Image, PairPlot, 3D, Network, Tree) or drawn by the switch below.
+        // Returned above (Image, PairPlot, 3D, Network, Tree, DecisionBoundary) or drawn by the switch below.
         case Kind::Image: case Kind::PairPlot: case Kind::Network: case Kind::Tree:
-        case Kind::Scatter3D: case Kind::Line3D: case Kind::Surface: case Kind::Mesh:
+        case Kind::Scatter3D: case Kind::Line3D: case Kind::Surface: case Kind::Mesh: case Kind::DecisionBoundary:
         case Kind::Confusion: case Kind::Roc: case Kind::PrCurve: case Kind::Calibration: case Kind::Residuals:
         case Kind::LearningCurve: case Kind::Importance:
         case Kind::MapPoints: case Kind::MapRegions: case Kind::Sankey: case Kind::Treemap:
@@ -2436,7 +2436,7 @@ void PlotView::DrawHover() {
         }
         // Drawn without an ImPlot area, so never hovered here.
         case Kind::Image: case Kind::PairPlot: case Kind::Network: case Kind::Tree:
-        case Kind::Scatter3D: case Kind::Line3D: case Kind::Surface: case Kind::Mesh:
+        case Kind::Scatter3D: case Kind::Line3D: case Kind::Surface: case Kind::Mesh: case Kind::DecisionBoundary:
             break;
     }
     if (shown) ImGui::EndTooltip();

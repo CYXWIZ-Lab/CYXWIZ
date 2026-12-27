@@ -307,7 +307,7 @@ void CheckOracleRun(const nlohmann::json& expected, const nlohmann::json& cox, c
     cyxwiz::CrossValidationSettings settings;
     settings.folds = 5;
     settings.fold_of_row = cox.at("fold_sets").at(std::to_string(repeat)).get<std::vector<int>>();
-    for (const std::string strata : {std::string(), cox.at("strata_column").get<std::string>()}) {
+    for (const std::string& strata : {std::string(), cox.at("strata_column").get<std::string>()}) {
         settings.strata_column = strata;
         FoldTables seen;
         const auto o = cyxwiz::RunFittedModelCrossValidation(graph, settings, seen.callbacks);
