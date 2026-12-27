@@ -52,33 +52,6 @@ std::vector<std::string> SplitLines(const std::string& text) {
     return lines;
 }
 
-// A column of whole numbers (a class index, a row id); false when it is not a
-// number column, has a missing value or a fraction.
-bool Whole(const arrow::Table& table, const std::string& name, std::vector<int64_t>& out) {
-    const auto column = table.GetColumnByName(name);
-    if (!column || !IsArrowNumber(column->type()->id()) || column->length() != table.num_rows()) return false;
-    out.clear();
-    out.reserve(static_cast<size_t>(column->length()));
-    for (const auto& chunk : column->chunks()) {
-        for (int64_t i = 0; i < chunk->length(); ++i) {
-            if (chunk->IsNull(i)) return false;
-            // A double cannot preserve every integer above 2^53.
-            if (chunk->type_id() == arrow::Type::INT64) {
-                out.push_back(static_cast<const arrow::Int64Array&>(*chunk).Value(i));
-            } else if (chunk->type_id() == arrow::Type::UINT64) {
-                const auto id = static_cast<const arrow::UInt64Array&>(*chunk).Value(i);
-                if (id > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) return false;
-                out.push_back(static_cast<int64_t>(id));
-            } else {
-                const double v = ArrowNumberAt(*chunk, i);
-                if (!std::isfinite(v) || v < -0x1p63 || v >= 0x1p63 || v != std::floor(v)) return false;
-                out.push_back(static_cast<int64_t>(v));
-            }
-        }
-    }
-    return true;
-}
-
 bool Real(const arrow::Table& table, const std::string& name, std::vector<double>& out) {
     out = ArrowNumbers(table.GetColumnByName(name));
     return out.size() == static_cast<size_t>(table.num_rows());
@@ -87,7 +60,7 @@ bool Real(const arrow::Table& table, const std::string& name, std::vector<double
 bool ReadClassifier(const arrow::Table& table, TestingMetrics& m, std::string& error) {
     const size_t rows = static_cast<size_t>(table.num_rows());
     std::vector<int64_t> truth, predicted;
-    if (!Whole(table, "true_class", truth) || !Whole(table, "predicted_class", predicted)) {
+    if (!ReadPredictionIntegers(table, "true_class", truth) || !ReadPredictionIntegers(table, "predicted_class", predicted)) {
         error = "the true_class / predicted_class columns are missing or not whole numbers";
         return false;
     }
@@ -243,6 +216,10 @@ bool ReadRegression(const arrow::Table& table, TestingMetrics& m, std::string& e
             errors.Add(actual, estimate);
         }
     }
+    if (!errors.counted) {
+        error = "no row has both a true and a predicted value";
+        return false;
+    }
     errors.Finish(m, static_cast<int>(width));
     return true;
 }
@@ -260,7 +237,10 @@ bool MetricsFromPredictionsTable(const arrow::Table& table, TestingMetrics& out,
 
     out.total_samples = static_cast<int64_t>(table.num_rows());
     out.source_dataset = MetadataValue(table, kTestPredictionsSourceKey);
-    if (table.GetColumnByName("row_id") && !Whole(table, "row_id", out.row_ids)) out.row_ids.clear();
+    if (table.GetColumnByName("row_id") &&
+        (!ReadPredictionIntegers(table, "row_id", out.row_ids) ||
+         std::any_of(out.row_ids.begin(), out.row_ids.end(), [](int64_t id) { return id < 0; })))
+        out.row_ids.clear();
     const std::string loss = MetadataValue(table, kTestPredictionsLossKey);
     if (!loss.empty()) out.test_loss = std::strtof(loss.c_str(), nullptr);
     const std::string seconds = MetadataValue(table, kTestPredictionsSecondsKey);

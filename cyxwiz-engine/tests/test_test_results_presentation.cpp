@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -198,6 +199,16 @@ void CheckRegressionRows() {
     Check(v.largest_errors == std::vector<int>({1, 0, 2}), "largest mean |error| first, ties in test order");
     Check(!v.facts.empty() && v.facts.back().first == "Bias" && v.facts.back().second == "+0.5000 (predicts high)",
           "bias: " + (v.facts.empty() ? std::string() : v.facts.back().second));
+    const float missing = std::numeric_limits<float>::quiet_NaN();
+    m.regression_predictions = {missing, missing, 4, 4, missing, 8};
+    const View partial = BuildView(m, nullptr);
+    Check(partial.largest_errors == std::vector<int>({2, 1, 0}), "rank available targets and keep unmeasured rows last");
+    Check(!partial.facts.empty() && partial.facts.back().second == "+3.0000 (predicts high)",
+          "bias uses the three measured targets");
+    m.regression_predictions.assign(6, missing);
+    const View empty = BuildView(m, nullptr);
+    Check(empty.largest_errors == std::vector<int>({0, 1, 2}) &&
+              (empty.facts.empty() || empty.facts.back().first != "Bias"), "no bias without measurements");
     m.regression_truth.clear();
     m.regression_predictions.clear();
     Check(BuildView(m, nullptr).largest_errors.empty(), "no kept rows: no largest errors");
@@ -580,7 +591,7 @@ void CheckExports() {
     // With the rows of the tested table (TOFIX157): each prediction names its
     // dataset row (1-based); a regression writes its rows.
     TestingMetrics rows = SentimentRun(true);
-    rows.row_ids = {106, 319, 410, 6};
+    rows.row_ids = {106, (std::numeric_limits<int64_t>::max)(), 410, 6};
     rows.source_dataset = "blobs";
     Check(WriteTestResultsCsv(rows, (dir / "rows.csv").string(), &error), "csv with rows: " + error);
     std::stringstream rows_csv;
@@ -589,13 +600,16 @@ void CheckExports() {
         rows_csv << in.rdbuf();
     }
     Check(Contains(rows_csv.str(), "Tested table,blobs") && Contains(rows_csv.str(), "Index,Dataset row,Predicted") &&
-              Contains(rows_csv.str(), "0,107,Normal,Anxiety,no,0.93"),
+              Contains(rows_csv.str(), "0,107,Normal,Anxiety,no,0.93") &&
+              Contains(rows_csv.str(), "1,9223372036854775808,"),
           "csv predictions carry the dataset row");
     Check(WriteTestResultsJson(rows, (dir / "rows.json").string(), &error), "json with rows: " + error);
     {
         std::ifstream in(dir / "rows.json");
         const auto rj = nlohmann::json::parse(in);
-        Check(rj["tested_table"] == "blobs" && rj["predictions"][3]["dataset_row"] == 7, "json predictions carry the dataset row");
+        Check(rj["tested_table"] == "blobs" && rj["predictions"][3]["dataset_row"] == 7 &&
+                  rj["predictions"][1]["dataset_row"] == 9223372036854775808ULL,
+              "json predictions carry the dataset row without signed overflow");
     }
     TestingMetrics regression;
     regression.is_complete = true;

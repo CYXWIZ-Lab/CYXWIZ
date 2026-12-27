@@ -45,6 +45,10 @@ struct TestPredictionsSource {
     uint64_t model_serial = 0;  // written when not 0
 };
 
+// Read a complete column of integer IDs without rounding through double.
+// Discard the output on failure (missing, fractional or out of range).
+bool ReadPredictionIntegers(const arrow::Table& table, const std::string& name, std::vector<int64_t>& out);
+
 // The model serial a table was made by; 0 when it does not say.
 uint64_t TestPredictionsModelSerial(const arrow::Table& table);
 
