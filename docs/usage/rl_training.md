@@ -486,7 +486,9 @@ to save and says where it saved; a SAC, TD3 or DQN run's reports have its
 gradient steps, critic and actor loss, mean Q, entropy weight or exploration
 rate and replay buffer instead; an environment that names its reward terms
 adds a column per term, `reward_<name>`) and **Clear all...**, which asks first: the
-run's Play and Save buttons go with it, so save the policy before.
+run's Play and Save buttons go with it, so save the policy before. While a run
+compares its best policy with its last one, **Clear all...** is greyed out:
+skip the comparison, or wait for its end, first.
 
 **Stop** saves a checkpoint where the run stops, so that **Train > Resume a
 run...** can go on with it later (not when **Keep resume checkpoints** is 0 on
@@ -673,7 +675,9 @@ kept: *Saved 2 minutes ago, at update 136. Best so far: 4812.0 at update
 
 - **Save now** writes a checkpoint at the next update (a SAC, TD3 or DQN run:
   at its next report), whatever the interval. The link reads *Saves at the
-  next update*, then *Saving...* while the checkpoint is written.
+  next update*, then *Saving...* while the checkpoint is written. A paused
+  run writes nothing: its next update comes once you resume it, and the link
+  says so.
 - **Best so far** is the update whose mean return over the last 100 episodes
   is the highest of the run. The run keeps that policy beside its last one.
 - When a checkpoint cannot be written, as on a full disk, the line says so in
@@ -707,6 +711,11 @@ Choose the other row to take that policy instead. **Play policy**, **Save
 policy...** and **Evaluate** use the chosen one, a playback that is open
 starts again with it, and the run's folder remembers the choice.
 
+When you load another policy afterwards (**Load policy...**, or **Play its
+policy** of a run that was cut off), that policy is the one in use. The card
+says so and marks neither row; choose **Best** or **Last** to use this run's
+policy again.
+
 A run that was stopped or that failed, and a run whose **Compare best and
 last** is off, keeps its last policy without a comparison. The card then gives
 the two mean returns from training, where the best one is the luckiest of
@@ -721,7 +730,7 @@ learner, environment and copies, when it was saved and where it was.
 
 | Button | What it does |
 |---|---|
-| **Resume** | Goes on with the run from its last checkpoint, after Train's own checks. |
+| **Resume** | Goes on with the run from its last checkpoint, after Train's own checks. Greyed out, with the reason, while another training, a test or a search runs. |
 | **Play its policy** | Loads the policy that checkpoint holds and plays it. |
 | **Other runs...** | Opens **Resume a run** with every run the folder holds. |
 | **Not now** | Hides the card until the graph is opened again. The run stays on disk. |

@@ -49,6 +49,7 @@ RunFacts Training() {
     f.learner = "PPO";
     f.training = true;
     f.save_minutes = 5;
+    f.total_steps = 1024000;
     f.saved.on = true;
     f.saved.run_folder = "runs/ppo-1";
     f.saved.folder = "runs/ppo-1/steps-0000557056";
@@ -172,6 +173,24 @@ void CheckKeptLine() {
         Same(BuildKeptLine(f).save_now_tooltip, "A checkpoint is written at the next report.");
         Same(BuildKeptLine(f).save_now_label, "Saves at the next report");
     }
+    {
+        // A paused run writes nothing until it is resumed: the words say when
+        RunFacts f = Training();
+        f.saved.asked = true;
+        f.paused = true;
+        line = BuildKeptLine(f);
+        Same(line.save_now_label, "Saves once the run is resumed");
+        Same(line.save_now_tooltip, "The run is paused: a checkpoint is written at the next update once it is resumed.");
+        f.saved.asked = false;
+        line = BuildKeptLine(f);
+        Check(line.save_now && line.save_now_enabled, "Save now is offered on a paused run");
+        Same(line.save_now_label, "Save now");
+        Same(line.save_now_tooltip, "Writes a checkpoint at the next update, whatever the interval. The run is paused: "
+                                    "that is once it is resumed.");
+        f.by_steps = true;
+        Check(Has(BuildKeptLine(f).save_now_tooltip, "at the next report, whatever the interval. The run is paused"),
+              "a SAC, TD3 or DQN run names its report: " + BuildKeptLine(f).save_now_tooltip);
+    }
     // ---- Before the first checkpoint
     {
         RunFacts f = Training();
@@ -278,6 +297,15 @@ void CheckKeptLine() {
         f.policies.two = true;  // the choice between the two says where the best one is
         Check(BuildKeptLine(f).best.empty(), "with two policies the choice says where the best is");
     }
+    // ---- Clear all... while the two policies are compared would take the Skip button and the choice with it
+    {
+        Check(BuildKeptLine(Training()).clear_blocked.empty(), "while it trains the header says why Clear all... waits");
+        RunFacts f = Compared(-575.0);
+        Check(BuildKeptLine(f).clear_blocked.empty(), "after the comparison Clear all... is offered");
+        f.compared.state = State::Playing;
+        Same(BuildKeptLine(f).clear_blocked,
+             "The run's two policies are being compared: skip the comparison, or wait for its end, first.");
+    }
 }
 
 void CheckComparison() {
@@ -343,8 +371,12 @@ void CheckChoice() {
         Same(best.value, "4790.0");
         Same(best.value_label, "mean return");
         Same(last.name, "Last");
-        Same(last.where, "update 250, 1,024,000 steps");
+        Same(last.where, "update 250, all 1,024,000 steps");  // the run trained every step of its Total steps
         Same(last.value, "4215.0");
+        Same(best.tooltip, "The run's policy where its mean return over 100 training episodes was highest. Choose it "
+                           "for Play policy, Save policy... and Evaluate.");
+        Same(last.tooltip, "The run's policy at its end. Choose it for Play policy, Save policy... and Evaluate.");
+        Check(choice.note_tone == Tone::Faint, "the note is plain help");
         // One bar for both: from 3,000, the lowest either made, to 5,000
         Check(best.has_range && Near(best.from, 0.8) && Near(best.to, 0.95) && Near(best.mark, 0.9) && last.has_range &&
                   Near(last.from, 0.45) && Near(last.to, 0.75) && Near(last.mark, 0.6),
@@ -447,6 +479,31 @@ void CheckChoice() {
     choice = BuildChoice(f);
     if (choice.rows.size() == 2) Same(choice.rows[1].value, "\xE2\x80\x94");
 
+    // ---- A run that ended before its Total steps (a Stop, a return to stop at), or whose total is not known
+    f = Compared(-575.0);
+    f.total_steps = 2048000;
+    if (BuildChoice(f).rows.size() == 2) Same(BuildChoice(f).rows[1].where, "update 250, 1,024,000 steps");
+    f.total_steps = 0;
+    if (BuildChoice(f).rows.size() == 2) Same(BuildChoice(f).rows[1].where, "update 250, 1,024,000 steps");
+    f = Compared(-575.0);
+    f.by_steps = true;
+    if (BuildChoice(f).rows.size() == 2) {
+        Same(BuildChoice(f).rows[0].where, "536,576 steps");
+        Same(BuildChoice(f).rows[1].where, "all 1,024,000 steps");
+    }
+
+    // ---- A policy loaded since (File > Load policy..., a cut-off run's) is the one in use
+    f = Compared(-575.0);
+    f.other_policy = "walker.cyxmodel";
+    choice = BuildChoice(f);
+    Check(choice.shown && choice.rows.size() == 2 && !choice.rows[0].chosen && !choice.rows[1].chosen,
+          "with another policy in use neither row is the chosen one");
+    Same(choice.title, "The best policy is kept: it did better on the same 100 starts");
+    Same(choice.note, "Play policy, Save policy... and Evaluate now use walker.cyxmodel, which was loaded since. Choose "
+                      "Best or Last to use this run's policy again. The grey line holds the middle half of the "
+                      "episodes, the mark their median.");
+    Check(choice.note_tone == Tone::Caution, "and the note is a caution");
+
     // ---- Nothing to choose
     f = Compared(-575.0);
     f.policies.two = false;
@@ -469,6 +526,10 @@ void CheckCutOff() {
     Check(Has(card.resume_tooltip, "start new episodes") && !Has(card.play_tooltip, "untrained") &&
               !card.others_tooltip.empty() && Has(card.not_now_tooltip, "Resume a run"),
           "each action says what it does");
+    Same(card.resume, "Resume");
+    Same(card.play, "Play its policy");
+    Same(card.others, "Other runs...");
+    Same(card.not_now, "Not now");
 
     // The time is the computer's own
     Same(BuildCutOff({Listed()}, Always, now, TwoHoursAhead).line,
@@ -760,6 +821,12 @@ void CheckResumeRuns() {
     Check(list.rows.empty() && Has(list.empty_text, "No RL run in runs kept a checkpoint.") &&
               Has(list.empty_text, "Keep resume checkpoints at 0"),
           "an empty folder says how a run comes to have a checkpoint: " + list.empty_text);
+
+    // ---- A folder whose runs cannot be listed says so, with the reason
+    const ResumeRunList unlisted = UnlistedResumeRuns(folder, "Access is denied");
+    Check(unlisted.rows.empty() && unlisted.folder == folder, "a folder that cannot be listed has no row, and is named");
+    Same(unlisted.heading, list.heading);
+    Same(unlisted.empty_text, "The runs in this folder could not be listed: Access is denied.");
 }
 
 }  // namespace

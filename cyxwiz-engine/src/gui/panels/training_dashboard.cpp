@@ -563,11 +563,13 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
                                      : "Every update's figures: steps, returns, losses, entropy, KL, clip fraction, "
                                        "speed. Asks where to save.");
         ImGui::Separator();
-        const bool can_clear = !running && header.state != rd::State::NoRun;
+        const bool can_clear = !running && header.state != rd::State::NoRun && kept.clear_blocked.empty();
         ImGui::PushStyleColor(ImGuiCol_Text, can_clear ? t.error : t.text_dim);
         if (ImGui::MenuItem(ICON_FA_TRASH " Clear all...", nullptr, false, can_clear)) open_clear_all_ = true;
         ImGui::PopStyleColor();
-        ui::Tooltip(running ? "Stop the run first." : "Clears the figures and charts from the dashboard. Asks first.");
+        ui::Tooltip(running                       ? "Stop the run first."
+                    : !kept.clear_blocked.empty() ? kept.clear_blocked.c_str()
+                                                  : "Clears the figures and charts from the dashboard. Asks first.");
         ImGui::EndPopup();
     }
     if (open_clear_all_) {
@@ -636,17 +638,26 @@ void TrainingDashboardPanel::RenderKeptLine(const rl_keeping::KeptLine& line) {
     if (!line.Shown()) return;
     const ui::Tokens& t = ui::CurrentTokens();
     ui::FlowRow row;
-    const auto part = [&row](const ImVec4& colour, const std::string& text, const std::string& tooltip) {
+    // A part wider than the card takes more than one line. The part after it starts a line of its
+    // own: beside it, it would stand next to the paragraph's first line.
+    bool wrapped = false;
+    const auto next = [&row, &wrapped](float width) {
+        if (wrapped) row.first = true;
+        row.Next(width);
+        wrapped = false;
+    };
+    const auto part = [&](const ImVec4& colour, const std::string& text, const std::string& tooltip) {
         if (text.empty()) return;
-        row.Next(ImGui::CalcTextSize(text.c_str()).x);
+        next(ImGui::CalcTextSize(text.c_str()).x);
         Wrapped(colour, text);
+        wrapped = ImGui::GetItemRectSize().y > ImGui::GetTextLineHeight() * 1.5f;
         ui::Tooltip(tooltip.c_str());
     };
     part(t.text_dim, line.resumed, line.resumed_tooltip);
     part(KeepTone(line.saved_tone), line.saved, line.saved_tooltip);
     part(t.text_dim, line.best, {});
     if (line.save_now) {
-        row.Next(ImGui::CalcTextSize(line.save_now_label.c_str()).x);
+        next(ImGui::CalcTextSize(line.save_now_label.c_str()).x);
         if (!line.save_now_enabled) ImGui::TextColored(t.text_faint, "%s", line.save_now_label.c_str());
         else if (ui::InlineLink(line.save_now_label.c_str()) && controls_.save_now) controls_.save_now();
         ui::Tooltip(line.save_now_tooltip.c_str());
@@ -700,6 +711,7 @@ void TrainingDashboardPanel::RenderChoice(const rl_keeping::Choice& choice) {
         ui::FlowRow flow;
         flow.Next(name);
         if (ImGui::RadioButton(row.name.c_str(), row.chosen) && !row.chosen && controls_.keep) controls_.keep(row.best);
+        ui::Tooltip(row.tooltip.c_str());
         if (columns) ImGui::SameLine(left + name + gap);
         else flow.Next(ImGui::CalcTextSize(row.where.c_str()).x);
         ImGui::AlignTextToFramePadding();
@@ -717,7 +729,7 @@ void TrainingDashboardPanel::RenderChoice(const rl_keeping::Choice& choice) {
         ImGui::PopID();
     }
     Wrapped(KeepTone(choice.difference_tone), choice.difference);
-    Wrapped(t.text_dim, choice.note);
+    Wrapped(KeepTone(choice.note_tone), choice.note);
     ui::EndCard();
 }
 
@@ -737,22 +749,22 @@ void TrainingDashboardPanel::RenderCutOff() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(t.text, "%s", card.title.c_str());
     Wrapped(t.text, card.line);
-    const char* resume = ICON_FA_ROTATE_RIGHT " Resume";
-    const char* play = ICON_FA_PLAY " Play its policy";
-    const char* others = "Other runs...";
-    const char* not_now = "Not now";
+    const std::string resume = std::string(ICON_FA_ROTATE_RIGHT " ") + card.resume;
+    const std::string play = std::string(ICON_FA_PLAY " ") + card.play;
+    // Another training, a test or a search holds Train: Resume says which instead of doing nothing
+    const std::string busy = cut_off_.busy ? cut_off_.busy() : std::string();
     ui::FlowRow buttons;
-    buttons.Next(ui::ButtonWidth(resume, ui::ButtonSize::Small));
-    if (ui::PrimaryButton(resume, true, nullptr, ui::ButtonSize::Small)) after_frame_ = cut_off_.resume;
-    ui::Tooltip(card.resume_tooltip.c_str());
-    buttons.Next(ui::ButtonWidth(play, ui::ButtonSize::Small));
-    if (ui::SecondaryButton(play)) after_frame_ = cut_off_.play;
+    buttons.Next(ui::ButtonWidth(resume.c_str(), ui::ButtonSize::Small));
+    if (ui::PrimaryButton(resume.c_str(), busy.empty(), busy.c_str(), ui::ButtonSize::Small)) after_frame_ = cut_off_.resume;
+    if (busy.empty()) ui::Tooltip(card.resume_tooltip.c_str());
+    buttons.Next(ui::ButtonWidth(play.c_str(), ui::ButtonSize::Small));
+    if (ui::SecondaryButton(play.c_str())) after_frame_ = cut_off_.play;
     ui::Tooltip(card.play_tooltip.c_str());
-    buttons.Next(ui::ButtonWidth(others, ui::ButtonSize::Small));
-    if (ui::SecondaryButton(others)) after_frame_ = cut_off_.others;
+    buttons.Next(ui::ButtonWidth(card.others.c_str(), ui::ButtonSize::Small));
+    if (ui::SecondaryButton(card.others.c_str())) after_frame_ = cut_off_.others;
     ui::Tooltip(card.others_tooltip.c_str());
-    buttons.Next(ImGui::CalcTextSize(not_now).x + 4.0f);
-    if (ui::LinkButton(not_now)) after_frame_ = cut_off_.not_now;
+    buttons.Next(ImGui::CalcTextSize(card.not_now.c_str()).x + 4.0f);
+    if (ui::LinkButton(card.not_now.c_str())) after_frame_ = cut_off_.not_now;
     ui::Tooltip(card.not_now_tooltip.c_str());
     if (cut_off_.message) Wrapped(t.error, cut_off_.message());
     ui::EndCard();

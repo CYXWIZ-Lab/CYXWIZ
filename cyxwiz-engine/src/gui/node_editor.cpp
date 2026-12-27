@@ -4231,7 +4231,8 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     // What the run keeps of itself: its checkpoints, its best policy and its
     // last one. Asked every frame, also after the run.
     const int save_minutes = static_cast<int>(std::lround(c.keeping.save_every_seconds / 60.0));
-    controls.keeping = [run, learner, by_steps, save_minutes]() {
+    const int64_t total_steps = cyxwiz::RLTotalSteps(c);
+    controls.keeping = [this, run, learner, by_steps, save_minutes, total_steps]() {
         using Run = cyxwiz::rl::RLTrainingRun;
         namespace keeping = cyxwiz::rl_keeping;
         keeping::RunFacts f;
@@ -4241,6 +4242,7 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
         const bool comparing = active && run->Comparing();
         const Run::State state = run->GetState();
         f.training = active && !comparing;
+        f.paused = f.training && run->Paused();
         // While it compares its two policies the training has ended, by itself
         f.end = comparing                      ? keeping::End::Finished
                 : active                       ? keeping::End::None
@@ -4248,11 +4250,14 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
                 : state == Run::State::Stopped ? keeping::End::Stopped
                                                : keeping::End::Finished;
         f.save_minutes = save_minutes;
+        f.total_steps = total_steps;
         f.saved = run->SavedSoFar();
         f.best = run->BestSoFar();
         f.resumed = run->Resumed();
         f.compared = run->Compared();
         f.policies = run->Policies();
+        // A policy loaded since (File > Load policy..., a cut-off run's) is the one in use, not this run's
+        f.other_policy = rl_policy_file_;
         f.now = std::time(nullptr);
         return f;
     };
@@ -4342,7 +4347,13 @@ cyxwiz::ResumeRunList NodeEditor::RLRunsToResume() {
         now.problem = "The graph on the canvas does not compile, so no run can go on with it";
         if (!compiled.error_message.empty()) now.problem += ": " + compiled.error_message;
     }
-    cyxwiz::ResumeRunList list = keeping::BuildResumeRunList(folder, cyxwiz::rl::ListCheckpointedRuns(folder), now);
+    cyxwiz::ResumeRunList list;
+    try {
+        list = keeping::BuildResumeRunList(folder, cyxwiz::rl::ListCheckpointedRuns(folder), now);
+    } catch (const std::exception& e) {  // the window says so; the Engine goes on
+        spdlog::error("Resume a run: the runs in {} could not be listed: {}", cyxwiz::PathText(folder), e.what());
+        list = keeping::UnlistedResumeRuns(folder, e.what());
+    }
     // "Open the run's graph" is offered for the runs that kept one
     for (auto& row : list.rows) {
         std::error_code ec;
@@ -4369,12 +4380,18 @@ void NodeEditor::RefreshRLCutOff(bool show) {
         return;
     }
     const std::string plan = cyxwiz::rl::RunPlanJson(*compiled.rl);
-    keeping::CutOff card = keeping::BuildCutOff(
-        cyxwiz::rl::ListCheckpointedRuns(RLRunsFolder()),
-        [&plan](const cyxwiz::rl::RunCheckpointInfo& run) {
-            return cyxwiz::rl::RunPlanDifferences(run.plan_json, plan).empty();
-        },
-        std::time(nullptr));
+    keeping::CutOff card;
+    try {
+        card = keeping::BuildCutOff(
+            cyxwiz::rl::ListCheckpointedRuns(RLRunsFolder()),
+            [&plan](const cyxwiz::rl::RunCheckpointInfo& run) {
+                return cyxwiz::rl::RunPlanDifferences(run.plan_json, plan).empty();
+            },
+            std::time(nullptr));
+    } catch (const std::exception& e) {  // opening a graph never ends the Engine over its runs folder
+        spdlog::error("RL: the graph's runs could not be listed: {}", e.what());
+        return;
+    }
     if (!card.shown || card.run_folder == rl_cut_off_dismissed_) return;
     *rl_cut_off_ = std::move(card);
     spdlog::info("RL: the last run of this graph did not end ({}); the dashboard offers to resume it",
@@ -4439,6 +4456,10 @@ void NodeEditor::EnsureRLDashboard() {
     cyxwiz::TrainingDashboardPanel::CutOffHost cut_off;
     cut_off.card = [this]() -> const cyxwiz::rl_keeping::CutOff& { return *rl_cut_off_; };
     cut_off.message = [this]() -> const std::string& { return rl_cut_off_message_; };
+    cut_off.busy = [this]() {
+        if (std::string why = RLTrainingBusyReason(); !why.empty()) return why;
+        return training_blocker_callback_ ? training_blocker_callback_() : std::string();
+    };
     cut_off.resume = [this] {
         if (!rl_cut_off_->shown) return;
         const std::filesystem::path run_folder = rl_cut_off_->run_folder;
@@ -4561,22 +4582,43 @@ void NodeEditor::PollRLTraining() {
     const auto follow_record = [&]() {
         rl_dashboard_->SetRunComputeRecord(cyxwiz::ComputePathRecordLine(rl_run_->ComputeRecord()));
     };
-    for (const auto& m : rl_run_->TakeUpdates()) {
-        rl_dashboard_->AddPpoUpdate(m);
-        training_flow_->TakeRLReport(true, m.mean_episode_return);  // each update learns
-        follow_path(m.compute_path, m.missing_provider);
+    // Every report goes to the charts. What follows the newest one (how the run computes, its record,
+    // the status words) is made once after the loop: the first poll of a run that goes on takes every
+    // report its checkpoint held.
+    const auto take = [&](const auto& reports, const auto& chart, const auto& status) {
+        if (reports.empty()) return;
+        const std::string* path = nullptr;  // of the newest report that names how the run computes
+        const std::string* missing_provider = nullptr;
+        for (const auto& m : reports) {
+            chart(m);
+            if (m.compute_path.empty()) continue;
+            path = &m.compute_path;
+            missing_provider = &m.missing_provider;
+        }
+        if (path) follow_path(*path, *missing_provider);
         follow_record();
-        rl_status_ = "PPO update " + std::to_string(m.update) + " \xC2\xB7 " +
-                     cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" + rl_device_suffix_;
-    }
-    for (const auto& m : rl_run_->TakeOffPolicyReports()) {
-        rl_dashboard_->AddOffPolicyReport(m);
-        training_flow_->TakeRLReport(m.updates > 0, m.mean_episode_return);  // learns from its first gradient step
-        follow_path(m.compute_path, m.missing_provider);
-        follow_record();
-        rl_status_ = learner + " " + cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" +
-                     rl_device_suffix_;
-    }
+        rl_status_ = status(reports.back());
+    };
+    take(
+        rl_run_->TakeUpdates(),
+        [&](const auto& m) {
+            rl_dashboard_->AddPpoUpdate(m);
+            training_flow_->TakeRLReport(true, m.mean_episode_return);  // each update learns
+        },
+        [&](const auto& m) {
+            return "PPO update " + std::to_string(m.update) + " \xC2\xB7 " +
+                   cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" + rl_device_suffix_;
+        });
+    take(
+        rl_run_->TakeOffPolicyReports(),
+        [&](const auto& m) {
+            rl_dashboard_->AddOffPolicyReport(m);
+            training_flow_->TakeRLReport(m.updates > 0, m.mean_episode_return);  // learns from its first gradient step
+        },
+        [&](const auto& m) {
+            return learner + " " + cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" +
+                   rl_device_suffix_;
+        });
     // The training's end, while the run still plays its best policy against its last one
     const bool active = rl_run_->Active();
     const bool comparing = active && rl_run_->Comparing();

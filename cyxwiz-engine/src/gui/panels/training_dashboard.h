@@ -141,6 +141,9 @@ public:
     struct CutOffHost {
         std::function<const rl_keeping::CutOff&()> card;
         std::function<const std::string&()> message;
+        // Why Resume cannot start a run now (another training, a test, a search), as a sentence; empty
+        // when it can. Asked every frame the card is drawn: Resume is greyed out and says it.
+        std::function<std::string()> busy;
         std::function<void()> resume, play, others, not_now;
     };
     void SetCutOffHost(CutOffHost host) { cut_off_ = std::move(host); }

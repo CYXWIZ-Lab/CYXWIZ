@@ -65,6 +65,13 @@ struct ResumeRunList {
 // than one, Keep resume checkpoints above 1, has a row for each).
 ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const ResumeRunRequest& now);
 
+// The link under the chosen row, when the graph on the canvas is what stands
+// in the way and the run kept its own graph (ResumeRunRow::graph_file)
+inline constexpr const char* kOpenRunGraph = "Open the run's graph";
+inline constexpr const char* kOpenRunGraphHelp =
+    "Opens the graph this run was trained with on the canvas, as a copy: Save asks for a name. A graph with unsaved "
+    "changes asks first. Then Resume a run... can go on with this run.";
+
 // Why Resume (the button, or a double-click on a row) cannot continue
 // `chosen` now; empty when it can. `busy`: why no run may start now (a
 // training or a PPO run is running), empty when none is.

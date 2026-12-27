@@ -179,12 +179,23 @@ KeptLine BuildKeptLine(const RunFacts& f) {
     line.save_now_enabled = line.save_now && !f.saved.saving && !f.saved.asked;
     if (line.save_now) {
         const std::string next = std::string("the next ") + (f.by_steps ? "report" : "update");
-        line.save_now_label = f.saved.asked ? "Saves at " + next : f.saved.saving ? std::string("Saving...") : std::string("Save now");
-        line.save_now_tooltip = f.saved.asked    ? "A checkpoint is written at " + next + "."
-                                : f.saved.saving ? std::string("A checkpoint is being written.")
-                                                 : "Writes a checkpoint at " + next +
-                                                       ", whatever the interval. The training is not held up.";
+        // A paused run writes nothing: that update or report comes once it is resumed
+        if (f.saved.asked) {
+            line.save_now_label = f.paused ? std::string("Saves once the run is resumed") : "Saves at " + next;
+            line.save_now_tooltip = f.paused ? "The run is paused: a checkpoint is written at " + next + " once it is resumed."
+                                             : "A checkpoint is written at " + next + ".";
+        } else if (f.saved.saving) {
+            line.save_now_label = "Saving...";
+            line.save_now_tooltip = "A checkpoint is being written.";
+        } else {
+            line.save_now_label = "Save now";
+            line.save_now_tooltip = "Writes a checkpoint at " + next + ", whatever the interval. " +
+                                    (f.paused ? "The run is paused: that is once it is resumed." : "The training is not held up.");
+        }
     }
+    // Clear all... would take the comparison's card, its Skip and the choice after it
+    if (f.compared.state == rl::RLTrainingRun::BestOrLast::State::Playing)
+        line.clear_blocked = "The run's two policies are being compared: skip the comparison, or wait for its end, first.";
     return line;
 }
 
@@ -241,8 +252,15 @@ Choice BuildChoice(const RunFacts& f) {
         c.best = best;
         c.name = best ? "Best" : "Last";
         const rl::RLTrainingRun::Best& at = best ? f.policies.best : f.policies.last;
-        c.where = (f.by_steps ? std::string() : "update " + Thousands(at.update) + ", ") + Count(at.steps, "step", "steps");
-        c.chosen = best == keeps_best;
+        // The last policy of a run that trained every step of its Total steps says so
+        const bool all = !best && f.total_steps > 0 && at.steps >= f.total_steps;
+        c.where = (f.by_steps ? std::string() : "update " + Thousands(at.update) + ", ") + (all ? "all " : "") +
+                  Count(at.steps, "step", "steps");
+        c.tooltip = std::string(best ? "The run's policy where its mean return over 100 training episodes was highest."
+                                     : "The run's policy at its end.") +
+                    " Choose it for Play policy, Save policy... and Evaluate.";
+        // A policy loaded since is the one in use: neither row is, and choosing one takes this run's again
+        c.chosen = best == keeps_best && f.other_policy.empty();
         if (!played) {
             c.value = Return(at.mean_return);
             c.value_label = "mean return in training";
@@ -284,7 +302,13 @@ Choice BuildChoice(const RunFacts& f) {
                                                     : "Compare best and last is off on the " + f.learner + " node: ") +
                             in_training;
     }
-    choice.note = "Play policy, Save policy... and Evaluate use the chosen one.";
+    if (f.other_policy.empty()) {
+        choice.note = "Play policy, Save policy... and Evaluate use the chosen one.";
+    } else {
+        choice.note = "Play policy, Save policy... and Evaluate now use " + f.other_policy +
+                      ", which was loaded since. Choose Best or Last to use this run's policy again.";
+        choice.note_tone = Tone::Caution;
+    }
     if (played) choice.note += " The grey line holds the middle half of the episodes, the mark their median.";
     return choice;
 }
@@ -303,6 +327,10 @@ CutOff BuildCutOff(const std::vector<rl::RunCheckpointInfo>& runs,
     card.policy = rl::RunCheckpointPolicyFile(run.folder);
     card.pill = "Cut off";
     card.title = "The last run of this graph did not end";
+    card.resume = "Resume";
+    card.play = "Play its policy";
+    card.others = "Other runs...";
+    card.not_now = "Not now";
 
     card.line = run.learner + " on " + run.environment;
     if (run.copies > 0) card.line += kTimes + std::to_string(run.copies);
@@ -450,6 +478,12 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const std:
         add("CyxWiz", run.engine_version);
         list.rows.push_back(std::move(row));
     }
+    return list;
+}
+
+ResumeRunList UnlistedResumeRuns(const std::filesystem::path& folder, const std::string& why) {
+    ResumeRunList list = BuildResumeRunList(folder, {}, GraphNow{});  // the folder and the heading
+    list.empty_text = "The runs in this folder could not be listed: " + WithStop(why);
     return list;
 }
 

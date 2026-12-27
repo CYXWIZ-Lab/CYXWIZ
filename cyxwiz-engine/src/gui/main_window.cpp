@@ -1371,6 +1371,11 @@ MainWindow::MainWindow()
         StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
     });
     node_editor_->SetOpenResumeRunsCallback([this]() { OpenResumeRunDialog(); });
+    // ... and why its Resume would not start now: Train's own reasons, as the card's button says them
+    node_editor_->SetTrainingBlockerCallback([this]() {
+        const std::string why = LaunchBlocker();
+        return why.empty() ? why : why + ".";
+    });
     node_editor_->SetTrainCallback([this](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
         pending_resume_from_.clear();  // Train starts a new run
         this->StartTrainingFromGraph(nodes, links);

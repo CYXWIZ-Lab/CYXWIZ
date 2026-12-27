@@ -1787,6 +1787,7 @@ private:
     void TakeRLRunPolicy(bool play);
     std::function<void(const std::filesystem::path&)> resume_rl_run_callback_;
     std::function<void()> open_resume_runs_callback_;
+    std::function<std::string()> training_blocker_callback_;
     // The trained policy (TOFIX195 S5): of the last run, or loaded from a
     // .cyxmodel (rl_policy_file_: its file name; empty for the run's)
     std::shared_ptr<cyxwiz::rl::TrainedPolicy> rl_policy_;
@@ -1866,6 +1867,11 @@ public:
         resume_rl_run_callback_ = std::move(callback);
     }
     void SetOpenResumeRunsCallback(std::function<void()> callback) { open_resume_runs_callback_ = std::move(callback); }
+    // Why that window would not start a training now (another runs, a test, a search), as a sentence;
+    // empty when it would. The card's Resume says it.
+    void SetTrainingBlockerCallback(std::function<std::string()> callback) {
+        training_blocker_callback_ = std::move(callback);
+    }
     // Train > RL Training Dashboard: shows the dashboard (with no run it says how to start one)
     void ShowRLDashboard();
     // Its Task rules tab, for this Environment node

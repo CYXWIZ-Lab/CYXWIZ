@@ -38,13 +38,18 @@ struct RunFacts {
     std::string learner = "PPO";
     bool by_steps = false;  // SAC, TD3, DQN: a place in the run is named by its steps
     bool training = false;  // it trains now (false while it compares, and after)
+    bool paused = false;    // ... and is paused: no checkpoint is written until it is resumed
     End end = End::None;
     int save_minutes = 0;   // the node's Save every; 0: only at Stop and at the end
+    int64_t total_steps = 0;  // the node's Total steps; 0: not known
     rl::RLTrainingRun::Saved saved;
     rl::RLTrainingRun::Best best;
     rl::RLTrainingRun::ResumedFrom resumed;
     rl::RLTrainingRun::BestOrLast compared;
     rl::RLTrainingRun::TwoPolicies policies;
+    // The policy Play policy, Save policy... and Evaluate use is not this run's: the file it was
+    // loaded from since. Empty: it is this run's.
+    std::string other_policy;
     std::time_t now = 0;    // UTC
 };
 
@@ -62,6 +67,9 @@ struct KeptLine {
     bool save_now_enabled = false;
     std::string save_now_label;  // "Save now"; once asked "Saves at the next update", then "Saving..."
     std::string save_now_tooltip;
+    // Why Clear all... is not offered though the training has ended (its two policies are being
+    // compared: the card with Skip and the choice after it would go too); empty when it is
+    std::string clear_blocked;
     bool Shown() const { return !resumed.empty() || !saved.empty() || !best.empty(); }
 };
 KeptLine BuildKeptLine(const RunFacts& facts);
@@ -83,7 +91,8 @@ Comparison BuildComparison(const RunFacts& facts);
 struct Candidate {
     bool best = false;        // the row's policy: the best one (else the last one)
     std::string name;         // "Best", "Last"
-    std::string where;        // "update 131, 536,576 steps"
+    std::string where;        // "update 131, 536,576 steps"; the last one of a run that trained them all: "update 250, all 1,024,000 steps"
+    std::string tooltip;      // which policy the row is, and what choosing it does
     std::string value;        // "4790.0"
     std::string value_label;  // "mean return", or "mean return in training" when the two were not played
     // Played: where the middle half of its episodes lies and their median,
@@ -100,6 +109,7 @@ struct Choice {
     std::string difference;       // the two start by start, or why they were not played
     Tone difference_tone = Tone::Faint;
     std::string note;  // "Play policy, Save policy... and Evaluate use the chosen one. ..."
+    Tone note_tone = Tone::Faint;  // a caution when a policy loaded since is the one in use
 };
 Choice BuildChoice(const RunFacts& facts);
 
@@ -114,6 +124,7 @@ struct CutOff {
     std::string pill;   // "Cut off"
     std::string title;  // "The last run of this graph did not end"
     std::string line;   // "PPO on HalfCheetah × 16, saved today at 14:32: update 136 of 250, 557,056 steps, mean return 4540.0."
+    std::string resume, play, others, not_now;  // the buttons: "Resume", "Play its policy", "Other runs...", "Not now"
     std::string resume_tooltip, play_tooltip, others_tooltip, not_now_tooltip;
 };
 // `runs`: the graph's runs folder as listed (rl::ListCheckpointedRuns: the
@@ -141,6 +152,10 @@ struct GraphNow {
 // it, and whether that is exact. A row's `path` is the run's folder.
 ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const std::vector<rl::RunCheckpointInfo>& runs,
                                  const GraphNow& now, LocalTime local = SystemLocalTime);
+
+// The list of a folder whose runs could not be listed (`why`: the error): no
+// row, and the reason where an empty folder says how a run comes to have one
+ResumeRunList UnlistedResumeRuns(const std::filesystem::path& folder, const std::string& why);
 
 // "HalfCheetah PPO, 26 Dec 14:22": the environment, the learner and when the
 // run started (its id holds the time); the folder's name when it holds none
