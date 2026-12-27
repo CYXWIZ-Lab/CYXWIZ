@@ -144,6 +144,7 @@ struct Run {
     cyxwiz::TrainingMetrics metrics;
     std::vector<float> batch_accuracies, epoch_accuracies;  // what the callbacks were given
     std::vector<float> epoch_val_losses;
+    std::vector<float> epoch_seconds;
     cyxwiz::TrainingTraceSummary trace;
     std::string saved_under;  // the run its layer snapshots are saved under; empty without any
     std::shared_ptr<cyxwiz::IExecutableModel> model;
@@ -155,13 +156,11 @@ struct Run {
 };
 
 // The run through the recipe the Engine hands a paired set to, on the test's
-// device. `prepare` sees the run before it starts (its checkpoints, a resume).
-inline Run TrainPairs(const Entry& entry, cyxwiz::TrainingConfiguration config, const fs::path& folder,
-                      const std::function<void(cyxwiz::TrainingExecutor&)>& prepare = {}) {
+// device, with the seeds and the log interval `config` holds. `prepare` sees the
+// run before it starts (its checkpoints, a resume).
+inline Run TrainAsConfigured(const Entry& entry, cyxwiz::TrainingConfiguration config, const fs::path& folder,
+                             const std::function<void(cyxwiz::TrainingExecutor&)>& prepare = {}) {
     Run out;
-    config.model_seed = 7;
-    config.dataloader_seed = 7;
-    config.log_interval = 1;  // every batch
     config.checkpoint_dir = (folder / "checkpoints").string();
     cyxwiz::test::PinTrainingDevice();
     auto executor = cyxwiz::AudioTrainingRecipe(entry).make(config, config.batch_size, out.error);
@@ -170,7 +169,8 @@ inline Run TrainPairs(const Entry& entry, cyxwiz::TrainingConfiguration config, 
     executor->Train(
         config.epochs, config.batch_size,
         [&](int, int, int, float, float accuracy) { out.batch_accuracies.push_back(accuracy); },
-        [&](int, float, float train_accuracy, float val_loss, float val_accuracy, float) {
+        [&](int, float, float train_accuracy, float val_loss, float val_accuracy, float seconds) {
+            out.epoch_seconds.push_back(seconds);
             out.epoch_accuracies.push_back(train_accuracy);
             out.epoch_accuracies.push_back(val_accuracy);
             out.epoch_val_losses.push_back(val_loss);
@@ -182,6 +182,15 @@ inline Run TrainPairs(const Entry& entry, cyxwiz::TrainingConfiguration config, 
     out.model = std::shared_ptr<cyxwiz::IExecutableModel>(executor->ReleaseModel());
     if (out.model) out.weights = WeightsOf(*out.model);
     return out;
+}
+
+// The same from fixed seeds, every batch logged.
+inline Run TrainPairs(const Entry& entry, cyxwiz::TrainingConfiguration config, const fs::path& folder,
+                      const std::function<void(cyxwiz::TrainingExecutor&)>& prepare = {}) {
+    config.model_seed = 7;
+    config.dataloader_seed = 7;
+    config.log_interval = 1;
+    return TrainAsConfigured(entry, std::move(config), folder, prepare);
 }
 
 // The batcher a run of `config` reads, its text steps fitted, or those `config`

@@ -19,6 +19,7 @@
 
 #include "held_out_mels.h"
 #include "oracle/training_oracle_test.h"
+#include "paired_recordings_test_util.h"
 
 #include "../src/core/audio_input_presentation.h"
 #include "../src/core/audio_manifest.h"
@@ -74,39 +75,6 @@ std::optional<Request> Read(int argc, char** argv) {
     return request;
 }
 
-// The recordings the graph's Data Input names, loaded and registered as Apply
-// does (AudioLoader).
-cyxwiz::DataRegistry::AudioDatasetEntry LoadRecordings(gui::MLNode& node) {
-    auto& p = node.parameters;
-    p["data_loaded"] = p["configured"] = "true";
-    const auto text = [&p](const char* key) {
-        const auto it = p.find(key);
-        return it == p.end() ? std::string() : it->second;
-    };
-    const auto settings = cyxwiz::audio_input_view::ReadPairedSpeechSettings(p);
-    cyxwiz::DataRegistry::AudioDatasetEntry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = cyxwiz::PathFromText(text("file_path"));
-    entry.folder_path = entry.csv_path.parent_path();
-    entry.filename_col = settings.audio_column;
-    entry.text_col = settings.text_column;
-    entry.speaker_col = settings.speaker_column;
-    entry.group_col = settings.group_column;
-    entry.durations_col = settings.durations_column;
-    entry.durations_mode = settings.durations;
-    entry.durations_count = settings.durations_count;
-    entry.lowercase = settings.lowercase;
-    entry.delimiter = settings.delimiter;
-    entry.has_header = settings.has_header;
-    entry.quote = settings.quote;
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    if (!text("sample_rate").empty()) entry.target_sr = std::stoi(text("sample_rate"));
-    cyxwiz::LoadAudioManifest(entry);
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset(text("dataset_name"), entry);
-    return entry;
-}
-
 // Which of the graph's losses reads the Mel it makes: the one on the audio that
 // does not only train an aligner; of several, the one Mel to Audio hears.
 size_t MelLoss(const cyxwiz::TrainingConfiguration& config) {
@@ -150,7 +118,7 @@ void Run(const Request& request) {
     std::optional<cyxwiz::DataRegistry::AudioDatasetEntry> entry;
     for (auto& node : graph.nodes)
         if (node.type == gui::NodeType::DataInput && cyxwiz::audio_input_view::IsPairedSpeech(node.parameters))
-            entry = LoadRecordings(node);
+            entry = cyxwiz::test::LoadPairedRecordings(node);
     if (!entry) throw std::runtime_error("the run's graph has no paired speech Data Input");
 
     auto config = cyxwiz::GraphCompiler{}.Compile(graph.nodes, graph.links, false);
