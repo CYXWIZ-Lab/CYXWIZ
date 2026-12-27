@@ -6,6 +6,7 @@
 #include <cyxwiz/sequential.h>
 
 #include <map>
+#include <set>
 
 namespace cyxwiz {
 
@@ -87,19 +88,29 @@ bool StartFromWeightsFile(const std::filesystem::path& path, IExecutableModel& m
                           std::string& error) {
     report = weight_match::Report{};
     weight_file::WeightFile file;
-    if (!weight_file::Read(path, file, error)) return false;
-    report = weight_match::Match(file, WeightSlots(model, provenance));
+    if (!weight_file::Read(path, file, error, false)) return false;
+    const auto slots = WeightSlots(model, provenance);
+    report = weight_match::Match(file, slots);
     if (report.loaded == 0) {
         error = "no layer of this graph matches the file. A layer takes the entries named after its node "
                 "(node conv1 takes conv1.weight); the file's first entry is " +
                 (file.entries.empty() ? std::string("missing") : file.entries.front().name);
         return false;
     }
-    std::map<std::string, Tensor> parameters;
-    for (const auto& tensor : report.tensors) {
-        parameters.emplace(tensor.key, Tensor(tensor.shape, tensor.values.data(), DataType::Float32));
+    // The report above says who takes what. The values follow a layer at a time, so only one layer's are held
+    // beside the model.
+    auto row = report.layers.begin();
+    for (const auto& slot : slots) {
+        if (slot.parameters.empty()) continue;  // the report has no row for it
+        const weight_match::LayerRow& taken = *row++;
+        if (!taken.loaded) continue;
+        const std::set<std::string> names(taken.entry_names.begin(), taken.entry_names.end());
+        if (!weight_file::Read(path, file, error, [&](const std::string& name) { return names.count(name) > 0; })) return false;
+        std::map<std::string, Tensor> parameters;
+        for (const auto& tensor : weight_match::Match(file, {slot}).tensors)
+            parameters.emplace(tensor.key, Tensor(tensor.shape, tensor.values.data(), DataType::Float32));
+        model.SetParameters(parameters);
     }
-    model.SetParameters(parameters);
     return true;
 }
 

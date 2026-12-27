@@ -97,7 +97,7 @@ std::string ChatFormat(const std::string& graph) {
            std::string(chat.system_prompt.empty() ? "" : ", with its own system prompt");
 }
 
-void Look(PublishedModel& model, uint64_t largest_package) {
+void Look(PublishedModel& model, uint64_t most_parameters) {
     Device::ActivateProcessDeviceOnThisThread();
     const fs::path folder = model.weights.parent_path();
     std::string error;
@@ -161,10 +161,10 @@ void Look(PublishedModel& model, uint64_t largest_package) {
         model.longest_context = Number(loader, "max_sequence_length");
     model.facts.emplace_back("Chat format", ChatFormat(graph));
     const bool tokenizer = add_files();
-    if (model.PackageBytes() > largest_package) {
+    if (model.parameters > most_parameters) {
         model.problem = "This model is too large for a package.";
-        model.remedy = "Its weights take " + FormatCompiledBytes(model.PackageBytes()) + ", and a .cyxmodel holds at most " +
-                       FormatCompiledBytes(largest_package) + ".";
+        model.remedy = "It has " + Count(model.parameters) + " parameters, and a .cyxmodel holds at most " +
+                       Count(most_parameters) + ".";
         return;
     }
     if (!tokenizer) {
@@ -223,7 +223,7 @@ std::string NextWord(IExecutableModel& model, const Tokenizer& tokenizer) {
 
 }  // namespace
 
-PublishedModel LookAtPublishedModel(const fs::path& weights, uint64_t largest_package) {
+PublishedModel LookAtPublishedModel(const fs::path& weights, uint64_t most_parameters) {
     PublishedModel model;
     model.weights = weights;
     std::error_code ec;
@@ -239,7 +239,7 @@ PublishedModel LookAtPublishedModel(const fs::path& weights, uint64_t largest_pa
     }
     model.found = true;
     try {
-        Look(model, largest_package);
+        Look(model, most_parameters);
     } catch (const std::exception& reason) {
         model.problem = "This model cannot be imported.";
         model.remedy = reason.what();

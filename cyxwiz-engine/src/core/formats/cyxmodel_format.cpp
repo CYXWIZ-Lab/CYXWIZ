@@ -466,6 +466,27 @@ bool CyxModelFormat::Create(
     const ExportOptions& options,
     const std::map<std::string, TensorDType>* weight_dtypes
 ) {
+    CyxModelWeights each;
+    for (const auto& [name, data] : weights) {
+        CyxModelWeight weight;
+        if (const auto it = weight_shapes.find(name); it != weight_shapes.end()) weight.shape = it->second;
+        if (weight_dtypes) weight.dtype = weight_dtypes->at(name);
+        weight.bytes = [&bytes = data] { return bytes; };
+        each.emplace(name, std::move(weight));
+    }
+    return Create(output_path, manifest, graph_json, config, history, each, optimizer_state, options);
+}
+
+bool CyxModelFormat::Create(
+    const std::string& output_path,
+    const ModelManifest& manifest,
+    const std::string& graph_json,
+    const TrainingConfig& config,
+    const TrainingHistory* history,
+    const CyxModelWeights& weights,
+    const std::map<std::string, std::vector<uint8_t>>* optimizer_state,
+    const ExportOptions& options
+) {
     std::map<std::string, std::vector<uint8_t>> files;
 
     // Create manifest.json
@@ -500,28 +521,22 @@ bool CyxModelFormat::Create(
     // model's do. One rule for the whole package, not for each tensor: the
     // zero biases of a trained model fit too, and its package has to stay one
     // that older versions and Server Nodes read.
-    const auto type_of = [&](const std::string& name) {
-        return weight_dtypes ? weight_dtypes->at(name) : TensorDType::Float32;
-    };
     std::optional<TensorDType> halves;
     for (const TensorDType to : {TensorDType::BFloat16, TensorDType::Float16})
         if (!halves && !weights.empty() && std::all_of(weights.begin(), weights.end(), [&](const auto& weight) {
-                return type_of(weight.first) != TensorDType::Float32 || half_precision::Fits(weight.second, to);
+                return weight.second.dtype != TensorDType::Float32 || half_precision::Fits(weight.second.bytes(), to);
             }))
             halves = to;
 
-    for (const auto& [name, data] : weights) {
+    CyxModelEntries entries;
+    for (const auto& [name, weight] : weights) {
         auto& meta = weights_manifest.tensors.emplace_back();
         meta.name = name;
-        if (auto it = weight_shapes.find(name); it != weight_shapes.end()) {
-            meta.shape = it->second;
-        }
-        meta.dtype = type_of(name);
+        meta.shape = weight.shape;
+        meta.dtype = weight.dtype;
         const bool narrow = halves && meta.dtype == TensorDType::Float32;
         if (narrow) meta.dtype = *halves;
-        auto serialized =
-            SerializeTensorWithHeader(narrow ? *half_precision::Narrow(data, *halves) : data, meta.shape, meta.dtype);
-        meta.size_bytes = serialized.size();
+        meta.size_bytes = TensorPayloadBytes(meta.shape, meta.dtype) + 2 * sizeof(uint32_t) + meta.shape.size() * sizeof(int64_t);
         total_bytes += meta.size_bytes;
 
         // Generate filename (replace . and / with _)
@@ -531,7 +546,11 @@ bool CyxModelFormat::Create(
         }
         filename = "weights/" + filename + ".bin";
 
-        if (!files.try_emplace(filename, std::move(serialized)).second) {
+        const auto bytes = [this, &weight = weight, narrow, dtype = meta.dtype] {
+            const auto data = weight.bytes();
+            return SerializeTensorWithHeader(narrow ? half_precision::Narrow(data, dtype).value() : data, weight.shape, dtype);
+        };
+        if (!entries.try_emplace(filename, CyxModelEntry{meta.size_bytes, bytes}).second) {
             last_error_ = "Colliding tensor filename: " + filename;
             return false;
         }
@@ -700,10 +719,22 @@ bool CyxModelFormat::Create(
         files["rl/policy.json"] = std::vector<uint8_t>(options.rl_policy_json.begin(), options.rl_policy_json.end());
     }
 
-    return CreateArchive(output_path, files, options.compress);
+    for (const auto& [name, data] : files) entries[name] = {data.size(), [&bytes = data] { return bytes; }};
+    return CreateArchive(output_path, entries, options.compress);
 }
 
 // Extract .cyxmodel archive
+namespace {
+bool IsOptimizerState(const std::string& file) {
+    return file.starts_with("optimizer/") && file != "optimizer/state.json";
+}
+
+std::string OptimizerName(const std::string& file) {
+    const std::string name = file.substr(std::string("optimizer/").size());
+    return name.size() > 4 && name.ends_with(".bin") ? name.substr(0, name.size() - 4) : name;
+}
+}  // namespace
+
 bool CyxModelFormat::Extract(
     const std::string& input_path,
     ModelManifest& manifest,
@@ -717,13 +748,25 @@ bool CyxModelFormat::Extract(
     std::map<std::string, TensorDType>* weight_dtypes,
     CyxModelServingAssets* serving
 ) {
+    weights.clear(); weight_shapes.clear();
+    if (weight_dtypes) weight_dtypes->clear();
+    if (optimizer_state) optimizer_state->clear();
     CyxModelAssets files;
-    if (!ReadPackage(input_path, files, true)) {
-        return false;
+    WeightsManifest contents;
+    if (!ReadPackage(input_path, files, false) ||
+        !ParseContents(files, manifest, graph_json, config, history, options, contents) ||
+        !ReadWeights(input_path, contents, [&](const TensorMeta& weight, std::vector<uint8_t>&& data) {
+            weights[weight.name] = std::move(data);
+            weight_shapes[weight.name] = weight.shape;
+            if (weight_dtypes) (*weight_dtypes)[weight.name] = weight.dtype;
+        })) return false;
+    if (optimizer_state && options.load_optimizer_state) {
+        try {
+            CyxModelArchive::ForEach(PathFromText(input_path), [&](const std::string& name, std::vector<uint8_t>&& data) {
+                (*optimizer_state)[OptimizerName(name)] = std::move(data);
+            }, {}, IsOptimizerState);
+        } catch (const std::exception& e) { last_error_ = e.what(); return false; }
     }
-
-    if (!Extract(files, manifest, graph_json, config, history, weights, weight_shapes,
-                 optimizer_state, options, weight_dtypes)) return false;
 
     if (serving) {
         CyxModelServingAssets captured;
@@ -753,9 +796,64 @@ bool CyxModelFormat::Extract(
     const ImportOptions& options,
     std::map<std::string, TensorDType>* weight_dtypes
 ) {
-    weights.clear(); weight_shapes.clear(); graph_json.clear();
+    weights.clear(); weight_shapes.clear();
     if (weight_dtypes) weight_dtypes->clear();
     if (optimizer_state) optimizer_state->clear();
+    WeightsManifest weights_manifest;
+    if (!ParseContents(files, manifest, graph_json, config, history, options, weights_manifest)) return false;
+    std::set<std::string> tensor_names;
+    std::set<std::string> tensor_files;
+    // Load each tensor
+    for (const auto& meta : weights_manifest.tensors) {
+        if (!tensor_names.insert(meta.name).second) { last_error_="Duplicate tensor: "+meta.name; return false; }
+        std::string filename = meta.name;
+        for (auto& c : filename) {
+            if (c == '.' || c == '/') c = '_';
+        }
+        filename = "weights/" + filename + ".bin";
+
+        if (!tensor_files.insert(filename).second) { last_error_="Colliding tensor filenames: "+filename; return false; }
+        auto tensor_it = files.find(filename);
+        if (tensor_it != files.end()) {
+            std::vector<uint8_t> tensor_data;
+            std::vector<int64_t> shape;
+            TensorDType dtype;
+
+            if (DeserializeTensorWithHeader(tensor_it->second, tensor_data, shape, dtype)) {
+                if (shape != meta.shape || dtype != meta.dtype || meta.size_bytes != tensor_it->second.size()) {
+                    last_error_="Tensor inventory/header mismatch: "+meta.name; return false;
+                }
+                if (dtype == TensorDType::Float16 || dtype == TensorDType::BFloat16) {
+                    tensor_data = half_precision::Widen(tensor_data, dtype);  // the Engine computes in Float32
+                    dtype = TensorDType::Float32;
+                }
+                weights[meta.name] = std::move(tensor_data);
+                weight_shapes[meta.name] = std::move(shape);
+                if (weight_dtypes) (*weight_dtypes)[meta.name]=dtype;
+            } else { return false; }
+        } else { last_error_="Missing tensor payload: "+meta.name; return false; }
+    }
+
+    // Load optimizer state
+    if (optimizer_state && options.load_optimizer_state) {
+        for (const auto& [filename, data] : files) {
+            if (IsOptimizerState(filename)) (*optimizer_state)[OptimizerName(filename)] = data;
+        }
+    }
+
+    return true;
+}
+
+bool CyxModelFormat::ParseContents(
+    const CyxModelAssets& files,
+    ModelManifest& manifest,
+    std::string& graph_json,
+    TrainingConfig& config,
+    TrainingHistory* history,
+    const ImportOptions& options,
+    WeightsManifest& weights
+) {
+    graph_json.clear();
     // Parse manifest.json
     auto manifest_it = files.find("manifest.json");
     if (manifest_it == files.end()) {
@@ -798,59 +896,10 @@ bool CyxModelFormat::Extract(
         }
     }
 
-    // Load weights manifest
-    auto weights_manifest_it = files.find("weights/manifest.json");
-    if (weights_manifest_it != files.end()) {
-        std::string wm_str(weights_manifest_it->second.begin(), weights_manifest_it->second.end());
-        WeightsManifest weights_manifest = JsonToWeightsManifest(nlohmann::json::parse(wm_str));
-
-        std::set<std::string> tensor_names;
-        std::set<std::string> tensor_files;
-        // Load each tensor
-        for (const auto& meta : weights_manifest.tensors) {
-            if (!tensor_names.insert(meta.name).second) { last_error_="Duplicate tensor: "+meta.name; return false; }
-            std::string filename = meta.name;
-            for (auto& c : filename) {
-                if (c == '.' || c == '/') c = '_';
-            }
-            filename = "weights/" + filename + ".bin";
-
-            if (!tensor_files.insert(filename).second) { last_error_="Colliding tensor filenames: "+filename; return false; }
-            auto tensor_it = files.find(filename);
-            if (tensor_it != files.end()) {
-                std::vector<uint8_t> tensor_data;
-                std::vector<int64_t> shape;
-                TensorDType dtype;
-
-                if (DeserializeTensorWithHeader(tensor_it->second, tensor_data, shape, dtype)) {
-                    if (shape != meta.shape || dtype != meta.dtype || meta.size_bytes != tensor_it->second.size()) {
-                        last_error_="Tensor inventory/header mismatch: "+meta.name; return false;
-                    }
-                    if (dtype == TensorDType::Float16 || dtype == TensorDType::BFloat16) {
-                        tensor_data = half_precision::Widen(tensor_data, dtype);  // the Engine computes in Float32
-                        dtype = TensorDType::Float32;
-                    }
-                    weights[meta.name] = std::move(tensor_data);
-                    weight_shapes[meta.name] = std::move(shape);
-                    if (weight_dtypes) (*weight_dtypes)[meta.name]=dtype;
-                } else { return false; }
-            } else { last_error_="Missing tensor payload: "+meta.name; return false; }
-        }
-    } else { last_error_="Missing weights/manifest.json"; return false; }
-
-    // Load optimizer state
-    if (optimizer_state && options.load_optimizer_state) {
-        for (const auto& [filename, data] : files) {
-            if (filename.substr(0, 10) == "optimizer/" && filename != "optimizer/state.json") {
-                std::string name = filename.substr(10);
-                if (name.size() > 4 && name.substr(name.size() - 4) == ".bin") {
-                    name = name.substr(0, name.size() - 4);
-                }
-                (*optimizer_state)[name] = data;
-            }
-        }
-    }
-
+    const auto manifest_of_weights = files.find("weights/manifest.json");
+    if (manifest_of_weights == files.end()) { last_error_ = "Missing weights/manifest.json"; return false; }
+    weights = JsonToWeightsManifest(
+        nlohmann::json::parse(manifest_of_weights->second.begin(), manifest_of_weights->second.end()));
     return true;
 }
 
@@ -880,7 +929,11 @@ ProbeResult CyxModelFormat::Probe(const std::string& input_path, std::string* gr
 
     // Try to read manifest.json
     std::map<std::string, std::vector<uint8_t>> files;
-    if (!ReadPackage(input_path,files,check_all)) { result.error_message=last_error_; return result; }
+    if (!ReadPackage(input_path,files,false)) { result.error_message=last_error_; return result; }
+    if (check_all) {  // every entry against its SHA-256, one at a time
+        try { CyxModelArchive::ForEach(PathFromText(input_path), [](const std::string&, std::vector<uint8_t>&&) {}); }
+        catch (const std::exception& e) { result.error_message=last_error_=e.what(); return result; }
+    }
     auto probe = ProbeInventory(files, CyxModelArchive::IsV3(PathFromText(input_path)), std::move(result));
     if (graph_json && probe.valid && probe.has_graph) {
         const auto graph = files.find("graph.cyxgraph");
@@ -978,6 +1031,45 @@ ProbeResult CyxModelFormat::ProbeInventory(const CyxModelAssets& files, bool bin
         } catch (const std::exception& e) { result.valid=false; result.error_message=e.what(); }
     }
     return result;
+}
+
+bool CyxModelFormat::ReadContents(const std::string& input_path, ModelManifest& manifest, std::string& graph_json,
+                                  TrainingConfig& config, WeightsManifest& weights) {
+    CyxModelAssets files;
+    return ReadPackage(input_path, files, false) &&
+           ParseContents(files, manifest, graph_json, config, nullptr, {}, weights);
+}
+
+bool CyxModelFormat::ReadWeights(const std::string& input_path, const WeightsManifest& weights,
+                                 const std::function<void(const TensorMeta&, std::vector<uint8_t>&&)>& take) {
+    std::map<std::string, const TensorMeta*> left;
+    for (const auto& meta : weights.tensors) {
+        std::string file = meta.name;
+        for (auto& c : file) if (c == '.' || c == '/') c = '_';
+        if (!left.emplace("weights/" + file + ".bin", &meta).second) { last_error_ = "Duplicate tensor: " + meta.name; return false; }
+    }
+    try {
+        CyxModelArchive::ForEach(PathFromText(input_path), [&](const std::string& name, std::vector<uint8_t>&& data) {
+            const auto found = left.find(name);
+            const TensorMeta& meta = *found->second;
+            std::vector<uint8_t> values;
+            std::vector<int64_t> shape;
+            TensorDType dtype;
+            if (!DeserializeTensorWithHeader(data, values, shape, dtype)) throw std::runtime_error(last_error_);
+            if (shape != meta.shape || dtype != meta.dtype || meta.size_bytes != data.size())
+                throw std::runtime_error("Tensor inventory/header mismatch: " + meta.name);
+            data = {};
+            TensorMeta given = meta;
+            if (dtype == TensorDType::Float16 || dtype == TensorDType::BFloat16) {
+                values = half_precision::Widen(values, dtype);
+                given.dtype = TensorDType::Float32;
+            }
+            left.erase(found);
+            take(given, std::move(values));
+        }, {}, [&](const std::string& name) { return left.count(name) > 0; });
+    } catch (const std::exception& e) { last_error_ = e.what(); return false; }
+    if (!left.empty()) { last_error_ = "Missing tensor payload: " + left.begin()->second->name; return false; }
+    return true;
 }
 
 // Extract graph only
@@ -1147,11 +1239,11 @@ std::string CyxModelFormat::GetTimestamp() {
 
 bool CyxModelFormat::CreateArchive(
     const std::string& output_path,
-    const std::map<std::string, std::vector<uint8_t>>& files,
+    const CyxModelEntries& files,
     bool compress) {
     try {
         if (compress) throw std::runtime_error("CYXW v3 compression is not implemented; disable Compress");
-        CyxModelArchive::WriteBinary(PathFromText(output_path), files);
+        CyxModelArchive::WriteEntries(PathFromText(output_path), files);
         spdlog::info("Created CYXW v3 binary model: {}", output_path);
         return true;
     } catch (const std::exception& e) { last_error_ = e.what(); return false; }

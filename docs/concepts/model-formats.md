@@ -196,7 +196,9 @@ and can refuse a graph that the compile report calls ready.
 
 - No optimizer state in a package or in the best checkpoint: a new run from
   them starts its optimizer fresh.
-- A package holds at most 2 GB.
+- A package holds at most 2,147,483,647 parameters. Its size in bytes has no
+  limit of its own: weights are written and read one at a time. Older versions
+  read and write packages of at most 2 GB.
 - No ONNX or GGUF export in the released packages, and no ONNX or GGUF
   import.
 

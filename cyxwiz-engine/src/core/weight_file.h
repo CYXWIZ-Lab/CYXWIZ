@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -39,5 +40,10 @@ struct WeightFile {
 // then left empty. With load_values false only names, shapes and types are
 // read (the values stay empty): enough to say which layers would match.
 bool Read(const std::filesystem::path& path, WeightFile& out, std::string& error, bool load_values = true);
+
+// Every entry's name, shape and type, and the values of those `wanted` says yes to: a large file is read a few
+// entries at a time.
+using Wanted = std::function<bool(const std::string& name)>;
+bool Read(const std::filesystem::path& path, WeightFile& out, std::string& error, const Wanted& wanted);
 
 }  // namespace cyxwiz::weight_file

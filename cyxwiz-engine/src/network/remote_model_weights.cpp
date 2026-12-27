@@ -38,7 +38,8 @@ bool FiniteMetadata(const RemoteModelExport& details) {
 // Read directly into the final per-tensor vectors, with a file budget checked
 // before allocating variable-length fields.
 RemoteModelWeights Decode(std::ifstream& input) {
-    constexpr cyxwiz::formats::CyxModelArchiveLimits limits{};
+    // This stream comes from another machine and is held whole: at most 2 GB of it
+    constexpr cyxwiz::formats::CyxModelArchiveLimits limits{.payload_bytes = uint64_t{2} * 1024 * 1024 * 1024};
     constexpr auto path_overhead = std::string_view("weights/.bin").size();
     static_assert(sizeof(float) == 4);
     const std::streamoff length = input.tellg();

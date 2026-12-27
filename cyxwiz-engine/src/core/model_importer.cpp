@@ -1,4 +1,5 @@
 #include "model_importer.h"
+#include "model_parameters.h"
 #include "formats/cyxmodel_archive.h"
 #include "node_metadata_registry.h"
 #include "error_codes.h"
@@ -699,7 +700,7 @@ ImportResult ModelImporter::ImportCyxModel(
         // Validate model architecture matches weights (skip if no layers built)
         if (options.strict_mode && model.Size() > 0) {
             std::string validation_error;
-            if (!ValidateModelArchitecture(model, weight_shapes, validation_error)) {
+            if (!ValidateModelArchitecture(ModelParameters(model), weight_shapes, validation_error)) {
                 result.success = false;
                 result.error_message = validation_error;
                 last_error_ = validation_error;
@@ -710,7 +711,7 @@ ImportResult ModelImporter::ImportCyxModel(
         if (progress_cb) progress_cb(3, 5, "Loading weights...");
 
         // Populate model with weights
-        if (!PopulateModelWeights(model, weights, weight_shapes, options, result.warnings, &weight_dtypes)) {
+        if (!PopulateModelWeights(model, ModelParameters(model), weights, weight_shapes, options, result.warnings, &weight_dtypes)) {
             result.success = false;
             result.error_message = last_error_;
             return result;
@@ -755,6 +756,12 @@ ImportResult ModelImporter::ImportCyxModel(
     return result;
 }
 
+namespace {
+std::string LegacySkipped(size_t count) {
+    return "Skipped " + std::to_string(count) + " unused decoder cross-attention weights saved by an older version";
+}
+}  // namespace
+
 ImportResult ModelImporter::ImportExecutableModel(
     const std::string& input_path,
     std::shared_ptr<IExecutableModel>& model,
@@ -779,12 +786,8 @@ ImportResult ModelImporter::ImportExecutableModel(
         ModelManifest manifest;
         std::string graph_json;
         TrainingConfig trained;
-        std::map<std::string, std::vector<uint8_t>> weights;
-        std::map<std::string, std::vector<int64_t>> weight_shapes;
-        std::map<std::string, TensorDType> weight_dtypes;
-        if (!cyxmodel.Extract(input_path, manifest, graph_json, trained, nullptr, weights, weight_shapes, nullptr,
-                              options, &weight_dtypes))
-            return fail(cyxmodel.GetLastError());
+        WeightsManifest contents;
+        if (!cyxmodel.ReadContents(input_path, manifest, graph_json, trained, contents)) return fail(cyxmodel.GetLastError());
         if (graph_json.empty()) return fail("the package has no graph to rebuild the model from");
 
         if (progress_cb) progress_cb(1, 4, "Building model from its graph...");
@@ -798,15 +801,38 @@ ImportResult ModelImporter::ImportExecutableModel(
             return fail("Could not build model from graph: " + built.error_message);
 
         if (progress_cb) progress_cb(2, 4, "Loading weights...");
+        const ModelParameters expected(*built.model);
         if (options.strict_mode) {
+            std::map<std::string, std::vector<int64_t>> shapes;
+            for (const auto& weight : contents.tensors) shapes[weight.name] = weight.shape;
             std::string validation_error;
-            if (!ValidateModelArchitecture(*built.model, weight_shapes, validation_error)) return fail(validation_error);
+            if (!ValidateModelArchitecture(expected, shapes, validation_error)) return fail(validation_error);
         }
-        if (!PopulateModelWeights(*built.model, weights, weight_shapes, options, result.warnings, &weight_dtypes)) {
-            result.success = false;
-            result.error_message = last_error_;
-            return result;
-        }
+        // A layer at a time: its weights go to the model together, and only they are held
+        const auto layer_of = [](const std::string& name) { return name.substr(0, name.find('.')); };
+        std::map<std::string, size_t> missing;  // of each layer
+        for (const auto& weight : contents.tensors) ++missing[layer_of(weight.name)];
+        struct Layer {
+            std::map<std::string, std::vector<uint8_t>> weights;
+            std::map<std::string, std::vector<int64_t>> shapes;
+            std::map<std::string, TensorDType> dtypes;
+        };
+        std::map<std::string, Layer> layers;
+        size_t legacy_skipped = 0;
+        if (!cyxmodel.ReadWeights(input_path, contents, [&](const TensorMeta& weight, std::vector<uint8_t>&& data) {
+                const std::string name = layer_of(weight.name);
+                Layer& layer = layers[name];
+                layer.weights[weight.name] = std::move(data);
+                layer.shapes[weight.name] = weight.shape;
+                layer.dtypes[weight.name] = weight.dtype;
+                if (--missing[name] > 0) return;
+                if (!PopulateModelWeights(*built.model, expected, layer.weights, layer.shapes, options, result.warnings,
+                                          &layer.dtypes, &legacy_skipped))
+                    throw std::runtime_error(last_error_);
+                layers.erase(name);
+            }))
+            return fail(cyxmodel.GetLastError());
+        if (legacy_skipped > 0) result.warnings.push_back(LegacySkipped(legacy_skipped));
 
         result.success = true;
         result.model_name = manifest.model_name;
@@ -814,7 +840,7 @@ ImportResult ModelImporter::ImportExecutableModel(
         result.format_version = manifest.version;
         result.num_parameters = manifest.num_parameters;
         result.num_layers = static_cast<int>(built.model->LayerCount());
-        for (const auto& [name, _] : weights) result.layer_names.push_back(name);
+        for (const auto& weight : contents.tensors) result.layer_names.push_back(weight.name);
         model = std::shared_ptr<IExecutableModel>(std::move(built.model));
         if (progress_cb) progress_cb(4, 4, "Import complete!");
         spdlog::info("Imported {} from {} ({} parameters, {} layers)",
@@ -891,7 +917,7 @@ ImportResult ModelImporter::ImportSafetensors(
         if (progress_cb) progress_cb(2, 3, "Loading weights into model...");
 
         // Populate model weights
-        if (!PopulateModelWeights(model, weights, weight_shapes, options, result.warnings)) {
+        if (!PopulateModelWeights(model, ModelParameters(model), weights, weight_shapes, options, result.warnings)) {
             result.success = false;
             result.error_message = last_error_;
             return result;
@@ -1128,18 +1154,19 @@ Tensor ModelImporter::BytesToTensor(
 template <typename Model>
 bool ModelImporter::PopulateModelWeights(
     Model& model,
+    const ModelParameters& expected,
     const std::map<std::string, std::vector<uint8_t>>& weights,
     const std::map<std::string, std::vector<int64_t>>& shapes,
     const ImportOptions& options,
     std::vector<std::string>& warnings,
-    const std::map<std::string, TensorDType>* dtypes
+    const std::map<std::string, TensorDType>* dtypes,
+    size_t* legacy_skipped
 ) {
-    // Get current model parameters
-    auto model_params = model.GetParameters();
+    const auto& model_params = expected.All();
 
     // Build weight tensors
     std::map<std::string, Tensor> new_params;
-    size_t legacy_skipped = 0;
+    size_t skipped = 0;
 
     for (const auto& [name, data] : weights) {
         if (IsTrainingOnlyParameter(name)) {
@@ -1154,7 +1181,7 @@ bool ModelImporter::PopulateModelWeights(
         // Check if model has this parameter
         auto model_param_it = model_params.find(name);
         if (model_param_it == model_params.end() && IsLegacyDecoderCrossAttentionParameter(name)) {
-            ++legacy_skipped;
+            ++skipped;
             continue;
         }
         if (model_param_it == model_params.end()) {
@@ -1168,7 +1195,7 @@ bool ModelImporter::PopulateModelWeights(
         }
 
         // Check shape compatibility
-        const auto& expected_shape = model_param_it->second.Shape();
+        const auto& expected_shape = model_param_it->second.shape;
         const auto& loaded_shape = shape_it->second;
 
         bool shape_match = (expected_shape.size() == loaded_shape.size());
@@ -1208,10 +1235,8 @@ bool ModelImporter::PopulateModelWeights(
         new_params[name] = std::move(tensor);
     }
 
-    if (legacy_skipped > 0) {
-        warnings.push_back("Skipped " + std::to_string(legacy_skipped) +
-                           " unused decoder cross-attention weights saved by an older version");
-    }
+    if (legacy_skipped) *legacy_skipped += skipped;
+    else if (skipped > 0) warnings.push_back(LegacySkipped(skipped));
 
     // Apply weights to model
     model.SetParameters(new_params);
@@ -1219,13 +1244,12 @@ bool ModelImporter::PopulateModelWeights(
     return true;
 }
 
-template <typename Model>
 bool ModelImporter::ValidateModelArchitecture(
-    Model& model,
+    const ModelParameters& expected,
     const std::map<std::string, std::vector<int64_t>>& weight_shapes,
     std::string& error_message
 ) {
-    auto model_params = model.GetParameters();
+    const auto& model_params = expected.All();
 
     // Check all weights have corresponding model parameters
     for (const auto& [name, shape] : weight_shapes) {

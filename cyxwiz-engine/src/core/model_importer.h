@@ -25,6 +25,8 @@ struct TrainingMetrics;
  * - .safetensors: Safe tensor serialization (HuggingFace)
  * - .gguf: GGML Universal Format for LLM inference
  */
+class ModelParameters;
+
 class ModelImporter {
 public:
     // Progress callback: (current_step, total_steps, status_message)
@@ -175,21 +177,24 @@ private:
     );
 
     // Helper to populate model from weights map (a SequentialModel or an
-    // IExecutableModel: only GetParameters / SetParameters are used)
+    // IExecutableModel: only SetParameters is used); `expected` are the model's.
+    // Weights of an older version that no layer uses are passed over: counted in
+    // `legacy_skipped`, or named in a warning without it
     template <typename Model>
     bool PopulateModelWeights(
         Model& model,
+        const ModelParameters& expected,
         const std::map<std::string, std::vector<uint8_t>>& weights,
         const std::map<std::string, std::vector<int64_t>>& shapes,
         const ImportOptions& options,
         std::vector<std::string>& warnings,
-        const std::map<std::string, TensorDType>* dtypes = nullptr
+        const std::map<std::string, TensorDType>* dtypes = nullptr,
+        size_t* legacy_skipped = nullptr
     );
 
     // Validate that model architecture matches weights
-    template <typename Model>
     bool ValidateModelArchitecture(
-        Model& model,
+        const ModelParameters& expected,
         const std::map<std::string, std::vector<int64_t>>& weight_shapes,
         std::string& error_message
     );

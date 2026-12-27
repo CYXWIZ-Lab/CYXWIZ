@@ -8,6 +8,7 @@
 #include <map>
 #include <fstream>
 #include <filesystem>
+#include <functional>
 
 namespace cyxwiz {
 namespace formats {
@@ -19,6 +20,14 @@ struct CyxModelServingAssets {
     std::string tokenizer_config, tokenizer_vocab, tokenizer_model;
     std::string token_vocab, pos_vocab, tag_vocab;
 };
+
+// A weight to write. Its bytes are asked for when they are needed, more than once, and let go after each use.
+struct CyxModelWeight {
+    std::vector<int64_t> shape;
+    TensorDType dtype = TensorDType::Float32;
+    std::function<std::vector<uint8_t>()> bytes;
+};
+using CyxModelWeights = std::map<std::string, CyxModelWeight>;
 
 /**
  * CyxModel format handler
@@ -64,6 +73,26 @@ public:
         const ExportOptions& options,
         const std::map<std::string, TensorDType>* weight_dtypes = nullptr
     );
+
+    // The same, holding one weight at a time
+    bool Create(
+        const std::string& output_path,
+        const ModelManifest& manifest,
+        const std::string& graph_json,
+        const TrainingConfig& config,
+        const TrainingHistory* history,
+        const CyxModelWeights& weights,
+        const std::map<std::string, std::vector<uint8_t>>* optimizer_state,
+        const ExportOptions& options
+    );
+
+    // What a package says it holds: everything but the weights' and the optimizer's values
+    bool ReadContents(const std::string& input_path, ModelManifest& manifest, std::string& graph_json,
+                      TrainingConfig& config, WeightsManifest& weights);
+    // Its weights one at a time, in Float32 where it keeps 16 bits, each checked against its SHA-256 and against
+    // `weights`. False with the reason in GetLastError, also for a weight that `weights` names and the file lacks.
+    bool ReadWeights(const std::string& input_path, const WeightsManifest& weights,
+                     const std::function<void(const TensorMeta& weight, std::vector<uint8_t>&& data)>& take);
 
     /**
      * Extract and read a .cyxmodel archive
@@ -214,10 +243,12 @@ private:
                                  std::string& pos_vocab_text, std::string& tag_vocab_text);
     std::string last_error_;
 
-    bool CreateArchive(const std::string& output_path,
-                       const std::map<std::string, std::vector<uint8_t>>& files,
-                       bool compress);
+    bool CreateArchive(const std::string& output_path, const CyxModelEntries& files, bool compress);
     // `tensors` false leaves out the weights' and the optimizer's values, all but a few kilobytes of a package
+    // Everything but the values, from a package's entries; every asset it declares must be among them
+    bool ParseContents(const CyxModelAssets& files, ModelManifest& manifest, std::string& graph_json,
+                       TrainingConfig& config, TrainingHistory* history, const ImportOptions& options,
+                       WeightsManifest& weights);
     bool ReadPackage(const std::string& input_path,
                      std::map<std::string, std::vector<uint8_t>>& files, bool tensors);
 

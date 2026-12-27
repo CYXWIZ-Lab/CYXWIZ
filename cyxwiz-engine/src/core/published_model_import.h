@@ -4,7 +4,7 @@
 // config.json by a model layout, its weights, its tokenizer and its chat
 // settings. What the Open Model File window shows and starts; no ImGui.
 
-#include "formats/cyxmodel_archive.h"
+#include "model_format.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -42,10 +42,10 @@ struct PublishedModel {
 };
 
 // Reads the settings and the file's names and shapes, not its values: whether
-// the Engine can build the model, every tensor has its place in it, and a
-// package of at most `largest_package` bytes holds it.
+// the Engine can build the model, every tensor has its place in it, and it has
+// no more parameters than a package counts.
 PublishedModel LookAtPublishedModel(const std::filesystem::path& weights,
-                                    uint64_t largest_package = formats::CyxModelArchiveLimits{}.payload_bytes);
+                                    uint64_t most_parameters = kMostPackageParameters);
 
 // 1,024, 2,048, ... up to the longest, and the longest itself.
 std::vector<size_t> ContextChoices(size_t longest);

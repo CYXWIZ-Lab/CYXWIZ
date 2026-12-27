@@ -40,6 +40,7 @@ struct LayerRow {
     std::string node_name;
     std::string type_label;
     std::vector<std::string> file_entries;  // "conv1.weight [64, 3, 7, 7]"; empty when the file has none
+    std::vector<std::string> entry_names;   // the same, their names alone
     std::string graph_shapes;               // "[7, 7, 3, 64]" or "[64] x 4"
     bool loaded = false;
     std::string reason;                     // why it starts fresh; empty when loaded

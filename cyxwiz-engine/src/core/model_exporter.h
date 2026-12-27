@@ -24,6 +24,8 @@ struct TrainingMetrics;
  * - .safetensors: Safe tensor serialization (HuggingFace)
  * - .gguf: GGML Universal Format for LLM inference
  */
+class ModelParameters;
+
 class ModelExporter {
 public:
     // Progress callback: (current_step, total_steps, status_message)
@@ -162,7 +164,7 @@ private:
     // parameters, its layer count, and whether it is a layer stack (a graph
     // with branches needs its graph in the package).
     ExportResult WriteCyxModel(
-        const std::map<std::string, Tensor>& params,
+        ModelParameters& params,
         size_t layer_count,
         bool layer_stack,
         const Optimizer* optimizer,
@@ -175,7 +177,6 @@ private:
 
     // Create ModelManifest from the model's figures and options
     ModelManifest CreateManifest(
-        const std::map<std::string, Tensor>& params,
         size_t layer_count,
         bool layer_stack,
         const TrainingMetrics* metrics,

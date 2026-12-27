@@ -225,6 +225,7 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
             }
             const weight_file::Entry& entry = *found->second;
             row.file_entries.push_back(EntryText(entry));
+            row.entry_names.push_back(name);
             offered.insert(name);
             if (!row.reason.empty()) continue;
             if (!entry.is_float) {

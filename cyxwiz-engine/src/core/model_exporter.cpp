@@ -4,6 +4,7 @@
 #include "node_executors/tree_model_artifact.h"
 #include "graph_model.h"
 #include "model_graph_compile.h"
+#include "model_parameters.h"
 #include "guarded_extension_module.h"
 #include <spdlog/spdlog.h>
 #include <chrono>
@@ -803,7 +804,8 @@ ExportResult ModelExporter::ExportCyxModel(
     const ExportOptions& options,
     ProgressCallback progress_cb
 ) {
-    return WriteCyxModel(model.GetParameters(), model.Size(), true, optimizer, training_metrics, graph_json,
+    ModelParameters parameters(model);
+    return WriteCyxModel(parameters, model.Size(), true, optimizer, training_metrics, graph_json,
                          output_path, options, progress_cb);
 }
 
@@ -816,12 +818,13 @@ ExportResult ModelExporter::ExportCyxModel(
     const ExportOptions& options,
     ProgressCallback progress_cb
 ) {
-    return WriteCyxModel(model.GetParameters(), model.LayerCount(), model.AsSequentialModel() != nullptr,
+    ModelParameters parameters(model);
+    return WriteCyxModel(parameters, model.LayerCount(), model.AsSequentialModel() != nullptr,
                          optimizer, training_metrics, graph_json, output_path, options, progress_cb);
 }
 
 ExportResult ModelExporter::WriteCyxModel(
-    const std::map<std::string, Tensor>& params,
+    ModelParameters& params,
     size_t layer_count,
     bool layer_stack,
     const Optimizer* optimizer,
@@ -905,8 +908,7 @@ ExportResult ModelExporter::WriteCyxModel(
             InferBertEncoderConfigFromGraph(graph_json, inferred_bert_config);
 
         // 1. Create manifest
-        ModelManifest manifest = CreateManifest(params, layer_count, layer_stack, training_metrics,
-                                                resolved_options);
+        ModelManifest manifest = CreateManifest(layer_count, layer_stack, training_metrics, resolved_options);
         if (resolved_options.sequence_create_causal_lm_targets) {
             manifest.model_family = "causal_lm";
             manifest.supports_generation = true;
@@ -993,26 +995,28 @@ ExportResult ModelExporter::WriteCyxModel(
         if (progress_cb) progress_cb(1, 6, "Extracting weights...");
 
         // 2. Extract weights from model
-        std::map<std::string, std::vector<uint8_t>> weights;
-        std::map<std::string, std::vector<int64_t>> weight_shapes;
-        std::map<std::string, TensorDType> weight_dtypes;
+        formats::CyxModelWeights weights;  // copied off the device one at a time, while the file is written
 
         result.num_parameters = 0;
         result.total_tensor_bytes = 0;
 
-        for (const auto& [name, tensor] : params) {
-            weights[name] = TensorToBytes(tensor);
-            weight_shapes[name] = GetTensorShape(tensor);
-            switch(tensor.GetDataType()) {
-                case DataType::Float32: weight_dtypes[name]=TensorDType::Float32; break;
-                case DataType::Float64: weight_dtypes[name]=TensorDType::Float64; break;
-                case DataType::Int32: weight_dtypes[name]=TensorDType::Int32; break;
-                case DataType::Int64: weight_dtypes[name]=TensorDType::Int64; break;
-                case DataType::UInt8: weight_dtypes[name]=TensorDType::UInt8; break;
+        for (const auto& [name, figures] : params.All()) {
+            formats::CyxModelWeight& weight = weights[name];
+            weight.shape.assign(figures.shape.begin(), figures.shape.end());
+            weight.bytes = [this, &params, &from = name] { return TensorToBytes(params.Read(from)); };
+            switch(figures.type) {
+                case DataType::Float32: weight.dtype=TensorDType::Float32; break;
+                case DataType::Float64: weight.dtype=TensorDType::Float64; break;
+                case DataType::Int32: weight.dtype=TensorDType::Int32; break;
+                case DataType::Int64: weight.dtype=TensorDType::Int64; break;
+                case DataType::UInt8: weight.dtype=TensorDType::UInt8; break;
                 default: throw std::runtime_error("Unsupported native export dtype: "+name);
             }
-            result.num_parameters += static_cast<int>(tensor.NumElements());
-            result.total_tensor_bytes += tensor.NumBytes();
+            if (figures.elements > static_cast<size_t>(kMostPackageParameters - result.num_parameters))
+                throw std::runtime_error("The model has more than " + std::to_string(kMostPackageParameters) +
+                                         " parameters, the most a package counts");
+            result.num_parameters += static_cast<int>(figures.elements);
+            result.total_tensor_bytes += figures.bytes;
         }
 
         result.num_layers = static_cast<int>(layer_count);
@@ -1086,10 +1090,8 @@ ExportResult ModelExporter::WriteCyxModel(
             config,
             history_ptr,
             weights,
-            weight_shapes,
             optimizer_state_ptr,
-            resolved_options,
-            &weight_dtypes
+            resolved_options
         );
 
         if (!success) {
@@ -1676,7 +1678,6 @@ std::vector<int64_t> ModelExporter::GetTensorShape(const Tensor& tensor) {
 }
 
 ModelManifest ModelExporter::CreateManifest(
-    const std::map<std::string, Tensor>& params,
     size_t layer_count,
     bool layer_stack,
     const TrainingMetrics* metrics,
@@ -1701,8 +1702,7 @@ ModelManifest ModelExporter::CreateManifest(
     manifest.model_family = "";
     manifest.supports_generation = false;
     manifest.generation_output_contract = "";
-    manifest.num_parameters = 0;
-    for (const auto& [name, tensor] : params) manifest.num_parameters += static_cast<int>(tensor.NumElements());
+    manifest.num_parameters = 0;  // counted with the weights
     manifest.num_layers = static_cast<int>(layer_count);
 
     // Training summary (if available)

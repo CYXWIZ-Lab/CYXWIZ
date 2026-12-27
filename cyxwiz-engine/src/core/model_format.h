@@ -7,8 +7,12 @@
 #include <chrono>
 #include <cctype>
 #include <cstdint>
+#include <limits>
 
 namespace cyxwiz {
+
+// A package counts its parameters in an int
+inline constexpr int kMostPackageParameters = (std::numeric_limits<int>::max)();
 
 /**
  * Supported model file formats

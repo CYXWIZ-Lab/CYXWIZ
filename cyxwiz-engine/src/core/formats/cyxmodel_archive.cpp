@@ -156,6 +156,15 @@ bool CyxModelArchive::IsV3(const fs::path& path) {
 CyxModelAssets CyxModelArchive::Read(const fs::path& path, const CyxModelArchiveLimits& limits,
                                      const std::function<bool(const std::string&)>& wanted) {
     CyxModelAssets assets;
+    ForEach(path, [&](const std::string& name, std::vector<uint8_t>&& data) { assets.emplace(name, std::move(data)); },
+            limits, wanted);
+    return assets;
+}
+
+void CyxModelArchive::ForEach(const fs::path& path,
+                              const std::function<void(const std::string&, std::vector<uint8_t>&&)>& take,
+                              const CyxModelArchiveLimits& limits,
+                              const std::function<bool(const std::string&)>& wanted) {
     Inventory inventory;
     uint64_t total = 0;
     Require(!fs::is_symlink(fs::symlink_status(path)), "source symlink is not supported");
@@ -177,7 +186,7 @@ CyxModelAssets CyxModelArchive::Read(const fs::path& path, const CyxModelArchive
             std::ifstream input(entry.path(), std::ios::binary);
             ReadBytes(input, reinterpret_cast<char*>(data.data()), data.size());
             Require(input.peek() == std::char_traits<char>::eof(), "asset changed while reading");
-            assets.emplace(name, std::move(data));
+            take(name, std::move(data));
         }
     } else {
         Require(fs::is_regular_file(path), "source is not a model file or package folder");
@@ -215,34 +224,53 @@ CyxModelAssets CyxModelArchive::Read(const fs::path& path, const CyxModelArchive
             std::vector<uint8_t> data(static_cast<size_t>(data_size));
             ReadBytes(input,reinterpret_cast<char*>(data.data()),data.size());
             Require(Digest(name,data) == expected, "asset SHA-256 mismatch: " + name);
-            assets.emplace(name,std::move(data));
+            take(name,std::move(data));
         }
         Require(consumed == size && input.peek() == std::char_traits<char>::eof(), "trailing archive bytes");
     }
     ValidateInventory(inventory,limits);
-    return assets;
 }
 
-void CyxModelArchive::WriteBinary(const fs::path& path, const CyxModelAssets& assets,
-                                const CyxModelArchiveLimits& limits) {
-    ValidateInventory(InventoryOf(assets),limits);
+namespace {
+// `each` hands every entry over, in the inventory's order
+void WriteFile(const fs::path& path, const Inventory& inventory, const CyxModelArchiveLimits& limits,
+               const std::function<void(const std::function<void(const std::string&, const std::vector<uint8_t>&)>&)>& each) {
+    ValidateInventory(inventory,limits);
     Require(!fs::is_directory(path), "binary destination is a directory; choose a new file path");
     StagingDirectory stage(path);
     const auto staged = stage.path / "package";
     std::ofstream output(staged,std::ios::binary);
     Require(static_cast<bool>(output), "could not open staged binary output");
     WriteInteger(output,kMagic,4); WriteInteger(output,kVersion,4);
-    WriteInteger(output,0,4); WriteInteger(output,assets.size(),4);
-    for (const auto& [name,data] : assets) {
+    WriteInteger(output,0,4); WriteInteger(output,inventory.size(),4);
+    each([&](const std::string& name, const std::vector<uint8_t>& data) {
+        Require(data.size() == inventory.at(name), "an asset is not as large as it said: " + name);
         WriteInteger(output,name.size(),4); WriteInteger(output,data.size(),8);
         const auto digest = Digest(name,data);
         output.write(digest.data(),digest.size()); output.write(name.data(),name.size());
         if (!data.empty()) output.write(reinterpret_cast<const char*>(data.data()),data.size());
-        Require(static_cast<bool>(output), "failed writing binary asset: " + name);
-    }
+        Require(static_cast<bool>(output), "failed writing binary asset (is the disk full?): " + name);
+    });
     output.flush(); Require(static_cast<bool>(output), "failed flushing binary output");
     output.close(); Require(!output.fail(), "failed closing binary output");
     PublishFile(staged,fs::absolute(path));
+}
+}  // namespace
+
+void CyxModelArchive::WriteBinary(const fs::path& path, const CyxModelAssets& assets,
+                                const CyxModelArchiveLimits& limits) {
+    WriteFile(path, InventoryOf(assets), limits, [&](const auto& write) {
+        for (const auto& [name, data] : assets) write(name, data);
+    });
+}
+
+void CyxModelArchive::WriteEntries(const fs::path& path, const CyxModelEntries& entries,
+                                   const CyxModelArchiveLimits& limits) {
+    Inventory inventory;
+    for (const auto& [name, entry] : entries) inventory.emplace(name, entry.size);
+    WriteFile(path, inventory, limits, [&](const auto& write) {
+        for (const auto& [name, entry] : entries) write(name, entry.bytes());
+    });
 }
 
 void CyxModelArchive::WriteDirectory(const fs::path& path, const CyxModelAssets& assets,

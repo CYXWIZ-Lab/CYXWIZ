@@ -563,7 +563,7 @@ struct Stored {
 using LocateStorage = std::function<Stored(const std::string& key, const std::string& tensor_name)>;
 
 Entry MaterializeTensor(File& file, const LocateStorage& locate, const std::string& name, const Value& tensor,
-                        bool load_values, uint64_t& budget) {
+                        const Wanted& wanted, uint64_t& budget) {
     Entry entry;
     entry.name = name;
     entry.dtype = tensor.kind->name;
@@ -594,7 +594,7 @@ Entry MaterializeTensor(File& file, const LocateStorage& locate, const std::stri
     if (base > std::numeric_limits<uint64_t>::max() - tensor.storage->storage_elements ||
         CheckedMul(base + tensor.storage->storage_elements, item, "a tensor") > stored.size)
         Fail("the values of '" + name + "' are shorter than its shape needs (the file is damaged)");
-    if (!entry.is_float || elements == 0 || !load_values) return entry;
+    if (!entry.is_float || elements == 0 || !wanted(name)) return entry;
     // Several names may share one storage, but together they cannot need more than the file holds twice over.
     const uint64_t needed = elements * item;
     if (needed > budget) Fail("the file's tensors ask for more values than the file holds (it is damaged)");
@@ -620,7 +620,7 @@ Entry MaterializeTensor(File& file, const LocateStorage& locate, const std::stri
     return entry;
 }
 
-void ReadPyTorch(File& file, WeightFile& out, bool load_values) {
+void ReadPyTorch(File& file, WeightFile& out, const Wanted& wanted) {
     const auto zip = ReadZipDirectory(file);
     std::string pickle_path;
     for (const auto& [name, entry] : zip) {
@@ -650,10 +650,10 @@ void ReadPyTorch(File& file, WeightFile& out, bool load_values) {
         const auto found = zip.find(path);
         if (found == zip.end()) Fail("the values of '" + tensor_name + "' are missing from the file (" + path + ")");
         // The offset needs the entry's local header; a names-only read never uses it.
-        return Stored{load_values ? ZipDataOffset(file, found->second, path) : 0, found->second.size};
+        return Stored{wanted(tensor_name) ? ZipDataOffset(file, found->second, path) : 0, found->second.size};
     };
     for (const auto& [name, tensor] : state.pairs) {
-        out.entries.push_back(MaterializeTensor(file, locate, name->text, *tensor, load_values, budget));
+        out.entries.push_back(MaterializeTensor(file, locate, name->text, *tensor, wanted, budget));
     }
 }
 
@@ -677,7 +677,7 @@ std::unique_ptr<Unpickler> PickleAt(File& file, uint64_t offset, ValuePtr& value
 // The format torch.save wrote before PyTorch 1.6: five pickles in a row (a
 // magic number, the protocol, the machine's sizes, the object, the storage
 // keys), then each storage's element count and raw values in key order.
-void ReadPyTorchOld(File& file, WeightFile& out, bool load_values) {
+void ReadPyTorchOld(File& file, WeightFile& out, const Wanted& wanted) {
     static const uint8_t kMagic[] = {0x80, 0x02, 0x8a, 0x0a, 0x6c, 0xfc, 0x9c, 0x46, 0xf9, 0x20, 0x6a, 0xa8, 0x50, 0x19, 0x2e};
     uint8_t head[sizeof(kMagic)] = {};
     if (file.Size() < sizeof(kMagic)) Fail("the file is too short to be a PyTorch file");
@@ -732,11 +732,11 @@ void ReadPyTorchOld(File& file, WeightFile& out, bool load_values) {
         return found->second;
     };
     for (const auto& [name, tensor] : state.pairs) {
-        out.entries.push_back(MaterializeTensor(file, locate, name->text, *tensor, load_values, budget));
+        out.entries.push_back(MaterializeTensor(file, locate, name->text, *tensor, wanted, budget));
     }
 }
 
-void ReadSafetensors(File& file, WeightFile& out, bool load_values) {
+void ReadSafetensors(File& file, WeightFile& out, const Wanted& wanted) {
     if (file.Size() < 8) Fail("the file is too short to be a safetensors file");
     uint8_t size_bytes[8];
     file.Read(0, size_bytes, 8);
@@ -787,7 +787,7 @@ void ReadSafetensors(File& file, WeightFile& out, bool load_values) {
         if (bytes > kMaxTensorBytes) Fail("the tensor '" + name + "' is too large");
         if (bytes > budget) Fail("the tensors overlap in the file, which the format does not allow (it is damaged)");
         budget -= bytes;
-        if (entry.is_float && elements && load_values) {
+        if (entry.is_float && elements && wanted(name)) {
             const auto raw = file.ReadBytes(data_start + begin, bytes);
             entry.values.resize(static_cast<size_t>(elements));
             for (uint64_t n = 0; n < elements; ++n)
@@ -803,6 +803,10 @@ void ReadSafetensors(File& file, WeightFile& out, bool load_values) {
 }  // namespace
 
 bool Read(const std::filesystem::path& path, WeightFile& out, std::string& error, bool load_values) {
+    return Read(path, out, error, Wanted([load_values](const std::string&) { return load_values; }));
+}
+
+bool Read(const std::filesystem::path& path, WeightFile& out, std::string& error, const Wanted& wanted) {
     out = WeightFile{};
     error.clear();
     try {
@@ -815,11 +819,11 @@ bool Read(const std::filesystem::path& path, WeightFile& out, std::string& error
         std::transform(extension.begin(), extension.end(), extension.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (magic[0] == 'P' && magic[1] == 'K') {
-            ReadPyTorch(file, out, load_values);
+            ReadPyTorch(file, out, wanted);
         } else if (extension == ".safetensors") {
-            ReadSafetensors(file, out, load_values);
+            ReadSafetensors(file, out, wanted);
         } else if (magic[0] == 0x80) {
-            ReadPyTorchOld(file, out, load_values);
+            ReadPyTorchOld(file, out, wanted);
         } else {
             Fail("the file is neither a PyTorch state-dict (.pth, .pt) nor a .safetensors file");
         }

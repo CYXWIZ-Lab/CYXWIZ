@@ -98,6 +98,29 @@ int main(int argc,char** argv) {
         Reject([&]{CyxModelArchive::Read(bad,{},only("manifest.json"));},"trailing bytes accepted by a partial read");
         tiny={}; tiny.payload_bytes=3;
         Reject([&]{CyxModelArchive::Read(path,tiny,only("manifest.json"));},"payload budget ignored by a partial read");
+        // One entry at a time, both ways: the same file, and no entry made before its turn
+        std::vector<std::string> turns;
+        CyxModelEntries entries;
+        for (const auto& [name,data] : assets)
+            entries[name]={data.size(),[&turns,&name=name,&data=data]{turns.push_back(name); return data;}};
+        const auto streamed=root/"streamed.cyxmodel";
+        CyxModelArchive::WriteEntries(streamed,entries);
+        Check(Bytes(streamed)==original && turns==std::vector<std::string>{"manifest.json","sub/bytes.bin"},"entries written in turn");
+        turns.clear();
+        CyxModelAssets one_by_one;
+        CyxModelArchive::ForEach(streamed,[&](const std::string& name,std::vector<uint8_t>&& data) {
+            turns.push_back(name); one_by_one[name]=std::move(data);
+        });
+        Check(one_by_one==assets && turns.size()==2,"entries read in turn");
+        entries["manifest.json"].size=3;
+        Reject([&]{CyxModelArchive::WriteEntries(streamed,entries);},"an entry of another size than announced");
+        Check(Bytes(streamed)==original,"a failed write in turn changed the file");
+        modified=original; modified.back()^=1; Put(bad,modified);
+        turns.clear();
+        Reject([&]{CyxModelArchive::ForEach(bad,[&](const std::string& name,std::vector<uint8_t>&&) {turns.push_back(name);});},
+               "damage accepted one entry at a time");
+        Check(turns==std::vector<std::string>{"manifest.json"},"a damaged entry was handed over");
+        Check(CyxModelArchiveLimits{}.payload_bytes>uint64_t{1}<<40,"a package has no size limit of its own");
         // Recreate the original v3 layout and contiguous digest input independently.
         auto raw_archive = [](const std::string& name, const std::string& data = "x") {
             std::vector<uint8_t> bytes;
@@ -213,6 +236,27 @@ int main(int argc,char** argv) {
         Check(stored({1.0009765625f,-65504.0f},{0.0f,5.9604644775390625e-08f})==static_cast<int>(TensorDType::Float16),"values of Float16");
         Check(stored({0.1f,1.0f},{0.0f,0.0f})==static_cast<int>(TensorDType::Float32),
               "one weight that does not fit keeps the whole package in Float32");
+        // The weights in turn, widened as Extract gives them
+        {
+            const auto file=root/"half.cyxmodel";
+            stored({1.5f,-0.0f},{2.0f,0.0f});
+            WeightsManifest contents;
+            Check(format.ReadContents(file.string(),manifest,graph,config,contents),format.GetLastError());
+            std::map<std::string,std::vector<uint8_t>> in_turn;
+            const auto take=[&](const TensorMeta& weight,std::vector<uint8_t>&& data) {
+                Check(weight.dtype==TensorDType::Float32 && weight.shape==std::vector<int64_t>{2},"a weight's type and shape");
+                in_turn[weight.name]=std::move(data);
+            };
+            Check(contents.tensors.size()==2 && format.ReadWeights(file.string(),contents,take),format.GetLastError());
+            Check(in_turn==std::map<std::string,std::vector<uint8_t>>{{"a",floats({1.5f,-0.0f})},{"b",floats({2.0f,0.0f})}},"weights read in turn");
+            auto more=contents;
+            more.tensors.push_back(more.tensors.front()); more.tensors.back().name="c";
+            Check(!format.ReadWeights(file.string(),more,take) && format.GetLastError().find("Missing tensor payload: c")!=std::string::npos,
+                  "a weight the package lacks");
+            more=contents; more.tensors.front().shape={1,2};
+            Check(!format.ReadWeights(file.string(),more,take) && format.GetLastError().find("mismatch: a")!=std::string::npos,
+                  "a weight of another shape than the package says");
+        }
         const auto before_compress=Bytes(typed);
         options.compress=true;
         Check(!format.Create(typed.string(),manifest,graph,config,nullptr,weights,shapes,nullptr,options,&dtypes),"unimplemented compression must reject");

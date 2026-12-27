@@ -348,8 +348,8 @@ void CheckImport(const fs::path& fixture) {
     refused(waiting, "tokenizer.json is missing");
     Check(waiting.missing == folder.path / "tokenizer.json" && fact(waiting.facts, "Blocks") != "none", "it says which file it waits for");
     weights = fresh();
-    refused(cyxwiz::LookAtPublishedModel(weights, 11'088 * 2 - 1), "take 21.7 KB, and a .cyxmodel holds at most 21.7 KB");
-    Check(cyxwiz::LookAtPublishedModel(weights, 11'088 * 2).problem.empty(), "a model that just fits is imported");
+    refused(cyxwiz::LookAtPublishedModel(weights, 11'087), "has 11,088 parameters, and a .cyxmodel holds at most 11,087");
+    Check(cyxwiz::LookAtPublishedModel(weights, 11'088).problem.empty(), "a model that just fits is imported");
     change("model_type", "mamba");
     refused(cyxwiz::LookAtPublishedModel(weights), "type mamba");
     weights = fresh();
