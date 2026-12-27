@@ -6484,6 +6484,17 @@ if(MSVC)  # the node registry is built on the main thread
     target_link_options(test_speaker_graph_training PRIVATE /STACK:4194304)
 endif()
 
+# ===== Test: a saved sound model opens where its recordings are not loaded =====
+add_executable(test_sound_model_without_data
+    tests/test_sound_model_without_data.cpp
+)
+target_link_libraries(test_sound_model_without_data PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_model_without_data PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_model_without_data)
+if(MSVC)  # the node registry is built on the main thread
+    target_link_options(test_sound_model_without_data PRIVATE /STACK:4194304)
+endif()
+
 # ===== Test: the audio clip policy: head, centre, random and whole clips, each clip's frames, lengths, replay (TOFIX251 251.7) =====
 add_executable(test_audio_clip_policy
     tests/test_audio_clip_policy.cpp
@@ -10691,6 +10702,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_training
     test_speaker_graph_compile
     test_speaker_graph_training
+    test_sound_model_without_data
     test_audio_clip_policy
     test_audio_normalize
     test_audio_deltas
