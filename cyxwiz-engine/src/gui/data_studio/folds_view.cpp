@@ -363,7 +363,8 @@ void FoldsView::RenderSettings(bool running) {
             }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Scores are also given per value of this column%s; None: one score per fold. The list holds "
-                                  "the Data Input's columns, and the columns of the data steps' table once the steps have run",
+                                  "the Data Input's columns, or the columns of the data steps' table once the steps have run (until a "
+                                  "step is changed)",
                                   target_.loss_strata_column.empty() ? "" : " (it starts at the Cox Loss's)");
         }
     }

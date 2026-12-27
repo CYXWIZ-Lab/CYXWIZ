@@ -4109,12 +4109,14 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
             folds_event_count_.events = std::count(events->begin(), events->end(), char{1});
     }
     // The strata choices. The folds read the strata from the table the data
-    // steps give, so that table's columns once the steps ran.
+    // steps give, so that table's columns while the steps' last run is still
+    // the graph's. A fitted model's own risk is no stratum.
+    std::vector<std::string> not_strata = {target.fitted ? target.fitted->time_column : param(*input, "label_column"),
+                                           event_column, cyxwiz::kSplitPartitionColumn};
+    if (target.fitted) not_strata.push_back(target.fitted->risk_column);
     target.columns = cyxwiz::folds_view::StrataChoices(
         folds_event_count_.columns,
-        feeder >= 0 && feeder != input->id ? node_editor_->OutputColumns(feeder) : std::vector<std::string>{},
-        {target.fitted ? target.fitted->time_column : param(*input, "label_column"), event_column,
-         cyxwiz::kSplitPartitionColumn});
+        feeder >= 0 && feeder != input->id ? FoldsPreparedColumns(feeder) : std::vector<std::string>{}, not_strata);
     // The folds use the rows the split does not keep for its test.
     if (folds_event_count_.events >= 0)
         target.events = static_cast<int64_t>(static_cast<double>(folds_event_count_.events) * (1.0 - target.split_test));
@@ -4272,6 +4274,25 @@ void MainWindow::StartFoldsTask(const FoldsLaunch& launch, FoldsRun run) {
             if (!lifetime.expired()) folds_task_ = 0;
         },
         lifetime);
+}
+
+std::vector<std::string> MainWindow::FoldsPreparedColumns(int feeder) {
+    const std::string result = node_editor_->LastRunResult(feeder).value_or(std::string());
+    if (result.empty()) return {};
+    // The table itself, weakly: a later run registers another under the name.
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    std::shared_ptr<const void> made = registry.GetArrowDataset(result);
+    if (!made) made = registry.GetParquetBackedDataset(result);
+    const uint64_t hash =
+        cyxwiz::EditorGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks(), node_editor_->GetSubgraphs());
+    const uint64_t generation = node_editor_->GraphGeneration();
+    const uint64_t revision = live_compile_ ? live_compile_->GraphRevision() : 0;
+    auto& kept = folds_prepared_;
+    if (kept.feeder != feeder || kept.result != result || kept.made.lock() != made || kept.hash != hash ||
+        kept.generation != generation || kept.revision != revision) {
+        kept = {feeder, result, made, hash, generation, revision, node_editor_->CurrentRunResult(feeder) == result};
+    }
+    return kept.current ? node_editor_->OutputColumns(feeder) : std::vector<std::string>{};
 }
 
 cyxwiz::CrossValidationGraph MainWindow::FoldsGraphOf(std::vector<MLNode> nodes, std::vector<NodeLink> links) const {
