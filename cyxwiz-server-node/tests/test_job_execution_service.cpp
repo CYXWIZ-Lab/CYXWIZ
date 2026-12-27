@@ -213,10 +213,11 @@ void PrepareRemoteGraphJob(RemoteGraphJob& job, JobConfig& config, int epochs, s
 // requests, ends the reservation once the job has finished, and returns every
 // update the node sent.
 std::vector<TrainingUpdate> RunAsEngine(JobExecutionServiceTest& test, const std::string& job_id,
-                                        RemoteGraphJob& job, grpc::Status& status) {
+                                        RemoteGraphJob& job, grpc::Status& status, const std::string& ticket = {}) {
     grpc::ClientContext stream_ctx;
     SetRpcDeadline(stream_ctx, kTrainingSeconds);
     SetStreamJobId(stream_ctx, job_id);
+    if (!ticket.empty()) SetTicket(stream_ctx, ticket);
     auto stream = test.stub->StreamTrainingMetrics(&stream_ctx);
     std::vector<TrainingUpdate> updates;
     bool ended = false;
@@ -485,6 +486,7 @@ TEST_CASE("The owner's limits decide which jobs a node takes", "[p2p][job]") {
         request.mutable_config()->set_epochs(1);
         request.mutable_config()->set_batch_size(1);
         request.mutable_config()->set_model_definition("{}");
+        request.mutable_config()->set_dataset_uri("remote://engine");
         SendJobResponse response;
         grpc::ClientContext context;
         SetRpcDeadline(context);
@@ -850,13 +852,16 @@ TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][c
     grpc::Status status[2];
     std::vector<std::thread> engines;
     for (int i = 0; i < 2; ++i) {
-        engines.emplace_back([&, i] { updates[i] = RunAsEngine(test, jobs[i].first, files[i], status[i]); });
+        // Two Engines on one connection: each shows its ticket, as every Engine does
+        engines.emplace_back([&, i] {
+            updates[i] = RunAsEngine(test, jobs[i].first, files[i], status[i], GenerateTestJwt(jobs[i].first));
+        });
     }
     for (auto& engine : engines) engine.join();
 
     for (int i = 0; i < 2; ++i) {
         INFO(jobs[i].first << ": " << status[i].error_message());
-        CHECK(status[i].ok());
+        REQUIRE(status[i].ok());
         int ends = 0;
         int last_epoch = 0;
         bool only_its_own = true;
@@ -881,7 +886,7 @@ TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][c
         CHECK_FALSE(listed.device.empty());
         CHECK(listed.path.find(" device ") != std::string::npos);
         CHECK(listed.last.epoch == last_epoch);
-        CHECK(listed.losses.size() == static_cast<std::size_t>(last_epoch));
+        REQUIRE(listed.losses.size() == static_cast<std::size_t>(last_epoch));
         CHECK(listed.last.loss == listed.losses.back());
         CHECK(listed.progress == 1.0);
         CHECK(listed.data_seconds > 0.0);
@@ -1072,6 +1077,7 @@ TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p]
         JobConfig someone_elses;
         someone_elses.set_job_id("not_held");
         someone_elses.set_job_type(JOB_TYPE_TRAINING);
+        someone_elses.set_dataset_uri("remote://engine");
         CHECK(SendJobAs(test, someone_elses).find("Node at capacity") != std::string::npos);
         REQUIRE(SendJobAs(test, other, "held") == "");
         grpc::Status status;
@@ -1478,6 +1484,8 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
 }
 
 TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
+    std::error_code ec;  // each section trains it anew
+    std::filesystem::remove_all(cyxwiz::servernode::NodeJobModelDir("test_job_weights"), ec);
     JobExecutionServiceTest test;
 
     // Setup: Connect and complete a job first
