@@ -88,12 +88,11 @@ data again.
 
 ## Steps that still learn from every row
 
-The clustering steps (K-Means, DBSCAN, Hierarchical, GMM) and the other
-classic models (Linear and Polynomial Regression, Naive Bayes, KNN, Logistic
-Regression, the SVM classifier and regressor) cannot learn from the Train
-rows only yet. Placed
-before a Data Split, they learn from the Validation and Test rows too, and
-Compile warns (*CW-C-0206*):
+The clustering steps (K-Means, DBSCAN, Hierarchical, GMM), t-SNE and UMAP,
+and the other classic models (Linear and Polynomial Regression, Naive Bayes,
+KNN, Logistic Regression, the SVM classifier and regressor) cannot learn from
+the Train rows only yet. Placed before a Data Split, they learn from the
+Validation and Test rows too, and Compile warns (*CW-C-0206*):
 
 > 'Groups (K-Means)' learns from every row before the Data Split, the
 > Validation and Test rows too (it cannot learn from the Train rows only
