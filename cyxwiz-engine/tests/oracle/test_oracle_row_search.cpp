@@ -94,8 +94,7 @@ void CheckCase(const json& c) {
         }
         // Item numbers of another type and shape are the same items.
         settings.block_scores = one_block;
-        const std::vector<int32_t> narrow_rows(row_items.begin(), row_items.end());
-        const std::vector<int32_t> narrow_candidates(candidate_items.begin(), candidate_items.end());
+        const std::vector<int32_t> narrow_rows = c.at("row_items"), narrow_candidates = c.at("candidate_items");
         const RowSearchResult narrow =
             SearchRows(rows, candidates, Tensor({narrow_rows.size(), 1}, narrow_rows.data(), DataType::Int32),
                        Tensor({narrow_candidates.size(), 1}, narrow_candidates.data(), DataType::Int32), settings);

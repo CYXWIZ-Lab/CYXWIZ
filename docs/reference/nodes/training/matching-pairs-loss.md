@@ -17,7 +17,7 @@ related:
 
 Teaches two encoders which rows belong together: each row against every other row of its batch.
 
-Row i of A belongs to row i of B, and the other rows of the batch are its wrong answers. Softmax form (CLIP): the mean of two cross entropies over the scores, each row of A finding its partner among the rows of B and the other way round; a model that guesses has a loss of ln(batch size). Sigmoid form (SigLIP): every pair on its own, matching or not. The form is the Paired Embeddings'. Rows with the same text are the same item: they are no wrong answers for each other and are left out. A larger batch is a harder and better task, and its memory grows with the square of the batch. It trains alone: a graph with this loss has no other. The run shows its loss and no accuracy; the best epoch and early stopping follow the validation loss.
+Row i of A belongs to row i of B, and the other rows of the batch are its wrong answers. Softmax form (CLIP): the mean of two cross entropies over the scores, each row of A finding its partner among the rows of B and the other way round; a model that guesses has a loss of ln(batch size). Sigmoid form (SigLIP): every pair on its own, matching or not. The form is the Paired Embeddings'. Rows with the same text are the same item: they are no wrong answers for each other and are left out. A larger batch is a harder and better task, and its memory grows with the square of the batch. It trains alone: a graph with this loss has no other. The run has no accuracy. Its mean recall says how often a row finds its own item among the first 1, 5 and 10 of the other side, over the whole Validation or Test part; the best epoch and early stopping follow it. Read it beside the number of rows and what luck gives, which is more in a small part.
 
 | | |
 | --- | --- |
@@ -84,4 +84,5 @@ Softmax form: the mean of two cross entropies over scale x cosine, A to B and B 
 - Wire the Data Loader's text to Same item.
 - A larger batch is a harder and better task; its memory grows with the square of the batch.
 - It trains alone: a graph with this loss has no other.
-- The run shows its loss and no accuracy; the best epoch and early stopping follow the validation loss.
+- The run is judged by its mean recall over the whole Validation part, not by an accuracy; the best epoch and early stopping follow it.
+- Read a recall beside the number of rows and what luck gives: recall@10 of 20 rows is 50 % by luck.
