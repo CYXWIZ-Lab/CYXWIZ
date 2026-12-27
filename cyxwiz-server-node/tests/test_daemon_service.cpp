@@ -152,6 +152,7 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
     }
     std::atomic<int> registered{0};
     std::atomic<bool> offered{false};  // what the node said last: others can have it
+    std::atomic<std::int64_t> reserved_until{0};  // somebody has the node
     std::string refuses;  // set before anybody asks
     grpc::Status RegisterNode(grpc::ServerContext*, const cyxwiz::protocol::RegisterNodeRequest* request,
                               cyxwiz::protocol::RegisterNodeResponse* response) override {
@@ -167,6 +168,7 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
         offered = request->current_status().is_online();
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_keep_alive(true);
+        response->set_reserved_until(reserved_until);
         return grpc::Status::OK;
     }
     std::string Address() const { return "127.0.0.1:" + std::to_string(port); }
@@ -223,6 +225,31 @@ TEST_CASE("The window reads how the node is doing", "[daemon_service]") {
     REQUIRE(daemon.client.GetStatus(status));
     CHECK(status.node.state == core::NodeState::Training);
     CHECK(status.node.text.find("reserved until") != std::string::npos);
+}
+
+TEST_CASE("The node hears of a reservation before its first job", "[daemon_service]") {
+    Central central;
+    Daemon daemon(central.Address());
+    daemon.server.SetAuthToken(Token());
+    REQUIRE(daemon.server.TakePart({}));
+    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    const auto says = [&](std::int64_t central_until, std::int64_t job_until) {
+        central.reserved_until = central_until;
+        daemon.reserved_until = job_until;
+        REQUIRE(daemon.server.SendHeartbeat());
+        ipc::DaemonStatus status;
+        REQUIRE(daemon.client.GetStatus(status));
+        return status.node.state == core::NodeState::Training ? status.node.text : std::string();
+    };
+    const auto at = [&](std::int64_t until) { return "This machine is reserved until " + core::ClockTime(until, now); };
+    CHECK(says(now + 3600, 0).find(at(now + 3600)) == 0);
+    // The central server hears of an extension first, or the job's own sign-in does
+    CHECK(says(now + 7200, now + 3600).find(at(now + 7200)) == 0);
+    CHECK(says(now + 3600, now + 7200).find(at(now + 7200)) == 0);
+    CHECK(says(0, 0).empty());
+    CHECK_FALSE(says(now + 3600, 0).empty());
+    daemon.server.Disconnect();
+    CHECK(daemon.server.ReservedUntil() == 0);
 }
 
 TEST_CASE("A node takes part also while its server is away", "[daemon_service]") {

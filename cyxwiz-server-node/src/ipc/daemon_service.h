@@ -176,6 +176,8 @@ private:
     std::string node_id_;
     StopJob stop_job_;
     ReservedUntil reserved_until_;
+    // By a job's own sign-in, or as the central server says: it knows it before the first job
+    std::int64_t HeldUntil(bool wait) const;
     DeploymentManager* deployment_manager_;
     NodeClient* node_client_;
     core::NodeMemoryFile& memory_;

@@ -148,7 +148,7 @@ and in the header of the terminal interface. Hover it in the window (or open
 | State | What it means | What to do |
 | --- | --- | --- |
 | Online and free | The central server answers; anyone with an account can reserve the machine | Nothing |
-| Training for someone | A job is here, or someone has the machine reserved, with the time it ends | Nothing; the job goes on also while the server is away |
+| Training for someone | A job is here, or someone has the machine reserved, with the time it ends. The node hears of a reservation within some seconds, before its first job | Nothing; the job goes on also while the server is away |
 | Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
 | Paused by you | You paused it: nobody can reserve it, and it stays yours to resume | `cyxwiz-node resume` when others may use it again |
 | Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; it takes some minutes |

@@ -164,7 +164,7 @@ TEST_CASE("Someone's job comes first", "[node_status]") {
     facts.reserved_until = kNow + 600;
     CHECK(StatusOf(facts, kNow).text == "This machine is reserved until " + ClockTime(kNow + 600, kNow) + " and has 2 jobs.");
     facts.jobs = 0;
-    CHECK(Says(StatusOf(facts, kNow).text, "waits for its next job"));
+    CHECK(Says(StatusOf(facts, kNow).text, "waits for a job"));
     facts.reserved_until = kNow - 1;  // over
     CHECK(StatusOf(facts, kNow).state == NodeState::Online);
 

@@ -115,6 +115,10 @@ public:
         return link_;
     }
 
+    // The end of the reservation the central server named last (Unix time); 0:
+    // nobody has this machine. A job's own sign-in can know a later one.
+    std::int64_t ReservedUntil() const { return reserved_until_; }
+
     // The owner's sign-in token (JWT). The thread renews it at the accounts
     // service, because the central server refuses expired tokens.
     void SetAuthToken(const std::string& token);
@@ -234,6 +238,7 @@ private:
     long long refresh_after_ = 0;  // the last renewal failed: not before this time (token_mutex_)
     mutable std::mutex token_mutex_;
     std::atomic<bool> is_registered_;
+    std::atomic<std::int64_t> reserved_until_{0};
 
     // One talk with the central server at a time: a heartbeat, a registration,
     // or the end of both. Taken first.

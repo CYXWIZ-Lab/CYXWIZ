@@ -79,7 +79,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         status.since = 0;
         if (facts.reserved_until > now) {
             status.text = "This machine is reserved until " + ClockTime(facts.reserved_until, now) + " and " +
-                          (facts.jobs == 0   ? "waits for its next job."
+                          (facts.jobs == 0   ? "waits for a job."
                            : facts.jobs == 1 ? "has one job."
                                              : "has " + std::to_string(facts.jobs) + " jobs.");
         } else {

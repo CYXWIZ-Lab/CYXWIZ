@@ -104,6 +104,10 @@ void DaemonServiceImpl::Stop() {
 // Status & Metrics
 // ============================================================================
 
+std::int64_t DaemonServiceImpl::HeldUntil(bool wait) const {
+    return std::max(reserved_until_ ? reserved_until_(wait) : 0, node_client_ ? node_client_->ReservedUntil() : 0);
+}
+
 core::NodeStatus DaemonServiceImpl::Status() const {
     core::NodeFacts facts;
     if (node_client_) {
@@ -120,7 +124,7 @@ core::NodeStatus DaemonServiceImpl::Status() const {
     }
     if (memory_.Get().takes_part) facts.devices_problem = core::LentProblem();  // else nobody wants them lent
     facts.jobs = static_cast<int>(core::JobsOfThisNode().List(false).size());
-    if (reserved_until_) facts.reserved_until = reserved_until_(false);
+    facts.reserved_until = HeldUntil(false);
     facts.paused = JobLimits().paused_since > 0;
     if (device_check_) {
         const auto check = device_check_->Now();
@@ -624,7 +628,7 @@ grpc::Status DaemonServiceImpl::CheckDevices(grpc::ServerContext* /*context*/, c
         refusal = device_check_->Start([this]() -> std::string {
             if (NodeInGroup()) return "This machine trains in a group. Check the devices when the group has ended.";
             // First: a job that got in just before jobs were kept out is on the list after it
-            const auto until = reserved_until_ ? reserved_until_(true) : 0;
+            const auto until = HeldUntil(true);
             if (!core::JobsOfThisNode().List(false).empty()) {
                 return "A job is on this machine. Check the devices when it has ended.";
             }

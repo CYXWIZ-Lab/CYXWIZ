@@ -681,6 +681,7 @@ void NodeClient::Disconnect() {
         std::lock_guard<std::mutex> round(round_mutex_);
         SayGoodbye();
         is_registered_ = false;
+        reserved_until_ = 0;
         must_register_ = false;
         session_token_.clear();
         SetLink(core::ServerLink::State::NotJoined);
@@ -741,6 +742,7 @@ bool NodeClient::SendHeartbeat(bool leaving) {
     grpc::Status status = stub_->Heartbeat(&context, request, &response);
 
     if (status.ok() && response.status() == protocol::STATUS_SUCCESS && response.keep_alive()) {
+        reserved_until_ = response.reserved_until();
         std::lock_guard<std::mutex> lock(token_mutex_);
         if (auth_token_ == token) needs_sign_in_ = false;
         if (!needs_sign_in_) StoreLink(core::ServerLink::State::Connected);
