@@ -905,6 +905,7 @@ set(ENGINE_SOURCES
     src/gui/theme_dock.cpp
     src/gui/theme_presets.cpp
     src/gui/dock_style.cpp
+    src/gui/dock_sidebar.cpp
     src/gui/appearance_settings.cpp
     src/gui/console_palette.cpp
     # Data Studio (Phase 1 Week 1)
