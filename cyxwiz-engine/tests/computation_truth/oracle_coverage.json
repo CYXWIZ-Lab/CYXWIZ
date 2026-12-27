@@ -1562,7 +1562,7 @@
    ]
   },
   "MatchingPairsLoss": {
-   "checks": "F.cross_entropy over the rows and over the columns, and F.logsigmoid, with autograd, float64: each row's loss, their mean and sum, and the gradient, alone and through Paired Embeddings; two and three rows of the same item, only one item, one row, scores of exactly 100 and -100 (won, tied and lost); engine vs engine: the same item from Int32 and Int64, [N], [N, 1] and [N, T], ids one apart past 32 bits, rows of another length, what is behind a row not read, more numbers than are compared at once; a guess costs ln N; no copy to the host; wrong shapes, types and lengths refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "checks": "F.cross_entropy over the rows and over the columns, and F.logsigmoid, with autograd, float64: each row's loss, their mean and sum, and the gradient, alone and through Paired Embeddings; two and three rows of the same item, only one item, one row, scores of exactly 100 and -100 (won, tied and lost); engine vs engine: the same item from Int32 and Int64, [N], [N, 1] and [N, T], ids one apart past 32 bits, rows of another length, what is behind a row not read, more numbers than are compared at once; a guess costs ln N; no copy to the host; wrong shapes, types and lengths refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl); level 2: 20 steps of two encoders on a text and a recording in each form through TrainingExecutor vs PyTorch running the Engine's export, texts that repeat in a batch and a last batch of one row and of three, the export held to torch's own modules on each row alone in float64",
    "evidence": [
     {
      "test": "test_oracle_matching_pairs",
@@ -1588,6 +1588,14 @@
       "sigmoid/cases/below_floor",
       "sigmoid/cases/scores_100",
       "sigmoid/cases/scale_100"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/matching_pairs_softmax",
+      "models/matching_pairs_sigmoid"
      ]
     }
    ]
@@ -2340,7 +2348,7 @@
    ]
   },
   "PairedEmbeddings": {
-   "checks": "exp(s) F.normalize(a, eps=1e-6) and F.normalize(b, eps=1e-6) with autograd, float64, for the Softmax and the Sigmoid form: the output, the gradients of both inputs, of log_scale and of bias, with a zero row and a row shorter than the floor on either side and a scale of 100; log_scale given above ln 100 and four steps of SGD, against torch's clamp_, once held at the bound and once going down from it; engine vs engine: a scale that is not a number stays one, the weights' names and which are never decayed, a slope measured by moving inputs and weights, no copy to the host; inputs, weights and start values that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "checks": "exp(s) F.normalize(a, eps=1e-6) and F.normalize(b, eps=1e-6) with autograd, float64, for the Softmax and the Sigmoid form: the output, the gradients of both inputs, of log_scale and of bias, with a zero row and a row shorter than the floor on either side and a scale of 100; log_scale given above ln 100 and four steps of SGD, against torch's clamp_, once held at the bound and once going down from it; engine vs engine: a scale that is not a number stays one, the weights' names and which are never decayed, a slope measured by moving inputs and weights, no copy to the host; inputs, weights and start values that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl); level 2: 20 steps of two encoders on a text and a recording in each form through TrainingExecutor vs PyTorch running the Engine's export: AdamW's weight decay on every weight but log_scale and bias, and a scale that reaches 100 and is held there, the export held to torch's own modules on each row alone in float64",
    "evidence": [
     {
      "test": "test_oracle_matching_pairs",
@@ -2370,6 +2378,14 @@
       "softmax/steps/wants_smaller",
       "sigmoid/steps/wants_larger",
       "sigmoid/steps/wants_smaller"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/matching_pairs_softmax",
+      "models/matching_pairs_sigmoid"
      ]
     }
    ]

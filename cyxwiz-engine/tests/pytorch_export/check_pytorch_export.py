@@ -249,7 +249,8 @@ def check(graph: Path, bin_dir: Path, work: Path):
         torch.manual_seed(0)
         if parts := speech_parts(load_graph(graph)):
             model, y, loss = one_step(text, parts)
-            sample_shape = list(parts["text"].shape[1:])
+            # The Engine's sample shape of a paired set is its recordings' features.
+            sample_shape = list(parts.get("audio", parts["text"]).shape[1:])
         else:
             model = module.GeneratedModel()
             x, vocab, sample_shape = synthetic_input(load_graph(graph))

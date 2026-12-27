@@ -1,0 +1,80 @@
+{
+  "batch_size": 8,
+  "losses": [
+    {
+      "name": "text",
+      "weight": 1.0
+    }
+  ],
+  "model": "matching_pairs_softmax",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Text embedding"
+    },
+    {
+      "module": "layer1",
+      "node": "Text GRU"
+    },
+    {
+      "module": "layer2",
+      "node": "Audio GRU"
+    },
+    {
+      "module": "layer3",
+      "node": "Text row"
+    },
+    {
+      "module": "layer4",
+      "node": "Audio row"
+    },
+    {
+      "module": "layer5",
+      "node": "Pairs"
+    }
+  ],
+  "rows": 153,
+  "speech_parts": {
+    "audio": {
+      "bins": 12,
+      "noise": 0.3,
+      "scale": 1.0
+    },
+    "data_seed": 0,
+    "durations_top": 2,
+    "held_rows": true,
+    "pairs": {
+      "form": "softmax",
+      "steps_at_100": 0
+    },
+    "repeated_texts": [
+      [
+        3,
+        0
+      ],
+      [
+        6,
+        0
+      ],
+      [
+        21,
+        17
+      ]
+    ],
+    "text": {
+      "ids": 12,
+      "steps": 5
+    }
+  },
+  "step_one": {
+    "gradient_tolerance": 0.0001,
+    "tolerance": 1e-05
+  },
+  "steps": 20,
+  "summary": "two encoders that learn matching pairs on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> Embedding 24 x 8 -> GRU 8 over each row's own characters -> Dense 6; the recording's 12 Mel bands -> GRU 8 over its own frames -> Dense 6; Paired Embeddings (Softmax, from a scale of 14.29) -> Matching Pairs Loss, the rows with the same text left out; AdamW, weight decay 0.01 on every weight but the layer's own; batches of 8, three rows of the first with one text, the last of 1 row; 20 steps",
+  "task": "matching_pairs",
+  "tolerance": {
+    "atol": 0.0001,
+    "rtol": 0.0001
+  }
+}

@@ -33,7 +33,10 @@
 // held exactly at every step, and each search's closest decision is kept
 // past a score bound so rounding cannot pick another path. A model that takes
 // noise out of recordings (noise_removal, 251.21d) trains 20 steps on two
-// losses that compare sounds, held in the same way.
+// losses that compare sounds, held in the same way. Two models of two encoders
+// that learn matching pairs (matching_pairs_softmax, matching_pairs_sigmoid,
+// TOFIX222) train 20 steps each on a text and a recording of every row, texts
+// that repeat in a batch and a smaller last batch among them.
 //
 //   test_oracle_train                      compare with the committed fixture
 //   test_oracle_train --write-exports DIR  write each model's export and spec
@@ -1121,6 +1124,30 @@ cyxwiz::test::paired_graph::Graph PitchTrainingGraph() {
     return a.g;
 }
 
+// Two encoders that learn matching pairs (TOFIX222): the graph of
+// paired_speech_graph_test_util.h, MatchingPairsGraph, with an Embedding of 24, a
+// model for each form of the loss. AdamW excludes nothing from its weight decay,
+// so the learned scale and bias stay out of it by the layer's own rule. The
+// Sigmoid model starts at a scale of 99, and at a bias so low that a larger
+// scale always helps: the scale reaches 100 and is held there.
+const char* const kSoftmaxPairsModel = "matching_pairs_softmax";
+const char* const kSigmoidPairsModel = "matching_pairs_sigmoid";
+
+cyxwiz::test::paired_graph::Graph PairsTrainingGraph(const std::string& name) {
+    auto m = cyxwiz::test::paired_graph::MatchingPairsGraph(
+        name == kSigmoidPairsModel ? cyxwiz::test::paired_graph::Params{{"form", "sigmoid"}, {"start_scale", "99"}, {"start_bias", "-100"}}
+                                   : cyxwiz::test::paired_graph::Params{{"form", "softmax"}},
+        {{"batch_size", "8"}});
+    m.g.Node(m.embedding).parameters["num_embeddings"] = "24";
+    m.g.Node(m.adam).type = NodeType::AdamW;
+    m.g.Node(m.adam).parameters = {{"learning_rate", "0.01"}, {"weight_decay", "0.01"}, {"weight_decay_exclude", "none"}};
+    return m.g;
+}
+
+// The audio GRU's width is the Mel's 12 bands, which Compile knows only from a
+// loaded set. The run reads the fixture's rows, not these.
+void InstallPairsRecordings() { cyxwiz::test::paired_graph::InstallPairedSpeechSet("matching pairs"); }
+
 // Noise taken out of whole recordings (TOFIX251 251.21d): the graph of
 // noise_removal_graph_test_util.h at a small FFT, its loader's `clean` part the
 // targets of both losses. The batches hold the features scaled, so the graph
@@ -1174,7 +1201,7 @@ json NoiseRemovalSpec(const cyxwiz::test::paired_graph::Graph& g, const cyxwiz::
             {"losses", json::array({{{"name", "head1"}, {"weight", 1.0}}, {{"name", "head2"}, {"weight", 0.5}}})}};
 }
 
-// The generator's spec for the four (the rows are made there: the text with
+// The generator's spec for the others (the rows are made there: the text with
 // no id twice in a row, the audio's features from templates of the
 // characters, each recording as many frames as its durations sum to, padded
 // to its batch's longest), each run's steps and its tolerance.
@@ -1248,6 +1275,36 @@ json SpeechPartsSpec(const std::string& name, const cyxwiz::test::paired_graph::
                                       {{"name", "prior"}, {"weight", 1.0}},
                                       {{"name", "aligned_durations"}, {"weight", 1.0}},
                                       {{"name", "average_pitch"}, {"weight", 0.1}}});
+    } else if (name == kSoftmaxPairsModel || name == kSigmoidPairsModel) {
+        const bool sigmoid = name == kSigmoidPairsModel;
+        spec["summary"] =
+            "two encoders that learn matching pairs on a paired speech Data Loader's named pins: text (pad 0, lengths "
+            "1-5) -> Embedding 24 x 8 -> GRU 8 over each row's own characters -> Dense 6; the recording's 12 Mel bands "
+            "-> GRU 8 over its own frames -> Dense 6; Paired Embeddings (" +
+            std::string(sigmoid ? "Sigmoid, from a scale of 99 and a bias of -100: the scale is held at 100"
+                                : "Softmax, from a scale of 14.29") +
+            ") -> Matching Pairs Loss, the rows with the same text left out; AdamW, weight decay 0.01 on every weight but "
+            "the layer's own; batches of 8, three rows of the first with one text, the last of " +
+            std::string(sigmoid ? "3 rows" : "1 row") + "; 20 steps";
+        spec["task"] = "matching_pairs";
+        spec["batch_size"] = 8;
+        spec["rows"] = 19 * 8 + (sigmoid ? 3 : 1);
+        // The limits of the models beside these, held on the CPU, CUDA and
+        // OpenCL (GTX 1050 Ti) when they were written. The first step: at most
+        // 2e-6 in the Softmax model and 8e-6 in the Sigmoid model, whose numbers
+        // reach 100 (that is two float32 steps of the number it is on, -42.06).
+        // The 20 steps: at most 0.003 (Softmax) and 0.007 (Sigmoid) of the 1e-4
+        // below. PyTorch's own run moves by 0.09 of it when its start is moved by
+        // rounding, and a decayed scale by more than ten times it.
+        spec["step_one"] = {{"tolerance", 1e-5}, {"gradient_tolerance", 1e-4}};
+        spec["speech_parts"] = {{"data_seed", 0},
+                                {"text", {{"ids", 12}, {"steps", 5}}},
+                                {"repeated_texts", json::array({{3, 0}, {6, 0}, {21, 17}})},
+                                {"durations_top", 2},
+                                {"audio", {{"bins", 12}, {"scale", 1.0}, {"noise", 0.3}}},
+                                {"pairs", {{"form", sigmoid ? "sigmoid" : "softmax"}, {"steps_at_100", sigmoid ? 10 : 0}}},
+                                {"held_rows", true}};
+        spec["losses"] = json::array({{{"name", "text"}, {"weight", 1.0}}});
     } else {
         spec["summary"] =
             "a Monotonic Alignment on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> "
@@ -1325,18 +1382,19 @@ int WriteExports(const fs::path& dir) {
     std::ofstream(dir / (two_name + ".py"), std::ios::binary) << two_exported.code;
     std::ofstream(dir / (two_name + ".json"), std::ios::binary) << TwoHeadsSpec(two, two_exported).dump(2) << "\n";
     std::cout << "wrote " << (dir / (two_name + ".py")).string() << "\n";
-    for (const auto& [speech_name, speech_graph] :
-         std::vector<std::pair<std::string, cyxwiz::test::paired_graph::Graph>>{
-             {kLengthRegulatorModel, LengthRegulatorGraph()},
-             {kAlignerModel, AlignerTrainingGraph()},
-             {kVoiceModel, VoiceTrainingGraph()},
-             {kPitchModel, PitchTrainingGraph()}}) {
-        const auto speech_exported = NamedInputsExport(speech_graph);
+    const auto write_speech = [&dir](const std::string& speech_name, const cyxwiz::test::paired_graph::Graph& graph) {
+        const auto speech_exported = NamedInputsExport(graph);
         std::ofstream(dir / (speech_name + ".py"), std::ios::binary) << speech_exported.code;
         std::ofstream(dir / (speech_name + ".json"), std::ios::binary)
-            << SpeechPartsSpec(speech_name, speech_graph, speech_exported).dump(2) << "\n";
+            << SpeechPartsSpec(speech_name, graph, speech_exported).dump(2) << "\n";
         std::cout << "wrote " << (dir / (speech_name + ".py")).string() << "\n";
-    }
+    };
+    write_speech(kLengthRegulatorModel, LengthRegulatorGraph());
+    write_speech(kAlignerModel, AlignerTrainingGraph());
+    write_speech(kVoiceModel, VoiceTrainingGraph());
+    write_speech(kPitchModel, PitchTrainingGraph());
+    InstallPairsRecordings();
+    for (const char* pairs : {kSoftmaxPairsModel, kSigmoidPairsModel}) write_speech(pairs, PairsTrainingGraph(pairs));
     InstallNoiseRemovalRecordings();
     const auto noisy = NoiseRemovalTrainingGraph();
     const auto noisy_exported = NamedInputsExport(noisy);
@@ -2464,7 +2522,12 @@ int main(int argc, char** argv) {
         CheckSpeechPartsTraining(fixture, kVoiceModel, VoiceTrainingGraph());
         CheckNamedExport(fixture, kPitchModel, PitchTrainingGraph());
         CheckSpeechPartsTraining(fixture, kPitchModel, PitchTrainingGraph());
-        // Last: the loaded recordings its Compile reads stand in for every audio set after them.
+        // Last: the loaded recordings that Compile reads stand in for every audio set after them.
+        InstallPairsRecordings();
+        for (const char* pairs : {kSoftmaxPairsModel, kSigmoidPairsModel}) {
+            CheckNamedExport(fixture, pairs, PairsTrainingGraph(pairs));
+            CheckSpeechPartsTraining(fixture, pairs, PairsTrainingGraph(pairs));
+        }
         InstallNoiseRemovalRecordings();
         CheckNamedExport(fixture, kNoiseRemovalModel, NoiseRemovalTrainingGraph());
         CheckSpeechPartsTraining(fixture, kNoiseRemovalModel, NoiseRemovalTrainingGraph());
