@@ -380,7 +380,9 @@ void CheckModelOutputMarkCrossesSqlSteps() {
     {
         std::ofstream csv(csv_path, std::ios::binary);
         csv << "a,y\n";
-        for (int i = 1; i <= 20; ++i) csv << (i % 2 ? i : 100 + i) << ',' << (i % 2 ? "odd" : "even") << '\n';
+        // A number label, so the prediction is a number column: one an empty
+        // feature list would take if it were not marked.
+        for (int i = 1; i <= 20; ++i) csv << (i % 2 ? i : 100 + i) << ',' << i % 2 << '\n';
     }
     nlohmann::json j;
     j["nodes"] = nlohmann::json::array(
@@ -412,6 +414,8 @@ void CheckModelOutputMarkCrossesSqlSteps() {
               "the prediction column is still marked after the Row Filter");
         Check(!IsModelOutputField(*filtered->schema()->GetFieldByName("a")),
               "the Row Filter marks no column of the data");
+        Check(filtered->schema()->GetFieldByName("prediction")->type()->id() != arrow::Type::STRING,
+              "the prediction of a number label is a number column");
         std::vector<std::string> features;
         Check(ResolveFeatureColumns(filtered, {}, "y", "test", features).ok() && features == std::vector<std::string>{"a"},
               "an empty feature list after the Row Filter leaves the prediction out");
