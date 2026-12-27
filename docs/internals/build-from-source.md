@@ -218,6 +218,9 @@ running Engine. List every cached option with `cmake -LAH -N build`.
 - **"CMake was unable to find a build program corresponding to "Ninja""**
   right after `Running vcpkg install - failed`: a vcpkg library failed to
   build. Scroll up to `error: building <library>` and read the log it names.
+- **`Download failed` or `curl: (22) ... error: 429`** while a library is
+  built: its server refused for a while, or the connection dropped. Wait a few
+  minutes and run the same command again; the libraries built so far are kept.
 - **A library fails to build on a nearly full drive**: vcpkg does not say that
   the space ran out. Free some and run the same command again; the libraries
   built so far are kept.

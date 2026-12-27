@@ -1,6 +1,6 @@
 ---
 title: Start the server node with the computer
-description: Let a server node start by itself on Windows, Linux and macOS, see what the start entry holds, and know what happens to a job when the computer shuts down.
+description: Let a server node start by itself on Windows, Linux and macOS, keep its computer awake, and know what happens to a job when the computer shuts down.
 type: how-to
 area: server-and-cloud
 audience: operator
@@ -99,6 +99,32 @@ missing secret file, or a port that another program has.
 A `logging.file` in the settings file is used instead once the node has read
 its settings. On Linux, `systemctl --user status cyxwiz-server-node` shows the
 last lines too.
+
+## The computer stays awake
+
+A node on a sleeping computer is offline, and a job on it stops. So while
+others may use the computer, the node asks the system not to go to sleep by
+itself. That holds with or without the node's window, from the moment it is
+online until you pause it, sign it out or stop it. After that your own sleep
+setting counts again.
+
+- **The screen** goes dark as you set it. Only sleep is held off.
+- **On its battery** a laptop goes to sleep as you set it, because a node must
+  not empty it. `cyxwiz-node status` then asks you to plug it in. Leave a lent
+  laptop on its cable.
+- **You decide.** A closed lid, the power button and **Sleep** in the menu work
+  as always. To lend a laptop with its lid closed, set the lid to do nothing in
+  the system's power settings.
+
+| System | See what holds the computer awake |
+| --- | --- |
+| Windows | `powercfg /requests`, as administrator |
+| Linux | `systemd-inhibit --list` |
+| macOS | `pmset -g assertions` |
+
+On Linux the node asks systemd. A desktop with a sleep setting of its own, such
+as **Automatic Suspend** in GNOME, may not follow that: switch it off there for
+a computer that you lend.
 
 ## When the computer shuts down
 

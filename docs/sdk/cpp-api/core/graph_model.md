@@ -869,6 +869,10 @@ Node types for ML model building.
 - `AttentivePool`: each channel's mean and spread over time, weighed by a learned attention
 - `CosineDense`: scale x how well the input's direction fits each class; the scale's one place
 - `AngularMarginLoss`: cross entropy where the right class must win by an angle (ArcFace, AAM-softmax)
+
+**Appended prediction blend**
+
+- `CombinePredictions`: several prediction columns blended into one: rank average or mean, an SQL step
 - `Unknown`: Special sentinel value.
 
 ## PinType

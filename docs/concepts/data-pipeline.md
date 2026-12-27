@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-27
 related:
   - how-graphs-run.md
   - steps-learn-from-train-rows.md
@@ -120,6 +120,13 @@ PCA) fit on the Train rows only and then apply to every row. Steps that
 cannot do that yet get a compile warning (`CW-C-0206`). The details are in
 [Steps learn from the Train rows](steps-learn-from-train-rows.md).
 
+A classic model step (a tree, Naive Bayes, KNN, Logistic Regression, SVM,
+regression, the Cox Model, a model predictor) marks the columns it adds: the
+prediction, the class probabilities, a residual, a risk. A later step whose
+feature or column list is empty leaves those columns out, as it leaves out
+the label, so a second model does not learn from the first one's answers. A
+column you name is read, marked or not.
+
 Time series are split in order, never shuffled: shuffling would let the
 model train on the future of the rows it is tested on.
 
@@ -174,6 +181,25 @@ labels.
   reopening the project.
 - A table kept on disk is not marked by partition: its fitted steps learn
   from every row, and a warning says so.
+- The mark on a model step's columns lives in the table's column
+  descriptions. A step that runs as SQL (**SQL Query**, **Row Filter**,
+  **Column Filter**, **Sorter**, **Joiner**, **GroupBy** and the other row
+  and column steps) keeps it by column name: a result column with the name
+  of a marked input column is marked, whatever the step did to its values,
+  and a column under a new name is a plain column. So is every column of a
+  result too large to stay in memory. A plain number column counts as a
+  feature for the steps after it: name the feature columns there.
+- The classic model steps, **Combine Predictions** and the forecast steps
+  (**ARIMA**, **Exp. Smoothing**, **Seasonal Naive**) mark the columns they
+  add. A cluster id, t-SNE and UMAP coordinates and the trend, seasonal and
+  residual columns of **Decomposition** are not marked: an empty feature
+  list after such a step reads them. A decomposition's three columns
+  together give the signal back, so name the features when the signal is
+  the target.
+- PCA, Truncated SVD, Whitening, Linear Solve, Linear Projection and Fill
+  Missing pick their columns with their own rule, and training picks
+  features with its own: an empty column list there still reads a model
+  step's columns.
 
 ## Related
 

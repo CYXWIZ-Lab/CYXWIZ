@@ -103,10 +103,19 @@ arrow::Result<std::shared_ptr<arrow::Array>> BuildDoubleArray(const std::vector<
     return array;
 }
 
-arrow::Result<std::shared_ptr<arrow::Table>> AppendF64Column(const std::shared_ptr<arrow::Table>& table, const std::string& name,
+// `field` is a float64 field.
+arrow::Result<std::shared_ptr<arrow::Table>> AppendF64Column(const std::shared_ptr<arrow::Table>& table, const std::shared_ptr<arrow::Field>& field,
                                                              const std::vector<double>& values) {
     ARROW_ASSIGN_OR_RAISE(auto array, BuildDoubleArray(values));
-    return table->AddColumn(table->num_columns(), arrow::field(name, arrow::float64()), std::make_shared<arrow::ChunkedArray>(array));
+    return table->AddColumn(table->num_columns(), field, std::make_shared<arrow::ChunkedArray>(array));
+}
+
+// A column a forecast step adds is a model's answer, marked as the classic
+// model steps mark theirs (TOFIX274 F10): `residual` is the signal minus the
+// fit, so a model step after it with an empty feature list would read its
+// target from it.
+std::shared_ptr<arrow::Field> ForecastField(const std::string& name) {
+    return ModelOutputField(arrow::field(name, arrow::float64()));
 }
 
 arrow::Result<std::shared_ptr<arrow::Array>> BuildInt32Array(const std::vector<int32_t>& values) {
@@ -477,12 +486,12 @@ arrow::Result<std::shared_ptr<arrow::Table>> WithForecast(const std::shared_ptr<
         if (h < result.upper_bound.size()) high[n + h] = result.upper_bound[h];
     }
     ARROW_ASSIGN_OR_RAISE(auto out, WithFutureRows(input, horizon, time_col));
-    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, "fitted", fitted));
-    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, "residual", residual));
+    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, ForecastField("fitted"), fitted));
+    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, ForecastField("residual"), residual));
     if (horizon > 0) {
-        ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, "forecast", forecast));
-        ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, "low", low));
-        ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, "high", high));
+        ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, ForecastField("forecast"), forecast));
+        ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, ForecastField("low"), low));
+        ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, ForecastField("high"), high));
     }
     return out;
 }
@@ -490,12 +499,12 @@ arrow::Result<std::shared_ptr<arrow::Table>> WithForecast(const std::shared_ptr<
 arrow::Result<std::shared_ptr<arrow::Schema>> ForecastSchema(const std::shared_ptr<arrow::Schema>& input_schema, int horizon, const std::string& op_name) {
     if (!input_schema) return arrow::Status::Invalid(op_name + ": input schema is null");
     auto fields = NullableSchema(input_schema)->fields();
-    fields.push_back(arrow::field("fitted", arrow::float64()));
-    fields.push_back(arrow::field("residual", arrow::float64()));
+    fields.push_back(ForecastField("fitted"));
+    fields.push_back(ForecastField("residual"));
     if (horizon > 0) {
-        fields.push_back(arrow::field("forecast", arrow::float64()));
-        fields.push_back(arrow::field("low", arrow::float64()));
-        fields.push_back(arrow::field("high", arrow::float64()));
+        fields.push_back(ForecastField("forecast"));
+        fields.push_back(ForecastField("low"));
+        fields.push_back(ForecastField("high"));
     }
     return arrow::schema(fields, input_schema->metadata());
 }
@@ -666,9 +675,9 @@ arrow::Result<std::shared_ptr<arrow::Table>> TimeSeriesDecompositionOperator::Ap
     ReportProgress(progress_callback_, "Appending columns", "Appending trend, seasonal and residual columns", 0.85, static_cast<uint64_t>(signal.size()),
                    static_cast<uint64_t>(signal.size()));
     auto out = input;
-    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, "trend", result.trend));
-    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, "seasonal", result.seasonal));
-    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, "residual", result.residual));
+    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, arrow::field("trend", arrow::float64()), result.trend));
+    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, arrow::field("seasonal", arrow::float64()), result.seasonal));
+    ARROW_ASSIGN_OR_RAISE(out, AppendF64Column(out, arrow::field("residual", arrow::float64()), result.residual));
 
     spdlog::info("{}: n={} period={}{} algorithm={} trend_strength={:.4f} seasonal_strength={:.4f}", GetName(), signal.size(), period,
                  period_ < 2 ? " (found)" : "", algorithm_ == "stl" ? "stl" : method_, result.trend_strength, result.seasonal_strength);
@@ -1103,8 +1112,8 @@ SeasonalNaiveOperator::InferOutputSchema(
         arrow::field("window_index", arrow::int64()),
         arrow::field("horizon", arrow::int32()),
         arrow::field("actual", arrow::float64()),
-        arrow::field("prediction", arrow::float64()),
-        arrow::field("error", arrow::float64()),
+        ForecastField("prediction"),
+        ForecastField("error"),
     };
     if (input_schema->GetFieldIndex("__target_start_index") >= 0) {
         fields.push_back(arrow::field("__target_index", arrow::int64()));

@@ -32,9 +32,9 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 548 | 407 |
+| Engine tests | 554 | 413 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
-| Server node tests | 26 | 25 |
+| Server node tests | 27 | 26 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -287,6 +287,7 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_active_model_use` | The active model's turns: Explain, Feature Importance and generation from this session's model take turns with Train, Test and each other. | yes |
 | `test_code_export` | The graph code export. | yes |
+| `test_cox_model_l1` | The Cox Model's L1 share. | yes |
 | `test_cyxmodel_archive` | Checks `core/formats/cyxmodel_archive.h` *(no description in the source yet)* | no |
 | `test_cyxmodel_layernorm_roundtrip` | Checks `core/formats/cyxmodel_archive.h` *(no description in the source yet)* | no |
 | `test_cyxmodel_mha_roundtrip` | Checks `core/model_exporter.h` *(no description in the source yet)* | no |
@@ -354,6 +355,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_fit_on_train_rows` | Fit on the Train rows. | yes |
 | `test_freeze_actions` | The canvas Freeze actions and the Trainable / Frozen count on a small graph: stem convolution, BatchNorm, ReLU, a second convolution, a head. | yes |
 | `test_gradient_boosting_operator` | Checks `core/node_executors/gradient_boosting_operator.h` *(no description in the source yet)* | no |
+| `test_gradient_boosting_time_to_event` | Gradient Boosting's time-to-event objective against PyTorch and xgboost. | yes |
+| `test_gradient_tree_learner` | Checks the gradient tree learner against slow reference searches written here. | yes |
 | `test_graph_compiler_loss_form` | The loss against the model's last operation: one case per cell of the loss / prediction-form table in loss_prediction_form.h. | yes |
 | `test_graph_compiler_multi_loss` | Several losses in one graph at Compile. | yes |
 | `test_graph_training_job` | Headless graph training. | yes |
@@ -652,7 +655,10 @@ its own program and exits with a non-zero code when a check fails.
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
 | `test_clean_model` | A trained noise removal model that cleans recordings, loaded from a checkpoint folder alone. | yes |
+| `test_combine_predictions` | Combine Predictions blends several prediction columns into one new column. | yes |
 | `test_conv1d_branches` | Conv1D, the 1-D pools and Batch Norm in graphs that branch. | yes |
+| `test_cross_validation_all_rows` | Train on all rows after a cross-validation. | yes |
+| `test_cross_validation_cox_model` | Cross-validation of a Cox Model graph. | yes |
 | `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |
 | `test_cross_validation_refit` | Cross-validation of a graph with data steps before its Data Split. | yes |
 | `test_cross_validation_time_to_event` | Cross-validation of a time-to-event graph. | yes |
@@ -776,7 +782,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_daemon_service` | The daemon's own answers to the window, the terminal and the commands, asked through the client they use. | yes |
 | `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
-| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 34 more | yes |
+| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 35 more | yes |
 | `test_lent_devices` | What the owner lends decides which path a job trains on: only a checked path, only on a lent device, with the memory the owner gives. | yes |
 | `test_machine_account` | This machine in its owner's account: it registers there once, renews its sign-in with its own key, and is signed out when its owner removes it. | yes |
 | `test_node_commands` | Cyxwiz-node: what each command asks the node, what it prints, and the code it ends with, against a node that answers what the case says. | yes |
@@ -795,6 +801,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_security` | Tests API key management, rate limiting, the Docker wrapper | yes |
 | `test_sign_in_presentation` | Why there was no sign-in, in words that say what happened and what to do next (the service's raw text never shows), and the typed address of a server. | yes |
 | `test_start_with_computer` | How the system starts the node by itself, and how the node hears that it has to end. | yes |
+| `test_stay_awake` | The computer does not go to sleep by itself while the node holds it awake, and the node knows when it runs on its battery. | yes |
 | `test_window_settings` | What the node's window remembers of its own: how it looks, and what it said once. | yes |
 
 ## Python tests

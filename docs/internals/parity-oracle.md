@@ -112,7 +112,8 @@ device: cpu 0 (float64)
 - Tests that train pin every run to that device with the Strict policy and
   check at the end that every run used it:
   `training device: every run (N) on arrayfire_cpu 0, strict`.
-- Host-only tests (text, utilities, VecNormalize) print `device: host`.
+- Host-only tests (text, utilities, VecNormalize, Gradient Boosting's time to
+  event) print `device: host`.
 
 CMake registers each test once per device in `CYXWIZ_ORACLE_DEVICES` as
 `oracle_<test>_<device>` with labels `oracle;<device>` (host tests once, as

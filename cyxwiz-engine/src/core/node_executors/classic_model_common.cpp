@@ -112,23 +112,30 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassicPredictions(const std:
         }
         std::shared_ptr<arrow::Array> array;
         ARROW_RETURN_NOT_OK(builder.Finish(&array));
-        ARROW_ASSIGN_OR_RAISE(table, table->AddColumn(table->num_columns(), arrow::field(name, arrow::float64()),
+        ARROW_ASSIGN_OR_RAISE(table, table->AddColumn(table->num_columns(),
+                                                      ModelOutputField(arrow::field(name, arrow::float64())),
                                                       std::make_shared<arrow::ChunkedArray>(array)));
     }
     return table;
+}
+
+arrow::Status CheckNumericPredictionColumn(const arrow::Table& input, const std::string& prediction_col,
+                                           const std::string& op_name) {
+    if (input.schema()->GetFieldIndex(prediction_col) >= 0)
+        return arrow::Status::Invalid(op_name + ": prediction column '" + prediction_col + "' already exists");
+    return arrow::Status::OK();
 }
 
 arrow::Result<std::shared_ptr<arrow::Table>> AppendNumericPredictions(const std::shared_ptr<arrow::Table>& input,
                                                                      const std::string& prediction_col,
                                                                      const std::vector<double>& values,
                                                                      const std::string& op_name) {
-    if (input->schema()->GetFieldIndex(prediction_col) >= 0)
-        return arrow::Status::Invalid(op_name + ": prediction column '" + prediction_col + "' already exists");
+    ARROW_RETURN_NOT_OK(CheckNumericPredictionColumn(*input, prediction_col, op_name));
     arrow::DoubleBuilder builder;
     ARROW_RETURN_NOT_OK(builder.AppendValues(values));
     std::shared_ptr<arrow::Array> array;
     ARROW_RETURN_NOT_OK(builder.Finish(&array));
-    return input->AddColumn(input->num_columns(), arrow::field(prediction_col, arrow::float64()),
+    return input->AddColumn(input->num_columns(), ModelOutputField(arrow::field(prediction_col, arrow::float64())),
                             std::make_shared<arrow::ChunkedArray>(array));
 }
 

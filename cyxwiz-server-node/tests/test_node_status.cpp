@@ -36,6 +36,14 @@ TEST_CASE("A node that works is online and free", "[node_status]") {
     CHECK(status.since == kNow - 60);
 }
 
+TEST_CASE("A node is free since its last job, not since it went online", "[node_status]") {
+    auto facts = Working();
+    facts.not_free_until = kNow - 5;
+    CHECK(StatusOf(facts, kNow).since == kNow - 5);
+    facts.not_free_until = kNow - 600;  // before the server answered again
+    CHECK(StatusOf(facts, kNow).since == kNow - 60);
+}
+
 TEST_CASE("A server that does not answer is said, with its name and the time", "[node_status]") {
     auto facts = Working();
     facts.link = {Link::NotAnswering, "Deadline Exceeded", kNow - 60};
@@ -230,6 +238,40 @@ TEST_CASE("A machine in a training group is not free", "[node_status]") {
     facts.in_group = true;
     CHECK(StatusOf(facts, kNow).state == NodeState::Training);
     CHECK(StatusOf(facts, kNow).title == "Training in a group");
+}
+
+TEST_CASE("A computer that others may use has to stay awake", "[node_status]") {
+    auto facts = Working();
+    CHECK(HasToStayAwake(StatusOf(facts, kNow).state));
+    facts.link = {Link::NotAnswering, "", kNow};  // it could not come back asleep
+    CHECK(HasToStayAwake(StatusOf(facts, kNow).state));
+
+    facts = Working();
+    facts.paused = true;
+    CHECK_FALSE(HasToStayAwake(StatusOf(facts, kNow).state));
+    facts.jobs = 1;  // somebody's, from before the pause
+    CHECK(HasToStayAwake(StatusOf(facts, kNow).state));
+
+    facts = Working();
+    facts.signed_in = false;
+    CHECK_FALSE(HasToStayAwake(StatusOf(facts, kNow).state));
+    facts = Working();
+    facts.device_verified = false;
+    CHECK_FALSE(HasToStayAwake(StatusOf(facts, kNow).state));
+}
+
+TEST_CASE("A lent computer on its battery asks for the cable", "[node_status]") {
+    auto facts = Working();
+    facts.on_battery = true;
+    CHECK(Says(StatusOf(facts, kNow).next_step, "Plug this computer in"));
+    facts.jobs = 1;
+    CHECK(Says(StatusOf(facts, kNow).next_step, "Plug this computer in"));
+    facts.link = {Link::SignInNeeded, "", kNow};  // what only the owner can do comes first
+    CHECK(StatusOf(facts, kNow).next_step == "Sign in again.");
+
+    facts = Working();
+    facts.on_battery = facts.paused = true;
+    CHECK_FALSE(Says(StatusOf(facts, kNow).next_step, "Plug"));
 }
 
 TEST_CASE("A server is called by its name", "[node_status]") {

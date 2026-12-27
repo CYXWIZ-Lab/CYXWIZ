@@ -43,14 +43,14 @@ Stable-Baselines3's TD3 for continuous actions: keeps the last steps in a replay
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Run | Total steps | `total_timesteps` | Integer | `1000000` | `1-1000000000` | The run | Environment steps to train for, over all copies (total_timesteps) Required. |
+| Run | Total steps | `total_timesteps` | Integer | `1000000` | `1-1000000000` | The run | Environment steps to train for, over all copies (total_timesteps). Required. |
 | Run | Stop at a mean return | `stop_at_return` | On / off | `false` |   | The run | Stop early once the last 100 episodes average the target. |
 | Run | Target return | `target_return` | Number | `4000` |   | The run | Mean return of the last 100 episodes that stops the run. |
 | Run | Seed | `seed` | Integer | `1` | `0-2147483647` | The run | Seeds the copies, the network weights, the noise and the minibatches (seed) |
-| Replay buffer | Buffer size | `buffer_size` | Integer | `1000000` | `1-100000000` | The run | Steps the replay buffer keeps on the training device (buffer_size) Required. |
-| Replay buffer | Random steps first | `learning_starts` | Integer | `100` | `0-1000000000` | The run | Steps of uniform random actions before learning starts (learning_starts) Required. |
-| Updates | Batch size | `batch_size` | Integer | `256` | `1-1000000` | The run | Steps in one minibatch drawn from the buffer (batch_size) Required. |
-| Updates | Learning rate | `learning_rate` | Number | `0.001` |   | The run | Adam's learning rate for the policy and the Q networks (learning_rate) Required. |
+| Replay buffer | Buffer size | `buffer_size` | Integer | `1000000` | `1-100000000` | The run | Steps the replay buffer keeps on the training device (buffer_size). Required. |
+| Replay buffer | Random steps first | `learning_starts` | Integer | `100` | `0-1000000000` | The run | Steps of uniform random actions before learning starts (learning_starts). Required. |
+| Updates | Batch size | `batch_size` | Integer | `256` | `1-1000000` | The run | Steps in one minibatch drawn from the buffer (batch_size). Required. |
+| Updates | Learning rate | `learning_rate` | Number | `0.001` |   | The run | Adam's learning rate for the policy and the Q networks (learning_rate). Required. |
 | Updates | Discount | `gamma` | Number | `0.99` | `0-1` | The run | Discount of future rewards (gamma) |
 | Updates | Target update | `tau` | Number | `0.005` | `0-1` | The run | How far the target policy and Q networks move toward theirs at each policy update (tau) |
 | Updates | Train every | `train_freq` | Integer | `1` | `1-1000000` | The run | Environment steps between updates (train_freq) |

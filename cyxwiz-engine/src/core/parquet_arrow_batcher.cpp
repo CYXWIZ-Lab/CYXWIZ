@@ -211,7 +211,8 @@ constexpr const char* kUploader = "ParquetArrowBatcher";
 std::string NullClassKey() { return std::string("\0null", 5); }
 
 // The class of each row of one chunk as a small id (ids assigned in order of
-// first appearance); nulls are a class of their own.
+// first appearance); a row with no value (null, or NaN in a float column) is
+// one class of its own, as in memory (ClassIdsOfColumn).
 void AppendClassIds(const arrow::Array& chunk, std::unordered_map<std::string, uint32_t>& ids,
                     std::vector<uint32_t>& out) {
     const auto id_of = [&ids](std::string key) {
@@ -221,12 +222,15 @@ void AppendClassIds(const arrow::Array& chunk, std::unordered_map<std::string, u
         ids.emplace(std::move(key), id);
         return id;
     };
+    const auto type = chunk.type_id();
     for (int64_t i = 0; i < chunk.length(); ++i) {
-        if (chunk.IsNull(i)) {
+        if (chunk.IsNull(i) ||
+            (type == arrow::Type::DOUBLE && std::isnan(static_cast<const arrow::DoubleArray&>(chunk).Value(i))) ||
+            (type == arrow::Type::FLOAT && std::isnan(static_cast<const arrow::FloatArray&>(chunk).Value(i)))) {
             out.push_back(id_of(NullClassKey()));
             continue;
         }
-        switch (chunk.type_id()) {
+        switch (type) {
         case arrow::Type::STRING: {
             const auto view = static_cast<const arrow::StringArray&>(chunk).GetView(i);
             out.push_back(id_of(std::string(view)));
@@ -316,7 +320,8 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
             const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
             for (int64_t i = 0; i < doubles->length(); ++i) {
                 if (doubles->IsNull(i) || std::isnan(doubles->Value(i))) {
-                    error = "stratified split requires labels that are numbers, not empty or NaN";
+                    error = "stratified split requires labels that are numbers, not empty or NaN: the column '" +
+                            stratify_column + "' has an empty or NaN cell";
                     return false;
                 }
                 group_values.push_back(doubles->Value(i));

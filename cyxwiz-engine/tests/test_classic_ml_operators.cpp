@@ -3,15 +3,24 @@
 // cyxwiz_classic_model artifact, and the Classic Model Predictor reading it back.
 // The Cox Model (TOFIX269 269.2): fitted on the Train rows only, every row's
 // risk, the coefficients, the C-index of each part, the predictor's risk and
-// its refusals in words.
+// its refusals in words. Its L1 share (TOFIX274 274.3): refused outside 0..1,
+// the zeroed coefficients on the outcome line and as nulls in Coefficients,
+// saved with the model, and a row with no value in a zeroed feature scored.
 
 #include "../src/core/node_executors/classic_model_predictor_operator.h"
 #include "../src/core/node_executors/cox_model_operator.h"
 #include "../src/core/split_partitioning.h"
+#include "../src/core/node_executors/decision_tree_operator.h"
+#include "../src/core/node_executors/feature_matrix_utils.h"
+#include "../src/core/node_executors/gradient_boosting_operator.h"
 #include "../src/core/node_executors/knn_operator.h"
 #include "../src/core/node_executors/logistic_regression_operator.h"
 #include "../src/core/node_executors/naive_bayes_operator.h"
+#include "../src/core/node_executors/random_forest_operator.h"
+#include "../src/core/node_executors/regression_model_predictor_operator.h"
+#include "../src/core/node_executors/regression_operators.h"
 #include "../src/core/node_executors/svm_operators.h"
+#include "../src/core/node_executors/tree_model_predictor_operator.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -233,6 +242,20 @@ std::shared_ptr<arrow::Table> CheckSVR(const fs::path& model_path) {
     Check(doc["model_type"] == "SVMRegressor" && doc["model"]["parameters"]["epsilon"] == 0.01 &&
               doc["model"]["target"] == "y",
           "SVR artifact names its target and epsilon");
+
+    // A prediction column name already taken: refused before the fit, so the
+    // model saved above stays.
+    const auto saved_at = fs::last_write_time(model_path);
+    cyxwiz::SVMRegressorOperator taken_name;
+    Check(taken_name.Configure({{"target_col", "y"}, {"kernel", "linear"}, {"prediction_col", "y"},
+                                {"model_path", model_path.string()}},
+                               error),
+          "SVR configures with a taken name: " + error);
+    const auto taken = taken_name.Apply(table);
+    Check(!taken.ok() && taken.status().message().find("'y' already exists") != std::string::npos,
+          "SVR refuses a prediction column the table has: " + taken.status().ToString());
+    Check(fs::last_write_time(model_path) == saved_at && ReadJson(model_path) == doc,
+          "the refused SVR run leaves the saved model as it was");
 
     cyxwiz::SVMRegressorOperator text_target;
     Check(text_target.Configure({{"target_col", "animal"}}, error), "SVR configures on text");
@@ -488,6 +511,99 @@ void CheckCoxModel(const fs::path& dir) {
     Check(!refused.ok() && refused.status().ToString().find("gives a risk") != std::string::npos,
           "a Cox model has no class probabilities: " + refused.status().ToString());
 
+    // The L1 share (TOFIX274 274.3): the part of the penalizer that is L1,
+    // 0 to 1, refused otherwise in words.
+    for (const char* bad : {"-0.1", "1.5", "x"}) {
+        cyxwiz::CoxModelOperator cox;
+        std::string bad_error;
+        Check(!cox.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"l1_ratio", bad}}, bad_error) &&
+                  bad_error.find("l1_ratio") != std::string::npos,
+              std::string("an L1 share of ") + bad + " is refused, naming l1_ratio; found " +
+                  (bad_error.empty() ? std::string("it accepted") : "'" + bad_error + "'"));
+    }
+    // With an L1 share the weak features' coefficients are exactly 0: the
+    // smallest penalizer of the list below that sets some, but not all, of
+    // the Train rows' three to 0 (x3 has no effect on the times).
+    {
+        const char* penalizers[] = {"0.01", "0.015", "0.02", "0.03", "0.04", "0.05", "0.07", "0.1", "0.13", "0.17",
+                                    "0.22", "0.3", "0.4", "0.5", "0.65", "0.8", "1", "1.3", "1.7", "2.2", "3"};
+        std::string chosen;
+        cyxwiz::CoxFit l1_fit;
+        std::string tried;
+        for (const char* p : penalizers) {
+            cyxwiz::CoxFitOptions l1_options;
+            l1_options.penalizer = std::stod(p);
+            l1_options.l1_ratio = 1.0;
+            l1_fit = cyxwiz::FitCoxModel(x, t, e, l1_options);
+            tried += std::string(tried.empty() ? "" : ", ") + p + ": " +
+                     (l1_fit.success ? std::to_string(l1_fit.zeroed.size()) + " zero" : "refused");
+            if (l1_fit.success && !l1_fit.zeroed.empty() && l1_fit.zeroed.size() < 3) {
+                chosen = p;
+                break;
+            }
+        }
+        Check(!chosen.empty(), "a penalizer with an L1 share 1 sets some but not all of the 3 coefficients to 0 (" +
+                                   tried + ")");
+        const fs::path l1_path = dir / "cox_l1.cyxclassic.json";
+        cyxwiz::CoxModelOperator cox;
+        Check(cox.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"penalizer", chosen},
+                             {"l1_ratio", "1"}, {"model_path", l1_path.string()}},
+                            error),
+              "Cox configures with an L1 share: " + error);
+        auto l1_out = cox.Apply(table);
+        Check(l1_out.ok(), "Cox fits with an L1 share: " + l1_out.status().ToString());
+        const size_t zeros = l1_fit.zeroed.size();
+        const std::string words = std::to_string(zeros) + " of 3 coefficients " + (zeros == 1 ? "is 0" : "are 0");
+        Check(cox.OutcomeSummary().find(" \xC2\xB7 " + words) != std::string::npos &&
+                  cyxwiz::CoxZeroedNote(l1_fit) == words,
+              "the outcome line says '" + words + "' (penalizer " + chosen + "); found: " + cox.OutcomeSummary());
+        const auto l1_coefficients = cox.ExtraOutputs().size() == 2 ? cox.ExtraOutputs()[1] : nullptr;
+        Check(l1_coefficients && l1_coefficients->num_rows() == 3, "Coefficients: one row per feature with an L1 share");
+        const auto is_null = [&](const char* column, int64_t row) {
+            const auto scalar = l1_coefficients->GetColumnByName(column)->GetScalar(row);
+            return scalar.ok() && !(*scalar)->is_valid;
+        };
+        for (int64_t k = 0; k < 3; ++k) {
+            const bool zeroed = std::find(l1_fit.zeroed.begin(), l1_fit.zeroed.end(), static_cast<size_t>(k)) !=
+                                l1_fit.zeroed.end();
+            const double coefficient = At(l1_coefficients, "coefficient", k);
+            Check(zeroed ? coefficient == 0.0 && At(l1_coefficients, "hazard_ratio", k) == 1.0 &&
+                               is_null("standard_error", k) && is_null("z", k) && is_null("p_value", k)
+                         : coefficient != 0.0 && !is_null("standard_error", k) && !is_null("p_value", k),
+                  "Coefficients row " + std::to_string(k) + (zeroed ? " (set to 0)" : " (not 0)") +
+                      ": expected " + (zeroed ? "coefficient 0, hazard ratio 1 and null figures" : "its figures") +
+                      ", found coefficient " + std::to_string(coefficient));
+        }
+        const auto l1_artifact = ReadJson(l1_path);
+        Check(l1_artifact["model"]["parameters"].contains("l1_ratio") &&
+                  l1_artifact["model"]["parameters"]["l1_ratio"].get<double>() == 1.0,
+              "the saved Cox model holds its L1 share 1");
+        // A row with no value in a feature set to 0 keeps its risk: the
+        // predictor reads the saved model on rows whose zeroed features are
+        // all empty and gives the node's risk.
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> columns;
+        for (int k = 0; k < 3; ++k) {
+            const bool zeroed = std::find(l1_fit.zeroed.begin(), l1_fit.zeroed.end(), static_cast<size_t>(k)) !=
+                                l1_fit.zeroed.end();
+            fields.push_back(table->schema()->field(k));
+            columns.push_back(zeroed ? Doubles(std::vector<double>(50, NAN)) : table->column(k)->chunk(0));
+        }
+        cyxwiz::ClassicModelPredictorOperator l1_predictor;
+        Check(l1_predictor.Configure({{"model_path", l1_path.string()}, {"prediction_col", "scored"}}, error),
+              "the predictor configures for the L1 model: " + error);
+        auto l1_scored = l1_predictor.Apply(arrow::Table::Make(arrow::schema(fields), columns));
+        Check(l1_scored.ok(), "the predictor scores rows with no value in a zeroed feature: " +
+                                  l1_scored.status().ToString());
+        int l1_misses = 0;
+        for (int64_t i = 0; l1_scored.ok() && i < 50; ++i) {
+            const double scored_risk = At(*l1_scored, "scored", i);
+            l1_misses += !(std::isfinite(scored_risk) && std::abs(scored_risk - At(*l1_out, "risk", i)) < 1e-12);
+        }
+        Check(l1_misses == 0, "a row with no value in a zeroed feature keeps the node's risk (" +
+                                  std::to_string(l1_misses) + " of 50 rows differ or have none)");
+    }
+
     // Refusals, in words.
     auto apply = [](const std::map<std::string, std::string>& params, const std::shared_ptr<arrow::Table>& input) {
         cyxwiz::CoxModelOperator cox;
@@ -504,12 +620,94 @@ void CheckCoxModel(const fs::path& dir) {
     message = apply({{"target_col", "duration"}, {"event_column", "event"}, {"feature_cols", "x1,x2,x3,x1"}},
                     TimeToEventTable(false));
     Check(message.find("collinear") != std::string::npos, "a repeated feature is refused: " + message);
+    // A feature with one value in every fitted row is left out of the fit
+    // (coefficient 0, no standard error) and named in the outcome line; the
+    // other coefficients and every row's risk are the fit without it.
     auto with_constant = TimeToEventTable(false);
     with_constant = *with_constant->AddColumn(0, arrow::field("one", arrow::float64()),
                                               std::make_shared<arrow::ChunkedArray>(Doubles(std::vector<double>(50, 1.0))));
-    message = apply(plain, with_constant);
-    Check(message.find("'one' has the same value in every row") != std::string::npos,
-          "a constant feature is refused by name: " + message);
+    {
+        cyxwiz::CoxModelOperator cox, without;
+        Check(cox.Configure(plain, error) && without.Configure({{"target_col", "duration"}, {"event_column", "event"},
+                                                                {"feature_cols", "x1,x2,x3"}},
+                                                               error),
+              "Cox configures: " + error);
+        auto kept = cox.Apply(with_constant);
+        auto plain_fit = without.Apply(TimeToEventTable(false));
+        Check(kept.ok() && plain_fit.ok(), "a constant feature does not stop the fit: " + kept.status().ToString());
+        if (kept.ok() && plain_fit.ok()) {
+            bool same = true;
+            for (int64_t i = 0; i < 50; ++i) same = same && std::abs(At(*kept, "risk", i) - At(*plain_fit, "risk", i)) < 1e-12;
+            Check(same, "every row's risk is the fit without the constant feature");
+            const auto coefficients = cox.ExtraOutputs().size() == 2 ? cox.ExtraOutputs()[1] : nullptr;
+            const auto reference = without.ExtraOutputs().size() == 2 ? without.ExtraOutputs()[1] : nullptr;
+            Check(coefficients && reference && coefficients->num_rows() == 4 && At(coefficients, "coefficient", 0) == 0.0 &&
+                      At(coefficients, "hazard_ratio", 0) == 1.0 &&
+                      coefficients->GetColumnByName("standard_error")->null_count() == 1 &&
+                      std::abs(At(coefficients, "coefficient", 1) - At(reference, "coefficient", 0)) < 1e-12 &&
+                      std::abs(At(coefficients, "standard_error", 3) - At(reference, "standard_error", 2)) < 1e-12,
+                  "Coefficients: the constant feature's is 0 with no standard error, the others as without it");
+            Check(cox.OutcomeSummary().find("left out of the fit, one value in every row: 'one' (coefficient 0)") !=
+                      std::string::npos,
+                  "the outcome names the feature left out: " + cox.OutcomeSummary());
+        }
+    }
+    // A left-out feature never adds to the risk: a scored row (a Test row)
+    // with no value in it keeps the risk of the fit without it, and so does
+    // the saved model's, through the Classic Model Predictor.
+    {
+        std::vector<double> one(50, 1.0);
+        for (int i = 45; i < 50; ++i) one[static_cast<size_t>(i)] = NAN;  // Test rows are 40 to 49
+        auto split_constant = *TimeToEventTable(true)->AddColumn(0, arrow::field("one", arrow::float64()),
+                                                                std::make_shared<arrow::ChunkedArray>(Doubles(one)));
+        const fs::path left_out_path = dir / "cox_left_out.cyxclassic.json";
+        cyxwiz::CoxModelOperator cox, without;
+        Check(cox.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"model_path", left_out_path.string()}},
+                            error) &&
+                  without.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"feature_cols", "x1,x2,x3"}},
+                                    error),
+              "Cox configures: " + error);
+        auto kept = cox.Apply(split_constant);
+        auto plain_fit = without.Apply(TimeToEventTable(true));
+        Check(kept.ok() && plain_fit.ok(), "the Train rows' constant feature is left out: " + kept.status().ToString());
+        if (kept.ok() && plain_fit.ok()) {
+            // (A NaN difference counts as a miss.)
+            int misses = 0;
+            for (int64_t i = 0; i < 50; ++i) misses += !(std::abs(At(*kept, "risk", i) - At(*plain_fit, "risk", i)) < 1e-12);
+            Check(misses == 0, "a left-out feature with no value in a scored row leaves its risk as without it (" +
+                                   std::to_string(misses) + " of 50 rows differ)");
+            // The saved model loads and its left-out feature adds nothing,
+            // whatever its value (none, here).
+            cyxwiz::ClassicModelPredictorOperator saved_predictor;
+            Check(saved_predictor.Configure({{"model_path", left_out_path.string()}, {"prediction_col", "scored"}}, error),
+                  "the predictor configures for the saved model: " + error);
+            const auto features_only = TimeToEventTable(false);
+            auto saved_scored = saved_predictor.Apply(arrow::Table::Make(
+                arrow::schema({arrow::field("one", arrow::float64()), features_only->schema()->field(0), features_only->schema()->field(1),
+                               features_only->schema()->field(2)}),
+                {Doubles(std::vector<double>(50, NAN)), features_only->column(0)->chunk(0), features_only->column(1)->chunk(0),
+                 features_only->column(2)->chunk(0)}));
+            Check(saved_scored.ok(), "the saved model with a left-out feature loads and scores: " + saved_scored.status().ToString());
+            if (saved_scored.ok()) {
+                int saved_misses = 0;
+                for (int64_t i = 0; i < 50; ++i)
+                    saved_misses += !(std::abs(At(*saved_scored, "scored", i) - At(*plain_fit, "risk", i)) < 1e-12);
+                Check(saved_misses == 0, "the saved model's risk takes nothing from its left-out feature (" +
+                                             std::to_string(saved_misses) + " of 50 rows differ)");
+            }
+        }
+    }
+    // Every feature constant: nothing is left to fit, refused in words.
+    auto all_constant = TimeToEventTable(false);
+    for (const char* name : {"x1", "x2", "x3"}) {
+        const int at = all_constant->schema()->GetFieldIndex(name);
+        all_constant = *all_constant->SetColumn(at, arrow::field(name, arrow::float64()),
+                                                std::make_shared<arrow::ChunkedArray>(Doubles(std::vector<double>(50, 2.0))));
+    }
+    message = apply(plain, all_constant);
+    Check(message.find("every feature ('x1', 'x2', 'x3') has the same value in every row, so nothing is left to fit") !=
+              std::string::npos,
+          "every feature constant is refused by name: " + message);
     message = apply({{"target_col", "duration"}, {"event_column", "event"}, {"prediction_col", "x3"}},
                     TimeToEventTable(false));
     Check(message.find("already in the table") != std::string::npos, "a risk column name in use is refused: " + message);
@@ -579,6 +777,149 @@ void CheckRefusals() {
     Check(!result.ok(), "NB refuses a missing target column");
 }
 
+// One model step's answers are not the next one's features unless named
+// (TOFIX274 274.2a). Naive Bayes adds a prediction column; a Logistic
+// Regression after it with an empty feature list fits on the original
+// feature alone, the same fit as without Naive Bayes; naming the prediction
+// column takes it. A column whose mark was lost (a step rebuilt the field)
+// counts as a plain number column.
+void CheckModelOutputsAreNotFeatures(const fs::path& dir) {
+    std::string error;
+    cyxwiz::NaiveBayesClassifierOperator first;
+    Check(first.Configure({{"target_col", "label"}}, error), "NB configures: " + error);
+    auto chained = first.Apply(NumericLabelTable());
+    Check(chained.ok(), "NB applies: " + chained.status().ToString());
+    const auto with_answers = *chained;
+    Check(cyxwiz::IsModelOutputField(*with_answers->schema()->GetFieldByName("prediction")) &&
+              !cyxwiz::IsModelOutputField(*with_answers->schema()->GetFieldByName("x")),
+          "the prediction column carries the mark, the feature does not");
+
+    std::vector<std::string> resolved;
+    Check(cyxwiz::ResolveFeatureColumns(with_answers, {}, "label", "test", resolved).ok() &&
+              resolved == std::vector<std::string>{"x"},
+          "an empty feature list leaves the marked column out");
+
+    const auto logistic = [&](const std::shared_ptr<arrow::Table>& input, const std::string& features,
+                              const fs::path& model_path) {
+        cyxwiz::LogisticRegressionOperator op;
+        std::string configure_error;
+        Check(op.Configure({{"target_col", "label"}, {"feature_cols", features}, {"prediction_col", "second"},
+                            {"model_path", model_path.string()}},
+                           configure_error),
+              "Logistic configures: " + configure_error);
+        auto result = op.Apply(input);
+        Check(result.ok(), "Logistic applies: " + result.status().ToString());
+        return *result;
+    };
+    const auto after_first = logistic(with_answers, "", dir / "chain_after.cyxclassic.json");
+    const auto alone = logistic(NumericLabelTable(), "", dir / "chain_alone.cyxclassic.json");
+    Check(ReadJson(dir / "chain_after.cyxclassic.json")["model"]["feature_names"] == nlohmann::json::array({"x"}),
+          "the second model's features leave out the first one's prediction");
+    Check(ReadJson(dir / "chain_after.cyxclassic.json")["model"]["parameters"] ==
+                  ReadJson(dir / "chain_alone.cyxclassic.json")["model"]["parameters"] &&
+              after_first->GetColumnByName("second")->Equals(*alone->GetColumnByName("second")),
+          "the second model's fit is the fit on the original feature");
+    logistic(with_answers, "x,prediction", dir / "chain_named.cyxclassic.json");
+    Check(ReadJson(dir / "chain_named.cyxclassic.json")["model"]["feature_names"] ==
+              nlohmann::json::array({"x", "prediction"}),
+          "a named model-output column is taken");
+
+    // The mark lost: the same column read as a plain number column.
+    const int at = with_answers->schema()->GetFieldIndex("prediction");
+    auto stripped = with_answers->SetColumn(at, arrow::field("prediction", arrow::float64()), with_answers->column(at));
+    Check(stripped.ok(), "strip the mark: " + stripped.status().ToString());
+    Check(cyxwiz::ResolveFeatureColumns(*stripped, {}, "label", "test", resolved).ok() &&
+              resolved == std::vector<std::string>{"x", "prediction"},
+          "a column without the mark is a plain number column");
+}
+
+// Every classic model node marks every column it adds (TOFIX274 274.2a).
+void CheckEveryModelMarksItsColumns(const fs::path& dir) {
+    const auto marks = [](const std::string& name, cyxwiz::IPipelineOperator& op,
+                          const std::map<std::string, std::string>& params, const std::shared_ptr<arrow::Table>& input) {
+        std::string error;
+        Check(op.Configure(params, error), name + " configures: " + error);
+        auto result = op.Apply(input);
+        Check(result.ok(), name + " applies: " + result.status().ToString());
+        int added = 0;
+        for (const auto& field : (*result)->schema()->fields()) {
+            if (input->schema()->GetFieldIndex(field->name()) >= 0) {
+                Check(!cyxwiz::IsModelOutputField(*field), name + " leaves the input column '" + field->name() + "' unmarked");
+                continue;
+            }
+            ++added;
+            Check(cyxwiz::IsModelOutputField(*field), name + " marks the column it adds, '" + field->name() + "'");
+        }
+        Check(added > 0, name + " adds a column");
+    };
+    const auto text = TextLabelTable();
+    const auto numbers = NumericLabelTable();
+    const fs::path nb_path = dir / "marks_nb.cyxclassic.json";
+    const fs::path tree_path = dir / "marks_tree.json";
+    const fs::path linear_path = dir / "marks_linear.json";
+    {
+        cyxwiz::NaiveBayesClassifierOperator op;
+        marks("Naive Bayes", op, {{"target_col", "animal"}, {"probability_columns", "true"}, {"model_path", nb_path.string()}},
+              text);
+    }
+    {
+        cyxwiz::KNNClassifierOperator op;
+        marks("KNN", op, {{"target_col", "animal"}, {"n_neighbors", "3"}}, text);
+    }
+    {
+        cyxwiz::LogisticRegressionOperator op;
+        marks("Logistic Regression", op, {{"target_col", "animal"}}, text);
+    }
+    {
+        cyxwiz::SVMClassifierOperator op;
+        marks("SVM classifier", op,
+              {{"target_col", "animal"}, {"kernel", "linear"}, {"probability_columns", "true"}, {"random_state", "3"}},
+              text);
+    }
+    {
+        cyxwiz::SVMRegressorOperator op;
+        marks("SVM regressor", op, {{"target_col", "label"}, {"kernel", "linear"}}, numbers);
+    }
+    {
+        cyxwiz::DecisionTreeClassifierOperator op;
+        marks("Decision Tree", op, {{"target_col", "animal"}, {"model_path", tree_path.string()}}, text);
+    }
+    {
+        cyxwiz::RandomForestClassifierOperator op;
+        marks("Random Forest", op, {{"target_col", "animal"}, {"n_estimators", "5"}}, text);
+    }
+    {
+        cyxwiz::GradientBoostingClassifierOperator op;
+        marks("Gradient Boosting", op, {{"target_col", "animal"}, {"n_estimators", "5"}}, text);
+    }
+    {
+        cyxwiz::LinearRegressionOperator op;
+        marks("Linear Regression", op,
+              {{"target_col", "label"}, {"feature_cols", "x"}, {"model_path", linear_path.string()}}, numbers);
+    }
+    {
+        cyxwiz::PolynomialRegressionOperator op;
+        marks("Polynomial Regression", op, {{"target_col", "label"}, {"feature_col", "x"}, {"degree", "2"}}, numbers);
+    }
+    {
+        cyxwiz::CoxModelOperator op;
+        marks("Cox Model", op, {{"target_col", "duration"}, {"event_column", "event"}}, TimeToEventTable(false));
+    }
+    {
+        cyxwiz::ClassicModelPredictorOperator op;
+        marks("Classic Model Predictor", op, {{"model_path", nb_path.string()}, {"probability_columns", "true"}},
+              ScoringTable(text, "animal"));
+    }
+    {
+        cyxwiz::TreeModelPredictorOperator op;
+        marks("Tree Model Predictor", op, {{"model_path", tree_path.string()}}, ScoringTable(text, "animal"));
+    }
+    {
+        cyxwiz::RegressionModelPredictorOperator op;
+        marks("Regression Model Predictor", op, {{"model_path", linear_path.string()}}, ScoringTable(numbers, "label"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -598,6 +939,8 @@ int main() {
     CheckRefusals();
     CheckCoxModel(dir);
     CheckCoxNotConverged();
+    CheckModelOutputsAreNotFeatures(dir);
+    CheckEveryModelMarksItsColumns(dir);
     fs::remove_all(dir);
     std::cout << "classic ML operator tests passed\n";
     return 0;

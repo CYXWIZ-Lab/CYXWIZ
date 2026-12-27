@@ -1,5 +1,6 @@
 #include "core/node_status.h"
 
+#include <algorithm>
 #include <ctime>
 
 namespace cyxwiz::servernode::core {
@@ -39,6 +40,9 @@ std::string NotAnswering(const NodeFacts& facts, std::int64_t now) {
     return text + ".";
 }
 
+// The computer is not kept awake on its battery
+constexpr const char* kPlugIn = "Plug this computer in: on its battery it may go to sleep, and the node is then offline.";
+
 }  // namespace
 
 std::string ClockTime(std::int64_t at, std::int64_t now) {
@@ -75,6 +79,12 @@ std::string StepInTerminal(NodeStep step, std::string words) {
     return words + ": " + command;
 }
 
+bool HasToStayAwake(NodeState state) {
+    // Offline: asleep it would not notice that the server answers again
+    return state == NodeState::Online || state == NodeState::Training || state == NodeState::Offline ||
+           state == NodeState::Checking || state == NodeState::Connecting;
+}
+
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     using Link = ServerLink::State;
     const auto& link = facts.link;
@@ -88,6 +98,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         status.title = "Training in a group";
         status.text = "This machine belongs to a training group and takes no other jobs until the group ends.";
         status.since = 0;
+        if (facts.on_battery) status.next_step = kPlugIn;
         return status;
     }
     // Someone's job goes on whatever happens to the server, so it comes first
@@ -112,6 +123,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.step = NodeStep::SignIn;
         }
         if (facts.paused) status.text += " You paused this node: nobody else gets in afterwards.";
+        if (facts.on_battery && status.next_step.empty()) status.next_step = kPlugIn;
         return status;
     }
 
@@ -202,8 +214,10 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         case Link::Connected:
             status.state = NodeState::Online;
             status.title = "Online and free";
+            status.since = std::max(link.since, facts.not_free_until);  // free since its last job, not since it went online
             status.text = "Ready for the next job. People with a CyxWiz account can reserve this machine; the node takes "
                           "their job by itself.";
+            if (facts.on_battery) status.next_step = kPlugIn;
             break;
         default:
             status.state = NodeState::NotSetUp;

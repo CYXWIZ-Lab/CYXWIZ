@@ -314,6 +314,7 @@ int main() {
                                         std::pair{gui::NodeType::Embedding, "embedding_weights_file"},
                                         std::pair{gui::NodeType::DataLoader, "initialize_from_weights_file"},
                                         std::pair{gui::NodeType::DataLoader, "initialize_from_checkpoint"},
+                                        std::pair{gui::NodeType::PreferencePairLoss, "reference_checkpoint"},
                                         std::pair{gui::NodeType::Dense, "some_new_path"}}) {
             const bool refused = !plans_with(type, key, "C:/Users/owner/secret.bin", error);
             Check(refused && Contains(error, key) && Contains(error, "gets only the datasets"),
@@ -324,6 +325,8 @@ int main() {
         Check(output_refused && Contains(error, "Embedding Output"), "an output file refused: " + error);
         Check(plans_with(gui::NodeType::DataLoader, "checkpoint_dir", "checkpoints", error),
               "a checkpoint folder is fine, the node uses its own " + error);
+        Check(plans_with(gui::NodeType::Embedding, "output_weights_file", "C:/Users/owner/start.npy", error),
+              "a file that only the Embedding's window writes is fine " + error);
     }
 
     std::cout << "resolves each Data Input's file against the project root\n";

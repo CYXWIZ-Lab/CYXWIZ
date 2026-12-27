@@ -39,6 +39,8 @@ struct NodeFacts {
     bool paused = false;          // by its owner
     bool checking = false;        // its devices, on its owner's word
     std::string check_step;       // what the check does now
+    bool on_battery = false;      // this computer, and so it may go to sleep
+    std::int64_t not_free_until = 0;  // the last moment it was known to be in use, paused or offline; 0: never
 };
 
 enum class NodeState {
@@ -81,6 +83,9 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now);
 // "Resume when others may use it again: cyxwiz-node resume": the step with the
 // command that does it, for who reads it in a terminal
 std::string StepInTerminal(NodeStep step, std::string words);
+
+// Others may use this computer now, or are about to: it must not go to sleep by itself
+bool HasToStayAwake(NodeState state);
 
 // "20:52" of today, "25 Dec 20:52" of another day, in this machine's time
 std::string ClockTime(std::int64_t at, std::int64_t now);

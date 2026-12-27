@@ -50,7 +50,8 @@ cannot run every node:
   result as a Parquet or Arrow file, and train from that.
 - **Other files are refused** ("'...' uses a file"): a node gets a job's
   datasets and nothing else, so word vectors, starting weights, a checkpoint
-  to start from or an Embedding Output file need this computer.
+  to start from or an Embedding Output file need this computer. So does
+  training with Preference Loss (DPO), which starts from a checkpoint.
 - Image transforms (resize, crops, flips, augmentation) do run on the node.
 - **Extension nodes are refused** ("This graph uses extension node ...
   Remote nodes do not run extension nodes yet"): C++ plugin nodes and Python

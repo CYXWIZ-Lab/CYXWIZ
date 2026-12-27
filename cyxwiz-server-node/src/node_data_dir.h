@@ -10,13 +10,23 @@
 namespace cyxwiz::servernode {
 
 // The node's own folder for what remote jobs bring and make, in
-// CYXWIZ_NODE_DATA_DIR if set (put it on a data drive), else in the temp
-// folder. It is cleaned at every start, so it never is the folder the owner named.
+// CYXWIZ_NODE_DATA_DIR if set (put it on a data drive). It is cleaned at a
+// start, so it never is the folder the owner named. Else in the user's folder
+// for such data: a checkpoint has to be there after a restart of the computer,
+// and the temp folder of Linux often is in memory.
 inline std::filesystem::path NodeDataRoot() {
-    if (const char* configured = std::getenv("CYXWIZ_NODE_DATA_DIR"); configured && *configured) {
-        return std::filesystem::path(configured) / "cyxwiz-node";
-    }
-    return std::filesystem::temp_directory_path() / "cyxwiz-node";
+    const auto folder = [](const char* variable) {
+        const char* value = std::getenv(variable);
+        return std::filesystem::path(value ? value : "");
+    };
+    auto base = folder("CYXWIZ_NODE_DATA_DIR");
+#if defined(__APPLE__)
+    if (base.empty() && !folder("HOME").empty()) base = folder("HOME") / "Library" / "Caches";
+#elif !defined(_WIN32)
+    if (base.empty()) base = folder("XDG_CACHE_HOME");
+    if (base.empty() && !folder("HOME").empty()) base = folder("HOME") / ".cache";
+#endif
+    return (base.empty() ? std::filesystem::temp_directory_path() : base) / "cyxwiz-node";
 }
 
 // The node's own folder in the user's profile: its sign-in and its log. Empty when
@@ -78,6 +88,12 @@ inline std::filesystem::path NodeJobModelDir(const std::string& job_id) {
 
 // How long a job that did not finish can still go on from its checkpoints here.
 inline constexpr std::chrono::hours kNodeCheckpointsKept{24 * 7};
+
+// The job came back: its checkpoints are not among those that nobody comes back for.
+inline void UseJobCheckpoints(const std::string& job_id) {
+    std::error_code none_yet;
+    std::filesystem::last_write_time(NodeJobCheckpointDir(job_id), std::filesystem::file_time_type::clock::now(), none_yet);
+}
 
 // Deletes checkpoints nobody came back for. `starting`: no job runs yet, so
 // what a crash left of fetched data and models belongs to no job any more.

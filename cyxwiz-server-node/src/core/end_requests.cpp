@@ -38,8 +38,10 @@ BOOL WINAPI OnConsole(DWORD event) {
             g_end();
             WaitForTheEnd();
             return TRUE;
+        case CTRL_LOGOFF_EVENT:
+            return TRUE;  // of anybody, for a node without a desktop: it goes on. The own user's: OnWindow
         default:
-            return FALSE;  // CTRL_LOGOFF_EVENT: without a desktop it tells of anybody's sign-out
+            return FALSE;
     }
 }
 

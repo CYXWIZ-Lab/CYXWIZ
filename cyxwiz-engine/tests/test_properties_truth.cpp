@@ -1,7 +1,9 @@
 #include "../src/gui/properties_truth.h"
 #include "../src/gui/properties_parameter_rules.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/node_metadata_registry.h"
 #include "../src/core/paired_speech_text.h"
+#include "../src/core/parameter_visibility.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -144,6 +146,62 @@ int main() {
         Check(!hidden("policy") && hidden("alpha") && hidden("num_ops"), "autoaugment shows its policy only");
         augment.parameters["method"] = "trivialaugment";
         Check(!hidden("magnitude_bins") && hidden("policy"), "trivialaugment shows its magnitude bins");
+    }
+
+    {
+        // Gradient Boosting (TOFIX274 274.2b2): the event column and the least
+        // leaf weight are fields of the objective time to event, and the
+        // target and the prediction column read as the time and the risk.
+        auto boosting = MakeNode(104, gui::NodeType::GradientBoostingClassifier, "Gradient Boosting");
+        const auto hidden = [&](const char* name) {
+            cyxwiz::ParameterDefinition param;
+            param.name = name;
+            return gui::properties_rules::ShouldHideGenericParameter(boosting, param);
+        };
+        const auto label = [&](const char* name) {
+            return cyxwiz::ParameterLabelFor(boosting.type, name, boosting.parameters);
+        };
+        // A node with no objective learns classes (the registry's default).
+        for (const char* objective : {"", "classes", "numbers"}) {
+            boosting.parameters["objective"] = objective;
+            const std::string with = std::string("objective '") + objective + "': ";
+            Check(hidden("event_column") && hidden("min_child_weight"),
+                  with + "no Event column and no Min leaf weight");
+            Check(!hidden("target_col") && !hidden("prediction_col") && !hidden("min_samples_leaf") && !hidden("l2"),
+                  with + "the other fields stay");
+            Check(label("target_col").empty() && label("prediction_col").empty(),
+                  with + "the target and the prediction column keep their labels");
+        }
+        boosting.parameters["objective"] = "time_to_event";
+        Check(!hidden("event_column") && !hidden("min_child_weight") && !hidden("target_col") && !hidden("min_samples_leaf"),
+              "time to event shows Event column and Min leaf weight");
+        Check(label("target_col") == "Time column" && label("prediction_col") == "Risk column",
+              "time to event names the Time column and the Risk column");
+        Check(label("event_column").empty() && label("l2").empty(), "the other fields keep their labels");
+        // A rule is about one node type.
+        Check(cyxwiz::ParameterShownFor(gui::NodeType::DecisionTreeClassifier, "event_column", {}),
+              "a parameter no rule names is shown");
+        // Each rule names parameters its node has, and values the controller offers.
+        auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
+        registry.Initialize();
+        for (const auto& rule : cyxwiz::ParameterFollowRules()) {
+            const auto* metadata = registry.GetMetadata(rule.type);
+            Check(metadata != nullptr, std::string("a rule's node type is registered: ") + rule.parameter);
+            const auto find = [&](const char* name) -> const cyxwiz::ParameterDefinition* {
+                for (const auto& definition : metadata->parameters) {
+                    if (definition.name == name) return &definition;
+                }
+                return nullptr;
+            };
+            const auto* follows = find(rule.follows);
+            Check(find(rule.parameter) != nullptr && follows != nullptr,
+                  std::string("a rule names two parameters of its node: ") + rule.parameter + ", " + rule.follows);
+            for (const auto& value : rule.values) {
+                Check(std::find(follows->enum_values.begin(), follows->enum_values.end(), value) !=
+                          follows->enum_values.end(),
+                      std::string("a rule's value is one ") + rule.follows + " offers: " + value);
+            }
+        }
     }
 
     {

@@ -12,10 +12,12 @@
 
 #include <cyxwiz/cyxwiz.h>
 #include "core/end_requests.h"
+#include "core/folder_use.h"
 #include "core/grpc_listen.h"
 #include "core/path_text.h"
 #include "core/secret_file.h"
 #include "core/start_with_computer.h"
+#include "core/stay_awake.h"
 #include "common/server_address.h"
 #include <spdlog/spdlog.h>
 #include <iostream>
@@ -27,6 +29,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <tuple>
 #include <grpcpp/grpcpp.h>
 #include <nlohmann/json.hpp>
@@ -391,6 +394,15 @@ int RunDoctorCommand(const DaemonConfig& config) {
     return ready ? 0 : 1;
 }
 
+// An unknown word for the log. Only an option's name is repeated: the rest may be a
+// secret that was given in the wrong form.
+std::string UnknownOption(const std::string& word) {
+    const std::string name = word.substr(0, word.find('='));
+    const bool plain = name.size() > 2 && name.rfind("--", 0) == 0 &&
+                       name.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") == std::string::npos;
+    return plain ? "This node has no option " + name : "One of the words this node was started with is no option";
+}
+
 DaemonConfig ParseArgs(int argc, char** argv) {
     DaemonConfig config;
 
@@ -410,13 +422,13 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             continue;
         } else if (std::strncmp(argv[i], "--p2p-secret-file=", 18) == 0) {
             config.p2p_secret_file = argv[i] + 18;
-        } else if (std::strncmp(argv[i], "--p2p-secret=", 13) == 0) {
+        } else if (std::strncmp(argv[i], "--p2p-secret=", 13) == 0 || std::strcmp(argv[i], "--p2p-secret") == 0) {
             config.p2p_secret_on_command_line = true;
         } else if (std::strncmp(argv[i], "--group-coordinator=", 20) == 0) {
             config.group_coordinator = argv[i] + 20;
         } else if (std::strncmp(argv[i], "--group-ticket-file=", 20) == 0) {
             config.group_ticket_file = argv[i] + 20;
-        } else if (std::strncmp(argv[i], "--group-ticket=", 15) == 0) {
+        } else if (std::strncmp(argv[i], "--group-ticket=", 15) == 0 || std::strcmp(argv[i], "--group-ticket") == 0) {
             config.group_ticket_on_command_line = true;
         } else if (std::strcmp(argv[i], "--benchmark") == 0) {
             config.run_benchmark = true;
@@ -432,6 +444,7 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             PrintUsage(argv[0]);
             std::exit(0);
         } else {
+            spdlog::warn("{}: it does nothing. The options: --help", UnknownOption(argv[i]));
             continue;
         }
         config.options.push_back(argv[i]);
@@ -689,10 +702,16 @@ int main(int argc, char** argv) {
         daemon_service->GoOn();
 
         // Once the port is this node's own, and before a job can use the folders
-        const auto drop_leftovers = [] {
-            cyxwiz::servernode::DeleteLeftoversOfJobs(cyxwiz::servernode::NodeDataRoot(), true);
+        std::optional<cyxwiz::servernode::core::FolderUse> data_folder;
+        const auto use_data_folder = [&data_folder] {
+            const auto root = cyxwiz::servernode::NodeDataRoot();
+            data_folder.emplace(root, [&root] { cyxwiz::servernode::DeleteLeftoversOfJobs(root, true); });
+            if (!data_folder->Cleaned()) {
+                spdlog::warn("What earlier jobs left in {} stays for now: another node uses the folder, or it cannot be "
+                             "written", cyxwiz::PathText(root));
+            }
         };
-        if (!p2p_service->StartServer(daemon_config.p2p_address, drop_leftovers)) {
+        if (!p2p_service->StartServer(daemon_config.p2p_address, use_data_folder)) {
             spdlog::error("Failed to start the job service on {}; is the port in use (another "
                           "cyxwiz-server-daemon already running)?", daemon_config.p2p_address);
             cyxwiz::Shutdown();
@@ -802,9 +821,31 @@ int main(int argc, char** argv) {
 
         spdlog::info("Press Ctrl+C to shutdown");
 
+        // Awake while others may use it, on the cable only; a paused node may sleep
+        cyxwiz::servernode::core::StayAwake stay_awake;
+        auto keep_awake = [&, refused = false, last = std::chrono::system_clock::now()]() mutable {
+            using namespace cyxwiz::servernode::core;
+            const auto now = std::chrono::system_clock::now();
+            if (now - last > std::chrono::seconds(30)) {  // it slept: Windows ends the request when its user sends it to sleep
+                stay_awake.Set(false);
+                refused = false;
+            }
+            last = now;
+            const bool needed = !OnBattery() && HasToStayAwake(daemon_service->Status().state);
+            if (needed == stay_awake.On() || (needed && refused)) return;
+            refused = !stay_awake.Set(needed);
+            if (refused) {
+                spdlog::warn("This system does not let the node keep the computer awake. A node on a sleeping computer is "
+                             "offline: switch automatic sleep off in the system's settings.");
+            } else {
+                spdlog::info(needed ? "This computer stays awake while it is lent" : "This computer may go to sleep again");
+            }
+        };
+
         // Main loop - wait for shutdown signal
         for (int tenths = 1; !g_shutdown; ++tenths) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (tenths % 50 == 0) keep_awake();
             if (tenths % 600 == 0) p2p_service->DeleteModelsPastUse();  // every minute
             if (tenths % 36000 == 0) {                                  // every hour
                 tenths = 0;

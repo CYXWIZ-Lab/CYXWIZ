@@ -62,6 +62,43 @@ void FoldsView::Started() {
     progress_ = {};
     live_.clear();
     note_.clear();
+    added_node_ = AddedNode::None;
+    // A new run: the card belonged to the last one.
+    run_fingerprint_.clear();
+    run_fingerprint_with_node_.clear();
+    add_on_run_graph_ = false;
+    all_rows_ = AllRowsState::Closed;
+    all_rows_line_.clear();
+}
+
+void FoldsView::RunFingerprint(std::string fingerprint) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    run_fingerprint_ = std::move(fingerprint);
+    run_fingerprint_with_node_.clear();
+    add_on_run_graph_ = false;
+}
+
+void FoldsView::AllRowsStarted(int64_t train_rows, int64_t test_rows, int epochs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (all_rows_ != AllRowsState::Starting) return;  // closed, or a new run meanwhile
+    all_rows_ = AllRowsState::Started;
+    all_rows_line_ = outcome_ ? folds_view::AllRowsStartedLine(*outcome_, train_rows, test_rows, epochs) : std::string();
+    all_rows_failed_ = false;
+}
+
+void FoldsView::AllRowsNotStarted(const std::string& why) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    all_rows_ = AllRowsState::Ended;
+    all_rows_line_ = why;
+    all_rows_failed_ = true;
+}
+
+void FoldsView::AllRowsFitted(const AllRowsFit& fit) {
+    const folds_view::AllRowsFitLine line = folds_view::AllRowsFittedLine(fit);
+    std::lock_guard<std::mutex> lock(mutex_);
+    all_rows_ = AllRowsState::Ended;
+    all_rows_line_ = line.text;
+    all_rows_failed_ = line.failed;
 }
 
 void FoldsView::Progress(const CrossValidationProgress& progress) {
@@ -100,7 +137,13 @@ void FoldsView::DropOtherGraphsOutcome() {
     last_run_.reset();
     live_.clear();
     note_.clear();
+    added_node_ = AddedNode::None;
     run_graph_.clear();
+    run_fingerprint_.clear();
+    run_fingerprint_with_node_.clear();
+    add_on_run_graph_ = false;
+    all_rows_ = AllRowsState::Closed;
+    all_rows_line_.clear();
     ++outcome_version_;
 }
 
@@ -114,7 +157,13 @@ CrossValidationSettings FoldsView::Settings() {
     }
     s.repeats = repeats_;
     s.stratified = stratified_ == 0;
-    s.validation_part = validation_part_ < 0 ? ValidationPart::ByTarget : validation_part_ == 0 ? ValidationPart::On : ValidationPart::Off;
+    // A fitted model (a Cox Model before the Data Split of a graph that trains
+    // nothing) has no epochs to pick, and its control is not shown: the
+    // default (auto: none for such a graph) runs, and is what Add to the
+    // graph writes, so a Cox Loss added later keeps the default.
+    s.validation_part = target_.fitted || validation_part_ < 0 ? ValidationPart::ByTarget
+                        : validation_part_ == 0                ? ValidationPart::On
+                                                               : ValidationPart::Off;
     s.strata_column = strata_;
     return s;
 }
@@ -142,11 +191,43 @@ void FoldsView::Render() {
         pending_cancel_ = false;
         if (cancel) cancel();
     }
+    // Train on all rows: MainWindow may say at once that it did not start
+    // (AllRowsNotStarted); otherwise the card waits in Starting (the spinner)
+    // until the training really started (AllRowsStarted) or stopped.
+    if (pending_all_rows_) {
+        const AllRowsRequest request = *pending_all_rows_;
+        pending_all_rows_.reset();
+        const std::string refused = train_all_rows ? train_all_rows(request) : all_rows_card_.unavailable;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (all_rows_ == AllRowsState::Starting) {
+            if (!refused.empty()) {
+                all_rows_ = AllRowsState::Ended;
+                all_rows_line_ = refused;
+                all_rows_failed_ = true;
+            } else if (all_rows_card_.fitted) {
+                all_rows_ = AllRowsState::Fitting;
+                all_rows_line_.clear();
+            }
+        }
+    }
+    if (pending_all_rows_cancel_) {
+        pending_all_rows_cancel_ = false;
+        if (cancel_all_rows) cancel_all_rows();
+    }
+    if (pending_dashboard_) {
+        pending_dashboard_ = false;
+        if (open_dashboard) open_dashboard();
+    }
 }
 
 void FoldsView::RenderLocked() {
     const ui::Tokens& t = ui::CurrentTokens();
-    Wrapped(t.text_dim, mode_ == Mode::CrossValidation
+    // A graph that trains nothing: its Cox Model is fitted per fold (target_
+    // is the open graph's, read by the settings row each frame).
+    Wrapped(t.text_dim, mode_ == Mode::CrossValidation && target_.fitted
+                            ? "Fits the open graph's Cox Model once per fold on the other folds' rows, and scores the fold it "
+                              "did not see by the C-index of its risk. Nothing trains; the graph's own test rows stay out."
+                        : mode_ == Mode::CrossValidation
                             ? "Trains the open graph once per fold with fresh weights, each time on the other folds, and scores "
                               "the fold it did not see. Epochs, batch size, optimiser and device come from the graph; the "
                               "graph's own test rows stay out."
@@ -163,6 +244,7 @@ void FoldsView::RenderLocked() {
         } else if (!o.ok) {
             Wrapped(t.error, "Could not finish: " + o.error);
         } else if (mode_ == Mode::CrossValidation) {
+            RenderAllRows();
             RenderCrossValidation(o);
         } else {
             RenderLearningCurve(o);
@@ -170,8 +252,12 @@ void FoldsView::RenderLocked() {
     }
     if (!note_.empty()) Wrapped(note_failed_ ? t.error : t.success, note_);
     ImGui::Spacing();
-    Wrapped(t.text_faint, "Trains on the selected device; the trained model in use, its checkpoints and the Training Dashboard "
-                          "stay as they are. It waits while Train runs.");
+    // A graph that trains nothing runs its data steps, not a training.
+    Wrapped(t.text_faint, target_.fitted
+                              ? "Runs the graph's data steps once per fold; the model in use, its checkpoints and the "
+                                "Training Dashboard stay as they are. It waits while Train runs."
+                              : "Trains on the selected device; the trained model in use, its checkpoints and the Training "
+                                "Dashboard stay as they are. It waits while Train runs.");
 }
 
 void FoldsView::RenderSettings(bool running) {
@@ -180,6 +266,18 @@ void FoldsView::RenderSettings(bool running) {
     const bool time_to_event = target_.kind == CrossValidationTarget::TimeToEvent;
     // The graph's node holds the settings when it has one.
     const std::optional<GraphNode> node = graph_node ? graph_node() : std::nullopt;
+    // The "Added ..." word stays while its node is in the graph.
+    if (added_node_ == AddedNode::Waiting && node) {
+        added_node_ = AddedNode::Seen;
+        // The node hands the rows on as they are: the run also stands for
+        // the graph with it (Train on all rows needs no new run).
+        if (add_on_run_graph_ && graph_fingerprint) run_fingerprint_with_node_ = graph_fingerprint();
+        add_on_run_graph_ = false;
+    }
+    if (added_node_ == AddedNode::Seen && !node) {
+        note_.clear();
+        added_node_ = AddedNode::None;
+    }
     if (node) {
         const std::string line = folds_view::NodeSettingsLine(node->name, node->settings, target_, mode_ == Mode::LearningCurve);
         Wrapped(node->error.empty() ? t.text : t.error, node->error.empty() ? line : "The graph's node \"" + node->name + "\": " + node->error);
@@ -198,6 +296,7 @@ void FoldsView::RenderSettings(bool running) {
         if (outcome_ && outcome_->ok && !running) {
             ImGui::SameLine();
             if (ui::SecondaryButton("Export CSV...", true, nullptr, ui::ButtonSize::Small)) Export();
+            RenderAllRowsButton();
         }
         ImGui::Spacing();
         return;
@@ -220,27 +319,35 @@ void FoldsView::RenderSettings(bool running) {
             Label(label);
             ui::SegmentedControl("##stratified", kShares, 2, &stratified_);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", time_to_event ? "Each fold keeps the table's share of events (stratified by the event column)"
-                                                      : "Classes: each fold keeps the table's class shares (stratified)");
+                ImGui::SetTooltip("%s", time_to_event
+                                            ? "Each fold keeps the table's share of events (stratified by the event column). In a "
+                                              "Cox Model graph whose data steps make that column, by the Data Input's own Event "
+                                              "column; with none, the folds are not stratified"
+                                            : "Classes: each fold keeps the table's class shares (stratified)");
         }
-        // The validation part: on by default for time to event (owner D6).
-        const std::string share = target_.validation_share > 0.0
-                                      ? std::to_string(static_cast<int>(std::lround(target_.validation_share * 100.0))) + "%"
-                                      : std::string("On");
-        const char* const parts[] = {share.c_str(), "Off"};
-        int part = validation_part_ >= 0 ? validation_part_ : UsesValidationPart(ValidationPart::ByTarget, target_.kind) ? 0 : 1;
-        row.Next(ImGui::CalcTextSize("Validation part").x + ui::SegmentedControlWidth(parts, 2) + 16.0f);
-        Label("Validation part");
-        if (ui::SegmentedControl("##validation_part", parts, 2, &part)) validation_part_ = part;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(time_to_event
-                                  ? "Each fold keeps part of its training rows to pick the best epoch by its C-index (and stop "
-                                    "early as the graph does); the fold is scored with that epoch. It takes %s of the fold's "
-                                    "training rows: the Data Split's validation share of its training and validation rows"
-                                  : "Each fold keeps part of its training rows to pick the best epoch by its loss (and stop "
-                                    "early as the graph does); the fold is scored with that epoch. It takes %s of the fold's "
-                                    "training rows: the Data Split's validation share of its training and validation rows",
-                              share.c_str());
+        // The validation part: on by default for time to event (owner D6). A
+        // fitted model has no epochs to pick, so none.
+        if (!target_.fitted) {
+            const std::string share = target_.validation_share > 0.0
+                                          ? std::to_string(static_cast<int>(std::lround(target_.validation_share * 100.0))) + "%"
+                                          : std::string("On");
+            const char* const parts[] = {share.c_str(), "Off"};
+            int part = validation_part_ >= 0 ? validation_part_ : UsesValidationPart(ValidationPart::ByTarget, target_.kind) ? 0 : 1;
+            row.Next(ImGui::CalcTextSize("Validation part").x + ui::SegmentedControlWidth(parts, 2) + 16.0f);
+            Label("Validation part");
+            if (ui::SegmentedControl("##validation_part", parts, 2, &part)) validation_part_ = part;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(time_to_event
+                                      ? "Each fold keeps part of its training rows to pick the best epoch by its C-index (and "
+                                        "stop early as the graph does); the fold is scored with that epoch. It takes %s of the "
+                                        "fold's training rows: the Data Split's validation share of its training and "
+                                        "validation rows"
+                                      : "Each fold keeps part of its training rows to pick the best epoch by its loss (and stop "
+                                        "early as the graph does); the fold is scored with that epoch. It takes %s of the "
+                                        "fold's training rows: the Data Split's validation share of its training and "
+                                        "validation rows",
+                                  share.c_str());
+        }
         if (time_to_event) {
             // The strata the C-index is scored inside: the Cox Loss's until chosen.
             const std::string current = strata_.value_or(target_.loss_strata_column);
@@ -255,7 +362,9 @@ void FoldsView::RenderSettings(bool running) {
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Scores are also given per value of this column%s; None: one score per fold",
+                ImGui::SetTooltip("Scores are also given per value of this column%s; None: one score per fold. The list holds "
+                                  "the Data Input's columns once its rows are loaded, or the columns of the data steps' table once "
+                                  "the steps have run (until a step or the Data Split is changed, or a later run of them fails)",
                                   target_.loss_strata_column.empty() ? "" : " (it starts at the Cox Loss's)");
         }
     }
@@ -288,6 +397,9 @@ void FoldsView::RenderSettings(bool running) {
         if (ui::SecondaryButton("Add to the graph", shares_error_.empty(), shares_error_.c_str(), ui::ButtonSize::Small)) {
             note_ = add_to_graph(Settings());
             note_failed_ = note_.rfind("Added", 0) != 0;
+            added_node_ = note_failed_ ? AddedNode::None : AddedNode::Waiting;
+            add_on_run_graph_ = !note_failed_ && graph_fingerprint && !run_fingerprint_.empty() &&
+                                graph_fingerprint() == run_fingerprint_;
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A %s node with these settings after the Data Input: the graph keeps them, and its second "
@@ -301,9 +413,114 @@ void FoldsView::RenderSettings(bool running) {
     if (outcome_ && outcome_->ok && !running) {
         ImGui::SameLine();
         if (ui::SecondaryButton("Export CSV...", true, nullptr, ui::ButtonSize::Small)) Export();
+        RenderAllRowsButton();
     }
     if (!shares_error_.empty() && mode_ == Mode::LearningCurve) Wrapped(t.error, shares_error_);
     ImGui::Spacing();
+}
+
+std::string FoldsView::AllRowsWhy() {
+    // The graph's model as it is now against the one the run trained.
+    const bool changed = graph_fingerprint && folds_view::GraphChangedSinceRun(graph_fingerprint(), run_fingerprint_,
+                                                                               run_fingerprint_with_node_);
+    if (!outcome_) return all_rows_card_.unavailable;
+    return folds_view::AllRowsBlocker(*outcome_, changed, run_blocker ? run_blocker() : std::string(),
+                                      all_rows_ == AllRowsState::Fitting);
+}
+
+void FoldsView::RenderAllRowsButton() {
+    if (mode_ != Mode::CrossValidation || !train_all_rows || !outcome_) return;
+    if (all_rows_card_version_ != outcome_version_) {
+        all_rows_card_version_ = outcome_version_;
+        all_rows_card_ = folds_view::BuildAllRowsCard(*outcome_);
+    }
+    const std::string why = AllRowsWhy();
+    ImGui::SameLine();
+    if (ui::SecondaryButton(all_rows_card_.button.c_str(), why.empty(), why.c_str(), ui::ButtonSize::Small)) {
+        all_rows_ = AllRowsState::Open;
+        all_rows_epochs_ = all_rows_card_.epochs;
+        all_rows_line_.clear();
+    }
+    if (why.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", all_rows_card_.button_hint.c_str());
+}
+
+void FoldsView::RenderAllRows() {
+    if (all_rows_ == AllRowsState::Closed || all_rows_card_version_ != outcome_version_) return;
+    const ui::Tokens& t = ui::CurrentTokens();
+    const folds_view::AllRowsCard& card = all_rows_card_;
+    // A tinted card inside the view, no wider than a comfortable line.
+    ui::BeginCard("##all_rows", false, std::min(720.0f, ImGui::GetContentRegionAvail().x));
+    ui::CardHeader(card.title.c_str());
+    Wrapped(t.text, card.paragraph);
+    ImGui::Spacing();
+    const bool editable = all_rows_ == AllRowsState::Open;
+    if (ImGui::BeginTable("##all_rows_facts", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings)) {
+        float key_width = 0.0f;
+        for (const std::string* key : {&card.epochs_key, &card.rows_key, &card.settings_key})
+            key_width = std::max(key_width, ImGui::CalcTextSize(key->c_str()).x);
+        ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed, key_width + 12.0f);
+        ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        const auto key = [&t](const std::string& text) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(t.text_dim, "%s", text.c_str());
+            ImGui::TableNextColumn();
+        };
+        // A graph that trains nothing has no epochs and no training settings.
+        if (!card.fitted) {
+            key(card.epochs_key);
+            if (editable) {
+                ui::NumberField("##all_rows_epochs", &all_rows_epochs_, 1, 100000, 1, 60.0f, card.epochs_hint.c_str());
+            } else {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(std::to_string(all_rows_epochs_).c_str());
+            }
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            Wrapped(t.text_dim, card.epochs_note);
+        }
+        key(card.rows_key);
+        Wrapped(t.text, card.rows);
+        if (!card.fitted) {
+            key(card.settings_key);
+            Wrapped(t.text, card.settings);
+        }
+        ImGui::EndTable();
+    }
+    ImGui::Spacing();
+    Wrapped(t.warning, card.warning);
+    ImGui::Spacing();
+    if (all_rows_ == AllRowsState::Open) {
+        const std::string why = AllRowsWhy();
+        if (ui::PrimaryButton(card.action.c_str(), why.empty(), why.c_str())) {
+            all_rows_ = AllRowsState::Starting;
+            pending_all_rows_ = AllRowsRequest{all_rows_epochs_, outcome_ ? outcome_->strata_column : std::string()};
+        }
+        if (why.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", card.action_hint.c_str());
+        ImGui::SameLine();
+        if (ui::SecondaryButton(card.cancel.c_str(), true, nullptr, ui::ButtonSize::Regular))
+            all_rows_ = AllRowsState::Closed;
+    } else if (all_rows_ == AllRowsState::Starting || all_rows_ == AllRowsState::Fitting) {
+        // The spinner until it started (or the fit ended), with its Cancel.
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.accent_text, ICON_FA_SPINNER " %s", card.busy.c_str());
+        ImGui::SameLine();
+        if (ui::SecondaryButton(card.cancel.c_str(), static_cast<bool>(cancel_all_rows), card.unavailable.c_str(),
+                                ui::ButtonSize::Regular))
+            pending_all_rows_cancel_ = true;
+    } else {
+        Wrapped(all_rows_failed_ ? t.error : t.success, all_rows_line_);
+        if (all_rows_ == AllRowsState::Started) {
+            if (ui::SecondaryButton(card.open_dashboard.c_str(), static_cast<bool>(open_dashboard),
+                                    card.unavailable.c_str(), ui::ButtonSize::Regular))
+                pending_dashboard_ = true;
+            ImGui::SameLine();
+        }
+        if (ui::SecondaryButton(card.close.c_str(), true, nullptr, ui::ButtonSize::Regular))
+            all_rows_ = AllRowsState::Closed;
+    }
+    ui::EndCard();
 }
 
 void FoldsView::RenderRunning() {
@@ -311,7 +528,11 @@ void FoldsView::RenderRunning() {
     const double elapsed =
         fold_clock_.InFolds(std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count());
     if (progress_.runs == 0) {
-        ImGui::TextColored(t.text_dim, ICON_FA_SPINNER " Compiling the graph and preparing its data...");
+        // A graph that trains nothing is not compiled: its data loads, then
+        // its folds are planned.
+        ImGui::TextColored(t.text_dim, "%s",
+                           target_.fitted ? ICON_FA_SPINNER " Loading the graph's data and planning the folds..."
+                                          : ICON_FA_SPINNER " Compiling the graph and preparing its data...");
         return;
     }
     ImGui::TextColored(t.accent_text, ICON_FA_SPINNER " %s", folds_view::ProgressLine(progress_, elapsed, live_).c_str());
@@ -513,6 +734,7 @@ void FoldsView::Export() {
     out << folds_view::OutcomeCsv(*outcome_);
     note_failed_ = !out.good();
     note_ = note_failed_ ? "Could not write " + *path : "Saved " + *path;
+    added_node_ = AddedNode::None;
 }
 
 }  // namespace cyxwiz

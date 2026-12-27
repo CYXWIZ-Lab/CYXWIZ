@@ -56,8 +56,9 @@ set(SHARED_CORE_SOURCES
 )
 
 # Every target that compiles SHARED_CORE_SOURCES links these: on macOS the
-# metrics collector reads GPU use through IOKit.
-set(SHARED_CORE_PLATFORM_LIBS)
+# metrics collector reads GPU use through IOKit. stay_awake.cpp needs them too, and
+# on Linux the functions that open a library.
+set(SHARED_CORE_PLATFORM_LIBS ${CMAKE_DL_LIBS})
 if(APPLE)
     find_library(COREFOUNDATION_LIBRARY CoreFoundation REQUIRED)
     find_library(IOKIT_LIBRARY IOKit REQUIRED)
@@ -72,6 +73,7 @@ set(IPC_SERVER_SOURCES
     src/core/sign_in_presentation.cpp
     src/device_check.cpp
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
+    src/core/stay_awake.cpp
     src/ipc/daemon_service.cpp
     src/ipc/job_messages.cpp
     src/machine_account.cpp
@@ -102,6 +104,7 @@ set(NODE_COMMAND_SOURCES
 set(DAEMON_SOURCES
     src/daemon_main.cpp
     src/core/end_requests.cpp
+    src/core/folder_use.cpp
     src/core/node_log.cpp
     src/core/start_with_computer.cpp
     src/deployment_handler.cpp
@@ -243,7 +246,7 @@ if(CYXWIZ_BUILD_DAEMON)
     elseif(APPLE)
         target_link_libraries(cyxwiz-server-daemon PRIVATE util pthread ${SHARED_CORE_PLATFORM_LIBS})
     else()
-        target_link_libraries(cyxwiz-server-daemon PRIVATE util pthread)
+        target_link_libraries(cyxwiz-server-daemon PRIVATE util pthread ${SHARED_CORE_PLATFORM_LIBS})
     endif()
 
     # ONNX Runtime linkage
@@ -467,6 +470,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_job_execution_service
         tests/test_job_execution_service.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/network/dataset_file_server.cpp
+        src/core/folder_use.cpp
         src/core/lent_devices.cpp
         src/core/node_jobs.cpp
         src/job_execution_service.cpp
@@ -710,6 +714,16 @@ if(CYXWIZ_BUILD_TESTS)
     endif()
     add_test(NAME test_start_with_computer COMMAND test_start_with_computer)
 
+    # That the computer does not go to sleep under a job
+    add_executable(test_stay_awake tests/test_stay_awake.cpp src/core/stay_awake.cpp)
+    target_include_directories(test_stay_awake PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_stay_awake PRIVATE Catch2::Catch2 Catch2::Catch2WithMain ${SHARED_CORE_PLATFORM_LIBS})
+    if(WIN32)
+        target_link_libraries(test_stay_awake PRIVATE PowrProf)
+    endif()
+    target_compile_features(test_stay_awake PRIVATE cxx_std_20)
+    add_test(NAME test_stay_awake COMMAND test_stay_awake)
+
     # This machine's devices as their owner sees them, and their check
     add_executable(test_node_devices tests/test_node_devices.cpp
         src/core/node_devices.cpp src/core/processor.cpp src/core/lent_devices.cpp src/device_check.cpp
@@ -865,101 +879,6 @@ if(CYXWIZ_BUILD_TESTS)
     target_include_directories(test_node_job_route PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(test_node_job_route PRIVATE cyxwiz-training-core cyxwiz-backend Catch2::Catch2 Catch2::Catch2WithMain)
     add_test(NAME test_node_job_route COMMAND test_node_job_route)
-
-    # Mock Engine Client (standalone test tool)
-    add_executable(mock_engine_client
-        tests/mock_engine_client.cpp
-    )
-
-    target_include_directories(mock_engine_client PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-protocol
-    )
-
-    target_link_libraries(mock_engine_client PRIVATE
-        cyxwiz-protocol
-        gRPC::grpc++
-        protobuf::libprotobuf
-        Threads::Threads
-    )
-
-    if(WIN32)
-        target_compile_definitions(mock_engine_client PRIVATE
-            NOMINMAX
-            WIN32_LEAN_AND_MEAN
-            NOGDI
-            PROTOBUF_USE_DLLS
-            GOOGLE_PROTOBUF_NO_THREADLOCAL
-        )
-    endif()
-
-    # JWT Token Generator (for testing P2P auth)
-    add_executable(generate_test_jwt
-        tests/generate_test_jwt.cpp
-    )
-
-    target_link_libraries(generate_test_jwt PRIVATE
-        jwt-cpp::jwt-cpp
-        nlohmann_json::nlohmann_json
-    )
-
-    if(WIN32)
-        target_compile_definitions(generate_test_jwt PRIVATE
-            NOMINMAX
-            WIN32_LEAN_AND_MEAN
-        )
-    endif()
-
-    target_compile_features(generate_test_jwt PRIVATE cxx_std_17)
-
-    # Standalone P2P Server (for manual testing)
-    add_executable(standalone_p2p_server
-        tests/standalone_p2p_server.cpp
-        src/core/lent_devices.cpp
-        src/core/node_jobs.cpp
-        src/job_execution_service.cpp
-        src/job_executor.cpp
-        src/remote_dataset_fetcher.cpp
-    src/cloud_dataset_fetcher.cpp
-        src/core/node_status.cpp
-        src/core/node_memory.cpp
-        src/node_client.cpp
-        src/auth/p2p_jwt_validator.cpp
-        ${SHARED_CORE_SOURCES}
-    )
-
-    target_include_directories(standalone_p2p_server PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-protocol
-    )
-
-    # The shared sources include cpp-httplib with TLS (account_service.cpp)
-    target_compile_definitions(standalone_p2p_server PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-    target_link_libraries(standalone_p2p_server PRIVATE
-        cyxwiz-training-core
-        cyxwiz-backend
-        cyxwiz-protocol
-        gRPC::grpc++
-        protobuf::libprotobuf
-        spdlog::spdlog
-        fmt::fmt
-        Threads::Threads
-        httplib::httplib
-        OpenSSL::SSL
-        OpenSSL::Crypto
-        yaml-cpp::yaml-cpp
-        jwt-cpp::jwt-cpp
-        ${SHARED_CORE_PLATFORM_LIBS}
-    )
-
-    if(WIN32)
-        target_compile_definitions(standalone_p2p_server PRIVATE
-            NOMINMAX
-            WIN32_LEAN_AND_MEAN
-            NOGDI
-            PROTOBUF_USE_DLLS
-            GOOGLE_PROTOBUF_NO_THREADLOCAL
-        )
-    endif()
 
     # Security Tests
     add_executable(test_security

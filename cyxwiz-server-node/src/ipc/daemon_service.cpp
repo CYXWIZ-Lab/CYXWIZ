@@ -10,6 +10,7 @@
 #include "core/path_text.h"
 #include "core/processor.h"
 #include "core/sign_in_presentation.h"
+#include "core/stay_awake.h"
 #include "device_check.h"
 #include "ipc/job_messages.h"
 #include "machine_account.h"
@@ -160,12 +161,17 @@ core::NodeStatus DaemonServiceImpl::Status() const {
     facts.jobs = static_cast<int>(core::JobsOfThisNode().List(false).size());
     facts.reserved_until = HeldUntil(false);
     facts.paused = JobLimits().paused_since > 0;
+    facts.on_battery = core::OnBattery();
     if (device_check_) {
         const auto check = device_check_->Now();
         facts.checking = check.running;
         facts.check_step = check.now;
     }
-    return core::StatusOf(facts, static_cast<std::int64_t>(std::time(nullptr)));
+    facts.not_free_until = not_free_until_;
+    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    auto status = core::StatusOf(facts, now);
+    if (status.state != core::NodeState::Online) not_free_until_ = now;
+    return status;
 }
 
 grpc::Status DaemonServiceImpl::GetStatus(

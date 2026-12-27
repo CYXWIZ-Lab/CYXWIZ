@@ -19,7 +19,11 @@ namespace cyxwiz {
 // (TOFIX178 S0-g3).
 // 6: source modification times keep signed native file-clock ticks and their
 // period instead of truncated, nonnegative seconds.
-inline constexpr int kMaterializationCacheSchemaVersion = 6;
+// 7: the tree model steps fit on the Train rows, and the columns model steps
+// add carry the model-output mark (field metadata; TOFIX274 274.2a).
+// 8: the columns the forecast steps add carry that mark too, so a later step
+// with an empty column list leaves them out.
+inline constexpr int kMaterializationCacheSchemaVersion = 8;
 
 enum class MaterializationCacheMode {
     Disabled,

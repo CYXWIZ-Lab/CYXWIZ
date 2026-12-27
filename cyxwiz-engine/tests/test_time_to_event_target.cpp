@@ -739,12 +739,15 @@ void CheckStrataThroughPrefetch() {
 struct Example {
     cyxwiz::TrainingConfiguration config;
     std::shared_ptr<cyxwiz::ArrowDataset> dataset;
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
 };
 
-// The committed example (examples/cyxgraph/time_to_event) compiled.
-std::optional<Example> LoadExample() {
+// The committed example (examples/cyxgraph/time_to_event) compiled: the plain
+// graph, or another graph of the folder on the same rows.
+std::optional<Example> LoadExample(const char* graph = "time_to_event.cyxgraph") {
     const std::filesystem::path folder = std::filesystem::path(CYXWIZ_EXAMPLES_DIR) / "cyxgraph" / "time_to_event";
-    std::ifstream in(folder / "time_to_event.cyxgraph");
+    std::ifstream in(folder / graph);
     std::stringstream text;
     text << in.rdbuf();
     cyxwiz::GraphDocument document;
@@ -767,7 +770,52 @@ std::optional<Example> LoadExample() {
     example.config = cyxwiz::GraphCompiler{}.Compile(document.nodes, document.links, true);
     Check(example.config.is_valid, "the example compiles" + IssuesText(example.config));
     if (!example.config.is_valid) return std::nullopt;
+    example.nodes = document.nodes;
+    example.links = document.links;
     return example;
+}
+
+// The committed example that keeps its cross-validation settings in the graph
+// (time_to_event_cross_validation.cyxgraph): the Cross-Validation node sits
+// between the rows and the Data Split and passes the rows on, so the graph
+// trains as the plain example does, and its settings are the README's.
+void CheckCrossValidationExample() {
+    const auto plain = LoadExample();
+    const auto kept = LoadExample("time_to_event_cross_validation.cyxgraph");
+    if (!plain || !kept) return;
+    Check(kept->config.epochs == plain->config.epochs && kept->config.batch_size == plain->config.batch_size &&
+              kept->config.input_size == plain->config.input_size &&
+              kept->config.target.event_column == plain->config.target.event_column &&
+              kept->config.train_ratio == plain->config.train_ratio && kept->config.val_ratio == plain->config.val_ratio,
+          "the example with a Cross-Validation node compiles to the plain example's training");
+    const gui::MLNode* node = nullptr;
+    int rows = -1, split = -1, count = 0;
+    for (const auto& n : kept->nodes) {
+        if (n.type == gui::NodeType::CrossValidationNode) {
+            node = &n;
+            ++count;
+        }
+        if (n.type == gui::NodeType::DataInput) rows = n.id;
+        if (n.type == gui::NodeType::DataSplit) split = n.id;
+    }
+    Check(node && count == 1, "it has one Cross-Validation node");
+    if (!node) return;
+    bool fed = false, feeds = false;
+    for (const auto& link : kept->links) {
+        fed = fed || (link.from_node == rows && link.to_node == node->id);
+        feeds = feeds || (link.from_node == node->id && link.to_node == split);
+    }
+    Check(fed && feeds, "the node sits between the rows and the Data Split");
+    const auto setting = [node](const char* key) {
+        const auto it = node->parameters.find(key);
+        return it == node->parameters.end() ? std::string("(unset)") : it->second;
+    };
+    Check(setting("folds") == "5" && setting("repeats") == "1" && setting("stratified") == "true" &&
+              setting("validation_part") == "auto" && setting("by_strata") == "true" && setting("strata_column").empty() &&
+              setting("seed") == "42" && setting("results_table") == "cross_validation_results",
+          "its settings are the README's: 5 folds that keep the event shares, the validation part of a time-to-event "
+          "graph, the Cox Loss's strata, seed 42 (folds " +
+              setting("folds") + ", seed " + setting("seed") + ", validation_part " + setting("validation_part") + ")");
 }
 
 // The committed example trained end to end: its README's figures.
@@ -1340,6 +1388,7 @@ int main() {
     CheckParquetParts();
     CheckStrataThroughPrefetch();
     CheckExample();
+    CheckCrossValidationExample();
     CheckCoxModelExample();
     CheckBestAcrossResume();
     CheckFloat64Times();

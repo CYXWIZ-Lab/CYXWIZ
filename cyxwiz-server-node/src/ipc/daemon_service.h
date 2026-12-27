@@ -195,6 +195,7 @@ private:
     core::MetricsCollector* metrics_;
     core::ConfigManager* config_;
     core::NodeStart start_;
+    mutable std::atomic<std::int64_t> not_free_until_{0};  // seconds since 1970; the main loop asks every few seconds
     DeviceCheck* device_check_ = nullptr;
     MachineAccount* machine_account_ = nullptr;
     std::atomic<bool> ending_{false};

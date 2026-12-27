@@ -62,8 +62,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> ClassicModelPredictorOperator::Appl
     if (artifact.model_type == "CoxModel") {
         // The risk: the log partial hazard, centred on the fitted rows' means.
         spdlog::info("ClassicModelPredictor: CoxModel on {} rows", x.size());
-        return AppendNumericPredictions(input, prediction_col_, CoxLogPartialHazard(x, artifact.cox_coef, artifact.cox_mean),
-                                        GetName());
+        return AppendNumericPredictions(input, prediction_col_,
+                                        CoxLogPartialHazard(x, artifact.cox_coef, artifact.cox_mean), GetName());
     }
     if (artifact.IsRegressor()) {
         const std::vector<double> predicted = ClassicML::PredictSVR(artifact.svm, x, &error);

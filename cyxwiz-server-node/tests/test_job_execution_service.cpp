@@ -8,6 +8,7 @@
 #include <ctime>
 #include <condition_variable>
 #include <functional>
+#include <random>
 #include <jwt-cpp/jwt.h>
 #include <jwt-cpp/traits/nlohmann-json/traits.h>
 
@@ -30,6 +31,7 @@
 #include "../src/node_data_dir.h"
 #include "../src/node_doctor.h"
 #include "core/training_checkpoint.h"
+#include "../src/core/folder_use.h"
 #include "../src/core/lent_devices.h"
 #include "../src/core/node_jobs.h"
 #include "../src/node_job_route.h"
@@ -70,6 +72,27 @@ void SetStreamJobId(grpc::ClientContext& context,
 void SetTicket(grpc::ClientContext& context, const std::string& ticket) {
     context.AddMetadata("authorization", "Bearer " + ticket);
 }
+
+// The node's data folder, for a while
+class DataDir {
+public:
+    explicit DataDir(const std::string& folder) {
+        const char* before = std::getenv("CYXWIZ_NODE_DATA_DIR");
+        before_ = before ? before : "";
+        Set(folder);
+    }
+    ~DataDir() { Set(before_); }
+
+private:
+    static void Set(const std::string& folder) {
+#ifdef _WIN32
+        _putenv_s("CYXWIZ_NODE_DATA_DIR", folder.c_str());
+#else
+        folder.empty() ? unsetenv("CYXWIZ_NODE_DATA_DIR") : setenv("CYXWIZ_NODE_DATA_DIR", folder.c_str(), 1);
+#endif
+    }
+    std::string before_;
+};
 
 // The Engine's side of the stream closes; the node ends the reservation on
 // its own deadline (no end signal from the Engine since 2026-10-07).
@@ -190,10 +213,11 @@ void PrepareRemoteGraphJob(RemoteGraphJob& job, JobConfig& config, int epochs, s
 // requests, ends the reservation once the job has finished, and returns every
 // update the node sent.
 std::vector<TrainingUpdate> RunAsEngine(JobExecutionServiceTest& test, const std::string& job_id,
-                                        RemoteGraphJob& job, grpc::Status& status) {
+                                        RemoteGraphJob& job, grpc::Status& status, const std::string& ticket = {}) {
     grpc::ClientContext stream_ctx;
     SetRpcDeadline(stream_ctx, kTrainingSeconds);
     SetStreamJobId(stream_ctx, job_id);
+    if (!ticket.empty()) SetTicket(stream_ctx, ticket);
     auto stream = test.stub->StreamTrainingMetrics(&stream_ctx);
     std::vector<TrainingUpdate> updates;
     bool ended = false;
@@ -462,6 +486,7 @@ TEST_CASE("The owner's limits decide which jobs a node takes", "[p2p][job]") {
         request.mutable_config()->set_epochs(1);
         request.mutable_config()->set_batch_size(1);
         request.mutable_config()->set_model_definition("{}");
+        request.mutable_config()->set_dataset_uri("remote://engine");
         SendJobResponse response;
         grpc::ClientContext context;
         SetRpcDeadline(context);
@@ -827,13 +852,16 @@ TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][c
     grpc::Status status[2];
     std::vector<std::thread> engines;
     for (int i = 0; i < 2; ++i) {
-        engines.emplace_back([&, i] { updates[i] = RunAsEngine(test, jobs[i].first, files[i], status[i]); });
+        // Two Engines on one connection: each shows its ticket, as every Engine does
+        engines.emplace_back([&, i] {
+            updates[i] = RunAsEngine(test, jobs[i].first, files[i], status[i], GenerateTestJwt(jobs[i].first));
+        });
     }
     for (auto& engine : engines) engine.join();
 
     for (int i = 0; i < 2; ++i) {
         INFO(jobs[i].first << ": " << status[i].error_message());
-        CHECK(status[i].ok());
+        REQUIRE(status[i].ok());
         int ends = 0;
         int last_epoch = 0;
         bool only_its_own = true;
@@ -858,7 +886,7 @@ TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][c
         CHECK_FALSE(listed.device.empty());
         CHECK(listed.path.find(" device ") != std::string::npos);
         CHECK(listed.last.epoch == last_epoch);
-        CHECK(listed.losses.size() == static_cast<std::size_t>(last_epoch));
+        REQUIRE(listed.losses.size() == static_cast<std::size_t>(last_epoch));
         CHECK(listed.last.loss == listed.losses.back());
         CHECK(listed.progress == 1.0);
         CHECK(listed.data_seconds > 0.0);
@@ -995,6 +1023,10 @@ bool KeptACheckpoint(const std::string& job_id) {
     return std::stoi(name.substr(name.rfind('-') + 1)) > 0;
 }
 
+bool KeptAModel(const std::string& job_id) {
+    return std::filesystem::exists(cyxwiz::servernode::NodeJobModelDir(job_id));
+}
+
 }  // namespace
 
 TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p][resume]") {
@@ -1045,6 +1077,7 @@ TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p]
         JobConfig someone_elses;
         someone_elses.set_job_id("not_held");
         someone_elses.set_job_type(JOB_TYPE_TRAINING);
+        someone_elses.set_dataset_uri("remote://engine");
         CHECK(SendJobAs(test, someone_elses).find("Node at capacity") != std::string::npos);
         REQUIRE(SendJobAs(test, other, "held") == "");
         grpc::Status status;
@@ -1067,9 +1100,16 @@ TEST_CASE("A job sent again while its data arrives", "[p2p][resume]") {
     JobExecutionServiceTest test;
     RemoteGraphJob files;
     const auto config = FreshRemoteJob("sent_early", 2, files);
+    // Its checkpoints are kept from now on, however long the data takes
+    namespace fs = std::filesystem;
+    const auto checkpoints = cyxwiz::servernode::NodeJobCheckpointDir("sent_early");
+    const auto oldest = fs::file_time_type::clock::now() - cyxwiz::servernode::kNodeCheckpointsKept;
+    fs::create_directories(checkpoints);
+    fs::last_write_time(checkpoints, oldest - std::chrono::hours(1));
     REQUIRE(SendJobAs(test, config) == "");
     EngineStream first(test, "sent_early");
     REQUIRE(first.AsksForData());  // and no answer
+    CHECK(fs::last_write_time(checkpoints) > oldest);
     CHECK(ListedState("sent_early") == "loading data");
 
     REQUIRE(SendJobAs(test, config) == "");
@@ -1191,6 +1231,7 @@ TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
         CHECK(engine.update.error().error_message().find("The node's owner stopped this job") == 0);
         CHECK(engine.update.error().recoverable());
         CHECK(KeptACheckpoint("owner_stops"));
+        CHECK_FALSE(KeptAModel("owner_stops"));  // its Engine is not offered one
         CHECK(ListedState("owner_stops") == "stopped: It was stopped on this node.");
         CHECK_FALSE(test.service->StopForOwner("owner_stops"));
 
@@ -1199,6 +1240,7 @@ TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
         REQUIRE(engine.Until(next_files, Ended));
         INFO(engine.update.error().error_message());
         CHECK(engine.update.complete().success());
+        CHECK(KeptAModel("after_owner_stop"));
         CloseStream(engine.stream.get());
         while (engine.stream->Read(&engine.update)) {
         }
@@ -1444,10 +1486,13 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     CHECK_FALSE(completed);
     CHECK(ListedState(job_id) == "stopped: The reservation ended.");
     CHECK(Listed(job_id).reason_code == "RESERVATION_ENDED");
+    CHECK_FALSE(KeptAModel(job_id));
     CHECK(seconds < 30.0);
 }
 
 TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
+    std::error_code ec;  // each section trains it anew
+    std::filesystem::remove_all(cyxwiz::servernode::NodeJobModelDir("test_job_weights"), ec);
     JobExecutionServiceTest test;
 
     // Setup: Connect and complete a job first
@@ -1634,8 +1679,27 @@ TEST_CASE("Another reservation cannot take a job's stream", "[p2p][streaming]") 
 TEST_CASE("What jobs leave on the node's disk", "[job][data]") {
     namespace fs = std::filesystem;
     using namespace cyxwiz::servernode;
+    const fs::path work = fs::temp_directory_path() / ("cyxwiz_leftovers_" + std::to_string(std::time(nullptr)));
+
     // The folder that is cleaned is the node's own, wherever its owner puts it
-    CHECK(NodeDataRoot().filename() == "cyxwiz-node");
+    {
+        const DataDir owners((work / "owner").string());
+        const auto theirs = work / "owner" / "models" / "mine.bin";
+        fs::create_directories(theirs.parent_path());
+        std::ofstream(theirs) << "years of work";
+        fs::create_directories(NodeJobModelDir("a"));
+        CHECK(NodeDataRoot() == work / "owner" / "cyxwiz-node");
+        DeleteLeftoversOfJobs(NodeDataRoot(), true);
+        CHECK_FALSE(fs::exists(NodeJobModelDir("a")));
+        CHECK(fs::file_size(theirs) > 0);
+    }
+#ifndef _WIN32
+    // Without a choice: where a restart of the computer leaves it alone
+    {
+        const DataDir none("");
+        CHECK(NodeDataRoot() != fs::temp_directory_path() / "cyxwiz-node");
+    }
+#endif
 
     // A job's name never leads out of the node's folders
     for (const char* name : {"../../evil", "..\\..\\evil", "C:/evil", "/evil", ".."}) {
@@ -1643,7 +1707,7 @@ TEST_CASE("What jobs leave on the node's disk", "[job][data]") {
         CHECK(NodeJobModelDir(name).filename() != "..");
     }
 
-    const fs::path root = fs::temp_directory_path() / ("cyxwiz_leftovers_" + std::to_string(std::time(nullptr)));
+    const fs::path root = work / "node";
     const auto now = fs::file_time_type::clock::now();
     for (const char* folder : {"jobs/a", "models/a", "groups/a", "checkpoints/yesterday", "checkpoints/last_month"}) {
         fs::create_directories(root / folder / "inside");
@@ -1662,8 +1726,50 @@ TEST_CASE("What jobs leave on the node's disk", "[job][data]") {
     CHECK_FALSE(fs::exists(root / "models"));
     CHECK_FALSE(fs::exists(root / "groups"));
     CHECK(fs::exists(root / "checkpoints/yesterday/inside"));
-    fs::remove_all(root);
+    fs::remove_all(work);
     DeleteLeftoversOfJobs(root, true);  // no folder yet: nothing to do
+}
+
+TEST_CASE("Nodes that share a folder clean it only when they are alone", "[job][data]") {
+    namespace fs = std::filesystem;
+    using cyxwiz::servernode::core::FolderUse;
+    const fs::path folder = fs::temp_directory_path() / ("cyxwiz_folder_use_" + std::to_string(std::time(nullptr)));
+    int cleaned = 0;
+    const auto clean = [&cleaned] { ++cleaned; };
+    {
+        auto first = std::make_unique<FolderUse>(folder, clean);
+        CHECK(first->Cleaned());
+        const FolderUse second(folder, clean);
+        CHECK_FALSE(second.Cleaned());
+        // The first starts again while the second works on
+        first.reset();
+        CHECK_FALSE(FolderUse(folder, clean).Cleaned());
+        CHECK(cleaned == 1);
+    }
+
+    {
+        // Who comes while it is cleaned waits, and does not clean what was just made
+        std::atomic<bool> second_there{false};
+        std::thread second;
+        std::unique_ptr<FolderUse> second_use;
+        const FolderUse alone(folder, [&] {
+            second = std::thread([&] {
+                second_use = std::make_unique<FolderUse>(folder, clean);
+                second_there = true;
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            CHECK_FALSE(second_there);
+        });
+        second.join();
+        CHECK(alone.Cleaned());
+        CHECK_FALSE(second_use->Cleaned());
+    }
+
+    // A folder that cannot be: nothing is cleaned
+    std::ofstream(folder / "a file") << "x";
+    CHECK_FALSE(FolderUse(folder / "a file" / "below", clean).Cleaned());
+    CHECK(cleaned == 1);
+    CHECK(fs::remove_all(folder) > 0);
 }
 
 TEST_CASE("JobExecutionService - Multiple Concurrent Jobs", "[p2p][concurrent]") {
@@ -1820,11 +1926,7 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
     fs::remove_all(work, ec);
     fs::create_directories(work);
     // The node's data root (and so its checkpoints) for this test only.
-#ifdef _WIN32
-    _putenv_s("CYXWIZ_NODE_DATA_DIR", (work / "node").string().c_str());
-#else
-    setenv("CYXWIZ_NODE_DATA_DIR", (work / "node").string().c_str(), 1);
-#endif
+    const DataDir data_dir((work / "node").string());
     const fs::path parquet = work / "tokens.parquet";
     REQUIRE(cyxwiz::test::WriteTokenWindows(root, parquet, 0, 8));
     cyxwiz::test::InstallQualifiedRouteSnapshot();
@@ -1850,6 +1952,7 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
         bool success = false;
         int first_running_epoch = 0;
         int checkpoints_reported = 0;
+        bool checkpoints_cleaned = false;
     };
     const auto run_job = [&](Run& run, bool cancel_in_epoch_2) {
         cyxwiz::servernode::JobExecutor executor("test_node");
@@ -1857,7 +1960,12 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
         callbacks.progress = [&](const std::string& id, double, const cyxwiz::servernode::TrainingMetrics& m) {
             {
                 std::lock_guard<std::mutex> lock(run.mutex);
-                if (run.first_running_epoch == 0 && m.running_epoch > 0) run.first_running_epoch = m.running_epoch;
+                if (run.first_running_epoch == 0 && m.running_epoch > 0) {
+                    run.first_running_epoch = m.running_epoch;
+                    // The hourly clean-up, at the worst moment
+                    cyxwiz::servernode::DeleteLeftoversOfJobs(cyxwiz::servernode::NodeDataRoot(), false);
+                    run.checkpoints_cleaned = !fs::exists(checkpoints);
+                }
             }
             if (cancel_in_epoch_2 && m.running_epoch >= 2) {
                 executor.CancelJob(id, {cyxwiz::TrainingFailureKind::Cancelled, "the test stopped it"});
@@ -1892,17 +2000,15 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
     CHECK(interrupted.checkpoints_reported >= 1);
     CHECK(cyxwiz::FindRunCheckpoint(checkpoints, cyxwiz::RunCheckpoint::LatestResume).has_value());
 
+    // Its Engine comes back almost too late
+    fs::last_write_time(checkpoints, fs::file_time_type::clock::now() - cyxwiz::servernode::kNodeCheckpointsKept -
+                                         std::chrono::hours(1));
     Run resent;
     run_job(resent, false);
+    CHECK_FALSE(resent.checkpoints_cleaned);
     CHECK(resent.success);
     CHECK(resent.first_running_epoch == 2);  // continued after epoch 1, not from the start
     CHECK_FALSE(fs::exists(checkpoints));     // finished: nothing left to resume
-
-#ifdef _WIN32
-    _putenv_s("CYXWIZ_NODE_DATA_DIR", "");
-#else
-    unsetenv("CYXWIZ_NODE_DATA_DIR");
-#endif
     fs::remove_all(work, ec);
 }
 
@@ -2830,5 +2936,14 @@ TEST_CASE("Admission refuses jobs the node cannot run", "[admission]") {
 
 // Main function to run tests
 int main(int argc, char* argv[]) {
-    return Catch::Session().run(argc, argv);
+    // Not in the folder of a node that runs on this computer
+    const auto folder = std::filesystem::temp_directory_path() / ("cyxwiz_test_jobs_" + std::to_string(std::random_device{}()));
+    int result = 0;
+    {
+        const DataDir data_dir(folder.string());
+        result = Catch::Session().run(argc, argv);
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(folder, ec);
+    return result;
 }
