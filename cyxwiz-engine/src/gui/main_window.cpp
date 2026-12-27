@@ -4099,15 +4099,7 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     if (dataset_name.empty()) dataset_name = param(*input, "dataset");
     const auto dataset = dataset_name.empty() ? nullptr : cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
-    if (!table || event_column.empty()) return target;
-    if (target.fitted) target.fold_events_column = cyxwiz::FittedFoldEventsColumn(*table, *target.fitted, *input);
-    if (folds_event_count_.dataset != dataset_name || folds_event_count_.table.lock() != table ||
-        folds_event_count_.event_column != event_column) {
-        folds_event_count_ = {dataset_name, table, event_column, -1, {}};
-        for (const auto& field : table->schema()->fields()) folds_event_count_.columns.push_back(field->name());
-        if (const auto events = cyxwiz::EventsOfColumn(table, event_column); events.ok())
-            folds_event_count_.events = std::count(events->begin(), events->end(), char{1});
-    }
+    if (event_column.empty()) return target;
     // The strata choices. The folds read the strata from the table the data
     // steps give, so that table's columns while its last run stands: the
     // feeder finished in the last run asked, and it, the steps before it and
@@ -4119,12 +4111,27 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     const auto made = ran.find(feeder);
     const bool steps_stand = feeder != input->id && made != ran.end() && made->second.error.empty() &&
                              !node_editor_->NodeRunOutOfDate(feeder);
+    const std::vector<std::string> prepared =
+        steps_stand ? node_editor_->OutputColumns(feeder) : std::vector<std::string>{};
     std::vector<std::string> not_strata = {target.fitted ? target.fitted->time_column : param(*input, "label_column"),
                                            event_column, cyxwiz::kSplitPartitionColumn};
     if (target.fitted) not_strata.push_back(target.fitted->risk_column);
-    target.columns = cyxwiz::folds_view::StrataChoices(
-        folds_event_count_.columns, steps_stand ? node_editor_->OutputColumns(feeder) : std::vector<std::string>{},
-        not_strata);
+    if (!table) {
+        // A canvas run reads the Data Input's file itself; the Data Input's
+        // own table is in memory only once it was loaded. Until then the
+        // steps' columns alone.
+        target.columns = cyxwiz::folds_view::StrataChoices({}, prepared, not_strata);
+        return target;
+    }
+    if (target.fitted) target.fold_events_column = cyxwiz::FittedFoldEventsColumn(*table, *target.fitted, *input);
+    if (folds_event_count_.dataset != dataset_name || folds_event_count_.table.lock() != table ||
+        folds_event_count_.event_column != event_column) {
+        folds_event_count_ = {dataset_name, table, event_column, -1, {}};
+        for (const auto& field : table->schema()->fields()) folds_event_count_.columns.push_back(field->name());
+        if (const auto events = cyxwiz::EventsOfColumn(table, event_column); events.ok())
+            folds_event_count_.events = std::count(events->begin(), events->end(), char{1});
+    }
+    target.columns = cyxwiz::folds_view::StrataChoices(folds_event_count_.columns, prepared, not_strata);
     // The folds use the rows the split does not keep for its test.
     if (folds_event_count_.events >= 0)
         target.events = static_cast<int64_t>(static_cast<double>(folds_event_count_.events) * (1.0 - target.split_test));
