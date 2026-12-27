@@ -485,8 +485,9 @@ void CheckArrangements(const Rows& rows) {
         const auto without = AnswerOf({off, Cox("A", "risk_a", "x1,probability_0")});
         Check(without && without->refusal.empty(), "nor is 'probability_0' when it writes none");
         // Steps that hand their table on as it is rename nothing.
-        const auto checked = AnswerOf({Clusters("Groups", "x1,x2"), {gui::NodeType::RowCountCheck, "Count", {}},
-                                       {gui::NodeType::CrossValidationNode, "Folds", {}}, Cox("A", "risk_a", "x1,x2")});
+        const auto checked = AnswerOf({Clusters("Groups", "x1,x2"), {gui::NodeType::RowCountCheck, "Count", nlohmann::json::object()},
+                                       {gui::NodeType::CrossValidationNode, "Folds", nlohmann::json::object()},
+                                       Cox("A", "risk_a", "x1,x2")});
         Check(checked && checked->refusal.empty() && checked->risk_column == "risk_a",
               "a row count check between a K-Means and a Cox Model that does not read it is no reason to refuse" +
                   (checked ? ": " + checked->refusal : std::string()));
@@ -541,7 +542,7 @@ void CheckRefusals(const Rows& rows) {
     const std::string seen_rows = "has seen the rows a fold holds out";
     Step grouped = Blend("Mix", "risk_a, risk_b", "mix", "rank_average");
     grouped.parameters["group_col"] = "cluster_id";
-    const Step map{gui::NodeType::UMAPNode, "Map", {}};
+    const Step map{gui::NodeType::UMAPNode, "Map", nlohmann::json::object()};
     const Step near_map{gui::NodeType::TSNENode, "Near map", {{"feature_cols", "x1,x2"}, {"n_components", "3"}}};
     const Step mixture{gui::NodeType::GMMCluster, "Mixture", {{"feature_cols", "x1,x2"}, {"probabilities", "true"}}};
     Step no_target = Boosted("Trees", "classes", "", "class", "x1,x4");

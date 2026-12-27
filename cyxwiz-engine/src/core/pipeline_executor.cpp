@@ -1495,6 +1495,7 @@ bool BuildGroupByAggregationExpression(
     }
 
     std::string quoted_argument;
+    bool whole_sum = false;
     if (argument == "*") {
         if (function_name != "COUNT") {
             error = "GroupBy: only COUNT(*) can use '*'";
@@ -1522,9 +1523,13 @@ bool BuildGroupByAggregationExpression(
             return false;
         }
         quoted_argument = QuoteSqlIdentifier(argument);
+        whole_sum = function_name == "SUM" && arrow::is_integer(field->type()->id());
     }
 
     expression = function_name + "(" + quoted_argument + ")";
+    // DuckDB sums whole numbers as HUGEINT, which has no Arrow number type and
+    // came back as text; the sum stays a whole number (as in guided_sql).
+    if (whole_sum) expression = "CAST(" + expression + " AS BIGINT)";
     if (function_name == "STRING_AGG") {
         if (!RequireRoleColumnKind(table, "GroupBy", argument, "text aggregation",
                                    "string/large_string", IsStringArrowType, error)) {
@@ -1577,6 +1582,10 @@ bool BuildGroupByAggregationExpression(
             return false;
         }
         expression += " AS " + QuoteSqlIdentifier(alias);
+    } else if (whole_sum) {
+        // The name DuckDB gives the sum without the cast.
+        expression += " AS " + QuoteSqlIdentifier(
+            "sum(" + (IsSimpleSqlIdentifier(argument) ? argument : quoted_argument) + ")");
     }
     return true;
 }
