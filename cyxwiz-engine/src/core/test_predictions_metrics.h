@@ -48,6 +48,10 @@ struct PredictionColumns {
     std::string positive;
     bool numbers = false;
     std::string dataset;
+    // The rows scored; empty: every row. The classes are numbered over the
+    // whole table either way, so a class none of these rows holds still counts
+    // in the averages over classes (a cross-validation fold's held-out rows).
+    std::vector<int64_t> rows;
 };
 bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& columns, TestingMetrics& out,
                         int64_t& left_out, std::string& error);

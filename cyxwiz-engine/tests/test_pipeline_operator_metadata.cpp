@@ -6770,6 +6770,7 @@ int main() {
     }
     for (const auto type : {gui::NodeType::KMeansCluster, gui::NodeType::DBSCANCluster,
                             gui::NodeType::HierarchicalCluster, gui::NodeType::GMMCluster,
+                            gui::NodeType::TSNENode, gui::NodeType::UMAPNode,
                             gui::NodeType::LinearRegressionNode, gui::NodeType::PolynomialRegressionNode,
                             gui::NodeType::NaiveBayesClassifier, gui::NodeType::KNNClassifier,
                             gui::NodeType::LogisticRegressionNode, gui::NodeType::SVMClassifier,

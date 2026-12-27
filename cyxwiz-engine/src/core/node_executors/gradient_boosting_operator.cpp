@@ -234,9 +234,9 @@ GradientBoostingClassifierOperator::Apply(
         return arrow::Status::Invalid(
             "GradientBoostingClassifier: input table is null");
     }
-    if (objective_ == GradientBoostingObjective::Numbers) {
-        ARROW_RETURN_NOT_OK(CheckNumericPredictionColumn(
-            *input, prediction_col_, GetName()));
+    // Time to event asks for its risk column with its other columns, below.
+    if (objective_ != GradientBoostingObjective::TimeToEvent) {
+        ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, prediction_col_, GetName()));
     }
 
     auto report_progress = [&](std::string stage,
@@ -474,17 +474,18 @@ GradientBoostingClassifierOperator::Apply(
         }
     }
     spdlog::info(
-        "GradientBoostingClassifier: fit {} {}rows x {} features, objective={}, "
-        "classes={}, estimators={}, max_depth={}, learning_rate={}; predicted {} rows",
+        "GradientBoostingClassifier: fit {} {}rows x {} features, objective={}{}, "
+        "estimators={}, max_depth={}, learning_rate={}; predicted {} rows: {}",
         n_samples,
         split ? "Train " : "",
         resolved_features.size(),
         GradientBoostingObjectiveName(objective_),
-        class_labels.size(),
+        classes ? ", classes=" + std::to_string(class_labels.size()) : std::string(),
         model.Trees().size(),
         model.MaxDepth(),
         options_.learning_rate,
-        n_rows);
+        n_rows,
+        outcome);
 
     report_progress("Appending predictions",
                     "Appending GradientBoosting predictions",

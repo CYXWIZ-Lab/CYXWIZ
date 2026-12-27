@@ -29,8 +29,21 @@ Training then reads the same marks, so the rows a step learned from are the
 rows the model trains on.
 
 The marks are not data: steps that pick columns themselves skip them,
-Unpivot keeps them with each row, and exports (Data Output, Save Dataset,
-CSV / Parquet / JSON) leave them out.
+Select Columns and Unpivot keep them with each row, and exports (Data Output,
+Save Dataset, CSV / Parquet / JSON) leave them out.
+
+A step can leave the marks out: a SQL step whose query names its own columns
+(`SELECT a, b FROM input`), or a Group By, whose rows are new ones. A step
+after it that learns then learns from every row, and the run says so in the
+log:
+
+> 'Scale' learns from every row, the Validation and Test rows too: 'Pick'
+> before it left out the rows' Train, Validation and Test marks. Add
+> __partition__ to the columns its query selects
+
+`SELECT *` keeps them. In a SQL step with a column list, add
+`__partition__`. For a Group By, prepare the table in a graph of its own,
+save it, and read it with a Data Input.
 
 Rows are not marked in:
 
@@ -47,7 +60,10 @@ Rows are not marked in:
   Data Input reads, or turn the Split's Stratified off. A Split whose
   **Parts are made of** is Whole classes needs a class in every row; there
   the way out is to set it to Rows. With no such step the rows go on
-  unmarked.
+  unmarked. In a graph that trains nothing, where only the model step names
+  the column (neither the Data Split nor the Data Input does), the run goes
+  on instead: the rows are marked without keeping shares, and a warning in
+  the log says why.
 
 An empty label (or a missing event in a time-to-event graph) does not stop
 the split: the Data Input's rows without one are a group of their own, so a
@@ -85,12 +101,11 @@ data again.
 
 ## Steps that still learn from every row
 
-The clustering steps (K-Means, DBSCAN, Hierarchical, GMM) and the other
-classic models (Linear and Polynomial Regression, Naive Bayes, KNN, Logistic
-Regression, the SVM classifier and regressor) cannot learn from the Train
-rows only yet. Placed
-before a Data Split, they learn from the Validation and Test rows too, and
-Compile warns (*CW-C-0206*):
+The clustering steps (K-Means, DBSCAN, Hierarchical, GMM), t-SNE and UMAP,
+and the other classic models (Linear and Polynomial Regression, Naive Bayes,
+KNN, Logistic Regression, the SVM classifier and regressor) cannot learn from
+the Train rows only yet. Placed before a Data Split, they learn from the
+Validation and Test rows too, and Compile warns (*CW-C-0206*):
 
 > 'Groups (K-Means)' learns from every row before the Data Split, the
 > Validation and Test rows too (it cannot learn from the Train rows only

@@ -5,7 +5,6 @@
 
 #include "graph_fingerprint.h"
 #include "graph_topology_utils.h"
-#include "loss_node_types.h"
 
 #include <set>
 #include <string>
@@ -121,28 +120,6 @@ inline std::string EventColumnOf(const gui::MLNode& data_input, const gui::MLNod
         if (!event.empty()) return event;
     }
     return trimmed(data_input);
-}
-
-// The Cox Models the Data Split's training rows come through in a graph
-// that trains nothing (no built-in loss, no node with a Loss output): the
-// data steps fit them, the split keeps their event's shares and the folds
-// score their risk (TOFIX272 272.3). Empty for a graph that trains: its loss
-// decides. In graph order.
-inline std::vector<const gui::MLNode*> FittedCoxModels(const std::vector<gui::MLNode>& nodes,
-                                                       const std::vector<gui::NodeLink>& links) {
-    if (!FindTrainingSplit(nodes)) return {};
-    for (const auto& node : nodes) {
-        if (IsBuiltInLossNodeType(node.type)) return {};
-        for (const auto& pin : node.outputs)
-            if (pin.type == gui::PinType::Loss) return {};
-    }
-    const int feeder = TrainingInputFeeder(nodes, links);
-    if (feeder < 0) return {};
-    const auto before = CollectAncestorNodeIds(feeder, links);  // the feeder too
-    std::vector<const gui::MLNode*> models;
-    for (const auto& node : nodes)
-        if (node.type == gui::NodeType::CoxModel && before.count(node.id)) models.push_back(&node);
-    return models;
 }
 
 // `node` and every node before it.

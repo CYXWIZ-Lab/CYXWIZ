@@ -177,6 +177,15 @@ int main() {
               std::abs(read.test_rmse - std::sqrt(31.0 / 5.0)) < 1e-6,
           "accumulate errors before float conversion and omit missing pairs");
 
+    const auto missing = cyxwiz::BuildRegressionPredictionsTable(
+        {1}, {std::numeric_limits<float>::quiet_NaN()}, 1);
+    Check(!cyxwiz::MetricsFromPredictionsTable(*missing, read, why) && !read.is_complete &&
+              why == "no row has both a true and a predicted value",
+          "a saved regression with no measurements cannot report zero MAE");
+    const auto negative = cyxwiz::BuildRegressionPredictionsTable({1, 2}, {1, 2}, 1, {{0, -2}, "ids"});
+    Check(cyxwiz::MetricsFromPredictionsTable(*negative, read, why) && read.row_ids.empty(),
+          "negative optional source IDs are discarded as a group");
+
     arrow::UInt64Builder wide;
     Check(wide.AppendValues({0, 1, uint64_t{1} << 63}).ok(), "build unsigned source IDs");
     const auto with_ids = varied->AddColumn(0, arrow::field("row_id", arrow::uint64()),

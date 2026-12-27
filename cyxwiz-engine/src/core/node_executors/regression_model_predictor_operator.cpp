@@ -1,6 +1,7 @@
 #include "regression_model_predictor_operator.h"
 #include "feature_matrix_utils.h"
 #include "regression_model_artifact.h"
+#include "tree_classification_utils.h"
 
 #include <arrow/api.h>
 #include <arrow/builder.h>
@@ -56,11 +57,7 @@ RegressionModelPredictorOperator::Apply(
         return arrow::Status::Invalid(
             "RegressionModelPredictor: input table is null");
     }
-    if (input->GetColumnByName(prediction_col_)) {
-        return arrow::Status::Invalid(
-            "RegressionModelPredictor: output column already exists: " +
-            prediction_col_);
-    }
+    ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, prediction_col_, GetName()));
 
     RegressionModelArtifact artifact;
     std::string error;

@@ -149,7 +149,7 @@ private:
     // The shown run, drawn.
     uint64_t shown_version_ = 0;  // changes whenever the shown run does
     test_report::View view_;
-    std::shared_ptr<arrow::Table> rows_;  // its per-row table (By column value)
+    bool row_errors_loaded_ = false;  // built on first visit to By column value
     ErrorsByValueView by_value_;
     bool select_comparison_ = false;
 
@@ -182,7 +182,7 @@ private:
     uint64_t plotted_version_ = UINT64_MAX;
     std::vector<double> truth_, predicted_, residuals_;
     std::vector<int64_t> bins_;
-    double bins_lo_ = 0.0, bins_hi_ = 0.0;
+    double bins_lo_ = 0.0, bins_hi_ = 0.0, plot_bias_ = 0.0;
 
     std::string note_;
     bool note_failed_ = false;

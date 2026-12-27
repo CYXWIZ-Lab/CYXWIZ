@@ -305,9 +305,10 @@ bool IsPipelineSourceRuntimeNode(const std::string& legacy_type_name);
 
 // The steps that learn from every row they are given (their operators'
 // LearnsFromEveryRow, TOFIX178 S0-g5): before a Data Split they learn from
-// the Validation and Test rows too. The clustering steps, Linear and
-// Polynomial Regression, Naive Bayes, KNN, Logistic Regression and the SVM
-// classifier and regressor (TOFIX274: the trees moved to the Train rows).
+// the Validation and Test rows too. The clustering steps, t-SNE and UMAP,
+// Linear and Polynomial Regression, Naive Bayes, KNN, Logistic Regression and
+// the SVM classifier and regressor (TOFIX274: the trees moved to the Train
+// rows).
 bool PipelineStepLearnsFromEveryRow(gui::NodeType type);
 
 // The steps that learn from the Train rows when the pipeline run marks them

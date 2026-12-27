@@ -93,7 +93,7 @@ C-index.
 To see how far one split's C-index can be trusted, cross-validate the graph:
 each fold fits the Cox Model on its own training rows and is scored on the
 rows it holds out. See
-[A Cox Model graph](../evaluation/cross-validation-and-learning-curves.md#a-cox-model-graph).
+[A graph that fits a model step](../evaluation/cross-validation-and-learning-curves.md#a-graph-that-fits-a-model-step).
 
 **Predictions** keeps every input column, the ID column included, so the
 risks can be written out with the rows' IDs: see

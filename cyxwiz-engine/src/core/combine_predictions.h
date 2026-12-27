@@ -6,7 +6,9 @@
 //   rank_average  each column's rank, ties averaged, divided by the count of
 //                 rows with a value (pandas rank(pct=True)); with a group
 //                 column the ranks are taken inside each group value; then
-//                 the weighted mean of the ranks.
+//                 the weighted mean of the ranks, rounded to 12 decimal
+//                 places so that rows whose ranks add up to the same score
+//                 tie (TOFIX274 274.4b).
 //   mean          the weighted mean of the columns as they are; the group
 //                 column is not used.
 //
@@ -26,6 +28,17 @@
 #include <vector>
 
 namespace cyxwiz {
+
+// What the node's parameters say, before any table is there: the plan reads it,
+// and so does the rule for the answer a cross-validation scores
+// (fitted_model_step.h).
+struct CombinePredictionsChoices {
+    std::vector<std::string> columns;          // the prediction columns to blend
+    std::vector<std::string> lower_is_sooner;  // of those, the ones turned round first
+    std::string method;                        // lower case; "rank_average" when the node says nothing
+    std::string output_col;                    // "combined" when the node has none; empty when cleared
+};
+CombinePredictionsChoices ReadCombinePredictionsChoices(const std::map<std::string, std::string>& parameters);
 
 // One column of the step's input table.
 struct CombinePredictionsColumn {

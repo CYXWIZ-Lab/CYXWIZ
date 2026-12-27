@@ -54,11 +54,14 @@ For the models that make the columns, see
      average rank, divided by the number of rows with a value in that
      column (inside the group): a value from 0 to 1, as pandas'
      `rank(pct=True)` gives it. The blend is the weighted mean of these
-     ranks. Use it when the columns are on different scales (a risk and a
-     time), or when the score that matters is an order inside each group.
+     ranks, rounded to 12 decimals: different ranks can add up to the same
+     sum (2 x 3 + 4 = 2 x 4 + 2), and such rows get the same value, a tie,
+     instead of an order the last bit of the sums would decide. Use it when
+     the columns are on different scales (a risk and a time), or when the
+     score that matters is an order inside each group.
    - **mean**: the weighted mean of the columns as they are (turned round
-     where lower means sooner). Use it for predictions on one scale; the
-     group column is not used.
+     where lower means sooner), not rounded. Use it for predictions on one
+     scale; the group column is not used.
 7. Optional: set **Combined column**, the name of the new column
    (default `combined`).
 8. Click **Execute Pipeline** (Studio bar, Data Pipeline mode). The node's
@@ -131,10 +134,16 @@ Columns**).
   memory. A result too large to stay in memory is kept on disk without them,
   and a later model step then counts the blend as a plain number column:
   name its features in that case.
-- Scoring the blend (a C-index of the blend) is not part of the node.
+- The node gives no score of its own. To score the blend, cross-validate a
+  graph with no loss whose Data Split comes after the node: each fold fits
+  the model steps behind the blend on its own training rows and is scored by
+  the combined column (the C-index for risks; MAE, RMSE and R² for numbers
+  blended by **mean**). See
+  [A graph that fits a model step](../evaluation/cross-validation-and-learning-curves.md#a-graph-that-fits-a-model-step).
 
 ## Related
 
+- [Cross-validation and learning curves](../evaluation/cross-validation-and-learning-curves.md)
 - [Fit a classic Cox model](classic-cox-model.md)
 - [Train a time-to-event model](time-to-event.md)
 - [Read test results](../evaluation/test-results.md)
