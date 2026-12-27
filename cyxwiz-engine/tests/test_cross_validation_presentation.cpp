@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -186,6 +187,17 @@ void CheckRegression() {
     Check(v.headline.rfind("MAE 369.8 \xC2\xB1 ", 0) == 0 && v.headers[3] == "MAE" && !v.percent, "regression headline: " + v.headline);
     Check(Has(v.sentence, "expect an error of about 369.8 on new rows.") && Has(v.sentence, "inside that range"), "regression sentence: " + v.sentence);
     Check(v.rows[4].flagged && Has(v.note, "Fold 5's MAE (600.0) stands apart"), "a hard fold: " + v.note);
+    // A fold whose numbers do not vary has no R-squared: a dash in its row, and
+    // the chip is the mean of the others.
+    o.runs[1].val.r2 = std::numeric_limits<double>::quiet_NaN();
+    const CrossValidationView flat = BuildCrossValidationView(o);
+    Check(flat.pills.size() == 3 && flat.pills[1] == "R\xC2\xB2 0.700 \xC2\xB1 0.000" && flat.rows[1].cells[5] == "-" &&
+              flat.rows[0].cells[5] == "0.700" && flat.mean.cells[5] == "0.700",
+          "a fold with no R-squared: " + flat.pills[1] + ", " + flat.rows[1].cells[5]);
+    for (auto& run : o.runs) run.val.r2 = std::numeric_limits<double>::quiet_NaN();
+    const CrossValidationView none = BuildCrossValidationView(o);
+    Check(none.pills[1] == "R\xC2\xB2 not defined" && none.rows[0].cells[5] == "-" && none.mean.cells[5] == "-",
+          "no fold with an R-squared: " + none.pills[1]);
 }
 
 void CheckProgressAndShares() {
