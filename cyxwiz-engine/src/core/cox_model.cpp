@@ -127,11 +127,11 @@ std::vector<double> CholeskySolve(const std::vector<double>& l, size_t d, const 
 
 // sign(z) * max(|z| - threshold, 0): the L1 term's proximal step. A value
 // within `threshold` of 0 gives exactly 0.0, which is how the L1 part's
-// zeros stay exact.
+// zeros stay exact; a z that is not a number stays one.
 double SoftThreshold(double z, double threshold) {
-    if (z > threshold) return z - threshold;
     if (z < -threshold) return z + threshold;
-    return 0.0;
+    if (z <= threshold) return 0.0;
+    return z - threshold;
 }
 
 // The proximal Newton point (TOFIX274 274.3): the v that minimises the local
@@ -144,7 +144,8 @@ double SoftThreshold(double z, double threshold) {
 // bounds a model that has no minimum, which the step halving then handles).
 // A coordinate whose diagonal is not above 0 (a feature the model cannot
 // see) is skipped and keeps its value. No inverse of A is needed, so
-// collinear features do not stop the step.
+// collinear features do not stop the step. A coordinate that comes out not
+// finite ends the search and is given back as it is: the caller refuses it.
 std::vector<double> ProximalNewtonPoint(const std::vector<double>& a, const std::vector<double>& g,
                                         const std::vector<double>& b, size_t d, double lasso, double tol) {
     constexpr int kMaxSweeps = 10000;
@@ -155,13 +156,17 @@ std::vector<double> ProximalNewtonPoint(const std::vector<double>& a, const std:
             const double diagonal = a[k * d + k];
             if (!(diagonal > 0.0)) continue;
             const double next = SoftThreshold(diagonal * v[k] + g[k] - moved_by[k], lasso) / diagonal;
+            if (!std::isfinite(next)) {
+                v[k] = next;
+                return v;
+            }
             const double change = next - v[k];
             if (change == 0.0) continue;
             v[k] = next;
             for (size_t r = 0; r < d; ++r) moved_by[r] += a[r * d + k] * change;
             largest = (std::max)(largest, std::abs(change));
         }
-        if (!(largest >= tol)) break;  // also stops on a NaN, which the caller refuses
+        if (largest < tol) break;
     }
     return v;
 }
@@ -272,6 +277,25 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
     const std::string not_invertible =
         "the fit cannot go on: some features are collinear (one is a mix of others) or a feature separates the "
         "events; leave such features out or raise the penalizer";
+    // A fit that converged may have ended on a halved step, or kept the b
+    // before a refused one: a coefficient the last proximal point set to 0 is
+    // then within the tolerance of 0, not 0. It is set to exactly 0 (a move
+    // below the tolerance), so every converged L1 fit has exact zeros. A fit
+    // that ended on the full step is already there, and nothing changes; with
+    // no L1 part there is no such point.
+    auto zero_as_point = [&](const std::vector<double>& point) {
+        bool moved = false;
+        for (size_t k = 0; k < point.size(); ++k) {
+            if (point[k] == 0.0 && b[k] != 0.0) {
+                b[k] = 0.0;
+                moved = true;
+            }
+        }
+        if (moved) {
+            terms = Evaluate(z, n, d, t, e, b, options.ties);
+            value = penalised(terms, b);
+        }
+    };
     for (int iteration = 1; iteration <= options.max_iter; ++iteration) {
         std::vector<double> gradient(terms.gradient), negative(d * d);
         for (size_t a = 0; a < d; ++a) {
@@ -290,14 +314,17 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
             delta.resize(d);
             for (size_t k = 0; k < d; ++k) delta[k] = target[k] - b[k];
         }
+        // The largest move; a move that is not a number makes it one (max
+        // alone would pass over it), and the fit is refused.
         double largest = 0.0;
-        for (const double v : delta) largest = (std::max)(largest, std::abs(v));
+        for (const double v : delta) largest = std::isnan(v) ? v : (std::max)(largest, std::abs(v));
         if (!std::isfinite(largest)) return fit.error = not_invertible, fit;
         fit.iterations = iteration;
 
         // Newton's step, halved while it lowers the objective. The full step
         // of an L1 fit is the target itself, so the coefficients the L1 part
-        // set to 0 are exactly 0.0; a halved step moves part of the way.
+        // set to 0 are exactly 0.0; a halved step moves part of the way
+        // (zero_as_point finishes a fit that converges on one).
         double step = 1.0;
         std::vector<double> next(d);
         CoxTerms next_terms;
@@ -320,6 +347,8 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
             if (!fit.converged)
                 fit.not_converged = "stopped after " + CoxIterations(iteration) +
                                     ": no step raised the likelihood; scale the features or raise the penalizer";
+            else
+                zero_as_point(target);
             break;
         }
         b = next;
@@ -327,6 +356,7 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
         value = next_value;
         if (largest < options.tol) {
             fit.converged = true;
+            zero_as_point(target);
             break;
         }
     }

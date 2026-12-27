@@ -212,7 +212,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
                                       (fit.left_out.empty() ? std::string()
                                                             : " (" + std::to_string(fit.left_out.size()) + " left out)");
     // The L1 share is named only when the penalizer has an L1 part.
-    if (options_.l1_ratio > 0.0)
+    if (options_.l1_ratio > 0.0 && options_.penalizer > 0.0)
         spdlog::info("CoxModel: fit {} rows ({} events) x {}, {} ties, penalizer {} (L1 share {}, {} of the fitted "
                      "coefficients 0) in {}: {}",
                      fit.rows, fit.events, feature_count, CoxTiesName(options_.ties), options_.penalizer,

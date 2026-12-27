@@ -153,9 +153,9 @@ whose values differ.
 
 **some features are collinear (one is a mix of others) or a feature separates
 the events**: leave such features out, or raise **Penalizer**. With an
-**L1 share** above 0 the fit itself goes on; the message then means that the
-features left with a coefficient other than 0 are collinear: raise the
-**Penalizer** or leave one of them out.
+**L1 share** and a **Penalizer** above 0 the fit itself goes on; the message
+then means that the features left with a coefficient other than 0 are
+collinear: raise the **Penalizer** or leave one of them out.
 
 **has ... rows with no value or one that is not a number; fill or drop them
 first**: a feature has missing values. Fill or drop them with Data Studio's

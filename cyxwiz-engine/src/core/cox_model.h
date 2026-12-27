@@ -107,8 +107,8 @@ struct CoxFit {
 // every row (named by `feature_names` when given; one of several is left out
 // instead, see CoxFit::left_out), and a fit whose Hessian cannot be inverted
 // (collinear features, or a feature that separates the events: a penalizer
-// helps). With an L1 share the steps need no inverse, so only the variance of
-// the coefficients that are not 0 can refuse.
+// helps). With an L1 share and a penalizer above 0 the steps need no inverse,
+// so only the variance of the coefficients that are not 0 can refuse.
 CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<double>& times,
                    const std::vector<double>& events, const CoxFitOptions& options,
                    const std::vector<std::string>& feature_names = {});

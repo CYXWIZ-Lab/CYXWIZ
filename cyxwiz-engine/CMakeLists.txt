@@ -7234,7 +7234,8 @@ set_target_properties(test_computation_truth_time_to_event PROPERTIES
 # FitCoxModel with an L1 part (core/cox_model.cpp, plain C++, nothing else
 # linked) against the test's own partial likelihood and gradient (Efron,
 # Breslow): optimality to 1e-8, a proximal gradient solver within 1e-6, exact
-# zeros, L1 share 0 bit for bit the L2 fit, the non-zero set's standard errors.
+# zeros, L1 share 0 the same fit as the setting left out, the non-zero set's
+# standard errors.
 add_executable(test_cox_model_l1 tests/test_cox_model_l1.cpp src/core/cox_model.cpp)
 target_include_directories(test_cox_model_l1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(WIN32)

@@ -11,7 +11,10 @@
 //  - exact zeros (bitwise 0.0, hazard ratio 1, no standard error, z or
 //    p-value, listed in `zeroed`), every coefficient 0 just above the
 //    penalizer max |g(0)| / (n l1_ratio) and not all just below;
-//  - L1 share 0 is the L2 fit, bit for bit, and its own KKT holds;
+//  - an L1 share of 0 is the fit with the setting left at its default, bit
+//    for bit, sets nothing to 0 and meets the L2 optimality condition (that
+//    this is the fit of before the setting existed is not shown here: the
+//    lifelines cases of test_computation_truth_time_to_event pin it);
 //  - the standard errors are those of the non-zero set (the test's numeric
 //    Hessian of the smooth part, restricted to it);
 //  - CoxLogPartialHazard: a row with no value in a zeroed or left-out feature
