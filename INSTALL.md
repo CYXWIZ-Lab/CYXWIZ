@@ -49,14 +49,14 @@ The `ArrayFire.sh` installer is 3.9 GB, served from Amazon S3; where S3 is slow 
 curl -LO https://github.com/arrayfire/arrayfire/releases/download/v3.10.0/arrayfire-full-3.10.0.tar.bz2
 tar xjf arrayfire-full-3.10.0.tar.bz2 && cd arrayfire-full-3.10.0
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-include cstdint" \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/ArrayFire-3.10.0" \
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/ArrayFire-3.10.0" -DCMAKE_INSTALL_RPATH='$ORIGIN' \
   -DAF_BUILD_CPU=ON -DAF_BUILD_CUDA=OFF -DAF_BUILD_OPENCL=OFF -DAF_BUILD_ONEAPI=OFF -DAF_BUILD_UNIFIED=ON \
   -DAF_BUILD_EXAMPLES=OFF -DAF_BUILD_DOCS=OFF -DAF_BUILD_FORGE=OFF -DBUILD_TESTING=OFF \
   -DAF_WITH_IMAGEIO=OFF -DAF_COMPUTE_LIBRARY="FFTW/LAPACK/BLAS"
 cmake --build build && cmake --install build
 ```
 
-`-include cstdint` is for GCC 15 and newer, which no longer include `<cstdint>` through other standard headers; older compilers ignore the difference. This ArrayFire takes its Fourier transforms from FFTW and its matrix products from OpenBLAS: they are ArrayFire's dependencies, not the Engine's. ArrayFire's other choice is Intel oneMKL, `-DAF_COMPUTE_LIBRARY=Intel-MKL` with oneMKL installed, as in the official installer for Windows; we have not tried that build on Linux. Then build with `./build.sh --engine -DArrayFire_DIR=$HOME/opt/ArrayFire-3.10.0/share/ArrayFire/cmake`, and run with `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib`.
+`-include cstdint` is for GCC 15 and newer, which no longer include `<cstdint>` through other standard headers; older compilers ignore the difference. `CMAKE_INSTALL_RPATH='$ORIGIN'` lets ArrayFire's libraries find each other in their own folder, so the Engine and the tests start without `LD_LIBRARY_PATH`. This ArrayFire takes its Fourier transforms from FFTW and its matrix products from OpenBLAS: they are ArrayFire's dependencies, not the Engine's. ArrayFire's other choice is Intel oneMKL, `-DAF_COMPUTE_LIBRARY=Intel-MKL` with oneMKL installed, as in the official installer for Windows; we have not tried that build on Linux. Then build with `./build.sh --engine -DArrayFire_DIR=$HOME/opt/ArrayFire-3.10.0/share/ArrayFire/cmake`, and run with `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib`.
 
 ### Python 3.12 for scripting (Linux)
 

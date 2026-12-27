@@ -207,7 +207,7 @@ For direct CMake presets, a fast edit/build loop, every build option, backend-on
 ./build/linux-release/bin/cyxwiz-engine     # or build/macos-release/bin/cyxwiz-engine
 ```
 
-Scripting needs a Python 3.12 with its `venv` module on the system ([INSTALL.md](INSTALL.md#python-312-for-scripting-linux) has the Linux packages and a source build). ArrayFire's libraries must be on the library search path at run time (on Windows, `af.dll` and the backend DLLs you use; the ArrayFire installer can add them to `PATH`). On Linux, when ArrayFire is not in a system folder, add its `lib` folder: `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib ./build/linux-release/bin/cyxwiz-engine`. The Server Node runs as `cyxwiz-server-gui` or `cyxwiz-server-daemon` from the same `bin` folder.
+Scripting needs a Python 3.12 with its `venv` module on the system ([INSTALL.md](INSTALL.md#python-312-for-scripting-linux) has the Linux packages and a source build). ArrayFire's libraries must be on the library search path at run time (on Windows, `af.dll` and the backend DLLs you use; the ArrayFire installer can add them to `PATH`). On Linux an ArrayFire built as [INSTALL.md](INSTALL.md#arrayfire-from-source-linux) describes needs no setting; for another one outside the system folders, add its `lib` folder: `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib ./build/linux-release/bin/cyxwiz-engine`. The Server Node runs as `cyxwiz-server-gui` or `cyxwiz-server-daemon` from the same `bin` folder.
 
 Tests use Catch2 and CTest. The wrapper's build folder has them set up; the wrapper builds only the programs you asked for, so build the tests first:
 
@@ -221,7 +221,7 @@ cmake --build build/windows-release --config Release --parallel 4
 ctest --test-dir build/windows-release -C Release --output-on-failure
 ```
 
-On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. On Linux, when ArrayFire is not in a system folder, the tests need its `lib` folder as the Engine does: `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib ctest --test-dir build/linux-release -R CyxWizCoreTests --output-on-failure`. Every test program needs far more than the Engine alone: on the two-core Linux laptop another 4 hours and about 16 GB of disk space.
+On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. On Linux the tests find ArrayFire as the Engine does, so where the Engine needs `LD_LIBRARY_PATH`, they do too: `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib ctest --test-dir build/linux-release -R CyxWizCoreTests --output-on-failure`. Every test program needs far more than the Engine alone: on the two-core Linux laptop another 4 hours and about 16 GB of disk space.
 
 Tests prove only the paths and device placements they exercise. Hardware acceleration is shown by runtime placement evidence and verified device routes, not by a GPU preference in the interface.
 
