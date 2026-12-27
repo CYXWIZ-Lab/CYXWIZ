@@ -52,12 +52,12 @@ Plugin SDK header; [every header](../index.md).
 What a question to the plugin says; each question uses some of it.
 
 - `std::string environment`
-- `std::map<std::string, std::string> played`
+- `std::map<std::string, std::string> played {}`
 - `std::map<std::string, std::string> settings`
-- `std::map<std::string, std::string> trained`
+- `std::map<std::string, std::string> trained {}`
 - `int count = 0`
-- `std::string path`
-- `std::string task`
+- `std::string path {}`
+- `std::string task {}`
 
 ## BatchQuestion
 
