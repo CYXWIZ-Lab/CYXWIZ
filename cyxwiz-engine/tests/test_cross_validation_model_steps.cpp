@@ -213,7 +213,8 @@ cyxwiz::GraphDocument StepsGraph(const std::string& dataset, const std::vector<S
     };
     for (const auto& step : steps) add(step.type, step.name, step.parameters);
     add(gui::NodeType::DataSplit, "Split", split);
-    const nlohmann::json graph = {{"version", "1.0"}, {"data_boundary_version", 2}, {"nodes", nodes}, {"links", links}};
+    const nlohmann::json graph = {{"version", "1.0"}, {"data_boundary_version", 2}, {"classical_tree_table_contract_version", 2},
+                                  {"nodes", nodes}, {"links", links}};
     cyxwiz::GraphDocument document;
     std::string error;
     if (!cyxwiz::ParseGraphDocument(graph.dump(), document, error)) Check(false, "the graph parses: " + error);

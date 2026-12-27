@@ -171,7 +171,8 @@ nlohmann::json StepsGraph(const std::string& dataset, const std::vector<Step>& s
     nodes.push_back({{"id", id}, {"type", static_cast<int>(gui::NodeType::DataSplit)}, {"name", "Split"}, {"parameters", split}});
     links.push_back({{"id", id - 1}, {"from_node", id - 1}, {"from_pin", 100 + id}, {"from_pin_index", 0}, {"to_node", id},
                      {"to_pin", 200 + id}, {"to_pin_index", 0}, {"link_type", 0}});
-    return {{"version", "1.0"}, {"data_boundary_version", 2}, {"nodes", nodes}, {"links", links}};
+    return {{"version", "1.0"}, {"data_boundary_version", 2}, {"classical_tree_table_contract_version", 2},
+            {"nodes", nodes}, {"links", links}};
 }
 
 Step CoxStep(const std::string& features, double penalizer, const std::string& model_path = "") {
