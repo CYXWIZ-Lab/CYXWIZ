@@ -74,8 +74,8 @@ Set up how the model learns:
 - [Learning-rate schedulers](../../reference/nodes/categories/training.md#learning-rate-schedulers),
   [Gradient clipping](../../reference/nodes/categories/training.md#gradient-clipping) and
   [Regularization nodes](../../reference/nodes/categories/regularization.md).
-- [Fine-tuning](../../usage/fine_tuning.md): how it works, what to start from,
-  how much to train, memory and common problems.
+- [How fine-tuning works](fine-tuning.md): what to start from, how much to
+  train, memory and common problems.
 - [Start from pretrained weights](start-from-pretrained-weights.md):
   PyTorch and safetensors weight files.
 

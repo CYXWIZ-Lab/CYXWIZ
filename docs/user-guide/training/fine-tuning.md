@@ -1,4 +1,19 @@
-# Fine-tuning: train a model that already learned something
+---
+title: How fine-tuning works
+description: What fine-tuning does, what a run can start from, how much of the model to train, the memory it needs and what to do when it goes wrong.
+type: explanation
+area: training
+audience: user
+status: experimental
+since: 1.0.8
+owner: training
+last_reviewed: 2026-12-27
+related:
+  - start-from-pretrained-weights.md
+  - freeze-layers.md
+  - fine-tune-language-models.md
+  - checkpoints-and-early-stopping.md
+---
 
 Training from scratch starts with random weights and needs a lot of data.
 Fine-tuning starts with a trained model and trains it a little more on your
@@ -71,21 +86,19 @@ does this with ResNet-18 on 25,000 cat and dog photos (GeForce GTX 1050 Ti):
 ## Fine-tune a language model
 
 A language model you trained in the Engine can be fine-tuned on prompts and
-answers, with graphs only:
+answers. [Fine-tune a language model](fine-tune-language-models.md) has the
+steps; these points decide whether it works:
 
-1. Write one prompt and one good answer per row, as JSON Lines.
-2. In the **Text Tokenizer**, use the vocabulary the model was trained with.
-   Another vocabulary gives every word another number, and the model reads
-   nonsense.
-3. Set the **Response column**, so only the answer is trained.
-4. Set **Start from** to the model's checkpoint and the learning rate 10
-   times or more below the first training's.
-5. Train, and read the answers in the Training Dashboard's Generations tab,
-   not only the loss.
+- **The same vocabulary.** With another one, every word gets another number
+  and the model reads nonsense.
+- **Only the answer is trained.** The **Text Tokenizer**'s **Response column**
+  does that; the prompt is context.
+- **The same chat format** in training and in use.
+- **A learning rate** 10 times or more below the first training's.
+- **Read the answers**, not only the loss.
 
-To teach it to prefer one answer over another, add a **Rejected column** and
-train with **Preference Loss (DPO)**. Use the same chat format in training
-and in use.
+To teach the model to prefer one answer over another, add a **Rejected
+column** and train with **Preference Loss (DPO)**.
 
 ## Check that it fits in memory
 
@@ -130,7 +143,7 @@ knew before.
 
 ## Related
 
-- [Start from pretrained weights](../user-guide/training/start-from-pretrained-weights.md)
-- [Freeze layers while fine-tuning](../user-guide/training/freeze-layers.md)
-- [Fine-tune a language model](../user-guide/training/fine-tune-language-models.md)
-- [Checkpoints, early stopping and resume](../user-guide/training/checkpoints-and-early-stopping.md)
+- [Start from pretrained weights](start-from-pretrained-weights.md)
+- [Freeze layers while fine-tuning](freeze-layers.md)
+- [Fine-tune a language model](fine-tune-language-models.md)
+- [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)
