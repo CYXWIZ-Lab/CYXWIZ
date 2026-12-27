@@ -13,6 +13,8 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 
 namespace cyxwiz {
@@ -154,6 +156,7 @@ void SpeechBatcher::EncodeRows() {
     text_ids_.clear();
     text_start_.assign(count, -1);
     text_length_.assign(count, 0);
+    text_item_.clear();
     for (const auto& [phase, name] : {std::pair{BatcherPhase::Train, "Train"}, std::pair{BatcherPhase::Val, "Validation"},
                                       std::pair{BatcherPhase::Test, "Test"}}) {
         const std::vector<size_t>& rows = Part(phase);
@@ -174,6 +177,36 @@ void SpeechBatcher::EncodeRows() {
         const std::vector<int32_t> ids = SpeakerIds(*manifest_, usable, speakers_);
         for (size_t i = 0; i < usable.size(); ++i) speaker_id_[usable[i]] = ids[i];
     }
+}
+
+bool SpeechBatcher::ItemNumbersAtRows(const std::string& part, const std::vector<int64_t>& rows,
+                                      std::vector<int32_t>& items, std::string& error) const {
+    if (part != kSpeechTextField) {
+        error = "only the text says which recordings are the same item, not the " + (part.empty() ? "labels" : part);
+        return false;
+    }
+    if (text_item_.empty()) {
+        // By the ids the model and the loss read: a character the vocabulary
+        // lacks is the same to both as any other it lacks.
+        text_item_.assign(text_start_.size(), -1);
+        std::unordered_map<std::string_view, int32_t> numbers;
+        for (size_t row = 0; row < text_start_.size(); ++row) {
+            if (text_start_[row] < 0) continue;
+            const std::string_view text(reinterpret_cast<const char*>(text_ids_.data() + text_start_[row]),
+                                        static_cast<size_t>(text_length_[row]) * sizeof(int32_t));
+            text_item_[row] = numbers.emplace(text, static_cast<int32_t>(numbers.size())).first->second;
+        }
+    }
+    items.clear();
+    items.reserve(rows.size());
+    for (const int64_t row : rows) {
+        if (row < 0 || static_cast<size_t>(row) >= text_item_.size() || text_item_[static_cast<size_t>(row)] < 0) {
+            error = "recording " + std::to_string(row) + " has no text in the batcher";
+            return false;
+        }
+        items.push_back(text_item_[static_cast<size_t>(row)]);
+    }
+    return true;
 }
 
 std::vector<int64_t> SpeechBatcher::PreparedFrames(const std::vector<size_t>& rows) const {

@@ -19,6 +19,7 @@
 #include "loss_node_types.h"
 #include "matching_pairs.h"
 #include "node_metadata_registry.h"
+#include "pair_recall_collector.h"
 #include "weight_match.h"
 
 #include <algorithm>
@@ -231,10 +232,11 @@ void GraphCompiler::CheckMatchingPairs(const std::vector<gui::MLNode>& nodes, co
                      "batch of " + CountText(batch) + " only: it does not make the task of a batch of " +
                          CountText(batch * static_cast<size_t>(config.grad_accum_steps)) + ". For that, raise the batch "
                      "size");
+    constexpr size_t most = PairRecallCollector::kFirstRows.back();
     for (const auto& [part, rows] : {std::pair{"Validation", validation}, std::pair{"Test", test}}) {
-        if (rows == 0 || rows > kRecallRows) continue;
+        if (rows == 0 || rows > most) continue;
         warn(NodeById(nodes, config.data_split_node_id),
-             std::string(part) + " has " + RowsText(rows) + ": recall@" + std::to_string(kRecallRows) + " of " +
+             std::string(part) + " has " + RowsText(rows) + ": recall@" + std::to_string(most) + " of " +
                  RowsText(rows) + " is always 100 %. Give " + part + " more rows");
     }
 }

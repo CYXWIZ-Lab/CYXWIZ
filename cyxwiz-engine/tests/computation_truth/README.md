@@ -565,6 +565,8 @@ candidates than k, rows without an answer, a row left out of its own search, a r
 and a candidate with a NaN, and 3000 rows against 3000 (9 M scores). The generator
 refuses a case where a hit would hang on a float32's rounding. Blocks of any size
 give the same counts, and Retrieval Metrics, which reads the search, gives them too.
+So does the mean recall of matching pairs (`core/pair_recall_collector.h`), both ways
+over all rows whatever the batches, with a chance level counted in whole numbers.
 
 The fixtures of the mask, the sound losses, the speaker layers and the matching pairs record how far
 torch's own float32 result is from its float64 one, and a case may be ten times

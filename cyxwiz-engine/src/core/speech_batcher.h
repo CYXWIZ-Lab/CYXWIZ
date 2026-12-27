@@ -123,6 +123,10 @@ public:
     size_t SourceSampleCount() const override;
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
+    // The text part: rows with the same characters are one item. The set's
+    // different texts are numbered once, when first asked.
+    bool ItemNumbersAtRows(const std::string& part, const std::vector<int64_t>& rows, std::vector<int32_t>& items,
+                           std::string& error) const override;
 
     const std::vector<size_t>& Part(BatcherPhase phase) const { return order_.Part(phase); }
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
@@ -167,6 +171,7 @@ private:
     std::vector<int64_t> text_start_;
     std::vector<int32_t> text_length_;
     size_t longest_text_ = 0;  // of every usable row
+    mutable std::vector<int32_t> text_item_;  // each row's text, numbered (ItemNumbersAtRows); empty: not asked yet
     std::vector<int32_t> speaker_id_;
     // With durations from a column: every usable row's, fitted to its own
     // frames in the set (one per character), one after another, and where

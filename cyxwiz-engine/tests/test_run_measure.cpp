@@ -6,7 +6,8 @@
 // shown instead of accuracy, and one where lower is better, measured on the
 // validation part alone and shown beside accuracy. Then the SI-SDR gain itself
 // (sound_gain.h): its value on a batch worked out by hand here, the clips it
-// leaves out, and its words on every screen.
+// leaves out, and its words on every screen; and the mean recall of a run that
+// learns matching pairs (pair_recall_collector.h), of four rows placed by hand.
 
 #include "computation_truth/test_device_selection.h"
 #include "../src/core/run_measure.h"
@@ -14,6 +15,7 @@
 #include "../src/core/executable_model.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/noise_removal.h"
+#include "../src/core/pair_recall_collector.h"
 #include "../src/core/sound_gain.h"
 #include "../src/core/test_results_export.h"
 #include "../src/core/test_results_presentation.h"
@@ -423,7 +425,7 @@ void CheckSiSdrGain() {
           "a run whose targets are clean clips is judged by its SI-SDR gain, not by an accuracy");
     if (!measure) return;
     // A checkpoint keeps the key alone.
-    for (const char* key : {kCIndexKey, kSiSdrGainKey, kEqualErrorRateKey}) {
+    for (const char* key : {kCIndexKey, kSiSdrGainKey, kEqualErrorRateKey, kMeanRecallKey}) {
         const auto by_key = RunMeasureByKey(key);
         Check(by_key && by_key->key == key, std::string("the measure of the key ") + key);
     }
@@ -500,6 +502,93 @@ void CheckSiSdrGain() {
           "the Dashboard's chart and its two curves");
 }
 
+// Four rows, one-hot: rows 0 and 1 of B stand in each other's place, so each of
+// them finds the other first and its own second; rows 2 and 3 find their own.
+void CheckMeanRecall() {
+    TrainingConfiguration config;
+    config.target.value_kind = TargetValueKind::Pairs;
+    const auto measure = RunMeasureOf(config);
+    Check(measure && measure->key == kMeanRecallKey && measure->task == "matching_pairs" && measure->higher_is_better &&
+              measure->judges_run && MeasuredInsteadOfAccuracy(measure) && !measure->has_train_value && !HasAccuracy(config),
+          "a run that learns matching pairs is judged by its mean recall, has no accuracy, and no value on Train");
+    if (!measure) return;
+    std::vector<float> sides(4 * 2 * 4, 0.0f);  // [row, side, number]
+    const size_t other[4] = {1, 0, 2, 3};
+    for (size_t row = 0; row < 4; ++row) {
+        sides[row * 8 + row] = 1.0f;
+        sides[row * 8 + 4 + other[row]] = 1.0f;
+    }
+    PairRecallCollector pairs;
+    pairs.Add(Tensor({4, 2, 4}, sides.data(), DataType::Float32), {0, 1, 2, 3});
+    const RunMeasureValue value = pairs.Value({0, 1, 2, 3}, {"text", "audio"});
+    // Each way 2 of 4 rows at 1, all at 5 and 10; luck gives 1 of 4 at 1.
+    Check(value.value && std::fabs(*value.value - 2.5 / 3.0) < 1e-12 && value.text == "83.3 % (4 rows, chance 75.0 %)",
+          "the mean of the six recalls, with its rows and what luck gives: " + value.text);
+    Check(MeasureLogWords(*measure, nullptr, &value) + value.log_extra ==
+              ", val_mean_recall=83.3 % (4 rows, chance 75.0 %)"
+              ", text -> audio recall@1/5/10=50.0 % / 100.0 % / 100.0 %"
+              ", audio -> text recall@1/5/10=50.0 % / 100.0 % / 100.0 %",
+          "the log: " + MeasureLogWords(*measure, nullptr, &value) + value.log_extra);
+
+    // Run Test and its files.
+    TestingMetrics tested;
+    tested.is_complete = true;
+    tested.total_samples = 4;
+    tested.test_loss = 1.25f;
+    tested.measure = measure;
+    tested.test_measure = value;
+    const test_report::View v = test_report::BuildView(tested, nullptr);
+    std::string tiles;
+    for (const auto& tile : v.measure_tiles) tiles += tile.name + " " + tile.value + " (" + tile.detail + ") | ";
+    Check(v.kind == "matching_pairs" && !v.classification && v.headline == "Test mean recall 83.3 %" &&
+              v.measure_tiles.size() == 10 && Contains(tiles, "Mean recall 83.3 % (4 rows, chance 75.0 %) | ") &&
+              Contains(tiles, "text -> audio, recall@1 50.0 % (chance 25.0 %) | ") &&
+              Contains(tiles, "audio -> text, recall@10 100.0 % (chance 100.0 %) | ") &&
+              Contains(tiles, "Chance 75.0 % (") && Contains(tiles, "Rows 4 (") && Contains(tiles, "Different items 4 ("),
+          "Run Test: " + v.headline + ": " + tiles);
+    Check(Contains(v.note, "Recall@10 of 4 rows is always 100 %."), "and that so few rows say little: " + v.note);
+    const fs::path csv = fs::temp_directory_path() / "cyxwiz_mean_recall_test.csv";
+    std::string error;
+    Check(WriteTestResultsCsv(tested, csv.string(), &error), "the CSV is written " + error);
+    const std::string written = Slurp(csv);
+    std::error_code ignored;
+    fs::remove(csv, ignored);
+    Check(Contains(written, "Objective,matching_pairs\n") && Contains(written, "Mean recall,0.833333\n") &&
+              Contains(written, "\"text -> audio, recall@1\",0.5\n") && Contains(written, "Chance,0.75\n") &&
+              !Contains(written, "ccuracy"),
+          "the CSV: " + written);
+
+    // The Dashboard: Validation's card alone, and the header.
+    const double none = std::numeric_limits<double>::quiet_NaN();
+    td::RunFacts f = Facts(*measure, {none, none}, {0.4, *value.value});
+    f.measure->latest_val = value;
+    f.measure->best_epoch = 2;
+    f.measure->best = *value.value;
+    const auto cards = td::BuildCards(f);
+    const td::Card* val = Find(cards, "##kpi_val_mean_recall");
+    Check(val && val->label == "Validation mean recall" && val->value == "83.3 %" && val->direction == 1 &&
+              Contains(val->tooltip, "83.3 % (4 rows, chance 75.0 %)") &&
+              Contains(val->tooltip, "the highest validation mean recall"),
+          "its card: " + (val ? val->label + " | " + val->value + " | " + val->tooltip : "none"));
+    Check(!Find(cards, "##kpi_train_mean_recall") && !Find(cards, "##kpi_acc"), "no card of a Train value or an accuracy");
+    td::RunFacts done;
+    done.last_executed_epoch = 6;
+    done.total_epochs = 10;
+    done.total_seconds = 60.0;
+    td::HeaderFacts h;
+    h.terminal_status = "early_stopped";
+    h.terminal_reason = "validation_mean_recall_plateau_patience_3";
+    h.has_test = true;
+    h.classification = false;
+    h.test_loss = 1.25;
+    h.measure = measure;
+    h.test_measure = value;
+    const td::Header head = td::BuildHeader(done, h);
+    Check(head.outcome == "Stopped early: the validation mean recall did not improve for 3 epochs." &&
+              head.test == "Held-out test: Mean recall 83.3 % (4 rows, chance 75.0 %), loss 1.2500",
+          "the header: " + head.outcome + " | " + head.test);
+}
+
 }  // namespace
 
 int main() {
@@ -510,6 +599,7 @@ int main() {
         CheckRunTest();
         CheckCheckpoint();
         CheckSiSdrGain();
+        CheckMeanRecall();
     } catch (const std::exception& e) {
         std::cout << "FAIL: " << e.what() << std::endl;
         return 1;

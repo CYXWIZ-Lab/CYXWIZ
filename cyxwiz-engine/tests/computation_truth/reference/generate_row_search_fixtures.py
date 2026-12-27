@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """NumPy fixtures for SearchRows (cyxwiz-engine/src/core/metric_learning_metrics.h):
 for each row, every candidate in the order of its score, and where the best of the
-row's right answers stands.
+row's right answers stands. And for the mean recall of matching pairs, which reads it
+(core/pair_recall_collector.h).
 
 The reference scores one row against one candidate at a time in float64, sorts the
 candidates (by the score, then by the candidate's number), and walks down the
@@ -28,6 +29,12 @@ Cases (fixtures/row_search_numpy.json), each by dot product and by distance:
   self           the rows search each other, each leaving itself out
   self_constant  the same with equal numbers in every row
   not_a_number   a row and a candidate that hold a NaN
+A case whose rows and candidates are the two sides of the same samples has "pairs"
+too: the search from the candidates to the rows, by dot product, and "chance", the
+share of the rows that find their item among k of the n candidates drawn blindly:
+1 - C(n - m, k) / C(n, k) for a row whose item has m of them, counted in whole
+numbers.
+
 "large" is 3000 rows against 3000 candidates (9 M scores, several blocks), made
 from a small generator the test repeats, so that only its results are stored.
 
@@ -43,6 +50,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from fractions import Fraction
+from math import comb
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +104,12 @@ def search(rows: np.ndarray, candidates: np.ndarray, row_items: np.ndarray, item
             "reciprocal_rank_sum": sum(1.0 / rank for rank in ranks if rank)}
 
 
+def chance(items: list[int], k: int) -> float:
+    n = len(items)
+    missed = sum(Fraction(comb(n - items.count(item), min(k, n)), comb(n, min(k, n))) for item in items)
+    return float(1 - missed / n)
+
+
 def case(name: str, rows: np.ndarray, candidates: np.ndarray, row_items: list[int], items: list[int],
          ks: list[int], self_left_out: bool = False, exact: bool = False, nan_row: int = -1,
          nan_candidate: int = -1) -> dict[str, Any]:
@@ -107,6 +122,9 @@ def case(name: str, rows: np.ndarray, candidates: np.ndarray, row_items: list[in
         candidates[nan_candidate, 0] = np.nan
     results = {by: search(rows, candidates, np.asarray(row_items), np.asarray(items), ks, by, self_left_out, exact)
                for by in SEARCHES}
+    if row_items == items and not self_left_out:
+        back = search(candidates, rows, np.asarray(items), np.asarray(row_items), ks, "dot", False, exact)
+        results["pairs"] = {"back": back["found"], "chance": [chance(items, k) for k in ks]}
     return {"name": name, "rows": len(rows), "candidates": len(candidates), "features": rows.shape[1], **stored,
             "row_items": row_items, "candidate_items": items, "ks": ks, "leave_out_self": self_left_out,
             "nan_row": nan_row, "nan_candidate": nan_candidate, **results}

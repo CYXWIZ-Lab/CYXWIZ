@@ -21,8 +21,6 @@ namespace cyxwiz {
 
 // The part Same item takes: rows with the same one are the same item.
 inline constexpr const char* kSameItemPart = kSpeechTextField;
-// The rows a search looks at when recall is asked for (recall@10).
-inline constexpr size_t kRecallRows = 10;
 
 // The layer's, in MatchingPairsForm's order. Compile gives the loss's compiled
 // parameters the form of the layer before it.
@@ -44,7 +42,11 @@ std::string ReadPairedEmbeddings(const std::map<std::string, std::string>& param
 // the Data Loader's pin order: through layers the two share as well, and an
 // audio's pitch is made from the audio.
 std::array<std::vector<std::string>, 2> PairSideParts(const CompiledGraphPlan& plan, int paired_embeddings_id);
-// "the text and the audio"
-std::string PartsText(const std::vector<std::string>& parts);
+// "the text and the audio"; "text and audio" with an empty article.
+std::string PartsText(const std::vector<std::string>& parts, const std::string& article = "the ");
+// What A and B of the run's Paired Embeddings are called: the parts they are
+// made from ("text", "audio"), or "A" and "B" when those are not known or the
+// same for both.
+std::array<std::string, 2> PairSideNames(const CompiledGraphPlan& plan);
 
 }  // namespace cyxwiz

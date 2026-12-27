@@ -17,6 +17,7 @@
 #include "graph_compiler.h"
 #include "metric_accumulator.h"
 #include "optimizer_step.h"
+#include "pair_recall_collector.h"
 #include "run_measure.h"
 #include "sequence_tag_metrics.h"
 #include "sound_gain.h"
@@ -230,8 +231,9 @@ public:
     // The targets are clean clips (TOFIX251 251.21d): the loss's sums alone;
     // the pass's SI-SDR gain is ObjectivePass's.
     bool Sound() const { return sound_; }
-    // Two rows per sample from a Paired Embeddings: the loss's sums alone, as
-    // [N, 2, K] holds no class scores and no values.
+    // Two rows per sample from a Paired Embeddings (TOFIX222): the loss's sums
+    // alone, as [N, 2, K] holds no class scores and no values; the pass's mean
+    // recall is ObjectivePass's.
     bool Pairs() const { return pairs_; }
     bool Sequences() const { return sequences_; }
     // Token tagging: its accuracy is known on the host after every batch.
@@ -248,8 +250,7 @@ public:
     void Read(std::string_view sums_operation, std::string_view counts_operation);
 
     float Loss(Reduction reduction) const { return static_cast<float>(totals.Loss(reduction)); }
-    // kNoAccuracy (run_measure.h) for a pass scored by another measure or by
-    // its loss alone.
+    // kNoAccuracy (run_measure.h) for a pass scored by another measure.
     float Accuracy();
     float EntityF1();
     float Mae() const { return static_cast<float>(totals.Mae()); }
@@ -342,6 +343,10 @@ public:
     // The SI-SDR gain of a run whose targets are clean clips (TOFIX251
     // 251.21d), from the first loss's predictions; null for any other run.
     SoundGain* Gain() const { return gain_.get(); }
+    // The two sides of a run that learns matching pairs (TOFIX222); null for any
+    // other run. EvaluateStep fills it: a training pass keeps none, as its rows
+    // come from other weights at each step.
+    PairRecallCollector* Pairs() const { return pairs_.get(); }
     // The step's losses on the device (StepLossForward), in the losses' order.
     std::vector<Tensor> Forward(const std::vector<Tensor>& predictions, const TrainingStepInput& step) const;
     // Forward's losses added to their sums, each with its weight in its
@@ -369,12 +374,15 @@ private:
     const RunObjective& objective_;
     std::vector<std::unique_ptr<PassMetrics>> parts_;
     std::unique_ptr<SoundGain> gain_;
+    std::unique_ptr<PairRecallCollector> pairs_;
 };
 
 // The pass's value of the run's own measure (RunMeasureOf), read once at its
-// end; nullopt when the run has none. `batcher` and `where` (its rows, in
-// words) as ReadPassConcordance takes them. Training, validation and the
-// held-out test read theirs here.
+// end; nullopt when the run has none, or the pass has no value of it (a
+// training pass, RunMeasure::has_train_value). `batcher` and `where` (its rows,
+// in words) as ReadPassConcordance takes them; the mean recall asks `batcher`
+// which rows are the same item. Training, validation and the held-out test read
+// theirs here.
 std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const TrainingConfiguration& config,
                                                const IBatcher* batcher, std::string_view operation,
                                                const std::string& where);
@@ -392,7 +400,8 @@ Tensor EvaluateStep(IExecutableModel& model, Loss& loss, const TrainingConfigura
                     const TrainingStepInput& step, PassMetrics& metrics);
 // The same for every loss of the objective: each loss's sums in `pass`, the
 // targets the model makes read into `step` after the forward
-// (batches.ReadMadeTargets). Returns the first head's output.
+// (batches.ReadMadeTargets), and what an evaluation alone keeps
+// (ObjectivePass::Pairs). Returns the first head's output.
 Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, TrainingPassBatches& batches,
                     TrainingStepInput& step, ObjectivePass& pass);
 

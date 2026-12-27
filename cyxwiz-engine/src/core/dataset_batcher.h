@@ -358,6 +358,16 @@ public:
         error = "this data is not read from a table by row";
         return false;
     }
+    // Which source rows are the same item by a named part (TOFIX222: a paired
+    // speech set's text): a number for each of `rows` (Batch::row_ids), equal
+    // for rows whose values of `part` are equal, as a Matching Pairs Loss
+    // compares them in a batch. False, with `error`, when the batcher does not
+    // number that part or knows no such row.
+    virtual bool ItemNumbersAtRows(const std::string& /*part*/, const std::vector<int64_t>& /*rows*/,
+                                   std::vector<int32_t>& /*items*/, std::string& error) const {
+        error = "this data does not say which rows are the same item";
+        return false;
+    }
     // This batcher's part of the split, before balancing or shuffling, a
     // piece at a time (a table in memory at once, a Parquet file a row group
     // at a time): `visit` gets the piece's `columns` (in that order) and the

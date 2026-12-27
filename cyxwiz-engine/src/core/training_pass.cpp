@@ -3,6 +3,7 @@
 #include "classification_decision.h"
 #include "label_policy.h"
 #include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "run_measure.h"
 #include "model_builder.h"
 #include "noise_removal.h"
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 
@@ -465,6 +467,26 @@ RunMeasureValue MeasureValueOf(const PassConcordance& concordance) {
     return out;
 }
 
+namespace {
+
+// Which of the kept rows are the same item is the loss's Same item part, read by
+// the rows' numbers in the data, as the strata of a C-index are.
+RunMeasureValue ReadPairRecall(const PairRecallCollector& pairs, const TrainingConfiguration& config,
+                               const IBatcher* batcher) {
+    const std::vector<int64_t>& rows = pairs.RowIds();
+    std::vector<int32_t> items;
+    std::string error = "the rows have no numbers in their data", note;
+    if (!batcher || rows.size() != pairs.KeptRows() ||
+        !batcher->ItemNumbersAtRows(RunLosses(config).front().target_part, rows, items, error)) {
+        items.resize(pairs.KeptRows());
+        std::iota(items.begin(), items.end(), 0);
+        note = "Each row counts as an item of its own (" + error + ").";
+    }
+    return pairs.Value(items, PairSideNames(config.graph_plan), std::move(note));
+}
+
+}  // namespace
+
 std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const TrainingConfiguration& config,
                                                const IBatcher* batcher, std::string_view operation,
                                                const std::string& where) {
@@ -476,6 +498,10 @@ std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const 
     // Not of the pass's predictions: a pass of its own up to the compared
     // layer (EvaluateMetricLearning).
     if (measure->key == kEqualErrorRateKey) return std::nullopt;
+    if (measure->key == kMeanRecallKey && pass.Pairs()) {
+        if (pass.Pairs()->Rows() == 0) return std::nullopt;  // a training pass keeps none
+        return ReadPairRecall(*pass.Pairs(), config, batcher);
+    }
     throw std::runtime_error("the run's measure '" + measure->key + "' is not read from its passes");
 }
 
@@ -579,6 +605,7 @@ ObjectivePass::ObjectivePass(const RunObjective& objective, const std::vector<st
     for (size_t i = 0; i < objective.Count(); ++i)
         parts_.push_back(std::make_unique<PassMetrics>(objective.ViewOf(i), tag_labels, sequences));
     if (UsesSoundTargets(objective.ViewOf(0))) gain_ = std::make_unique<SoundGain>(objective.ViewOf(0));
+    if (UsesPairTargets(objective.ViewOf(0))) pairs_ = std::make_unique<PairRecallCollector>();
 }
 
 std::vector<Tensor> ObjectivePass::Forward(const std::vector<Tensor>& predictions,
@@ -670,6 +697,7 @@ Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config
     // The other heads of a graph with several losses (RunObjective::Predictions).
     for (size_t i = 1; i < pass.Count(); ++i) heads.push_back(model.Prediction(i));
     pass.AddStep(heads, step, true);
+    if (PairRecallCollector* pairs = pass.Pairs()) pairs->Add(heads.front(), step.batch->row_ids);
     return std::move(heads.front());
 }
 

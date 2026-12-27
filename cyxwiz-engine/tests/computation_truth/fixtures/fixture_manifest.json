@@ -458,9 +458,9 @@
    "generator_sha256": "472c89402a66ca071bbd982ea48d519afdcef2b66658d5258062bc7c4e4c5910"
   },
   "row_search_numpy.json": {
-   "fixture_sha256": "82a049e3dbf6f7aa0ae3d0dcd08ef6ff5d0d36cce2e796431a3e589d4df39518",
+   "fixture_sha256": "e1350f939a8503d4011d61283cc2a24027dba5f209dec4e2b6e98431ff52500f",
    "generator": "reference/generate_row_search_fixtures.py",
-   "generator_sha256": "169537253c9e1ae4a401d0739e310f176545379934208df51fc33bdab0db1067"
+   "generator_sha256": "4881dc8340789bfbd82cda6902283b19dc7b310e238f83d67ed8b3351af427ec"
   },
   "sac_pytorch.json": {
    "fixture_sha256": "70165aa21d853caf4ae251d7baee21dab51c57a27ef847dfc1bc83ad1772e05a",

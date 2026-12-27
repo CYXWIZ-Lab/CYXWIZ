@@ -49,11 +49,23 @@ std::array<std::vector<std::string>, 2> PairSideParts(const CompiledGraphPlan& p
     return sides;
 }
 
-std::string PartsText(const std::vector<std::string>& parts) {
+std::string PartsText(const std::vector<std::string>& parts, const std::string& article) {
     std::string text;
     for (size_t i = 0; i < parts.size(); ++i)
-        text += (i == 0 ? "the " : i + 1 == parts.size() ? " and the " : ", the ") + parts[i];
+        text += (i == 0 ? "" : i + 1 == parts.size() ? " and " : ", ") + article + parts[i];
     return text;
+}
+
+std::array<std::string, 2> PairSideNames(const CompiledGraphPlan& plan) {
+    if (!plan.heads.empty()) {
+        for (const auto& edge : plan.edges) {
+            if (edge.to_pin_id != plan.heads.front().prediction_pin_id) continue;
+            const auto sides = PairSideParts(plan, edge.from_node_id);
+            if (!sides[0].empty() && !sides[1].empty() && sides[0] != sides[1])
+                return {PartsText(sides[0], ""), PartsText(sides[1], "")};
+        }
+    }
+    return {"A", "B"};
 }
 
 }  // namespace cyxwiz

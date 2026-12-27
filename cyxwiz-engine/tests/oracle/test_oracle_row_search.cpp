@@ -16,11 +16,20 @@
 // its 9 M scores. Then Retrieval Metrics, which reads the search, against the
 // same counts, and every refusal.
 //
+// And the mean recall of matching pairs (core/pair_recall_collector.h), which
+// reads the search both ways: its six recalls and its chance over the whole part,
+// given in batches of any size with a short last one, are the reference's; the
+// same numbers in every row score what luck gives; one row, or rows that are all
+// one item, have no value and say why; a NaN is never found.
+//
 // The sum of 1 / rank is a float32 sum: 1e-5 of it.
 
 #include "sound_tensors.h"
 
 #include "core/metric_learning_metrics.h"
+#include "core/pair_recall_collector.h"
+
+#include <set>
 
 using namespace cyxwiz::test::audio_oracle;
 using cyxwiz::DataType;
@@ -113,6 +122,121 @@ void CheckCase(const json& c) {
     }
 }
 
+// The two sides of a case's samples as a Paired Embeddings gives them, [B, 2, K]
+// a batch of `size` rows, the last with what is left.
+cyxwiz::PairRecallCollector Collected(const std::vector<float>& a, const std::vector<float>& b, size_t rows, size_t size) {
+    const size_t features = a.size() / rows;
+    cyxwiz::PairRecallCollector out;
+    for (size_t first = 0; first < rows; first += size) {
+        const size_t count = std::min(size, rows - first);
+        std::vector<float> pairs;
+        std::vector<int64_t> ids;
+        for (size_t row = first; row < first + count; ++row) {
+            for (const auto* side : {&a, &b})
+                pairs.insert(pairs.end(), side->begin() + static_cast<std::ptrdiff_t>(row * features),
+                             side->begin() + static_cast<std::ptrdiff_t>((row + 1) * features));
+            ids.push_back(static_cast<int64_t>(100 + row));
+        }
+        out.Add(FloatTensor({count, 2, features}, pairs), ids);
+    }
+    return out;
+}
+
+void CheckPairs(const json& c) {
+    if (!c.contains("pairs")) return;
+    const std::string name = c.at("name").get<std::string>() + ", mean recall";
+    const size_t rows = c.at("rows"), features = c.at("features");
+    std::vector<float> a = Floats(c.at("row_values")), b = Floats(c.at("candidate_values"));
+    const int nan_a = c.at("nan_row"), nan_b = c.at("nan_candidate");
+    if (nan_a >= 0) a.at(static_cast<size_t>(nan_a) * features) = std::numeric_limits<float>::quiet_NaN();
+    if (nan_b >= 0) b.at(static_cast<size_t>(nan_b) * features) = std::numeric_limits<float>::quiet_NaN();
+    const std::vector<int32_t> items = c.at("row_items").get<std::vector<int32_t>>();
+    const std::set<int32_t> different(items.begin(), items.end());
+    const std::vector<size_t> found[2] = {c.at("dot").at("found").get<std::vector<size_t>>(),
+                                          c.at("pairs").at("back").get<std::vector<size_t>>()};
+    const std::vector<double> chance = c.at("pairs").at("chance").get<std::vector<double>>();
+    const auto near = [](double actual, double wanted) { return std::fabs(actual - wanted) <= 1e-12; };
+    // Seven at a time leaves a short last batch in every case of more rows.
+    for (const size_t size : {rows, size_t{7}, size_t{1}}) {
+        const std::string at = name + ", batches of " + std::to_string(size);
+        const auto pairs = Collected(a, b, rows, size);
+        Expect(pairs.Rows() == rows && pairs.KeptRows() == rows && pairs.RowIds().size() == rows &&
+                   pairs.RowIds().back() == static_cast<int64_t>(99 + rows),
+               at + ": every row is kept, with its number");
+        const cyxwiz::RunMeasureValue value = pairs.Value(items, {"text", "audio"});
+        std::printf("  %-40s %s %s\n", at.c_str(), value.text.c_str(), value.note.c_str());
+        Expect(value.Count("rows") == rows && value.Count("items") == different.size(), at + ": rows and items");
+        if (different.size() < 2) {
+            Expect(!value.value && value.text.empty() && !value.note.empty() && !value.Figure("chance"),
+                   at + ": nothing to find, so no value, and why");
+            continue;
+        }
+        double sum = 0.0, luck = 0.0;
+        for (size_t k = 0; k < cyxwiz::PairRecallCollector::kFirstRows.size(); ++k) {
+            const std::string first = std::to_string(cyxwiz::PairRecallCollector::kFirstRows[k]);
+            Expect(c.at("ks").at(k).get<size_t>() == cyxwiz::PairRecallCollector::kFirstRows[k], at + ": the case's ks");
+            luck += chance.at(k) / 3.0;
+            for (const size_t way : {size_t{0}, size_t{1}}) {
+                const double wanted = static_cast<double>(found[way].at(k)) / static_cast<double>(rows);
+                sum += wanted / 6.0;
+                const auto* figure = value.Figure((way == 0 ? "a_to_b_at_" : "b_to_a_at_") + first);
+                Expect(figure && figure->value == wanted, at + ": recall@" + first + (way == 0 ? " from A " : " from B ") +
+                                                             (figure ? std::to_string(figure->value) : "missing") +
+                                                             ", the reference " + std::to_string(wanted));
+                Expect(figure && figure->name == (way == 0 ? "text -> audio, recall@" : "audio -> text, recall@") + first,
+                       at + ": its name");
+            }
+        }
+        const auto* guess = value.Figure("chance");
+        Expect(value.value && near(*value.value, sum), at + ": the mean of the six");
+        Expect(guess && near(guess->value, luck), at + ": chance " + (guess ? std::to_string(guess->value) : "missing") +
+                                                      ", the reference " + std::to_string(luck));
+        const std::string kind = c.at("name");
+        if (kind.rfind("constant", 0) == 0)
+            Expect(value.value && guess && near(*value.value, guess->value), at + ": the same numbers in every row score chance");
+        const bool nan = nan_a >= 0 || nan_b >= 0;
+        Expect((value.note.find("NaN") != std::string::npos) == nan, at + ": a NaN is said, and only then");
+        Expect((value.note.find("is always 100 %") != std::string::npos) == (rows <= 10), at + ": so are too few rows");
+    }
+}
+
+void CheckPairsWithoutAnswer() {
+    std::cout << "Mean recall: nothing to find, and what it refuses\n";
+    const std::vector<float> a = {1.0f, 0.0f, 0.5f, 1.0f, -1.0f, 0.3f}, b = {0.0f, 1.0f, 1.0f, 0.5f, 0.3f, -1.0f};
+    const auto pairs = Collected(a, b, 3, 2);
+    const auto same = pairs.Value({7, 7, 7}, {"A", "B"});
+    Expect(!same.value && same.note.find("the same item") != std::string::npos && same.Count("rows") == 3 &&
+               same.Count("items") == 1,
+           "rows that are all one item have no recall: " + same.note);
+    const auto none = cyxwiz::PairRecallCollector().Value({}, {"A", "B"});
+    Expect(!none.value && !none.note.empty() && none.Count("rows") == 0, "no rows have none: " + none.note);
+    const auto refused = [](const char* what, auto&& run) {
+        std::string said;
+        try {
+            run();
+        } catch (const std::exception& e) {
+            said = e.what();
+        }
+        Expect(!said.empty(), std::string(what) + " is refused: " + said);
+    };
+    refused("an item for each of two rows of three", [&] { (void)pairs.Value({1, 2}, {"A", "B"}); });
+    refused("a batch that is not two rows a sample", [] {
+        cyxwiz::PairRecallCollector().Add(FloatTensor({2, 3, 1}, std::vector<float>(6, 1.0f)), {0, 1});
+    });
+    refused("a batch with more numbers than the one before", [&] {
+        auto more = Collected(a, b, 3, 2);
+        more.Add(FloatTensor({1, 2, 3}, std::vector<float>(6, 1.0f)), {3});
+    });
+
+    // More rows than it keeps: the first of them are searched, and it says so.
+    constexpr size_t kept = cyxwiz::PairRecallCollector::kMostRows;
+    cyxwiz::PairRecallCollector many;
+    many.Add(FloatTensor({kept - 1, 2, 1}, std::vector<float>(2 * (kept - 1), 1.0f)), std::vector<int64_t>(kept - 1, 0));
+    for (int batch = 0; batch < 2; ++batch) many.Add(FloatTensor({3, 2, 1}, std::vector<float>(6, 1.0f)), {1, 2, 3});
+    Expect(many.Rows() == kept + 5 && many.KeptRows() == kept && many.RowIds().size() == kept && many.RowIds().back() == 1,
+           "of " + std::to_string(many.Rows()) + " rows " + std::to_string(many.KeptRows()) + " are kept");
+}
+
 // Two sides of `rows` rows around the points of their items, made as the
 // generator makes them.
 void CheckLarge(const json& c) {
@@ -187,6 +311,9 @@ int main() {
     return Main("test_oracle_row_search", CYXWIZ_ROW_SEARCH_FIXTURE, [](const json& fixture) {
         std::cout << "Small cases\n";
         for (const json& c : fixture.at("cases")) CheckCase(c);
+        std::cout << "Mean recall\n";
+        for (const json& c : fixture.at("cases")) CheckPairs(c);
+        CheckPairsWithoutAnswer();
         std::cout << "9 M scores\n";
         CheckLarge(fixture.at("large"));
         CheckRefusals();

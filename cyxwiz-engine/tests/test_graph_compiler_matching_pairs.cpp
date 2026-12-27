@@ -171,6 +171,9 @@ void CheckAccepted() {
         const auto sides = cyxwiz::PairSideParts(config.graph_plan, m.pairs);
         Check(sides[0] == std::vector<std::string>{"text"} && sides[1] == std::vector<std::string>{"audio"},
               name + ": A is made from the text and B from the audio");
+        Check(cyxwiz::PairSideNames(config.graph_plan) == std::array<std::string, 2>{"text", "audio"} &&
+                  cyxwiz::PairSideNames({}) == std::array<std::string, 2>{"A", "B"},
+              name + ": and they are called so, or A and B where the graph does not say");
 
         // What it builds.
         const auto built = cyxwiz::BuildExecutableFromConfig(config);

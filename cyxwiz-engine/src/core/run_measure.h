@@ -1,11 +1,11 @@
 #pragma once
 
 // A run's own measure beside its loss: a time-to-event run's C-index, a noise
-// removal run's SI-SDR gain, a voice model's equal error rate. One mechanism
-// for all of them: the epoch's log line, the Dashboard's cards and curves, the
-// best checkpoint and early stopping, Run Test, the test export and the
-// checkpoints read the measure from here, under its own key, name, unit and
-// direction.
+// removal run's SI-SDR gain, a voice model's equal error rate, the mean recall of
+// a run that learns matching pairs. One mechanism for all of them: the epoch's log
+// line, the Dashboard's cards and curves, the best checkpoint and early stopping,
+// Run Test, the test export and the checkpoints read the measure from here, under
+// its own key, name, unit and direction.
 //
 // A new measure is a RunMeasure (what it is), the branch of RunMeasureOf that
 // says which runs have it, and its values where a pass is read
@@ -46,6 +46,9 @@ struct RunMeasure {
     // Data Split of whole classes, TOFIX251 251.21e): they have no loss and no
     // accuracy, only the measure. The Train rows keep both.
     bool held_out_classes = false;
+    // The Train rows have a value too, measured as they trained; false: only
+    // Validation and Test have one, and nothing shows a Train value.
+    bool has_train_value = true;
     // The curves' chart, with the unit: "SI-SDR gain (dB)". Empty: they are
     // drawn with the run's other metrics (Custom Metrics).
     std::string chart_title;
@@ -54,7 +57,7 @@ struct RunMeasure {
     std::string val_curve;
 
     // The cards' hover: "<val_what> after epoch 3: <val_about>" and
-    // "<train_what> in epoch 3, <train_about>".
+    // "<train_what> in epoch 3, <train_about>" (empty without a Train value).
     std::string val_what, val_about;
     std::string train_what, train_about;
     // Run Test's sentence about it.

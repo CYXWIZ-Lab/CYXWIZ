@@ -150,6 +150,11 @@ public:
         std::lock_guard<std::mutex> lock(source_mutex_);
         return source_->ColumnNumbersAtRows(column, rows, values, error);
     }
+    bool ItemNumbersAtRows(const std::string& part, const std::vector<int64_t>& rows, std::vector<int32_t>& items,
+                           std::string& error) const override {
+        std::lock_guard<std::mutex> lock(source_mutex_);
+        return source_->ItemNumbersAtRows(part, rows, items, error);
+    }
     bool VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
                           std::string& error) const override {
         std::lock_guard<std::mutex> lock(source_mutex_);

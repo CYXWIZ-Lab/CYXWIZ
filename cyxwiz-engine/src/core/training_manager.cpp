@@ -1434,9 +1434,11 @@ void TrainingManager::TrainingThreadFunc(
         } else if (loss_or_measure_only && !measure) {
             spdlog::info("Epoch {}: loss={:.4f}, val_loss={} ({:.1f}s)", epoch, train_loss, val_loss_text, epoch_time);
         } else if (loss_or_measure_only) {
-            spdlog::info("Epoch {}: loss={:.4f}, {}={}, val_loss={}, val_{}={} ({:.1f}s)", epoch, train_loss,
-                         measure->key, MeasureLogText(*measure, objective_metrics.train_measure), val_loss_text,
-                         measure->key,
+            spdlog::info("Epoch {}: loss={:.4f}{}, val_loss={}, val_{}={} ({:.1f}s)", epoch, train_loss,
+                         measure->has_train_value
+                             ? ", " + measure->key + "=" + MeasureLogText(*measure, objective_metrics.train_measure)
+                             : std::string(),
+                         val_loss_text, measure->key,
                          validated ? MeasureLogText(*measure, objective_metrics.val_measure) : measure->none_log,
                          epoch_time);
         } else if (regression_mode) {
@@ -1771,7 +1773,7 @@ void TrainingManager::TrainingThreadFunc(
         spdlog::info(
             "TrainingManager: Training completed! Final MAE: {:.4f}, RMSE: {:.4f}",
             final_metrics.train_mae, final_metrics.train_rmse);
-    } else if (success && TrainMeasuredOnly(final_metrics.measure)) {
+    } else if (success && TrainMeasuredOnly(final_metrics.measure) && final_metrics.measure->has_train_value) {
         spdlog::info("TrainingManager: Training completed! Final {}: {}", MeasureMidName(*final_metrics.measure),
                      MeasureWords(*final_metrics.measure, final_metrics.train_measure));
     } else if (success && !IsAccuracy(final_metrics.train_accuracy)) {

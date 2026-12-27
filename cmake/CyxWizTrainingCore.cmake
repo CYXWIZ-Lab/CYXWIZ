@@ -171,6 +171,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/sound_gain.cpp
     ${_cyxwiz_engine_src}/core/cox_model.cpp
     ${_cyxwiz_engine_src}/core/concordance_collector.cpp
+    ${_cyxwiz_engine_src}/core/pair_recall_collector.cpp
     ${_cyxwiz_engine_src}/core/time_to_event_target.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp
     ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp

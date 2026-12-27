@@ -80,6 +80,17 @@ public:
     }
     std::string SourceSampleName(size_t index) const override { return "item" + std::to_string(index) + ".png"; }
     std::vector<std::string> ClassNames() const override { return {"cat", "dog"}; }
+    // Two items after one another say the same.
+    bool ItemNumbersAtRows(const std::string& part, const std::vector<int64_t>& rows, std::vector<int32_t>& items,
+                           std::string& error) const override {
+        if (part != "text") {
+            error = "no such part";
+            return false;
+        }
+        items.clear();
+        for (const int64_t row : rows) items.push_back(static_cast<int32_t>(row / 2));
+        return true;
+    }
     // One step fitted on the four Train items, or the one given; a stop asked
     // before fitting ends it.
     std::vector<cyxwiz::FittedStep> PrepareFittedSteps(const std::vector<cyxwiz::FittedStep>& given, bool may_fit,
@@ -121,6 +132,11 @@ void CheckLookups(cyxwiz::IBatcher& prefetch, cyxwiz::IBatcher& source, const st
     Check(same_parts, when + ": every item's part is the source's (none for an item left out)");
     Check(prefetch.SourceSampleName(4) == "item4.png", when + ": an item's name is the source's");
     Check(prefetch.ClassNames() == std::vector<std::string>({"cat", "dog"}), when + ": the class names are the source's");
+    std::vector<int32_t> items;
+    std::string why;
+    Check(prefetch.ItemNumbersAtRows("text", {0, 1, 4}, items, why) && items == std::vector<int32_t>({0, 0, 2}) &&
+              !prefetch.ItemNumbersAtRows("speaker", {0}, items, why) && why == "no such part",
+          when + ": which rows are the same item is the source's, and so is why it does not say");
     bool refused = false;
     try {
         prefetch.GetSourceSamples({6});

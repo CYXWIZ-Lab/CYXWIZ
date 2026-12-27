@@ -2232,6 +2232,9 @@ void TrainingExecutor::Train(
             (measure && !loss_or_measure_only
                  ? MeasureLogWords(*measure, &current.train_measure, validation_ran_this_epoch ? &current.val_measure : nullptr)
                  : std::string());
+        const std::string train_words = measure && measure->has_train_value
+                                            ? ", " + measure->key + "=" + MeasureWords(*measure, current.train_measure)
+                                            : std::string();
         if (validation_ran_this_epoch && held_out_classes) {
             spdlog::info("Epoch {}/{}: loss={:.4f}, acc={:.2f}%{} ({:.1f}s, {:.0f} samples/sec)", epoch, epochs,
                          current.train_loss, current.train_accuracy * 100,
@@ -2253,10 +2256,15 @@ void TrainingExecutor::Train(
                 TrainingTraceCollector::Instance().RecordValidationMetrics(
                     epoch, current.train_loss, kNoAccuracy, current.val_loss, kNoAccuracy, epoch_time * 1000.0f);
         } else if (validation_ran_this_epoch && loss_or_measure_only) {
-            spdlog::info("Epoch {}/{}: loss={:.4f}, {}={}, val_loss={:.4f}, val_{}={}{} ({:.1f}s, {:.0f} samples/sec)",
-                         epoch, epochs, current.train_loss, measure->key, MeasureWords(*measure, current.train_measure), current.val_loss,
-                         measure->key, MeasureWords(*measure, current.val_measure), current.train_measure.log_extra, epoch_time,
-                         samples_per_sec);
+            // Without a Train value the line ends with Validation's figures, or
+            // with why it has none.
+            const RunMeasureValue& val = current.val_measure;
+            const std::string extra = measure->has_train_value               ? current.train_measure.log_extra
+                                      : !val.value && !val.note.empty() ? " (" + val.note + ")"
+                                                                             : val.log_extra;
+            spdlog::info("Epoch {}/{}: loss={:.4f}{}, val_loss={:.4f}, val_{}={}{} ({:.1f}s, {:.0f} samples/sec)",
+                         epoch, epochs, current.train_loss, train_words, current.val_loss, measure->key,
+                         MeasureWords(*measure, val), extra, epoch_time, samples_per_sec);
             TrainingTraceCollector::Instance().RecordValidationMetrics(
                 epoch, current.train_loss, kNoAccuracy, current.val_loss, kNoAccuracy, epoch_time * 1000.0f);
         } else if (validation_ran_this_epoch && regression_metrics) {
@@ -2282,9 +2290,9 @@ void TrainingExecutor::Train(
                 current.val_accuracy,
                 epoch_time * 1000.0f);
         } else if (loss_or_measure_only) {
-            spdlog::info("Epoch {}/{}: loss={:.4f}, {}={}, validation skipped (validation_freq={}){} ({:.1f}s, {:.0f} "
+            spdlog::info("Epoch {}/{}: loss={:.4f}{}, validation skipped (validation_freq={}){} ({:.1f}s, {:.0f} "
                          "samples/sec)",
-                         epoch, epochs, current.train_loss, measure->key, MeasureWords(*measure, current.train_measure), validation_freq,
+                         epoch, epochs, current.train_loss, train_words, validation_freq,
                          current.train_measure.log_extra, epoch_time, samples_per_sec);
         } else if (regression_metrics) {
             spdlog::info(
@@ -2748,7 +2756,10 @@ void TrainingExecutor::Train(
         final_metrics.test_rmse = test_evaluation.rmse;
         final_metrics.has_test_metrics = !held_out_classes || tested;
         const std::string test_beside =
-            measure && !test_measure.text.empty() ? ", test_" + measure->key + "=" + test_measure.text : std::string();
+            measure && !test_measure.text.empty()
+                ? ", test_" + measure->key + "=" + test_measure.text +
+                      (measure->has_train_value ? std::string() : test_measure.log_extra)
+                : std::string();
         if (held_out_classes) {
             TrainingTraceCollector::Instance().RecordRuntimeEvent("HeldOutTest", MeasureHeaderWords(*measure, test_measure));
             spdlog::info("TrainingExecutor: Held-out test metrics test_{}={} ({} samples)", measure->key,
