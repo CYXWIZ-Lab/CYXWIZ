@@ -106,8 +106,12 @@ training baseline over Time Series Window rows) is a separate node.
 
 The columns these nodes add are a model's answers: `residual` is the value
 minus the fit, so a model that learned from it would be told its target. A
-later step whose **Feature columns** is empty leaves them out; name a column
-there to use it ([Data pipeline](../../concepts/data-pipeline.md)).
+later step whose **Feature columns** (or **Columns**) is empty leaves them out;
+name a column there to use it. To flag unusual values by the forecast's error,
+name `residual` in the Outlier Detector's **Columns**. Training, PCA and Fill
+Missing pick their columns with their own rule and still read them: a **SQL
+Query** step that selects only the columns you want takes them out first
+([Data pipeline](../../concepts/data-pipeline.md)).
 
 ## Related
 
