@@ -1,5 +1,7 @@
 #include "checkpoint_manifest.h"
 
+#include "path_text.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -287,8 +289,7 @@ bool SaveCheckpointManifestV2Atomic(
 
     const fs::path manifest_path = checkpoint_directory / "manifest.json";
     if (fs::exists(manifest_path)) {
-        error = "checkpoint v2 manifest already exists and is immutable: " +
-                manifest_path.string();
+        error = "checkpoint v2 manifest already exists and is immutable: " + PathText(manifest_path);
         return false;
     }
 
@@ -334,8 +335,7 @@ std::optional<CheckpointManifestV2> LoadCheckpointManifestV2(
     try {
         std::ifstream input(manifest_path, std::ios::binary);
         if (!input.is_open()) {
-            error = "checkpoint v2 manifest is unreadable: " +
-                    manifest_path.string();
+            error = "checkpoint v2 manifest is unreadable: " + PathText(manifest_path);
             return std::nullopt;
         }
         json value;

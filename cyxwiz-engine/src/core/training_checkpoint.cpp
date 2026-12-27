@@ -1717,13 +1717,16 @@ void PruneRunCheckpoints(const fs::path& run_folder, int keep_resume) {
 }
 
 bool SetCheckpointAside(const fs::path& checkpoint, fs::path& aside, std::string& error) {
-    const std::string name = checkpoint.filename().string();
+    // The name stays a path, and the message takes UTF-8: a name's text in the code page may not exist
+    const auto named = [&checkpoint](const std::string& before) {
+        return checkpoint.parent_path() / (fs::path(before) += checkpoint.filename());
+    };
     std::error_code ec;
-    aside = checkpoint.parent_path() / ("older-" + name);
-    for (int n = 2; fs::exists(aside, ec); ++n) aside = checkpoint.parent_path() / ("older-" + std::to_string(n) + "-" + name);
+    aside = named("older-");
+    for (int n = 2; fs::exists(aside, ec); ++n) aside = named("older-" + std::to_string(n) + "-");
     fs::rename(checkpoint, aside, ec);
     if (ec) {
-        error = "cannot set " + checkpoint.string() + " aside as " + aside.filename().string() + ": " + ec.message();
+        error = "cannot set " + PathText(checkpoint) + " aside as " + PathText(aside.filename()) + ": " + ec.message();
         return false;
     }
     return true;

@@ -971,6 +971,37 @@ void CheckOddNamesAndFiles(const fs::path& root) {
         rl::ClearRunEnded(run);
     });
 
+    // A later checkpoint whose folder cannot be renamed (on Windows: one of its files is open), in a run
+    // folder named in a script the code page may lack: the reason, not an exception
+    NoThrow("a checkpoint that cannot be set aside gives the reason", [&] {
+        rl::CheckpointedRun named = Run(root, "ppo-9", RLAlgorithm::PPO);
+        named.folder = root / fs::path(u8"\u8D70\u308B-2");
+        {
+            rl::RunCheckpointWriter writer(named, 2);
+            writer.Write(Contents(40, -1));
+            writer.Wait();
+            writer.Write(Contents(80, -1));
+            writer.Wait();
+            Check(writer.Last().error.empty() && fs::exists(named.folder / "steps-0000000040") &&
+                      fs::exists(named.folder / "steps-0000000080"),
+                  "the run keeps two checkpoints: " + writer.Last().error);
+        }
+        std::string why;
+        bool aside = false;
+        {
+            std::ifstream held(named.folder / "steps-0000000080" / "manifest.json", std::ios::binary);
+            aside = rl::SetAsideLaterRunCheckpoints(named.folder / "steps-0000000040", why);
+        }
+        // (where an open file does not hold its folder's name, the checkpoint is set aside)
+        Check(aside ? fs::exists(named.folder / "older-steps-0000000080")
+                    : Has(why, "cannot set ") && Has(why, "steps-0000000080 aside as older-steps-0000000080"),
+              "it is set aside, or the reason names it: " + why);
+        if (!aside)
+            Check(rl::SetAsideLaterRunCheckpoints(named.folder / "steps-0000000040", why) &&
+                      fs::exists(named.folder / "older-steps-0000000080"),
+                  "once its file is closed it is set aside", why);
+    });
+
     // What a checkpoint's files hold is on the disk before an older checkpoint goes
     WriteAll(root / "flushed", "x");
     Check(core::FlushToDisk(root / "flushed"), "a file's bytes are sent to the disk");
