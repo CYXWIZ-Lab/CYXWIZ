@@ -264,7 +264,7 @@ struct PpoLeft {
 struct PpoCase {
     bool choice = false;
     bool can_save = true;
-    Net net;
+    Net net{};  // {}: a case may name some members only (GCC warns of one without a default that is left out)
     int copies = 4;
 };
 
