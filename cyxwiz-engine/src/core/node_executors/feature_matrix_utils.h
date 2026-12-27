@@ -5,6 +5,8 @@
 
 #include <arrow/api.h>
 #include <arrow/util/key_value_metadata.h>
+#include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -184,18 +186,31 @@ inline arrow::Status ReadFeatureMatrix(
     return arrow::Status::OK();
 }
 
+// Rows in one slice of PredictInSlices: as many as the fit read
+// (`fitted_rows`), so a slice's matrix is no larger than the fit's and the
+// step's memory estimate of its fit covers its predictions. A fit of fewer
+// than 4,194,304 cells (32 MB of doubles) still gets slices of that many
+// cells, and no slice passes 65,536 rows.
+inline int64_t PredictSliceRows(int64_t fitted_rows, size_t features) {
+    constexpr int64_t kMostRows = 65536;
+    constexpr int64_t kFloorCells = 4194304;
+    const int64_t width = std::max<int64_t>(1, static_cast<int64_t>(features));
+    return std::clamp<int64_t>(std::max<int64_t>(fitted_rows, kFloorCells / width), 1, kMostRows);
+}
+
 // Calls predict(matrix) on consecutive slices of `table`'s rows and joins the
 // answers in row order: a step that predicts rows it did not fit (every row,
-// after fitting on the Train rows) holds one slice's matrix at a time, so its
-// memory estimate of the fitted rows stays its peak.
+// after fitting on `fitted_rows` Train rows) holds one slice's matrix at a
+// time, of the size PredictSliceRows gives.
 template <typename T>
 inline arrow::Result<std::vector<T>> PredictInSlices(
     const std::shared_ptr<arrow::Table>& table,
     const std::vector<std::string>& feature_names,
     const std::string& op_name,
+    int64_t fitted_rows,
     const std::function<std::vector<T>(const std::vector<std::vector<double>>&)>& predict,
-    const std::function<bool()>& cancellation_requested = {},
-    int64_t rows_per_slice = 65536) {
+    const std::function<bool()>& cancellation_requested = {}) {
+    const int64_t rows_per_slice = PredictSliceRows(fitted_rows, feature_names.size());
     std::vector<T> answers;
     answers.reserve(static_cast<size_t>(table->num_rows()));
     for (int64_t offset = 0; offset < table->num_rows(); offset += rows_per_slice) {

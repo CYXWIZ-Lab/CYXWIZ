@@ -324,6 +324,21 @@ void TestTrainRows(const fs::path& dir) {
     Check(all_line.rfind("accuracy 1.000 (12 rows)" + dot, 0) == 0,
           "every row unmarked is one part: " + all_line);
     Check(train_only->num_rows() == 8, "the Train rows alone predict their own rows");
+
+    // A column the tree does not read (text here) changes nothing and stays
+    // in the output: only the columns it reads are copied for the fit.
+    {
+        std::vector<std::string> notes(12, "n");
+        auto with_note = PartTable(true, every)->AddColumn(
+            0, arrow::field("note", arrow::utf8()),
+            std::make_shared<arrow::ChunkedArray>(FinishStringArray(notes)));
+        Check(with_note.ok(), "add a text column");
+        std::string note_line;
+        const auto noted = fit(*with_note, dir / "note.json", note_line);
+        Check(note_line == marked_line && noted->schema()->GetFieldIndex("note") == 0 &&
+                  ReadFile(dir / "note.json") == ReadFile(dir / "marked.json"),
+              "a column the tree does not read changes nothing: " + note_line);
+    }
 }
 
 } // namespace
