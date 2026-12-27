@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: deployment
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-27
 related:
   - export-a-model.md
   - ../evaluation/language-model-generation.md
@@ -101,6 +101,11 @@ prompt is refused with `invalid_prompt`.
 - **Failed to load model: Failed to import model: ...**: the file is not a
   CyxWiz package the Engine can read, or its graph uses a node the server
   cannot rebuild. The reason follows the colon.
+- The reason ends with **needs the full length of a sample, which is known
+  only with the data set '...' loaded**: a layer of a model of recordings,
+  such as a Flatten, is sized by how long a recording is. Load that data set
+  (open its Data Input and click **Apply**), then start the server again. See
+  [The CyxWiz package](../../concepts/model-formats.md#the-cyxwiz-package).
 - **Failed to start server: Could not create server listener**: the port is
   in use. Pick another port.
 - `/v1/generate` answers `generation_contract_error` with "package is

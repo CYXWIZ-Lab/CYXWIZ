@@ -64,6 +64,16 @@ graph onto the canvas, not its weights: train the graph, or load one of its
 checkpoints for testing. How to export and open a package is in
 [Exporting a model](../user-guide/deployment/export-a-model.md).
 
+A model of recordings needs no data set to be rebuilt: how many values a
+frame has follows from the feature node's settings, and recurrent, Conv1D,
+attention and pooling layers take any number of frames. A layer that reads a
+whole recording at once, such as a **Flatten** before a Dense, is sized by
+the number of frames, which only the data set says: such a package opens
+while a data set of that name is loaded, and is refused otherwise, naming the
+layer. The same holds for a speaker model whose **Cosine Dense** counts its
+classes from the data. An **Attentive Pool** or a **Global Avg Pool** in place
+of the Flatten, and a typed number of classes, make the package open anywhere.
+
 For an older package folder without a graph, the model importer can rebuild
 a Dense stack with ReLU between layers. It pairs each weight and bias by
 layer number, including when two layers have the same shape. Keep the
