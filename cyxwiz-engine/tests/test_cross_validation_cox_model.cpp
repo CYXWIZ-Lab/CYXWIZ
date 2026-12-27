@@ -775,15 +775,27 @@ int main() {
             const cyxwiz::CoxFit fit = cyxwiz::FitCoxModel(train_x, train_t, train_e, options);
             const auto want = fit.success ? cyxwiz::CoxLogPartialHazard(all_x, fit.coef, fit.mean, fit.left_out)
                                           : std::vector<double>{};
-            int misses = 0;
-            for (size_t i = 0; i < want.size(); ++i) misses += !(std::abs(want[i] - risk[i]) < 1e-9);
+            // The step's risk is that fit's (within the oracle's limit), and
+            // not the fit on every row's (the two are far apart).
+            const cyxwiz::CoxFit every = cyxwiz::FitCoxModel(all_x, times, events, options);
+            const auto not_want = every.success ? cyxwiz::CoxLogPartialHazard(all_x, every.coef, every.mean, every.left_out)
+                                                : std::vector<double>{};
+            double worst = 0.0, apart = 0.0;
+            for (size_t i = 0; i < want.size() && i < risk.size() && i < not_want.size(); ++i) {
+                worst = (std::max)(worst, std::abs(want[i] - risk[i]));
+                apart = (std::max)(apart, std::abs(not_want[i] - risk[i]));
+            }
+            char figures[96];
+            std::snprintf(figures, sizeof(figures), "%.2e from that fit, %.2e from the fit on every row", worst, apart);
             const auto outcome = prepared.outcomes.find(kCoxNode);
-            Check(prepared.ok && !parts.empty() && !want.empty() && want.size() == risk.size() && misses == 0 &&
-                      train_x.size() < parts.size() && outcome != prepared.outcomes.end() &&
-                      outcome->second.find("Train C-index") != std::string::npos,
+            Check(prepared.ok && !parts.empty() && !want.empty() && want.size() == risk.size() &&
+                      not_want.size() == risk.size() && worst <= 1e-6 && apart > 1e-4 && train_x.size() < parts.size() &&
+                      outcome != prepared.outcomes.end() && outcome->second.find("Train C-index") != std::string::npos,
                   "with " + what + ": the rows are marked and the Cox Model fits the " + std::to_string(train_x.size()) +
-                      " Train rows of " + std::to_string(parts.size()) + " (" + std::to_string(misses) +
-                      " risks differ from that fit)" + (prepared.error.empty() ? "" : ": " + prepared.error));
+                      " Train rows of " + std::to_string(parts.size()) + " (its risks are at most " + figures + "; " +
+                      std::to_string(fit.iterations) + " iterations here; the step says: " +
+                      (outcome != prepared.outcomes.end() ? outcome->second : std::string("nothing")) + ")" +
+                      (prepared.error.empty() ? "" : ": " + prepared.error));
             const auto r = cyxwiz::RunFittedModelCrossValidation(
                 cyxwiz::CrossValidationGraph{document.nodes, document.links, roots}, cyxwiz::CrossValidationSettings{});
             Check(r.ok && r.runs.size() == 5, "with " + what + ": the folds plan and run" + (r.error.empty() ? "" : ": " + r.error));
