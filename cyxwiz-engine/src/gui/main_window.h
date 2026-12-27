@@ -236,7 +236,7 @@ private:
         // The graph launched is the canvas's (its recipes count in the model
         // fingerprint); false: an architecture search's graph.
         bool editor_graph = true;
-        // A graph that trains nothing (a cross-validation of the Cox Model
+        // A graph that trains nothing (a cross-validation of the model steps
         // before its Data Split, TOFIX272 272.3): after Train's data loads,
         // this runs instead of the compile gate and the dispatch, with the
         // canvas graph as it is then (a load names its dataset anew).
@@ -306,7 +306,8 @@ private:
     std::string AddFoldsNode(bool learning_curve, const cyxwiz::CrossValidationSettings& settings);
     // What Results' fold views set before a run: the graph's target kind and
     // split shares, and (time to event) the strata choices and the events
-    // the folds would use, counted once per table.
+    // the folds would use, counted once per table; for a graph that fits
+    // classes, the column whose shares its folds keep.
     cyxwiz::folds_view::GraphTarget FoldsGraphTarget();
     // Keyed by the dataset's name, the table itself (weakly: a table freed and
     // another made at its address is not the same one) and the event column.
@@ -345,7 +346,7 @@ private:
     // finished run of the open graph: a marked launch that trains through
     // Train on the rows the folds used for `request.epochs` (no validation
     // part, the graph's test rows kept for Test), or, for a graph that trains
-    // nothing, one fit of its Cox Model on them. "" when it was taken; the
+    // nothing, one fit of its model steps on them. "" when it was taken; the
     // view hears later how it ended.
     std::string StartTrainOnAllRows(std::shared_ptr<cyxwiz::FoldsView> view,
                                     const cyxwiz::folds_view::AllRowsRequest& request);

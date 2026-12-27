@@ -319,6 +319,7 @@ set(ENGINE_SOURCES
     src/core/nodes_panel_presentation.cpp  # TOFIX129 the Nodes panel's model
     src/core/prepared_data_cache.cpp
     src/core/training_input_preparation.cpp
+    src/core/fitted_model_step.cpp  # the answer a cross-validation of fitted model steps scores (TOFIX274 274.2c)
     src/core/prepared_step_run.cpp
     src/core/materialization_cache.cpp  # Persistent prepared dataset materialization cache
     src/core/storage_caches.cpp  # Preferences > Storage: measure and clear the prepared-data caches
@@ -1075,6 +1076,7 @@ set(ENGINE_HEADERS
     src/core/prepared_data_cache.h
     src/core/training_input_preparation.h
     src/core/training_input_graph.h
+    src/core/fitted_model_step.h
     src/core/test_manager.h
     src/core/checkpoint_manifest.h
     src/core/checkpoint_payload_io.h
@@ -6101,6 +6103,15 @@ target_compile_definitions(test_cross_validation_cox_model PRIVATE
     CYXWIZ_CROSS_VALIDATION_COX_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_cox_model.json"
     CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_time_to_event.json")
 
+# Cross-validation of graphs that fit model steps (risks, numbers, classes, a
+# blend), against lifelines, xgboost and scikit-learn (TOFIX274 274.2c, 274.4b)
+add_executable(test_cross_validation_model_steps
+    tests/test_cross_validation_model_steps.cpp)
+target_link_libraries(test_cross_validation_model_steps PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_model_steps)
+target_compile_definitions(test_cross_validation_model_steps PRIVATE
+    CYXWIZ_CROSS_VALIDATION_MODEL_STEPS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_model_steps.json")
+
 # Train on all rows after a cross-validation: the pool trains, the test rows
 # stay for Test; a Cox Model graph's one fit against lifelines (TOFIX272 272.4)
 add_executable(test_cross_validation_all_rows
@@ -10674,6 +10685,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_cross_validation_folds
     test_cross_validation_time_to_event
     test_cross_validation_cox_model
+    test_cross_validation_model_steps
     test_cross_validation_all_rows
     test_combine_predictions
     test_gradient_boosting_time_to_event

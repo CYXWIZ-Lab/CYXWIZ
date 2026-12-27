@@ -340,6 +340,12 @@ bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& c, T
         return false;
     }
     const size_t rows = static_cast<size_t>(table.num_rows());
+    std::vector<char> asked;  // empty: every row
+    if (!c.rows.empty()) {
+        asked.assign(rows, 0);
+        for (const int64_t row : c.rows)
+            if (row >= 0 && static_cast<size_t>(row) < rows) asked[static_cast<size_t>(row)] = 1;
+    }
     if (c.numbers) {
         NumericColumn truth{truth_column}, predicted{predicted_column};
         if (!truth.ValidFor(table) || !predicted.ValidFor(table)) {
@@ -350,6 +356,7 @@ bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& c, T
         for (size_t i = 0; i < rows; ++i) {
             const double actual = truth.Next();
             const double estimate = predicted.Next();
+            if (!asked.empty() && !asked[i]) continue;
             if (!std::isfinite(actual) || !std::isfinite(estimate)) {
                 ++left_out;
                 continue;
@@ -456,6 +463,7 @@ bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& c, T
                 row_scores[j] = scores[j].Next();
                 missing = missing || !std::isfinite(row_scores[j]);
             }
+            if (!asked.empty() && !asked[i]) continue;
             if (missing) {
                 ++left_out;
                 continue;

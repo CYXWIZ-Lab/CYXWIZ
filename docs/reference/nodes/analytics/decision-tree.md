@@ -17,7 +17,7 @@ related:
 
 Decision Tree classifier.
 
-Learns decision rules from tabular features. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the tree's nodes and depth.
+Learns decision rules from tabular features. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the tree's nodes and depth. Train > Cross-validate scores a graph that trains nothing (rows -> Decision Tree -> Data Split): each fold fits the tree on its own training rows and is scored by the accuracy and macro F1 of the rows it holds out.
 
 | | |
 | --- | --- |

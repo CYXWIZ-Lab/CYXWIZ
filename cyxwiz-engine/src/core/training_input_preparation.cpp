@@ -1,6 +1,7 @@
 #include "training_input_preparation.h"
 #include "training_input_graph.h"
 
+#include "fitted_model_step.h"
 #include "materialization_memory_guard.h"
 #include "node_executors/pipeline_operator_factory.h"
 #include "pipeline_runtime_capabilities.h"
@@ -72,27 +73,34 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     if (time_to_event) {
         policy.continuous_target = false;
         policy.stratify_column = last_source ? EventColumnOf(*last_source, split) : EventColumnOf(*split, nullptr);
-    } else if (const auto models = FittedCoxModels(nodes, links); !models.empty()) {
-        // A graph that trains nothing, its Cox Model fitted by the steps: by
-        // the Data Split's own Event column when it names one; else by its
-        // own Label Column when it names one other than the Cox Model's time
-        // and event (a classifier after the Split reads that label; by the
-        // time it would be one group per distinct time); else by the Cox
-        // Model's event column, as a Cox Loss graph is by its event column
-        // (owner D7; TOFIX272 272.3).
-        const gui::MLNode& model = *models.front();
+    } else if (const auto model = FittedModelStepOf(nodes, links);
+               model && model->kind == CrossValidationTarget::TimeToEvent) {
+        // A graph that trains nothing, its time-to-event model fitted by the
+        // steps (a Cox Model, Gradient Boosting, a blend of them): by the
+        // Data Split's own Event column when it names one; else by its own
+        // Label Column when it names one other than the model's time and
+        // event (a classifier after the Split reads that label; by the time
+        // it would be one group per distinct time); else by the model's event
+        // column, as a Cox Loss graph is by its event column (owner D7;
+        // TOFIX272 272.3).
         const std::string split_label = param(*split, "label_column");
-        const bool own_label = !split_label.empty() && split_label != param(model, "target_col") &&
-                               split_label != EventColumnOf(model, nullptr);
+        const bool own_label =
+            !split_label.empty() && split_label != model->time_column && split_label != model->event_column;
         if (const std::string split_event = EventColumnOf(*split, nullptr); !split_event.empty())
             policy.stratify_column = split_event;
         else if (!own_label) {
-            policy.stratify_column = EventColumnOf(model, nullptr);
-            // A Cox Model event the steps make (a Rename Columns before it):
+            policy.stratify_column = model->event_column;
+            // A model's event the steps make (a Rename Columns before it):
             // the Data Input's own event column, when the source has it.
             if (last_source) policy.stratify_fallback_column = EventColumnOf(*last_source, nullptr);
             if (policy.stratify_fallback_column == policy.stratify_column) policy.stratify_fallback_column.clear();
         }
+    } else if (model && model->refusal.empty() && policy.label_column.empty()) {
+        // The step fits classes or numbers, and neither the Data Split nor
+        // the Data Input names a label (one they name wins): by the model's
+        // target, numbers by their quantile bins (TOFIX274 274.2c).
+        policy.label_column = model->target_column;
+        policy.continuous_target = model->kind == CrossValidationTarget::Numbers;
     }
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2

@@ -17,7 +17,7 @@ related:
 
 Random Forest ensemble.
 
-Fits a bagged ensemble of decision trees. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the number of trees.
+Fits a bagged ensemble of decision trees. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the number of trees. Train > Cross-validate scores a graph that trains nothing (rows -> Random Forest -> Data Split): each fold fits the forest on its own training rows and is scored by the accuracy and macro F1 of the rows it holds out.
 
 | | |
 | --- | --- |
