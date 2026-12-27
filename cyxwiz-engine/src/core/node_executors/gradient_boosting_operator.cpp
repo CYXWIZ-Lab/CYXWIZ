@@ -66,8 +66,8 @@ arrow::Status ReadNumberTargets(const arrow::Table& table,
 // row in row order: "Train RMSE 0.412 (1,050 rows)", "validation 0.455 (225
 // rows)", "test 0.461 (225 rows)", or "RMSE 0.412 (1,500 rows)" when no Data
 // Split marked the rows. A row with no target number is not counted. RMSE has
-// the target's scale, so it is written in four significant digits
-// (explore_view::Figure), not three decimals.
+// the target's scale, so it is written as explore_view::Figure writes a figure
+// (four significant digits, whole numbers from 1000 up), not in three decimals.
 arrow::Result<std::string> DescribeRmseOfEachPart(
     const std::shared_ptr<arrow::Table>& input,
     const std::string& target_col,
@@ -209,6 +209,11 @@ GradientBoostingClassifierOperator::Apply(
         return arrow::Status::Invalid(
             "GradientBoostingClassifier: input table is null");
     }
+    const bool numbers = objective_ == GradientBoostingObjective::Numbers;
+    if (numbers) {
+        ARROW_RETURN_NOT_OK(CheckNumericPredictionColumn(
+            *input, prediction_col_, GetName()));
+    }
 
     auto report_progress = [&](std::string stage,
                                std::string message,
@@ -291,7 +296,6 @@ GradientBoostingClassifierOperator::Apply(
                     static_cast<uint64_t>(n_samples),
                     estimated_matrix_bytes);
 
-    const bool numbers = objective_ == GradientBoostingObjective::Numbers;
     const std::string rows_note = split ? " (in the Train rows)" : "";
     report_progress("Reading labels",
                     numbers ? "Reading GradientBoosting target numbers"
