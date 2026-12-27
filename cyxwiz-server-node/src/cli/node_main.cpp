@@ -91,8 +91,11 @@ int main(int argc, char** argv) {
     interrupt.sa_handler = OnInterrupt;
     sigaction(SIGINT, &interrupt, nullptr);
 #endif
-    const int result = cyxwiz::servernode::cli::Run(
+    int result = cyxwiz::servernode::cli::Run(
         arguments, {std::cout, std::cerr, Ask, [] { return g_interrupted.load(); }});
+    // Written now: left to the end of the process, Windows lost it once in some
+    // hundred runs. What cannot be written, to a full disk say, is not done.
+    if (!std::cout.flush() && result == cyxwiz::servernode::cli::kDone) result = cyxwiz::servernode::cli::kRefused;
 #ifdef _WIN32
     if (before != 0) SetConsoleOutputCP(before);
 #endif
