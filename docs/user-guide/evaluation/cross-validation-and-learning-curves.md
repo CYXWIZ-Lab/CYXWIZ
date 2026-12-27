@@ -128,13 +128,25 @@ two answers, and Run refuses the graph and names both: keep one, or blend
 them. The steps that learn from every row (KNN, the SVMs, K-Means and the
 others in
 [Steps learn from the Train rows](../../concepts/steps-learn-from-train-rows.md))
-cannot give the answer: they have seen the rows a fold holds out.
+cannot give the answer: they have seen the rows a fold holds out. For the
+same reason a model step that reads what one of them gave (a KNN's class, a
+cluster id, a regression's residual) is refused, also when it reads it
+through another model step or a blend. A model step with no **Feature
+columns** takes a cluster id, as it takes any number column. When a data step
+stands between such a step and the model, Run refuses the graph too, because
+that step may have given the column another name: move the KNN or K-Means
+after the model step.
+
+An answer is followed by its column's name. A blend has to name the column
+the model step wrote: a copy of it under another name (a **Rename Columns** or
+a SQL step in between) is a data column to the blend.
 
 **A blend** is scored by its combined column; each fold fits every model
 step behind it. The steps must learn the same thing: risks of the same time
 and event columns, or numbers of the same target with **Combine by** set to
-**mean** (a rank average of numbers is not on the target's scale). Class
-labels cannot be combined. A blend may also name a column of the data beside
+**mean** (a rank average of numbers is not on the target's scale). A model
+step's risk cannot be listed in **Lower means sooner**: a higher risk means
+the event sooner already. Class labels cannot be combined. A blend may also name a column of the data beside
 the model steps' answers. The rank average ranks every row of a group in the
 fold's table, whatever part the row is in, as in a pipeline run.
 

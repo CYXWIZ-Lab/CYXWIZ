@@ -52,23 +52,22 @@ struct AnswerStep {
     std::vector<std::string> columns;  // the answer first (a regression step adds its residual)
     std::vector<std::string> reads;    // the columns it names: its features, or what it blends
     std::unordered_set<int> before;    // the steps before it, and itself
+    // A step with no feature list reads its columns: they are not marked as
+    // model output (a cluster id is a feature by intent).
+    bool read_unnamed = false;
     FittedModelMember model;           // a model step
     CombinePredictionsChoices blend;   // a Combine Predictions
 };
 
+bool IsClustering(gui::NodeType type) {
+    return type == gui::NodeType::KMeansCluster || type == gui::NodeType::DBSCANCluster ||
+           type == gui::NodeType::HierarchicalCluster || type == gui::NodeType::GMMCluster;
+}
+
 std::vector<std::string> AnswerColumns(gui::NodeType type, const std::string& prediction_column) {
-    switch (type) {
-        case gui::NodeType::KMeansCluster:
-        case gui::NodeType::DBSCANCluster:
-        case gui::NodeType::HierarchicalCluster:
-        case gui::NodeType::GMMCluster:
-            return {"cluster_id"};
-        case gui::NodeType::LinearRegressionNode:
-        case gui::NodeType::PolynomialRegressionNode:
-            return {"prediction", "residual"};
-        default:
-            break;
-    }
+    if (IsClustering(type)) return {"cluster_id"};
+    if (type == gui::NodeType::LinearRegressionNode || type == gui::NodeType::PolynomialRegressionNode)
+        return {"prediction", "residual"};
     if (!prediction_column.empty()) return {prediction_column};
     return {type == gui::NodeType::CoxModel ? "risk" : "prediction"};
 }
@@ -115,6 +114,7 @@ AnswerStep AnswerStepOf(const gui::MLNode& node, const IncomingNodeMap& incoming
     }
     step.gives = IsFittedModel(node.type) ? AnswerStep::Gives::Fitted : AnswerStep::Gives::SeenEveryRow;
     step.columns = AnswerColumns(node.type, param("prediction_col"));
+    step.read_unnamed = IsClustering(node.type);
     step.reads = ParseColumnList(param("feature_cols"));
     if (std::string one = param("feature_col"); !one.empty()) step.reads.push_back(std::move(one));
     step.model.node = node.id;
@@ -127,15 +127,21 @@ AnswerStep AnswerStepOf(const gui::MLNode& node, const IncomingNodeMap& incoming
 }
 
 // `name` is a column of this step's answer. A classifier that learns from
-// every row can add one probability column per class, "<answer>_p_<class>".
+// every row can add one probability column per class, "<answer>_p_<class>",
+// and a Gaussian Mixture one per cluster, "probability_<k>".
 bool HoldsColumn(const AnswerStep& step, const std::string& name) {
     if (std::find(step.columns.begin(), step.columns.end(), name) != step.columns.end()) return true;
-    return step.gives == AnswerStep::Gives::SeenEveryRow && name.rfind(step.columns.front() + "_p_", 0) == 0;
+    if (step.gives != AnswerStep::Gives::SeenEveryRow) return false;
+    if (step.node->type == gui::NodeType::GMMCluster) return name.rfind("probability_", 0) == 0;
+    return name.rfind(step.columns.front() + "_p_", 0) == 0;
 }
 
-// `later` names a column of `answer`, a step before it.
+// `later` reads a column of `answer`, a step before it: it names one, or it
+// has no feature list and the column is one it then takes (never its target).
 bool Uses(const AnswerStep& later, const AnswerStep& answer) {
     if (later.node == answer.node || later.before.count(answer.node->id) == 0) return false;
+    if (later.reads.empty() && later.gives != AnswerStep::Gives::Blend)
+        return answer.read_unnamed && !HoldsColumn(answer, later.model.target_column);
     return std::any_of(later.reads.begin(), later.reads.end(),
                        [&answer](const std::string& name) { return HoldsColumn(answer, name); });
 }
@@ -171,6 +177,38 @@ void AddBlendSources(const AnswerStep& blend, const std::vector<AnswerStep>& ste
             }
         }
     }
+}
+
+// "'Neighbours' (KNN Classifier)".
+std::string NameAndKind(const AnswerStep& step) { return Quoted(step.node->name) + " (" + step.model.model + ")"; }
+
+// Why the folds of `reader`'s answer would score rows it has seen, "" when
+// they would not: it, or a step whose answer it reads (`walked`: each once),
+// reads the answer of a step that learns from every row, or may read it under
+// a name a data step between the two gave it.
+std::string SeenRowsRefusal(const AnswerStep& reader, const std::vector<AnswerStep>& steps, const std::vector<gui::MLNode>& nodes,
+                            const IncomingNodeMap& incoming, std::unordered_set<int>& walked) {
+    if (!walked.insert(reader.node->id).second) return "";
+    const std::string whose = Quoted(reader.node->name);
+    for (const AnswerStep& step : steps) {
+        if (step.gives != AnswerStep::Gives::SeenEveryRow || reader.before.count(step.node->id) == 0) continue;
+        if (Uses(reader, step))
+            return whose + " reads the answer of " + NameAndKind(step) +
+                   ", a step that learns from every row, so it has seen the rows a fold holds out: take that column out of " +
+                   whose + ", or use a model step that learns from the Train rows (" + kFittedModelNames + ")";
+        for (const gui::MLNode& node : nodes) {
+            const bool data_step = std::none_of(steps.begin(), steps.end(),
+                                                [&node](const AnswerStep& other) { return other.node->id == node.id; });
+            if (data_step && reader.before.count(node.id) > 0 && CollectAncestorNodeIds(node.id, incoming).count(step.node->id) > 0)
+                return NameAndKind(step) + " learns from every row, the rows a fold holds out too, and " + Quoted(node.name) +
+                       ", between it and " + whose + ", can pass its answer on under another name: move " +
+                       Quoted(step.node->name) + " after " + whose + ", or take it out";
+        }
+    }
+    for (const AnswerStep& step : steps)
+        if (Uses(reader, step))
+            if (std::string refusal = SeenRowsRefusal(step, steps, nodes, incoming, walked); !refusal.empty()) return refusal;
+    return "";
 }
 
 const char* AnswerWords(CrossValidationTarget kind) {
@@ -211,18 +249,21 @@ std::string BlendRefusal(const AnswerStep& blend, const BlendSources& sources) {
             return both + "they learn different event columns (" + Quoted(first.event_column) + " and " +
                    Quoted(other.event_column) + "): give them the same event column";
     }
-    if (first.kind != CrossValidationTarget::Numbers) return "";
+    // A model step's risk and a blend of risks are higher for a sooner event
+    // already, and a number turned round is off its target's scale.
+    const bool numbers = first.kind == CrossValidationTarget::Numbers;
     for (const AnswerStep* step : sources.blends) {
         const std::string named = Quoted(step->node->name);
-        if (step->blend.method == "rank_average")
+        if (numbers && step->blend.method == "rank_average")
             return named + " gives the rank average of predicted numbers, and a rank has no scale to compare with the "
                            "target " + Quoted(first.target_column) + ": set its Combine by to mean";
         for (const std::string& turned : step->blend.lower_is_sooner)
             for (const std::vector<const AnswerStep*>* list : {&sources.fitted, &sources.blends})
                 for (const AnswerStep* source : *list)
                     if (source != step && HoldsColumn(*source, turned))
-                        return named + " turns the predicted number " + Quoted(turned) +
-                               " round, so the blend is not on the scale of the target " + Quoted(first.target_column) +
+                        return named + " turns the " + (numbers ? "predicted number " : "risk ") + Quoted(turned) + " round, " +
+                               (numbers ? "so the blend is not on the scale of the target " + Quoted(first.target_column)
+                                        : std::string("and a higher risk means the event sooner already")) +
                                ": take it out of Lower means sooner";
     }
     return "";
@@ -342,12 +383,14 @@ std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>&
     }
     if (answers.size() == 1) {
         const AnswerStep& answer = *answers.front();
-        if (answer.gives == AnswerStep::Gives::Fitted) return DescribeModel(answer);
+        const bool blend = answer.gives == AnswerStep::Gives::Blend;
         BlendSources sources;
-        AddBlendSources(answer, steps, sources);
-        if (std::string refusal = BlendRefusal(answer, sources); !refusal.empty())
-            return Refused(steps, std::move(refusal));
-        return DescribeBlend(answer, sources);
+        if (blend) AddBlendSources(answer, steps, sources);
+        std::string refusal = blend ? BlendRefusal(answer, sources) : std::string();
+        std::unordered_set<int> walked;
+        if (refusal.empty()) refusal = SeenRowsRefusal(answer, steps, nodes, incoming, walked);
+        if (!refusal.empty()) return Refused(steps, std::move(refusal));
+        return blend ? DescribeBlend(answer, sources) : DescribeModel(answer);
     }
     if (seen_every_row.empty()) return std::nullopt;
     std::vector<std::string> words;

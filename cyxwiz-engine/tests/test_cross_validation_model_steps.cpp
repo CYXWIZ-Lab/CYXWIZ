@@ -182,6 +182,10 @@ Step Neighbours(const std::string& name, const std::string& answer, const std::s
             {{"target_col", "label"}, {"feature_cols", features}, {"prediction_col", answer}}};
 }
 
+Step Clusters(const std::string& name, const std::string& features) {
+    return {gui::NodeType::KMeansCluster, name, {{"feature_cols", features}, {"n_clusters", "3"}}};
+}
+
 Step Blend(const std::string& name, const std::string& columns, const std::string& output, const std::string& method) {
     return {gui::NodeType::CombinePredictions, name, {{"columns", columns}, {"method", method}, {"output_col", output}}};
 }
@@ -457,9 +461,18 @@ void CheckArrangements(const Rows& rows) {
         Check(after && after->refusal.empty() && after->risk_column == "risk_a", "and after a Cox Model the Cox Model is scored");
     }
     {
-        // A step that learns from every row before a model step is left as it is.
-        const auto step = AnswerOf({Neighbours("Neighbours", "near", "x1,x2"), Cox("A", "risk_a", "x1,near")});
-        Check(step && step->refusal.empty() && step->risk_column == "risk_a", "KNN -> Cox Model: the Cox Model is scored");
+        // A step that learns from every row, and whose answer nothing reads,
+        // is no reason to refuse the model step after it (CheckRefusals has
+        // those whose answer is read).
+        const auto step = AnswerOf({Neighbours("Neighbours", "near", "x1,x2"), Cox("A", "risk_a", "x1,x2")});
+        Check(step && step->refusal.empty() && step->risk_column == "risk_a",
+              "KNN -> Cox Model that does not read it: the Cox Model is scored");
+        const auto marked = AnswerOf({Neighbours("Neighbours", "near", "x1,x2"), Cox("A", "risk_a", "")});
+        Check(marked && marked->refusal.empty(), "nor does a Cox Model with no feature list read a KNN's class");
+        // A tree that learns the cluster itself reads it as its target only.
+        const auto surrogate = AnswerOf({Clusters("Groups", "x1,x2"), Tree("Classes", "cluster_id", "class", "")});
+        Check(surrogate && surrogate->refusal.empty() && surrogate->target_column == "cluster_id",
+              "a cluster id may be the target");
     }
     {
         // Only what a node shows decides its kind: an event column left from
@@ -499,6 +512,11 @@ void CheckRefusals(const Rows& rows) {
     other_event.parameters["event_column"] = "label";
     Step turned = Blend("Mix", "number_a, number_b", "mix", "mean");
     turned.parameters["lower_is_sooner"] = "number_a";
+    Step turned_risk = Blend("Mix", "risk_a, risk_b", "mix", "rank_average");
+    turned_risk.parameters["lower_is_sooner"] = "risk_b";
+    const Step rename{gui::NodeType::RenameColumns, "Rename", {{"mapping", "near:other"}}};
+    const Step line{gui::NodeType::LinearRegressionNode, "Line", {{"target_col", "number"}, {"feature_cols", "x1"}}};
+    const std::string seen_rows = "has seen the rows a fold holds out";
     Step no_target = Boosted("Trees", "classes", "", "class", "x1,x4");
     Step no_time = Boosted("Trees", "time_to_event", "", "risk", "x1,x4");
     Step no_event = Boosted("Trees", "time_to_event", "time", "risk", "x1,x4");
@@ -521,6 +539,38 @@ void CheckRefusals(const Rows& rows) {
         {"a blend with a step that learns from every row",
          {Cox("A", "risk_a", "x1"), Neighbours("Neighbours", "near", "x1,x2"), Blend("Mix", "risk_a, near", "mix", "rank_average")},
          {"'Mix' blends the answer of 'Neighbours' (KNN Classifier)", "learns from every row"}},
+        // What a step that learns from every row gave, read on the way to the
+        // answer: directly, through another model step or a blend, or maybe
+        // under another name.
+        {"a Cox Model that reads a KNN's class",
+         {Neighbours("Neighbours", "near", "x1,x2"), Cox("A", "risk_a", "x1,near")},
+         {"'A' reads the answer of 'Neighbours' (KNN Classifier)", seen_rows, "take that column out of 'A'"}},
+        {"a model step that reads a tree that reads a KNN's class",
+         {Neighbours("Neighbours", "near", "x1,x2"), Tree("Classes", "label", "class", "x1,near"),
+          Boosted("Trees", "time_to_event", "time", "risk_b", "x1,class")},
+         {"'Classes' reads the answer of 'Neighbours' (KNN Classifier)", seen_rows}},
+        {"a blend of a risk that reads a KNN's class",
+         {Neighbours("Neighbours", "near", "x1,x2"), Cox("A", "risk_a", "x1,near"), Cox("B", "risk_b", "x2"),
+          Blend("Mix", "risk_a, risk_b", "mix", "rank_average")},
+         {"'A' reads the answer of 'Neighbours' (KNN Classifier)", seen_rows}},
+        {"a tree with no feature list, which takes a cluster id",
+         {Clusters("Groups", "x1,x2"), Tree("Classes", "label", "class", "")},
+         {"'Classes' reads the answer of 'Groups' (K-Means)", seen_rows}},
+        {"a line's residual, which gives the target back",
+         {line, Boosted("Trees", "numbers", "number", "number_a", "prediction,residual")},
+         {"'Trees' reads the answer of 'Line'", seen_rows}},
+        {"a KNN's class that a data step may have renamed",
+         {Neighbours("Neighbours", "near", "x1,x2"), rename, Tree("Classes", "label", "class", "x1,other")},
+         {"'Neighbours' (KNN Classifier) learns from every row", "'Rename', between it and 'Classes'",
+          "move 'Neighbours' after 'Classes'"}},
+        {"a tree and a line that both write 'prediction'",
+         {Tree("Classes", "label", "prediction", "x1,x4"), line},
+         {"the Decision Tree's prediction column 'prediction' is in the data steps' table 2 times",
+          "give each step's column a name of its own"}},
+        {"a blend that turns a model step's risk round",
+         {Cox("A", "risk_a", "x1"), Cox("B", "risk_b", "x2"), turned_risk},
+         {"'Mix' turns the risk 'risk_b' round", "a higher risk means the event sooner already",
+          "take it out of Lower means sooner"}},
         {"a blend of class labels",
          {Cox("A", "risk_a", "x1"), Forest("Forest", "class", "x1,x4"), Blend("Mix", "risk_a, class", "mix", "rank_average")},
          {"'Mix' blends the answer of 'Forest' (Random Forest), a class label", "class labels cannot be combined"}},

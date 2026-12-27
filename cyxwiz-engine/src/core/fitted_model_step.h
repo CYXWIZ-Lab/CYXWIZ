@@ -11,7 +11,9 @@
 // such a step's answer. An answer is used when a later step names it: a model
 // step in its feature columns, a Combine Predictions in its prediction columns.
 // (A model step with no feature list leaves the model outputs out, so it uses
-// none.) The one answer no later step uses is the one scored.
+// none.) The one answer no later step uses is the one scored. It is refused
+// when a step behind it reads what a step that learns from every row gave (a
+// KNN's class, a cluster id): that step has seen the rows a fold holds out.
 
 #include "graph_model.h"
 
@@ -80,8 +82,9 @@ struct FittedModelStep {
 // refit per fold through RunCrossValidation), for one with no Data Split whose
 // parts are drawn (a time series splits itself), and for one with no model
 // step before it. A graph whose only answers come from steps that learn from
-// every row (PipelineStepLearnsFromEveryRow) gives a refusal: such a step has
-// seen the rows a fold holds out.
+// every row (PipelineStepLearnsFromEveryRow) gives a refusal, and so does an
+// answer made from one of theirs: such a step has seen the rows a fold holds
+// out.
 std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>& nodes,
                                                  const std::vector<gui::NodeLink>& links);
 

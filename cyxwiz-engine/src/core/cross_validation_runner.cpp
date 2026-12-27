@@ -947,8 +947,9 @@ std::string StrataRefusal(const FittedModelStep& step, const std::string& strata
            "scored by its " + ScoreName(step.kind) + ": turn By strata off";
 }
 
-// A column the scoring reads that the steps' table lacks: the answer's, then
-// the target's (its time and event).
+// A column the scoring reads that the steps' table lacks, or holds more than
+// once (two steps that wrote one name): the answer's, then the target's (its
+// time and event).
 std::string MissingColumnRefusal(const arrow::Table& table, const FittedModelStep& step) {
     const FittedModelWords words = step.Words();
     const std::string model = "the " + words.fitted + (words.several ? "' " : "'s ");
@@ -963,8 +964,13 @@ std::string MissingColumnRefusal(const arrow::Table& table, const FittedModelSte
     } else {
         read.emplace_back(model + "target", step.target_column);
     }
-    for (const auto& [whose, column] : read)
-        if (!table.GetColumnByName(column)) return whose + " column '" + column + "' is not in the data steps' table";
+    for (const auto& [whose, column] : read) {
+        const size_t found = table.schema()->GetAllFieldIndices(column).size();
+        if (found == 0) return whose + " column '" + column + "' is not in the data steps' table";
+        if (found > 1)
+            return whose + " column '" + column + "' is in the data steps' table " + std::to_string(found) +
+                   " times: give each step's column a name of its own";
+    }
     return "";
 }
 
