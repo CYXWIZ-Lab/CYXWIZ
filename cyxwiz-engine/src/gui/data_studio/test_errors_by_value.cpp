@@ -57,7 +57,7 @@ bool GatherTestedColumn(const std::string& source, const std::string& column, co
         ok = table && gatherer.Add(table->GetColumnByName(column), error);
     } else if (const auto disk = DataRegistry::Instance().GetParquetBackedDataset(source)) {
         const int groups = disk->GetNumRowGroups();
-        for (int g = 0; ok && g < groups; ++g) {
+        for (int g = 0; ok && g < groups && !gatherer.Complete(); ++g) {
             if (task.ShouldStop()) {
                 error = "Cancelled.";
                 return false;
@@ -78,15 +78,16 @@ bool GatherTestedColumn(const std::string& source, const std::string& column, co
 ErrorsByValueView::~ErrorsByValueView() { CancelTask(); }
 
 void ErrorsByValueView::CancelTask() {
+    // A completed task can already have a callback in the main-thread queue.
+    // Retire this request even when the manager can no longer cancel the task.
+    request_.reset();
     if (task_) AsyncTaskManager::Instance().Cancel(task_);
     task_ = 0;
 }
 
 void ErrorsByValueView::SetRows(const std::shared_ptr<arrow::Table>& rows) {
-    if (rows == rows_) return;
     CancelTask();
-    rows_ = rows;
-    row_errors_ = studio::RowErrorsFromPredictions(rows);
+    row_errors_ = rows ? std::make_shared<const studio::TestRowErrors>(studio::RowErrorsFromPredictions(rows)) : nullptr;
     column_.clear();
     slices_ = {};
     error_.clear();
@@ -98,52 +99,48 @@ void ErrorsByValueView::SliceBy(const std::string& column) {
     column_ = column;
     slices_ = {};
     error_.clear();
-    const std::string source = row_errors_.source_dataset;
-    const std::vector<int64_t> row_ids = row_errors_.row_ids;
-    const std::vector<double> errors = row_errors_.errors;
-    struct Outcome {
-        studio::ErrorSlices slices;
-        std::string error;
-    };
-    auto outcome = std::make_shared<Outcome>();
-    std::weak_ptr<int> alive = alive_;
+    auto slices = std::make_shared<studio::ErrorSlices>();
+    request_ = std::make_shared<int>(0);
+    std::weak_ptr<int> request = request_;
     task_ = AsyncTaskManager::Instance().RunAsync(
         "Error by " + column,
-        [source, column, row_ids, errors, outcome](LambdaTask& task) {
+        [rows = row_errors_, column, slices](LambdaTask& task) {
             studio::GatheredColumn values;
             std::string error;
-            if (!GatherTestedColumn(source, column, row_ids, task, values, error)) {
-                outcome->error = error;
-                task.MarkFailed(outcome->error);
+            if (!GatherTestedColumn(rows->source_dataset, column, rows->row_ids, task, values, error)) {
+                if (task.ShouldStop()) task.MarkCancelled();
+                else task.MarkFailed(error);
                 return;
             }
-            outcome->slices = studio::SliceErrors(values, errors);
+            if (!task.ShouldStop()) *slices = studio::SliceErrors(values, rows->errors);
         },
         nullptr,
-        [this, alive, outcome](bool /*success*/, const std::string& /*message*/) {
-            if (alive.expired()) return;
+        [this, request, slices](bool success, const std::string& message) {
+            if (request.expired()) return;
             task_ = 0;
-            error_ = outcome->error == "Cancelled." ? std::string() : outcome->error;
-            slices_ = outcome->slices;
+            if (success) slices_ = std::move(*slices);
+            else if (message.empty()) column_.clear();
+            else error_ = message;
         },
-        alive_);
+        request_);
 }
 
 void ErrorsByValueView::Render() {
     const ui::Tokens& t = ui::CurrentTokens();
-    if (!row_errors_.ok) {
-        Wrapped(t.text_dim, "Not available: " + row_errors_.error + ". Test again to record the rows.");
+    if (!row_errors_) return;
+    if (!row_errors_->ok) {
+        Wrapped(t.text_dim, "Not available: " + row_errors_->error + ". Test again to record the rows.");
         return;
     }
     // The tested table's columns that can be sliced (not lists or bytes), read
     // while it is loaded; the list fills in when it is loaded again.
-    if (columns_.empty()) columns_ = TestedTableColumns(row_errors_.source_dataset);
+    if (columns_.empty()) columns_ = TestedTableColumns(row_errors_->source_dataset);
     if (columns_.empty()) {
-        Wrapped(t.text_dim, "The tested table '" + row_errors_.source_dataset +
+        Wrapped(t.text_dim, "The tested table '" + row_errors_->source_dataset +
                                 "' is not loaded; load it (its Data Input) to slice the error by its columns.");
         return;
     }
-    Wrapped(t.text_dim, "The error of the test rows grouped by the values of a column of '" + row_errors_.source_dataset +
+    Wrapped(t.text_dim, "The error of the test rows grouped by the values of a column of '" + row_errors_->source_dataset +
                             "', joined by each row's dataset row.");
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(t.text_dim, "Column");
@@ -163,7 +160,7 @@ void ErrorsByValueView::Render() {
         Wrapped(t.error, error_);
         return;
     }
-    const bool classifier = row_errors_.classifier;
+    const bool classifier = row_errors_->classifier;
     if (ImGui::BeginTable("##by_value", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings)) {
         ImGui::TableSetupColumn(slices_.binned ? "range" : "value");
         ImGui::TableSetupColumn("test rows");
@@ -182,8 +179,11 @@ void ErrorsByValueView::Render() {
         }
         ImGui::EndTable();
     }
+    if (slices_.measured_rows < row_errors_->errors.size())
+        Wrapped(t.text_dim, std::to_string(row_errors_->errors.size() - slices_.measured_rows) +
+                                " rows excluded because no target was measured.");
     Wrapped(t.text_faint, "Overall " + Measure(slices_.overall, classifier) + " over " +
-                              std::to_string(row_errors_.errors.size()) + " test rows." +
+                              std::to_string(slices_.measured_rows) + " test rows." +
                               (slices_.binned ? " Numbers are grouped in ranges of about equal rows." : "") +
                               " A value with few rows can differ by chance.");
 }

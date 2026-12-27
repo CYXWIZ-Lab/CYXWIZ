@@ -62,7 +62,7 @@ std::string ExportsFolder() {
 // The dataset row shown for test row i: 1-based, "" when not recorded.
 std::string DatasetRow(const TestingMetrics& m, size_t i, size_t samples) {
     if (m.row_ids.size() != samples || i >= samples) return {};
-    return std::to_string(m.row_ids[i] + 1);
+    return std::to_string(DatasetRowNumber(m.row_ids[i]));
 }
 
 std::string Fixed(double v, int decimals) {
@@ -207,15 +207,13 @@ void TestView::Rebuild() {
     ++shown_version_;
     curves_key_.clear();
     keep_message_.clear();  // it spoke of the results before these
+    by_value_.SetRows(nullptr);
+    row_errors_loaded_ = false;
     if (!m) {
         view_ = test_report::View{};
-        rows_ = nullptr;
-        by_value_.SetRows(nullptr);
         return;
     }
     view_ = test_report::BuildView(*m, source_ == Source::Latest && has_previous_ ? &previous_ : nullptr);
-    rows_ = PredictionsTableFromMetrics(*m);
-    by_value_.SetRows(rows_);
     const int classes = static_cast<int>(m->per_class_metrics.size());
     if (positive_ >= classes) positive_ = -1;
 }
@@ -275,7 +273,15 @@ void TestView::Render() {
             section("Plots###plots", [&] { RenderRegressionPlots(*m); });
             section("Predictions###predictions", [&] { RenderRegressionRows(*m); });
         }
-        if (rows_) section("By column value###by_value", [&] { by_value_.Render(); });
+        if (!m->causal_lm_mode && (m->regression_mode ? !m->regression_truth.empty() : !m->ground_truth.empty())) {
+            section("By column value###by_value", [&] {
+                if (!row_errors_loaded_) {
+                    by_value_.SetRows(PredictionsTableFromMetrics(*m));
+                    row_errors_loaded_ = true;
+                }
+                by_value_.Render();
+            });
+        }
         if (!RowPredictionChoices(*m).empty())
             section("Export predictions###export_predictions", [&] { RenderExportPredictions(*m); });
         if (source_ == Source::Latest)
@@ -1066,7 +1072,10 @@ void TestView::RenderPredictions(const TestingMetrics& m) {
 void TestView::RenderRegressionRows(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-    const size_t samples = width ? m.regression_truth.size() / width : 0;
+    const size_t samples = width && m.regression_truth.size() == m.regression_predictions.size() &&
+                                   m.regression_truth.size() % width == 0
+                               ? m.regression_truth.size() / width
+                               : 0;
     if (samples == 0) {
         Wrapped(t.text_dim, m.regression_note.empty() ? "No rows were kept for this run." : m.regression_note);
         return;
@@ -1117,34 +1126,51 @@ void TestView::RenderRegressionRows(const TestingMetrics& m) {
 void TestView::RenderRegressionPlots(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-    const size_t samples = width ? m.regression_truth.size() / width : 0;
+    const size_t samples = width && m.regression_truth.size() == m.regression_predictions.size() &&
+                                   m.regression_truth.size() % width == 0
+                               ? m.regression_truth.size() / width
+                               : 0;
     if (samples == 0) {
         Wrapped(t.text_dim, m.regression_note.empty() ? "No rows were kept for this run." : m.regression_note);
         return;
     }
     if (plotted_version_ != shown_version_) {
         plotted_version_ = shown_version_;
-        truth_.resize(samples);
-        predicted_.resize(samples);
-        residuals_.resize(samples);
+        truth_.clear();
+        predicted_.clear();
+        residuals_.clear();
+        truth_.reserve(samples);
+        predicted_.reserve(samples);
+        residuals_.reserve(samples);
+        plot_bias_ = 0.0;
         for (size_t i = 0; i < samples; ++i) {
-            truth_[i] = m.regression_truth[i * width];
-            predicted_[i] = m.regression_predictions[i * width];
-            residuals_[i] = predicted_[i] - truth_[i];
+            const double truth = m.regression_truth[i * width];
+            const double predicted = m.regression_predictions[i * width];
+            if (!std::isfinite(truth) || !std::isfinite(predicted)) continue;
+            truth_.push_back(truth);
+            predicted_.push_back(predicted);
+            residuals_.push_back(predicted - truth);
+            plot_bias_ += residuals_.back();
         }
-        const auto [lo, hi] = std::minmax_element(residuals_.begin(), residuals_.end());
-        bins_lo_ = *lo;
-        bins_hi_ = *hi;
-        bins_ = DataTransform::Histogram(residuals_, 24, bins_lo_, bins_hi_);
+        if (!residuals_.empty()) {
+            plot_bias_ /= static_cast<double>(residuals_.size());
+            const auto [lo, hi] = std::minmax_element(residuals_.begin(), residuals_.end());
+            bins_lo_ = *lo;
+            bins_hi_ = *hi;
+            bins_ = DataTransform::Histogram(residuals_, 24, bins_lo_, bins_hi_);
+        }
     }
+    if (residuals_.empty()) {
+        Wrapped(t.text_dim, "No measured and predicted pairs for the first target.");
+        return;
+    }
+    if (residuals_.size() != samples)
+        Wrapped(t.text_dim, std::to_string(samples - residuals_.size()) + " rows without a complete first target were omitted.");
     static const char* const kPlots[] = {"Predicted vs actual", "Residuals vs predicted", "Residual histogram"};
     ui::SegmentedControl("##regression_plot", kPlots, 3, &plot_);
     if (width > 1) Wrapped(t.text_dim, std::to_string(width) + " targets: the first is drawn.");
     const float w = ImGui::GetContentRegionAvail().x;
     const float h = std::clamp(ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing() * 3.0f, 140.0f, 420.0f);
-    double bias = 0.0;
-    for (const double r : residuals_) bias += r;
-    bias /= static_cast<double>(residuals_.size());
     switch (plot_) {
         case 1:
             explore_plot::Scatter(predicted_, residuals_, w, h, nullptr, 1, "predicted", "residual (predicted - actual)");
@@ -1152,7 +1178,7 @@ void TestView::RenderRegressionPlots(const TestingMetrics& m) {
             break;
         case 2:
             explore_plot::Bars(bins_, bins_lo_, bins_hi_, w, h * 0.8f);
-            Wrapped(t.text_dim, "Residuals (predicted - actual); their mean, the bias, is " + Fixed(bias, 4) + ".");
+            Wrapped(t.text_dim, "Residuals (predicted - actual); their mean, the bias, is " + Fixed(plot_bias_, 4) + ".");
             break;
         default:
             explore_plot::Scatter(truth_, predicted_, w, h, nullptr, 2, "actual", "predicted");
@@ -1341,7 +1367,7 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
     const std::vector<std::string>* ids = nullptr;
     size_t missing_ids = 0;
     if (export_id_column_.empty()) {
-        for (size_t i = 0; i < m.row_ids.size() && i < kPreviewRows; ++i) row_numbers.push_back(std::to_string(m.row_ids[i] + 1));
+        for (size_t i = 0; i < m.row_ids.size() && i < kPreviewRows; ++i) row_numbers.push_back(std::to_string(DatasetRowNumber(m.row_ids[i])));
         ids = &row_numbers;
     } else if (const RowIds* read = export_ids_.Answer(key)) {
         ids = &read->ids;
@@ -1385,7 +1411,7 @@ void TestView::ExportPredictions(const TestingMetrics& m) {
     const std::string key = std::to_string(shown_version_) + "|" + export_id_column_;
     if (export_id_column_.empty()) {
         row_numbers.reserve(m.row_ids.size());
-        for (const int64_t row : m.row_ids) row_numbers.push_back(std::to_string(row + 1));
+        for (const int64_t row : m.row_ids) row_numbers.push_back(std::to_string(DatasetRowNumber(row)));
         ids = &row_numbers;
     } else if (const RowIds* read = export_ids_.Answer(key)) {
         ids = &read->ids;

@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <string>
 
@@ -85,10 +86,19 @@ int main() {
         std::string why;
         cyxwiz::studio::GatheredColumn city;
         cyxwiz::studio::ColumnGatherer by_city(errors.row_ids);
-        Check(by_city.Add(piece(0, 6, false), why) && by_city.Add(piece(6, 6, false), why) &&
+        Check(by_city.Add(piece(0, 6, false), why) && !by_city.Complete() &&
+                  by_city.Add(piece(6, 6, false), why) && by_city.Complete() &&
                   by_city.Finish(city, why),
               "gather city: " + why);
         Check(!city.numeric && city.labels == std::vector<std::string>({"B", "A", "B", "A", "C", "C"}), "city per test row");
+        ColumnGatherer sorted({1, 1, 3});
+        GatheredColumn repeated;
+        Check(sorted.Add(piece(0, 6, true), why) && sorted.Complete() && sorted.Finish(repeated, why) &&
+                  repeated.numbers == std::vector<double>({10, 10, 30}), "sorted duplicates finish in the first group");
+        ColumnGatherer descending({7, 3, 3, 0});
+        Check(descending.Add(piece(0, 6, true), why) && !descending.Complete() &&
+                  descending.Add(piece(6, 6, true), why) && descending.Finish(repeated, why) &&
+                  repeated.numbers == std::vector<double>({70, 30, 30, 0}), "descending duplicates keep their output slots");
         const auto by_value = SliceErrors(city, errors.errors);
         Check(!by_value.binned && by_value.slices.size() == 3 && std::abs(by_value.overall - 2.0 / 6.0) < 1e-9, "three cities");
         Check(by_value.slices[0].value == "A" && std::abs(by_value.slices[0].error - 0.5) < 1e-9 && by_value.slices[0].rows == 2 &&
@@ -152,6 +162,41 @@ int main() {
         Check(errors.ok && !errors.classifier && errors.source_dataset == "houses" &&
                   errors.row_ids == std::vector<int64_t>({4, 5, 6}) && std::abs(errors.errors[2] - 2.0) < 1e-6,
               "regression row errors are |error|");
+    }
+
+    // A missing target is not a perfect prediction. Exclude a row with no
+    // measurements from both the group and overall denominator.
+    {
+        const float missing = std::numeric_limits<float>::quiet_NaN();
+        const auto table = cyxwiz::BuildRegressionPredictionsTable(
+            {0, 0, 0, 0, 0, 0}, {missing, 6, 2, 4, missing, missing}, 2, {{0, 1, 2}, "houses"});
+        const auto errors = RowErrorsFromPredictions(table);
+        Check(errors.ok && errors.errors.size() == 3 && errors.errors[0] == 6 && errors.errors[1] == 3 &&
+                  std::isnan(errors.errors[2]), "average only the available targets per row");
+        GatheredColumn city;
+        city.valid = {1, 1, 1};
+        city.labels = {"A", "A", "B"};
+        const auto grouped = SliceErrors(city, errors.errors);
+        Check(grouped.measured_rows == 2 && grouped.overall == 4.5 && grouped.slices.size() == 1 &&
+                  grouped.slices.front().rows == 2 &&
+                  grouped.slices.front().error == 4.5, "missing rows cannot dilute the mean or form a zero-error group");
+        Check(!RowErrorsFromPredictions(table->Slice(2)).ok, "no measured target must be reported");
+        Check(!RowErrorsFromPredictions(table->SelectColumns({0, 1, 2}).ValueOrDie()).ok,
+              "a table without errors cannot report a perfect regression");
+    }
+
+    {
+        const int64_t large = 9007199254740993LL;
+        const auto table = cyxwiz::BuildTestPredictionsTable({1, 0}, {1, 1}, {1, 1}, {}, 0, {}, {{large, 7}, "ids"});
+        const auto errors = RowErrorsFromPredictions(table);
+        Check(errors.ok && errors.row_ids == std::vector<int64_t>({large, 7}), "row IDs retain all 64 bits");
+        arrow::DoubleBuilder ids;
+        Check(ids.AppendValues({1.5, 2.0}).ok(), "fractional row fixture");
+        const auto invalid = table->SetColumn(0, arrow::field("row_id", arrow::float64()),
+            std::make_shared<arrow::ChunkedArray>(ids.Finish().ValueOrDie())).ValueOrDie();
+        Check(!RowErrorsFromPredictions(invalid).ok, "a fractional ID cannot silently select another row");
+        Check(!RowErrorsFromPredictions(cyxwiz::BuildTestPredictionsTable(
+                  {1}, {0}, {1}, {}, 0, {}, {{-1}, "ids"})).ok, "negative row IDs are invalid");
     }
 
     std::cout << "test_data_studio_results: all checks passed\n";
