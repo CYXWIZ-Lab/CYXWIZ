@@ -698,10 +698,11 @@ these rules ([What the check asks of an environment](#what-the-check-asks-of-an-
 Every observation, reward and final observation you write is a finite number:
 no NaN and no infinity. The Engine does not repair one, and what reads it
 ends with the reason: `cyxwiz-plugin-check` and **Check task** report it
-(*Finite numbers*), an evaluation ends on a reward that is not finite, and a
-PPO run ends at the update whose gradient it spoils. An environment whose
-simulation can become unstable ends that copy's episode, with an ending of
-its own, before it writes such a number.
+(*Finite numbers*), an evaluation ends on a reward that is not finite, a
+PPO run ends at the update whose gradient it spoils, and a SAC, TD3 or DQN
+run ends at the step that wrote it and names the copy and the number. An
+environment whose simulation can become unstable ends that copy's episode,
+with an ending of its own, before it writes such a number.
 
 <!-- not compiled: a sketch; the full provider is plugins/simulation/mujoco -->
 ```cpp
