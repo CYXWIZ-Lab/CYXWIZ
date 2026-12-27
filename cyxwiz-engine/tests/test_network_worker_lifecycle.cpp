@@ -118,7 +118,8 @@ void TestExtension(const std::shared_ptr<grpc::Channel>& channel, TrainingServic
     network::P2PClient client;
     Access::Attach(client, channel);
     Check(client.StartTrainingStream("block"), "training stream start");
-    Check(client.SendReservationExtension("longer"), "the extension reaches the node");
+    // The stream opens in a thread of its own
+    Await([&] { return client.SendReservationExtension("longer"); }, "the extension reaches the node");
     client.StopTrainingStream();
     Check(client.StartTrainingStream("eof"), "the next stream starts");
     Await([&] { return !client.IsStreaming(); }, "the next stream ends");

@@ -239,6 +239,15 @@ std::uint64_t MemoryOf(const cyxwiz::protocol::JobConfig& job) {
     return job.estimated_memory() > 0 ? static_cast<std::uint64_t>(job.estimated_memory()) : 0;
 }
 
+// False when it is still being read
+bool DeleteModel(const fs::path& model) {
+    std::error_code ec;
+    fs::remove(model, ec);
+    if (ec) return false;
+    fs::remove(model.parent_path(), ec);  // only an empty one goes
+    return true;
+}
+
 }  // namespace
 
 // The route jobs will train on (NodeJobRoute), whether it is verified, and the
