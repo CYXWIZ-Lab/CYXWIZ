@@ -4083,9 +4083,8 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     // memory, and its event column (the Data Split's wins, as at compile).
     const auto& links = node_editor_->GetLinks();
     const MLNode* input = nullptr;
-    if (std::string error;
-        !cyxwiz::OneTrainingSource(nodes, links, cyxwiz::TrainingInputFeeder(nodes, links), input, error) || !input)
-        return target;
+    const int feeder = cyxwiz::TrainingInputFeeder(nodes, links);
+    if (std::string error; !cyxwiz::OneTrainingSource(nodes, links, feeder, input, error) || !input) return target;
     const MLNode* split = nullptr;
     for (const auto& n : nodes)
         if (n.type == NodeType::DataSplit && !split) split = &n;
@@ -4105,14 +4104,17 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     if (folds_event_count_.dataset != dataset_name || folds_event_count_.table.lock() != table ||
         folds_event_count_.event_column != event_column) {
         folds_event_count_ = {dataset_name, table, event_column, -1, {}};
-        const std::string label = target.fitted ? target.fitted->time_column : param(*input, "label_column");
-        for (const auto& field : table->schema()->fields())
-            if (field->name() != label && field->name() != event_column && field->name() != cyxwiz::kSplitPartitionColumn)
-                folds_event_count_.columns.push_back(field->name());
+        for (const auto& field : table->schema()->fields()) folds_event_count_.columns.push_back(field->name());
         if (const auto events = cyxwiz::EventsOfColumn(table, event_column); events.ok())
             folds_event_count_.events = std::count(events->begin(), events->end(), char{1});
     }
-    target.columns = folds_event_count_.columns;
+    // The strata choices. The folds read the strata from the table the data
+    // steps give, so that table's columns once the steps ran.
+    target.columns = cyxwiz::folds_view::StrataChoices(
+        folds_event_count_.columns,
+        feeder >= 0 && feeder != input->id ? node_editor_->OutputColumns(feeder) : std::vector<std::string>{},
+        {target.fitted ? target.fitted->time_column : param(*input, "label_column"), event_column,
+         cyxwiz::kSplitPartitionColumn});
     // The folds use the rows the split does not keep for its test.
     if (folds_event_count_.events >= 0)
         target.events = static_cast<int64_t>(static_cast<double>(folds_event_count_.events) * (1.0 - target.split_test));

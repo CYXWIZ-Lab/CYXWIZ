@@ -81,7 +81,8 @@ events (the validation part keeps it even with **Keep event shares**
 off, since its C-index picks the best epoch), the best epoch is the one
 with the best validation C-index, and with **By strata** on (a **Strata
 column**, the Cox Loss's by default; a column the table does not have is
-refused before anything trains)
+refused before anything trains; the picker lists the Data Input's columns,
+and the columns of the table the graph's data steps give once they have run)
 each C-index is scored inside each group of that column and averaged, with
 each group's C-index in its own column. A setting that would leave a fold
 with fewer than 2 events is refused before anything trains (*Too few events

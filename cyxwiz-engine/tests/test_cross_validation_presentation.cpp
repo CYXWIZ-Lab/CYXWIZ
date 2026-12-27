@@ -439,6 +439,18 @@ void CheckTimeToEvent() {
               std::abs(GraphTargetOf({cox}, {}).validation_share - 0.1 / 0.9) < 1e-9 && !from_nodes.fitted,
           "a Cox Loss graph is time to event");
 
+    // The strata choices: the data steps' table once they ran (a column a
+    // step makes is one, a column a step drops is not), else the Data
+    // Input's; never the target, the event or the split's own column.
+    const std::vector<std::string> source_columns = {"age", "site", "time", "event", "__partition__"};
+    const std::vector<std::string> not_strata = {"time", "event", "__partition__"};
+    Check(StrataChoices(source_columns, {}, not_strata) == std::vector<std::string>{"age", "site"},
+          "before the steps ran the strata choices are the Data Input's columns");
+    Check(StrataChoices(source_columns, {"age", "age_group", "time", "event", "__partition__"}, not_strata) ==
+              std::vector<std::string>{"age", "age_group"},
+          "once the steps ran the strata choices are their table's columns");
+    Check(StrataChoices({}, {}, not_strata).empty(), "no table gives no strata choice");
+
     // A graph that trains nothing, its Data Split's rows through a Cox Model
     // (rows -> Cox Model -> Data Split): time to event, fitted, no validation
     // part (no epochs), its strata the settings' only.
