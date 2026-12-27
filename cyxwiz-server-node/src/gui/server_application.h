@@ -1,16 +1,14 @@
-// server_application.h - GUI application main loop for server node
+// server_application.h - the program behind the node's window: the system's window,
+// its scale, and when it draws
 #pragma once
 
+#include "core/window_settings.h"
+#include "ipc/node_watch.h"
+
+#include <cstdint>
 #include <memory>
-#include <string>
-#include <future>
 
 struct GLFWwindow;
-struct ImFont;
-
-namespace cyxwiz::servernode::ipc {
-    class DaemonClient;
-}
 
 namespace cyxwiz::servernode::gui {
 
@@ -18,62 +16,27 @@ class ServerMainWindow;
 
 class ServerApplication {
 public:
-    // Constructor with optional daemon client (for dual-process mode)
-    ServerApplication(int argc, char** argv,
-                      std::shared_ptr<ipc::DaemonClient> daemon_client = nullptr);
+    // `node.wake` is this program's to set
+    explicit ServerApplication(ipc::NodeWatch::Start node);
     ~ServerApplication();
 
-    // Run the application (blocking)
-    int Run();
-
-    // Access window
-    GLFWwindow* GetWindow() const { return window_; }
-
-    // Access fonts
-    ImFont* GetRegularFont() const { return font_regular_; }
-    ImFont* GetMonoFont() const { return font_mono_; }
-    ImFont* GetLargeFont() const { return font_large_; }
+    int Run();  // until the window is closed
 
 private:
-    bool Initialize();
-    void Shutdown();
-    void MainLoop();
-    void Render();
+    bool Open();
+    void FitTheScreen();
+    void Scale();
+    void Draw();
 
-    // Setup helpers
-    bool InitializeGLFW();
-    bool InitializeImGui();
-    void LoadFonts();
-    void ApplyTheme();
-
-    // Window
-    GLFWwindow* window_ = nullptr;
-    int window_width_ = 1280;
-    int window_height_ = 800;
-    std::string window_title_ = "CyxWiz Server Node";
-
-    // Main window
+    ipc::NodeWatch::Start start_;
+    std::unique_ptr<ipc::NodeWatch> node_;
     std::unique_ptr<ServerMainWindow> main_window_;
-
-    // Fonts
-    ImFont* font_regular_ = nullptr;
-    ImFont* font_mono_ = nullptr;
-    ImFont* font_large_ = nullptr;
-
-    // State
-    bool running_ = false;
-    bool is_idle_ = false;
-    float last_frame_time_ = 0.0f;
-
-    // Command line
-    int argc_;
-    char** argv_;
-
-    // Daemon client (for dual-process mode)
-    std::shared_ptr<ipc::DaemonClient> daemon_client_;
-
-    // Background initialization
-    std::future<void> backend_init_future_;
+    core::WindowSettings settings_;
+    GLFWwindow* window_ = nullptr;
+    bool ready_ = false;     // ImGui and its two halves
+    bool drawing_ = false;
+    float scale_ = 0.0f, density_ = 0.0f;
+    std::uint32_t heights_ = 0;  // of the cards in the frame before
 };
 
-} // namespace cyxwiz::servernode::gui
+}  // namespace cyxwiz::servernode::gui

@@ -1,37 +1,24 @@
-// job_monitor_panel.h - Active jobs monitoring with daemon integration
+// job_monitor_panel.h - every job the node has and had
 #pragma once
-#include "gui/server_panel.h"
-#include "ipc/daemon_client.h"
-#include <vector>
+
+#include "ipc/node_watch.h"
+
 #include <string>
 
 namespace cyxwiz::servernode::gui {
 
-class JobMonitorPanel : public ServerPanel {
+class JobMonitorPanel {
 public:
-    JobMonitorPanel() : ServerPanel("Job Monitor") {}
-    void Render() override;
+    explicit JobMonitorPanel(ipc::NodeWatch& node) : node_(node) {}
+    void Render();
 
 private:
-    void RenderJobCard(const core::NodeJob& job);
-    void RenderCancelDialog();
-    void RefreshJobs();
-    ImVec4 GetStatusColor(core::JobPhase phase);
-    std::string FormatDuration(int64_t seconds);
+    void StopDialog();
 
-    // Jobs list
-    std::vector<core::NodeJob> jobs_;
-    bool jobs_loaded_ = false;
-
-    // Cancel confirmation dialog
-    bool show_cancel_dialog_ = false;
-    std::string pending_cancel_id_;
-    std::string pending_cancel_name_;
-    std::string cancel_error_;
-
-    // Filter
-    bool show_completed_ = false;
-    bool show_failed_ = false;
+    ipc::NodeWatch& node_;
+    int shown_ = 0;  // of those that ended: all, finished, the others
+    std::string stop_id_, stop_name_;
+    std::string problem_;  // why a job was not stopped
 };
 
-} // namespace cyxwiz::servernode::gui
+}  // namespace cyxwiz::servernode::gui

@@ -146,13 +146,9 @@ public:
 
     void Disconnect();
     bool IsConnected() const { return connected_.load(); }
-    bool IsTLSEnabled() const { return tls_enabled_.load(); }
     std::string GetAddress() const { return address_; }
     void SetTargetAddress(const std::string& address) { address_ = address; }
 
-    // Async connection - returns immediately, connects in background
-    void ConnectAsync(const std::string& address);
-    
     // Test connection without fully connecting (for settings validation)
     static bool TestConnection(const std::string& address,
                                const TLSConnectionSettings& tls_settings,
@@ -161,11 +157,6 @@ public:
 
     // Status & Metrics
     bool GetStatus(DaemonStatus& status);
-    bool GetMetrics(SystemMetrics& metrics,
-                    std::vector<float>& cpu_history,
-                    std::vector<float>& gpu_history,
-                    std::vector<float>& ram_history,
-                    std::vector<float>& vram_history);
     void StartMetricsStream(MetricsCallback callback, int interval_ms = 1000);
     void StopMetricsStream();
 
@@ -209,7 +200,6 @@ private:
     std::unique_ptr<class DaemonServiceStub> stub_;
     std::string address_;
     std::atomic<bool> connected_{false};
-    std::atomic<bool> tls_enabled_{false};
     TLSConnectionSettings tls_settings_;
 
     // Streaming threads

@@ -12,7 +12,6 @@ struct Texture {
     unsigned int id = 0;  // GL texture name; 0 = not loaded
     int width = 0;
     int height = 0;
-    ImVec4 edge_color = ImVec4(0, 0, 0, 1);  // the image's top-left pixel (its background)
 
     bool Loaded() const { return id != 0; }
     ImTextureID ImGuiId() const { return static_cast<ImTextureID>(static_cast<intptr_t>(id)); }

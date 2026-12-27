@@ -554,16 +554,11 @@ grpc::Status DaemonServiceImpl::Restart(
 static constexpr const char* kOtherAccount =
     "This node is registered to another account. Sign it out first, or sign in with that one.";
 
-// Why the accounts service gave no sign-in, in the words of the window's card
+// Why the accounts service gave no sign-in
 static std::string SignInRefusal(const auth::ServiceAnswer& answer, const std::string& service_url) {
-    core::SignInInputs in;
-    in.service_url = service_url;
-    in.http_status = answer.http_status;
-    in.problem = core::ClassifySignInError(answer.http_status, answer.error);
-    if (in.problem == core::SignInProblem::None) in.problem = core::SignInProblem::Other;
-    const auto card = core::BuildSignInCard(in);
-    spdlog::warn("{}: {}", card.log_line, answer.error);
-    return card.message.title + ". " + card.message.body;
+    const auto refusal = core::RefusalOf(answer.http_status, answer.error, service_url);
+    spdlog::warn("{}", refusal.log_line);
+    return refusal.title + ". " + refusal.body;
 }
 
 grpc::Status DaemonServiceImpl::SignIn(

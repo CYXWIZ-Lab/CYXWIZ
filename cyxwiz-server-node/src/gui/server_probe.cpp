@@ -1,12 +1,39 @@
-// server_probe.cpp
 #include "gui/server_probe.h"
 
-#include "auth/auth_manager.h"
 #include "common/server_address_probe.h"
+#include "common/server_http_trust.h"
+
+#include <httplib.h>
+#include <spdlog/spdlog.h>
+
+#include <exception>
 
 namespace cyxwiz::servernode::gui {
 
 namespace proto = cyxwiz::protocol;
+
+namespace {
+
+// Its status, and its body when `body` is given; 0: no answer within three seconds
+int HttpGet(const std::string& url, std::string* body) {
+    try {
+        const auto scheme = url.find("://");
+        const auto path = url.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+        httplib::Client client(url.substr(0, path));
+        proto::TrustServer(client);
+        client.set_connection_timeout(3);
+        client.set_read_timeout(3);
+        const auto answer = client.Get(path == std::string::npos ? "/" : url.substr(path));
+        if (!answer) return 0;
+        if (body) *body = answer->body;
+        return answer->status;
+    } catch (const std::exception& e) {
+        spdlog::debug("GET {} failed: {}", url, e.what());
+        return 0;
+    }
+}
+
+}  // namespace
 
 void ServerProbe::Edited() { edited_at_ = Clock::now(); }
 
@@ -36,11 +63,8 @@ void ServerProbe::Start(const std::string& key, proto::ServerEndpoints endpoints
     if (Clock::now() - edited_at_ < std::chrono::milliseconds(600)) return;
     probed_ = key;
     future_ = std::async(std::launch::async, [endpoints, address]() {
-        const proto::HttpGetFn get = [](const std::string& url, std::string* body) {
-            return auth::AuthManager::HttpGet(url, body);
-        };
-        return address.empty() ? proto::ProbeEndpoints(endpoints, proto::ServiceSet::NodeServices, get)
-                               : proto::ProbeServer(address, proto::ServiceSet::NodeServices, get);
+        return address.empty() ? proto::ProbeEndpoints(endpoints, proto::ServiceSet::NodeServices, HttpGet)
+                               : proto::ProbeServer(address, proto::ServiceSet::NodeServices, HttpGet);
     });
 }
 

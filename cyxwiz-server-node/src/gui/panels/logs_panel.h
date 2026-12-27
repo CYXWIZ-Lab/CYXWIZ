@@ -1,40 +1,32 @@
-// logs_panel.h - Log viewer with daemon integration
+// logs_panel.h - what the node writes into its log
 #pragma once
-#include "gui/server_panel.h"
-#include "ipc/daemon_client.h"
-#include <vector>
+
+#include "ipc/node_watch.h"
+
+#include <chrono>
 #include <string>
-#include <deque>
+#include <vector>
 
 namespace cyxwiz::servernode::gui {
 
-class LogsPanel : public ServerPanel {
+class LogsPanel {
 public:
-    LogsPanel() : ServerPanel("Logs") {}
-    void Render() override;
+    explicit LogsPanel(ipc::NodeWatch& node) : node_(node) {}
+    void Render();
 
 private:
-    void RenderLogEntry(const ipc::LogEntry& entry);
-    void RefreshLogs();
-    std::string FormatTimestamp(int64_t timestamp);
-    ImVec4 GetLevelColor(const std::string& level);
-    bool PassesFilter(const ipc::LogEntry& entry);
+    void AskForLines();
 
-    // Logs buffer (circular, max entries)
-    std::deque<ipc::LogEntry> logs_;
-    static constexpr size_t MAX_LOGS = 1000;
-    bool logs_loaded_ = false;
+    ipc::NodeWatch& node_;
+    std::vector<cyxwiz::daemon::LogEntry> lines_;
+    int meeting_ = 0;  // the node whose they are
+    bool asked_ = false, known_ = false;
+    std::chrono::steady_clock::time_point next_{};
+    std::string problem_;
 
-    // Filters
-    int log_level_filter_ = 0;  // 0=All, 1=Debug, 2=Info, 3=Warn, 4=Error
-    char search_filter_[256] = "";
-    bool auto_scroll_ = true;
-
-    // Stats
-    int debug_count_ = 0;
-    int info_count_ = 0;
-    int warn_count_ = 0;
-    int error_count_ = 0;
+    int level_ = 0;
+    char search_[256] = "";
+    bool at_end_ = true;  // the newest line stays in sight
 };
 
-} // namespace cyxwiz::servernode::gui
+}  // namespace cyxwiz::servernode::gui

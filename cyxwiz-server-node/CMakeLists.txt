@@ -142,30 +142,46 @@ set(GUI_CLIENT_SOURCES
 set(GUI_SOURCES "")
 if(CYXWIZ_BUILD_GUI)
     set(GUI_SOURCES
+        src/core/node_window_presentation.cpp
+        src/core/node_words.cpp
+        src/core/sign_in_presentation.cpp
+        src/core/start_by_hand.cpp
+        src/core/start_with_computer.cpp
+        src/core/window_settings.cpp
+        src/ipc/node_watch.cpp
         src/gui/server_application.cpp
         src/gui/server_main_window.cpp
-        src/gui/server_panel.cpp
-        src/gui/theme.cpp
-        src/gui/dock_style.cpp
-        src/gui/ui_widgets.cpp
-        src/gui/texture.cpp
-        src/gui/window_frame.cpp
-        src/gui/ui_watchdog.cpp
-        src/gui/panels/dashboard_panel.cpp
-        src/gui/panels/hardware_panel.cpp
+        src/gui/overview_page.cpp
+        src/gui/sign_in_page.cpp
+        src/gui/job_views.cpp
+        src/gui/look.cpp
         src/gui/panels/allocation_panel.cpp
+        src/gui/panels/hardware_panel.cpp
         src/gui/panels/job_monitor_panel.cpp
+        src/gui/panels/logs_panel.cpp
         src/gui/panels/settings_panel.cpp
         src/gui/panels/settings_network.cpp
         src/gui/server_probe.cpp
         src/gui/server_address_widgets.cpp
-        src/gui/panels/logs_panel.cpp
-        src/gui/panels/login_panel.cpp
-        src/core/sign_in_presentation.cpp
-        src/gui/panels/account_settings_panel.cpp
-        # Authentication
-        src/auth/auth_manager.cpp
-        # External: imnodes from engine
+        src/gui/texture.cpp
+        src/gui/window_frame.cpp
+        src/gui/ui_watchdog.cpp
+    )
+    # The Engine's look: its theme, tokens, buttons and dialogs. The theme also colours
+    # the node editor, so that one is here too.
+    list(APPEND GUI_SOURCES
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/appearance_options.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/executable_directory.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/dock_style.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/theme.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/theme_dock.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/theme_nodes.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/theme_presets.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_buttons.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_platform.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_tokens.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_widgets.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/external/imnodes/imnodes.cpp
     )
 endif()
@@ -425,6 +441,7 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
     set(_node_gui_images "${CMAKE_CURRENT_SOURCE_DIR}/resources/cyxwiz.png")
     set(_node_gui_fonts
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Regular.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Medium.ttf"
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/JetBrainsMono-Regular.ttf"
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/fa-solid-900.ttf")
     add_custom_command(TARGET cyxwiz-server-gui POST_BUILD
@@ -658,6 +675,13 @@ if(CYXWIZ_BUILD_TESTS)
     endif()
     target_compile_features(test_node_watch PRIVATE cxx_std_20)
     add_test(NAME test_node_watch COMMAND test_node_watch)
+
+    # What the window remembers of its own
+    add_executable(test_window_settings tests/test_window_settings.cpp src/core/window_settings.cpp)
+    target_include_directories(test_window_settings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_window_settings PRIVATE nlohmann_json::nlohmann_json Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_window_settings PRIVATE cxx_std_20)
+    add_test(NAME test_window_settings COMMAND test_window_settings)
 
     # The commands against a node that answers what the test says
     add_executable(test_node_commands tests/test_node_commands.cpp ${NODE_COMMAND_SOURCES})

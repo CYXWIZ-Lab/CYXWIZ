@@ -1,78 +1,50 @@
-// server_main_window.h - Main window with sidebar navigation
+// server_main_window.h - the node's window: its pages at the left with how the node
+// is doing, and the chosen one beside them. While the node is signed out the sign-in
+// is all there is.
 #pragma once
 
-#include <memory>
-#include <string>
-
-namespace cyxwiz::servernode::ipc {
-    class DaemonClient;
-}
+#include "core/window_settings.h"
+#include "gui/overview_page.h"
+#include "gui/panels/allocation_panel.h"
+#include "gui/panels/job_monitor_panel.h"
+#include "gui/panels/logs_panel.h"
+#include "gui/panels/settings_panel.h"
+#include "gui/sign_in_page.h"
+#include "gui/texture.h"
+#include "ipc/node_watch.h"
 
 namespace cyxwiz::servernode::gui {
 
-// Forward declarations for panels
-class DashboardPanel;
-class JobMonitorPanel;
-class SettingsPanel;
-class LogsPanel;
-class LoginPanel;
-class AccountSettingsPanel;
-class HardwarePanel;
-class AllocationPanel;
-
 class ServerMainWindow {
 public:
-    explicit ServerMainWindow(ipc::DaemonClient* daemon_client = nullptr);
-    ~ServerMainWindow();
+    // `settings`: changed here when the owner changes how the window looks
+    ServerMainWindow(ipc::NodeWatch& node, core::WindowSettings& settings);
 
-    void Render();
-    void ResetDockLayout();
+    // Takes in what the node answered and asks for what the page shows; every time
+    // the program wakes up, also while nobody sees the window
+    void Update(bool visible);
+    void Draw();
 
 private:
-    void RenderDockSpace();
-    void RenderSidebar();
-    void RenderStatusBar();
-    void RenderCurrentPanel();
-    void BuildInitialDockLayout();
+    enum class Page { Overview, Devices, Jobs, Logs, Settings };
+    void Navigation(const core::NodeWindow& node);
+    void Contents(const core::NodeWindow& node);
+    void Do(core::NodeAction action);
 
-    // Sidebar items
-    enum class SidebarItem {
-        Dashboard = 0,
-        Hardware,
-        Allocation,
-        Jobs,
-        Settings,
-        Logs,
-        Account,
-        COUNT
-    };
+    ipc::NodeWatch& node_;
+    core::WindowSettings& settings_;
+    Texture logo_;
+    Page page_ = Page::Overview;
+    int meeting_ = 0;
+    bool other_account_ = false;  // the owner wants to sign in with another one
+    bool card_shown_ = false;     // the sign-in, in the frame before
 
-    struct SidebarEntry {
-        SidebarItem item;
-        const char* icon;
-        const char* label;
-        const char* tooltip;
-    };
-
-    static const SidebarEntry sidebar_entries_[];
-
-    // Panels
-    std::unique_ptr<LoginPanel> login_;
-    std::unique_ptr<DashboardPanel> dashboard_;
-    std::unique_ptr<HardwarePanel> hardware_;
-    std::unique_ptr<AllocationPanel> allocation_;
-    std::unique_ptr<JobMonitorPanel> job_monitor_;
-    std::unique_ptr<SettingsPanel> settings_;
-    std::unique_ptr<LogsPanel> logs_;
-    std::unique_ptr<AccountSettingsPanel> account_settings_;
-
-    // State
-    SidebarItem selected_item_ = SidebarItem::Dashboard;
-    bool first_frame_ = true;
-    bool show_about_dialog_ = false;
-
-    // Daemon client (for dual-process mode)
-    ipc::DaemonClient* daemon_client_ = nullptr;
+    SignInPage sign_in_;
+    OverviewPage overview_;
+    AllocationPanel allocation_;
+    JobMonitorPanel jobs_;
+    LogsPanel logs_;
+    SettingsPanel settings_page_;
 };
 
-} // namespace cyxwiz::servernode::gui
+}  // namespace cyxwiz::servernode::gui

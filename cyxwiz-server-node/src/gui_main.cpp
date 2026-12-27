@@ -1,27 +1,36 @@
 // gui_main.cpp - Entry point for cyxwiz-server-gui
-// GUI/TUI client that connects to the daemon via gRPC IPC
+// The node's window, or its view in a terminal: both ask a running daemon over gRPC
 // (Windows: CMake defines NOMINMAX and WIN32_LEAN_AND_MEAN for this target.)
 
 #include <cyxwiz/engine.h>
 #include <spdlog/sinks/null_sink.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/spdlog.h>
+#include <cstring>
 #include <iostream>
 #include <memory>
-#include <cstring>
 
-#include "ipc/daemon_client.h"
-#include "core/backend_manager.h"
 #include "core/config_manager.h"
 #include "node_data_dir.h"
 
 #ifdef CYXWIZ_HAS_GUI
+#include "core/grpc_listen.h"
+#include "core/start_by_hand.h"
+#include "core/user_folders.h"
 #include "gui/server_application.h"
 #endif
 
 #ifdef CYXWIZ_HAS_TUI
+#include "core/backend_manager.h"
+#include "ipc/daemon_client.h"
 #include "tui/tui_application.h"
 #endif
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+using cyxwiz::servernode::core::NodeConfig;
 
 // Interface mode selection
 enum class InterfaceMode {
@@ -92,92 +101,78 @@ GUIConfig ParseArgs(int argc, char** argv) {
     return config;
 }
 
-#ifdef CYXWIZ_HAS_TUI
-void LogToFile() {
+// From here on the log goes into this file of the node's folder
+void LogToFile(const char* name, const char* file) {
     std::shared_ptr<spdlog::sinks::sink> sink = std::make_shared<spdlog::sinks::null_sink_mt>();
     if (const auto folder = cyxwiz::servernode::NodeUserDir(); !folder.empty()) {
         try {
-            sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
-                (folder / "logs" / "server-node-terminal.log").string(), 1024 * 1024, 1);
+            sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>((folder / "logs" / file).string(), 1024 * 1024, 1);
         } catch (const spdlog::spdlog_ex&) {
             // Without a file nothing is kept; the screen matters more
         }
     }
-    const auto logger = std::make_shared<spdlog::logger>("terminal", std::move(sink));
+    const auto logger = std::make_shared<spdlog::logger>(name, std::move(sink));
+    logger->flush_on(spdlog::level::info);
     spdlog::set_default_logger(logger);
     cyxwiz::UseHostLogger(logger);  // the compute library's lines too
+}
+
+#ifdef CYXWIZ_HAS_GUI
+int RunWindow(const std::string& daemon_address, const NodeConfig& settings) {
+#ifdef _WIN32
+    // Started from the desktop it has a console window of its own, which only stands in the way
+    DWORD one = 0;
+    if (GetConsoleProcessList(&one, 1) == 1) FreeConsole();
+#endif
+    LogToFile("window", "server-node-window.log");
+    namespace core = cyxwiz::servernode::core;
+    cyxwiz::servernode::ipc::NodeWatch::Start node;
+    node.address = daemon_address;
+    // Only the node of this machine, and only where the window then finds it
+    if (core::OnlyThisMachine(daemon_address) && core::PortOf(daemon_address) == core::PortOf(settings.ipc_address)) {
+        node.start_node = [] {
+            const auto entry = core::StartOfThisSystem();
+            const auto log = core::StartInBackground(cyxwiz::core::ExecutableDirectory(), entry.get());
+            spdlog::info("The node was started; its log is {}", log.string());
+        };
+    }
+    return cyxwiz::servernode::gui::ServerApplication(std::move(node)).Run();
+}
+#endif
+
+#ifdef CYXWIZ_HAS_TUI
+int RunTerminal(const std::string& daemon_address, const NodeConfig& settings) {
+    namespace core = cyxwiz::servernode::core;
+    LogToFile("terminal", "server-node-terminal.log");  // the screen is the terminal version's from here on
+    // What this machine does, while no daemon says it
+    NodeConfig own = settings;
+    own.node_id = "gui-standalone";
+    own.deployment_enabled = false;
+    if (!core::BackendManager::Instance().Initialize(own)) {
+        spdlog::warn("Failed to initialize BackendManager - metrics may not be available in standalone mode");
+    }
+    auto daemon_client = std::make_shared<cyxwiz::servernode::ipc::DaemonClient>();
+    daemon_client->SetTargetAddress(daemon_address);
+    cyxwiz::servernode::tui::TUIApplication(daemon_client).Run();
+    daemon_client->Disconnect();
+    return 0;
 }
 #endif
 
 int main(int argc, char** argv) {
-    spdlog::info("CyxWiz Server GUI v0.3.0");
+    const GUIConfig config = ParseArgs(argc, argv);
 
-    // Load config file first
     cyxwiz::servernode::core::ConfigManager config_manager;
-    std::string config_path = cyxwiz::servernode::core::ConfigManager::FindConfigFile();
-    config_manager.Load(config_path);
-    const auto& node_config = config_manager.GetConfig();
-    spdlog::info("Config loaded from: {}", config_path);
+    config_manager.Load(cyxwiz::servernode::core::ConfigManager::FindConfigFile());
+    const NodeConfig settings = config_manager.GetConfig();
+    const std::string daemon_address = config.daemon_address.empty() ? settings.ipc_address : config.daemon_address;
 
-    // Parse arguments (may override config)
-    GUIConfig config = ParseArgs(argc, argv);
-
-    // Use config file value if CLI didn't specify a different address
-    if (config.daemon_address.empty()) {
-        config.daemon_address = node_config.ipc_address;
-    }
-
-    const char* mode_name = (config.mode == InterfaceMode::GUI) ? "GUI" : "TUI";
-    spdlog::info("Interface mode: {}", mode_name);
-    spdlog::info("Daemon address: {}", config.daemon_address);
-
-#ifdef CYXWIZ_HAS_TUI
-    if (config.mode == InterfaceMode::TUI) LogToFile();  // the screen is the terminal version's from here on
-#endif
-
-    // Initialize BackendManager for standalone/single-process mode
-    // This enables metrics collection even when daemon is not connected
-    cyxwiz::servernode::core::NodeConfig backend_config = node_config;
-    backend_config.node_id = "gui-standalone";
-    backend_config.deployment_enabled = false;
-    if (!cyxwiz::servernode::core::BackendManager::Instance().Initialize(backend_config)) {
-        spdlog::warn("Failed to initialize BackendManager - metrics may not be available in standalone mode");
-    }
-
-    // Create daemon client (connection will happen in background)
-    auto daemon_client = std::make_shared<cyxwiz::servernode::ipc::DaemonClient>();
-    daemon_client->SetTargetAddress(config.daemon_address);
-
-    // Start GUI immediately - daemon connection happens asynchronously
-    int result = 0;
-
-    switch (config.mode) {
 #ifdef CYXWIZ_HAS_GUI
-        case InterfaceMode::GUI: {
-            spdlog::info("Starting GUI...");
-            cyxwiz::servernode::gui::ServerApplication app(argc, argv, daemon_client);
-            app.Run();
-            break;
-        }
+    if (config.mode == InterfaceMode::GUI) return RunWindow(daemon_address, settings);
 #endif
-
 #ifdef CYXWIZ_HAS_TUI
-        case InterfaceMode::TUI: {
-            spdlog::info("Starting TUI...");
-            cyxwiz::servernode::tui::TUIApplication app(daemon_client);
-            app.Run();
-            break;
-        }
+    if (config.mode == InterfaceMode::TUI) return RunTerminal(daemon_address, settings);
 #endif
-
-        default:
-            spdlog::error("No interface mode available");
-            result = 1;
-            break;
-    }
-
-    // Disconnect from daemon
-    daemon_client->Disconnect();
-
-    return result;
+    spdlog::error("No interface mode available");
+    return 1;
 }

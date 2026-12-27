@@ -143,7 +143,6 @@ bool DaemonClient::Connect(const std::string& address, const TLSConnectionSettin
     // when a daemon that is not up yet starts.
     stub_ = std::make_unique<DaemonServiceStub>();
     stub_->stub = DaemonService::NewStub(channel_);
-    tls_enabled_.store(tls_settings.enabled);
 
     // Wait for connection with timeout
     auto deadline = std::chrono::system_clock::now() + std::chrono::seconds(5);
@@ -214,18 +213,6 @@ bool DaemonClient::TestConnection(const std::string& address,
     return true;
 }
 
-void DaemonClient::ConnectAsync(const std::string& address) {
-    // Launch connection in background thread
-    std::thread([this, address]() {
-        spdlog::info("Connecting to daemon at {} (background)...", address);
-        if (Connect(address)) {
-            spdlog::info("Connected to daemon successfully");
-        } else {
-            spdlog::warn("Failed to connect to daemon at {}", address);
-        }
-    }).detach();
-}
-
 void DaemonClient::StartWatch() {
     StopWatch();
     watch_stop_.store(false);
@@ -258,7 +245,6 @@ void DaemonClient::Disconnect() {
     StopLogStream();
 
     connected_.store(false);
-    tls_enabled_.store(false);
     stub_.reset();
     channel_.reset();
 
@@ -339,72 +325,6 @@ bool DaemonClient::GetStatus(DaemonStatus& status) {
         }
         status.metrics.gpu_count = m.gpu_count();
     }
-
-    return true;
-}
-
-bool DaemonClient::GetMetrics(SystemMetrics& metrics,
-                               std::vector<float>& cpu_history,
-                               std::vector<float>& gpu_history,
-                               std::vector<float>& ram_history,
-                               std::vector<float>& vram_history) {
-    if (!connected_.load() || !stub_) return false;
-
-    grpc::ClientContext context;
-    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
-
-    GetMetricsRequest request;
-    GetMetricsResponse response;
-
-    auto status = stub_->stub->GetMetrics(&context, request, &response);
-    if (!status.ok()) {
-        spdlog::error("GetMetrics failed: {}", status.error_message());
-        // If connection is lost, mark as disconnected
-        if (status.error_code() == grpc::StatusCode::UNAVAILABLE ||
-            status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED) {
-            spdlog::warn("Daemon connection lost during GetMetrics, marking as disconnected");
-            connected_.store(false);
-        }
-        return false;
-    }
-
-    if (response.has_metrics()) {
-        auto& m = response.metrics();
-        metrics.cpu_usage = m.cpu_usage();
-        metrics.gpu_usage = m.gpu_usage();
-        metrics.ram_usage = m.ram_usage();
-        metrics.vram_usage = m.vram_usage();
-        metrics.ram_total = m.ram_total_bytes();
-        metrics.ram_used = m.ram_used_bytes();
-        metrics.vram_total = m.vram_total_bytes();
-        metrics.vram_used = m.vram_used_bytes();
-
-        // Parse per-GPU metrics
-        metrics.gpus.clear();
-        for (const auto& gpu_pb : m.gpus()) {
-            GPUInfo gpu;
-            gpu.device_id = gpu_pb.device_id();
-            gpu.name = gpu_pb.name();
-            gpu.vendor = gpu_pb.vendor();
-            gpu.usage_3d = gpu_pb.usage_3d();
-            gpu.usage_copy = gpu_pb.usage_copy();
-            gpu.usage_video_decode = gpu_pb.usage_video_decode();
-            gpu.usage_video_encode = gpu_pb.usage_video_encode();
-            gpu.memory_usage = gpu_pb.memory_usage();
-            gpu.vram_used = gpu_pb.vram_used_bytes();
-            gpu.vram_total = gpu_pb.vram_total_bytes();
-            gpu.temperature = gpu_pb.temperature_celsius();
-            gpu.power_watts = gpu_pb.power_watts();
-            gpu.is_nvidia = gpu_pb.is_nvidia();
-            metrics.gpus.push_back(gpu);
-        }
-        metrics.gpu_count = m.gpu_count();
-    }
-
-    cpu_history.assign(response.cpu_history().begin(), response.cpu_history().end());
-    gpu_history.assign(response.gpu_history().begin(), response.gpu_history().end());
-    ram_history.assign(response.ram_history().begin(), response.ram_history().end());
-    vram_history.assign(response.vram_history().begin(), response.vram_history().end());
 
     return true;
 }

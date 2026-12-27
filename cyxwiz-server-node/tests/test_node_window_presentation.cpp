@@ -597,7 +597,7 @@ TEST_CASE("Numbers and times read as a person writes them", "[words]") {
     CHECK(CodeTime(-5) == "1 minute");
 }
 
-TEST_CASE("Only an address of the web is opened in the browser", "[node_window]") {
+TEST_CASE("Only an address of the web is opened in the browser", "[window]") {
     CHECK(OpensInBrowser("https://cloud.example.com/activate"));
     CHECK(OpensInBrowser("http://localhost:8000/activate"));
     for (const char* other : {"", "cloud.example.com/activate", "C:\\Windows\\notepad.exe", "file:///etc/passwd", "ms-settings:"}) {

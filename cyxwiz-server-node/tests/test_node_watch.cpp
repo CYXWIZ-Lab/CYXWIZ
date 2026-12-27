@@ -419,6 +419,18 @@ TEST_CASE("The node signs in with a code that the window shows", "[node_watch]")
     }
 }
 
+TEST_CASE("A code that comes after its sign-in was left shows nowhere", "[node_watch]") {
+    FakeNode node;
+    Window window(node.Address());
+    auto& watch = *window.watch;
+    watch.SignInWithCode();
+    std::this_thread::sleep_for(300ms);  // it is here, and no frame took it yet
+    watch.ShowPasswordFields(true);
+    window.For(100ms);
+    CHECK(watch.SignIn().code.empty());
+    CHECK(watch.TakePageToOpen().empty());
+}
+
 TEST_CASE("Only an address of the web is opened for a code", "[node_watch]") {
     FakeNode node;
     node.code_page = "C:\\Windows\\notepad.exe";
