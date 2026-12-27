@@ -107,6 +107,7 @@ RandomForestClassifierOperator::Apply(
         return arrow::Status::Invalid(
             "RandomForestClassifier: input table is null");
     }
+    ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, prediction_col_, GetName()));
 
     auto report_progress = [&](std::string stage,
                                std::string message,

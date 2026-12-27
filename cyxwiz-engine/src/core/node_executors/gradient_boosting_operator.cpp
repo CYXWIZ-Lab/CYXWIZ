@@ -234,9 +234,9 @@ GradientBoostingClassifierOperator::Apply(
         return arrow::Status::Invalid(
             "GradientBoostingClassifier: input table is null");
     }
-    if (objective_ == GradientBoostingObjective::Numbers) {
-        ARROW_RETURN_NOT_OK(CheckNumericPredictionColumn(
-            *input, prediction_col_, GetName()));
+    // Time to event asks for its risk column with its other columns, below.
+    if (objective_ != GradientBoostingObjective::TimeToEvent) {
+        ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, prediction_col_, GetName()));
     }
 
     auto report_progress = [&](std::string stage,

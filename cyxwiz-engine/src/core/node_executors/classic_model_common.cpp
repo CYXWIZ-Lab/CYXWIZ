@@ -63,6 +63,7 @@ arrow::Status ReadClassicTrainingData(const std::shared_ptr<arrow::Table>& input
                                       const std::string& op_name, const PipelineOperatorCancellationQuery& cancelled,
                                       ClassicTrainingData& out) {
     if (!input) return arrow::Status::Invalid(op_name + ": input table is null");
+    ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, columns.prediction_col, op_name));
     out = ClassicTrainingData{};
     ARROW_RETURN_NOT_OK(ResolveFeatureColumns(input, columns.feature_cols, columns.target_col, op_name, out.features));
     int64_t n = 0;
@@ -119,18 +120,11 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassicPredictions(const std:
     return table;
 }
 
-arrow::Status CheckNumericPredictionColumn(const arrow::Table& input, const std::string& prediction_col,
-                                           const std::string& op_name) {
-    if (input.schema()->GetFieldIndex(prediction_col) >= 0)
-        return arrow::Status::Invalid(op_name + ": prediction column '" + prediction_col + "' already exists");
-    return arrow::Status::OK();
-}
-
 arrow::Result<std::shared_ptr<arrow::Table>> AppendNumericPredictions(const std::shared_ptr<arrow::Table>& input,
                                                                      const std::string& prediction_col,
                                                                      const std::vector<double>& values,
                                                                      const std::string& op_name) {
-    ARROW_RETURN_NOT_OK(CheckNumericPredictionColumn(*input, prediction_col, op_name));
+    ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, prediction_col, op_name));
     arrow::DoubleBuilder builder;
     ARROW_RETURN_NOT_OK(builder.AppendValues(values));
     std::shared_ptr<arrow::Array> array;
