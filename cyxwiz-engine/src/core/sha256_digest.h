@@ -38,7 +38,8 @@ bool Sha256File(const std::filesystem::path& path, std::string& digest, std::str
 std::string FileStamp(const std::filesystem::path& path, uint64_t* bytes = nullptr);
 // The stamp of a folder: its own write time and its subfolders' by name (a
 // file added, removed or renamed in one of them changes it; one rewritten in
-// place does not). "" when it cannot be read.
+// place does not, nor does a second change in the same tick of the clock, 16 ms
+// at most). "" when it cannot be read.
 std::string FolderStamp(const std::filesystem::path& folder);
 // FolderStamp of a folder, FileStamp of a file; `path` is UTF-8.
 std::string SourceStamp(const std::string& path);

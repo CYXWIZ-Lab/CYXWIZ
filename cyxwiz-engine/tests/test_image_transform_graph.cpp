@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -36,6 +37,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 // Graph-only: no file loaders.
@@ -850,6 +852,9 @@ void CheckQualityAnalyzer() {
                  "Quality", "changed since the analysis", "a new Resize size", ce, "quality_graph");
     WriteBmp(root / "a" / "new.bmp", side, [](int r, int c) { return Texture(99, r, c); });
     CheckRefused({analyzed, resize16}, "Quality", "changed since the analysis", "an added image", ce, "quality_graph");
+    // The folder's write time tells of a change (FolderStamp), and moves with the
+    // system clock: up to 16 ms a tick on Windows, longer than the compile above.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     fs::remove(root / "a" / "new.bmp");
     Check(Compile({analyzed, resize16}, ce, "quality_graph").is_valid, "removing it again matches the analysis");
 
