@@ -21,6 +21,7 @@
 #include "core/metrics_collector.h"
 #include "core/backend_manager.h"
 #include "core/config_manager.h"
+#include "core/secret_file.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -396,7 +397,6 @@ bool AuthManager::RefreshJwtToken() {
 std::string AuthManager::GetTokenStoragePath() const {
     const std::filesystem::path folder = NodeUserDir();
     if (folder.empty()) return "auth.json";
-    std::filesystem::create_directories(folder);
     return (folder / "auth.json").string();
 }
 
@@ -482,10 +482,10 @@ bool AuthManager::SaveSession() {
             j["last_login"] = buf;
         }
 
-        std::ofstream file(path);
-        file << j.dump(2);
-        file.close();
-
+        if (const auto error = core::WriteSecretFile(path, j.dump(2)); !error.empty()) {
+            spdlog::error("Failed to save session: {}", error);
+            return false;
+        }
         spdlog::debug("Session saved to {}", path);
         return true;
     } catch (const std::exception& e) {
@@ -514,8 +514,8 @@ void AuthManager::RememberEmailOnly() {
     try {
         json j;
         j["email"] = email;
-        std::ofstream file(GetTokenStoragePath());
-        file << j.dump(2);
+        const auto error = core::WriteSecretFile(GetTokenStoragePath(), j.dump(2));
+        if (!error.empty()) spdlog::warn("Could not keep the sign-in email: {}", error);
     } catch (const std::exception& e) {
         spdlog::warn("Could not keep the sign-in email: {}", e.what());
     }

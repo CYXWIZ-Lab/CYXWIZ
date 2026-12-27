@@ -1,4 +1,4 @@
-// secret_file.h - read a secret from a file instead of the command line
+// secret_file.h - secrets in files that only their owner can read
 #pragma once
 
 #include <filesystem>
@@ -17,5 +17,11 @@ struct SecretFileResult {
 // missing or empty and, outside Windows, one that its group or other users
 // can read (chmod 600), as ssh does for private keys.
 SecretFileResult ReadSecretFile(const std::filesystem::path& path);
+
+// Writes `text` to `path` for its owner only: mode 600 outside Windows; there
+// the rights of the folder count, and the profile's are the owner's. It goes to
+// a second file first, which then takes the place of the old one, so a crash or
+// a power cut leaves a whole file. Returns why it failed; empty: it is written.
+std::string WriteSecretFile(const std::filesystem::path& path, const std::string& text);
 
 }  // namespace cyxwiz::servernode::core

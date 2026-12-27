@@ -9,6 +9,7 @@
 #include <random>
 
 using cyxwiz::servernode::core::ReadSecretFile;
+using cyxwiz::servernode::core::WriteSecretFile;
 namespace fs = std::filesystem;
 
 namespace {
@@ -35,6 +36,26 @@ fs::path WriteFile(const fs::path& path, const std::string& text) {
 }
 
 }  // namespace
+
+TEST_CASE("a secret is written for its owner only, whole or not at all", "[secret_file]") {
+    TempDir dir;
+    const auto path = dir.path / "made" / "secret";
+    REQUIRE(WriteSecretFile(path, "first").empty());
+    CHECK(ReadSecretFile(path).secret == "first");  // it refuses a file others can read
+    REQUIRE(WriteSecretFile(path, "second").empty());
+    CHECK(ReadSecretFile(path).secret == "second");
+    CHECK_FALSE(fs::exists(dir.path / "made" / "secret.new"));
+
+    WriteFile(dir.path / "made" / "secret.new", "left by a crash");
+    REQUIRE(WriteSecretFile(path, "third").empty());
+    CHECK(ReadSecretFile(path).secret == "third");
+
+    // Where nothing can be put, it says so and leaves what is there
+    fs::create_directories(dir.path / "folder" / "inside");
+    CHECK_FALSE(WriteSecretFile(dir.path / "folder", "text").empty());
+    CHECK(fs::exists(dir.path / "folder" / "inside"));
+    CHECK_FALSE(fs::exists(dir.path / "folder.new"));
+}
 
 TEST_CASE("the secret is read without its line end or surrounding spaces", "[secret_file]") {
     TempDir dir;

@@ -34,7 +34,7 @@ Python, an optional library).
 | --- | --- | --- |
 | Engine tests | 548 | 407 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
-| Server node tests | 18 | 17 |
+| Server node tests | 19 | 18 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -780,6 +780,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_lent_devices` | What the owner lends decides which path a job trains on: only a checked path, only on a lent device, with the memory the owner gives. | yes |
 | `test_node_job_route` | The route a node trains on comes from what the process chose, on any thread. | yes |
 | `test_node_jobs` | The node's list of jobs: where each one is, why it ended, and its file. | yes |
+| `test_node_memory` | What the node keeps over a restart: its id and sign-in at one server, and what its owner lends. | yes |
 | `test_node_open_ports` | Model deployment, inference and the HTTP API check no caller, so a node nobody configured, and the config file that ships with it, open them to this machine only. | yes |
 | `test_node_settings` | Every setting of server_config.yaml is read and saved, one the node does not know is reported, and the log settings do what they say. | yes |
 | `test_node_sign_in` | A running node whose sign-in ran out goes on after its owner signs in again, without a restart. | yes |

@@ -67,7 +67,6 @@ private:
     // Helpers
     void RefreshDeviceList();
     void LoadAllocations();
-    void SaveAllocations();
     void ApplyAllocations();
     void DisconnectFromCentral();
     std::string FormatMB(size_t mb) const;
@@ -103,6 +102,7 @@ private:
     // Update timing
     std::chrono::steady_clock::time_point last_refresh_;
     bool devices_initialized_ = false;
+    bool node_answered_ = false;  // at the last Update
 
     // Rate limiting for daemon status checks
     std::chrono::steady_clock::time_point last_status_check_;

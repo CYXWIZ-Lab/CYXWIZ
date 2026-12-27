@@ -5,15 +5,12 @@
 #include "core/metrics_collector.h"
 #include "ipc/daemon_client.h"
 #include "auth/auth_manager.h"
-#include "node_data_dir.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <fmt/format.h>
 #include <spdlog/spdlog.h>
-#include <filesystem>
-#include <fstream>
-#include <nlohmann/json.hpp>
+#include <algorithm>
 
 #ifdef __APPLE__
 #include <sys/sysctl.h>  // for sysctlbyname on macOS
@@ -50,11 +47,15 @@ AllocationPanel::AllocationPanel() : ServerPanel("Allocation") {
 }
 
 void AllocationPanel::Update() {
-    if (!devices_initialized_) {
+    // Again when a node answers: it may be another one than before, and what it
+    // lends is its own to say. Not over a choice the owner is making.
+    const bool node_answers = IsDaemonConnected();
+    if (!devices_initialized_ || (node_answers && !node_answered_ && !allocations_dirty_)) {
         RefreshDeviceList();
         LoadAllocations();
         devices_initialized_ = true;
     }
+    node_answered_ = node_answers;
 
     FinishCentralCallIfDone();
 
@@ -489,19 +490,11 @@ void AllocationPanel::RenderActionButtons() {
     }
 
     // Calculate button width based on visible buttons
-    float button_width = 220.0f;  // Save + Apply
+    float button_width = 110.0f;  // Apply
     if (show_retry_button_) button_width += 110.0f;  // + Retry
     if (is_connected_to_central_) button_width += 110.0f;  // + Disconnect
 
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - button_width);
-
-    // Save button
-    if (ImGui::Button(ICON_FA_FLOPPY_DISK " Save", ImVec2(100, 30))) {
-        SaveAllocations();
-        status_message_ = "Settings saved!";
-    }
-
-    ImGui::SameLine();
 
     // Apply/Connect button
     ImGui::PushStyleColor(ImGuiCol_Button, AllocColors::ButtonApply);
@@ -610,93 +603,33 @@ std::string AllocationPanel::FormatMB(size_t mb) const {
     return fmt::format("{} MB", mb);
 }
 
-// Beside the node's own folder of the user's profile
-static std::filesystem::path AllocationsFile() {
-    return NodeUserDir().parent_path() / "allocations.json";
-}
-
+// The choice the node works with, also from before a restart
 void AllocationPanel::LoadAllocations() {
-    const auto config_path = AllocationsFile();
-
-    try {
-        std::ifstream file(config_path);
-        if (!file.is_open()) return;
-
-        nlohmann::json j;
-        file >> j;
-
-        // Apply saved settings to current allocations
-        if (j.contains("allocations")) {
-            for (const auto& saved : j["allocations"]) {
-                int device_id = saved.value("device_id", -1);
-                std::string type = saved.value("type", "");
-
-                for (auto& alloc : allocations_) {
-                    bool type_match = (type == "gpu" && alloc.device_type == ResourceAllocation::DeviceType::Gpu) ||
-                                     (type == "cpu" && alloc.device_type == ResourceAllocation::DeviceType::Cpu);
-
-                    if (type_match && alloc.device_id == device_id) {
-                        alloc.is_enabled = saved.value("enabled", false);
-                        alloc.priority = saved.value("priority", 1);
-
-                        if (alloc.device_type == ResourceAllocation::DeviceType::Gpu) {
-                            size_t saved_vram = saved.value("vram_allocated_mb", 0);
-                            // Clamp to valid range
-                            size_t max_alloc = alloc.vram_total_mb - alloc.vram_reserved_mb;
-                            alloc.vram_allocated_mb = std::min(saved_vram, max_alloc);
-                        } else {
-                            int saved_cores = saved.value("cores_allocated", 0);
-                            int max_cores = alloc.cores_total - alloc.cores_reserved;
-                            alloc.cores_allocated = std::min(saved_cores, max_cores);
-                        }
-                        break;
-                    }
-                }
-            }
+    std::vector<ipc::DeviceAllocationInfo> chosen;
+    if (!IsDaemonConnected() || !GetDaemonClient() || !GetDaemonClient()->GetAllocations(chosen)) return;
+    for (const auto& device : chosen) {
+        const bool gpu = device.device_type == ipc::AllocDeviceType::Gpu;
+        const auto same = [&](const ResourceAllocation& alloc) {
+            return (alloc.device_type == ResourceAllocation::DeviceType::Gpu) == gpu && alloc.device_name == device.device_name;
+        };
+        // Of two cards of one name, the one at its place
+        auto found = std::find_if(allocations_.begin(), allocations_.end(), [&](const ResourceAllocation& alloc) {
+            return same(alloc) && alloc.device_id == device.device_id;
+        });
+        if (found == allocations_.end()) found = std::find_if(allocations_.begin(), allocations_.end(), same);
+        if (found == allocations_.end()) continue;
+        found->is_enabled = device.is_enabled;
+        found->priority = static_cast<int>(device.priority);
+        if (gpu) {
+            found->vram_allocated_mb = std::min<size_t>(static_cast<size_t>(device.vram_allocation_mb),
+                                                        found->vram_total_mb - found->vram_reserved_mb);
+        } else {
+            found->cores_allocated = std::min(device.cpu_cores_allocation, found->cores_total - found->cores_reserved);
         }
-    } catch (...) {
-        // Ignore load errors
-    }
-}
-
-void AllocationPanel::SaveAllocations() {
-    const auto config_path = AllocationsFile();
-    std::error_code ignored;  // the write below says what is wrong
-    std::filesystem::create_directories(config_path.parent_path(), ignored);
-
-    try {
-        nlohmann::json j;
-        j["allocations"] = nlohmann::json::array();
-
-        for (const auto& alloc : allocations_) {
-            nlohmann::json item;
-            item["device_id"] = alloc.device_id;
-            item["type"] = alloc.device_type == ResourceAllocation::DeviceType::Gpu ? "gpu" : "cpu";
-            item["enabled"] = alloc.is_enabled;
-            item["priority"] = alloc.priority;
-
-            if (alloc.device_type == ResourceAllocation::DeviceType::Gpu) {
-                item["vram_allocated_mb"] = alloc.vram_allocated_mb;
-            } else {
-                item["cores_allocated"] = alloc.cores_allocated;
-            }
-
-            j["allocations"].push_back(item);
-        }
-
-        std::ofstream file(config_path);
-        file << j.dump(2);
-
-        allocations_dirty_ = false;
-    } catch (...) {
-        status_message_ = "Failed to save settings";
     }
 }
 
 void AllocationPanel::ApplyAllocations() {
-    // Save first
-    SaveAllocations();
-
     // Reset state
     show_retry_button_ = false;
     connection_failed_ = false;
@@ -820,13 +753,16 @@ void AllocationPanel::FinishCentralCallIfDone() {
         return;
     }
 
+    if (outcome.success) allocations_dirty_ = false;
     if (outcome.success && outcome.connected) {
         status_message_ = "Connected to Central Server! Node ID: " + outcome.node_id;
         show_retry_button_ = false;
         connection_failed_ = false;
         is_connected_to_central_ = true;
     } else if (outcome.kind == Kind::Apply && outcome.success) {
-        status_message_ = "Allocations applied; the node is offline";
+        status_message_ = "Saved. The server does not answer now; the node goes online by itself when it does.";
+        show_retry_button_ = false;
+        connection_failed_ = false;
     } else {
         status_message_ = "Apply failed: " + outcome.message;
         show_retry_button_ = true;

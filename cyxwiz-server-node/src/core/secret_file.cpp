@@ -1,9 +1,20 @@
-// secret_file.cpp - read a secret from a file instead of the command line
 #include "core/secret_file.h"
 
 #include <fstream>
 #include <iterator>
 #include <system_error>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace cyxwiz::servernode::core {
 
@@ -36,6 +47,46 @@ SecretFileResult ReadSecretFile(const std::filesystem::path& path) {
     const auto last = text.find_last_not_of(" \t\r\n");
     result.secret = text.substr(first, last - first + 1);
     return result;
+}
+
+std::string WriteSecretFile(const std::filesystem::path& path, const std::string& text) {
+    std::error_code ec;
+    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec) return ec.message();
+    auto fresh = path;
+    fresh += ".new";
+#ifdef _WIN32
+    const auto failed = [] { return std::system_category().message(static_cast<int>(GetLastError())); };
+    const HANDLE file = CreateFileW(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return failed();
+    DWORD written = 0;
+    const bool whole = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
+                       written == text.size() && FlushFileBuffers(file);
+    std::string error = whole ? "" : failed();
+    CloseHandle(file);
+    if (whole && !MoveFileExW(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error = failed();
+    }
+#else
+    const auto failed = [] { return std::generic_category().message(errno); };
+    std::filesystem::remove(fresh, ec);  // an old one could have other rights
+    const int file = open(fresh.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+    if (file < 0) return failed();
+    std::string error;
+    for (size_t done = 0; error.empty() && done < text.size();) {
+        const auto count = write(file, text.data() + done, text.size() - done);
+        if (count > 0) {
+            done += static_cast<size_t>(count);
+        } else if (count == 0 || errno != EINTR) {
+            error = failed();
+        }
+    }
+    if (error.empty() && fsync(file) != 0) error = failed();
+    if (close(file) != 0 && error.empty()) error = failed();
+    if (error.empty() && rename(fresh.c_str(), path.c_str()) != 0) error = failed();
+#endif
+    if (!error.empty()) std::filesystem::remove(fresh, ec);
+    return error;
 }
 
 }  // namespace cyxwiz::servernode::core

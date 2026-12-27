@@ -116,9 +116,8 @@ this folder. Every key is on [Server node settings](settings.md).
    ```
 
    On Linux and macOS, run `./cyxwiz-server-daemon`. The log says
-   "P2P secret read from ...", then "Central Server configured at ... (not
-   connected - waiting for user allocation)", then "Server Daemon is ready!"
-   with the address of each service, and "Press Ctrl+C to shutdown".
+   "P2P secret read from ...", then "Server Daemon is ready!" with the address
+   of each service, and "Press Ctrl+C to shutdown".
    Leave this terminal open.
 
 If the daemon exits, the reason is in its last lines; the common ones are in

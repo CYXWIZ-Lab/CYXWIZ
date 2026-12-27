@@ -36,6 +36,7 @@ private:
     std::string login_error_;
     std::string login_success_;
     std::future<auth::AuthResult> login_future_;
+    std::future<void> node_sign_out_;
 };
 
 } // namespace cyxwiz::servernode::gui

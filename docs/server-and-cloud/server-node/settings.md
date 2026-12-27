@@ -163,7 +163,10 @@ section, which never had an effect.
 
 | What | Where |
 | --- | --- |
-| Session and node registration | `%APPDATA%\CyxWiz\server-node\auth.json` on Windows |
+| The GUI's session | `%APPDATA%\CyxWiz\server-node\auth.json` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
+| What the node remembers over a restart: its server, its id there, its sign-in, what you lend and whether it takes part | `node.json` in the same folder |
+| The jobs it had | `jobs.jsonl` in the same folder |
+| The terminal interface's log | `logs/server-node-terminal.log` in the same folder |
 | Log, when `logging.file` is empty | `%APPDATA%\CyxWiz\server-node\logs\server-node.log` on Windows, `~/Library/Application Support/CyxWiz/server-node/logs` on macOS, `~/.config/cyxwiz/server-node/logs` on Linux |
 | Dataset files and resume checkpoints of remote jobs | `CYXWIZ_NODE_DATA_DIR`, else `<temp>/cyxwiz-node` |
 | Device verification results | Shared with the Engine on the same machine |

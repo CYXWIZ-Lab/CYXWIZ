@@ -17,8 +17,11 @@ namespace cyxwiz::servernode {
 class JobExecutor;
 class DeploymentManager;
 class NodeClient;
+struct DeviceAllocation;
 
 namespace core {
+    struct ChosenDevice;
+    class NodeMemoryFile;
     class MetricsCollector;
     class ConfigManager;
 }
@@ -40,6 +43,7 @@ public:
         ReservedUntil reserved_until,
         DeploymentManager* deployment_manager,
         NodeClient* node_client,
+        core::NodeMemoryFile& memory,
         core::MetricsCollector* metrics,
         core::ConfigManager* config
     );
@@ -50,6 +54,10 @@ public:
 
     // How the node is doing now
     core::NodeStatus Status() const;
+
+    // After a start: lends what was lent before it, and goes online when the node
+    // took part then.
+    void GoOn();
 
     // Start the gRPC server
     bool Start(const std::string& address);
@@ -118,6 +126,14 @@ public:
         const daemon::SignInRequest* request,
         daemon::SignInResponse* response) override;
 
+    grpc::Status SignOut(grpc::ServerContext* context,
+        const daemon::SignOutRequest* request,
+        daemon::SignOutResponse* response) override;
+
+    grpc::Status GetAllocations(grpc::ServerContext* context,
+        const daemon::GetAllocationsRequest* request,
+        daemon::GetAllocationsResponse* response) override;
+
     grpc::Status SetAllocations(grpc::ServerContext* context,
         const cyxwiz::daemon::SetAllocationsRequest* request,
         cyxwiz::daemon::SetAllocationsResponse* response) override;
@@ -127,11 +143,16 @@ public:
         cyxwiz::daemon::DisconnectFromCentralResponse* response) override;
 
 private:
+    // Jobs train on these devices from here on; in_service: as the central server
+    // hears of them. Returns why they cannot be lent; then nothing has changed.
+    std::string Lend(const std::vector<core::ChosenDevice>& chosen, std::vector<DeviceAllocation>& in_service);
+
     std::string node_id_;
     StopJob stop_job_;
     ReservedUntil reserved_until_;
     DeploymentManager* deployment_manager_;
     NodeClient* node_client_;
+    core::NodeMemoryFile& memory_;
     core::MetricsCollector* metrics_;
     core::ConfigManager* config_;
 
@@ -144,6 +165,9 @@ private:
 
     // One at a time: signing in, registering and leaving the central server.
     std::mutex account_mutex_;
+
+    std::string devices_problem_;  // why GoOn could not lend; problem_mutex_
+    mutable std::mutex problem_mutex_;
 };
 
 } // namespace ipc

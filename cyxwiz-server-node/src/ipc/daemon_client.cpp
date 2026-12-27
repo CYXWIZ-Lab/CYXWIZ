@@ -292,6 +292,7 @@ bool DaemonClient::GetStatus(DaemonStatus& status) {
 
     status.node_id = response.node_id();
     status.version = response.version();
+    status.central_server = response.central_server();
     status.connected_to_central = response.central_server_status() == ConnectionStatus::CONNECTION_STATUS_CONNECTED;
     status.takes_part = status.connected_to_central ||
                         response.central_server_status() == ConnectionStatus::CONNECTION_STATUS_CONNECTING;
@@ -475,9 +476,6 @@ void DaemonClient::StopMetricsStream() {
 // ============================================================================
 
 bool DaemonClient::ListJobs(std::vector<core::NodeJob>& jobs, bool include_completed) {
-    spdlog::info("DaemonClient::ListJobs called (connected={}, stub={})",
-                 connected_.load(), stub_ ? "valid" : "null");
-
     if (!connected_.load() || !stub_) {
         spdlog::warn("ListJobs: Not connected or no stub");
         return false;
@@ -843,6 +841,41 @@ SetAllocationsResult DaemonClient::SetAllocations(
     }
 
     return result;
+}
+
+bool DaemonClient::GetAllocations(std::vector<DeviceAllocationInfo>& allocations) {
+    if (!connected_.load() || !stub_) return false;
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(3));
+    GetAllocationsResponse response;
+    if (const auto status = stub_->stub->GetAllocations(&context, GetAllocationsRequest(), &response); !status.ok()) {
+        spdlog::warn("The node did not say what it lends: {}", status.error_message());
+        return false;
+    }
+    allocations.clear();
+    for (const auto& alloc : response.allocations()) {
+        DeviceAllocationInfo info;
+        info.device_type = alloc.device_type() == DEVICE_TYPE_GPU ? AllocDeviceType::Gpu : AllocDeviceType::Cpu;
+        info.device_id = alloc.device_id();
+        info.device_name = alloc.device_name();
+        info.is_enabled = alloc.is_enabled();
+        info.vram_total_mb = static_cast<int>(alloc.vram_total_mb());
+        info.vram_allocation_mb = static_cast<int>(alloc.vram_allocated_mb());
+        info.cpu_cores_allocation = alloc.cores_allocated();
+        info.priority = static_cast<AllocPriority>(alloc.priority());
+        allocations.push_back(std::move(info));
+    }
+    return true;
+}
+
+bool DaemonClient::SignOut() {
+    if (!connected_.load() || !stub_) return false;
+    grpc::ClientContext context;  // it ends a talk with the central server first
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(30));
+    SignOutResponse response;
+    const auto status = stub_->stub->SignOut(&context, SignOutRequest(), &response);
+    if (!status.ok()) spdlog::warn("The node did not sign out: {}", status.error_message());
+    return status.ok();
 }
 
 DisconnectResult DaemonClient::DisconnectFromCentral() {

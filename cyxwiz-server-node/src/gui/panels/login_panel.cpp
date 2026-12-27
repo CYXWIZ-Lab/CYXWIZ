@@ -203,7 +203,7 @@ void LoginPanel::PollDaemonStatus() {
             if ((status.auth_required || status.node.state == core::NodeState::SignedOut) && !cached_auth_required_) {
                 // The node may have missed this sign-in: it was not reachable then, or started later.
                 const std::string token = auth.GetJwtToken();
-                if (!token.empty() && token != token_handed_over_) {
+                if (auth.IsAuthenticated() && !token.empty() && token != token_handed_over_) {
                     token_handed_over_ = token;
                     if (GetDaemonClient()->SignIn(token)) return;
                 }

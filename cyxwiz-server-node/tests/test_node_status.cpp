@@ -89,11 +89,12 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         text = "is not offered to others";
         step = "Choose what you lend, then apply it.";
     }
-    SECTION("the first try did not reach the server") {
-        facts.link = {Link::NotJoined, "cloud.example.com did not answer.", kNow};
-        title = "Not set up";
-        text = "The last try failed: cloud.example.com did not answer.";
-        step = "Choose what you lend, then apply it.";
+    SECTION("a device that was lent before the start fails its check now") {
+        facts.link = {};
+        facts.devices_problem = "Old card has not passed this machine's checks.";
+        title = "Needs attention";
+        text = "Old card has not passed this machine's checks.";
+        step = "Choose again what you lend, then apply it.";
     }
     const auto status = StatusOf(facts, kNow);
     CHECK(status.title == title);

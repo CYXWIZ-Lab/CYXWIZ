@@ -52,7 +52,8 @@ struct DaemonStatus {
     std::string node_id;
     std::string version;
     bool connected_to_central = false;  // it answered last time
-    bool takes_part = false;            // registered there, also while it does not answer
+    bool takes_part = false;            // the owner lends, also while it does not answer
+    std::string central_server;         // the address the node uses
     bool auth_required = false;  // Token invalid/revoked - user needs to re-login
     int64_t uptime_seconds = 0;
     int active_jobs = 0;
@@ -193,6 +194,12 @@ public:
                                          const std::string& jwt_token,
                                          bool connect_to_central);
     DisconnectResult DisconnectFromCentral();
+
+    // Every device of the choice the node works with; empty: nothing chosen yet
+    bool GetAllocations(std::vector<DeviceAllocationInfo>& allocations);
+
+    // The node leaves the central server and forgets the sign-in
+    bool SignOut();
 
 private:
     std::shared_ptr<grpc::Channel> channel_;

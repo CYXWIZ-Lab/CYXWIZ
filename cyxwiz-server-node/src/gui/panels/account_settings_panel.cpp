@@ -2,6 +2,7 @@
 #include "core/sign_in_presentation.h"
 #include "gui/panels/account_settings_panel.h"
 #include "gui/icons.h"
+#include "ipc/daemon_client.h"
 #include "auth/auth_manager.h"
 #include <imgui.h>
 #include <spdlog/spdlog.h>
@@ -453,11 +454,17 @@ void AccountSettingsPanel::RenderSecuritySection() {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.2f, 0.2f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.8f, 0.3f, 0.3f, 1.0f));
     if (ImGui::Button(ICON_FA_RIGHT_FROM_BRACKET " Sign Out", ImVec2(150, 35))) {
+        // The node too: it keeps its own copy. Not on this thread: it may be
+        // talking to the central server and ends that first.
+        if (auto* daemon = GetDaemonClient(); daemon && IsDaemonConnected()) {
+            node_sign_out_ = std::async(std::launch::async, [daemon] { daemon->SignOut(); });
+        }
         auth.Logout();
     }
     ImGui::PopStyleColor(2);
     ImGui::SameLine();
-    ImGui::TextDisabled("End current session");
+    ImGui::TextDisabled("%s", IsDaemonConnected() ? "This node leaves the network and forgets the sign-in"
+                                                  : "The node does not run now: it stays signed in");
 
     ImGui::Spacing();
     ImGui::Separator();

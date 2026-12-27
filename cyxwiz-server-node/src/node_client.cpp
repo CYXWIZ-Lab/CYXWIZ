@@ -4,8 +4,10 @@
 #include "node_client.h"
 #include "core/backend_manager.h"
 #include "core/grpc_listen.h"
+#include "node_group_state.h"
 #include <cyxwiz/cyxwiz.h>
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <thread>
@@ -176,14 +178,6 @@ void HardwareDetector::FillMeasuredCapability(protocol::NodeInfo* info) {
     }
     FillEnvironmentFingerprint(capability.environment, info->mutable_environment());
     info->set_compute_score(score);
-    if (score > 0.0) {
-        spdlog::info("Measured capability: {:.0f} tokens/s on {} ({} verified route(s))", score,
-                     ExecutionDeviceSelectionBackendName(job_route->type) + ":" + std::to_string(job_route->device_id),
-                     info->routes_size());
-    } else {
-        spdlog::warn("No current training benchmark for the path jobs take; compute_score 0 "
-                     "(run cyxwiz-server-daemon --benchmark)");
-    }
 }
 
 int HardwareDetector::GetCPUCores() {
@@ -424,11 +418,36 @@ void NodeClient::SetAuthToken(const std::string& token) {
         std::lock_guard<std::mutex> lock(token_mutex_);
         auth_token_ = token;
         needs_sign_in_ = false;
+        refresh_after_ = 0;
         if (Link().state == core::ServerLink::State::SignInNeeded) {
-            StoreLink(is_registered_ ? core::ServerLink::State::NotAnswering : core::ServerLink::State::NotJoined);
+            StoreLink(takes_part_ ? core::ServerLink::State::NotAnswering : core::ServerLink::State::NotJoined);
         }
     }
+    Keep();
     BeatNow();
+}
+
+void NodeClient::RememberIn(core::NodeMemoryFile& memory) {
+    const auto known = memory.Get();
+    if (!known.node_id.empty()) {
+        std::lock_guard<std::mutex> lock(node_id_mutex_);
+        node_id_ = known.node_id;
+    }
+    if (!known.sign_in.empty()) SetAuthToken(known.sign_in);
+    memory_ = &memory;
+}
+
+void NodeClient::Keep() {
+    if (!memory_) return;
+    // Read inside, so that of two threads the last to write has the latest
+    memory_->Change([this](core::NodeMemory& memory) {
+        if (is_registered_) memory.node_id = GetNodeId();
+        memory.sign_in = CurrentToken();
+    });
+}
+
+void NodeClient::Wish(bool takes_part) {
+    if (memory_) memory_->Change([&](core::NodeMemory& memory) { memory.takes_part = takes_part; });
 }
 
 void NodeClient::SetLink(core::ServerLink::State state, const std::string& reason) {
@@ -451,18 +470,40 @@ void NodeClient::BeatNow() {
     heartbeat_due_.notify_all();
 }
 
-bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations, std::string* refusal) {
-    spdlog::info("Registering node {} with {} device allocations...", node_id_, allocations.size());
-
-    // Count enabled devices
-    int enabled_count = 0;
-    for (const auto& alloc : allocations) {
-        if (alloc.is_enabled) enabled_count++;
+void NodeClient::OfferDevices(const std::vector<DeviceAllocation>& allocations) {
+    {
+        std::lock_guard<std::mutex> round(round_mutex_);
+        devices_ = allocations;
+        must_register_ = true;
+        takes_part_ = true;
+        if (!is_registered_) SetLink(core::ServerLink::State::NotAnswering);  // until it has
     }
-    spdlog::info("  Enabled devices: {}", enabled_count);
+    Wish(true);
+    BeatNow();
+}
+
+bool NodeClient::TakePart(const std::vector<DeviceAllocation>& allocations, std::string* refusal) {
+    bool registered = false;
+    {
+        std::lock_guard<std::mutex> round(round_mutex_);
+        devices_ = allocations;
+        must_register_ = true;
+        takes_part_ = true;
+        registered = Register(refusal);
+    }
+    Keep();
+    Wish(true);
+    BeatNow();
+    return registered;
+}
+
+bool NodeClient::Register(std::string* refusal) {
+    // It is tried again and again while the server is away: only what comes of it
+    // goes into the log
+    const auto& allocations = devices_;
 
     // Detect basic hardware capabilities (without device detection)
-    auto node_info = HardwareDetector::DetectHardwareInfo(node_id_);
+    auto node_info = HardwareDetector::DetectHardwareInfo(GetNodeId());
 
     // Clear any default devices and add only user-enabled devices from allocations
     node_info.clear_devices();
@@ -472,12 +513,8 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
     // and copy the message instead of using add_devices() return value
     for (const auto& alloc : allocations) {
         if (!alloc.is_enabled) {
-            spdlog::debug("  Skipping disabled device: {} (id={})", alloc.device_name, alloc.device_id);
             continue;
         }
-
-        spdlog::info("  Adding device: {} (type={}, vram_alloc={}MB, cores={})",
-                     alloc.device_name, alloc.device_type, alloc.vram_allocated_mb, alloc.cores_allocated);
 
         // Create device capability locally to avoid arena allocation issues
         protocol::DeviceCaps device;
@@ -515,8 +552,6 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
         *node_info.mutable_devices()->Add() = std::move(device);
     }
 
-    spdlog::info("  Total devices in registration: {}", node_info.devices_size());
-
     // Create registration request
     protocol::RegisterNodeRequest request;
     *request.mutable_info() = node_info;
@@ -545,58 +580,51 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
             }
             session_token_ = response.session_token();
             is_registered_ = true;
+            must_register_ = false;
             SetLink(core::ServerLink::State::Connected);
 
-            spdlog::info("Node registered successfully with device allocations!");
-            spdlog::info("  Node ID: {}", node_id_);
-            spdlog::info("  Session token: received ({} characters)", session_token_.size());
+            spdlog::info("Registered as {} with {} device(s)", GetNodeId(), node_info.devices_size());
+            for (const auto& device : node_info.devices()) {
+                const auto lent = device.memory_available() / (1024 * 1024);
+                spdlog::info("  {}{}", device.device_name(), lent > 0 ? ": " + std::to_string(lent) + " MB lent" : "");
+            }
+            if (node_info.compute_score() > 0.0) {
+                spdlog::info("  Measured: {:.0f} tokens/s", node_info.compute_score());
+            } else {
+                spdlog::warn("No current training benchmark for the path jobs take; others see no speed for this "
+                             "machine (run cyxwiz-server-daemon --benchmark)");
+            }
             return true;
         } else {
             const std::string reason = response.has_error() ? response.error().message() : "Unknown error";
-            spdlog::error("Registration with allocations failed: {}", reason);
-            if (!is_registered_) SetLink(core::ServerLink::State::Refused, reason);
+            SetLink(core::ServerLink::State::Refused, reason);
             if (refusal) *refusal = reason;
             return false;
         }
     } else {
-        spdlog::error("gRPC error during registration with allocations: {} (code: {})",
-                     status.error_message(), static_cast<int>(status.error_code()));
         const bool answered = status.error_code() != grpc::StatusCode::UNAVAILABLE &&
                               status.error_code() != grpc::StatusCode::DEADLINE_EXCEEDED;
         if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED) {
             SignInRefused(token, status.error_message());
-        } else if (!is_registered_) {
-            // It does not try again by itself, so this is not "offline"
-            SetLink(answered ? core::ServerLink::State::Refused : core::ServerLink::State::NotJoined,
-                    answered ? status.error_message() : core::ServerName(central_server_address_) + " did not answer.");
+        } else {
+            SetLink(answered ? core::ServerLink::State::Refused : core::ServerLink::State::NotAnswering,
+                    status.error_message());
         }
         if (refusal && answered) *refusal = status.error_message();
         return false;
     }
 }
 
-bool NodeClient::StartHeartbeat(int interval_seconds) {
+void NodeClient::StartHeartbeat(int interval_seconds) {
     std::lock_guard<std::mutex> lock(heartbeat_mutex_);
-    if (!is_registered_) {
-        spdlog::error("Cannot start heartbeat: node not registered");
-        return false;
-    }
-    if (heartbeat_thread_.joinable()) {  // running already; it may have just been told "no" for an older registration
-        BeatNow();
-        return true;
-    }
-
+    if (heartbeat_thread_.joinable()) return;  // running already
     heartbeat_interval_seconds_ = interval_seconds;
     should_stop_heartbeat_ = false;
     {
         std::lock_guard<std::mutex> due(heartbeat_due_mutex_);
-        heartbeat_due_now_ = false;
+        heartbeat_due_now_ = false;  // the first round comes now anyway
     }
-
     heartbeat_thread_ = std::thread([this]() { HeartbeatLoop(); });
-
-    spdlog::info("Heartbeat started (interval: {}s)", interval_seconds);
-    return true;
 }
 
 void NodeClient::StopHeartbeat() {
@@ -605,15 +633,31 @@ void NodeClient::StopHeartbeat() {
     if (!heartbeat_thread_.joinable()) return;
     BeatNow();
     heartbeat_thread_.join();
-    spdlog::info("Heartbeat stopped");
 }
 
 void NodeClient::Disconnect() {
-    StopHeartbeat();
-    is_registered_ = false;
-    session_token_.clear();
-    SetLink(core::ServerLink::State::NotJoined);
-    spdlog::info("NodeClient disconnected from Central Server");
+    takes_part_ = false;  // a round that has not started yet does not
+    {
+        std::lock_guard<std::mutex> round(round_mutex_);
+        is_registered_ = false;
+        must_register_ = false;
+        session_token_.clear();
+        SetLink(core::ServerLink::State::NotJoined);
+    }
+    Wish(false);
+    spdlog::info("This node takes no part any more");
+}
+
+void NodeClient::SignOut() {
+    Disconnect();
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        auth_token_.clear();
+        needs_sign_in_ = false;
+        StoreLink(core::ServerLink::State::NotJoined);
+    }
+    Keep();
+    spdlog::info("Signed out");
 }
 
 bool NodeClient::SendHeartbeat() {
@@ -667,7 +711,9 @@ bool NodeClient::SendHeartbeat() {
             SetLink(core::ServerLink::State::Refused,
                     response.has_error() ? response.error().message() : "It does not keep this node.");
             break;
-        case grpc::StatusCode::NOT_FOUND:
+        case grpc::StatusCode::NOT_FOUND:  // it has lost its list of nodes
+            must_register_ = true;
+            [[fallthrough]];
         case grpc::StatusCode::PERMISSION_DENIED:
         case grpc::StatusCode::INVALID_ARGUMENT:
         case grpc::StatusCode::FAILED_PRECONDITION:
@@ -690,16 +736,16 @@ bool NodeClient::SignIn(const std::string& token) {
     if (cyxwiz::JwtSubject(token) == cyxwiz::JwtSubject(current)) {
         // The app keeps its own copy; the one this node renewed may last longer.
         if (!NeedsSignIn() && cyxwiz::JwtExpiry(token) < cyxwiz::JwtExpiry(current)) return true;
-    } else if (is_registered_) {
-        if (!NeedsSignIn()) {
+    } else if (takes_part_) {
+        if (!NeedsSignIn() && Link().state != core::ServerLink::State::Refused) {
             spdlog::warn("Another account signed in; this node stays with the account it is registered under");
             return false;
         }
-        spdlog::info("Another account signed in; the node leaves the account whose sign-in ran out");
+        spdlog::info("Another account signed in; the node leaves the account it could not work for");
         Disconnect();
     }
     SetAuthToken(token);
-    spdlog::info("Signed in{}", is_registered_ ? "; the node goes back online" : "");
+    spdlog::info("Signed in{}", takes_part_ ? "; the node goes online" : "");
     return true;
 }
 
@@ -719,15 +765,28 @@ bool NodeClient::RefreshAuthTokenIfDue() {
     const std::string token = CurrentToken();
     if (token.empty()) return false;
     const long long now = static_cast<long long>(std::time(nullptr));
-    const long long left = cyxwiz::JwtExpiry(token) - now;
-    if (left >= cyxwiz::kJwtRefreshBeforeSeconds) return true;
-    if (left <= 0 && NeedsSignIn()) return false;  // only a new sign-in helps
+    const long long end = cyxwiz::JwtExpiry(token);
+    const long long left = end - now;
+    // In the second half of its life, so that a machine that was off for the
+    // night still finds a sign-in that counts
+    const long long issued = cyxwiz::JwtTime(token, "iat");
+    const long long half_life = issued > 0 ? (end - issued) / 2 : 0;
+    if (left >= std::max(cyxwiz::kJwtRefreshBeforeSeconds, half_life)) return true;
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        if (left <= 0 && needs_sign_in_) return false;  // only a new sign-in helps
+        if (left > 0 && now < refresh_after_) return true;
+    }
 
     if (const auto fresh = auth::RefreshTokenWithApi(auth_api_url_, token)) {
-        std::lock_guard<std::mutex> lock(token_mutex_);
-        if (auth_token_ != token) return true;  // the owner signed in meanwhile
-        auth_token_ = *fresh;
-        needs_sign_in_ = false;
+        {
+            std::lock_guard<std::mutex> lock(token_mutex_);
+            if (auth_token_ != token) return true;  // the owner signed in meanwhile
+            auth_token_ = *fresh;
+            needs_sign_in_ = false;
+            refresh_after_ = 0;
+        }
+        Keep();
         spdlog::info("Sign-in token refreshed ({} min were left)", left / 60);
         return true;
     }
@@ -735,36 +794,58 @@ bool NodeClient::RefreshAuthTokenIfDue() {
         SignInRefused(token, "it ran out and could not be renewed");
         return false;
     }
-    return true;  // still valid; try again on the next heartbeat
+    std::lock_guard<std::mutex> lock(token_mutex_);
+    refresh_after_ = now + std::clamp(left / 20, 10LL, 600LL);  // still valid: no hurry
+    return true;
+}
+
+bool NodeClient::Report() {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (must_register_ && !Register(nullptr)) return false;
+        if (SendHeartbeat()) return true;
+        if (!must_register_) return false;
+    }
+    return false;  // it registers the node and does not know it
 }
 
 void NodeClient::HeartbeatLoop() {
     using Link = core::ServerLink::State;
     const std::string server = core::ServerName(central_server_address_);
-    bool was_connected = true;
+    const auto interval = std::chrono::seconds(heartbeat_interval_seconds_);
+    constexpr std::chrono::seconds kAfterRefusal{60};
+    bool online = false;
     core::SaidOnce said;
 
     while (!should_stop_heartbeat_) {
         const bool worth_sending = RefreshAuthTokenIfDue() || !HasAuthToken();
-        if (worth_sending && SendHeartbeat()) {
-            if (!was_connected) spdlog::info("{} answers again; this node is online", server);
-            was_connected = true;
+        bool answered = false;
+        if (std::lock_guard<std::mutex> round(round_mutex_); takes_part_ && worth_sending && !NodeInGroup()) {
+            answered = Report();
+        }
+        if (answered) Keep();  // the id, when it registered
+
+        auto pause = interval;
+        if (answered) {
+            if (!online) spdlog::info("{} answers; this node is online", server);
+            online = true;
             said.Over();
         } else {
-            if (was_connected && connection_lost_callback_) connection_lost_callback_();
-            was_connected = false;
+            // Its owner took it out: that is no lost connection
+            if (online && takes_part_ && connection_lost_callback_) connection_lost_callback_();
+            online = false;
             const auto link = this->Link();
             const auto now = static_cast<std::int64_t>(std::time(nullptr));
             if (link.state == Link::NotAnswering && said.Say("away", now)) {
                 spdlog::warn("{} does not answer ({}). Trying again every {} seconds", server, link.reason,
                              heartbeat_interval_seconds_);
-            } else if (link.state == Link::Refused && said.Say(link.reason, now)) {
-                spdlog::error("{} refused this node: {}", server, link.reason);
+            } else if (link.state == Link::Refused) {
+                if (said.Say(link.reason, now)) spdlog::error("{} refused this node: {}", server, link.reason);
+                pause = std::max(interval, kAfterRefusal);
             }  // SignInRefused has said the third case
         }
 
         std::unique_lock<std::mutex> lock(heartbeat_due_mutex_);
-        heartbeat_due_.wait_for(lock, std::chrono::seconds(heartbeat_interval_seconds_), [this] { return heartbeat_due_now_; });
+        heartbeat_due_.wait_for(lock, pause, [this] { return heartbeat_due_now_; });
         heartbeat_due_now_ = false;
     }
 }

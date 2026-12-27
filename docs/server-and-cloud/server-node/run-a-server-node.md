@@ -61,15 +61,18 @@ listed for others to reserve.
    .\cyxwiz-server-daemon.exe --server=https://cloud.example.com --p2p-secret-file=p2p.secret
    ```
 
-   It logs the address of each service it opens, then "not connected -
-   waiting for user allocation", and ends with "Server Daemon is ready!".
+   It logs the address of each service it opens and ends with "Server Daemon
+   is ready!".
 3. Start the GUI in a second window: `.\cyxwiz-server-gui.exe`.
 4. In the GUI, sign in with your CyxWiz account. See [Sign in](sign-in.md).
 5. On the **Allocation** page, choose the devices, memory and cores to lend
-   and press **Apply**. The node registers with the central server and
-   starts its heartbeat; from then on it is listed in the Engine's **Server
-   Connection** window. Jobs train only on what you lend: see
-   [What you lend](settings.md#what-you-lend).
+   and press **Apply**. The node registers with the central server; from
+   then on it is listed in the Engine's **Server Connection** window. Jobs
+   train only on what you lend: see [What you lend](settings.md#what-you-lend).
+
+You do this once. The node remembers its sign-in and what you lend: after a
+restart it goes online by itself, also without the GUI. **Disconnect** on the
+**Allocation** page takes it out until you press **Apply** again.
 
 On another machine of your network, start the daemon there with the same
 server address and its own copy of the secret file.
@@ -133,9 +136,9 @@ and in the header of the terminal interface. Hover it in the window (or open
 | Online and free | The central server answers; anyone with an account can reserve the machine | Nothing |
 | Training for someone | A job is here, or someone has the machine reserved, with the time it ends | Nothing; the job goes on also while the server is away |
 | Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
-| Offline | The central server does not answer, with the time since when | Nothing: the node tries again every 10 seconds by itself |
-| Needs attention | No checked device, training switched off in the settings, or the central server refused the node, with its reason | What the state says: check the devices with `cyxwiz-server-daemon --verify-devices` and restart the node, change the setting, or **Apply** again |
-| Not set up | Signed in, and the machine is not offered to others: nothing lent yet, **Disconnect** was pressed, or the first try did not reach the server | Choose what you lend, then **Apply** |
+| Offline | The central server does not answer, with the time since when | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet |
+| Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices with `cyxwiz-server-daemon --verify-devices` and restart the node, change the setting, or **Apply** again |
+| Not set up | Signed in, and the machine is not offered to others: nothing lent yet, or **Disconnect** was pressed | Choose what you lend, then **Apply** |
 | Signed out | Nobody signed in, or the sign-in ran out | Sign in |
 
 "Online" is the server's last answer, at most 10 seconds old. While the server
@@ -206,8 +209,8 @@ on, and the Engine shows "The node's owner stopped this job".
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Engine: "Invalid or expired auth token" | The node's secret differs from the central server's, or the reservation is over. Check the secret file; if the node registered under another id, restart the GUI and **Apply** again. |
-| The node is not in the Engine's list | Not registered yet (**Apply** in the GUI), or the node cannot reach the central server. |
+| Engine: "Invalid or expired auth token" | The node's secret differs from the central server's, or the reservation is over. Check the secret file; if the node registered under another id, reserve it again. |
+| The node is not in the Engine's list | Its state says why: see [How the node is doing](#how-the-node-is-doing). |
 | `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-server-daemon --verify-devices` (or Engine **Preferences > Devices**, or the installer). After a graphics driver update the evidence is out of date: verify again. |
 | A job is refused "Device problem" or "Out of memory" | The node's admission check: the job needs more memory than you lend, or its route is not verified. |
 | **Apply** says that a device "has not passed this machine's device check" | Verify it with `cyxwiz-server-daemon --verify-devices` and restart the daemon, or switch the device off. |
@@ -215,4 +218,4 @@ on, and the Engine shows "The node's owner stopped this job".
 | The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |
 | The daemon exits: "--p2p-secret= puts the secret where every user ... can read it" | Write the secret to a file and pass `--p2p-secret-file=PATH`. |
 | The daemon exits: "Failed to start NodeService gRPC server on 0.0.0.0:50055; is the port in use (another cyxwiz-server-daemon already running)?" | Another daemon owns the node's ports. One daemon per machine: stop the old one by its process id, or keep using it. |
-| **Apply** fails with "Failed to connect to Central Server", the daemon log says "No route to host" | The machine cannot reach the server side (often right after waking from sleep). Check the network, then press **Retry**: it sends Apply again with your allocation and sign-in. |
+| **Apply** says "The server does not answer now", or the daemon log says "No route to host" | The machine cannot reach the server side (often right after waking from sleep). Your choice is saved, and the node goes online by itself when the server answers. If it stays offline, check the network and the server address. |

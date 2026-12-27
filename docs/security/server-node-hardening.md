@@ -57,7 +57,12 @@ user of the machine could read it in the process list.
 **Sign-in.** The node's GUI signs in with your CyxWiz account. The password
 is never saved; the session token is kept in the node's session file
 (`%APPDATA%\CyxWiz\server-node\auth.json` on Windows) and renewed in the
-background.
+background. The daemon keeps its own copy in `node.json` beside it, so that it
+goes online by itself after a restart. Outside Windows both files are readable
+by their owner only (mode 600); on Windows the rights of the user's profile
+folder count. The token is not encrypted: whoever can read the profile of the
+user who runs the node can use the sign-in. **Sign Out** while the node runs
+removes it.
 
 **One daemon per machine.** The daemon takes its ports exclusively and stops
 if another daemon holds them.

@@ -116,6 +116,11 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         status.next_step = "Run cyxwiz-server-daemon --verify-devices, then restart the node.";
         return status;
     }
+    if (!facts.devices_problem.empty()) {
+        status.text = facts.devices_problem;
+        status.next_step = "Choose again what you lend, then apply it.";
+        return status;
+    }
     if (link.state == Link::Refused) {
         status.text = ServerName(facts.server) + " refused this node: " + Sentence(link.reason);
         status.next_step = "Apply your choice of devices again.";
@@ -139,7 +144,6 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.state = NodeState::NotSetUp;
             status.title = "Not set up";
             status.text = "This machine is not offered to others.";
-            if (!link.reason.empty()) status.text += " The last try failed: " + Sentence(link.reason);
             status.next_step = "Choose what you lend, then apply it.";
     }
     return status;

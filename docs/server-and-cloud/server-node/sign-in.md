@@ -88,14 +88,16 @@ runs.
 ## How long a sign-in lasts
 
 The GUI hands your sign-in to the daemon each time you sign in, and again
-when you press **Apply**. Sign-ins last 24 hours; the daemon renews its own
-copy at the sign-in service when less than 2 hours remain, so a node can run
-for days.
+when you press **Apply**. The daemon keeps its own copy, also over a restart.
+Sign-ins last 24 hours. The daemon renews its copy at the sign-in service
+when half of that has passed, so a node can run for months, and a machine
+that is off for less than 12 hours still finds a sign-in that counts.
 
 If renewal fails after the sign-in has expired, the node is offline: its log
 says so once, and the GUI asks you to sign in. Sign in again and the node is
-back online with its next heartbeat, about 10 seconds later. You do not need
-to restart it or press **Apply** again.
+back online at once. You do not need to restart it or press **Apply** again.
+A machine that was off until its sign-in ran out behaves the same: it says
+"Signed out" after the start, and goes online when you sign in.
 
 A node that works for one account stays with it when somebody else signs in
 to the GUI. A node that waits for a sign-in goes offline under its old
@@ -104,10 +106,20 @@ the account that registered it first: **Apply** under another account ends with
 "This node is registered to another account". Sign in with the first account
 and press **Apply** to bring the node back.
 
+## Sign out
+
+**Account > Sign Out** signs out both the GUI and the node: the node leaves the
+network, and forgets the sign-in. What you chose to lend stays chosen, and
+counts again when you sign in and press **Apply**. Sign out while the node
+runs: a node that is stopped keeps its sign-in, and goes online with it at the
+next start.
+
 ## Where it is kept
 
 - The session (sign-in, node registration, remembered email):
   `%APPDATA%\CyxWiz\server-node\auth.json` on Windows.
+- The node's own sign-in: `node.json` in the same folder. See
+  [Where else the node keeps things](settings.md#where-else-the-node-keeps-things).
 - The sign-in service address: `network.cyxwiz_server`, else
   `network.auth_api_url`, in the node config. See
   [Server node settings](settings.md).

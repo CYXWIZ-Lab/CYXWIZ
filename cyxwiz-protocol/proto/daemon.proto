@@ -37,6 +37,8 @@ service DaemonService {
 
     // Resource Allocation & Central Server Connection
     rpc SignIn(SignInRequest) returns (SignInResponse);
+    rpc SignOut(SignOutRequest) returns (SignOutResponse);
+    rpc GetAllocations(GetAllocationsRequest) returns (GetAllocationsResponse);
     rpc SetAllocations(SetAllocationsRequest) returns (SetAllocationsResponse);
     rpc DisconnectFromCentral(DisconnectFromCentralRequest) returns (DisconnectFromCentralResponse);
 }
@@ -172,6 +174,7 @@ message GetStatusResponse {
     string gpu_name = 8;
     int32 gpu_count = 9;
     NodeStatus node = 10;
+    string central_server = 11;  // the address this node uses
 }
 
 // Metrics
@@ -332,7 +335,8 @@ message DeviceAllocation {
     int32 max_power_percent = 12;     // 0-100
 }
 
-// The owner signed in. A node that is registered goes on under this sign-in.
+// The owner signed in. A node that takes part goes on under this sign-in, and
+// keeps it over a restart.
 message SignInRequest {
     string jwt_token = 1;
 }
@@ -342,16 +346,33 @@ message SignInResponse {
     string error_message = 2;
 }
 
+// The node leaves the central server and forgets the sign-in. What is chosen
+// stays chosen.
+message SignOutRequest {}
+
+message SignOutResponse {}
+
+// Every device of the last SetAllocations the node took, also from before a
+// restart. Empty: nothing was chosen yet.
+message GetAllocationsRequest {}
+
+message GetAllocationsResponse {
+    repeated DeviceAllocation allocations = 1;
+}
+
+// What the owner lends. The node keeps it over a restart. With
+// connect_to_central it takes part from then on, until DisconnectFromCentral:
+// it registers by itself whenever the central server has to know it anew.
 message SetAllocationsRequest {
     repeated DeviceAllocation allocations = 1;
-    string jwt_token = 2;             // User's JWT token for authentication
-    bool connect_to_central = 3;      // Attempt to connect to Central Server
+    string jwt_token = 2;             // The owner's sign-in; empty: the one the node has
+    bool connect_to_central = 3;      // Lend them to others now
 }
 
 message SetAllocationsResponse {
     bool success = 1;
     string error_message = 2;
-    bool connected_to_central = 3;    // Whether connection to Central succeeded
+    bool connected_to_central = 3;    // False with success: the server is away; the node goes online when it answers
     string node_id = 4;               // Assigned node ID from Central Server
 }
 

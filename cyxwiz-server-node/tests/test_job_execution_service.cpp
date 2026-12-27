@@ -275,7 +275,7 @@ public:
     std::shared_ptr<cyxwiz::servernode::NodeClient> RegisteredNode() {
         auto node = std::make_shared<cyxwiz::servernode::NodeClient>("127.0.0.1:" + std::to_string(port_), "test_node");
         REQUIRE(node->SignIn(GenerateTestJwt("owner")));
-        REQUIRE(node->RegisterWithAllocations({}));
+        REQUIRE(node->TakePart({}));
         return node;
     }
 
@@ -2491,7 +2491,7 @@ TEST_CASE("Central server ranks a registered node by measured throughput", "[.][
 
     cyxwiz::servernode::NodeClient client(address, "central-live-test-node");
     client.SetAuthToken(token);
-    REQUIRE(client.RegisterWithAllocations({}));
+    REQUIRE(client.TakePart({}));
     const std::string node_id = client.GetNodeId();
     REQUIRE_FALSE(node_id.empty());
 
@@ -2597,10 +2597,10 @@ TEST_CASE("A website account signs in, registers a node and owns its reservation
 
     // 2. A node registers under that account; without a token it is refused.
     cyxwiz::servernode::NodeClient anonymous(address, "e2e-signin-anonymous-node");
-    CHECK_FALSE(anonymous.RegisterWithAllocations({}));
+    CHECK_FALSE(anonymous.TakePart({}));
     cyxwiz::servernode::NodeClient node(address, "e2e-signin-node");
     node.SetAuthToken(token);
-    REQUIRE(node.RegisterWithAllocations({}));
+    REQUIRE(node.TakePart({}));
     const std::string node_id = node.GetNodeId();
     REQUIRE_FALSE(node_id.empty());
 

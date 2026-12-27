@@ -48,6 +48,7 @@ include(${CMAKE_SOURCE_DIR}/cmake/CyxWizTrainingCore.cmake)
 
 # ========== Shared Core Sources (Used by both daemon and client) ==========
 set(SHARED_CORE_SOURCES
+    src/core/secret_file.cpp
     src/core/backend_manager.cpp
     src/core/config_manager.cpp
     src/core/metrics_collector.cpp
@@ -80,7 +81,6 @@ set(IPC_CLIENT_SOURCES
 # ========== Daemon-Specific Sources ==========
 set(DAEMON_SOURCES
     src/daemon_main.cpp
-    src/core/secret_file.cpp
     src/core/node_log.cpp
     src/deployment_handler.cpp
     src/deployment_manager.cpp
@@ -88,6 +88,7 @@ set(DAEMON_SOURCES
     src/core/lent_devices.cpp
     src/core/node_jobs.cpp
     src/core/node_status.cpp
+    src/core/node_memory.cpp
     src/node_client.cpp
     src/node_service.cpp
     src/job_execution_service.cpp
@@ -155,7 +156,6 @@ set(TUI_SOURCES "")
 if(CYXWIZ_BUILD_TUI)
     set(TUI_SOURCES
         src/tui/tui_application.cpp
-        src/tui/components/resource_gauges.cpp
     )
 endif()
 
@@ -404,6 +404,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
         src/core/node_status.cpp
+        src/core/node_memory.cpp
         src/node_client.cpp
         src/node_doctor.cpp
         src/node_service.cpp
@@ -583,6 +584,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/deployment_manager.cpp
         src/model_loader.cpp
         src/core/node_status.cpp
+        src/core/node_memory.cpp
         src/node_client.cpp
         ${SHARED_CORE_SOURCES}
     )
@@ -628,6 +630,13 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_secret_file PRIVATE cxx_std_17)
     add_test(NAME test_secret_file COMMAND test_secret_file)
 
+    # What the node remembers over a restart
+    add_executable(test_node_memory tests/test_node_memory.cpp src/core/node_memory.cpp src/core/secret_file.cpp)
+    target_include_directories(test_node_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_memory PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_memory PRIVATE cxx_std_20)
+    add_test(NAME test_node_memory COMMAND test_node_memory)
+
     # The GUI's daemon client reconnects after the daemon restarts
     add_executable(test_daemon_client_reconnect tests/test_daemon_client_reconnect.cpp ${IPC_CLIENT_SOURCES})
     target_include_directories(test_daemon_client_reconnect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -641,6 +650,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/core/lent_devices.cpp
         src/core/node_jobs.cpp
         src/core/node_status.cpp
+        src/core/node_memory.cpp
         src/node_client.cpp
         src/node_doctor.cpp
         ${SHARED_CORE_SOURCES}
@@ -727,6 +737,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
         src/core/node_status.cpp
+        src/core/node_memory.cpp
         src/node_client.cpp
         src/auth/p2p_jwt_validator.cpp
         ${SHARED_CORE_SOURCES}

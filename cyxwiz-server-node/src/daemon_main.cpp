@@ -40,6 +40,7 @@
 
 #include "deployment_handler.h"
 #include "deployment_manager.h"
+#include "core/node_memory.h"
 #include "node_client.h"
 #include "job_executor.h"
 #include "core/compute_path_evidence.h"
@@ -164,59 +165,6 @@ struct DaemonConfig {
         tls_ca_path = cfg.ca_path;
     }
 };
-
-// Node ID persistence helpers
-std::filesystem::path GetNodeIdConfigPath() {
-    const auto user_dir = cyxwiz::servernode::NodeUserDir();
-    if (user_dir.empty()) return "node_registration.json";
-    std::error_code ignored;  // the write below says what is wrong
-    std::filesystem::create_directories(user_dir.parent_path(), ignored);
-    return user_dir.parent_path() / "node_registration.json";
-}
-
-std::string LoadPersistedNodeId() {
-    try {
-        const auto config_path = GetNodeIdConfigPath();
-        std::ifstream file(config_path);
-        if (!file.is_open()) {
-            return "";  // No persisted node_id
-        }
-
-        nlohmann::json j;
-        file >> j;
-
-        if (j.contains("central_server_node_id") && j["central_server_node_id"].is_string()) {
-            std::string node_id = j["central_server_node_id"].get<std::string>();
-            spdlog::info("Loaded persisted Central Server node_id: {}", node_id);
-            return node_id;
-        }
-    } catch (const std::exception& e) {
-        spdlog::warn("Failed to load persisted node_id: {}", e.what());
-    }
-    return "";
-}
-
-void SaveNodeId(const std::string& central_server_node_id, const std::string& local_node_id) {
-    try {
-        const auto config_path = GetNodeIdConfigPath();
-
-        nlohmann::json j;
-        j["central_server_node_id"] = central_server_node_id;
-        j["local_node_id"] = local_node_id;
-        j["last_updated"] = std::time(nullptr);
-
-        std::ofstream file(config_path);
-        if (file.is_open()) {
-            file << j.dump(2);
-            spdlog::info("Saved node_id to {}", config_path.string());
-        }
-    } catch (const std::exception& e) {
-        spdlog::error("Failed to save node_id: {}", e.what());
-    }
-}
-
-// Global callback for node_id persistence (called by DaemonServiceImpl)
-std::function<void(const std::string&, const std::string&)> g_save_node_id_callback;
 
 // This executable, to run a route's benchmark in a child process, and to start
 // again. Asked at the start: an update can put another file in its place later.
@@ -616,25 +564,12 @@ int main(int argc, char** argv) {
         spdlog::info("P2P secret read from {}", daemon_config.p2p_secret_file);
     }
 
-    // Load or generate node ID
-    // First try to load persisted Central Server node_id
-    std::string persisted_node_id = LoadPersistedNodeId();
-    std::string local_node_id = "node_" + std::to_string(std::time(nullptr));
-
-    // Use persisted ID if available, otherwise use local ID
-    // Note: The NodeClient will use this as initial ID, but may receive a new UUID from Central Server
-    std::string node_id = persisted_node_id.empty() ? local_node_id : persisted_node_id;
-
-    if (!persisted_node_id.empty()) {
-        spdlog::info("Using persisted Central Server node_id: {}", node_id);
-    } else {
-        spdlog::info("Generated new local node_id: {}", node_id);
-    }
-
-    // Set up save callback
-    g_save_node_id_callback = [local_node_id](const std::string& central_id, const std::string& /*unused*/) {
-        SaveNodeId(central_id, local_node_id);
-    };
+    // What this node remembers of its last run at this server; else a name of its
+    // own until the server gives it an id.
+    const auto user_dir = cyxwiz::servernode::NodeUserDir();
+    cyxwiz::servernode::core::NodeMemoryFile node_memory(user_dir.empty() ? user_dir : user_dir / "node.json");
+    std::string node_id = node_memory.Load(daemon_config.central_server).node_id;
+    if (node_id.empty()) node_id = "node_" + std::to_string(std::time(nullptr));
 
     spdlog::info("Node ID: {}", node_id);
     spdlog::info("IPC service: {}", daemon_config.ipc_address);
@@ -854,13 +789,14 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Create NodeClient for Central Server communication (but don't auto-connect)
-        // Connection happens when user applies allocations via GUI
+        // The central server, as this node knows it. It goes online once the ports
+        // are its own (GoOn below).
         auto node_client = std::make_shared<cyxwiz::servernode::NodeClient>(
             daemon_config.central_server,
             node_id
         );
         node_client->SetAuthApiUrl(daemon_config.auth_api_url);
+        node_client->RememberIn(node_memory);
 
         // Set up callback to clear pending jobs when Central Server connection is lost
         auto* node_service_ptr = node_service.get();
@@ -875,9 +811,6 @@ int main(int argc, char** argv) {
         // through this client (TOFIX118 gap 1).
         p2p_service->SetNodeClient(node_client);
 
-        spdlog::info("Central Server configured at {} (not connected - waiting for user allocation)",
-                     daemon_config.central_server);
-
         // Create and start IPC daemon service (for GUI connections)
         auto daemon_service = std::make_unique<cyxwiz::servernode::ipc::DaemonServiceImpl>(
             node_id,
@@ -885,6 +818,7 @@ int main(int argc, char** argv) {
             [&p2p_service] { return p2p_service->ReservedUntil(); },
             deployment_manager.get(),
             node_client.get(),
+            node_memory,
             metrics_collector,
             backend_config_mgr
         );
@@ -905,7 +839,7 @@ int main(int argc, char** argv) {
 
         // The jobs of earlier runs of this node. Now that the ports are its
         // own: a second node started by mistake leaves the file alone.
-        if (const auto user_dir = cyxwiz::servernode::NodeUserDir(); !user_dir.empty()) {
+        if (!user_dir.empty()) {
             cyxwiz::servernode::core::JobsOfThisNode().KeepHistoryIn(user_dir / "jobs.jsonl");
         }
 
@@ -956,6 +890,10 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Online by itself, when it was before this start
+        daemon_service->GoOn();
+        node_client->StartHeartbeat();
+
         spdlog::info("Press Ctrl+C to shutdown");
 
         // Main loop - wait for shutdown signal
@@ -973,6 +911,8 @@ int main(int argc, char** argv) {
         // Stop services in reverse order
         spdlog::info("Stopping IPC daemon service...");
         daemon_service->Stop();
+
+        node_client->StopHeartbeat();  // it tells the node service, which ends below
 
         spdlog::info("Stopping the model services...");
         stop_model_services();

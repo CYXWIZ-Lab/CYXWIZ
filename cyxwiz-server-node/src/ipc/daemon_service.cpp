@@ -2,6 +2,7 @@
 #include "ipc/daemon_service.h"
 #include "core/grpc_listen.h"
 #include "core/node_jobs.h"
+#include "core/node_memory.h"
 #include "ipc/job_messages.h"
 
 // Generated protobuf/gRPC headers
@@ -28,9 +29,6 @@
 #include <thread>
 #include <functional>
 
-// External callback for node_id persistence (defined in daemon_main.cpp)
-extern std::function<void(const std::string&, const std::string&)> g_save_node_id_callback;
-
 namespace cyxwiz::servernode::ipc {
 
 using namespace cyxwiz::daemon;
@@ -41,6 +39,7 @@ DaemonServiceImpl::DaemonServiceImpl(
     ReservedUntil reserved_until,
     DeploymentManager* deployment_manager,
     NodeClient* node_client,
+    core::NodeMemoryFile& memory,
     core::MetricsCollector* metrics,
     core::ConfigManager* config)
     : node_id_(node_id)
@@ -48,6 +47,7 @@ DaemonServiceImpl::DaemonServiceImpl(
     , reserved_until_(std::move(reserved_until))
     , deployment_manager_(deployment_manager)
     , node_client_(node_client)
+    , memory_(memory)
     , metrics_(metrics)
     , config_(config)
     , start_time_(std::chrono::system_clock::now().time_since_epoch().count()) {
@@ -113,6 +113,10 @@ core::NodeStatus DaemonServiceImpl::Status() const {
         if (facts.device.empty()) facts.device = cyxwiz::ExecutionDeviceSelectionBackendName(route->type);
         facts.device_verified = JobRouteVerified(*route);
     }
+    {
+        std::lock_guard<std::mutex> lock(problem_mutex_);
+        facts.devices_problem = devices_problem_;
+    }
     facts.jobs = static_cast<int>(core::JobsOfThisNode().List(false).size());
     if (reserved_until_) facts.reserved_until = reserved_until_();
     return core::StatusOf(facts, static_cast<std::int64_t>(std::time(nullptr)));
@@ -130,9 +134,10 @@ grpc::Status DaemonServiceImpl::GetStatus(
     response->set_central_server_status(
         link == core::ServerLink::State::SignInNeeded     ? ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED
         : link == core::ServerLink::State::Connected      ? ConnectionStatus::CONNECTION_STATUS_CONNECTED
-        : node_client_ && node_client_->IsRegistered()    ? ConnectionStatus::CONNECTION_STATUS_CONNECTING
+        : node_client_ && node_client_->TakesPart()       ? ConnectionStatus::CONNECTION_STATUS_CONNECTING
                                                           : ConnectionStatus::CONNECTION_STATUS_DISCONNECTED);
 
+    if (node_client_) response->set_central_server(node_client_->ServerAddress());
     const auto status = Status();
     auto* node = response->mutable_node();
     // The message's states are these, after "unspecified"
@@ -515,6 +520,84 @@ grpc::Status DaemonServiceImpl::SignIn(
     return grpc::Status::OK;
 }
 
+grpc::Status DaemonServiceImpl::SignOut(grpc::ServerContext* /*context*/, const SignOutRequest* /*request*/,
+                                        SignOutResponse* /*response*/) {
+    std::lock_guard<std::mutex> lock(account_mutex_);
+    if (node_client_) node_client_->SignOut();
+    return grpc::Status::OK;
+}
+
+grpc::Status DaemonServiceImpl::GetAllocations(grpc::ServerContext* /*context*/, const GetAllocationsRequest* /*request*/,
+                                               GetAllocationsResponse* response) {
+    for (const auto& device : memory_.Get().devices) {
+        auto* alloc = response->add_allocations();
+        alloc->set_device_type(device.gpu ? DEVICE_TYPE_GPU : DEVICE_TYPE_CPU);
+        alloc->set_device_id(device.device_id);
+        alloc->set_device_name(device.name);
+        alloc->set_is_enabled(device.lent);
+        alloc->set_vram_total_mb(device.memory_total_mb);
+        alloc->set_vram_allocated_mb(device.memory_lent_mb);
+        alloc->set_cores_allocated(device.cores_lent);
+        alloc->set_priority(static_cast<AllocationPriority>(device.priority));
+    }
+    return grpc::Status::OK;
+}
+
+std::string DaemonServiceImpl::Lend(const std::vector<core::ChosenDevice>& chosen,
+                                    std::vector<DeviceAllocation>& in_service) {
+    std::vector<core::OfferedDevice> offered;
+    for (const auto& device : chosen) {
+        offered.push_back({device.gpu, device.name, device.lent, device.memory_total_mb, device.memory_lent_mb});
+    }
+    const auto choice = core::ResolveLentDevices(offered, core::PathsForJobs(cyxwiz::DetectMachineCapability()));
+    if (!choice.refusal.empty()) return choice.refusal;
+    core::SetLentPaths(choice.paths);
+    if (const auto route = NodeJobRoute()) {
+        spdlog::info("Lent devices: jobs train on {}:{}, {} MB lent",
+                     cyxwiz::ExecutionDeviceSelectionBackendName(route->type), route->device_id,
+                     core::LentDeviceBytes(route->type, route->device_id) / (1024 * 1024));
+    }
+
+    // What the central server hears of them: it sends jobs by the device's type
+    constexpr std::uint64_t kMegabyte = 1024 * 1024;
+    for (size_t i = 0; i < chosen.size(); ++i) {
+        const auto& path = choice.best[i];
+        if (!path) continue;
+        const auto bytes = path->gpu ? core::NodeDeviceBytes(path->type, path->device_id) : 0;
+        const bool known = bytes > 0;
+        DeviceAllocation device{};
+        device.device_type = path->gpu ? core::AllocationTypeOf(path->type) : core::kAllocCpu;
+        device.device_id = path->device_id;
+        device.device_name = chosen[i].name;
+        device.is_enabled = true;
+        device.vram_total_mb = known ? bytes / kMegabyte : chosen[i].memory_total_mb;
+        device.vram_allocated_mb =
+            known ? core::LentDeviceBytes(path->type, path->device_id) / kMegabyte : chosen[i].memory_lent_mb;
+        device.cores_allocated = chosen[i].cores_lent;
+        device.memory_total = device.vram_total_mb * kMegabyte;
+        in_service.push_back(device);
+    }
+    std::lock_guard<std::mutex> lock(problem_mutex_);
+    devices_problem_.clear();
+    return {};
+}
+
+void DaemonServiceImpl::GoOn() {
+    std::lock_guard<std::mutex> lock(account_mutex_);
+    const auto before = memory_.Get();
+    if (before.devices.empty()) return;
+    std::vector<DeviceAllocation> in_service;
+    const auto problem = Lend(before.devices, in_service);
+    if (!before.takes_part || !node_client_) return;
+    if (problem.empty()) {
+        node_client_->OfferDevices(in_service);
+        return;
+    }
+    spdlog::error("This node cannot lend what it lent before: {}", problem);
+    std::lock_guard<std::mutex> guard(problem_mutex_);
+    devices_problem_ = problem;
+}
+
 grpc::Status DaemonServiceImpl::SetAllocations(
     grpc::ServerContext* /*context*/,
     const SetAllocationsRequest* request,
@@ -524,88 +607,46 @@ grpc::Status DaemonServiceImpl::SetAllocations(
                  request->allocations_size(), request->connect_to_central());
 
     std::lock_guard<std::mutex> lock(account_mutex_);
-    const bool connect = request->connect_to_central();
-    response->set_connected_to_central(node_client_ && node_client_->IsRegistered());
-    if (node_client_ && node_client_->IsRegistered()) response->set_node_id(node_client_->GetNodeId());
-
+    const auto answer = [&] {
+        if (!node_client_ || !node_client_->IsRegistered()) return;
+        response->set_connected_to_central(node_client_->Link().state == core::ServerLink::State::Connected);
+        response->set_node_id(node_client_->GetNodeId());
+    };
     const auto refuse = [&](const std::string& reason) {
         spdlog::warn("SetAllocations refused: {}", reason);
         response->set_success(false);
         response->set_error_message(reason);
+        answer();
         return grpc::Status::OK;
     };
+    const bool connect = request->connect_to_central();
     if (connect && !node_client_) return refuse("NodeClient not initialized");
 
-    // The sign-in the owner has now, also for a node that is registered: its
-    // old one may have run out.
+    // The sign-in the owner has now, also for a node that takes part: its old
+    // one may have run out.
     if (connect && !request->jwt_token().empty() && !node_client_->SignIn(request->jwt_token())) {
         return refuse("This node is registered to another account. Sign in with that account.");
     }
+    if (connect && !node_client_->HasAuthToken()) return refuse("Sign in before you lend this machine.");
 
-    // What the owner lends, as the paths jobs train on. It counts from here on,
-    // whether the central server can be reached or not.
-    std::vector<core::OfferedDevice> offered;
+    // It counts from here on, whether the central server can be reached or not
+    std::vector<core::ChosenDevice> chosen;
     for (const auto& alloc : request->allocations()) {
-        offered.push_back({alloc.device_type() == daemon::DEVICE_TYPE_GPU, alloc.device_name(), alloc.is_enabled(),
-                           alloc.vram_total_mb(), alloc.vram_allocated_mb()});
+        chosen.push_back({alloc.device_type() == daemon::DEVICE_TYPE_GPU, alloc.device_id(), alloc.device_name(),
+                          alloc.is_enabled(), alloc.vram_total_mb(), alloc.vram_allocated_mb(), alloc.cores_allocated(),
+                          static_cast<int>(alloc.priority())});
     }
-    const auto choice = core::ResolveLentDevices(offered, core::PathsForJobs(cyxwiz::DetectMachineCapability()));
-    if (!choice.refusal.empty()) return refuse(choice.refusal);
-    core::SetLentPaths(choice.paths);
-    if (const auto route = NodeJobRoute()) {
-        spdlog::info("Lent devices changed: jobs train on {}:{}, {} MB lent",
-                     cyxwiz::ExecutionDeviceSelectionBackendName(route->type), route->device_id,
-                     core::LentDeviceBytes(route->type, route->device_id) / (1024 * 1024));
-    }
-    if (!connect) {
-        response->set_success(true);
-        return grpc::Status::OK;
-    }
+    std::vector<DeviceAllocation> in_service;
+    if (const auto refusal = Lend(chosen, in_service); !refusal.empty()) return refuse(refusal);
+    memory_.Change([&](core::NodeMemory& memory) { memory.devices = std::move(chosen); });
 
-    const bool was_registered = node_client_->IsRegistered();
-    if (!was_registered && request->jwt_token().empty()) return refuse("JWT token required for Central Server connection");
-
-    // What the central server hears of them: it sends jobs by the device's type
-    constexpr std::uint64_t kMegabyte = 1024 * 1024;
-    std::vector<cyxwiz::servernode::DeviceAllocation> devices;
-    for (int i = 0; i < request->allocations_size(); ++i) {
-        const auto& alloc = request->allocations(i);
-        const auto& path = choice.best[static_cast<size_t>(i)];
-        if (!path) continue;
-        const auto bytes = path->gpu ? core::NodeDeviceBytes(path->type, path->device_id) : 0;
-        const bool known = bytes > 0;
-        cyxwiz::servernode::DeviceAllocation device{};
-        device.device_type = path->gpu ? core::AllocationTypeOf(path->type) : core::kAllocCpu;
-        device.device_id = path->device_id;
-        device.device_name = alloc.device_name();
-        device.is_enabled = true;
-        device.vram_total_mb = known ? bytes / kMegabyte : alloc.vram_total_mb();
-        device.vram_allocated_mb =
-            known ? core::LentDeviceBytes(path->type, path->device_id) / kMegabyte : alloc.vram_allocated_mb();
-        device.cores_allocated = alloc.cores_allocated();
-        device.memory_total = device.vram_total_mb * kMegabyte;
-        devices.push_back(device);
-    }
-
-    // A registered node registers again: the central server replaces its devices
-    std::string refusal;
-    if (!node_client_->RegisterWithAllocations(devices, &refusal)) {
-        response->set_connected_to_central(node_client_->IsRegistered());
+    if (connect || (node_client_ && node_client_->TakesPart())) {
+        std::string refusal;
+        node_client_->TakePart(in_service, &refusal);
         if (!refusal.empty()) return refuse("The central server refused this node: " + refusal);
-        return refuse(was_registered
-                          ? "The change counts on this node, but the central server was not reached and still shows the "
-                            "devices of before. Press Apply again."
-                          : "Failed to connect to Central Server. Check if server is running.");
     }
-    node_client_->StartHeartbeat(10);
     response->set_success(true);
-    response->set_connected_to_central(true);
-    response->set_node_id(node_client_->GetNodeId());
-
-    // Persist the Central Server node_id for future restarts
-    if (g_save_node_id_callback) {
-        g_save_node_id_callback(node_client_->GetNodeId(), node_id_);
-    }
+    answer();
     return grpc::Status::OK;
 }
 
@@ -621,11 +662,8 @@ grpc::Status DaemonServiceImpl::DisconnectFromCentral(
         return grpc::Status::OK;
     }
 
-    // Disconnect from Central Server (stops heartbeat and clears registration)
     std::lock_guard<std::mutex> lock(account_mutex_);
     node_client_->Disconnect();
-
-    spdlog::info("Disconnected from Central Server");
     response->set_success(true);
     return grpc::Status::OK;
 }
