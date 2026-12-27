@@ -54,7 +54,7 @@ ServiceAnswer Call(const char* method, const std::string& api_base_url, const st
             }
             return answer;
         }
-        if (json.is_object()) answer.error = json.value("error", json.value("message", ""));
+        if (json.is_object()) answer.error = json.value("error", "");
         answer.in_its_words = !answer.error.empty();
         if (!answer.in_its_words) answer.error = "HTTP " + std::to_string(res->status);
     } catch (const std::exception& e) {

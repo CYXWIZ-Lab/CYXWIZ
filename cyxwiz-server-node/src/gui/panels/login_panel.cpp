@@ -118,6 +118,7 @@ void LoginPanel::PollSignIn() {
         ClearMessage();
         spdlog::info("Login successful: {}", result.user_info.email);
         progress_visible_ = true;
+        progress_since_ = Clock::now();
         progress_hide_at_ = {};
         return;
     }
@@ -244,6 +245,7 @@ core::ProgressInputs LoginPanel::CurrentProgressInputs() const {
     in.node_answers = hand_over_.valid() || !node_status_.title.empty();
     in.machine_known = machine_known_;
     in.problem = node_refusal_.empty() ? machine_problem_ : node_refusal_;
+    in.waited_seconds = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - progress_since_).count());
     return in;
 }
 
@@ -638,6 +640,7 @@ void LoginPanel::RenderProgressCard() {
     } else if (!card.footnote.empty()) {
         ImGui::Spacing();
         CenteredText(card.footnote.c_str(), &muted);
+        if (!card.continue_label.empty() && ui::SecondaryButton(card.continue_label.c_str(), -1.0f)) progress_visible_ = false;
     }
 }
 

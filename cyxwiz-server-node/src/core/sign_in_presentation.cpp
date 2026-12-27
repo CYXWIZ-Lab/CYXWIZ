@@ -240,6 +240,7 @@ OfflineConfirm BuildOfflineConfirm() {
 }
 
 ProgressCard BuildProgressCard(const ProgressInputs& in) {
+    constexpr const char* kContinue = "Continue to the dashboard";
     ProgressCard card;
     const std::string who = !in.user_name.empty() ? in.user_name : (!in.user_email.empty() ? in.user_email : "back");
     card.title = "Welcome, " + who;
@@ -276,9 +277,13 @@ ProgressCard BuildProgressCard(const ProgressInputs& in) {
         card.failed = true;
         card.failure_title = in.node_answers ? "Couldn't register this machine" : "The server node doesn't answer";
         card.failure_detail = in.node_answers ? in.problem : "It lists this machine with your account once it runs.";
-        card.continue_label = "Continue to the dashboard";
+        card.continue_label = kContinue;
         card.failure_note = "You stay signed in; the node tries again by itself while it runs.";
         card.footnote.clear();
+    } else if (registering.state == StepState::Running && in.waited_seconds >= 10) {
+        // Also a node of an older version, which never says that it is done
+        card.continue_label = kContinue;
+        card.footnote = "This takes longer than usual. It goes on by itself in the background.";
     }
     return card;
 }

@@ -460,12 +460,13 @@ void NodeClient::RememberIn(core::NodeMemoryFile& memory) {
     memory_ = &memory;
 }
 
-void NodeClient::Keep() {
+void NodeClient::Keep(bool new_sign_in) {
     if (!memory_) return;
     // Read inside, so that of two threads the last to write has the latest
-    memory_->Change([this](core::NodeMemory& memory) {
+    memory_->Change([this, new_sign_in](core::NodeMemory& memory) {
         if (is_registered_) memory.node_id = GetNodeId();
         memory.sign_in = CurrentToken();
+        if (new_sign_in && memory.machine_account == cyxwiz::JwtSubject(memory.sign_in)) memory.machine_key.clear();
         if (!NeedsSignIn()) memory.signed_out.clear();
     });
 }
@@ -516,7 +517,7 @@ void NodeClient::OfferDevices(const std::vector<DeviceAllocation>& allocations) 
 
 bool NodeClient::TakePart(const std::vector<DeviceAllocation>& allocations, std::string* refusal) {
     bool registered = false;
-    const bool signed_in = RefreshAuthTokenIfDue();
+    const bool signed_in = cyxwiz::JwtExpiry(CurrentToken()) > static_cast<long long>(std::time(nullptr));
     {
         std::lock_guard<std::mutex> round(round_mutex_);
         devices_ = allocations;
@@ -782,7 +783,7 @@ bool NodeClient::SignIn(const std::string& token) {
     const std::string account = current.empty() && memory_ ? memory_->Get().machine_account : cyxwiz::JwtSubject(current);
     if (cyxwiz::JwtSubject(token) == account) {
         // The app keeps its own copy; the one this node renewed may last longer.
-        if (!NeedsSignIn() && (token == current || cyxwiz::JwtExpiry(token) < cyxwiz::JwtExpiry(current))) return true;
+        if (!NeedsSignIn() && cyxwiz::JwtExpiry(token) <= cyxwiz::JwtExpiry(current)) return true;
     } else {
         if (takes_part_) {
             if (!NeedsSignIn() && Link().state != core::ServerLink::State::Refused) {
@@ -793,15 +794,23 @@ bool NodeClient::SignIn(const std::string& token) {
         }
         Disconnect();  // also when only the file says that it took part
     }
-    SetAuthToken(token);
-    if (memory_) {
-        // The machine's key can be from before a change of the password: it gets a new one
-        memory_->Change([&](core::NodeMemory& memory) {
-            if (memory.machine_account == cyxwiz::JwtSubject(token)) memory.machine_key.clear();
-        });
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        TakeToken(token);
     }
+    Keep(true);
+    BeatNow();
     spdlog::info("Signed in{}", takes_part_ ? "; the node goes online" : "");
     return true;
+}
+
+void NodeClient::SignInRenewed(const std::string& token, const std::string& renewed) {
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        if (auth_token_ != token) return;
+        TakeToken(renewed);
+    }
+    Keep();
 }
 
 void NodeClient::SignInEnded(const std::string& token, const std::string& reason) {
@@ -864,12 +873,7 @@ bool NodeClient::RefreshAuthTokenIfDue() {
 
     const auto answer = by_key ? auth::RenewByKey(auth_api_url_, known.machine_key) : auth::RenewByToken(auth_api_url_, token);
     if (answer.Done()) {
-        {
-            std::lock_guard<std::mutex> lock(token_mutex_);
-            if (auth_token_ != token) return true;  // the owner signed in meanwhile
-            TakeToken(answer.token);
-        }
-        Keep();
+        SignInRenewed(token, answer.token);
         spdlog::info("Sign-in renewed{}", left > 0 ? " (" + std::to_string(left / 60) + " min were left)" : "; it had run out");
         return true;
     }
@@ -1198,13 +1202,14 @@ bool NodeClient::ReportReservationEndFromNode(
             if (!TakesNewJobs()) BeatNow();  // the server offers it again now, and must not
             return true;
         } else {
-            spdlog::error("Reservation end reporting failed: {}",
-                         response.has_error() ? response.error().message() : "Unknown error");
+            // As a rule it was extended, and its Engine was away with the news
+            spdlog::warn("The central server did not end the reservation: {}. It ends there when its time is over.",
+                         response.has_error() ? response.error().message() : "no reason given");
             return false;
         }
     } else {
-        spdlog::error("gRPC error during reservation end reporting: {} (code: {})",
-                     grpc_status.error_message(), static_cast<int>(grpc_status.error_code()));
+        spdlog::warn("The central server did not hear of the end ({}). It ends the reservation itself when its time is over.",
+                     grpc_status.error_message());
         return false;
     }
 }

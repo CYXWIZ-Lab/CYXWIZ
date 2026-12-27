@@ -52,6 +52,7 @@ private:
     // Sorts out why the service said no to this machine
     bool Failed(const auth::ServiceAnswer& answer, const core::NodeMemory& memory);
     void NoteAnswer(const auth::ServiceAnswer& answer);
+    void NoteProblem(const auth::ServiceAnswer& answer);  // for the owner
 
     // Its name, what it has, and what it lends while it takes part
     nlohmann::json Describe(const core::NodeMemory& memory) const;
@@ -68,7 +69,8 @@ private:
     Clock::time_point next_beat_{};
     Clock::time_point next_try_{};  // after a failure, unless there is news
     core::NodeMemory failed_with_;
-    std::string refused_id_;  // the central server's id for this machine, which another account has
+    std::string refused_id_;  // the central server's id for this machine, which another one has
+    Clock::time_point ask_again_{};  // for it: the other one may be gone by then
     bool answers_ = true;     // the service, to the last call
     core::SaidOnce said_;
 

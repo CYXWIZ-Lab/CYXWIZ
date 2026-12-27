@@ -134,17 +134,7 @@ bool MachineAccount::Register(core::NodeMemory& memory) {
     const auto machine = Describe(memory);
     const auto answer = auth::RegisterMachine(node_.AuthApiUrl(), memory.sign_in, memory.machine_id, machine);
     NoteAnswer(answer);
-    std::string problem;
-    if (answer.http_status == 0) {
-        problem = "The CyxWiz service couldn't be reached.";
-    } else if (!answer.Done()) {
-        problem = "The CyxWiz service didn't accept it: " + answer.error;
-        if (problem.back() != '.') problem += '.';
-    }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        problem_ = problem;
-    }
+    NoteProblem(answer);
     if (!answer.Done()) return false;
 
     // Also when the owner signed out meanwhile: the next round then removes it again
@@ -156,6 +146,11 @@ bool MachineAccount::Register(core::NodeMemory& memory) {
     sent_ = machine;
     next_beat_ = {};
     refused_id_.clear();
+    // From here on a sign-in that ends with this machine: the owner's own would
+    // still count for whoever has this file after the machine was removed
+    if (const auto own = auth::RenewByKey(node_.AuthApiUrl(), answer.machine_key); own.Done()) {
+        node_.SignInRenewed(memory.sign_in, own.token);
+    }
     spdlog::info("This machine is on your account's Devices page now, as {}", name_);
     return true;
 }
@@ -167,7 +162,10 @@ bool MachineAccount::Leave(const core::NodeMemory& memory) {
     if (answer.Done()) answer = auth::RemoveMachine(node_.AuthApiUrl(), answer.token, answer.machine_id);
     NoteAnswer(answer);
     // Refused, or not found: it is not listed, or this key can change nothing about it
-    if (!answer.Done() && !answer.Refused() && !(answer.in_its_words && answer.http_status == 404)) return false;
+    if (!answer.Done() && !answer.Refused() && !(answer.in_its_words && answer.http_status == 404)) {
+        if (!memory.sign_in.empty()) NoteProblem(answer);  // the next account waits for it
+        return false;
+    }
     memory_.Change([&](core::NodeMemory& now) {
         if (now.machine_key != memory.machine_key) return;
         now.machine_id.clear();
@@ -183,7 +181,8 @@ bool MachineAccount::KeepUpToDate(core::NodeMemory& memory) {
     const auto& service = node_.AuthApiUrl();
 
     // Under the central server's id, so that both name the machine alike
-    if (!memory.node_id.empty() && memory.node_id != memory.machine_id && memory.node_id != refused_id_) {
+    if (!memory.node_id.empty() && memory.node_id != memory.machine_id &&
+        (memory.node_id != refused_id_ || Clock::now() >= ask_again_)) {
         const auto answer = auth::RenameMachine(service, memory.machine_id, memory.machine_key, memory.node_id);
         if (answer.Done()) {
             memory_.Change([&](core::NodeMemory& now) {
@@ -191,9 +190,12 @@ bool MachineAccount::KeepUpToDate(core::NodeMemory& memory) {
             });
             memory.machine_id = memory.node_id;
         } else if (answer.http_status == 409 || answer.http_status == 400) {
+            if (refused_id_ != memory.node_id) {
+                spdlog::warn("Your account lists this machine as {}, not as {}: {}", memory.machine_id, memory.node_id,
+                             answer.error);
+            }
             refused_id_ = memory.node_id;
-            spdlog::warn("Your account lists this machine as {}, not as {}: {}", memory.machine_id, memory.node_id,
-                         answer.error);
+            ask_again_ = Clock::now() + 10 * interval_;
         } else {
             return Failed(answer, memory);
         }
@@ -248,6 +250,18 @@ void MachineAccount::NoteAnswer(const auth::ServiceAnswer& answer) {
         spdlog::warn("The accounts service at {} {}: {}. The node tries again by itself.", node_.AuthApiUrl(),
                      answers_ ? "said no" : "does not answer", answer.error);
     }
+}
+
+void MachineAccount::NoteProblem(const auth::ServiceAnswer& answer) {
+    std::string problem;
+    if (answer.http_status == 0) {
+        problem = "The CyxWiz service couldn't be reached.";
+    } else if (!answer.Done()) {
+        problem = "The CyxWiz service didn't accept it: " + answer.error;
+        if (problem.back() != '.') problem += '.';
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    problem_ = problem;
 }
 
 nlohmann::json MachineAccount::Describe(const core::NodeMemory& memory) const {

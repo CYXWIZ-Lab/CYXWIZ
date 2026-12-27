@@ -263,6 +263,18 @@ TEST_CASE("after sign-in progress card", "[sign-in]") {
         CHECK(card.footnote == "This card shows for a few seconds, then the dashboard opens.");
         CHECK_FALSE(card.failed);
     }
+    SECTION("registering takes long") {
+        in.waited_seconds = 9;
+        CHECK(BuildProgressCard(in).continue_label.empty());
+        in.waited_seconds = 10;
+        const auto card = BuildProgressCard(in);
+        CHECK(card.continue_label == "Continue to the dashboard");
+        CHECK(card.footnote == "This takes longer than usual. It goes on by itself in the background.");
+        CHECK(card.steps[1].state == StepState::Running);
+        CHECK_FALSE(card.failed);
+        in.machine_known = true;
+        CHECK(BuildProgressCard(in).continue_label.empty());
+    }
     SECTION("registered") {
         in.machine_known = true;
         const auto card = BuildProgressCard(in);

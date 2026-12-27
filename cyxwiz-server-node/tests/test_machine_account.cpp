@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -72,6 +73,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return machines_;
     }
+    // Such a sign-in ends with the machine; the owner's own does not
+    bool GaveForKey(const std::string& token) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return given_for_key_.contains(token);
+    }
     // Its owner removes it on the website
     void Remove(const std::string& id) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -113,7 +119,11 @@ private:
             ++calls;
             if (!walled) return httplib::Server::HandlerResponse::Unhandled;
             response.status = 403;
-            response.set_content("<html>Checking your browser</html>", "text/html");
+            if (calls % 2) {
+                response.set_content("<html>Checking your browser</html>", "text/html");
+            } else {
+                response.set_content(R"({"message": "Forbidden"})", "application/json");  // as gateways say it
+            }
             return httplib::Server::HandlerResponse::Handled;
         });
         server_->Post("/api/machines/register", [this](const httplib::Request& request, httplib::Response& response) {
@@ -136,7 +146,8 @@ private:
                 if (machine.key != body.at("api_key").get<std::string>()) continue;
                 if (suspended) return Refuse(response, 403, "This account is suspended");
                 ++renewed_by_key;
-                return Say(response, {{"token", Token(machine.owner)}, {"machine_id", id}});
+                const auto token = *given_for_key_.insert(Token(machine.owner)).first;
+                return Say(response, {{"token", token}, {"machine_id", id}});
             }
             Refuse(response, 401, "This machine was removed from its account");
         });
@@ -193,6 +204,7 @@ private:
 
     mutable std::mutex mutex_;
     std::map<std::string, Machine> machines_;
+    std::set<std::string> given_for_key_;
     std::unique_ptr<httplib::Server> server_;
     std::thread serves_;
     int port_ = 0;
@@ -299,12 +311,12 @@ TEST_CASE("After weeks off the machine's key brings the node back", "[machine_ac
         memory.Load(net.central.Address());
         memory.Change([](core::NodeMemory& now) { now.sign_in = Token("ada", hours(-500), hours(524)); });
     }
-    const int accepted = net.central.service.accepted;
+    const int accepted = net.central.service.accepted, renewed = net.accounts.renewed_by_key;
     Node node(net.central, net.accounts, file.path);
     node.Start();
     CHECK(Within(seconds(10), [&] { return net.central.service.accepted > accepted; }));
     CHECK(node.client.Link().state == Link::Connected);
-    CHECK(net.accounts.renewed_by_key == 1);
+    CHECK(net.accounts.renewed_by_key == renewed + 1);
     CHECK(net.accounts.renewed_by_token == 0);
     CHECK(net.accounts.registered == 1);
     CHECK(net.central.service.refused == 0);  // it never showed the old one
@@ -410,6 +422,7 @@ TEST_CASE("An accounts service that does not answer ends no sign-in", "[machine_
     }
     SECTION("one that ran out") {
         net.accounts.Close();
+        const int renewed = net.accounts.renewed_by_key;
         node.client.SetAuthToken(Token("ada", hours(-1), hours(25)));
         REQUIRE(Within(seconds(15), [&] { return node.client.Link().state == Link::NoSignInService; }));
         CHECK_FALSE(node.client.NeedsSignIn());
@@ -422,7 +435,7 @@ TEST_CASE("An accounts service that does not answer ends no sign-in", "[machine_
         net.accounts.Open();
         CHECK(Within(seconds(15), [&] { return net.central.service.accepted > accepted; }));
         CHECK(node.client.Link().state == Link::Connected);
-        CHECK(net.accounts.renewed_by_key == 1);
+        CHECK(net.accounts.renewed_by_key == renewed + 1);
     }
     CHECK_FALSE(node.memory.Get().machine_key.empty());
     CHECK(node.memory.Get().signed_out.empty());
@@ -545,7 +558,11 @@ TEST_CASE("Another account gets a key of its own", "[machine_account]") {
     REQUIRE(Within(seconds(10), [&] { return node.account.Known(); }));
     const auto first = node.memory.Get().machine_key;
 
+    // The first account has to let it go before the next one can have it
+    net.accounts.Close();
     REQUIRE(node.client.SignIn(Token("bob")));
+    CHECK(Within(seconds(10), [&] { return node.account.Problem() == "The CyxWiz service couldn't be reached."; }));
+    net.accounts.Open();
     REQUIRE(Within(seconds(10), [&] { return node.account.Known(); }));
     CHECK(node.memory.Get().machine_account == "bob");
     CHECK(node.memory.Get().machine_key != first);
@@ -609,6 +626,27 @@ TEST_CASE("An id that another account has does not stop the machine", "[machine_
     }));
     CHECK_FALSE(node.client.NeedsSignIn());
     CHECK(net.accounts.Machines().at("node-1").owner == "bob");
+    CHECK(node.memory.Get().machine_id != "node-1");
+
+    net.accounts.Remove("node-1");  // it is free now, and asked for again some time later
+    CHECK(Within(seconds(10), [&] { return node.memory.Get().machine_id == "node-1"; }));
+    CHECK(net.accounts.Machines().size() == 1);
+}
+
+TEST_CASE("The node keeps a sign-in that ends with the machine, not its owner's", "[machine_account]") {
+    Servers net;
+    Node node(net.central, net.accounts);
+    const auto owners = Token("ada");
+    REQUIRE(node.client.SignIn(owners));
+    CHECK(node.memory.Get().sign_in == owners);
+    node.Start();
+    REQUIRE(Within(seconds(10), [&] { return net.accounts.GaveForKey(node.memory.Get().sign_in); }));
+
+    // The window brings the owner's again when they press Apply
+    REQUIRE(node.client.SignIn(owners));
+    std::this_thread::sleep_for(milliseconds(500));
+    CHECK(net.accounts.GaveForKey(node.memory.Get().sign_in));
+    CHECK(net.accounts.registered == 1);
 }
 
 TEST_CASE("Without an answer the owner hears why the machine is not listed", "[machine_account]") {

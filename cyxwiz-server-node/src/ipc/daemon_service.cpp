@@ -747,6 +747,8 @@ grpc::Status DaemonServiceImpl::SetAllocations(
     const SetAllocationsRequest* request,
     SetAllocationsResponse* response) {
 
+    // Before the lock: an accounts service that hangs must not hold up a pause or a sign-out
+    if (node_client_ && node_client_->HasAuthToken()) node_client_->RefreshAuthTokenIfDue();
     std::lock_guard<std::mutex> lock(account_mutex_);
     const auto answer = [&] {
         if (!node_client_ || !node_client_->IsRegistered()) return;

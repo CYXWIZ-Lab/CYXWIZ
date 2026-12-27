@@ -84,6 +84,7 @@ private:
 
     // After sign-in
     bool progress_visible_ = false;
+    Clock::time_point progress_since_{};
     Clock::time_point progress_hide_at_{};  // set once the account lists the machine
     bool open_allocation_request_ = false;
     static constexpr int kProgressCardSeconds = 4;

@@ -143,6 +143,7 @@ struct ProgressInputs {
     bool node_answers = false;
     bool machine_known = false;
     std::string problem;              // why the machine is not on the list yet
+    int waited_seconds = 0;           // since the sign-in
 };
 
 struct ProgressCard {
@@ -153,7 +154,7 @@ struct ProgressCard {
     bool failed = false;
     std::string failure_title;
     std::string failure_detail;
-    std::string continue_label;
+    std::string continue_label;       // empty: no button
     std::string failure_note;
 };
 

@@ -105,9 +105,12 @@ signed in. The node keeps its entry right by itself, also without the GUI:
 
 **Remove Machine**, in the entry's menu, takes the machine off your account and
 signs its node out: within a minute when it runs, else when it starts. The node
-leaves the network, and says "This machine was removed from its account". Use
-it for a machine you gave away or lost. To use the machine again, sign in on
-it: it goes online with what it lent before.
+leaves the network, and says "This machine was removed from its account". To use
+the machine again, sign in on it: it goes online with what it lent before.
+
+If somebody else has the machine now, because you gave it away, lost it or it was
+stolen, change your password too. Removing it ends the node's sign-in, but the
+GUI on it has one of its own.
 
 ## How long a sign-in lasts
 
@@ -140,10 +143,10 @@ again. The node goes on meanwhile.
 A node that works for one account stays with it when somebody else signs in
 to the GUI. A node that waits for a sign-in, or that the central server
 refused, leaves its old account when another one signs in, and is not lent
-until that person presses **Apply**. The central server keeps the machine with
-the account that registered it first: **Apply** under another account ends with
-"This node is registered to another account". Sign in with the first account
-and press **Apply** to bring the node back.
+until that person presses **Apply**. While the node works for the first account,
+**Apply** under another one ends with "This node is registered to another
+account": sign out with the first one, then sign in with the other. For the
+central server the machine is then a new node, of the new account.
 
 ## Sign out
 
@@ -163,11 +166,13 @@ it finish first, if you can.
 ## Where it is kept
 
 - The GUI's session (sign-in, remembered email):
-  `%APPDATA%\CyxWiz\server-node\auth.json` on Windows.
+  `%APPDATA%\CyxWiz\server-node\auth.json` on Windows. This is a sign-in to your
+  account like any other: only a new password ends one that somebody copied.
 - The node's own sign-in and the machine's key: `node.json` in the same folder.
   See [Where else the node keeps things](settings.md#where-else-the-node-keeps-things).
-  Only you can read the file; who has it can act as your node. Removing the
-  machine on the website makes the key useless.
+  Only you can read the file; who has it can act for your account as this
+  machine. Removing the machine on the website ends both. The central server and
+  CyxCloud can still take the last sign-in for up to 24 hours, until it runs out.
 - The sign-in service address: `network.cyxwiz_server`, else
   `network.auth_api_url`, in the node config. See
   [Server node settings](settings.md).

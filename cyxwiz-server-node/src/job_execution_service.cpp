@@ -1888,11 +1888,7 @@ void JobExecutionServiceImpl::ReportReservationEnd(const std::string& reservatio
         if (reported) {
             spdlog::info("[CENTRAL SERVER] SUCCESS - Node {} is now FREE on Central Server", CurrentNodeId());
             spdlog::info("  Node can now accept new reservations from Engines");
-        } else {
-            spdlog::error("[CENTRAL SERVER] FAILED to report reservation end!");
-            spdlog::error("  Node may still be marked as BUSY on Central Server");
-            spdlog::error("  This is a critical error - manual intervention may be needed");
-        }
+        }  // else it said why not
     } else {
         spdlog::error("[CENTRAL SERVER] NodeClient not set!");
         spdlog::error("  Cannot notify Central Server that reservation ended");

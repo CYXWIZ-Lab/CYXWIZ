@@ -69,7 +69,8 @@ public:
     // lost it.
     void OfferDevices(const std::vector<DeviceAllocation>& allocations);
     // OfferDevices, and registers now, for an owner who waits for the answer.
-    // refusal: the server's own words when it answered and said no; else unchanged
+    // refusal: the server's own words when it answered and said no; else unchanged.
+    // Renew the sign-in first: here it is only looked at, as callers hold locks.
     bool TakePart(const std::vector<DeviceAllocation>& allocations, std::string* refusal = nullptr);
     // The owner lends: also while the server is away or refuses the node
     bool TakesPart() const { return takes_part_; }
@@ -128,6 +129,8 @@ public:
     // the new owner offers it anew.
     // False: the node kept the account it has.
     bool SignIn(const std::string& token);
+    // `token` was exchanged for `renewed`; not when the owner signed in meanwhile
+    void SignInRenewed(const std::string& token, const std::string& renewed);
     // The accounts service ended the sign-in `token`: the machine was removed
     // from the account, or the account is no longer good. The node signs out,
     // and keeps the service's words for its owner. The wish to take part stays:
@@ -215,7 +218,9 @@ private:
     bool Report();  // registers when that is due, then a heartbeat
     void SayGoodbye();
     // In the memory file; with no lock held:
-    void Keep();                 // id and sign-in
+    // Id and sign-in. new_sign_in: the machine's key can be from before a change
+    // of the password, so it gets a new one
+    void Keep(bool new_sign_in = false);
     void Wish(bool takes_part);  // what the owner said, and only then: a node that cannot lend now still has the wish
     void TakeToken(const std::string& token);  // with token_mutex_ held
     void AddAuthMetadata(grpc::ClientContext& context);
