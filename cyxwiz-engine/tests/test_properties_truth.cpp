@@ -181,6 +181,14 @@ int main() {
         // A rule is about one node type.
         Check(cyxwiz::ParameterShownFor(gui::NodeType::DecisionTreeClassifier, "event_column", {}),
               "a parameter no rule names is shown");
+        // The words for a node type's texts, where no node says which it is.
+        Check(cyxwiz::ParameterShownWhen(boosting.type, "event_column") == "Objective is time to event" &&
+                  cyxwiz::ParameterShownWhen(boosting.type, "min_child_weight") == "Objective is time to event",
+              "the hover text of the node says when Event column shows");
+        Check(cyxwiz::ParameterShownWhen(boosting.type, "target_col").empty() &&
+                  cyxwiz::ParameterShownWhen(boosting.type, "l2").empty() &&
+                  cyxwiz::ParameterShownWhen(gui::NodeType::DecisionTreeClassifier, "event_column").empty(),
+              "a field that is always there, under one label or two, has no such words");
         // Each rule names parameters its node has, and values the controller offers.
         auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
         registry.Initialize();
