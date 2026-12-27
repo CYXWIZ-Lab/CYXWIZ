@@ -563,20 +563,20 @@ void CheckExport() {
         Become(m.g, m.adam, type, parameters);
         return m;
     };
-    const std::string own_group = "    no_decay = [*model.layer6.parameters()]\n";
+    const std::string own_group = "    no_decay = [*model.layer5.parameters()]\n";
     for (const bool sigmoid : {false, true}) {
         const std::string form = sigmoid ? "sigmoid" : "softmax";
         const std::string code =
             written(MatchingPairsGraph({{"form", form}, {"start_scale", "10"}, {"start_bias", "-8.5"}}).g);
         holds(code, "class PairedEmbeddings(nn.Module):");
         holds(code, "class MatchingPairsLoss(nn.Module):");
-        holds(code, std::string("self.layer6 = PairedEmbeddings(start_scale=10") + (sigmoid ? ", start_bias=-8.5)" : ")"));
+        holds(code, std::string("self.layer5 = PairedEmbeddings(start_scale=10") + (sigmoid ? ", start_bias=-8.5)" : ")"));
         holds(code, "    criterion = MatchingPairsLoss(form='" + form + "')\n");
         // The text is the encoder's and the loss's: unpacked once.
         holds(code, "for batch_idx, (text, audio, audio_lengths) in enumerate(train_loader):");
         holds(code, "loss = criterion(output, text)\n");
         holds(code, "    #         optimizer.step()\n    #         with torch.no_grad():\n"
-                    "    #             model.layer6.log_scale.clamp_(max=math.log(100))");
+                    "    #             model.layer5.log_scale.clamp_(max=math.log(100))");
         // Adam has no weight decay, so nothing to keep out of it.
         holds(code, "optim.Adam(model.parameters()");
         holds(code, "no_decay", false);
@@ -601,7 +601,7 @@ void CheckExport() {
     penalised.g.Link(penalised.g.loss, penalty);
     holds(written(penalised.g),
           "loss = loss + 0.02 * sum(p.pow(2).sum() for name, p in model.named_parameters() if not "
-          "name.startswith('layer6.'))");
+          "name.startswith('layer5.'))");
 
     // A script that only raises the reason.
     const auto refuses = [&](const Graph& g, cyxwiz::CodeFramework framework, const std::string& reason) {

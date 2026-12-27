@@ -827,7 +827,7 @@ loop holds the scale at 100 after every step:
 #     loss.backward()
 #     optimizer.step()
 #     with torch.no_grad():
-#         model.layer6.log_scale.clamp_(max=math.log(100))
+#         model.layer5.log_scale.clamp_(max=math.log(100))
 ```
 
 TensorFlow, Keras and PyCyxWiz refuse both nodes by name.
