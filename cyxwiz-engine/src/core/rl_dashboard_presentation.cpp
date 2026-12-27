@@ -390,6 +390,11 @@ std::vector<Card> BuildCards(const RunFacts& f) {
     if (last) {
         const double seconds = TrainingSeconds(f.updates);
         time.value = Duration(seconds);
+        if (f.resumed) {  // the updates before the checkpoint it went on from count too
+            time.change = "both parts together";
+            time.change_tone = Tone::Faint;
+            time.tooltip += " This run was resumed: the time before its checkpoint and the time since, together.";
+        }
         const double average = seconds > 0 ? last->steps / seconds : 0.0;
         if (ended) {
             time.line2 = Thousands(average) + " steps/s on average";

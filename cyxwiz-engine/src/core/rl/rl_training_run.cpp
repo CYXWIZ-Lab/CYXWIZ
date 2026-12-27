@@ -219,6 +219,7 @@ RLTrainingRun::Saved RLTrainingRun::SavedSoFar() const {
         }
         out.error = last.error;
         out.saving = !writer_->Free();
+        out.asked = save_now_.load(std::memory_order_relaxed);
     }
     return out;
 }

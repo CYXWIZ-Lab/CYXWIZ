@@ -1065,8 +1065,20 @@ std::string ResumeProblem(const RunCheckpointInfo& checkpoint, const RLTrainingC
 std::vector<RunCheckpointInfo> ListCheckpointedRuns(const fs::path& checkpoints_folder) {
     std::vector<RunCheckpointInfo> out;
     for (const fs::path& folder : Folders(checkpoints_folder)) {
-        auto run = ListRunCheckpoints(folder);
-        if (!run.empty()) out.push_back(std::move(run.front()));
+        // The run's newest checkpoint that can be read; the older ones are
+        // not opened (a run may keep up to a hundred, each with its copies' state)
+        auto found = FindCheckpoints(folder);
+        for (auto f = found.rbegin(); f != found.rend(); ++f) {
+            if (!f->complete) continue;
+            RunCheckpointInfo info;
+            json runtime;
+            std::string error;
+            const auto manifest = LoadCheckpointManifestV2(f->path, error);
+            if (!manifest || !ReadInfo(f->path, *manifest, info, runtime, error)) continue;
+            info.training = core::ExclusiveFile::HeldNow(RunLockFile(folder));
+            out.push_back(std::move(info));
+            break;
+        }
     }
     std::sort(out.begin(), out.end(), [](const RunCheckpointInfo& a, const RunCheckpointInfo& b) {
         return a.saved_utc != b.saved_utc ? a.saved_utc > b.saved_utc : a.run_id > b.run_id;

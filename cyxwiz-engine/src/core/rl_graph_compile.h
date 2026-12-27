@@ -72,6 +72,8 @@ struct RLTrainingConfiguration {
 
 // The learner's seed, whichever learner it is
 uint64_t RLSeed(const RLTrainingConfiguration& config);
+// Its Total steps: the environment steps the run trains for
+int64_t RLTotalSteps(const RLTrainingConfiguration& config);
 
 // How the compiler finds an environment by key, as the Environment node's
 // settings make it (its observation size may follow them). The Engine sets the

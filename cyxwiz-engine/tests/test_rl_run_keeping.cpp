@@ -650,16 +650,20 @@ void CheckWhenItWrites(const fs::path& root) {
         g_script = {};
         Run run;
         auto seen = std::make_shared<std::vector<int64_t>>();
-        g_script.before_step = [&run, seen](int batch, int step) {
+        auto asked = std::make_shared<std::vector<bool>>();
+        g_script.before_step = [&run, seen, asked](int batch, int step) {
             LetItWrite(run, batch, step);
             if (batch != 1 || step % 16 != 1 || step == 1) return;
             if (step == 49) run.SaveNow();  // the fourth rollout: update 4 is the next
             seen->push_back(run.SavedSoFar().steps);
+            asked->push_back(run.SavedSoFar().asked);
         };
         const Run::Storage storage{root / "asked", {}};
         Ends(run, PpoGraph(), storage, Run::State::Finished, "the run with Save now finishes");
         Check(*seen == std::vector<int64_t>{0, 0, 0, 512, 512, 512, 512, 512, 512},
               "without an interval nothing is written while it trains, but what Save now asks for, at the next update");
+        Check(*asked == std::vector<bool>{false, false, true, false, false, false, false, false, false},
+              "the run says that a checkpoint was asked for until the update that writes it");
         const auto checkpoints = ListRunCheckpoints(run.SavedSoFar().run_folder);
         Check(checkpoints.size() == 2 && checkpoints[0].steps == 1280 && checkpoints[1].steps == 512 &&
                   run.SavedSoFar().steps == 1280 && checkpoints[0].ended == "finished",
@@ -1097,6 +1101,8 @@ void CheckBestPolicy(const fs::path& root) {
                 *during = "the run does not say that it compares";
             else if (run.Policies().two)
                 *during = "the run offers its two policies before it has compared them";
+            else if (run.SavedSoFar().asked)
+                *during = "the run says a checkpoint was asked for, and none was";
             else if (g_live.load() != 1)
                 *during = "the lanes it trained on are still there while it compares";
             else if (runs.size() != 1 || runs[0].ended != "finished" || runs[0].training)

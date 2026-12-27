@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 552 | 411 |
+| Engine tests | 553 | 412 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -128,6 +128,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_rl_evaluate_presentation` | What the Evaluate tab says (core/rl_evaluate_presentation), and its report (core/rl/evaluation_report). | yes |
 | `test_rl_graph_compile` | A reinforcement learning graph compiles. | yes |
 | `test_rl_graph_training` | Train on an RL graph, as the Engine's Train does it. | yes |
+| `test_rl_keeping_presentation` | What the screens say about what an RL run keeps of itself (core/rl_keeping_presentation). | yes |
 | `test_rl_playback_presentation` | The Policy Playback panel's words: status, buttons, facts, where the copy is seen, the action in words, the policy's line. | yes |
 | `test_rl_policy_evaluation` | Policy evaluation (core/rl/policy_evaluation.h) on a scripted environment, played by the baselines. | yes |
 | `test_rl_provider_dispatch` | The RL provider calls go through the one provider dispatch. | yes |

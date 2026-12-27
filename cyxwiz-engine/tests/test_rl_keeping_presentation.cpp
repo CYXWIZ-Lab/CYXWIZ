@@ -120,6 +120,7 @@ void CheckKeptLine() {
     Same(line.saved, "Saved 1 minute ago, at update 136.");
     Same(line.best, "Best so far: 4812.0 at update 131.");
     Check(line.resumed.empty() && line.Shown() && line.saved_tone == Tone::Faint, "a new run says nothing of a resume");
+    Same(line.save_now_label, "Save now");
     Check(line.save_now && line.save_now_enabled && Has(line.save_now_tooltip, "at the next update") &&
               Has(line.saved_tooltip, "steps-0000557056"),
           "Save now is offered while it trains, and the line says where the checkpoint is: " + line.saved_tooltip);
@@ -145,7 +146,18 @@ void CheckKeptLine() {
         line = BuildKeptLine(f);
         Check(line.save_now && !line.save_now_enabled, "Save now waits while a checkpoint is written");
         Same(line.save_now_tooltip, "A checkpoint is being written.");
+        Same(line.save_now_label, "Saving...");
         Same(line.saved, "Saved 1 minute ago, at update 136.");
+        // Asked for, and the update that writes it is still to come: the click shows
+        f.saved.saving = false;
+        f.saved.asked = true;
+        line = BuildKeptLine(f);
+        Check(line.save_now && !line.save_now_enabled, "Save now waits for the checkpoint it asked for");
+        Same(line.save_now_tooltip, "A checkpoint is written at the next update.");
+        Same(line.save_now_label, "Saves at the next update");
+        f.by_steps = true;
+        Same(BuildKeptLine(f).save_now_tooltip, "A checkpoint is written at the next report.");
+        Same(BuildKeptLine(f).save_now_label, "Saves at the next report");
     }
     // ---- Before the first checkpoint
     {
@@ -173,7 +185,8 @@ void CheckKeptLine() {
         f.saved = {};
         line = BuildKeptLine(f);
         Same(line.saved, "This run writes no checkpoints: Keep resume checkpoints is 0 on the PPO node.");
-        Check(!line.save_now && line.saved_tooltip.empty() && !line.best.empty(), "it has no Save now, and still a best");
+        Check(!line.save_now && line.save_now_label.empty() && line.saved_tooltip.empty() && !line.best.empty(),
+              "it has no Save now, and still a best");
     }
     // ---- A checkpoint that was not written
     {

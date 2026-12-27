@@ -123,6 +123,7 @@ public:
         std::string saved_utc;
         std::string error;    // why the last one was not written; empty when it was
         bool saving = false;  // one is being written now
+        bool asked = false;   // SaveNow was called: the next update (report) writes one
     };
     Saved SavedSoFar() const;
     // A checkpoint at the next update (report), whatever the interval

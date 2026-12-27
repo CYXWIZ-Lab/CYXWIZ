@@ -165,6 +165,20 @@ uint64_t RLSeed(const RLTrainingConfiguration& c) {
     return c.ppo.seed;
 }
 
+int64_t RLTotalSteps(const RLTrainingConfiguration& c) {
+    switch (c.algorithm) {
+        case RLAlgorithm::SAC:
+            return c.sac.total_timesteps;
+        case RLAlgorithm::TD3:
+            return c.td3.total_timesteps;
+        case RLAlgorithm::DQN:
+            return c.dqn.total_timesteps;
+        case RLAlgorithm::PPO:
+            break;
+    }
+    return c.ppo.total_timesteps;
+}
+
 namespace {
 
 // The minibatch of a gradient step (PPO's minibatch, the off-policy learners' batch)

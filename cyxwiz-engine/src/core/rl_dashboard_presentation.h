@@ -125,6 +125,7 @@ struct RunFacts {
     std::string waiting;  // why it waits for the GPU; empty: it does not
     End end = End::None;
     std::string end_message;  // the run's own words ("Stopped", the failure)
+    bool resumed = false;     // it goes on from a checkpoint: its earlier updates are here too
     bool has_policy = false;  // a trained policy to play or save
     rl_device::RunDevice device;
     std::string compute_path;  // "ArrayFire operations (...)"

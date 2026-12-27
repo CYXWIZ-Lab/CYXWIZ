@@ -173,12 +173,15 @@ KeptLine BuildKeptLine(const RunFacts& f) {
                     At(f, f.best.update, f.best.steps) + ".";
 
     line.save_now = f.training && f.saved.on;
-    line.save_now_enabled = line.save_now && !f.saved.saving;
-    if (line.save_now)
-        line.save_now_tooltip = f.saved.saving ? std::string("A checkpoint is being written.")
-                                               : std::string("Writes a checkpoint at the next ") +
-                                                     (f.by_steps ? "report" : "update") +
-                                                     ", whatever the interval. The training is not held up.";
+    line.save_now_enabled = line.save_now && !f.saved.saving && !f.saved.asked;
+    if (line.save_now) {
+        const std::string next = std::string("the next ") + (f.by_steps ? "report" : "update");
+        line.save_now_label = f.saved.asked ? "Saves at " + next : f.saved.saving ? std::string("Saving...") : std::string("Save now");
+        line.save_now_tooltip = f.saved.asked    ? "A checkpoint is written at " + next + "."
+                                : f.saved.saving ? std::string("A checkpoint is being written.")
+                                                 : "Writes a checkpoint at " + next +
+                                                       ", whatever the interval. The training is not held up.";
+    }
     return line;
 }
 

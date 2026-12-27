@@ -60,6 +60,7 @@ struct KeptLine {
     std::string best;
     bool save_now = false;  // the link is shown: the run trains and writes checkpoints
     bool save_now_enabled = false;
+    std::string save_now_label;  // "Save now"; once asked "Saves at the next update", then "Saving..."
     std::string save_now_tooltip;
     bool Shown() const { return !resumed.empty() || !saved.empty() || !best.empty(); }
 };

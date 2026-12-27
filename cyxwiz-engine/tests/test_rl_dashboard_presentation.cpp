@@ -144,6 +144,16 @@ void CheckTraining() {
         Same(time->value, "2.4 s", "time: the updates' own time");
         Same(time->line2, "1,280 steps/s now, 1,280 on average", "time: speed");
         Same(time->line3, "at most 21.6 s for the other 27,648 steps; less if it reaches 100", "time: what is left");
+        Check(time->change.empty(), "time: a new run has one part");
+    }
+    {  // a run that went on from a checkpoint: its earlier updates count in the time, and the card says so
+        RunFacts resumed = f;
+        resumed.resumed = true;
+        const auto resumed_cards = BuildCards(resumed);
+        const Card* both = FindCard(resumed_cards, "##kpi_time");
+        Check(both && both->change == "both parts together" && both->direction == 0 && both->change_tone == Tone::Faint &&
+                  both->value == "2.4 s" && both->tooltip.find("resumed") != std::string::npos,
+              "time: a resumed run's card holds both parts and says so");
     }
     const Card* updates = FindCard(cards, "##kpi_updates");
     Check(updates != nullptr, "training: updates card");
