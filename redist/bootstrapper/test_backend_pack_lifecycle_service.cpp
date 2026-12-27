@@ -188,7 +188,15 @@ bool SetListing(const std::filesystem::path& folder, ACCESS_MODE mode) {
     LocalFree(descriptor);
     return ok;
 }
-bool DenyListing(const std::filesystem::path& folder) { return SetListing(folder, DENY_ACCESS); }
+bool DenyListing(const std::filesystem::path& folder) {
+    if (!SetListing(folder, DENY_ACCESS)) return false;
+    // An administrator who holds the backup privilege, as in an ssh session, lists it all the same.
+    std::error_code error;
+    const std::filesystem::directory_iterator listed(folder, error);
+    if (error) return true;
+    SetListing(folder, REVOKE_ACCESS);
+    return false;
+}
 void AllowListing(const std::filesystem::path& folder) {
     // REVOKE_ACCESS removes the deny entry for CURRENT_USER.
     SetListing(folder, REVOKE_ACCESS);
