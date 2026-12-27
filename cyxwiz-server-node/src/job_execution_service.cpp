@@ -1054,7 +1054,9 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 // Save the weights now: the executor drops the job's model
                 // right after this callback.
                 const auto run_timing = job_executor_->GetJobRunTiming(current_job_id);
-                if (success || session->should_stop || session->reservation_expired) {
+                // Only what the Engine is offered below
+                if (success ||
+                    (session->should_stop && !session->stopped_by_owner && !session->reservation_expired)) {
                     const auto save_start = std::chrono::steady_clock::now();
                     const std::string path = SavePartialModel(current_job_id);
                     std::lock_guard<std::mutex> lock(error_mutex);
@@ -1157,7 +1159,15 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     }
     // The callbacks use this job's variables above, and the job may still run
     if (job_executor_) job_executor_->ClearJobCallbacks(current_job_id, callbacks_set);
-    if (session->replaced) break;  // the new session reports the job
+    // Weights that no Engine was told of
+    const auto drop_unoffered = [&] {
+        std::lock_guard<std::mutex> lock(error_mutex);
+        if (!saved_weights_path.empty() && saved_weights_path != session->final_weights_path) DeleteModel(saved_weights_path);
+    };
+    if (session->replaced) {  // the new session reports the job
+        drop_unoffered();
+        break;
+    }
     if (!job_runs) {
         using cyxwiz::servernode::core::JobPhase;
         const auto why = WhyStopped(*session);
@@ -1298,6 +1308,8 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             stream->Write(complete_update);
         }
     }
+
+    drop_unoffered();
 
     // ========== POST-TRAINING: WAIT FOR NEXT ACTION ==========
     spdlog::info("[RESERVATION] Job #{} training finished. Waiting for next action...", job_number);
@@ -1660,8 +1672,7 @@ constexpr int64_t kTicketGraceSeconds = 300;
 void JobExecutionServiceImpl::KeepModel(const JobSession& session, const std::string& job_id, const std::string& path) {
     std::lock_guard<std::mutex> lock(completed_models_mutex_);
     auto& model = completed_models_[job_id];
-    std::error_code ec;
-    if (!model.path.empty() && model.path != path) fs::remove(model.path, ec);  // the same job, sent again
+    if (!model.path.empty() && model.path != path) DeleteModel(model.path);  // the same job, sent again
     model = {path, session.reservation_id, session.reservation_expires + kTicketGraceSeconds};
 }
 
@@ -1677,12 +1688,7 @@ void JobExecutionServiceImpl::DeleteModelsPastUse(int64_t now) {
     std::erase_if(completed_models_, [&](auto& entry) {
         auto& model = entry.second;
         if (const auto end = ends.find(model.reservation_id); end != ends.end()) model.until = std::max(model.until, end->second);
-        if (now <= model.until) return false;
-        std::error_code ec;
-        fs::remove(model.path, ec);
-        if (ec) return false;  // still being read: the next time
-        fs::remove(fs::path(model.path).parent_path(), ec);
-        return true;
+        return now > model.until && DeleteModel(model.path);
     });
 }
 
@@ -1943,9 +1949,7 @@ void JobExecutionServiceImpl::ReportReservationEnd(const std::string& reservatio
 
 std::string JobExecutionServiceImpl::SavePartialModel(const std::string& job_id) {
     try {
-        fs::path models_dir = NodeJobModelDir(job_id);
-        fs::create_directories(models_dir);
-
+        const fs::path models_dir = NodeJobModelDir(job_id);
         auto timestamp = std::chrono::system_clock::now().time_since_epoch().count();
         std::string model_name = "partial_model_" + std::to_string(timestamp) + ".weights";
         fs::path model_path = models_dir / model_name;
@@ -1954,6 +1958,7 @@ std::string JobExecutionServiceImpl::SavePartialModel(const std::string& job_id)
         if (job_executor_) {
             auto weights = job_executor_->GetCurrentWeights(job_id);
             if (!weights.empty()) {
+                fs::create_directories(models_dir);  // now: a model past its use takes its folder along
                 std::ofstream file(model_path, std::ios::binary);
                 if (file) {
                     file.write(weights.data(), weights.size());

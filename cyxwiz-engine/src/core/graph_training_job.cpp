@@ -473,10 +473,12 @@ bool NamesAnotherFile(const GraphDocument& graph, std::string& error) {
             return true;
         }
         for (const auto& [key, value] : node.parameters) {
-            // A node keeps checkpoints in its own folder; only an export reads the tag list.
-            if (value.empty() || key == "checkpoint_dir" || key == "tag_vocab_file") continue;
-            if (key != "path" && key != "initialize_from_checkpoint" && !key.ends_with("_path") &&
-                !key.ends_with("_file") && !key.ends_with("_dir") && !key.ends_with("_folder")) {
+            // Training opens none of these: a node keeps checkpoints in its own folder, an
+            // export reads the tag list, the Embedding's window writes the starter matrix.
+            if (value.empty() || key == "checkpoint_dir" || key == "tag_vocab_file" || key == "output_weights_file") continue;
+            if (key != "path" && key != "initialize_from_checkpoint" && key != "reference_checkpoint" &&
+                !key.ends_with("_path") && !key.ends_with("_file") && !key.ends_with("_dir") &&
+                !key.ends_with("_folder")) {
                 continue;
             }
             error = "'" + node.name + "' uses a file (" + key + "). A server node gets only the datasets of a job; "

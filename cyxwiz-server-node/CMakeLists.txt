@@ -99,6 +99,7 @@ set(NODE_COMMAND_SOURCES
 set(DAEMON_SOURCES
     src/daemon_main.cpp
     src/core/end_requests.cpp
+    src/core/folder_use.cpp
     src/core/node_log.cpp
     src/core/start_with_computer.cpp
     src/deployment_handler.cpp
@@ -447,6 +448,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_job_execution_service
         tests/test_job_execution_service.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/network/dataset_file_server.cpp
+        src/core/folder_use.cpp
         src/core/lent_devices.cpp
         src/core/node_jobs.cpp
         src/job_execution_service.cpp

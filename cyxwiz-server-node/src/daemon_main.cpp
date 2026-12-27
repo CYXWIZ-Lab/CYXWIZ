@@ -12,6 +12,7 @@
 
 #include <cyxwiz/cyxwiz.h>
 #include "core/end_requests.h"
+#include "core/folder_use.h"
 #include "core/grpc_listen.h"
 #include "core/path_text.h"
 #include "core/secret_file.h"
@@ -27,6 +28,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <tuple>
 #include <grpcpp/grpcpp.h>
 #include <nlohmann/json.hpp>
@@ -432,6 +434,7 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             PrintUsage(argv[0]);
             std::exit(0);
         } else {
+            spdlog::warn("This node has no option {}: it does nothing. The options: --help", argv[i]);
             continue;
         }
         config.options.push_back(argv[i]);
@@ -689,10 +692,16 @@ int main(int argc, char** argv) {
         daemon_service->GoOn();
 
         // Once the port is this node's own, and before a job can use the folders
-        const auto drop_leftovers = [] {
-            cyxwiz::servernode::DeleteLeftoversOfJobs(cyxwiz::servernode::NodeDataRoot(), true);
+        std::optional<cyxwiz::servernode::core::FolderUse> data_folder;
+        const auto use_data_folder = [&data_folder] {
+            const auto root = cyxwiz::servernode::NodeDataRoot();
+            data_folder.emplace(root, [&root] { cyxwiz::servernode::DeleteLeftoversOfJobs(root, true); });
+            if (!data_folder->Cleaned()) {
+                spdlog::warn("What earlier jobs left in {} stays for now: another node uses the folder, or it cannot be "
+                             "written", cyxwiz::PathText(root));
+            }
         };
-        if (!p2p_service->StartServer(daemon_config.p2p_address, drop_leftovers)) {
+        if (!p2p_service->StartServer(daemon_config.p2p_address, use_data_folder)) {
             spdlog::error("Failed to start the job service on {}; is the port in use (another "
                           "cyxwiz-server-daemon already running)?", daemon_config.p2p_address);
             cyxwiz::Shutdown();
