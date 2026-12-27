@@ -54,6 +54,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # What an exported table package needs: the versions its requirements.txt
+      # names (cyxwiz-engine/src/core/table_package.cpp).
+      - name: Install the packages of the table package comparison
+        run: python -m pip install duckdb==1.4.3 pyarrow==21.0.0 numpy==2.2.6
+
       - name: Free Linux disk space
         if: runner.os == 'Linux'
         run: |
@@ -140,6 +145,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $python = (Get-Command python).Source.Replace('\', '/')
           cmake -B build -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_OVERLAY_PORTS="$env:GITHUB_WORKSPACE/vcpkg-ports" `
@@ -147,6 +153,7 @@ jobs:
             -DCYXWIZ_BUILD_SERVER_NODE=OFF `
             -DCYXWIZ_BUILD_TESTS=ON `
             -DCYXWIZ_ORACLE_DEVICES=cpu `
+            -DCYXWIZ_PACKAGE_PYTHON="$python" `
             -DCYXWIZ_BUILD_TUI=OFF `
             -DCYXWIZ_ENABLE_PYTHON=OFF `
             -DCYXWIZ_ENABLE_ONNX=OFF `
@@ -168,6 +175,7 @@ jobs:
             -DCYXWIZ_BUILD_SERVER_NODE=OFF \
             -DCYXWIZ_BUILD_TESTS=ON \
             -DCYXWIZ_ORACLE_DEVICES=cpu \
+            -DCYXWIZ_PACKAGE_PYTHON="$(command -v python)" \
             -DCYXWIZ_BUILD_TUI=OFF \
             -DCYXWIZ_ENABLE_PYTHON=OFF \
             -DCYXWIZ_ENABLE_ONNX=OFF \

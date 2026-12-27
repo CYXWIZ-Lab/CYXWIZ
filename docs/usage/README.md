@@ -121,6 +121,7 @@ To write your own nodes in Python or C++, see
 | [Language model generation](../user-guide/evaluation/language-model-generation.md) | Using a trained language model in the Engine |
 | [Fine-tuning language models](../user-guide/training/fine-tune-language-models.md) | Fine-tuning on prompt/answer examples |
 | [Export a trained model](../user-guide/deployment/export-a-model.md) | Export Model, the formats it writes, opening a model file |
+| [Run a table model without the Engine](../user-guide/deployment/run-a-table-model-without-the-engine.md) | `--export-package`: a graph of data steps and a Cox Model as a folder that scores new rows with Python |
 | [Training on other machines](../distributed-training/index.md) | Remote training: what it is, its limits (experimental) |
 | [Run a remote job](../distributed-training/run-a-remote-job.md) | Deploy > Connect to Server: reserving a server node and training on it |
 | [Train from a CyxCloud dataset](../distributed-training/cloud-datasets.md) | A Data Input on a file in CyxCloud, streamed by the node |

@@ -130,7 +130,7 @@ struct StepRunCapture {
 // marked. The tables live as long as `out` holds them: nothing of the run
 // stays in the data registry. False with `error` when a step fails, the run
 // is cancelled, or a table is kept on disk.
-// No caller in the Engine yet: the export of a table graph is the first.
+// The export of a table graph is made from it (table_package.h).
 bool CaptureStepRun(const std::vector<gui::MLNode>& nodes,
                     const std::vector<gui::NodeLink>& links,
                     int node,

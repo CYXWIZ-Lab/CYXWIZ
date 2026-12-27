@@ -1,0 +1,891 @@
+#include "table_package.h"
+
+#include "../gui/graph_file.h"
+#include "csv_ingestion_options.h"
+#include "data_input_formats.h"
+#include "fitted_model_step.h"
+#include "fitted_state_link.h"
+#include "graph_run_identity.h"
+#include "loss_node_types.h"
+#include "node_executors/part_scores.h"
+#include "node_executors/tree_classification_utils.h"
+#include "path_text.h"
+#include "process_id.h"
+#include "project_data_path.h"
+#include "scratch_folder.h"
+#include "sha256_digest.h"
+#include "split_partitioning.h"
+#include "sql_step_contract.h"
+#include "sql_transform.h"
+#include "training_input_graph.h"
+#include "training_input_preparation.h"
+#include "user_folders.h"
+
+#include <arrow/api.h>
+#include <duckdb.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <tuple>
+#include <utility>
+
+namespace cyxwiz {
+
+namespace {
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+using namespace training_input;
+
+// The versions the package's results are compared with the Engine's on
+// (oracle-cpu.yml installs the same). DuckDB's is the linked library's.
+constexpr const char* kPyArrowVersion = "21.0.0";
+constexpr const char* kNumpyVersion = "2.2.6";
+
+std::string Quoted(const std::string& name) { return "'" + name + "'"; }
+
+// "'Clean' (SQL Query)".
+std::string Named(const gui::MLNode& node) { return Quoted(node.name) + " (" + FittingNodeKind(node.type) + ")"; }
+
+std::string Joined(const std::vector<std::string>& words, const char* separator = ", ") {
+    std::string text;
+    for (const auto& word : words) text += (text.empty() ? "" : separator) + word;
+    return text;
+}
+
+// A step's id in the plan: the graph's node id.
+std::string PlanId(int node) { return "n" + std::to_string(node); }
+
+const std::string* Setting(const gui::MLNode& node, const char* key) {
+    const auto it = node.parameters.find(key);
+    return it == node.parameters.end() ? nullptr : &it->second;
+}
+
+std::string Word(const gui::MLNode& node, const char* key) {
+    const std::string* value = Setting(node, key);
+    return value ? ToLowerAscii(TrimAscii(*value)) : std::string();
+}
+
+const PackageStepRule* RuleOf(gui::NodeType type) {
+    for (const auto& rule : PackageStepRules())
+        if (rule.type == type) return &rule;
+    return nullptr;
+}
+
+std::string KindOf(gui::NodeType type) {
+    const PackageStepRule* rule = RuleOf(type);
+    return rule ? rule->kind : "";
+}
+
+// ---- The text of a query ------------------------------------------------------
+
+bool IsNameCharacter(char c) {
+    const auto byte = static_cast<unsigned char>(c);
+    return byte >= 0x80 || std::isalnum(byte) != 0 || c == '_';
+}
+
+// `sql` with what is no code (quoted text and names, comments) as spaces:
+// every other character keeps its place.
+std::string CodeOf(const std::string& sql) {
+    std::string code = sql;
+    const size_t n = sql.size();
+    size_t i = 0;
+    while (i < n) {
+        const char c = sql[i];
+        size_t end = i;
+        if (c == '\'' || c == '"') {
+            // Only E'...' reads a backslash as an escape.
+            const bool escapes = c == '\'' && i > 0 && (sql[i - 1] == 'e' || sql[i - 1] == 'E') &&
+                                 (i == 1 || !IsNameCharacter(sql[i - 2]));
+            end = i + 1;
+            while (end < n) {
+                if (escapes && sql[end] == '\\') {
+                    end += 2;
+                } else if (sql[end] != c) {
+                    ++end;
+                } else if (end + 1 < n && sql[end + 1] == c) {
+                    end += 2;  // a doubled quote is one of the text
+                } else {
+                    break;
+                }
+            }
+            ++end;
+        } else if (sql.compare(i, 2, "--") == 0) {
+            end = sql.find('\n', i);
+        } else if (sql.compare(i, 2, "/*") == 0) {
+            int depth = 0;  // comments nest
+            do {
+                const bool opens = sql.compare(end, 2, "/*") == 0;
+                const bool closes = !opens && sql.compare(end, 2, "*/") == 0;
+                depth += opens ? 1 : closes ? -1 : 0;
+                end += opens || closes ? 2 : 1;
+            } while (depth > 0 && end < n);
+        } else if (c == '$' && (i == 0 || !IsNameCharacter(sql[i - 1]))) {
+            size_t close = i + 1;
+            while (close < n && IsNameCharacter(sql[close])) ++close;
+            if (close < n && sql[close] == '$') {  // $$text$$ or $tag$text$tag$
+                const std::string tag = sql.substr(i, close - i + 1);
+                const size_t last = sql.find(tag, close + 1);
+                end = last == std::string::npos ? n : last + tag.size();
+            }
+        }
+        end = std::min(end, n);
+        if (end == i) {
+            ++i;
+            continue;
+        }
+        code.replace(i, end - i, end - i, ' ');
+        i = end;
+    }
+    return code;
+}
+
+struct CodeWord {
+    size_t at = 0;
+    std::string text;
+};
+
+std::vector<CodeWord> WordsOf(const std::string& code) {
+    std::vector<CodeWord> words;
+    for (size_t i = 0; i < code.size();) {
+        if (!IsNameCharacter(code[i])) {
+            ++i;
+            continue;
+        }
+        size_t end = i;
+        while (end < code.size() && IsNameCharacter(code[end])) ++end;
+        words.push_back({i, code.substr(i, end - i)});
+        i = end;
+    }
+    return words;
+}
+
+// The query with table `from` named `to`.
+std::string WithTableNamed(const std::string& sql, const std::string& from, const std::string& to) {
+    std::string out;
+    size_t copied = 0;
+    for (const CodeWord& word : WordsOf(CodeOf(sql))) {
+        if (word.text != from) continue;
+        out.append(sql, copied, word.at - copied);
+        out += to;
+        copied = word.at + from.size();
+    }
+    return out.append(sql, copied, std::string::npos);
+}
+
+// The call that opens at `open` has one argument.
+bool OneArgument(const std::string& code, size_t open) {
+    int depth = 0;
+    for (size_t i = open; i < code.size(); ++i) {
+        const char c = code[i];
+        if (c == '(' || c == '[' || c == '{') ++depth;
+        else if ((c == ')' || c == ']' || c == '}') && --depth == 0) return true;
+        else if (c == ',' && depth == 1) return false;
+    }
+    return true;
+}
+
+// The part of a query whose answer is another one at each run (the time,
+// chance), as the refusal names it; "" when there is none.
+std::string ChangingPart(const std::string& sql) {
+    static const std::set<std::string> calls = {
+        "random", "setseed", "uuid", "gen_random_uuid", "uuidv4", "uuidv7", "now", "today",
+        "get_current_timestamp", "get_current_time", "transaction_timestamp", "txid_current", "nextval", "currval"};
+    static const std::set<std::string> values = {"current_date", "current_time", "current_timestamp", "localtime",
+                                                 "localtimestamp"};
+    constexpr const char* kSpaces = " \t\r\n";
+    const std::string code = CodeOf(sql);
+    const std::vector<CodeWord> words = WordsOf(code);
+    for (size_t i = 0; i < words.size(); ++i) {
+        const std::string word = ToLowerAscii(words[i].text);
+        const size_t next = code.find_first_not_of(kSpaces, words[i].at + word.size());
+        const bool called = next != std::string::npos && code[next] == '(';
+        if (called && calls.count(word)) return word + "()";
+        // The age up to today; with two times it is the time between them.
+        if (called && word == "age" && OneArgument(code, next)) return "age() of one time";
+        const size_t before = words[i].at == 0 ? std::string::npos : code.find_last_not_of(kSpaces, words[i].at - 1);
+        const bool a_column = before != std::string::npos && code[before] == '.';
+        if (!a_column && values.count(word)) return word;
+        if (word == "tablesample") return "TABLESAMPLE";
+        // Not a join's USING (sample), whose column has that name.
+        if (word == "using" && !called && i + 1 < words.size() && ToLowerAscii(words[i + 1].text) == "sample")
+            return "USING SAMPLE";
+    }
+    return "";
+}
+
+// ---- The Data Inputs ------------------------------------------------------------
+
+// The file a Data Input reads and how, by the rules of the pipeline's run
+// (PipelineExecutor::ExecuteDataInput).
+struct SourceFile {
+    std::string path;
+    std::string format;          // "csv", "parquet", ...
+    bool auto_detected = false;  // the node names no format
+};
+
+bool ReadSourceFile(const gui::MLNode& source, const std::string& project_root, SourceFile& file, std::string& error) {
+    if (!ResolveDataInputFormatAliases(source.parameters, file.format, error)) return false;
+    const std::string* path = Setting(source, "file_path");
+    file.path = path ? ResolveProjectDataPath(*path, project_root) : std::string();
+    file.auto_detected = file.format == "auto";
+    file.format = data_input::ResolveFormat(file.format, file.path);
+    return true;
+}
+
+bool IsDelimited(const SourceFile& file) { return file.format == "csv" || file.format == "tsv"; }
+
+// Why new rows for this Data Input cannot be read, "" when they can.
+std::string SourceRefusal(const gui::MLNode& source, const std::string& project_root) {
+    if (const std::string kind = Word(source, "file_category"); !kind.empty() && kind != "tabular")
+        return "it reads '" + kind + "' data, and a package reads tables";
+    if (const std::string from = Word(source, "source_type"); !from.empty() && from != "file")
+        return "it reads from '" + from + "', and a package reads files";
+    SourceFile file;
+    if (std::string error; !ReadSourceFile(source, project_root, file, error)) return error;
+    if (file.path.empty()) return "it names no file";
+    if (file.format == "auto") return "its file's name does not say how it is read: choose CSV, TSV or Parquet as its format";
+    if (!IsDelimited(file) && file.format != "parquet")
+        return "its file is read as '" + file.format + "', and a package reads CSV, TSV and Parquet files";
+    return "";
+}
+
+// How a CSV file of new rows is read: as the training file was, or with the
+// defaults when that one was a Parquet file.
+json CsvSettings(const gui::MLNode& source, const SourceFile& file) {
+    const auto given = [&](const char* key) -> const std::string* {
+        const std::string* value = IsDelimited(file) ? Setting(source, key) : nullptr;
+        return value && !value->empty() ? value : nullptr;
+    };
+    const std::string* delimiter = given("delimiter");
+    const std::string* skip_rows = given("skip_rows");
+    const std::string* decimal = given("decimal_point");
+    const bool unset_header = !given("has_header");
+    const char decimal_point = decimal ? decimal->front() : '.';
+    const char quote = QuoteCharFromParameter(IsDelimited(file) ? Setting(source, "quote_char") : nullptr);
+    // An empty list is a choice: the words Arrow knows are missing, no other.
+    const std::string* missing = IsDelimited(file) ? Setting(source, "missing_value_tokens") : nullptr;
+    const auto convert = MakeTabularCsvConvertOptions(
+        missing ? ParseMissingValueTokens(*missing) : DefaultTabularMissingValueTokens(), decimal_point);
+
+    json settings;
+    settings["delimiter"] = std::string(1, delimiter ? delimiter->front() : file.format == "tsv" ? '\t' : ',');
+    settings["quote"] = quote == '\0' ? std::string() : std::string(1, quote);
+    settings["header"] = unset_header ? !IsDelimited(file) || file.auto_detected : Word(source, "has_header") == "true";
+    settings["decimal"] = std::string(1, decimal_point);
+    settings["skip_rows"] = skip_rows ? std::stoi(*skip_rows) : 0;
+    settings["missing"] = convert.null_values;
+    return settings;
+}
+
+// ---- The tables --------------------------------------------------------------------
+
+bool IsMarked(const arrow::Table& table) { return table.schema()->GetFieldIndex(kSplitPartitionColumn) >= 0; }
+
+// The package's programs hold a column of this type as the Engine does.
+bool CanCarry(const arrow::DataType& type) {
+    switch (type.id()) {
+        case arrow::Type::NA:
+        case arrow::Type::BOOL:
+        case arrow::Type::INT8:
+        case arrow::Type::INT16:
+        case arrow::Type::INT32:
+        case arrow::Type::INT64:
+        case arrow::Type::UINT8:
+        case arrow::Type::UINT16:
+        case arrow::Type::UINT32:
+        case arrow::Type::UINT64:
+        case arrow::Type::FLOAT:
+        case arrow::Type::DOUBLE:
+        case arrow::Type::STRING:
+        case arrow::Type::LARGE_STRING:
+        case arrow::Type::DATE32:
+        case arrow::Type::TIME32:
+        case arrow::Type::TIME64:
+            return true;
+        case arrow::Type::TIMESTAMP:
+            return static_cast<const arrow::TimestampType&>(type).timezone().empty();
+        default:
+            return false;
+    }
+}
+
+// [[name, type], ...]; `marks_too`: with the marks' column.
+json ColumnsOf(const arrow::Table& table, bool marks_too) {
+    json columns = json::array();
+    for (const auto& field : table.schema()->fields())
+        if (marks_too || field->name() != kSplitPartitionColumn)
+            columns.push_back(json::array({field->name(), field->type()->ToString()}));
+    return columns;
+}
+
+// The names the queries read the table's columns by, when DuckDB renames some
+// (a join's two "id" become "id" and "id_1"); empty when it keeps them all.
+std::vector<std::string> NamesInQueries(const std::shared_ptr<arrow::Table>& table) {
+    std::set<std::string> seen;
+    bool repeats = false;
+    for (const auto& name : table->ColumnNames()) repeats = !seen.insert(ToLowerAscii(name)).second || repeats;
+    if (!repeats) return {};
+    SqlTransform first_row;
+    first_row.AllowAnyTypes();
+    const auto read = first_row.Run(std::string("SELECT * FROM ") + kSqlDefaultInputAlias,
+                                    {SqlTransformInput{kSqlDefaultInputAlias, table->Slice(0, 1)}});
+    if (!read.ok) throw std::runtime_error(read.error);
+    return read.table->ColumnNames();
+}
+
+// ---- The chain ------------------------------------------------------------------------
+
+// The Data Inputs and the steps the last table is made from, each one after
+// those it reads. Steps are taken in the order of the inputs' pins, not in the
+// order they happened to finish, so the same graph gives the same plan.
+class Chain {
+public:
+    Chain(const GraphDocument& graph, const StepRunCapture& run) : graph_(graph) {
+        for (const auto& step : run.steps) ran_.emplace(step.node, &step);
+    }
+
+    // The step whose table the Data Split is given; -1 when `refusals` say why
+    // there is none.
+    int Walk(int feeder, std::vector<std::string>& refusals) {
+        const int last = Handed(feeder, 0, feeder, refusals);
+        if (last >= 0) Visit(last, refusals);
+        return last;
+    }
+
+    const std::vector<int>& Sources() const { return sources_; }
+    const std::vector<int>& Steps() const { return steps_; }
+    const gui::MLNode& Node(int id) const { return *FindNode(graph_.nodes, id); }
+    const CapturedStep& Ran(int id) const { return *ran_.at(id); }
+    // What a step reads: the table's name in its query ("" for a model step)
+    // and the step or the Data Input that made it.
+    const std::vector<std::pair<std::string, int>>& InputsOf(int step) const {
+        static const std::vector<std::pair<std::string, int>> none;
+        const auto it = inputs_.find(step);
+        return it == inputs_.end() ? none : it->second;
+    }
+    bool Holds(int id) const { return visited_.count(id) > 0; }
+
+    // The step that left out the marks `id`'s table lacks: the first one with
+    // a marked input.
+    int LostMarksAt(int id) const {
+        const auto& inputs = InputsOf(id);
+        for (const auto& [name, from] : inputs)
+            if (IsMarked(*Ran(from).table)) return id;
+        return inputs.empty() ? id : LostMarksAt(inputs.front().second);
+    }
+
+private:
+    // The step whose table output `pin` of `id` is: a step the package leaves
+    // out hands on the one it is given.
+    int Handed(int id, int pin, int reader, std::vector<std::string>& refusals) const {
+        for (size_t turn = 0; turn <= graph_.nodes.size(); ++turn) {
+            const gui::MLNode& node = Node(id);
+            if (pin > 0) {
+                const std::string output = static_cast<size_t>(pin) < node.outputs.size()
+                    ? node.outputs[static_cast<size_t>(pin)].name : std::to_string(pin);
+                refusals.push_back(Named(Node(reader)) + " reads the " + output + " output of " + Quoted(node.name) +
+                                   ", and a package hands on each step's rows only");
+                return -1;
+            }
+            if (IsSource(node) || KindOf(node.type) != "skip") return id;
+            const auto fed = FedBy(node);
+            if (!fed) break;
+            std::tie(id, pin) = *fed;
+        }
+        refusals.push_back(Named(Node(id)) + " is given no table");
+        return -1;
+    }
+
+    // What the node's first input is wired to: a node and its output's place.
+    std::optional<std::pair<int, int>> FedBy(const gui::MLNode& node) const {
+        for (const auto& link : graph_.links) {
+            if (link.to_node != node.id || PinIndex(node.inputs, link.to_pin) != 0) continue;
+            if (const gui::MLNode* from = FindNode(graph_.nodes, link.from_node))
+                return std::pair(from->id, PinIndex(from->outputs, link.from_pin));
+        }
+        return std::nullopt;
+    }
+
+    void Visit(int id, std::vector<std::string>& refusals) {
+        if (!visited_.insert(id).second) return;
+        const gui::MLNode& node = Node(id);
+        if (IsSource(node)) {
+            sources_.push_back(id);
+            return;
+        }
+        std::vector<CapturedStep::SqlInput> reads = Ran(id).sql_inputs;
+        if (KindOf(node.type) != "sql")
+            if (const auto fed = FedBy(node)) reads = {{"", fed->first, fed->second}};
+        for (const auto& read : reads) {
+            const int from = Handed(read.node, read.pin, id, refusals);
+            if (from < 0) continue;
+            Visit(from, refusals);
+            inputs_[id].emplace_back(read.name, from);
+        }
+        steps_.push_back(id);
+    }
+
+    const GraphDocument& graph_;
+    std::map<int, const CapturedStep*> ran_;
+    std::set<int> visited_;
+    std::vector<int> sources_, steps_;
+    std::map<int, std::vector<std::pair<std::string, int>>> inputs_;
+};
+
+// ---- What a graph must be ---------------------------------------------------------------
+
+// Every reason the graph cannot be exported that shows before anything runs.
+std::vector<std::string> RefusalsBeforeTheRun(const GraphDocument& graph, const std::string& project_root,
+                                              const std::optional<FittedModelStep>& answer) {
+    const auto gives_loss = [](const gui::MLNode& node) {
+        return IsBuiltInLossNodeType(node.type) ||
+               std::any_of(node.outputs.begin(), node.outputs.end(),
+                           [](const gui::NodePin& pin) { return pin.type == gui::PinType::Loss; });
+    };
+    for (const auto& node : graph.nodes)
+        if (gives_loss(node))
+            return {"the graph trains a network (" + Named(node) + "): a table package holds data steps and the models "
+                    "they fit. Export a trained network with File > Export Model"};
+
+    std::vector<std::string> refusals;
+    const int feeder = TrainingInputFeeder(graph.nodes, graph.links);
+    if (!FindTrainingSplit(graph.nodes)) {
+        const auto series = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const gui::MLNode& node) {
+            return node.type == gui::NodeType::TimeSeriesWindow || node.type == gui::NodeType::TimeSeriesSplit;
+        });
+        refusals.push_back(series != graph.nodes.end()
+            ? Named(*series) + " makes the graph a time series, which a package cannot hold"
+            : std::string("the graph has no Data Split: a package holds the steps before it, fitted on its Train rows"));
+    } else if (feeder < 0) {
+        refusals.push_back("nothing is wired to the Data Split's training rows");
+    } else if (!answer) {
+        refusals.push_back("no model step comes before the Data Split, so the graph gives no answer to export");
+    } else if (!answer->refusal.empty()) {
+        refusals.push_back("the graph gives no one answer a package can hold: " + answer->refusal);
+    }
+    if (feeder < 0) return refusals;
+
+    const std::set<int> path = Upstream(graph.links, feeder);
+    std::set<std::string> source_names;
+    for (const auto& node : graph.nodes) {
+        if (!path.count(node.id)) continue;
+        if (IsSource(node)) {
+            if (const std::string why = SourceRefusal(node, project_root); !why.empty())
+                refusals.push_back(Named(node) + ": " + why);
+            if (!source_names.insert(node.name).second)
+                refusals.push_back("two Data Inputs are named " + Quoted(node.name) +
+                                   ": give each its own name, new rows are given by it");
+            continue;
+        }
+        const PackageStepRule* rule = RuleOf(node.type);
+        if (!rule || !*rule->kind) {
+            refusals.push_back(Named(node) + " cannot be exported: " +
+                               (rule ? rule->reason : "a package has no translation of this step yet"));
+            continue;
+        }
+        if (std::string(rule->kind) != "sql") continue;
+        // The settings of these steps that hold SQL a person wrote.
+        for (const char* key : {kSqlQueryParameter, "condition", "formula", "aggregations"}) {
+            const std::string* sql = Setting(node, key);
+            if (const std::string part = sql ? ChangingPart(*sql) : std::string(); !part.empty())
+                refusals.push_back(Named(node) + " uses " + part + ", which gives another answer at each run");
+        }
+    }
+    return refusals;
+}
+
+// What the run's tables show against the graph: marks a step left out, an
+// answer a later step dropped, columns the package cannot hold.
+std::vector<std::string> RefusalsAfterTheRun(const Chain& chain, int last, const FittedModelStep& answer) {
+    std::vector<std::string> refusals;
+    std::vector<int> need_marks;
+    for (const int id : chain.Steps())
+        if (KindOf(chain.Node(id).type) == "cox") need_marks.push_back(id);
+    need_marks.push_back(last);
+    std::set<int> told;
+    for (const int id : need_marks) {
+        if (IsMarked(*chain.Ran(id).table)) continue;
+        const int at = chain.LostMarksAt(id);
+        if (!told.insert(at).second) continue;
+        const gui::MLNode& node = chain.Node(at);
+        const std::string marks = kSplitPartitionColumn;
+        if (IsSource(node)) {
+            refusals.push_back("the rows of " + Named(node) + " could not be marked as Train, Validation and Test rows: "
+                               "fix the column the Data Split keeps the shares of, or turn its Stratified off");
+            continue;
+        }
+        const bool joins = node.type == gui::NodeType::JoinTables;
+        refusals.push_back(Named(node) +
+                           (joins ? " joins two tables that each have Train, Validation and Test marks, and "
+                                  : " leaves out the rows' Train, Validation and Test marks, and ") +
+                           Quoted(answer.name) + " and the Data Split need one mark for each row. " +
+                           (joins ? "Join them in a SQL step that selects " + marks + " from one of them"
+                            : node.type == gui::NodeType::SQLQuery
+                                ? "Add " + marks + " to the columns its query selects"
+                                : std::string("Prepare its table in a graph of its own that writes it to a file, and read "
+                                              "that file here with a Data Input")));
+    }
+    if (chain.Ran(last).table->schema()->GetFieldIndex(answer.risk_column) < 0)
+        refusals.push_back("the table the Data Split is given has no column " + Quoted(answer.risk_column) +
+                           ", the answer of " + Quoted(answer.name) + ": a step after it leaves it out");
+
+    for (const auto* ids : {&chain.Sources(), &chain.Steps()}) {
+        for (const int id : *ids) {
+            std::set<std::string> names;
+            for (const auto& field : chain.Ran(id).table->schema()->fields()) {
+                if (!CanCarry(*field->type()))
+                    refusals.push_back("column " + Quoted(field->name()) + " of " + Named(chain.Node(id)) + " holds " +
+                                       field->type()->ToString() + " values, which a package cannot hold");
+                if (!names.insert(field->name()).second && IsSource(chain.Node(id)))
+                    refusals.push_back(Named(chain.Node(id)) + " has two columns named " + Quoted(field->name()));
+            }
+        }
+    }
+    return refusals;
+}
+
+// ---- The files ------------------------------------------------------------------------------
+
+// A text file with line feeds alone, so a package is the same bytes wherever
+// it is written.
+std::string ReadText(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("the Engine's file " + Quoted(PathText(path)) + " cannot be read");
+    std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    return text;
+}
+
+void WriteText(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+    out.close();
+    if (!out) throw std::runtime_error(Quoted(PathText(path)) + " cannot be written");
+}
+
+// `text` with each {{name}} replaced by its value.
+std::string Filled(const std::string& text, const std::map<std::string, std::string>& values) {
+    std::string out;
+    size_t copied = 0;
+    for (size_t open = text.find("{{"); open != std::string::npos; open = text.find("{{", copied)) {
+        const size_t close = text.find("}}", open);
+        if (close == std::string::npos) break;
+        out.append(text, copied, open - copied);
+        out += values.at(text.substr(open + 2, close - open - 2));
+        copied = close + 2;
+    }
+    return out.append(text, copied, std::string::npos);
+}
+
+std::string InCode(const std::string& word) { return "`" + word + "`"; }
+
+// What the README says of one Data Input's new rows.
+std::string DescribeInput(const json& source) {
+    std::vector<std::string> needed, optional;
+    const auto& answers = source.at("answer");
+    for (const auto& column : source.at("columns")) {
+        const std::string name = column.at(0).get<std::string>();
+        const bool answer = std::find(answers.begin(), answers.end(), json(name)) != answers.end();
+        (answer ? optional : needed).push_back(InCode(name));
+    }
+    const auto& csv = source.at("csv");
+    const std::string delimiter = csv.at("delimiter").get<std::string>();
+    std::string text = "### " + source.at("name").get<std::string>() + "\n\nTrained on " +
+                       InCode(source.at("file").get<std::string>()) + ".\n\n- Columns it must have: " + Joined(needed) + ".\n";
+    if (!optional.empty()) text += "- Columns it may come without (the answer): " + Joined(optional) + ".\n";
+    return text + "- A CSV file is read with the delimiter " + (delimiter == "\t" ? std::string("tab") : InCode(delimiter)) +
+           ", the decimal point " + InCode(csv.at("decimal").get<std::string>()) + " and " +
+           (csv.at("header").get<bool>() ? "column names in its first row" : "no column names (they are f0, f1, ...)") + ".\n";
+}
+
+std::string LinkedDuckDBVersion() {
+    std::string version = duckdb_library_version();
+    if (!version.empty() && version.front() == 'v') version.erase(0, 1);
+    return version;
+}
+
+fs::path ToolsFolder() { return core::ExecutableDirectory() / "python_tools" / "table_package"; }
+
+// ---- The package --------------------------------------------------------------------------------
+
+json SourceOf(const Chain& chain, int id, const std::string& project_root, const std::set<std::string>& answers) {
+    const gui::MLNode& node = chain.Node(id);
+    const auto& table = chain.Ran(id).table;
+    SourceFile file;
+    std::string error;
+    if (!ReadSourceFile(node, project_root, file, error)) throw std::runtime_error(error);
+    const fs::path path = PathFromText(file.path);
+    std::string digest;
+    if (!Sha256File(path, digest, error)) throw std::runtime_error(error);
+
+    json source;
+    source["id"] = PlanId(id);
+    source["name"] = node.name;
+    source["file"] = PathText(path.filename());
+    source["sha256"] = digest;
+    source["marks"] = IsMarked(*table);
+    source["csv"] = CsvSettings(node, file);
+    source["columns"] = ColumnsOf(*table, /*marks_too=*/false);
+    source["answer"] = json::array();
+    for (const auto& name : table->ColumnNames())
+        if (answers.count(name)) source["answer"].push_back(name);
+    if (auto names = NamesInQueries(table); !names.empty()) {
+        names.resize(source["columns"].size());  // the marks are the last column
+        source["read_as"] = names;
+    }
+    return source;
+}
+
+// The step as the plan holds it; a model step's file goes to `folder`.
+json StepOf(const Chain& chain, int id, const fs::path& folder) {
+    const gui::MLNode& node = chain.Node(id);
+    const CapturedStep& ran = chain.Ran(id);
+    const std::string kind = KindOf(node.type);
+    json step;
+    step["id"] = PlanId(id);
+    step["node"] = node.name;
+    step["kind"] = kind;
+    if (const auto names = NamesInQueries(ran.table); !names.empty()) step["read_as"] = names;
+    if (kind == "cox") {
+        if (ran.model_file.empty()) throw std::runtime_error(Quoted(node.name) + " wrote no model file");
+        const std::string file = "model/" + PlanId(id) + "_cox.json";
+        fs::create_directories(folder / "model");
+        fs::copy_file(ran.model_file, folder / file);
+        step["model"] = file;
+        step["input"] = PlanId(chain.InputsOf(id).front().second);
+        // The step adds its answer after the columns it was given.
+        step["column"] = ran.table->schema()->fields().back()->name();
+        return step;
+    }
+    if (ran.sql.empty()) throw std::runtime_error(Quoted(node.name) + " ran no query");
+    std::string sql = ran.sql;
+    step["inputs"] = json::object();
+    for (const auto& [name, from] : chain.InputsOf(id)) {
+        std::string table = name;
+        if (node.type != gui::NodeType::SQLQuery) {
+            // The run named the table after its own node id, another one at
+            // each run; a SQL step's names are the user's.
+            table.erase(table.find_last_not_of("0123456789") + 1);
+            table += std::to_string(id);
+            sql = WithTableNamed(sql, name, table);
+        }
+        step["inputs"][table] = PlanId(from);
+    }
+    step["sql"] = sql;
+    step["columns"] = ColumnsOf(*ran.table, /*marks_too=*/true);
+    return step;
+}
+
+// The columns the model steps learn, which new rows may come without.
+std::set<std::string> LearnedColumns(const Chain& chain) {
+    std::set<std::string> columns;
+    for (const int id : chain.Steps()) {
+        if (KindOf(chain.Node(id).type) != "cox") continue;
+        for (const char* key : {"target_col", "event_column"})
+            if (const std::string* name = Setting(chain.Node(id), key); name && !TrimAscii(*name).empty())
+                columns.insert(TrimAscii(*name));
+    }
+    return columns;
+}
+
+// The chain in lines: the Data Inputs, the steps, then what is left out.
+std::vector<std::string> DescribeChain(const Chain& chain, const GraphDocument& graph, int feeder) {
+    std::vector<std::string> lines;
+    for (const int id : chain.Sources()) {
+        const auto& table = *chain.Ran(id).table;
+        lines.push_back(Named(chain.Node(id)) + ": " +
+                        std::to_string(table.num_columns() - (IsMarked(table) ? 1 : 0)) + " columns");
+    }
+    for (const int id : chain.Steps()) {
+        std::vector<std::string> read;
+        for (const auto& [name, from] : chain.InputsOf(id)) read.push_back(Quoted(chain.Node(from).name));
+        lines.push_back(Named(chain.Node(id)) + ": reads " + Joined(read));
+    }
+    const std::set<int> path = Upstream(graph.links, feeder);
+    const gui::MLNode* split = FindTrainingSplit(graph.nodes);
+    for (const auto& node : graph.nodes) {
+        if (chain.Holds(node.id) || (!path.count(node.id) && &node != split)) continue;
+        const PackageStepRule* rule = RuleOf(node.type);
+        lines.push_back(Named(node) + ": left out, " +
+                        (rule && std::string(rule->kind) == "skip" ? rule->reason : "no step of the package reads its rows"));
+    }
+    return lines;
+}
+
+TablePackageResult Export(const TablePackageRequest& request, const std::function<bool()>& cancelled) {
+    TablePackageResult result;
+    fs::path out = request.out.lexically_normal();
+    if (!out.has_filename()) out = out.parent_path();  // a name that ends in a separator
+    if (out.empty()) throw std::runtime_error("the package needs a folder to be written to");
+    if (fs::exists(out) && !(fs::is_directory(out) && fs::is_empty(out)))
+        throw std::runtime_error(Quoted(PathText(out)) + " is there already: name a new or an empty folder");
+
+    GraphDocument graph;
+    if (std::string why; !gui::ReadGraphFile(request.graph, graph, why)) {
+        result.error = Quoted(PathText(request.graph)) + ": " + why;
+        return result;
+    }
+    const std::string project_root =
+        request.project_root.empty() ? request.graph.parent_path().string() : request.project_root;
+    const std::optional<FittedModelStep> answer = FittedModelStepOf(graph.nodes, graph.links);
+    result.refusals = RefusalsBeforeTheRun(graph, project_root, answer);
+    if (!result.refusals.empty()) return result;
+
+    std::optional<TrainingSplitPolicy> policy = TrainingSplitPolicyOf(graph.nodes, graph.links, /*in_order_too=*/true);
+    if (!policy) {
+        result.refusals.push_back("the Data Split has a Validation or a Test input of its own, and its training rows are "
+                                  "made from several Data Inputs: the rows cannot be marked. Take that input off");
+        return result;
+    }
+    policy->all_rows = request.fit == PackageFit::AllRows;
+    const int feeder = TrainingInputFeeder(graph.nodes, graph.links);
+    const RemoveAfter scratch{NewFoldsScratch("table_package_")};
+    StepRunRoots roots;
+    roots.project = project_root;
+    roots.ingestion_cache = (scratch.path / "ingestion").string();
+    StepRunCapture run;
+    if (!CaptureStepRun(graph.nodes, graph.links, feeder, policy, roots, scratch.path, cancelled, run, result.error))
+        return result;
+
+    Chain chain(graph, run);
+    const int last = chain.Walk(feeder, result.refusals);
+    if (!result.refusals.empty()) return result;
+    result.refusals = RefusalsAfterTheRun(chain, last, *answer);
+    std::set<std::string> source_columns;
+    for (const int id : chain.Sources())
+        for (const auto& name : chain.Ran(id).table->ColumnNames()) source_columns.insert(name);
+    for (const auto& name : request.answer_columns)
+        if (!source_columns.count(name))
+            result.refusals.push_back("the answer column " + Quoted(name) + " is a column of no Data Input");
+    if (!result.refusals.empty()) return result;
+
+    // Beside the folder it is for, and moved there when it is whole.
+    fs::path unfinished = out;
+    unfinished += ".partial_" + std::to_string(ThisProcessId());
+    const RemoveAfter remove_unfinished{unfinished};
+    fs::remove_all(unfinished);
+    fs::create_directories(unfinished);
+
+    std::set<std::string> answers = LearnedColumns(chain);
+    std::vector<std::string> made;  // answers no file holds
+    std::copy_if(answers.begin(), answers.end(), std::back_inserter(made),
+                 [&](const std::string& name) { return !source_columns.count(name); });
+    answers.insert(request.answer_columns.begin(), request.answer_columns.end());
+
+    const std::string duckdb_version = LinkedDuckDBVersion();
+    const std::vector<int8_t> marks = PartitionValues(chain.Ran(answer->node).table);
+    const auto learned = std::count(marks.begin(), marks.end(), int8_t{0});
+    const bool all_rows = request.fit == PackageFit::AllRows;
+    json plan;
+    plan["format"] = "cyxwiz_table_package";
+    plan["version"] = 1;
+    plan["duckdb"] = duckdb_version;
+    plan["graph"]["file"] = PathText(request.graph.filename());
+    plan["graph"]["fingerprint"] = TrainingGraphFingerprint(graph.nodes, graph.links);
+    plan["fit"]["on"] = all_rows ? "all rows" : "train rows";
+    plan["fit"]["rows"] = learned;
+    plan["sources"] = json::array();
+    for (const int id : chain.Sources()) plan["sources"].push_back(SourceOf(chain, id, project_root, answers));
+    plan["steps"] = json::array();
+    for (const int id : chain.Steps()) plan["steps"].push_back(StepOf(chain, id, unfinished));
+    plan["output"]["step"] = PlanId(last);
+    plan["output"]["prediction"] = answer->risk_column;
+
+    result.fit = std::string(all_rows ? "every row but the Data Split's test rows" : "the Train rows") + ", " +
+                 std::to_string(learned) + " of " + std::to_string(marks.size());
+    result.steps = DescribeChain(chain, graph, feeder);
+    for (const int id : chain.Steps()) {
+        std::string line = chain.Ran(id).outcome;
+        if (line.empty()) continue;
+        // A console may not show the middle dot between the parts.
+        const std::string dot = kOutcomeSeparator;
+        for (size_t at = line.find(dot); at != std::string::npos; at = line.find(dot, at)) line.replace(at, dot.size(), "; ");
+        result.outcomes.push_back(Quoted(chain.Node(id).name) + ": " + line);
+    }
+    for (const auto& name : made)
+        result.outcomes.push_back(Quoted(name) + " is learned, and a step before the model makes it. If new rows come "
+                                  "without the columns it is made from, name those as answer columns");
+
+    std::string inputs, command = "python predict.py";
+    size_t number = 0;
+    for (const auto& source : plan["sources"]) {
+        inputs += (inputs.empty() ? "" : "\n") + DescribeInput(source);
+        const std::string rows =
+            plan["sources"].size() == 1 ? "new_rows.csv" : "new_rows_" + std::to_string(++number) + ".csv";
+        command += " --input \"" + source["name"].get<std::string>() + "=" + rows + "\"";
+    }
+    const auto listed = [](const std::vector<std::string>& lines) {
+        return lines.empty() ? std::string("- None.") : "- " + Joined(lines, "\n- ");
+    };
+    const fs::path tools = ToolsFolder();
+    WriteText(unfinished / "plan.json", plan.dump(2) + "\n");
+    WriteText(unfinished / "README.md", Filled(ReadText(tools / "README.in.md"),
+                                               {{"graph", plan["graph"]["file"].get<std::string>()},
+                                                {"fit", result.fit},
+                                                {"steps", listed(result.steps)},
+                                                {"outcomes", listed(result.outcomes)},
+                                                {"inputs", inputs},
+                                                {"command", command + " --output predictions.csv"},
+                                                {"prediction", answer->risk_column},
+                                                {"duckdb", duckdb_version}}));
+    WriteText(unfinished / "requirements.txt", "duckdb==" + duckdb_version + "\npyarrow==" + kPyArrowVersion +
+                                                   "\nnumpy==" + kNumpyVersion + "\n");
+    for (const char* file : {"predict.py", "prepare.py", "LICENSE"}) WriteText(unfinished / file, ReadText(tools / file));
+
+    fs::remove(out);  // an empty folder, or nothing
+    fs::rename(unfinished, out);
+    result.ok = true;
+    return result;
+}
+
+}  // namespace
+
+const std::vector<PackageStepRule>& PackageStepRules() {
+    using gui::NodeType;
+    constexpr const char* kWrites = "it writes the table it is given";
+    static const std::vector<PackageStepRule> rules = {
+        {NodeType::SQLQuery, "sql", ""},
+        {NodeType::FilterRows, "sql", ""},
+        {NodeType::SelectColumns, "sql", ""},
+        {NodeType::RemoveDuplicateRows, "sql", ""},
+        {NodeType::FillMissingValues, "sql", ""},
+        {NodeType::SortRows, "sql", ""},
+        {NodeType::JoinTables, "sql", ""},
+        {NodeType::GroupByAggregate, "sql", ""},
+        {NodeType::MathFormula, "sql", ""},
+        {NodeType::CoxModel, "cox", ""},
+        {NodeType::DataSplit, "skip", "it divides the rows for the fit"},
+        {NodeType::CrossValidationNode, "skip", "it keeps a cross-validation's settings"},
+        {NodeType::RowCountCheck, "skip", "it checks the training rows"},
+        {NodeType::DataOutput, "skip", kWrites},
+        {NodeType::ExportCSV, "skip", kWrites},
+        {NodeType::ExportParquet, "skip", kWrites},
+        {NodeType::ExportJSON, "skip", kWrites},
+        {NodeType::ExportExcel, "skip", kWrites},
+        {NodeType::ExportSQL, "skip", kWrites},
+        {NodeType::PluginCustom, "", "it runs an extension's own code, which a package does not carry"},
+    };
+    return rules;
+}
+
+TablePackageResult ExportTablePackage(const TablePackageRequest& request, const std::function<bool()>& cancelled) {
+    try {
+        return Export(request, cancelled);
+    } catch (const std::exception& e) {
+        TablePackageResult failed;
+        failed.error = e.what();
+        return failed;
+    }
+}
+
+}  // namespace cyxwiz

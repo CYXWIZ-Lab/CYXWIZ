@@ -1,0 +1,799 @@
+// A table graph exported as a package that scores new rows without the Engine
+// (ExportTablePackage, TOFIX188 188.1a).
+//  - What cannot be exported is refused with its reason, every reason at once,
+//    and nothing is written then.
+//  - The package holds the files it should, the same bytes each time, and no
+//    path of this computer.
+//  - For the Python half (tests/table_package/check_table_package.py) it writes
+//    a folder per case under CYXWIZ_TABLE_PACKAGE_CASES: the package, files of
+//    new rows, and the Engine's own answers for them. The answers come from the
+//    graph's run, not from the export: the same rows, new rows as the Data
+//    Split's Test input, and Fit on all rows.
+#include "../src/core/cox_model.h"
+#include "../src/core/cross_validation_runner.h"
+#include "../src/core/graph_document.h"
+#include "../src/core/graph_topology_utils.h"
+#include "../src/core/node_executors/classic_model_artifact.h"
+#include "../src/core/scratch_folder.h"
+#include "../src/core/split_partitioning.h"
+#include "../src/core/table_package.h"
+#include "../src/core/training_input_preparation.h"
+#include "../src/gui/graph_file.h"
+#include "oracle/oracle_header.h"
+#include "table_step_graphs.h"
+
+#include <arrow/api.h>
+#include <arrow/compute/api.h>
+#include <arrow/io/file.h>
+#include <arrow/util/decimal.h>
+#include <nlohmann/json.hpp>
+#include <parquet/arrow/writer.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+using cyxwiz::PackageFit;
+using cyxwiz::TablePackageRequest;
+using cyxwiz::TablePackageResult;
+using namespace cyxwiz::test;
+using Table = std::shared_ptr<arrow::Table>;
+
+int g_failures = 0;
+fs::path g_work;   // the data and the graphs
+fs::path g_cases;  // what the Python half reads
+
+// In every full path of this test's files, and in nothing a package may hold.
+constexpr const char* kWorkFolder = "cyxwiz_table_package_test";
+
+void Check(bool condition, const std::string& what) {
+    std::cout << (condition ? "  ok   " : "  FAIL ") << what << "\n";
+    if (!condition) ++g_failures;
+}
+
+bool Holds(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+std::string AllOf(const TablePackageResult& result) {
+    std::string text = result.error;
+    for (const auto& refusal : result.refusals) text += (text.empty() ? "" : "\n         ") + refusal;
+    return text;
+}
+
+// ---- Tables ----
+
+fs::path DataFile(const std::string& name) { return g_work / "data" / name; }
+
+void WriteTable(const fs::path& file, const Table& table) {
+    auto out = arrow::io::FileOutputStream::Open(file.string());
+    Check(table && out.ok() && parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 1000).ok() &&
+              (*out)->Close().ok(),
+          "'" + file.filename().string() + "' written");
+}
+
+void WriteText(const fs::path& file, const std::string& text) {
+    std::ofstream out(file, std::ios::binary);
+    out << text;
+    out.close();
+    Check(out.good(), "'" + file.filename().string() + "' written");
+}
+
+Table WithColumn(const Table& table, const std::string& name, const std::shared_ptr<arrow::Array>& values) {
+    const int at = table->schema()->GetFieldIndex(name);
+    const auto field = arrow::field(name, values->type());
+    const auto column = std::make_shared<arrow::ChunkedArray>(values);
+    const auto made = at < 0 ? table->AddColumn(table->num_columns(), field, column) : table->SetColumn(at, field, column);
+    return made.ok() ? *made : nullptr;
+}
+
+Table Without(const Table& table, const std::set<std::string>& names) {
+    if (!table) return nullptr;
+    std::vector<int> kept;
+    for (int i = 0; i < table->num_columns(); ++i)
+        if (!names.count(table->field(i)->name())) kept.push_back(i);
+    const auto left = table->SelectColumns(kept);
+    return left.ok() ? *left : nullptr;
+}
+
+const std::set<std::string> kMarks = {cyxwiz::kSplitPartitionColumn};
+
+Table RowsWhere(const Table& table, const std::function<bool(size_t)>& keep) {
+    if (!table) return nullptr;
+    std::vector<std::optional<int64_t>> rows;
+    for (int64_t i = 0; i < table->num_rows(); ++i)
+        if (keep(static_cast<size_t>(i))) rows.push_back(i);
+    const auto taken = arrow::compute::Take(table, Column<arrow::Int64Builder>(rows));
+    return taken.ok() ? taken->table() : nullptr;
+}
+
+// The rows of a marked table that are its test rows.
+Table TestRows(const Table& table) {
+    const auto marks = cyxwiz::PartitionValues(table);
+    return RowsWhere(table, [&](size_t row) { return row < marks.size() && marks[row] == 2; });
+}
+
+// 20 rows no step has seen, two of them without the feature x.
+Table NewRows() {
+    const Table rows = RowsTable(20);
+    std::vector<std::optional<double>> x;
+    for (const double value : Doubles(rows, "x")) x.push_back(value);
+    x[3] = std::nullopt;
+    x[8] = NAN;
+    return WithColumn(rows, "x", Column<arrow::DoubleBuilder>(x));
+}
+
+// ---- Graphs and their runs ----
+
+fs::path WriteGraph(const std::string& name, const std::vector<Step>& steps, const std::vector<Wire>& wires) {
+    const fs::path file = g_work / "graphs" / (name + ".cyxgraph");
+    WriteText(file, GraphText(steps, wires));
+    return file;
+}
+
+fs::path WriteGraph(const std::string& name, const std::vector<Step>& steps) {
+    return WriteGraph(name, steps, InARow(steps));
+}
+
+Step Input(const std::string& name, const std::string& file, const std::map<std::string, std::string>& more = {}) {
+    return TableInput(name, DataFile(file).string(), more);
+}
+
+cyxwiz::GraphDocument ReadGraph(const fs::path& file) {
+    cyxwiz::GraphDocument graph;
+    std::string error;
+    Check(gui::ReadGraphFile(file, graph, error), "'" + file.filename().string() + "' is read " + error);
+    return graph;
+}
+
+cyxwiz::StepRunRoots Roots(const fs::path& scratch) {
+    cyxwiz::StepRunRoots roots;
+    roots.project = g_work.string();
+    roots.ingestion_cache = (scratch / "ingestion").string();
+    return roots;
+}
+
+// The table the Data Split of `file`'s graph is given, with the rows' marks.
+Table EngineTable(const fs::path& file) {
+    const auto graph = ReadGraph(file);
+    const auto policy = cyxwiz::TrainingSplitPolicyOf(graph.nodes, graph.links, /*in_order_too=*/true);
+    const cyxwiz::RemoveAfter scratch{cyxwiz::NewFoldsScratch("table_package_test_")};
+    cyxwiz::StepRunCapture run;
+    std::string error;
+    const bool ran = cyxwiz::CaptureStepRun(graph.nodes, graph.links, cyxwiz::TrainingInputFeeder(graph.nodes, graph.links),
+                                            policy, Roots(scratch.path), scratch.path, {}, run, error);
+    if (!ran || !policy || !run.table)
+        throw std::runtime_error("the Engine cannot run '" + file.filename().string() + "': " + error);
+    return run.table;
+}
+
+// ---- The cases ----
+
+fs::path CaseFolder(const std::string& name) {
+    const fs::path folder = g_cases / name;
+    fs::create_directories(folder);
+    return folder;
+}
+
+TablePackageResult ExportCase(const std::string& name, const fs::path& graph, PackageFit fit = PackageFit::TrainRows,
+                              const std::vector<std::string>& answer_columns = {}) {
+    TablePackageRequest request;
+    request.graph = graph;
+    request.out = CaseFolder(name) / "package";
+    request.fit = fit;
+    request.answer_columns = answer_columns;
+    const auto made = cyxwiz::ExportTablePackage(request);
+    Check(made.ok && made.error.empty() && made.refusals.empty(), name + ": the package is written " + AllOf(made));
+    return made;
+}
+
+// The package of another case, for other rows or another question.
+void SamePackage(const std::string& from, const std::string& name) {
+    std::error_code ec;
+    fs::copy(g_cases / from / "package", CaseFolder(name) / "package", fs::copy_options::recursive, ec);
+    Check(!ec, name + ": it has the package of " + from);
+}
+
+struct Asked {
+    std::vector<std::string> inputs;  // each "Name=file"
+    std::string output = "predictions.parquet";
+    std::string columns;            // --columns
+    std::vector<std::string> says;  // parts of what the program prints
+};
+
+nlohmann::json CaseOf(const Asked& asked) {
+    return {{"inputs", asked.inputs}, {"output", asked.output}, {"columns", asked.columns}, {"says", asked.says}};
+}
+
+// The program must give `expected`.
+void WriteCase(const std::string& name, const Asked& asked, const Table& expected) {
+    nlohmann::json question = CaseOf(asked);
+    question["expected"] = "expected.parquet";
+    WriteTable(CaseFolder(name) / "expected.parquet", expected);
+    WriteText(CaseFolder(name) / "case.json", question.dump(2) + "\n");
+}
+
+// The program must stop with a sentence that holds `reason`.
+void WriteRefusedCase(const std::string& name, const Asked& asked, const std::string& reason) {
+    nlohmann::json question = CaseOf(asked);
+    question["refused"] = reason;
+    WriteText(CaseFolder(name) / "case.json", question.dump(2) + "\n");
+}
+
+// ---- What a package holds ----
+
+std::map<std::string, std::string> FilesOf(const fs::path& folder) {
+    std::map<std::string, std::string> files;
+    std::error_code ec;
+    for (const auto& entry : fs::recursive_directory_iterator(folder, ec)) {
+        if (!entry.is_regular_file()) continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        files[fs::relative(entry.path(), folder).generic_string()] =
+            std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    return files;
+}
+
+nlohmann::json PlanOf(const std::string& name) {
+    const auto files = FilesOf(g_cases / name / "package");
+    const auto plan = files.find("plan.json");
+    auto read = plan == files.end() ? nlohmann::json() : nlohmann::json::parse(plan->second, nullptr, false);
+    Check(read.is_object(), name + ": plan.json is read");
+    return read.is_object() ? read : nlohmann::json::object();
+}
+
+void CheckFiles(const std::string& name, const std::string& model) {
+    const auto files = FilesOf(g_cases / name / "package");
+    std::set<std::string> names;
+    for (const auto& [file, text] : files) {
+        names.insert(file);
+        Check(!text.empty() && !Holds(text, kWorkFolder), name + ": " + file + " holds no path of this computer");
+        Check(!Holds(text, "\r"), name + ": " + file + " ends its lines with a line feed alone");
+        Check(!Holds(text, "{{"), name + ": " + file + " has no place left to fill");
+    }
+    Check(names == std::set<std::string>{"LICENSE", "README.md", model, "plan.json", "predict.py", "prepare.py",
+                                         "requirements.txt"},
+          name + ": the package has its files and no other");
+}
+
+// ---- The same rows, new rows, all rows ----
+
+const std::vector<Step>& CoxGraph() {
+    static const std::vector<Step> steps = {Input("Rows", "rows.parquet"), Fill("mean"), Cox("risk"), Split()};
+    return steps;
+}
+
+void CheckSameRows() {
+    const fs::path graph = WriteGraph("cox", CoxGraph());
+    const Table table = EngineTable(graph);
+    const auto made = ExportCase("same_rows", graph);
+    const auto marks = cyxwiz::PartitionValues(table);
+    const auto learned = std::count(marks.begin(), marks.end(), int8_t{0});
+    Check(made.fit == "the Train rows, " + std::to_string(learned) + " of 60", "same_rows: it says what it was fitted on");
+    Check(made.steps.size() == 4 && Holds(made.steps[0], "'Rows'") && Holds(made.steps[3], "left out"),
+          "same_rows: the chain, the Data Split left out of it");
+    Check(made.outcomes.size() == 1 && Holds(made.outcomes[0], "'Cox Model': ") && Holds(made.outcomes[0], "C-index"),
+          "same_rows: the Cox Model's outcome line");
+    CheckFiles("same_rows", "model/n3_cox.json");
+
+    const auto plan = PlanOf("same_rows");
+    Check(plan.value("format", "") == "cyxwiz_table_package" && plan.value("version", 0) == 1, "same_rows: the plan's format");
+    const auto& source = plan.at("sources").at(0);
+    Check(plan.at("sources").size() == 1 && source.at("name") == "Rows" && source.at("file") == "rows.parquet" &&
+              source.at("marks") == true && source.at("sha256").get<std::string>().size() == 64,
+          "same_rows: the Data Input, its file's name and digest");
+    using nlohmann::json;
+    Check(source.at("answer") == json::array({"time", "event"}), "same_rows: new rows may come without the answer");
+    Check(source.at("columns").at(0) == json::array({"id", "int64"}) && source.at("columns").size() == 10,
+          "same_rows: the Data Input's columns and types, without the marks");
+    const auto& steps = plan.at("steps");
+    Check(steps.size() == 2 && steps.at(0).at("kind") == "sql" && steps.at(1).at("kind") == "cox",
+          "same_rows: Fill Missing and the Cox Model");
+    Check(steps.at(0).at("inputs") == json::object({{"temp_2", "n1"}}) &&
+              Holds(steps.at(0).at("sql").get<std::string>(), "temp_2"),
+          "same_rows: the query names its table by the graph's node");
+    Check(plan.at("fit") == json::object({{"on", "train rows"}, {"rows", learned}}) &&
+              plan.at("output") == json::object({{"step", "n3"}, {"prediction", "risk"}}),
+          "same_rows: the fit and the answer's column");
+
+    // Into a folder that is there and empty.
+    TablePackageRequest again;
+    again.graph = graph;
+    again.out = g_work / "again";
+    fs::create_directories(again.out);
+    Check(cyxwiz::ExportTablePackage(again).ok && FilesOf(again.out) == FilesOf(g_cases / "same_rows" / "package"),
+          "same_rows: exported again, the same bytes");
+
+    WriteTable(CaseFolder("same_rows") / "rows.parquet", RowsTable(60));
+    WriteCase("same_rows", {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read"}}, Without(table, kMarks));
+
+    // Two columns, the last one first, as text.
+    SamePackage("same_rows", "chosen_columns");
+    WriteTable(CaseFolder("chosen_columns") / "rows.parquet", RowsTable(60));
+    const auto risk_and_id = table->SelectColumns(
+        {table->schema()->GetFieldIndex("risk"), table->schema()->GetFieldIndex("id")});
+    WriteCase("chosen_columns", {{"rows.parquet"}, "predictions.csv", "risk, id", {"60 rows read"}},
+              risk_and_id.ok() ? *risk_and_id : nullptr);
+}
+
+void CheckNewRows() {
+    const std::map<std::string, std::string> label = {{"label_column", "event"}};
+    const Table rows = NewRows();
+    WriteTable(DataFile("new_rows.parquet"), rows);
+    // The new rows are the Test input: the steps learn from the others.
+    const fs::path graph = WriteGraph("cox_test_input",
+                                      {Input("Rows", "rows.parquet", label), Fill("mean"), Cox("risk"), Split(),
+                                       Input("New rows", "new_rows.parquet", label)},
+                                      {{1, 2}, {2, 3}, {3, 4}, {5, 4, 2}});
+    const Table answers = TestRows(EngineTable(graph));
+    ExportCase("new_rows", graph);
+    Check(answers && answers->num_rows() == 20, "new_rows: the Engine's answers for the 20 new rows");
+    Check(PlanOf("new_rows").at("sources").size() == 1, "new_rows: the Test input is no input of the package");
+
+    // Without the answer columns, and with one the graph does not know.
+    const std::vector<std::optional<std::string>> more(20, "more");
+    const Table given = WithColumn(Without(rows, {"time", "event"}), "extra", Column<arrow::StringBuilder>(more));
+    WriteTable(CaseFolder("new_rows") / "new_rows.parquet", given);
+    WriteCase("new_rows", {{"Rows=new_rows.parquet"}, "predictions.parquet", "", {"20 rows read"}},
+              Without(answers, {"time", "event", cyxwiz::kSplitPartitionColumn}));
+
+    SamePackage("new_rows", "refused_missing_column");
+    WriteTable(CaseFolder("refused_missing_column") / "new_rows.parquet", Without(given, {"x", "kind"}));
+    WriteRefusedCase("refused_missing_column", {{"Rows=new_rows.parquet"}, "predictions.csv", "", {}},
+                     "has no column 'kind', 'x'");
+
+    SamePackage("new_rows", "refused_text");
+    WriteText(CaseFolder("refused_text") / "new_rows.csv",
+              "id,a,b,narrow,whole,kind,x,y\n0,1,2,0.5,1,k0,0.25,0.5\n1,many,2,0.5,1,k0,0.25,0.5\n");
+    WriteRefusedCase("refused_text", {{"Rows=new_rows.csv"}, "predictions.csv", "", {}},
+                     "column 'a' holds 'many', and the training data held numbers there");
+
+    SamePackage("new_rows", "refused_column_choice");
+    WriteTable(CaseFolder("refused_column_choice") / "new_rows.parquet", given);
+    WriteRefusedCase("refused_column_choice", {{"Rows=new_rows.parquet"}, "predictions.csv", "id,score", {}},
+                     "--columns names 'score'");
+}
+
+void CheckAllRows() {
+    const fs::path file = WriteGraph("cox_all_rows", CoxGraph());
+    const auto graph = ReadGraph(file);
+    const cyxwiz::RemoveAfter scratch{cyxwiz::NewFoldsScratch("table_package_test_")};
+    const auto fit = cyxwiz::FitFittedModelOnAllRows({graph.nodes, graph.links, Roots(scratch.path)}, "");
+    Check(fit.ok && fit.table, "all_rows: the Engine fits on all rows " + fit.error);
+    const auto made = ExportCase("all_rows", file, PackageFit::AllRows);
+    Check(made.fit == "every row but the Data Split's test rows, " + std::to_string(fit.rows) + " of 60",
+          "all_rows: it says what it was fitted on");
+    WriteTable(CaseFolder("all_rows") / "rows.parquet", RowsTable(60));
+    WriteCase("all_rows", {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read"}}, Without(fit.table, kMarks));
+}
+
+// ---- Several Data Inputs ----
+
+void CheckSeveralInputs() {
+    std::vector<std::optional<int64_t>> row_id;
+    std::vector<std::optional<double>> amount;
+    std::vector<std::optional<std::string>> label;
+    for (int i = 0; i < 100; ++i) {
+        row_id.push_back((i * 7) % 50);
+        amount.push_back(i % 9 == 0 ? std::nullopt : std::optional<double>(i * 0.25));
+        label.push_back("v" + std::to_string(i % 6));
+    }
+    const auto ids = Column<arrow::Int64Builder>(row_id);
+    const auto amounts = Column<arrow::DoubleBuilder>(amount);
+    const auto labels = Column<arrow::StringBuilder>(label);
+    const Table visits = arrow::Table::Make(
+        arrow::schema({arrow::field("row_id", ids->type()), arrow::field("amount", amounts->type()),
+                       arrow::field("label", labels->type())}),
+        {ids, amounts, labels});
+    WriteTable(DataFile("visits.parquet"), visits);
+
+    // 'now()' as text is no call: the graph is not refused for it.
+    Step join = Sql("Join them",
+                    "SELECT r.*, s.visits, s.total, s.last_label, 'now()' AS note FROM rows_in r "
+                    "LEFT JOIN sums s ON r.id = s.row_id ORDER BY r.id");
+    join.parameters[cyxwiz::kSqlInputAliasesParameter] = "rows_in, sums";
+    const fs::path graph = WriteGraph(
+        "several_inputs",
+        {Input("Rows", "rows.parquet"),
+         Input("Visits", "visits.parquet"),
+         {gui::NodeType::GroupByAggregate, "Sums",
+          {{"group_columns", "row_id"}, {"aggregations", "COUNT(*) AS visits, SUM(amount) AS total, MAX(label) AS last_label"}}},
+         join,
+         {gui::NodeType::FilterRows, "Keep", {{"condition", "x > 0.1"}}},
+         {gui::NodeType::MathFormula, "Formula", {{"output_column", "made"}, {"formula", "a * 2 + x"}}},
+         Fill("median"),
+         {gui::NodeType::SelectColumns, "Columns",
+          {{"columns", "id,x,y,a,b,kind,visits,total,last_label,note,made,time,event"}}},
+         {gui::NodeType::SortRows, "Sort", {{"columns", "id"}, {"order", "DESC"}}},
+         Cox("risk"),
+         Split()},
+        {{1, 4, 0}, {2, 3}, {3, 4, 1}, {4, 5}, {5, 6}, {6, 7}, {7, 8}, {8, 9}, {9, 10}, {10, 11}});
+    const Table table = EngineTable(graph);
+    ExportCase("several_inputs", graph);
+    CheckFiles("several_inputs", "model/n10_cox.json");
+    const auto plan = PlanOf("several_inputs");
+    Check(plan.at("sources").size() == 2 && plan.at("steps").size() == 8, "several_inputs: two inputs, eight steps");
+    WriteTable(CaseFolder("several_inputs") / "rows.parquet", RowsTable(60));
+    WriteTable(CaseFolder("several_inputs") / "visits.parquet", visits);
+    WriteCase("several_inputs",
+              {{"Visits=visits.parquet", "Rows=rows.parquet"},
+               "predictions.parquet",
+               "",
+               {"60 rows of 'Rows', 100 rows of 'Visits' read", "'Keep' left out"}},
+              Without(table, kMarks));
+
+    SamePackage("several_inputs", "refused_input_name");
+    WriteTable(CaseFolder("refused_input_name") / "rows.parquet", RowsTable(60));
+    WriteRefusedCase("refused_input_name", {{"Row=rows.parquet"}, "predictions.csv", "", {}},
+                     "names none of the package's inputs: 'Rows', 'Visits'");
+    SamePackage("several_inputs", "refused_input_missing");
+    WriteTable(CaseFolder("refused_input_missing") / "rows.parquet", RowsTable(60));
+    WriteRefusedCase("refused_input_missing", {{"Rows=rows.parquet"}, "predictions.csv", "", {}}, "--input \"Visits=<file>\"");
+
+    // A Join node's table has the marks of both inputs: a SQL step takes one.
+    WriteTable(DataFile("groups.parquet"), GroupsTable());
+    const fs::path joined = WriteGraph(
+        "join",
+        {Input("Rows", "rows.parquet"),
+         Input("Groups", "groups.parquet"),
+         {gui::NodeType::JoinTables, "Join", {{"join_type", "left"}, {"left_on", "kind"}, {"right_on", "key"}}},
+         Sql("One mark", "SELECT id, x, y, kind, weight, \"time\", event, __partition__ FROM input ORDER BY id"),
+         {gui::NodeType::RemoveDuplicateRows, "Once", {}},
+         Sql("In order", "SELECT * FROM input ORDER BY id"),
+         Cox("risk"),
+         Split()},
+        {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {7, 8}});
+    const Table joined_table = EngineTable(joined);
+    ExportCase("join", joined);
+    WriteTable(CaseFolder("join") / "rows.parquet", RowsTable(60));
+    WriteTable(CaseFolder("join") / "groups.parquet", GroupsTable());
+    WriteCase("join", {{"Rows=rows.parquet", "Groups=groups.parquet"}, "predictions.parquet", "", {"60 rows of 'Rows'"}},
+              Without(joined_table, kMarks));
+}
+
+// ---- How new rows are read ----
+
+// 60 rows with a decimal comma, and a code that is a number in most of them.
+std::string CodeRow(int i, const std::string& order) {
+    const auto comma = [](double value) {
+        std::string text = std::to_string(value);
+        std::replace(text.begin(), text.end(), '.', ',');
+        return text;
+    };
+    const double x = std::fmod(i * 0.618033988749895, 1.0), y = std::fmod(i * 0.754877666246693, 1.0);
+    const std::vector<std::string> notes = {"\"a; b\"", "", "NA", "plain", "\"say \"\"so\"\"\""};
+    const std::map<char, std::string> cells = {
+        {'i', std::to_string(i)},
+        {'c', i % 4 == 0 ? "A7" : "007"},
+        {'x', comma(x)},
+        {'y', comma(y)},
+        {'n', notes[static_cast<size_t>(i % 5)]},
+        {'t', comma(1.0 + 8.0 * std::exp(y - x) + 3.0 * std::fmod(i * 0.414213562373095, 1.0))},
+        {'e', i % 3 == 0 ? "0" : "1"}};
+    std::string row;
+    for (const char cell : order) row += (row.empty() ? "" : ";") + cells.at(cell);
+    return row + "\n";
+}
+
+void CheckCsv() {
+    std::string training = "id;code;x;y;note;time;event\n", coded = "x;id;note;code;y;time;event\n";
+    int numbers = 0;
+    for (int i = 0; i < 60; ++i) {
+        training += CodeRow(i, "icxynte");
+        if (i % 4 == 0) continue;
+        coded += CodeRow(i, "xincyte");
+        ++numbers;
+    }
+    WriteText(DataFile("coded.csv"), training);
+    const fs::path graph = WriteGraph(
+        "csv", {Input("Rows", "coded.csv", {{"file_type", "csv"}, {"delimiter", ";"}, {"decimal_point", ","}, {"has_header", "true"}}),
+                Cox("risk"), Split()});
+    const Table table = EngineTable(graph);
+    ExportCase("csv_codes", graph);
+    // In the new file every code is a number, and the columns stand in
+    // another order: the code stays text, "007".
+    WriteText(CaseFolder("csv_codes") / "new_rows.csv", coded);
+    WriteCase("csv_codes",
+              {{"Rows=new_rows.csv"}, "predictions.csv", "", {std::to_string(numbers) + " rows read"}},
+              Without(RowsWhere(table, [](size_t row) { return row % 4 != 0; }), kMarks));
+}
+
+void CheckWiderNumbers() {
+    const Table rows = RowsTable(60);
+    std::vector<std::optional<int8_t>> small;
+    std::vector<std::optional<int16_t>> count;
+    std::vector<std::optional<int64_t>> flat(60, 1);
+    for (int i = 0; i < 60; ++i) {
+        small.push_back(static_cast<int8_t>((i * 7) % 5));
+        count.push_back(static_cast<int16_t>((i * 3) % 11));
+    }
+    Table training = Without(rows, {"a", "b", "narrow", "whole", "kind"});
+    training = WithColumn(training, "small", Column<arrow::Int8Builder>(small));
+    training = WithColumn(training, "count", Column<arrow::Int16Builder>(count));
+    training = WithColumn(training, "flat", Column<arrow::Int64Builder>(flat));
+    WriteTable(DataFile("numbers.parquet"), training);
+    Step cox = Cox("risk");
+    cox.parameters["feature_cols"] = "x,y,small,count,flat";
+    const fs::path graph = WriteGraph("numbers", {Input("Rows", "numbers.parquet"), cox, Split()});
+    ExportCase("wider_numbers", graph);
+
+    // The one value of 'flat' gives it the coefficient 0: a missing one costs
+    // nothing. A missing x costs the row its answer.
+    cyxwiz::ClassicModelArtifact model;
+    std::string error;
+    const bool loaded = cyxwiz::LoadClassicModelArtifact(
+        (g_cases / "wider_numbers" / "package" / "model" / "n2_cox.json").string(), model, &error);
+    Check(loaded && model.cox_coef.size() == 5 && model.cox_coef[4] == 0.0 && model.cox_coef[2] != 0.0,
+          "wider_numbers: the model, 'flat' left out of it " + error);
+    if (!loaded || model.cox_coef.size() != 5) return;
+    WriteText(CaseFolder("wider_numbers") / "new_rows.csv",
+              "id,x,y,small,count,flat\n0,0.25,0.5,300,7,1\n1,0.75,0.125,-4,2.5,\n2,,0.25,1,1,1\n3,0.1,0.9,70000,0,5\n");
+    const std::vector<std::optional<int64_t>> id = {0, 1, 2, 3}, wide = {300, -4, 1, 70000}, ones = {1, std::nullopt, 1, 5};
+    const std::vector<std::optional<double>> x = {0.25, 0.75, std::nullopt, 0.1}, y = {0.5, 0.125, 0.25, 0.9},
+                                             parts = {7.0, 2.5, 1.0, 0.0};
+    std::vector<std::vector<double>> features;
+    for (size_t i = 0; i < 4; ++i) {
+        std::vector<double> row;
+        for (const std::optional<double> value :
+             {x[i], y[i], std::optional<double>(static_cast<double>(*wide[i])), parts[i],
+              ones[i] ? std::optional<double>(static_cast<double>(*ones[i])) : std::nullopt})
+            row.push_back(value ? static_cast<double>(static_cast<float>(*value)) : NAN);  // as the model steps read it
+        features.push_back(row);
+    }
+    std::vector<std::optional<double>> risk;
+    for (const double value : cyxwiz::CoxLogPartialHazard(features, model.cox_coef, model.cox_mean)) risk.push_back(value);
+    Check(std::isnan(*risk[2]) && std::isfinite(*risk[1]), "wider_numbers: one row has no answer, the one without 'flat' has");
+    const std::vector<std::shared_ptr<arrow::Array>> columns = {
+        Column<arrow::Int64Builder>(id),    Column<arrow::DoubleBuilder>(x),    Column<arrow::DoubleBuilder>(y),
+        Column<arrow::Int64Builder>(wide),  Column<arrow::DoubleBuilder>(parts), Column<arrow::Int64Builder>(ones),
+        Column<arrow::DoubleBuilder>(risk)};
+    const Table expected = arrow::Table::Make(
+        arrow::schema({arrow::field("id", arrow::int64()), arrow::field("x", arrow::float64()),
+                       arrow::field("y", arrow::float64()), arrow::field("small", arrow::int64()),
+                       arrow::field("count", arrow::float64()), arrow::field("flat", arrow::int64()),
+                       arrow::field("risk", arrow::float64())}),
+        columns);
+    WriteCase("wider_numbers", {{"Rows=new_rows.csv"}, "predictions.parquet", "", {"4 rows read"}}, expected);
+}
+
+// ---- Rows a step leaves out, and answers under another name ----
+
+void CheckDroppedRows() {
+    const std::map<std::string, std::string> label = {{"label_column", "event"}};
+    const Table rows = RowsTable(20);
+    std::vector<std::optional<double>> until;
+    for (const double value : Doubles(rows, "time"))
+        until.push_back(until.size() % 5 == 0 ? std::nullopt : std::optional<double>(value));
+    const Table some = WithColumn(rows, "time", Column<arrow::DoubleBuilder>(until));
+    WriteTable(DataFile("some_answers.parquet"), some);
+    const fs::path graph = WriteGraph(
+        "dropped_rows",
+        {Input("Rows", "rows.parquet", label), Sql("With an answer", "SELECT * FROM input WHERE \"time\" IS NOT NULL ORDER BY id"),
+         Cox("risk"), Split(), Input("New rows", "some_answers.parquet", label)},
+        {{1, 2}, {2, 3}, {3, 4}, {5, 4, 2}});
+    // The new rows come after the others with the same ids: in the package
+    // they are alone.
+    const Table answers = TestRows(EngineTable(graph));
+    ExportCase("dropped_rows", graph);
+    Check(answers && answers->num_rows() == 16, "dropped_rows: the Engine leaves out the 4 rows without an answer");
+    WriteTable(CaseFolder("dropped_rows") / "new_rows.parquet", some);
+    WriteCase("dropped_rows",
+              {{"Rows=new_rows.parquet"}, "predictions.parquet", "", {"20 rows read", "'With an answer' left out 4 of 20 rows"}},
+              Without(answers, kMarks));
+
+    SamePackage("dropped_rows", "no_answers");
+    WriteTable(CaseFolder("no_answers") / "new_rows.parquet", Without(some, {"time", "event"}));
+    WriteCase("no_answers",
+              {{"Rows=new_rows.parquet"},
+               "predictions.parquet",
+               "",
+               {"'With an answer' left out 20 of 20 rows", "The new rows hold no 'time', 'event'"}},
+              Without(RowsWhere(answers, [](size_t) { return false; }), {"time", "event", cyxwiz::kSplitPartitionColumn}));
+}
+
+void CheckAnswerColumns() {
+    std::vector<std::string> names = RowsTable(1)->ColumnNames();
+    std::replace(names.begin(), names.end(), std::string("time"), std::string("days"));
+    const auto renamed = RowsTable(60)->RenameColumns(names);
+    if (!renamed.ok()) return Check(false, "answer_columns: the rows");
+    WriteTable(DataFile("days.parquet"), *renamed);
+    const fs::path graph = WriteGraph(
+        "answer_columns", {Input("Rows", "days.parquet"), Sql("Name it", "SELECT * EXCLUDE (days), days AS \"time\" FROM input ORDER BY id"),
+                           Cox("risk"), Split()});
+    const Table table = EngineTable(graph);
+    const auto made = ExportCase("answer_columns", graph, PackageFit::TrainRows, {"days"});
+    Check(made.outcomes.size() == 2 && Holds(made.outcomes[1], "'time' is learned, and a step before the model makes it"),
+          "answer_columns: it says that a step makes the time");
+    Check(PlanOf("answer_columns").at("sources").at(0).at("answer") == nlohmann::json::array({"days", "event"}),
+          "answer_columns: new rows may come without the named column too");
+    WriteTable(CaseFolder("answer_columns") / "new_rows.parquet", Without(*renamed, {"days", "event"}));
+    const std::vector<std::optional<double>> none(60, std::nullopt);
+    WriteCase("answer_columns", {{"Rows=new_rows.parquet"}, "predictions.parquet", "", {"60 rows read"}},
+              Without(WithColumn(table, "time", Column<arrow::DoubleBuilder>(none)), {"event", cyxwiz::kSplitPartitionColumn}));
+}
+
+// ---- What is refused ----
+
+// Nothing at `out` or beside it under its name.
+bool NothingAt(const fs::path& out) {
+    for (const auto& entry : fs::directory_iterator(out.parent_path()))
+        if (entry.path().filename().string().rfind(out.filename().string(), 0) == 0) return false;
+    return true;
+}
+
+TablePackageRequest RequestFor(const std::vector<Step>& steps, const std::vector<Wire>& wires) {
+    TablePackageRequest request;
+    request.graph = WriteGraph("refused", steps, wires);
+    request.out = g_work / "refused_package";
+    return request;
+}
+
+// Refused with as many reasons as `reasons`, each one holding its part.
+void Refused(const std::string& what, const TablePackageRequest& request, const std::vector<std::string>& reasons) {
+    const auto result = cyxwiz::ExportTablePackage(request);
+    bool said = !result.ok && result.error.empty() && result.refusals.size() == reasons.size();
+    for (const auto& reason : reasons)
+        said = said && std::any_of(result.refusals.begin(), result.refusals.end(),
+                                   [&](const std::string& refusal) { return Holds(refusal, reason); });
+    Check(said, what + ": refused with its reason");
+    if (!said) std::cout << "         " << AllOf(result) << "\n";
+    Check(NothingAt(request.out), what + ": nothing is written");
+}
+
+void Refused(const std::string& what, const std::vector<Step>& steps, const std::vector<Wire>& wires,
+             const std::vector<std::string>& reasons) {
+    Refused(what, RequestFor(steps, wires), reasons);
+}
+
+void Refused(const std::string& what, const std::vector<Step>& steps, const std::vector<std::string>& reasons) {
+    Refused(what, steps, InARow(steps), reasons);
+}
+
+// Stopped by an error that holds `part`, with nothing written.
+void Fails(const std::string& what, const TablePackageRequest& request, const std::string& part,
+           const std::function<bool()>& cancelled = {}) {
+    const auto result = cyxwiz::ExportTablePackage(request, cancelled);
+    Check(!result.ok && result.refusals.empty() && Holds(result.error, part), what + ": stopped, " + AllOf(result));
+    Check(NothingAt(request.out), what + ": nothing is written");
+}
+
+void CheckRefusedBeforeTheRun() {
+    const Step rows = Input("Rows", "rows.parquet");
+    Refused("A graph with a loss", {rows, Cox("risk"), Split(), {gui::NodeType::CoxLoss, "Loss", {}}}, {{1, 2}, {2, 3}},
+            {"trains a network ('Loss' ("});
+    Refused("No Data Split", {rows, Cox("risk")}, {"the graph has no Data Split"});
+    Refused("A time series", {rows, {gui::NodeType::TimeSeriesWindow, "Windows", {}}}, {"'Windows' ("});
+    Refused("A Data Split alone", {rows, Split()}, std::vector<Wire>{}, {"nothing is wired to the Data Split's training rows"});
+    Refused("No model step", {rows, Fill("mean"), Split()}, {"no model step comes before the Data Split"});
+    Step second = Cox("risk_2");
+    second.name = "Second model";
+    Refused("Two answers", {rows, Cox("risk"), second, Split()}, {"no one answer a package can hold"});
+    Refused("Steps with no translation, all named",
+            {rows, {gui::NodeType::StandardScaler, "Scale", {}}, Sql("Chance", "SELECT *, RANDOM () AS r FROM input"),
+             {gui::NodeType::FilterRows, "Recent", {{"condition", "id < 5 OR current_date > DATE '2020-01-01'"}}}, Cox("risk"),
+             Split()},
+            {"'Scale' (", "'Chance' (", "'Recent' ("});
+    Refused("Chance by name", {rows, Sql("Chance", "SELECT *, random() AS r FROM input"), Cox("risk"), Split()},
+            {"uses random(), which gives another answer at each run"});
+
+    const auto source = [](const std::map<std::string, std::string>& more) {
+        return std::vector<Step>{Input("Rows", "rows.parquet", more), Cox("risk"), Split()};
+    };
+    Refused("Pictures", source({{"file_category", "image"}}), {"it reads 'image' data"});
+    Refused("A web address", source({{"source_type", "url"}}), {"it reads from 'url'"});
+    Refused("No file", source({{"file_path", ""}}), {"it names no file"});
+    Refused("A JSON file", source({{"file_type", "json"}}), {"its file is read as 'json'"});
+    const Step join = {gui::NodeType::JoinTables, "Join", {{"join_type", "left"}, {"left_on", "kind"}, {"right_on", "key"}}};
+    Refused("Two Data Inputs with one name", {rows, Input("Rows", "groups.parquet"), join, Cox("risk"), Split()},
+            {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}}, {"two Data Inputs are named 'Rows'"});
+
+    std::set<gui::NodeType> seen;
+    for (const auto& rule : cyxwiz::PackageStepRules()) {
+        const std::string kind = rule.kind, reason = rule.reason;
+        const std::string row = "the rule of node type " + std::to_string(static_cast<int>(rule.type));
+        Check(seen.insert(rule.type).second, row + ": there is one");
+        Check(kind == "sql" || kind == "cox" || ((kind == "skip" || kind.empty()) && !reason.empty()),
+              row + ": a kind the package's programs know, or a reason");
+    }
+}
+
+void CheckRefusedAfterTheRun() {
+    const Step rows = Input("Rows", "rows.parquet");
+    Refused("A query that drops the marks",
+            {rows, Sql("Short", "SELECT id, x, y, \"time\", event FROM input"), Cox("risk"), Split()},
+            {"Add __partition__ to the columns its query selects"});
+    const Step groups = Input("Groups", "groups.parquet");
+    const Step join = {gui::NodeType::JoinTables, "Join", {{"join_type", "left"}, {"left_on", "kind"}, {"right_on", "key"}}};
+    Refused("A Join's two marks", {rows, groups, join, Cox("risk"), Split()}, {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}},
+            {"'Join' ("});
+    Refused("The coefficients as the rows", {rows, Cox("risk"), Sql("Read them", "SELECT * FROM input"), Split()},
+            {{1, 2}, {2, 3, 0, 2}, {3, 4}}, {"output of 'Cox Model'"});
+    Refused("An answer left out", {rows, Cox("risk"), {gui::NodeType::SelectColumns, "Columns", {{"columns", "id,x"}}}, Split()},
+            {"has no column 'risk'"});
+
+    arrow::Decimal128Builder prices(arrow::decimal128(10, 2));
+    for (int i = 0; i < 60; ++i) (void)prices.Append(arrow::Decimal128(100 + i));
+    std::shared_ptr<arrow::Array> price;
+    (void)prices.Finish(&price);
+    WriteTable(DataFile("priced.parquet"), WithColumn(RowsTable(60), "price", price));
+    Refused("A type a package cannot hold", {Input("Priced", "priced.parquet"), Cox("risk"), Split()},
+            {"column 'price' of 'Priced' (", "column 'price' of 'Cox Model' ("});
+
+    Step both = Sql("Both", "SELECT r.* FROM r LEFT JOIN g ON r.kind = g.key");
+    both.parameters[cyxwiz::kSqlInputAliasesParameter] = "r, g";
+    Refused("A Test input beside several Data Inputs", {rows, groups, both, Cox("risk"), Split(), Input("New rows", "rows.parquet")},
+            {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}, {6, 5, 2}}, {"the rows cannot be marked"});
+
+    TablePackageRequest unknown = RequestFor(CoxGraph(), InARow(CoxGraph()));
+    unknown.answer_columns = {"time", "nothing"};
+    Refused("An answer column of no input", unknown, {"the answer column 'nothing' is a column of no Data Input"});
+}
+
+void CheckFailures() {
+    const Step rows = Input("Rows", "rows.parquet");
+    TablePackageRequest request = RequestFor(CoxGraph(), InARow(CoxGraph()));
+    Fails("A cancelled export", request, "cancelled", [] { return true; });
+    request.graph = g_work / "graphs" / "none.cyxgraph";
+    Fails("No graph file", request, "cannot be opened");
+    const std::vector<Step> on_disk = {Input("Rows", "rows.parquet", {{"force_disk_backed", "true"}}), Cox("risk"), Split()};
+    Fails("A table on disk", RequestFor(on_disk, InARow(on_disk)), "on disk");
+    const std::vector<Step> broken = {rows, Sql("Broken", "SELECT no_such_column FROM input"), Cox("risk"), Split()};
+    Fails("A query that fails", RequestFor(broken, InARow(broken)), "no_such_column");
+    TablePackageRequest all_rows = RequestFor({rows, Cox("risk"), Split(), Input("Checked", "rows.parquet")},
+                                              {{1, 2}, {2, 3}, {4, 3, 1}});
+    all_rows.fit = PackageFit::AllRows;
+    Fails("All rows beside a Validation input", all_rows, "Validation input");
+
+    // A folder with something in it is left as it is.
+    TablePackageRequest taken = RequestFor(CoxGraph(), InARow(CoxGraph()));
+    taken.out = g_work / "taken";
+    fs::create_directories(taken.out);
+    WriteText(taken.out / "mine.txt", "mine");
+    const auto result = cyxwiz::ExportTablePackage(taken);
+    Check(!result.ok && Holds(result.error, "is there already"), "A folder in use: " + result.error);
+    Check(FilesOf(taken.out) == std::map<std::string, std::string>{{"mine.txt", "mine"}}, "A folder in use keeps its files");
+}
+
+}  // namespace
+
+int main() {
+    BeginHostOracleTest("test_table_package");
+    g_work = fs::temp_directory_path() / kWorkFolder;
+    g_cases = fs::path(CYXWIZ_TABLE_PACKAGE_CASES);
+    std::error_code ec;
+    fs::remove_all(g_work, ec);
+    const cyxwiz::RemoveAfter remove_work{g_work};
+    fs::remove_all(g_cases, ec);  // no case of an earlier run is left for the Python half
+    fs::create_directories(g_cases);
+    fs::create_directories(g_work / "data");
+    fs::create_directories(g_work / "graphs");
+    WriteTable(DataFile("rows.parquet"), RowsTable(60));
+
+    // One that cannot go on is a failure of its own: the others still run.
+    for (void (*const check)() : {CheckSameRows, CheckNewRows, CheckAllRows, CheckSeveralInputs, CheckCsv, CheckWiderNumbers,
+                                  CheckDroppedRows, CheckAnswerColumns, CheckRefusedBeforeTheRun, CheckRefusedAfterTheRun,
+                                  CheckFailures}) {
+        try {
+            check();
+        } catch (const std::exception& e) {
+            Check(false, e.what());
+        }
+    }
+
+    std::cout << (g_failures == 0 ? "table package: OK\n" : "table package: FAILED\n");
+    return g_failures == 0 ? 0 : 1;
+}

@@ -58,7 +58,7 @@ AREAS: list[tuple[str, tuple[str, ...]]] = [
       "vocab", "sentence", "text_", "_ner", "drawable_text", "display_text")),
     ("Plugins and extensions", ("plugin", "extension", "sdk")),
     ("Models: saving, loading and export",
-     ("cyxmodel", "export", "import", "onnx", "model_", "checkpoint", "serializ", "safetensors")),
+     ("cyxmodel", "export", "import", "onnx", "model_", "checkpoint", "serializ", "safetensors", "table_package")),
     ("Devices and compute back ends",
      ("device", "backend", "arrayfire", "gpu", "cuda", "opencl", "oneapi", "route", "provider", "pack",
       "fused", "kernel", "memory")),

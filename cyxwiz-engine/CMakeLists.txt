@@ -321,6 +321,7 @@ set(ENGINE_SOURCES
     src/core/training_input_preparation.cpp
     src/core/fitted_model_step.cpp  # the answer a cross-validation of fitted model steps scores (TOFIX274 274.2c)
     src/core/prepared_step_run.cpp
+    src/core/table_package.cpp  # a table graph as a folder that scores new rows without the Engine
     src/core/materialization_cache.cpp  # Persistent prepared dataset materialization cache
     src/core/storage_caches.cpp  # Preferences > Storage: measure and clear the prepared-data caches
     src/core/annotation_manager.cpp
@@ -1077,6 +1078,7 @@ set(ENGINE_HEADERS
     src/core/training_input_preparation.h
     src/core/training_input_graph.h
     src/core/fitted_model_step.h
+    src/core/table_package.h
     src/core/test_manager.h
     src/core/checkpoint_manifest.h
     src/core/checkpoint_payload_io.h
@@ -1493,6 +1495,13 @@ foreach(_cyxwiz_wheel IN LISTS _cyxwiz_tool_wheels)
     list(APPEND _cyxwiz_tool_unpack
         COMMAND ${CMAKE_COMMAND} -E chdir "${_cyxwiz_tools_dir}" ${CMAKE_COMMAND} -E tar xf "${_cyxwiz_wheel}")
 endforeach()
+# What --export-package copies into a package (src/core/table_package.cpp), under
+# the Apache licence of the SDK.
+set(_cyxwiz_table_package_files
+    "${CMAKE_CURRENT_SOURCE_DIR}/python_tools/table_package/predict.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/python_tools/table_package/prepare.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/python_tools/table_package/README.in.md"
+    "${CMAKE_SOURCE_DIR}/cmake/sdk/LICENSE")
 add_custom_command(
     OUTPUT "${_cyxwiz_tools_dir}/.unpacked"
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${_cyxwiz_tools_dir}"
@@ -1507,8 +1516,12 @@ add_custom_command(
         "${CMAKE_CURRENT_SOURCE_DIR}/python_tools/cyxwiz.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/python_tools/README.md"
         "${_cyxwiz_tools_dir}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_cyxwiz_tools_dir}/table_package"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${_cyxwiz_table_package_files}
+        "${_cyxwiz_tools_dir}/table_package"
     COMMAND ${CMAKE_COMMAND} -E touch "${_cyxwiz_tools_dir}/.unpacked"
-    DEPENDS ${_cyxwiz_tool_wheels}
+    DEPENDS ${_cyxwiz_tool_wheels} ${_cyxwiz_table_package_files}
         "${CMAKE_CURRENT_SOURCE_DIR}/python_tools/cyxwiz_intel.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/python_tools/cyxwiz_vars.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/python_tools/cyxwiz_debug.py"
@@ -6119,6 +6132,18 @@ add_executable(test_step_run_capture
 target_link_libraries(test_step_run_capture PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_step_run_capture)
 add_test(NAME step_run_capture COMMAND test_step_run_capture)
+
+# A table graph written out as a package: what is refused, the files, and the
+# cases tests/table_package/check_table_package.py scores with the package's own
+# programs (TOFIX188 188.1a)
+add_executable(test_table_package
+    tests/test_table_package.cpp)
+target_link_libraries(test_table_package PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_table_package)
+target_compile_definitions(test_table_package PRIVATE
+    CYXWIZ_TABLE_PACKAGE_CASES="${CMAKE_BINARY_DIR}/oracle/table_package")
+# The programs it copies stand beside the test, as they stand beside the Engine
+add_dependencies(test_table_package cyxwiz-python-tools)
 
 # Train on all rows after a cross-validation: the pool trains, the test rows
 # stay for Test; a Cox Model graph's one fit against lifelines (TOFIX272 272.4)
@@ -10796,6 +10821,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_training_executor_arrow_parquet
     test_training_executor_one_entry
     test_grouped_split
+    test_table_package
 )
 
 # The tests that use no ArrayFire device (BeginHostOracleTest): one ctest
@@ -10806,6 +10832,7 @@ set(CYXWIZ_ORACLE_HOST_TESTS
     test_grouped_split
     test_computation_truth_utilities
     test_computation_truth_vec_normalize
+    test_table_package
 )
 
 # The devices every other oracle test is registered for. CPU by default (the
@@ -10876,6 +10903,22 @@ foreach(_oracle_test IN LISTS CYXWIZ_ORACLE_TESTS)
     cyxwiz_oracle_test(${_oracle_test})
     add_dependencies(cyxwiz-oracle-tests ${_oracle_test})
 endforeach()
+# The second half of test_table_package: every package it wrote, run by its own
+# programs in this Python. A package missing there fails the test.
+set(CYXWIZ_PACKAGE_PYTHON "" CACHE FILEPATH
+    "Python 3.10 or later with duckdb, pyarrow and numpy, for the comparison of exported table packages")
+if(CYXWIZ_PACKAGE_PYTHON)
+    add_test(NAME oracle_table_package_python
+        COMMAND "${CYXWIZ_PACKAGE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/table_package/check_table_package.py"
+                "${CMAKE_BINARY_DIR}/oracle/table_package")
+    set_tests_properties(oracle_table_package PROPERTIES FIXTURES_SETUP table_package_cases)
+    set_tests_properties(oracle_table_package_python PROPERTIES
+        LABELS "oracle;cpu;host"
+        FIXTURES_REQUIRED table_package_cases)
+else()
+    message(STATUS "CYXWIZ_PACKAGE_PYTHON is not set: exported table packages are written by the tests, "
+        "and their own programs' answers are not compared")
+endif()
 # The oracle's own checks (Python only, no torch): every public component has
 # an oracle row whose evidence exists (ORA-09), and every committed fixture
 # matches the generator that wrote it. The interpreter is found here too when

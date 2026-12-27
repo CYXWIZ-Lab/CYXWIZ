@@ -98,6 +98,16 @@ Fitted on every row (delete the Data Split), it gives lifelines'
 `CoxPHFitter` figures above: coefficients 0.850, -0.520 and 0.038, C-index
 0.732.
 
+To score new rows on a computer without CyxWiz, write the graph as a folder
+that Python runs:
+
+```bash
+cyxwiz-engine --export-package examples/cyxgraph/time_to_event/time_to_event_cox_model.cyxgraph cox_package
+```
+
+Then follow
+[Run a table model without the Engine](../../../docs/user-guide/deployment/run-a-table-model-without-the-engine.md).
+
 ## Cross-validate it
 
 One split gives one C-index, and another seed moves it by a few hundredths.

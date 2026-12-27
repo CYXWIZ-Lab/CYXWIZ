@@ -1,0 +1,350 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The data half of a table package: reads new rows and runs the steps on them.
+
+A table package is a CyxWiz graph written out as files: plan.json holds its
+steps, model/ the models they fitted. predict.py is the command; this module
+does the work. It needs duckdb, pyarrow and numpy (requirements.txt), nothing
+of the Engine, and never opens a network connection.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections import Counter
+from typing import NamedTuple
+
+import duckdb
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.csv as pacsv
+import pyarrow.parquet as pq
+
+# The rows' Train, Validation and Test marks, as the steps know them. New rows
+# are marked as test rows: no step learned from them.
+MARKS = "__partition__"
+NEW_ROWS = 2
+
+# The types a plan names its columns by.
+TYPES = {
+    str(kind): kind
+    for kind in (
+        pa.null(), pa.bool_(),
+        pa.int8(), pa.int16(), pa.int32(), pa.int64(),
+        pa.uint8(), pa.uint16(), pa.uint32(), pa.uint64(),
+        pa.float32(), pa.float64(), pa.string(), pa.large_string(), pa.date32(),
+        pa.time32("s"), pa.time32("ms"), pa.time64("us"), pa.time64("ns"),
+        pa.timestamp("s"), pa.timestamp("ms"), pa.timestamp("us"), pa.timestamp("ns"),
+    )
+}
+
+
+class PackageError(Exception):
+    """What is wrong, in one sentence for the person who runs the package."""
+
+
+class Prepared(NamedTuple):
+    table: pa.Table  # the last step's rows, marks and all
+    rows_read: dict[str, int]  # by input name
+    dropped: list[str]  # a sentence for each step that left rows out
+    absent: list[str]  # the answer columns no file of new rows has
+    without_answer: list[str]  # those and the ones with no value in any row
+
+
+class StepTable(NamedTuple):
+    table: pa.Table
+    query_names: list[str]  # its columns as DuckDB names them (it renames repeated ones)
+
+
+def _reason(error: Exception) -> str:
+    return next(iter(str(error).strip().splitlines()), type(error).__name__)
+
+
+def listed(names) -> str:
+    return ", ".join(f"'{name}'" for name in names)
+
+
+def load_plan(folder: str) -> dict:
+    """The package's plan; refused when these programs cannot carry it out."""
+    path = os.path.join(folder, "plan.json")
+    try:
+        with open(path, encoding="utf-8") as file:
+            plan = json.load(file)
+    except (OSError, ValueError) as error:
+        raise PackageError(f"{path} cannot be read: {_reason(error)}") from None
+    if plan.get("format") != "cyxwiz_table_package" or plan.get("version") != 1:
+        raise PackageError(f"{path} is not a plan of version 1, the one this package's programs read")
+    if duckdb.__version__ != plan["duckdb"]:
+        # Another version may order, round or name something another way.
+        raise PackageError(
+            f"this package needs DuckDB {plan['duckdb']}, and {duckdb.__version__} is installed: "
+            "run python -m pip install -r requirements.txt")
+    return plan
+
+
+# ---- New rows ---------------------------------------------------------------------
+
+
+def _is_number(kind: pa.DataType) -> bool:
+    return pa.types.is_integer(kind) or pa.types.is_floating(kind)
+
+
+def _kind_words(kind: pa.DataType) -> str:
+    if pa.types.is_null(kind):
+        return "no values"
+    if pa.types.is_boolean(kind):
+        return "true or false"
+    if _is_number(kind):
+        return "numbers"
+    if pa.types.is_string(kind) or pa.types.is_large_string(kind):
+        return "text"
+    if pa.types.is_temporal(kind):
+        return "dates or times"
+    return f"{kind} values"
+
+
+def _wider(recorded: pa.DataType) -> list[pa.DataType]:
+    """The types a number column is read as when the training file's is too narrow."""
+    if not pa.types.is_integer(recorded):
+        return []
+    return [kind for kind in (pa.int64(), pa.float64()) if kind != recorded]
+
+
+def _open_csv(path: str, settings: dict):
+    """The file's column names, and a function that reads columns in given types."""
+    read_options = pacsv.ReadOptions(
+        skip_rows=settings["skip_rows"],
+        autogenerate_column_names=not settings["header"],
+        block_size=max(1, min(os.path.getsize(path), 64 << 20)))
+    parse_options = pacsv.ParseOptions(
+        delimiter=settings["delimiter"], quote_char=settings["quote"] or False, newlines_in_values=True)
+
+    def read(columns):
+        return pacsv.read_csv(
+            path, read_options=read_options, parse_options=parse_options,
+            convert_options=pacsv.ConvertOptions(
+                column_types=dict(columns), include_columns=[name for name, _ in columns],
+                null_values=settings["missing"], strings_can_be_null=True, decimal_point=settings["decimal"]))
+
+    with pacsv.open_csv(path, read_options=read_options, parse_options=parse_options) as start:
+        return start.schema.names, read
+
+
+def _csv_columns(read, columns, path: str) -> dict[str, pa.ChunkedArray]:
+    """The columns in the training file's types, a number that does not fit in a wider one.
+
+    Types are never guessed from the new rows: "007" in a text column stays
+    "007", and an empty column keeps its type.
+    """
+    try:
+        table = read(columns)
+        return {name: table.column(i) for i, (name, _) in enumerate(columns)}
+    except pa.ArrowInvalid as error:
+        if "conversion error" not in str(error):
+            raise PackageError(f"{path} cannot be read: {_reason(error)}") from None
+        failed = error
+    if len(columns) > 1:  # halves, until the columns that do not fit stand alone
+        middle = len(columns) // 2
+        return {**_csv_columns(read, columns[:middle], path), **_csv_columns(read, columns[middle:], path)}
+    name, recorded = columns[0]
+    for kind in _wider(recorded):
+        try:
+            return {name: read([(name, kind)]).column(0)}
+        except pa.ArrowInvalid as error:
+            failed = error
+    value = re.search(r"invalid value '(.*)'", str(failed), re.DOTALL)
+    if value is None:
+        raise PackageError(f"{path}: column '{name}' cannot be read: {_reason(failed)}")
+    raise PackageError(
+        f"{path}: column '{name}' holds '{value.group(1)}', and the training data held {_kind_words(recorded)} there")
+
+
+def _parquet_column(values: pa.ChunkedArray, name: str, recorded: pa.DataType, path: str) -> pa.ChunkedArray:
+    """A Parquet column in the training file's type, a number that does not fit in a wider one."""
+    if values.null_count == len(values):
+        return pa.chunked_array([pa.nulls(len(values), recorded)])
+    if pa.types.is_dictionary(values.type):
+        values = values.cast(values.type.value_type)
+    if values.type == recorded:
+        return values
+    if _kind_words(values.type) != _kind_words(recorded):
+        raise PackageError(
+            f"{path}: column '{name}' holds {_kind_words(values.type)}, and the training data held "
+            f"{_kind_words(recorded)} there")
+    if pa.types.is_integer(recorded) and pa.types.is_floating(values.type):
+        return values.cast(pa.float64())
+    for kind in [recorded, *_wider(recorded)]:
+        try:
+            # A whole number past 2^53 rounds as a double, as it does in a CSV file.
+            return values.cast(kind, safe=not pa.types.is_floating(kind))
+        except pa.ArrowInvalid:
+            continue
+    raise PackageError(f"{path}: column '{name}' holds {values.type} values that do not fit the training data's {recorded}")
+
+
+def read_source(source: dict, path: str) -> tuple[StepTable, set[str]]:
+    """One input's new rows as the steps expect them, and the answer columns its file has."""
+    if not os.path.isfile(path):
+        raise PackageError(f"{path} is not a file")
+    recorded = [(name, TYPES[kind]) for name, kind in source["columns"]]
+    parquet = os.path.splitext(path)[1].lower() in (".parquet", ".pq")
+    try:
+        if parquet:
+            file = pq.ParquetFile(path)
+            found = file.schema_arrow.names
+        else:
+            found, read = _open_csv(path, source["csv"])
+        counts = Counter(found)
+        missing = [name for name, _ in recorded if not counts[name] and name not in source["answer"]]
+        if missing:
+            raise PackageError(f"{path} has no column {listed(missing)}, and '{source['name']}' was trained with it")
+        repeated = [name for name, _ in recorded if counts[name] > 1]
+        if repeated:
+            raise PackageError(f"{path} has more than one column {listed(repeated)}")
+        present = [(name, kind) for name, kind in recorded if counts[name]]
+        if not present:
+            raise PackageError(f"{path} has none of the columns of '{source['name']}'")
+        if parquet:
+            table = file.read(columns=[name for name, _ in present])
+            values = {name: _parquet_column(table.column(table.schema.get_field_index(name)), name, kind, path)
+                      for name, kind in present}
+        else:
+            values = _csv_columns(read, present, path)
+    except (pa.ArrowException, OSError) as error:
+        raise PackageError(f"{path} cannot be read: {_reason(error)}") from None
+
+    rows = len(values[present[0][0]])
+    arrays = [values[name] if name in values else pa.nulls(rows, kind) for name, kind in recorded]
+    names = [name for name, _ in recorded]
+    query_names = list(source.get("read_as", names))
+    if source["marks"]:
+        arrays.append(pa.array(np.full(rows, NEW_ROWS, dtype=np.int8)))
+        names.append(MARKS)
+        query_names.append(MARKS)
+    return (StepTable(pa.Table.from_arrays(arrays, names=names), query_names),
+            {name for name in source["answer"] if name in values})
+
+
+# ---- The steps ----------------------------------------------------------------------
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _load(db: duckdb.DuckDBPyConnection, name: str, step: StepTable) -> None:
+    """The rows as a DuckDB table of their own, as the Engine loads them."""
+    places = [f"c{i}" for i in range(step.table.num_columns)]  # a table read by name cannot repeat one
+    columns = ", ".join(f"{place} AS {_quoted(column)}" for place, column in zip(places, step.query_names))
+    db.register("__new_rows__", step.table.rename_columns(places))
+    db.execute(f"CREATE TABLE {_quoted(name)} AS SELECT {columns} FROM __new_rows__")
+    db.unregister("__new_rows__")
+
+
+def _cast_by_duckdb(values: pa.ChunkedArray, kind: str) -> pa.ChunkedArray:
+    with duckdb.connect(":memory:") as db:
+        db.register("__values__", pa.Table.from_arrays([values], names=["value"]))
+        return db.execute(f"SELECT CAST(value AS {kind}) AS value FROM __values__").fetch_arrow_table().column(0)
+
+
+def _result_column(values: pa.ChunkedArray, recorded: pa.DataType) -> pa.ChunkedArray:
+    """A query's column in the type the Engine's step gave it."""
+    if values.type == recorded:
+        return values
+    if _is_number(values.type) and _is_number(recorded):
+        return values  # made from a column the new rows needed a wider type for
+    if pa.types.is_null(recorded):
+        return pa.chunked_array([pa.nulls(len(values))])
+    # A type the Engine has no column of (a very large whole number, a decimal)
+    # leaves its queries as text or as a double, by DuckDB's own cast.
+    if pa.types.is_string(recorded) and not pa.types.is_large_string(values.type):
+        return _cast_by_duckdb(values, "VARCHAR")
+    if pa.types.is_floating(recorded) and pa.types.is_decimal(values.type):
+        return _cast_by_duckdb(values, "DOUBLE")
+    return values.cast(recorded)
+
+
+def _run_query(step: dict, tables: dict[str, StepTable]) -> pa.Table:
+    try:
+        with duckdb.connect(":memory:") as db:
+            for name, made_by in step["inputs"].items():
+                _load(db, name, tables[made_by])
+            # The query reads the tables above and nothing else: no file, no
+            # address, no extension, no Python variable of that name.
+            for setting in ("python_enable_replacements=false", "autoinstall_known_extensions=false",
+                            "autoload_known_extensions=false", "enable_external_access=false",
+                            "lock_configuration=true"):
+                db.execute(f"SET {setting}")
+            found = db.execute(step["sql"]).fetch_arrow_table()
+        if found.num_columns != len(step["columns"]):
+            raise PackageError(
+                f"step '{step['node']}' gave {found.num_columns} columns, and {len(step['columns'])} in the Engine")
+        return pa.Table.from_arrays(
+            [_result_column(found.column(i), TYPES[kind]) for i, (_, kind) in enumerate(step["columns"])],
+            names=[name for name, _ in step["columns"]])
+    except (duckdb.Error, pa.ArrowException) as error:
+        raise PackageError(f"step '{step['node']}' failed on the new rows: {_reason(error)}") from None
+
+
+def _feature(values: pa.ChunkedArray) -> np.ndarray:
+    """A feature as the Engine's model steps hold it: a 32-bit float, NaN for a missing value."""
+    numbers = pc.fill_null(values, pa.scalar(0, values.type)).to_numpy().astype(np.float32).astype(np.float64)
+    numbers[pc.is_null(values).to_numpy()] = np.nan
+    return numbers
+
+
+def _cox_risk(folder: str, step: dict, table: pa.Table) -> pa.Table:
+    """The Cox model's risk: the sum of (value - mean) x coefficient, higher for a sooner event."""
+    path = os.path.join(folder, *step["model"].split("/"))
+    try:
+        with open(path, encoding="utf-8") as file:
+            model = json.load(file)["model"]
+        names, parameters = model["feature_names"], model["parameters"]
+        weights = list(zip(names, parameters["coef"], parameters["mean"]))
+    except (OSError, ValueError, KeyError) as error:
+        raise PackageError(f"{path} cannot be read: {_reason(error)}") from None
+    risk = np.zeros(table.num_rows)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for name, coefficient, mean in weights:
+            if coefficient == 0:  # left out of the model: a missing value there costs nothing
+                continue
+            risk += (_feature(table.column(table.column_names.index(name))) - mean) * coefficient
+    risk[~np.isfinite(risk)] = np.nan
+    return table.append_column(step["column"], pa.array(risk, pa.float64()))
+
+
+def run_steps(plan: dict, folder: str, paths: dict[str, str]) -> Prepared:
+    """The package's steps on the new rows; `paths` holds a file for each input by name."""
+    tables: dict[str, StepTable] = {}
+    rows_read: dict[str, int] = {}
+    dropped: list[str] = []
+    answers: dict[str, None] = {}  # in the inputs' order, each once
+    held: set[str] = set()
+    with_values: set[str] = set()
+    for source in plan["sources"]:
+        tables[source["id"]], held_here = read_source(source, paths[source["name"]])
+        rows = tables[source["id"]].table
+        rows_read[source["name"]] = rows.num_rows
+        answers.update(dict.fromkeys(source["answer"]))
+        held |= held_here
+        with_values |= {name for name in held_here if rows.column(name).null_count < rows.num_rows}
+    for step in plan["steps"]:
+        if step["kind"] == "sql":
+            inputs = [tables[made_by] for made_by in step["inputs"].values()]
+            table = _run_query(step, tables)
+        elif step["kind"] == "cox":
+            inputs = [tables[step["input"]]]
+            table = _cox_risk(folder, step, inputs[0].table)
+        else:
+            raise PackageError(f"step '{step['node']}' is a '{step['kind']}' step, which this package's programs do not know")
+        tables[step["id"]] = StepTable(table, list(step.get("read_as", table.column_names)))
+        # The rows a step hands on carry the marks; a table it only looks things
+        # up in, or sums, may not.
+        carrying = [made.table.num_rows for made in inputs if MARKS in made.table.column_names]
+        if len(carrying) == 1 and MARKS in table.column_names and table.num_rows < carrying[0]:
+            dropped.append(f"'{step['node']}' left out {carrying[0] - table.num_rows} of {carrying[0]} rows.")
+    return Prepared(tables[plan["output"]["step"]].table, rows_read, dropped,
+                    [name for name in answers if name not in held],
+                    [name for name in answers if name not in with_values])

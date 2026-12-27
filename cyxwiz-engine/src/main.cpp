@@ -23,6 +23,10 @@
 #include "core/machine_compute_preference.h"
 #include "core/route_qualification_snapshot.h"
 #include "core/python_package_smoke.h"
+#include "core/column_list.h"
+#include "core/path_text.h"
+#include "core/project_data_path.h"
+#include "core/table_package.h"
 #include "core/user_folders.h"
 #include "core/engine_instance.h"
 #include "core/settings_folder_move.h"
@@ -90,6 +94,76 @@ int RunExportCode(const std::string& framework_name, const std::filesystem::path
     ImNodes::DestroyContext();
     ImGui::DestroyContext();
     return result;
+}
+
+// cyxwiz-engine --export-package <graph> <out> [--fit train|all-rows]
+// [--project <folder>] [--answer-columns a,b]: a table graph as a folder that
+// scores new rows without the Engine (core/table_package.h), written headless.
+bool IsExportPackageRequested(int argc, char** argv) {
+    return argc >= 2 && std::string_view(argv[1]) == "--export-package";
+}
+
+// 0 when the package is written, 1 when it is not.
+int RunExportPackage(int argc, char** argv) {
+    constexpr const char* kUsage =
+        "usage: cyxwiz-engine --export-package <graph> <out> [--fit train|all-rows] [--project <folder>] "
+        "[--answer-columns a,b]\n";
+    // The process works in a folder of its own; a path typed is the one of the
+    // folder the command was given in.
+    const std::filesystem::path launch = cyxwiz::EngineLaunchDirectory();
+    cyxwiz::TablePackageRequest request;
+    std::vector<const char*> paths;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view option = argv[i];
+        if (option.substr(0, 2) != "--") {
+            paths.push_back(argv[i]);
+            continue;
+        }
+        const char* text = i + 1 < argc ? argv[++i] : "";
+        const std::string_view value = text;
+        if (option == "--fit" && value == "train") {
+            request.fit = cyxwiz::PackageFit::TrainRows;
+        } else if (option == "--fit" && value == "all-rows") {
+            request.fit = cyxwiz::PackageFit::AllRows;
+        } else if (option == "--project" && !value.empty()) {
+            request.project_root = (launch / text).lexically_normal().string();
+        } else if (option == "--answer-columns" && !value.empty()) {
+            // An argument is in the platform's narrow encoding, column names are UTF-8.
+            request.answer_columns = cyxwiz::ParseColumnList(cyxwiz::PathText(std::filesystem::path(text)));
+        } else {
+            std::cerr << "cannot read the option " << option << ' ' << value << '\n' << kUsage;
+            return 1;
+        }
+    }
+    if (paths.size() != 2) {
+        std::cerr << kUsage;
+        return 1;
+    }
+    request.graph = (launch / paths[0]).lexically_normal();
+    request.out = (launch / paths[1]).lexically_normal();
+    cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(request.graph.string());
+
+    const auto device = cyxwiz::Device(cyxwiz::DeviceType::CPU, 0).ActivateExact(true);
+    if (!device.success) {
+        std::cerr << "the CPU device cannot be used: " << device.error_code << '\n';
+        return 1;
+    }
+    const cyxwiz::TablePackageResult result = cyxwiz::ExportTablePackage(request);
+    if (!result.refusals.empty()) {
+        std::cerr << "This graph cannot be exported:\n";
+        for (const auto& refusal : result.refusals) std::cerr << "  - " << refusal << '\n';
+        return 1;
+    }
+    if (!result.ok) {
+        std::cerr << "The package was not written: " << result.error << '\n';
+        return 1;
+    }
+    std::cout << "Steps:\n";
+    for (const auto& step : result.steps) std::cout << "  " << step << '\n';
+    std::cout << "Fitted on " << result.fit << ".\n";
+    for (const auto& outcome : result.outcomes) std::cout << "  " << outcome << '\n';
+    std::cout << "Package: " << cyxwiz::PathText(request.out) << "\nIts README.md says how to score new rows.\n";
+    return 0;
 }
 
 bool IsPackageSmokeRequested(int argc, char** argv) {
@@ -272,7 +346,10 @@ int main(int argc, char** argv) {
                 log_file_problem = ex.what();
             }
         }
-        sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
+        auto console = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+        // --export-package prints its own lines there; the log file keeps the run's.
+        if (IsExportPackageRequested(argc, argv)) console->set_level(spdlog::level::err);
+        sinks.push_back(std::move(console));
         sinks.push_back(std::make_shared<cyxwiz::RuntimeLogSinkMt>(cyxwiz::RuntimeLogStore::Instance()));
 
         auto logger = std::make_shared<spdlog::logger>("cyxwiz", sinks.begin(), sinks.end());
@@ -378,6 +455,11 @@ int main(int argc, char** argv) {
     }
     if (IsExportCodeRequested(argc, argv)) {
         const int result = RunExportCode(argv[2], argv[3], argv[4]);
+        cyxwiz::Shutdown();
+        return result;
+    }
+    if (IsExportPackageRequested(argc, argv)) {
+        const int result = RunExportPackage(argc, argv);
         cyxwiz::Shutdown();
         return result;
     }

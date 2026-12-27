@@ -1,0 +1,64 @@
+#pragma once
+
+// A table graph as a folder that scores new rows without the Engine
+// (TOFIX188 188.1a): the steps before the Data Split and the models they
+// fitted, written down in plan.json, and one Python program that carries the
+// plan out with duckdb, pyarrow and numpy (python_tools/table_package). The
+// steps run once here, as a cross-validation's folds do (CaptureStepRun), and
+// the package keeps what that run did: each SQL step's query as it ran, with
+// the values it was fitted with, and each model step's model file. GUI-free;
+// used by the --export-package command.
+
+#include "graph_model.h"
+
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace cyxwiz {
+
+// Which rows the steps learn from: the Data Split's Train rows, as Execute
+// Pipeline, or every row but its test rows, as Fit on all rows.
+enum class PackageFit { TrainRows, AllRows };
+
+struct TablePackageRequest {
+    std::filesystem::path graph;  // a .cyxgraph file
+    std::filesystem::path out;    // a new or an empty folder
+    std::string project_root;     // "": the graph's folder
+    PackageFit fit = PackageFit::TrainRows;
+    // Columns new rows may come without, besides the ones the model steps
+    // learn (their Target and Event columns): an answer a step before them
+    // renames or makes a column from.
+    std::vector<std::string> answer_columns;
+};
+
+struct TablePackageResult {
+    bool ok = false;
+    std::vector<std::string> refusals;  // why the graph cannot be exported, all of them
+    std::string error;                  // the run or the writing failed
+    std::vector<std::string> steps;     // the chain, a line per step, the ones left out too
+    std::string fit;                    // the rows the steps learned from: "the Train rows, 36 of 60"
+    std::vector<std::string> outcomes;  // the fitted steps' outcome lines and what to know about the answer
+};
+
+// Writes the package at `out`, or nothing: it is made beside `out` and moved
+// there when it is whole. `cancelled` stops the run of the steps. The graph's
+// relative data paths are the project's (ResolveProjectDataPath); a caller
+// that opens no graph in the editor sets the graph's own folder for them
+// (SetGraphDataSearchDirectoryFromGraphFile).
+TablePackageResult ExportTablePackage(const TablePackageRequest& request, const std::function<bool()>& cancelled = {});
+
+// How a step goes into a package, by its node's type. A type that is not in
+// the table has no translation yet, and its graph is refused by the step's
+// name.
+struct PackageStepRule {
+    gui::NodeType type;
+    // "sql": its query runs in the package. "cox": the Cox model's arithmetic.
+    // "skip": it changes no row, and is left out. "": it is refused.
+    const char* kind;
+    const char* reason;  // why it is left out or refused; "" for the others
+};
+const std::vector<PackageStepRule>& PackageStepRules();
+
+}  // namespace cyxwiz

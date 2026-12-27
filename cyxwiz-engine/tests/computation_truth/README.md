@@ -254,6 +254,18 @@ row's part in nine cases (four speakers in the spoken digits' row order,
 shuffled and not; drawn groups of uneven sizes; rows alone; one large group;
 fewer groups than parts; a part not asked for; ratios not adding up to 1).
 
+Exported table packages (`test_table_package`, host only, ctest
+`oracle_table_package`): what the export refuses, the package's files, and one
+folder per case under `<build>/oracle/table_package` with the Engine's own
+answers. The ctest `oracle_table_package_python`
+(`tests/table_package/check_table_package.py`) then scores every case with the
+package's own programs, as a process with no network and nothing of the Engine
+on its path, and compares: 1e-6 for numbers; types, text, whole numbers and
+missing values exact. It is registered when CMake is given
+`-DCYXWIZ_PACKAGE_PYTHON=<python with duckdb, pyarrow and numpy>`, in the
+versions a package's `requirements.txt` names; without it only the C++ half
+runs.
+
 A paired speech source (`test_paired_speech_source`, ctest
 `oracle_paired_speech_source_<device>`): recordings with their transcripts in
 one pipe file, against `reference/generate_speech_parity_fixtures.py`
