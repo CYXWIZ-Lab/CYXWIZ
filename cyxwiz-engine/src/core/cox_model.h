@@ -138,9 +138,10 @@ public:
     CoxRowGradients(const std::vector<double>& times, const std::vector<double>& events);
 
     // Every row's g and h at `margins` (one per row, in the rows' own order),
-    // in time that grows with the rows. h is never below 0. Margins too far
-    // apart for a double (a risk set whose every w rounds to 0) give values
-    // that are not finite: the caller checks them.
+    // in time that grows with the rows. A finite h is never below 0. Margins
+    // too far apart for a double (a risk set about 355 or more below the
+    // largest margin: 1 / S^2 overflows) give values that are not finite: the
+    // caller checks them.
     void At(const std::vector<double>& margins, std::vector<double>& g, std::vector<double>& h) const;
 
 private:

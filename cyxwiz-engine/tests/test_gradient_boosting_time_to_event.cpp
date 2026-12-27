@@ -162,6 +162,22 @@ void CheckBoosted(const nlohmann::json& cases) {
     }
 }
 
+// Margins too far apart for a double: the second derivative cannot be worked
+// out, and it must say so instead of reading 0 (each of the last two rows has
+// 0.25 of its own).
+void CheckMarginsTooFarApart() {
+    const CoxRowGradients cox({1.0, 2.0, 3.0}, {1.0, 1.0, 1.0});
+    std::vector<double> g;
+    std::vector<double> h;
+    cox.At({0.0, -300.0, -300.0}, g, h);
+    Check(std::fabs(h[1] - 0.25) < 1e-9 && std::fabs(h[2] - 0.25) < 1e-9, "margins 300 apart: h is still right");
+    for (const double gap : {360.0, 380.0, 800.0}) {
+        cox.At({0.0, -gap, -gap}, g, h);
+        Check(!std::isfinite(h[1]) && !std::isfinite(h[2]),
+              "margins " + Figure(gap) + " apart: h is not a finite number, found " + Figure(h[1]) + " and " + Figure(h[2]));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -178,6 +194,7 @@ int main() {
         Check(fixture.at("row_gradients").size() >= 7 && fixture.at("boosted").size() >= 5,
               "the fixture holds its cases");
         CheckRowGradients(fixture.at("row_gradients"));
+        CheckMarginsTooFarApart();
         CheckBoosted(fixture.at("boosted"));
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << "\n";

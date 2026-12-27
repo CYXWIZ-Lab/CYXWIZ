@@ -431,8 +431,12 @@ CoxRowGradients::CoxRowGradients(const std::vector<double>& times, const std::ve
     : order_(times.size()), events_(events) {
     std::iota(order_.begin(), order_.end(), size_t{0});
     std::stable_sort(order_.begin(), order_.end(), [&](size_t a, size_t b) { return times[a] < times[b]; });
+    const auto starts_a_time = [&](size_t i) { return i == 0 || times[order_[i]] != times[order_[i - 1]]; };
+    size_t distinct = 0;
+    for (size_t i = 0; i < order_.size(); ++i) distinct += starts_a_time(i) ? 1 : 0;
+    times_.reserve(distinct);
     for (size_t i = 0; i < order_.size(); ++i) {
-        if (i == 0 || times[order_[i]] != times[order_[i - 1]]) times_.push_back({i, i, 0.0});
+        if (starts_a_time(i)) times_.push_back({i, i, 0.0});
         times_.back().end = i + 1;
         if (events_[order_[i]] != 0.0) times_.back().events += 1.0;
     }
@@ -468,9 +472,9 @@ void CoxRowGradients::At(const std::vector<double>& margins, std::vector<double>
             const double first = w[row] * r;
             const double second = first - w[row] * w[row] * q;
             g[row] = first - events_[row];
-            // Rounding can leave a hair below 0; a value that is not a number
-            // stays one, for the caller to see.
-            h[row] = second < 0.0 ? 0.0 : second;
+            // Rounding can leave a hair below 0; a value that is not finite
+            // (Q overflowed) stays so, for the caller to see.
+            h[row] = second < 0.0 && std::isfinite(second) ? 0.0 : second;
         }
     }
 }
