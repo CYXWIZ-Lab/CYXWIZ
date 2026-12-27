@@ -115,6 +115,11 @@ std::string GetParamOrDefault(const MLNode& node, const std::string& key, const 
     return TrimCopy(it->second);
 }
 
+// A LayerNorm node set to RMS normalization (its norm_type).
+bool IsRmsNorm(const MLNode& node) {
+    return GetParamOrDefault(node, "norm_type", "layer_norm") == "rms_norm";
+}
+
 std::string GetParamOrAliases(const MLNode& node,
                               std::initializer_list<const char*> keys,
                               const std::string& fallback) {
@@ -2001,21 +2006,24 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     }
     // Only where a LayerNorm's width comes from the data (other exports keep
     // their text). Weights a checkpoint loaded before the first forward stay.
-    const bool lazy_layer_norm = std::any_of(sorted_ids.begin(), sorted_ids.end(), [this](int id) {
-        const MLNode* node = FindNodeById(id);
-        return node && node->type == NodeType::LayerNorm &&
-               GetParamOrDefault(*node, "normalized_shape", "AUTO") == "AUTO" && InferredInputWidth(*node).empty();
-    });
-    if (lazy_layer_norm) {
-        code += "class LazyLayerNorm(nn.modules.lazy.LazyModuleMixin, nn.LayerNorm):\n";
-        code += "    # LayerNorm over the last axis, its width read on the first forward pass (as nn.LazyLinear)\n";
-        code += "    cls_to_become = nn.LayerNorm\n\n";
+    // RMS normalization has the same class without the bias.
+    for (const bool rms : {false, true}) {
+        const bool lazy = std::any_of(sorted_ids.begin(), sorted_ids.end(), [this, rms](int id) {
+            const MLNode* node = FindNodeById(id);
+            return node && node->type == NodeType::LayerNorm && IsRmsNorm(*node) == rms &&
+                   GetParamOrDefault(*node, "normalized_shape", "AUTO") == "AUTO" && InferredInputWidth(*node).empty();
+        });
+        if (!lazy) continue;
+        const std::string name = rms ? "RMSNorm" : "LayerNorm";
+        code += "class Lazy" + name + "(nn.modules.lazy.LazyModuleMixin, nn." + name + "):\n";
+        code += "    # " + name + " over the last axis, its width read on the first forward pass (as nn.LazyLinear)\n";
+        code += "    cls_to_become = nn." + name + "\n\n";
         code += "    def __init__(self, eps=1e-5, elementwise_affine=True):\n";
         code += "        super().__init__(0, eps=eps, elementwise_affine=False)\n";
         code += "        self.elementwise_affine = elementwise_affine\n";
         code += "        if elementwise_affine:\n";
         code += "            self.weight = nn.UninitializedParameter()\n";
-        code += "            self.bias = nn.UninitializedParameter()\n\n";
+        code += rms ? "\n" : "            self.bias = nn.UninitializedParameter()\n\n";
         code += "    def reset_parameters(self):\n";
         code += "        if not self.has_uninitialized_params():\n";
         code += "            super().reset_parameters()\n\n";
@@ -2024,7 +2032,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "        if self.has_uninitialized_params():\n";
         code += "            with torch.no_grad():\n";
         code += "                self.weight.materialize(self.normalized_shape)\n";
-        code += "                self.bias.materialize(self.normalized_shape)\n";
+        if (!rms) code += "                self.bias.materialize(self.normalized_shape)\n";
         code += "                self.reset_parameters()\n\n";
     }
 
@@ -3541,6 +3549,11 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
                    "raise NotImplementedError('Use PyTorch or PyCyxWiz export "
                    "for this graph; TensorFlow parity is not yet proven.')\n";
         }
+        if (node && node->type == NodeType::LayerNorm && IsRmsNorm(*node)) {
+            return "# TensorFlow export is blocked for RMS normalization.\n"
+                   "raise NotImplementedError('Use PyTorch or PyCyxWiz export "
+                   "for a LayerNorm node set to rms_norm.')\n";
+        }
         if (node && node->type == NodeType::LayerNorm &&
             !GetParamOrDefault(*node, "normalized_shape", "").empty()) {
             return "# TensorFlow export is blocked for explicit Studio "
@@ -3702,6 +3715,11 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
                    "raise NotImplementedError('Use PyTorch or PyCyxWiz export "
                    "for this graph; Keras parity is not yet proven.')\n";
         }
+        if (node && node->type == NodeType::LayerNorm && IsRmsNorm(*node)) {
+            return "# Keras export is blocked for RMS normalization.\n"
+                   "raise NotImplementedError('Use PyTorch or PyCyxWiz export "
+                   "for a LayerNorm node set to rms_norm.')\n";
+        }
         if (node && node->type == NodeType::LayerNorm &&
             !GetParamOrDefault(*node, "normalized_shape", "").empty()) {
             return "# Keras export is blocked for explicit Studio LayerNorm "
@@ -3816,6 +3834,13 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
                    "raise NotImplementedError('Set normalized_shape explicitly "
                    "or use Engine/PyTorch; PyCyxWiz has no lazy LayerNorm "
                    "constructor and the width comes from the data.')\n";
+        }
+        if (node && node->type == NodeType::LayerNorm && IsRmsNorm(*node) &&
+            GetParamOrDefault(*node, "normalized_shape", "").find(',') != std::string::npos) {
+            return "# PyCyxWiz export is blocked for RMS normalization over "
+                   "several dimensions.\n"
+                   "raise NotImplementedError('cx.RMSNorm normalizes the last "
+                   "dimension; use Engine or PyTorch export.')\n";
         }
     }
 
@@ -4611,8 +4636,9 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
             const std::string settings = "eps=" + GetParamOrAliases(node, {"eps", "epsilon"}, "1e-5") +
                                          ", elementwise_affine=" +
                                          PythonBoolLiteral(GetParamOrDefault(node, "elementwise_affine", "true")) + ")";
-            code = shape.empty() ? "LazyLayerNorm(" + settings
-                                 : "nn.LayerNorm(normalized_shape=" + CsvToPythonListLiteral(shape, shape) + ", " +
+            const std::string name = IsRmsNorm(node) ? "RMSNorm" : "LayerNorm";
+            code = shape.empty() ? "Lazy" + name + "(" + settings
+                                 : "nn." + name + "(normalized_shape=" + CsvToPythonListLiteral(shape, shape) + ", " +
                                        settings;
             break;
         }
@@ -5138,7 +5164,9 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
             // reaching here when the data gives it).
             std::string normalized_shape = GetParamOrDefault(node, "normalized_shape", "AUTO");
             if (normalized_shape == "AUTO") normalized_shape = InferredInputWidth(node);
-            code = "cx.LayerNorm(normalized_shape=" + CsvToPythonListLiteral(normalized_shape, normalized_shape) +
+            code = (IsRmsNorm(node) ? "cx.RMSNorm(normalized_size=" + TrimCopy(normalized_shape)
+                                    : "cx.LayerNorm(normalized_shape=" +
+                                          CsvToPythonListLiteral(normalized_shape, normalized_shape)) +
                    ", eps=" +
                    GetParamOrAliases(node, {"eps", "epsilon"}, "1e-5") +
                    ", elementwise_affine=" + PythonBoolLiteral(

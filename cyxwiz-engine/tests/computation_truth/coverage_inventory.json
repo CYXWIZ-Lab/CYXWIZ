@@ -4,7 +4,7 @@
  "counts": {
   "covered": 106,
   "gap": 30,
-  "partial": 73
+  "partial": 74
  },
  "components": [
   {
@@ -2699,6 +2699,23 @@
     }
    ],
    "gap": "LibTorch Release builds only, and only inside a decoder block; no standalone case"
+  },
+  {
+   "component": "RMSNormModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "partial",
+   "checks": "graph LayerNorm node with norm_type rms_norm, after the last block of a whole Llama-style language model built from nodes: its logits vs PyTorch; values and gradients against the formula; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_rms_norm_node",
+     "fixture": "published_lm/expected.json",
+     "cases": [
+      "logits"
+     ]
+    }
+   ],
+   "gap": "PyTorch's gradients are not compared, only finite differences of the formula"
   },
   {
    "component": "RMSpropOptimizer",

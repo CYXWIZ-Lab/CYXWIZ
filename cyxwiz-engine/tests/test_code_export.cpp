@@ -405,6 +405,27 @@ void CheckWidthsAndNoModel() {
               Contains(lazy, "class LazyLayerNorm(nn.modules.lazy.LazyModuleMixin, nn.LayerNorm):"),
           "LayerNorm AUTO on the data's width: read on the first forward pass, as nn.LazyLinear");
 
+    // The same node set to RMS normalization (TOFIX283): torch.nn.RMSNorm, no bias
+    for (Graph* graph : {&text, &rows})
+        for (auto& node : graph->nodes)
+            if (node.type == gui::NodeType::LayerNorm) node.parameters["norm_type"] = "rms_norm";
+    const auto export_as = [](const Graph& graph, cyxwiz::CodeFramework framework) {
+        return cyxwiz::ExportGraphCode(graph.nodes, graph.links, framework).code;
+    };
+    const std::string rms = PyTorchOf(text), lazy_rms = PyTorchOf(rows);
+    Check(Contains(rms, "nn.RMSNorm(normalized_shape=[12], eps=1e-5, elementwise_affine=True)") &&
+              !Contains(rms, "nn.LayerNorm(normalized_shape="),
+          "rms_norm: nn.RMSNorm with the width the graph gives it");
+    Check(Contains(lazy_rms, "LazyRMSNorm(eps=1e-5, elementwise_affine=True)") &&
+              Contains(lazy_rms, "class LazyRMSNorm(nn.modules.lazy.LazyModuleMixin, nn.RMSNorm):") &&
+              !Contains(lazy_rms, "self.bias = nn.UninitializedParameter()") && !Contains(lazy_rms, "class LazyLayerNorm"),
+          "rms_norm on the data's width: its own lazy class, without a bias");
+    Check(Contains(export_as(text, cyxwiz::CodeFramework::PyCyxWiz), "cx.RMSNorm(normalized_size=12, eps=1e-5, "),
+          "rms_norm in PyCyxWiz: cx.RMSNorm");
+    for (const auto framework : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras})
+        Check(Contains(export_as(rows, framework), "export is blocked for RMS normalization"),
+              "rms_norm in TensorFlow and Keras: refused, not written as LayerNormalization");
+
     Graph simple;
     const int steps = simple.Add(gui::NodeType::DataInput, "Steps", {{"shape", "[6,3]"}});
     const int rnn = simple.Add(gui::NodeType::RNN, "RNN",

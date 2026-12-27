@@ -1809,6 +1809,19 @@
    ],
    "gap": "LibTorch Release builds only, and only inside a decoder block; no standalone case"
   },
+  "RMSNormModule": {
+   "checks": "graph LayerNorm node with norm_type rms_norm, after the last block of a whole Llama-style language model built from nodes: its logits vs PyTorch; values and gradients against the formula; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_rms_norm_node",
+     "fixture": "published_lm/expected.json",
+     "cases": [
+      "logits"
+     ]
+    }
+   ],
+   "gap": "PyTorch's gradients are not compared, only finite differences of the formula"
+  },
   "RMSpropOptimizer": {
    "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
    "evidence": [

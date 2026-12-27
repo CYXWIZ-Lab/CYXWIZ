@@ -8108,6 +8108,31 @@ target_compile_definitions(test_published_decoder_weights PRIVATE
 )
 add_test(NAME published_decoder_weights COMMAND test_published_decoder_weights)
 
+# ===== Test: the LayerNorm node set to RMS normalization, and a published language model's scores (TOFIX283) =====
+add_executable(test_rms_norm_node
+    tests/test_rms_norm_node.cpp
+)
+target_link_libraries(test_rms_norm_node PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_rms_norm_node PRIVATE cyxwiz-training-core)
+target_include_directories(test_rms_norm_node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_rms_norm_node PRIVATE
+    Arrow::arrow_shared
+    Parquet::parquet_shared
+    imgui::imgui
+    nlohmann_json::nlohmann_json
+    spdlog::spdlog
+    fmt::fmt
+    cyxwiz-backend
+)
+if(WIN32)
+    target_compile_definitions(test_rms_norm_node PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_rms_norm_node PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+target_compile_definitions(test_rms_norm_node PRIVATE
+    CYXWIZ_PUBLISHED_LM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/published_lm"
+)
+# An oracle test: registered per device in CYXWIZ_ORACLE_TESTS below.
+
 set(CYXWIZ_BRANCH_GRAPH_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/branch_graph_pytorch.json"
 )
@@ -10671,6 +10696,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_arrow_batcher_chunking
     test_branch_graph_training
     test_cnn_graph_training
+    test_rms_norm_node
     test_conv1d_graph_training
     test_conv1d_branches
     test_conv3d_training

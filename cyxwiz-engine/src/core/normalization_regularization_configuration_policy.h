@@ -20,6 +20,8 @@ struct NormalizationRegularizationConfiguration {
     float momentum = 0.1f;
     bool elementwise_affine = true;
     bool automatic_normalized_shape = true;
+    // LayerNorm node: RMSNorm instead (no mean, no bias), as the decoder block's norm_type.
+    bool rms_norm = false;
     std::vector<int> normalized_shape;
 };
 
@@ -186,6 +188,12 @@ ResolveNormalizationRegularizationConfiguration(
                 "LayerNorm elementwise_affine must be true or false.");
         }
         configuration.elementwise_affine = *value;
+    }
+    if (const std::string* text = FindNonEmpty(parameters, "norm_type")) {
+        if (*text != "layer_norm" && *text != "rms_norm") {
+            return std::string("LayerNorm norm_type must be layer_norm or rms_norm.");
+        }
+        configuration.rms_norm = *text == "rms_norm";
     }
     return std::nullopt;
 }

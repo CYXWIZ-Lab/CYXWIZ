@@ -2586,6 +2586,54 @@ LayerNorm module for transformer and sequence activations. Normalizes over the l
 
 - `IncrementalDecoding GetIncrementalDecoding() const override`: Position-wise only when it normalizes over the feature axis alone.
 
+## RMSNormModule
+
+`class cyxwiz::RMSNormModule : public cyxwiz::Module`
+
+RMSNorm over the trailing dimensions, as torch.nn.RMSNorm.
+
+LayerNorm without the mean and the shift: its only weight is `gamma`. Several trailing dimensions are normalized together, as LayerNormModule does.
+
+- `RMSNormModule(const std::vector<int>& normalized_shape, float eps = 1e-5f, bool elementwise_affine = true)`
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `std::map<std::string, Tensor> GetParameters() override`: Get trainable parameters.
+
+  Returns: Map of parameter name -> tensor (empty if no parameters)
+
+- `void SetParameters(const std::map<std::string, Tensor>& params) override`: Set trainable parameters.
+
+  Parameters:
+
+  - `params`: Map of parameter name -> tensor
+
+- `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
+
+  Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `bool HasParameters() const override`: Check if module has trainable parameters.
+
+- `std::string GetName() const override`: Get module name for debugging.
+
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `IncrementalDecoding GetIncrementalDecoding() const override`: Position-wise only when it normalizes over the feature axis alone.
+
 ## GroupNormModule
 
 `class cyxwiz::GroupNormModule : public cyxwiz::Module`
