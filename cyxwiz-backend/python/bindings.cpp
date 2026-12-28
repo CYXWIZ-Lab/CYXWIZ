@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
@@ -23,6 +26,7 @@
 #include "bindings_tensor.h"
 #include "bindings_module.h"
 #include "bindings_sequence.h"
+#include "bindings_audio_batch.h"
 #include "bindings_optimize.h"
 #include "bindings_utilities.h"
 #include "bindings_system.h"
@@ -57,23 +61,6 @@ void PointArrayFireAtTheBase() {
 }  // namespace
 
 namespace py = pybind11;
-
-// Helper function to convert NumPy dtype to CyxWiz DataType
-cyxwiz::DataType numpy_dtype_to_cyxwiz(const py::dtype& dt) {
-    if (dt.is(py::dtype::of<float>())) {
-        return cyxwiz::DataType::Float32;
-    } else if (dt.is(py::dtype::of<double>())) {
-        return cyxwiz::DataType::Float64;
-    } else if (dt.is(py::dtype::of<int32_t>())) {
-        return cyxwiz::DataType::Int32;
-    } else if (dt.is(py::dtype::of<int64_t>())) {
-        return cyxwiz::DataType::Int64;
-    } else if (dt.is(py::dtype::of<uint8_t>())) {
-        return cyxwiz::DataType::UInt8;
-    } else {
-        throw std::runtime_error("Unsupported NumPy dtype");
-    }
-}
 
 // Helper function to get NumPy dtype format string from CyxWiz DataType
 std::string cyxwiz_dtype_to_numpy_format(cyxwiz::DataType dt) {
@@ -2286,6 +2273,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_readonly("error_message", &cyxwiz::AudioFeatures::error_message);
 
     py::class_<cyxwiz::AudioProcessing>(m, "AudioProcessing")
+        .def_static("load_batch", &pycyxwiz_bindings::audio_batch::Load,
+                    py::arg("paths"), py::arg("sample_rate"), py::arg("max_samples") = 0,
+                    py::arg("feature") = "waveform",
+                    "Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. "
+                    "Use max_samples=0 for whole clips or a positive head cap. Optional spectrogram, mel or mfcc "
+                    "uses the Studio feature parameters, with center as a boolean.")
         .def_static("read_audio", &cyxwiz::AudioProcessing::ReadAudio,
                     py::arg("filepath"), py::arg("first_frame") = 0, py::arg("samples") = 0,
                     py::arg("sample_rate") = 0)
@@ -2611,6 +2604,8 @@ PYBIND11_MODULE(pycyxwiz, m) {
     py::class_<cyxwiz::SequentialModel> sequential(m, "Sequential",
         "Sequential model container for building neural networks");
     pycyxwiz_bindings::BindSequenceModules(sequential);
+    m.def("mask_token_targets", &pycyxwiz_bindings::MaskTokenTargets, py::arg("targets"), py::arg("lengths"),
+          py::arg("ignore_index") = -100, "Replace right padding in Int32 token labels with the loss ignore index.");
     sequential.def(py::init<>(), "Create an empty Sequential model")
 
         .def("add", &pycyxwiz_bindings::AddModuleToSequential, py::arg("module"),

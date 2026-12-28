@@ -216,6 +216,7 @@ Sequential model container for building neural networks
 | `add_softmax(self: Sequential, dim: int = -1) -> None` | Add a Softmax activation |
 | `add_swish(self: Sequential) -> None` | Add a Swish activation |
 | `add_tanh(self: Sequential) -> None` | Add a Tanh activation |
+| `add_time_distributed(self: Sequential, in_features: int, out_features: int, use_bias: bool = True) -> None` | Apply the same Dense layer to every step of [batch, steps, features] |
 | `backward(self: Sequential, grad_output: Tensor) -> Tensor` | Backward pass through all layers (reverse order) |
 | `eval(self: Sequential) -> None` | Set model to evaluation mode |
 | `forward(self: Sequential, input: Tensor, lengths: Sequence[int] \| None = None) -> Tensor` | Forward pass. For padded [batch, steps, features], supply real step counts for the sequence modules. |

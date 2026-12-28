@@ -63,6 +63,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `compute_mfcc(audio: AudioData, config: MFCCConfig = MFCCConfig()) -> AudioFeatures` |  |
 | `compute_spectrogram(audio: AudioData, config: SpectrogramConfig = SpectrogramConfig()) -> AudioFeatures` |  |
 | `load_audio(filepath: os.PathLike \| str \| bytes, target_sr: int = 16000) -> AudioData` |  |
+| `load_batch(paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, max_samples: int = 0, feature: str = 'waveform', **kwargs) -> tuple[Tensor, list[int]]` | Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. Use max_samples=0 for whole clips or a positive head cap. Optional spectrogram, mel or mfcc uses the Studio feature parameters, with center as a boolean. |
 | `normalize(audio: AudioData) -> AudioData` |  |
 | `read_audio(filepath: os.PathLike \| str \| bytes, first_frame: int = 0, samples: int = 0, sample_rate: int = 0) -> AudioData` |  |
 | `resample(audio: AudioData, target_sr: int) -> AudioData` |  |

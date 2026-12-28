@@ -82,7 +82,7 @@ PYTHON_GROUPS = [
      ["Activation"], None),
     ("losses", "Losses",
      "The loss classes and their options.",
-     ["Loss", "Reduction", "TripletDistanceType"], ["Loss"], None),
+     ["Loss", "Reduction", "TripletDistanceType", "mask_token_targets"], ["Loss"], None),
     ("optimizers", "Optimizers",
      "The optimizers, learning rate warmup and the optimizer factory.",
      ["Optimizer", "LRWarmup", "create_optimizer", "create_lr_warmup", "OptimizerType", "WarmupType"],

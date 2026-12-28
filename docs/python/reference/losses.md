@@ -15,6 +15,12 @@ generated: true
 
 Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with the signature and description the module itself reports. Types are shown without the `pycyxwiz.` prefix; `Sequence[int]` is any list or tuple of integers.
 
+## Functions
+
+| Function | What it does |
+|---|---|
+| `mask_token_targets(targets: Tensor, lengths: Sequence[int], ignore_index: int = -100) -> Tensor` | Replace right padding in Int32 token labels with the loss ignore index. |
+
 ## Enumerations
 
 - `Reduction`: `None`, `Mean`, `Sum`
