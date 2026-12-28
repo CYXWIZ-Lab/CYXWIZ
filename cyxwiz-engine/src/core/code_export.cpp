@@ -1111,7 +1111,7 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     const auto compiled = [&]() -> const TrainingConfiguration& {
         if (!compile)
             compile = GraphCompiler{}.Compile(nodes_, links_, /*allow_unloaded_data=*/true,
-                                              GraphCompiler::Purpose::ModelImport);
+                                              GraphCompiler::Purpose::CodeExport);
         return *compile;
     };
     left_out_node_id_ = options_.output_activation_left_out_node_id ? *options_.output_activation_left_out_node_id
@@ -1453,7 +1453,8 @@ std::string DqnCode(const cyxwiz::RLTrainingConfiguration& rl, const std::string
 // starts in the Engine.
 std::string GraphCodeExporter::GenerateRLCode(const std::vector<int>& /*sorted_ids*/) const {
     cyxwiz::GraphCompiler compiler;
-    const cyxwiz::TrainingConfiguration config = compiler.Compile(nodes_, links_);
+    const auto config = compiler.Compile(nodes_, links_, /*allow_unloaded_data=*/false,
+                                         cyxwiz::GraphCompiler::Purpose::CodeExport);
     if (!config.rl) {
         std::string reasons;
         for (const auto& issue : config.issues)

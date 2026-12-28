@@ -68,9 +68,11 @@ void LogActivationFailure(const char* backend_name, af::exception& error) {
 // call raises carries a stack trace, and building one on Windows fetched
 // system .pdb files into a sym/ folder under the working folder (the install
 // folder on a fresh CI runner).
-bool BackendLoaded(af::Backend backend, const char* backend_name) {
+bool BackendLoaded(int available, af::Backend backend, const char* backend_name) {
     try {
-        if ((af::getAvailableBackends() & backend) != 0) return true;
+        // Keep the original per-provider retry if initial discovery failed.
+        if (available < 0) available = af::getAvailableBackends();
+        if ((available & backend) != 0) return true;
     } catch (af::exception& error) {
         LogActivationFailure(backend_name, error);
         return false;
@@ -87,8 +89,8 @@ bool IsLikelyDiscreteGpu(const std::string& device_name) {
            device_name.find("GeForce") != std::string::npos;
 }
 
-bool TryActivateOpenCLBackend() {
-    if (!BackendLoaded(AF_BACKEND_OPENCL, "OpenCL")) return false;
+bool TryActivateOpenCLBackend(int available) {
+    if (!BackendLoaded(available, AF_BACKEND_OPENCL, "OpenCL")) return false;
     try {
         af::setBackend(AF_BACKEND_OPENCL);
         int num_devices = af::getDeviceCount();
@@ -125,8 +127,8 @@ bool TryActivateOpenCLBackend() {
 #endif
 
 #ifdef CYXWIZ_ENABLE_CUDA
-bool TryActivateCUDABackend() {
-    if (!BackendLoaded(AF_BACKEND_CUDA, "CUDA")) return false;
+bool TryActivateCUDABackend(int available) {
+    if (!BackendLoaded(available, AF_BACKEND_CUDA, "CUDA")) return false;
     try {
         af::setBackend(AF_BACKEND_CUDA);
         int cuda_count = af::getDeviceCount();
@@ -146,8 +148,8 @@ bool TryActivateCUDABackend() {
 }
 #endif
 
-bool TryActivateOneAPIBackend() {
-    if (!BackendLoaded(AF_BACKEND_ONEAPI, "oneAPI")) return false;
+bool TryActivateOneAPIBackend(int available) {
+    if (!BackendLoaded(available, AF_BACKEND_ONEAPI, "oneAPI")) return false;
     try {
         af::setBackend(AF_BACKEND_ONEAPI);
         int oneapi_count = af::getDeviceCount();
@@ -219,14 +221,17 @@ bool Initialize() {
                 current_step, seconds);
         }
     });
-    const auto run_step = [&](const char* name, const auto& activate) {
+    const auto begin_step = [&](const char* name) {
         {
             std::lock_guard<std::mutex> guard(step_mutex);
             current_step = name;
             step_started = std::chrono::steady_clock::now();
         }
         spdlog::debug("Backend initialization: trying {}", name);
-        const auto started = std::chrono::steady_clock::now();
+        return std::chrono::steady_clock::now();
+    };
+    const auto run_step = [&](const char* name, const auto& activate) {
+        const auto started = begin_step(name);
         const bool activated = activate();
         const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started).count();
@@ -244,12 +249,26 @@ bool Initialize() {
         if (watchdog.joinable()) watchdog.join();
     };
 
+    // ArrayFire's unified loader enumerates all installed backends on first
+    // use. Attribute that cost separately from activating the chosen device.
+    int available = -1;
+    const auto discovery_started = begin_step("ArrayFire backend discovery");
+    try {
+        available = af::getAvailableBackends();
+    } catch (af::exception& error) {
+        LogActivationFailure("ArrayFire discovery", error);
+    }
+    const auto discovery_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - discovery_started).count();
+    spdlog::info("Backend initialization: ArrayFire discovery took {} ms (mask {})",
+                 discovery_ms, available);
+
 #ifdef CYXWIZ_ENABLE_CUDA
-    backend_activated = run_step("CUDA", [] { return TryActivateCUDABackend(); });
+    backend_activated = run_step("CUDA", [available] { return TryActivateCUDABackend(available); });
 #endif
 
     if (!backend_activated && IsUncertifiedOneAPITrainingEnabled()) {
-        backend_activated = run_step("oneAPI", [] { return TryActivateOneAPIBackend(); });
+        backend_activated = run_step("oneAPI", [available] { return TryActivateOneAPIBackend(available); });
     } else if (!backend_activated) {
         spdlog::info(
             "Skipping automatic oneAPI activation because training support "
@@ -262,7 +281,7 @@ bool Initialize() {
 
 #ifdef CYXWIZ_ENABLE_OPENCL
     if (!backend_activated) {
-        backend_activated = run_step("OpenCL", [] { return TryActivateOpenCLBackend(); });
+        backend_activated = run_step("OpenCL", [available] { return TryActivateOpenCLBackend(available); });
     }
 #endif
 

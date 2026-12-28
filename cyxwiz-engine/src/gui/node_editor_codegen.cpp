@@ -56,7 +56,7 @@ std::string GenerateForEditor(const std::vector<MLNode>& nodes, const std::vecto
     // (TOFIX242 2.5f).
     cyxwiz::GraphCompiler compiler;
     const auto config =
-        compiler.Compile(nodes, links, /*allow_unloaded_data=*/true, cyxwiz::GraphCompiler::Purpose::ModelImport);
+        compiler.Compile(nodes, links, /*allow_unloaded_data=*/true, cyxwiz::GraphCompiler::Purpose::CodeExport);
     options.output_activation_left_out_node_id = config.output_activation_left_out_node_id;
     if (framework == cyxwiz::CodeFramework::PyTorch) cyxwiz::AddSequenceLengthsToExport(config, options);
     return cyxwiz::ExportGraphCodeChecked(nodes, links, framework, error, options);

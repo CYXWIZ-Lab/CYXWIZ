@@ -3,6 +3,7 @@
 #endif
 
 #include "cyxwiz/audio_processing.h"
+#include "cyxwiz/audio_crop.h"
 #include "cyxwiz/audio_dsp.h"
 #include "arrayfire_host_materialization.h"
 #include <arrayfire.h>
@@ -68,10 +69,15 @@ int64_t DecodeMono(SNDFILE* file, const SF_INFO& info, int64_t wanted, const Tak
         const sf_count_t got = sf_readf_float(
             file, block.data(), static_cast<sf_count_t>(std::min<int64_t>(static_cast<int64_t>(block_frames), wanted - decoded)));
         if (got <= 0) break;
+        if (channels == 1) {
+            for (sf_count_t i = 0; i < got; ++i) take(block[static_cast<size_t>(i)]);
+            decoded += got;
+            continue;
+        }
         for (size_t frame = 0; frame < static_cast<size_t>(got); ++frame) {
             float sum = 0.0f;
             for (size_t c = 0; c < channels; ++c) sum += block[frame * channels + c];
-            take(channels == 1 ? sum : sum / static_cast<float>(channels));
+            take(sum / static_cast<float>(channels));
         }
         decoded += got;
     }
@@ -136,37 +142,17 @@ bool StartAt(SNDFILE* file, const SF_INFO& info, int64_t first) {
     return true;
 }
 
-// A name beside `target` that no other write uses.
-std::filesystem::path TemporaryBeside(const std::filesystem::path& target) {
-    static std::atomic<unsigned> count{0};
-    std::filesystem::path temporary = target;
-    temporary += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "." +
-                 std::to_string(++count) + ".tmp";
-    return temporary;
-}
-#endif  // CYXWIZ_HAS_SNDFILE
-
-}  // namespace
-
-AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath) {
+template <typename Consume>
+AudioFileFacts Scan(const Sndfile& file, const SF_INFO& info, const Consume& consume) {
     AudioFileFacts facts;
-#ifdef CYXWIZ_HAS_SNDFILE
-    std::error_code size_error;
-    if (std::filesystem::file_size(filepath, size_error) == 0 && !size_error) {
-        facts.error_message = "the file is empty (0 bytes)";
-        return facts;
-    }
-    SF_INFO info;
-    const Sndfile file = OpenForReading(filepath, info);
-    if (!file) {
-        facts.error_message = std::string("the file cannot be opened as audio (") + sf_strerror(nullptr) + ")";
-        return facts;
-    }
     facts.sample_rate = info.samplerate;
     facts.channels = info.channels;
     double squares = 0.0;
     facts.frames = DecodeMono(file.get(), info, std::numeric_limits<int64_t>::max(),
-                              [&](float v) { squares += static_cast<double>(v) * v; });
+                              [&](float v) {
+                                  consume(v);
+                                  squares += static_cast<double>(v) * v;
+                              });
     if (facts.frames > 0) facts.rms = std::sqrt(squares / static_cast<double>(facts.frames));
     // libsndfile gives SF_COUNT_MAX for a stream that does not say its length.
     const bool states_length = info.frames != SF_COUNT_MAX && (info.format & SF_FORMAT_TYPEMASK) != SF_FORMAT_MPEG;
@@ -180,46 +166,20 @@ AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath
         facts.error_message = "it holds samples that are not finite numbers";
     if (!std::isfinite(facts.rms)) facts.rms = 0.0;
     facts.valid = facts.error_message.empty();
-#else
-    (void)filepath;
-    facts.error_message = "reading audio files requires libsndfile (not available in this build)";
-#endif  // CYXWIZ_HAS_SNDFILE
     return facts;
 }
 
-AudioFileHeader AudioProcessing::ReadAudioHeader(const std::filesystem::path& filepath) {
-    AudioFileHeader header;
-#ifdef CYXWIZ_HAS_SNDFILE
-    SF_INFO info;
-    const Sndfile file = OpenForReading(filepath, info);
-    if (!file) {
-        header.error_message = "the file cannot be opened as audio (" + SndfileError(nullptr) + ")";
-        return header;
-    }
-    header.sample_rate = info.samplerate;
-    header.channels = info.channels;
-    // libsndfile gives SF_COUNT_MAX for a stream that does not say its length.
-    header.frames = info.frames == SF_COUNT_MAX || info.frames < 0 ? -1 : info.frames;
-    header.sample_format = SampleFormatWord(info.format);
-    header.valid = true;
-#else
-    (void)filepath;
-    header.error_message = "reading audio files requires libsndfile (not available in this build)";
-#endif  // CYXWIZ_HAS_SNDFILE
-    return header;
+void FinishRead(AudioData& result, const SF_INFO& info) {
+    result.sample_rate = info.samplerate;
+    result.original_sample_rate = info.samplerate;
+    result.channels = 1;
+    result.num_samples = result.samples.size();
+    result.duration_seconds = static_cast<float>(result.num_samples) / static_cast<float>(result.sample_rate);
+    result.valid = true;
 }
 
-AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int64_t first_frame,
-                                     int64_t samples, int sample_rate) {
-    AudioData result;
-    result.filepath = Utf8(filepath);
-#ifdef CYXWIZ_HAS_SNDFILE
-    SF_INFO info;
-    const Sndfile file = OpenForReading(filepath, info);
-    if (!file) {
-        result.error_message = "Cannot open audio file: " + result.filepath + " (" + SndfileError(nullptr) + ")";
-        return result;
-    }
+AudioData ReadOpened(const Sndfile& file, const SF_INFO& info, AudioData result,
+                     int64_t first_frame, int64_t samples, int sample_rate) {
     if (!StartAt(file.get(), info, first_frame)) {
         result.error_message = "Cannot read " + result.filepath + " from frame " + std::to_string(first_frame) +
                                " (its header says " + std::to_string(info.frames) + " frames)";
@@ -271,12 +231,129 @@ AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int6
         return result;
     }
 
-    result.sample_rate = info.samplerate;
-    result.original_sample_rate = info.samplerate;
-    result.channels = 1;
-    result.num_samples = result.samples.size();
-    result.duration_seconds = static_cast<float>(result.num_samples) / static_cast<float>(result.sample_rate);
-    result.valid = true;
+    FinishRead(result, info);
+    return result;
+}
+
+// A name beside `target` that no other write uses.
+std::filesystem::path TemporaryBeside(const std::filesystem::path& target) {
+    static std::atomic<unsigned> count{0};
+    std::filesystem::path temporary = target;
+    temporary += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "." +
+                 std::to_string(++count) + ".tmp";
+    return temporary;
+}
+#endif  // CYXWIZ_HAS_SNDFILE
+
+}  // namespace
+
+AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath) {
+    AudioFileFacts facts;
+#ifdef CYXWIZ_HAS_SNDFILE
+    std::error_code size_error;
+    if (std::filesystem::file_size(filepath, size_error) == 0 && !size_error) {
+        facts.error_message = "the file is empty (0 bytes)";
+        return facts;
+    }
+    SF_INFO info;
+    const Sndfile file = OpenForReading(filepath, info);
+    if (!file) {
+        facts.error_message = std::string("the file cannot be opened as audio (") + sf_strerror(nullptr) + ")";
+        return facts;
+    }
+    return Scan(file, info, [](float) {});
+#else
+    (void)filepath;
+    facts.error_message = "reading audio files requires libsndfile (not available in this build)";
+#endif  // CYXWIZ_HAS_SNDFILE
+    return facts;
+}
+
+AudioFileHeader AudioProcessing::ReadAudioHeader(const std::filesystem::path& filepath) {
+    AudioFileHeader header;
+#ifdef CYXWIZ_HAS_SNDFILE
+    SF_INFO info;
+    const Sndfile file = OpenForReading(filepath, info);
+    if (!file) {
+        header.error_message = "the file cannot be opened as audio (" + SndfileError(nullptr) + ")";
+        return header;
+    }
+    header.sample_rate = info.samplerate;
+    header.channels = info.channels;
+    // libsndfile gives SF_COUNT_MAX for a stream that does not say its length.
+    header.frames = info.frames == SF_COUNT_MAX || info.frames < 0 ? -1 : info.frames;
+    header.sample_format = SampleFormatWord(info.format);
+    header.valid = true;
+#else
+    (void)filepath;
+    header.error_message = "reading audio files requires libsndfile (not available in this build)";
+#endif  // CYXWIZ_HAS_SNDFILE
+    return header;
+}
+
+AudioData audio::training::ReadCrop(const std::filesystem::path& path, const CropRequest& crop,
+                                    SourceRange& range) {
+    range = {};
+    AudioData data;
+    data.filepath = Utf8(path);
+#ifdef CYXWIZ_HAS_SNDFILE
+    SF_INFO info;
+    const Sndfile file = OpenForReading(path, info);
+    if (!file) {
+        data.error_message = "Cannot open audio file: " + data.filepath + " (" + SndfileError(nullptr) + ")";
+        return data;
+    }
+    const auto hz = info.samplerate;
+    const bool known = info.frames > 0 && info.frames != SF_COUNT_MAX;
+    if (known && !SampleFormatWord(info.format).empty()) {
+        // PCM and FLAC can seek on the same handle used for the header.
+        range = crop.Range(info.frames, hz);
+        return ReadOpened(file, info, std::move(data), range.first, range.count, hz);
+    }
+
+    // A compressed stream may only have an estimated frame count. During
+    // the existing full validation scan, retain just the anticipated range.
+    // Never trust that estimate to reserve a whole file or choose a draw.
+    if (known && info.frames <= std::numeric_limits<int32_t>::max()) {
+        range = crop.Range(info.frames, hz);
+        data.samples.reserve(static_cast<size_t>(std::min<int64_t>(range.count, 1 << 20)));
+    }
+    int64_t position = 0;
+    const auto facts = Scan(file, info, [&](float v) {
+        if (position >= range.first && position < range.first + range.count) data.samples.push_back(v);
+        ++position;
+    });
+    if (!facts.valid) {
+        data.samples.clear();
+        data.error_message = data.filepath + ": " + facts.error_message;
+        return data;
+    }
+    if (range.frames != facts.frames) {
+        // Unknown or inaccurate length. Redraw from the verified length
+        // and decode from the start to preserve codec history.
+        range = crop.Range(facts.frames, hz);
+        return AudioProcessing::ReadAudio(path, range.first, range.count, hz);
+    }
+    FinishRead(data, info);
+#else
+    (void)crop;
+    data.error_message = "Reading audio files requires libsndfile (not available in this build)";
+#endif
+    return data;
+}
+
+AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int64_t first_frame,
+                                     int64_t samples, int sample_rate) {
+    AudioData result;
+    result.filepath = Utf8(filepath);
+#ifdef CYXWIZ_HAS_SNDFILE
+    SF_INFO info;
+    const Sndfile file = OpenForReading(filepath, info);
+    if (!file) {
+        result.error_message = "Cannot open audio file: " + result.filepath + " (" + SndfileError(nullptr) + ")";
+        return result;
+    }
+    return ReadOpened(file, info, std::move(result), first_frame, samples, sample_rate);
 #else
     result.error_message = "Reading audio files requires libsndfile (not available in this build)";
     (void)first_frame;

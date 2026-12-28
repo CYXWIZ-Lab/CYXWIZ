@@ -372,6 +372,10 @@ int main(int argc, char** argv) {
                 isolation_error);
             return 78;
         }
+        // Headless export only reads the graph and renders source. Keep
+        // packaged discovery isolation, but avoid probing every GPU driver
+        // when no training, inference or package smoke test will run.
+        if (IsExportCodeRequested(argc, argv)) return RunExportCode(argv[2], argv[3], argv[4]);
         if (!cyxwiz::Initialize()) {
             spdlog::error("Failed to initialize CyxWiz backend");
             return 1;
@@ -380,11 +384,6 @@ int main(int argc, char** argv) {
 
     if (IsPackageSmokeRequested(argc, argv)) {
         const int result = RunPackageSmoke();
-        cyxwiz::Shutdown();
-        return result;
-    }
-    if (IsExportCodeRequested(argc, argv)) {
-        const int result = RunExportCode(argv[2], argv[3], argv[4]);
         cyxwiz::Shutdown();
         return result;
     }

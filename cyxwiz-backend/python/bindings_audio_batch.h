@@ -174,9 +174,11 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
     int64_t longest = cap ? steps(cap) : 0;
     std::vector<int32_t> lengths;
     struct Clip {
-        std::shared_ptr<const cyxwiz::AudioData> audio;
-        size_t first, size;
-        const float* Data() const { return audio->samples.data() + first; }
+        cyxwiz::AudioData decoded;
+        std::shared_ptr<const cyxwiz::AudioData> cached;
+        size_t first = 0, size = 0;
+        const cyxwiz::AudioData& Audio() const { return cached ? *cached : decoded; }
+        const float* Data() const { return Audio().samples.data() + first; }
     };
     std::vector<Clip> audio;
     audio.reserve(paths.size());
@@ -187,71 +189,54 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
                              (raw || steps(cap) <= (int64_t{1} << 25) / spec.n_fft / count);
     std::vector<int64_t> offsets;
     std::map<std::tuple<int, size_t, int64_t>, std::vector<size_t>> groups;
+    const bool cropped = options.clip_mode == "centre" || options.clip_mode == "random";
     for (const auto& path : paths) {
-        const auto cached = cache ? cache->Get(path) : nullptr;
-        dsp::ResampleWindow window{};
-        if (options.clip_mode == "centre" || options.clip_mode == "random") {
-            int hz;
-            int64_t frames;
-            if (cached) {
-                hz = cached->sample_rate;
-                frames = static_cast<int64_t>(cached->samples.size());
-            } else {
-                const auto header = cyxwiz::AudioProcessing::ReadAudioHeader(path);
-                if (!header.valid) throw std::invalid_argument("Audio row " + std::to_string(audio.size()) +
-                                                               ": " + header.error_message);
-                hz = header.sample_rate;
-                frames = header.frames;
-                if (frames < 0 || header.sample_format.empty()) {
-                    // Compressed streams can have approximate header lengths.
-                    const auto facts = cyxwiz::AudioProcessing::CheckAudio(path);
-                    if (!facts.valid) throw std::invalid_argument(facts.error_message);
-                    frames = facts.frames;
-                }
-            }
-            if (auto error = dsp::ValidateResample(hz, rate); !error.empty()) throw std::invalid_argument(error);
-            if (frames > limit) throw std::overflow_error("Recording exceeds the window index range");
-            const auto total = dsp::ResampledLength(frames, hz, rate);
-            const bool random = options.clip_mode == "random" && options.training;
-            const auto first = dsp::training::CropStart(total - cap, random, options.round, options.Row(audio.size()));
-            window = dsp::ResampleWindowOf(first, hz, rate);
-        }
-        // Share immutable samples up to the upload. Recompute the draw and
-        // filter context for every request, including a new rate or epoch.
-        const auto wanted = cap + window.skip;
+        const dsp::training::CropRequest request{rate, cap, options.clip_mode == "random" && options.training,
+                                                 options.round, options.Row(audio.size())};
+        dsp::training::SourceRange range;
         Clip clip;
-        clip.audio = cached ? cached : std::make_shared<cyxwiz::AudioData>(
-            cyxwiz::AudioProcessing::ReadAudio(path, window.input_first, wanted, rate));
-        const auto& data = *clip.audio;
+        if (cache) clip.cached = cache->Get(path, cropped ? &request : nullptr, range);
+        if (!clip.cached) {
+            clip.decoded = cropped ? dsp::training::ReadCrop(path, request, range)
+                                   : cyxwiz::AudioProcessing::ReadAudio(path, 0, cap, rate);
+        }
+        const auto& data = clip.Audio();
         if (!data.valid || data.samples.empty())
             throw std::invalid_argument("Audio row " + std::to_string(audio.size()) + ": " + data.error_message);
         const int hz = data.sample_rate;
         if (auto error = dsp::ValidateResample(hz, rate); !error.empty()) throw std::invalid_argument(error);
         if (data.samples.size() > limit) throw std::overflow_error("Audio input exceeds the device index range");
-        if (!cached && std::any_of(data.samples.begin(), data.samples.end(), [](float v) { return !std::isfinite(v); }))
+        if (!clip.cached && std::any_of(data.samples.begin(), data.samples.end(), [](float v) { return !std::isfinite(v); }))
             throw std::invalid_argument("Nonfinite audio in " + data.filepath);
-        clip.first = cached ? static_cast<size_t>(window.input_first) : 0;
-        if (clip.first >= data.samples.size()) throw std::invalid_argument("Audio window is empty: " + data.filepath);
-        clip.size = data.samples.size() - clip.first;
-        if (cached && wanted)
-            clip.size = std::min(clip.size, static_cast<size_t>(dsp::ResampleInputLength(wanted, hz, rate)));
+        // A whole cached recording needs a fresh range on every draw.
+        // Otherwise the decoder already supplied the selected samples.
+        clip.size = data.samples.size();
+        if (clip.cached && range.frames == 0 && (cropped || cap)) {
+            if (cropped) {
+                range = request.Range(static_cast<int64_t>(clip.size), hz);
+                clip.first = static_cast<size_t>(range.first);
+                clip.size = static_cast<size_t>(range.count);
+            } else {
+                clip.size = std::min(clip.size, static_cast<size_t>(dsp::ResampleInputLength(cap, hz, rate)));
+            }
+        }
         auto samples = dsp::ResampledLength(clip.size, hz, rate);
         if (samples > limit) throw std::overflow_error("Resampled clip exceeds the device index range");
-        if (samples <= window.skip) throw std::invalid_argument("Audio window is empty: " + data.filepath);
-        samples -= window.skip;
+        if (samples <= range.skip) throw std::invalid_argument("Audio window is empty: " + data.filepath);
+        samples -= range.skip;
         if (cap) samples = std::min<int64_t>(samples, cap);
         const auto real = steps(std::max<int64_t>(minimum, samples));
         longest = std::max(longest, real);
         if (real < 1 || longest > limit / count / bins || (!raw && real > limit / spec.n_fft))
             throw std::overflow_error("Audio batch exceeds the device index range");
         lengths.push_back(static_cast<int32_t>(real));
-        offsets.push_back(window.skip);
+        offsets.push_back(range.skip);
         // Full crops at the same rate differ only in their resampler
         // phase/context. Zero-extend that context, then gather the exact
         // window for each column before augmentation or framing.
         const bool full = merge_crops && samples == cap &&
                           clip.size <= static_cast<size_t>((int64_t{1} << 22) / count);
-        groups[{hz, full ? 0 : clip.size, full ? 0 : window.skip}].push_back(audio.size());
+        groups[{hz, full ? 0 : clip.size, full ? 0 : range.skip}].push_back(audio.size());
         audio.push_back(std::move(clip));
     }
     af::array output, means, deviations;
@@ -276,7 +261,7 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
         af::array waves;
         if (n == 1) {
             waves = af::array(size, audio[rows.front()].Data());
-            audio[rows.front()].audio.reset();
+            audio[rows.front()] = {};
         } else {
             std::vector<float> packed;
             packed.reserve(size * rows.size());
@@ -284,7 +269,7 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
                 auto& clip = audio[row];
                 packed.insert(packed.end(), clip.Data(), clip.Data() + clip.size);
                 packed.insert(packed.end(), size - clip.size, 0.0f);
-                clip.audio.reset();
+                clip = {};
             }
             waves = af::array(size, n, packed.data());
         }

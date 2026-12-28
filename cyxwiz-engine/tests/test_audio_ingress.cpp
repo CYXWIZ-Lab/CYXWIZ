@@ -26,6 +26,7 @@
 #include "../src/gui/data_input_capabilities.h"
 
 #include <cyxwiz/audio_dsp.h>
+#include <cyxwiz/audio_crop.h>
 #include <cyxwiz/audio_processing.h>
 
 #include <nlohmann/json.hpp>
@@ -224,6 +225,17 @@ void TestCompressedWindows(const fs::path& root) {
             Check(part.valid && static_cast<int64_t>(part.samples.size()) == count &&
                       std::equal(part.samples.begin(), part.samples.end(), whole.samples.begin() + first),
                   std::to_string(format) + " matches a sequential decode from " + std::to_string(first));
+        }
+        for (const bool random : {false, true}) {
+            namespace training = cyxwiz::audio::training;
+            training::SourceRange range;
+            const training::CropRequest request{rate, 1601, random, 41, 13};
+            const auto crop = training::ReadCrop(file, request, range);
+            const auto first = training::CropStart(n - 1601, random, 41, 13);
+            Check(crop.valid && range.frames == n && range.first == first && range.skip == 0 &&
+                      range.count == 1601 && crop.samples.size() == 1601 &&
+                      std::equal(crop.samples.begin(), crop.samples.end(), whole.samples.begin() + first),
+                  std::to_string(format) + (random ? " random" : " centre") + " crop matches sequential decode");
         }
         Check(!AudioProcessing::ReadAudio(file, n + 1, 1, rate).valid, "reject a read past the last frame");
     }

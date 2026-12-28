@@ -7982,10 +7982,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // above, so they live at the end of Compile().
 
     timing("data_and_layers");
-    AddBackendPlacementReports(config);
-    config.compiler_placement_fingerprint =
-        FingerprintPlacementEntries(config.backend_placements);
-    FinalizePinMemoryTransferStatus(config);
+    if (purpose != Purpose::CodeExport) {
+        AddBackendPlacementReports(config);
+        config.compiler_placement_fingerprint =
+            FingerprintPlacementEntries(config.backend_placements);
+        FinalizePinMemoryTransferStatus(config);
+    }
 
     // DataSplit ratios should sum to ~1.0. Drift > 0.05 is almost
     // certainly a typo or stale state from the user adjusting one

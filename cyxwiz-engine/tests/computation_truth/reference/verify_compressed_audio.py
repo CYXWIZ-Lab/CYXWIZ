@@ -17,6 +17,65 @@ import wave
 import numpy as np
 
 
+def check_windows(cx, path, decoded, retains_window):
+    # A full decode exceeds this budget, a one-second source window fits.
+    audio = cx.AudioProcessing
+    budget = 512 * 1024
+    cache = cx.AudioClipCache(max_bytes=budget)
+    first = (len(decoded) - 16000) // 2
+    for current in (cache, cache, cx.AudioClipCache(max_bytes=16)):
+        x, lengths = audio.load_batch([path], 16000, max_samples=16000, clip_mode="centre",
+                                      clip_cache=current)
+        assert lengths == [16000]
+        np.testing.assert_allclose(x.to_numpy()[0, :, 0], decoded[first:first + 16000], atol=2e-6, rtol=1e-5)
+        if current is cache and retains_window:
+            assert 0 < current.bytes_used <= budget
+        else:
+            assert current.bytes_used == 0
+
+    # Neither a full read nor a head crop may use a cached middle window.
+    for cap in (0, 509):
+        opts = dict(clip_mode="head", max_samples=cap) if cap else {}
+        x, lengths = audio.load_batch([path], 16000, clip_cache=cache, **opts)
+        assert lengths == [cap or len(decoded)]
+        np.testing.assert_allclose(x.to_numpy()[0, :, 0], decoded[:cap or None], atol=2e-6, rtol=1e-5)
+
+    # Exercise redraw, reuse and two different live views of one recording.
+    for draw, rows in ((35, [309]), (35, [309]), (36, [309, 778]), (37, [778])):
+        opts = dict(clip_mode="random", training=True, draw_round=draw, max_samples=8123, row_ids=rows)
+        paths = [path] * len(rows)
+        plain = audio.load_batch(paths, 16000, **opts)[0].to_numpy()
+        cached = audio.load_batch(paths, 16000, clip_cache=cache, **opts)[0].to_numpy()
+        np.testing.assert_allclose(cached, plain, atol=2e-6, rtol=1e-5)
+        assert cache.bytes_used <= budget
+    cache.clear()
+    assert cache.bytes_used == 0
+
+
+def check_estimated_length(cx, folder):
+    # The short, quiet first frames give some decoders a very high duration
+    # estimate when the VBR stream omits its Xing frame count.
+    path = folder / "estimated.mp3"
+    data = np.random.default_rng(65).integers(-11000, 11000, 16000 * 18 + 128, dtype="<i2")
+    data[:16000 * 5] = 0
+    cache = cx.AudioClipCache(max_bytes=512 * 1024)
+    audio = cx.AudioProcessing
+    for pcm in (data, data[16000 * 6:]):
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "s16le", "-ar", "16000",
+                        "-ac", "1", "-i", "-", "-threads", "1", "-c:a", "libmp3lame", "-q:a", "4",
+                        "-write_xing", "0", str(path)], input=pcm.tobytes(), check=True)
+        facts = audio.check_audio(path)
+        whole = audio.read_audio(path)
+        assert facts.valid and whole.valid and facts.frames == len(whole.samples) > 16000
+        print("VBR MP3 header/decoded frames", audio.read_audio_header(path).frames, facts.frames)
+        first = (facts.frames - 16000) // 2
+        for current in (None, cache, cache):
+            x, lengths = audio.load_batch([path], 16000, clip_mode="centre", max_samples=16000,
+                                          clip_cache=current)
+            assert lengths == [16000]
+            np.testing.assert_array_equal(x.to_numpy()[0, :, 0], whole.samples[first:first + 16000])
+
+
 def check(cx, folder, ext, encoder, rate):
     path = folder / ("source." + ext)
     data = np.random.default_rng(65).integers(-15000, 15000, rate * 17 + 17, dtype="<i2")
@@ -42,6 +101,7 @@ def check(cx, folder, ext, encoder, rate):
 
     cache = cx.AudioClipCache(max_bytes=8 * 1024 * 1024)
     decoded = audio.load_batch([path], 16000)[0].to_numpy()[0, :, 0]
+    check_windows(cx, path, decoded, ext != "flac")
     first = (len(decoded) - 16000) // 2
     expected = decoded[first:first + 16000]
     medians = []
@@ -103,6 +163,7 @@ def main():
         for ext, encoder, rate in (("flac", "flac", 16000), ("ogg", "libvorbis", 16000),
                                    ("mp3", "libmp3lame", 16000), ("opus", "libopus", 48000)):
             check(cx, Path(folder), ext, encoder, rate)
+        check_estimated_length(cx, Path(folder))
     assert device.is_active()
     print("PASS")
 

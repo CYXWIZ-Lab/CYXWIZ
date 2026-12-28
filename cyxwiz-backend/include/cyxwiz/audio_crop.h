@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "audio_processing.h"
+#include "audio_training_draws.h"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
+namespace cyxwiz::audio::training {
+
+// A contiguous source-rate range. Resample it with the ordinary DSP kernel,
+// discard skip output samples, then take at most the requested crop length.
+struct SourceRange {
+    int64_t frames = 0;
+    int64_t first = 0;
+    int64_t count = 0;
+    int64_t skip = 0;
+};
+
+struct CropRequest {
+    int rate;
+    int samples;
+    bool random;
+    uint64_t round;
+    int64_t row;
+
+    SourceRange Range(int64_t frames, int hz) const {
+        if (samples < 1 || frames < 1) throw std::invalid_argument("Empty audio crop or source");
+        if (auto error = ValidateResample(hz, rate); !error.empty()) throw std::invalid_argument(error);
+        if (frames > std::numeric_limits<int32_t>::max())
+            throw std::overflow_error("Recording exceeds the window index range");
+        const auto first = CropStart(ResampledLength(frames, hz, rate) - samples, random, round, row);
+        const auto window = ResampleWindowOf(first, hz, rate);
+        const int64_t count = std::min(frames - window.input_first,
+                                       ResampleInputLength(window.skip + samples, hz, rate));
+        return {frames, window.input_first, count, window.skip};
+    }
+};
+
+// Read a center or seeded random crop. Compressed lengths are verified
+// while collecting the predicted range. No resampling or padding on host.
+CYXWIZ_API AudioData ReadCrop(const std::filesystem::path& path, const CropRequest& crop, SourceRange& range);
+
+}  // namespace cyxwiz::audio::training

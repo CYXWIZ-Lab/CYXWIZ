@@ -5,6 +5,7 @@
 #include "../src/core/split_partitioning.h"
 #include "../src/core/normalize_divisor.h"
 #include "../src/core/training_checkpoint.h"
+#include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/sequence_length_readers.h"
 #include "noise_removal_graph_test_util.h"
@@ -159,6 +160,16 @@ void CheckPReLUProperties() {
 
 void CheckPyTorch() {
     const Graph g = Mlp();
+    using Compiler = cyxwiz::GraphCompiler;
+    const auto exported = Compiler{}.Compile(g.nodes, g.links, true, Compiler::Purpose::CodeExport);
+    const auto imported = Compiler{}.Compile(g.nodes, g.links, true, Compiler::Purpose::ModelImport);
+    Check(exported.backend_placements.empty() && exported.compiler_placement_fingerprint.empty() &&
+              !imported.backend_placements.empty() && !imported.compiler_placement_fingerprint.empty(),
+          "Only source export skips device placement and its fingerprint");
+    Check(!exported.layers.empty() && exported.layers.size() == imported.layers.size() &&
+              exported.output_activation_left_out_node_id == imported.output_activation_left_out_node_id &&
+              exported.is_valid == imported.is_valid,
+          "Source export keeps model layers, activation and validation");
     cyxwiz::CodeExportOptions plain;
     plain.timestamp = false;
     const auto first = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, plain);

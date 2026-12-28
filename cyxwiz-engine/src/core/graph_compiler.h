@@ -1262,7 +1262,9 @@ struct GraphLoopSettings {
 class GraphCompiler {
 public:
     GraphCompiler() = default;
-    enum class Purpose { Training, ModelImport };
+    // CodeExport needs model semantics and validation, without a device
+    // placement report or a local provider fingerprint for a future run.
+    enum class Purpose { Training, ModelImport, CodeExport };
 
     // Whether Compile may read a table kept on disk (Parquet) for the note on
     // its columns' spreads (TableColumnSampleOf). Off by default: a compile on
