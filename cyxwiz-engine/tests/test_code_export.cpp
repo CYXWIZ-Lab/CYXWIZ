@@ -2,6 +2,8 @@
 // text for the same graph, the PyTorch module each node becomes, and the
 // refusals (empty graph, cycle, a layer the export cannot write).
 #include "../src/core/code_export_checked.h"
+#include "../src/core/split_partitioning.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/sequence_length_readers.h"
 #include "noise_removal_graph_test_util.h"
@@ -226,18 +228,48 @@ Graph CsvClassifier() {
     return g;
 }
 
-void DumpCsvClassifier() {
+void CheckCsvClassifier(bool dump) {
     using cyxwiz::CodeFramework;
     auto g = CsvClassifier();
     cyxwiz::CodeExportOptions opts;
     opts.timestamp = false;
+    // This fixture has no terminal activation. Prevent diagnostic output
+    // from another model-import compile interleaving with the Python dump.
+    if (dump) opts.output_activation_left_out_node_id = -1;
     for (const auto& [framework, name] : std::vector<std::pair<CodeFramework, std::string>>{
              {CodeFramework::PyTorch, "torch"}, {CodeFramework::TensorFlow, "tf"},
              {CodeFramework::Keras, "keras"}, {CodeFramework::PyCyxWiz, "cx"}}) {
         std::string error;
         const auto source = cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, opts);
         Check(error.empty() && !source.empty(), name + " CSV: " + error);
-        std::cout << "BEGIN " << name << '\n' << source << "\nEND " << name << '\n';
+        Check(Contains(source, "def train_csv(path):") && Contains(source, "def predict(model, x):") &&
+                  !Contains(source, "in_features=AUTO") && !Contains(source, "None, 784") &&
+                  !Contains(source, "TODO: Add your training data"),
+              name + " emits a runnable CSV classifier");
+        if (dump) std::cout << "BEGIN " << name << '\n' << source << "\nEND " << name << '\n' << std::flush;
+    }
+    if (!dump) {
+        g.nodes[2].parameters["grad_accum_steps"] = "3";
+        std::string error;
+        Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty() &&
+                  Contains(error, "Adam update"), "unsupported accumulation cannot silently change the recipe");
+        return;
+    }
+    // Feed the live comparison actual Engine partitions and Arrow batch order.
+    std::vector<uint32_t> classes;
+    for (uint32_t i = 0; i < 13; ++i) classes.push_back(i % 2);
+    const auto parts = cyxwiz::AssignSplitPartitions(classes.size(), classes, 0.6f, 0.2f, 0.2f, true, 37);
+    std::cout << "PARTITIONS";
+    for (auto p : parts) std::cout << ' ' << static_cast<int>(p);
+    std::cout << '\n';
+    for (int epoch = 1; epoch <= 2; ++epoch) {
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < parts.size(); ++i) if (parts[i] == 0) indices.push_back(i);
+        std::mt19937 rng(static_cast<uint32_t>(cyxwiz::TrainingEpochSeed(11, epoch)));
+        cyxwiz::portable::Shuffle(indices.begin(), indices.end(), rng);
+        std::cout << "EPOCH" << epoch;
+        for (auto i : indices) std::cout << ' ' << i;
+        std::cout << '\n';
     }
 }
 
@@ -2523,7 +2555,7 @@ void CheckSpeakerExport() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--dump-csv") {
-        DumpCsvClassifier();
+        CheckCsvClassifier(true);
         return g_failures == 0 ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--dump-softmax") {
@@ -2532,6 +2564,7 @@ int main(int argc, char** argv) {
     }
     std::cout << "test_code_export\n";
     try {
+        CheckCsvClassifier(false);
         CheckSequenceSoftmax(false);
         CheckPReLUProperties();
         CheckPyTorch();

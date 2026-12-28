@@ -1,6 +1,7 @@
 // The Python code a graph exports to (TOFIX228 1.5a, moved out of the Node
 // Editor): see code_export.h.
 #include "code_export_checked.h"
+#include "csv_classifier_export.h"
 
 #include "activation_codegen_contract.h"
 #include "prelu_configuration.h"
@@ -843,6 +844,7 @@ private:
     const std::vector<MLNode>& nodes_;
     const std::vector<NodeLink>& links_;
     const CodeExportOptions& options_;
+    csv_export::Recipe csv_;
     std::string& error_;
     std::string BlockedCodegenConfiguration(const char* framework, const std::string& reason) const {
         error_ = std::string(framework) + ": " + reason;
@@ -1158,6 +1160,26 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
             if (layer.node_id == id && layer.units > 0) counted_classes_[id] = layer.units;
     }
     ReadSequenceLayers(compiled);
+    if (sorted_ids.size() >= 6 && left_out_node_id_ < 0) {
+        const auto* first = FindNodeById(sorted_ids.front());
+        if (first && first->type == NodeType::DataInput && GetParamOrDefault(*first, "file_type", "") == "csv") {
+            std::vector<const MLNode*> order;
+            order.reserve(sorted_ids.size());
+            for (int id : sorted_ids) {
+                const auto* node = FindNodeById(id);
+                if (!node) {
+                    error_ = "CSV graph contains a missing node.";
+                    return out;
+                }
+                order.push_back(node);
+            }
+            csv_ = csv_export::Read(order, links_);
+            if (!csv_.error.empty()) {
+                out.code = BlockedCodegenConfiguration("CSV classifier", csv_.error);
+                return out;
+            }
+        }
+    }
     switch (framework) {
         case CodeFramework::PyTorch: out.code = GeneratePyTorchCode(sorted_ids); break;
         case CodeFramework::TensorFlow: out.code = GenerateTensorFlowCode(sorted_ids); break;
@@ -3114,6 +3136,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "        return x\n\n";
     }
 
+    if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::PyTorch);
     // Functional activations have no parameters for an optimizer.
     if (functional_model) return code;
 
@@ -3677,6 +3700,7 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
         }
     }
     code += "        return x\n\n";
+    if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::TensorFlow);
     if (IsActivationOnlyGraph()) return code;
 
     // Training code
@@ -3794,6 +3818,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
 
     code += "\n])\n\n";
     if (!simulation_comments.empty()) code += simulation_comments + "\n";
+    if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::Keras);
     if (IsActivationOnlyGraph()) return code;
 
     // Model summary and compilation
@@ -3873,6 +3898,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "# Generated at: " + StampText() + "\n\n";
     code += "import pycyxwiz as cx\n";
     code += "import numpy as np\n\n";
+
+    if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::PyCyxWiz);
 
     // Model class using pycyxwiz
     code += "class GeneratedModel:\n";
