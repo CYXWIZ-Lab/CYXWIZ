@@ -6,6 +6,7 @@
 #include <arrow/api.h>
 #include <arrow/type_traits.h>
 #include <arrow/util/key_value_metadata.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -52,92 +53,6 @@ std::vector<std::string> SplitLines(const std::string& text) {
     return lines;
 }
 
-bool Real(const arrow::Table& table, const std::string& name, std::vector<double>& out) {
-    out = ArrowNumbers(table.GetColumnByName(name));
-    return out.size() == static_cast<size_t>(table.num_rows());
-}
-
-bool ReadClassifier(const arrow::Table& table, TestingMetrics& m, std::string& error) {
-    const size_t rows = static_cast<size_t>(table.num_rows());
-    std::vector<int64_t> truth, predicted;
-    if (!ReadPredictionIntegers(table, "true_class", truth) || !ReadPredictionIntegers(table, "predicted_class", predicted)) {
-        error = "the true_class / predicted_class columns are missing or not whole numbers";
-        return false;
-    }
-    std::vector<double> confidence;
-    if (!Real(table, "confidence", confidence)) confidence.assign(rows, 1.0);
-
-    // The scores: binary "score" (the positive class), multi-class one
-    // "score_..." column per class, in order.
-    std::vector<std::vector<double>> scores;
-    if (table.GetColumnByName("score")) {
-        std::vector<double> positive;
-        if (Real(table, "score", positive)) {
-            std::vector<double> negative(rows);
-            for (size_t i = 0; i < rows; ++i) negative[i] = 1.0 - positive[i];
-            scores.reserve(2);
-            scores.push_back(std::move(negative));
-            scores.push_back(std::move(positive));
-        }
-    } else {
-        for (const auto& field : table.schema()->fields()) {
-            if (field->name().rfind("score_", 0) != 0) continue;
-            std::vector<double> column;
-            if (!Real(table, field->name(), column)) {
-                scores.clear();
-                break;
-            }
-            scores.push_back(std::move(column));
-        }
-    }
-
-    std::vector<std::string> names;
-    const std::string joined = MetadataValue(table, kTestPredictionsClassNamesKey);
-    if (!joined.empty()) names = SplitLines(joined);
-    int64_t highest = -1;
-    for (size_t i = 0; i < rows; ++i) {
-        if (truth[i] < 0 || predicted[i] < 0) {
-            error = "a class index is negative";
-            return false;
-        }
-        highest = std::max({highest, truth[i], predicted[i]});
-        if (highest >= (std::numeric_limits<int>::max)()) {
-            error = "a class index exceeds the supported class count";
-            return false;
-        }
-    }
-    const int classes = static_cast<int>(std::max<int64_t>({highest + 1, static_cast<int64_t>(names.size()),
-                                                            static_cast<int64_t>(scores.size())}));
-
-    m.confusion_matrix.Resize(classes);
-    m.confusion_matrix.class_names = names;
-    m.per_class_metrics.assign(static_cast<size_t>(classes), ClassMetrics{});
-    for (int c = 0; c < classes; ++c)
-        m.per_class_metrics[static_cast<size_t>(c)].class_name =
-            static_cast<size_t>(c) < names.size() && !names[static_cast<size_t>(c)].empty() ? names[static_cast<size_t>(c)]
-                                                                                            : "Class " + std::to_string(c);
-    m.ground_truth.reserve(rows);
-    m.predictions.reserve(rows);
-    m.confidences.reserve(rows);
-    for (size_t i = 0; i < rows; ++i) {
-        const int t = static_cast<int>(truth[i]);
-        const int p = static_cast<int>(predicted[i]);
-        m.ground_truth.push_back(t);
-        m.predictions.push_back(p);
-        m.confidences.push_back(static_cast<float>(confidence[i]));
-        m.confusion_matrix.Add(t, p);
-        if (t == p) ++m.correct_predictions;
-    }
-    if (scores.size() >= 2 && static_cast<int>(scores.size()) == classes) {
-        m.probability_classes = classes;
-        m.class_probabilities.reserve(rows * scores.size());
-        for (size_t i = 0; i < rows; ++i)
-            for (const auto& column : scores) m.class_probabilities.push_back(static_cast<float>(column[i]));
-    }
-    FinishClassifierMetrics(m);
-    return true;
-}
-
 // Columns can have different chunk boundaries. A cursor per column keeps
 // row-major accumulation in double without materializing two double matrices.
 struct NumericColumn {
@@ -159,6 +74,98 @@ struct NumericColumn {
         return ArrowNumberAt(*chunks[chunk], offset++);
     }
 };
+
+bool ReadClassifier(const arrow::Table& table, TestingMetrics& m, std::string& error) {
+    const size_t rows = static_cast<size_t>(table.num_rows());
+    std::vector<int64_t> truth, predicted;
+    if (!ReadPredictionIntegers(table, "true_class", truth) || !ReadPredictionIntegers(table, "predicted_class", predicted)) {
+        error = "the true_class / predicted_class columns are missing or not whole numbers";
+        return false;
+    }
+    NumericColumn confidence{table.GetColumnByName("confidence")};
+    const bool have_confidence = confidence.ValidFor(table);
+
+    // The saved format stores scores in class order. Read by field position
+    // so even older files with duplicate score names retain all their scores.
+    NumericColumn positive{table.GetColumnByName("score")};
+    const bool binary = positive.ValidFor(table);
+    std::vector<NumericColumn> scores;
+    if (!positive.values) {
+        for (int i = 0; i < table.num_columns(); ++i) {
+            if (table.field(i)->name().rfind("score_", 0) != 0) continue;
+            scores.push_back({table.column(i)});
+            if (!scores.back().ValidFor(table)) {
+                scores.clear();
+                break;
+            }
+        }
+    }
+    const size_t score_count = binary ? 2 : scores.size();
+
+    std::vector<std::string> names;
+    const auto metadata = table.schema()->metadata();
+    const int exact = metadata ? metadata->FindKey(kTestPredictionsClassNamesJsonKey) : -1;
+    if (exact >= 0) {
+        const auto labels = nlohmann::json::parse(metadata->value(exact), nullptr, false);
+        if (!labels.is_array() || !std::all_of(labels.begin(), labels.end(), [](const auto& v) { return v.is_string(); })) {
+            error = "class_names_json must be an array of class names";
+            return false;
+        }
+        names = labels.get<std::vector<std::string>>();
+    } else {
+        const auto joined = MetadataValue(table, kTestPredictionsClassNamesKey);
+        if (!joined.empty()) names = SplitLines(joined);
+    }
+    int64_t highest = -1;
+    for (size_t i = 0; i < rows; ++i) {
+        if (truth[i] < 0 || predicted[i] < 0) {
+            error = "a class index is negative";
+            return false;
+        }
+        highest = std::max({highest, truth[i], predicted[i]});
+        if (highest >= (std::numeric_limits<int>::max)()) {
+            error = "a class index exceeds the supported class count";
+            return false;
+        }
+    }
+    const int classes = static_cast<int>(std::max<int64_t>({highest + 1, static_cast<int64_t>(names.size()),
+                                                            static_cast<int64_t>(score_count)}));
+
+    m.confusion_matrix.Resize(classes);
+    m.confusion_matrix.class_names = names;
+    m.per_class_metrics.assign(static_cast<size_t>(classes), ClassMetrics{});
+    for (int c = 0; c < classes; ++c)
+        m.per_class_metrics[static_cast<size_t>(c)].class_name =
+            static_cast<size_t>(c) < names.size() && !names[static_cast<size_t>(c)].empty() ? names[static_cast<size_t>(c)]
+                                                                                            : "Class " + std::to_string(c);
+    m.ground_truth.reserve(rows);
+    m.predictions.reserve(rows);
+    m.confidences.reserve(rows);
+    for (size_t i = 0; i < rows; ++i) {
+        const int t = static_cast<int>(truth[i]);
+        const int p = static_cast<int>(predicted[i]);
+        m.ground_truth.push_back(t);
+        m.predictions.push_back(p);
+        m.confidences.push_back(have_confidence ? static_cast<float>(confidence.Next()) : 1.0f);
+        m.confusion_matrix.Add(t, p);
+        if (t == p) ++m.correct_predictions;
+    }
+    if (score_count >= 2 && score_count == static_cast<size_t>(classes)) {
+        m.probability_classes = classes;
+        m.class_probabilities.reserve(rows * score_count);
+        for (size_t i = 0; i < rows; ++i) {
+            if (binary) {
+                const double p = positive.Next();
+                m.class_probabilities.push_back(static_cast<float>(1.0 - p));
+                m.class_probabilities.push_back(static_cast<float>(p));
+            } else {
+                for (auto& column : scores) m.class_probabilities.push_back(static_cast<float>(column.Next()));
+            }
+        }
+    }
+    FinishClassifierMetrics(m);
+    return true;
+}
 
 struct RegressionErrors {
     double absolute = 0.0, squared = 0.0;
@@ -242,7 +249,13 @@ bool MetricsFromPredictionsTable(const arrow::Table& table, TestingMetrics& out,
          std::any_of(out.row_ids.begin(), out.row_ids.end(), [](int64_t id) { return id < 0; })))
         out.row_ids.clear();
     const std::string loss = MetadataValue(table, kTestPredictionsLossKey);
-    if (!loss.empty()) out.test_loss = std::strtof(loss.c_str(), nullptr);
+    // A missing or unreadable loss must not appear as a perfect zero in Results.
+    out.test_loss = NAN;
+    if (!loss.empty()) {
+        char* end = nullptr;
+        const float value = std::strtof(loss.c_str(), &end);
+        if (end == loss.c_str() + loss.size() && std::isfinite(value)) out.test_loss = value;
+    }
     const std::string seconds = MetadataValue(table, kTestPredictionsSecondsKey);
     if (!seconds.empty()) out.total_time_seconds = std::strtof(seconds.c_str(), nullptr);
     if (out.total_time_seconds > 0.0f) out.samples_per_second = static_cast<float>(static_cast<double>(out.total_samples) / out.total_time_seconds);

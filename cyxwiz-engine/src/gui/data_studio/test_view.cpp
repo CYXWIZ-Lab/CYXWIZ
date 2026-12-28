@@ -9,7 +9,6 @@
 #include "../../core/data_registry.h"
 #include "../../core/dataset_catalog.h"
 #include "../../core/file_dialogs.h"
-#include "../../core/kept_tests.h"
 #include "../../core/project_manager.h"
 #include "../../core/test_results_export.h"
 #include "../icons.h"
@@ -146,28 +145,30 @@ std::optional<folds_view::SingleTest> TestView::LatestScore() const {
     return folds_view::SingleTestOf(results_);
 }
 
-void TestView::LoadKept(const std::string& path) {
+void TestView::LoadKept(const KeptTest& test, const std::string& root) {
     source_ = Source::Kept;
     dirty_ = true;
-    std::string error;
-    const auto rows = ReadKeptTest(path, error);
-    TestingMetrics kept;
-    if (!rows || !MetricsFromPredictionsTable(*rows, kept, error)) {
-        kept_error_ = "Cannot open the kept test " + path + ": " + error;
-        kept_path_ = path;
-        kept_ = TestingMetrics{};
-        spdlog::warn("Results > Test: {}", kept_error_);
-        return;
-    }
-    std::string name = std::filesystem::path(path).stem().string();
-    if (const auto metadata = rows->schema()->metadata()) {
-        const int at = metadata->FindKey(kKeptTestNameKey);
-        if (at >= 0 && !metadata->value(at).empty()) name = metadata->value(at);
-    }
-    kept_ = std::move(kept);
-    kept_name_ = name;
-    kept_path_ = path;
-    kept_error_.clear();
+    kept_answer_ = nullptr;
+    kept_job_.Reset();  // Reselecting the same path also retries a failed read.
+    kept_name_ = test.name;
+    kept_root_ = root;
+    kept_path_ = test.path.string();
+    kept_display_path_ = test.path.lexically_relative(root).generic_string();
+    if (kept_display_path_.empty()) kept_display_path_ = kept_path_;
+    kept_job_.Ask("Opening kept test", kept_path_, [path = kept_path_](LambdaTask& task) {
+        TableAnswer a;
+        try {
+            const auto rows = ReadKeptTest(path, a.error);
+            if (task.ShouldStop()) {
+                a.error = "Cancelled.";
+            } else if (!rows || !MetricsFromPredictionsTable(*rows, a.metrics, a.error)) {
+                if (a.error.empty()) a.error = "The file has no readable test results.";
+            }
+        } catch (const std::exception& e) {
+            a.error = e.what();
+        }
+        return a;
+    });
 }
 
 void TestView::ShowComparison() {
@@ -193,7 +194,7 @@ bool TestView::ExportReport() {
 const TestingMetrics* TestView::Shown() const {
     switch (source_) {
         case Source::Latest: return has_results_ ? &results_ : nullptr;
-        case Source::Kept: return kept_error_.empty() && !kept_path_.empty() ? &kept_ : nullptr;
+        case Source::Kept: return kept_answer_ ? &kept_answer_->metrics : nullptr;
         case Source::Table: return table_answer_ ? &table_answer_->metrics : nullptr;
     }
     return nullptr;
@@ -227,6 +228,17 @@ void TestView::Render() {
         ImGui::Dummy(ImVec2(0.0f, t.space_sm));
     }
     RenderSource();
+    if (source_ == Source::Kept) {
+        const auto* answer = kept_job_.Answer(kept_path_);
+        if (answer != kept_answer_) {
+            kept_answer_ = answer;
+            dirty_ = true;
+        }
+    } else if (!kept_path_.empty()) {
+        kept_answer_ = nullptr;
+        kept_job_.Reset();
+        kept_path_.clear();
+    }
     if (source_ == Source::Table) {
         const TableAnswer* answer = table_job_.Answer("table");
         if (answer != table_answer_) {
@@ -240,7 +252,12 @@ void TestView::Render() {
         if (source_ == Source::Latest && failure_.empty())
             ui::EmptyState(ICON_FA_GAUGE, "No test results yet",
                            "Train the graph, then Train > Test > Run Test (F8). Or show A table... of predictions.");
-        if (source_ == Source::Kept && !kept_error_.empty()) Wrapped(t.error, kept_error_);
+        if (source_ == Source::Kept) {
+            if (kept_job_.Running()) ImGui::TextColored(t.text_dim, ICON_FA_SPINNER " Opening kept test...");
+            else if (!kept_job_.Error().empty())
+                Wrapped(t.error, "Cannot open the kept test " + kept_path_ + ": " + kept_job_.Error());
+            else Wrapped(t.text_dim, "Opening cancelled. Select the kept test again to retry.");
+        }
         return;
     }
     RenderHeader(*m);
@@ -294,7 +311,11 @@ void TestView::Render() {
 // Showing: the latest test, a kept test (results/tests in the project), or a table.
 void TestView::RenderSource() {
     const ui::Tokens& t = ui::CurrentTokens();
-    const std::string root = ProjectManager::Instance().GetProjectRoot();
+    const std::string& root = ProjectManager::Instance().GetProjectRoot();
+    if (source_ == Source::Kept && root != kept_root_) {
+        source_ = Source::Latest;
+        dirty_ = true;
+    }
     Label("Showing");
     ImGui::SetNextItemWidth((std::min)(300.0f, ImGui::GetContentRegionAvail().x));
     const std::string current = source_ == Source::Kept    ? "Kept: " + kept_name_
@@ -305,24 +326,42 @@ void TestView::RenderSource() {
             source_ = Source::Latest;
             dirty_ = true;
         }
-        const auto kept = root.empty() ? std::vector<KeptTest>{} : ListKeptTests(KeptTestsFolder(root));
-        for (const auto& k : kept) {
-            const std::string label = "Kept: " + k.name + "##" + k.path.string();
-            if (ImGui::Selectable(label.c_str(), source_ == Source::Kept && kept_path_ == k.path.string())) LoadKept(k.path.string());
-        }
-        if (kept.empty() && !root.empty()) ImGui::TextColored(t.text_faint, "No kept tests yet (Keep as node keeps one)");
         if (ImGui::Selectable("A table...", source_ == Source::Table)) {
             source_ = Source::Table;
             dirty_ = true;
+        }
+        if (!root.empty()) {
+            // One scan per opening. Keep the source choices above the list
+            // so a late directory read cannot move them under the pointer.
+            if (ImGui::IsWindowAppearing()) kept_list_.Reset();
+            kept_list_.Ask("Listing kept tests", root, [root](LambdaTask&) {
+                KeptList list;
+                try {
+                    list.tests = ListKeptTests(KeptTestsFolder(root));
+                } catch (const std::exception& e) {
+                    list.error = e.what();
+                }
+                return list;
+            });
+            if (const auto* list = kept_list_.Answer(root)) {
+                for (const auto& k : list->tests) {
+                    const std::string label = "Kept: " + k.name + "##" + k.path.string();
+                    if (ImGui::Selectable(label.c_str(), source_ == Source::Kept && kept_path_ == k.path.string()))
+                        LoadKept(k, root);
+                }
+                if (list->tests.empty()) ImGui::TextColored(t.text_faint, "No kept tests yet (Keep as node keeps one)");
+            } else if (!kept_list_.Error().empty()) {
+                Wrapped(t.error, kept_list_.Error());
+            } else {
+                ImGui::TextColored(t.text_faint, "Looking for kept tests...");
+            }
         }
         ImGui::EndCombo();
     }
     if (source_ == Source::Kept && !kept_path_.empty()) {
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
-        std::error_code ec;
-        const std::string shown = root.empty() ? kept_path_ : std::filesystem::relative(kept_path_, root, ec).generic_string();
-        ImGui::TextColored(t.text_faint, "%s", (ec || shown.empty() ? kept_path_ : shown).c_str());
+        ImGui::TextColored(t.text_faint, "%s", kept_display_path_.c_str());
     }
     if (source_ == Source::Table) RenderTableChoices();
     ImGui::Dummy(ImVec2(0.0f, t.space_xs));

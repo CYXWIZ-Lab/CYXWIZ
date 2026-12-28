@@ -24,6 +24,8 @@ inline constexpr const char* kTestPredictionsSourceKey = "source_dataset";
 // the class names (one per line, a classifier's), the test loss and the
 // seconds it took (as text), and "partial" = "true" for a quick test.
 inline constexpr const char* kTestPredictionsClassNamesKey = "class_names";
+// Only for multiline labels. Older readers still see one display name per line.
+inline constexpr const char* kTestPredictionsClassNamesJsonKey = "class_names_json";
 inline constexpr const char* kTestPredictionsLossKey = "test_loss";
 inline constexpr const char* kTestPredictionsSecondsKey = "seconds";
 inline constexpr const char* kTestPredictionsPartialKey = "partial";
