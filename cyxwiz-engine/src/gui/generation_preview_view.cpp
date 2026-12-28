@@ -1,4 +1,5 @@
 #include "generation_preview_view.h"
+#include "generation_label.h"
 
 #include "ui_buttons.h"
 #include "ui_tokens.h"
@@ -37,16 +38,6 @@ std::string ShortPoint(const GenerationPreviewReport& report) {
 }
 
 std::string FirstLine(const std::string& text) { return text.substr(0, text.find('\n')); }
-
-std::string FitText(const std::string& text, float width) {
-    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
-    std::string cut = text;
-    while (!cut.empty() && ImGui::CalcTextSize((cut + "...").c_str()).x > width) {
-        cut.pop_back();
-        while (!cut.empty() && (static_cast<unsigned char>(cut.back()) & 0xC0) == 0x80) cut.pop_back();
-    }
-    return cut + "...";
-}
 
 std::string Shown(const std::string& text) {
     std::string shown;
@@ -94,6 +85,15 @@ void Tile(const GenerationPreviewTile& tile) {
     ui::EndCard();
 }
 
+// The details and Markdown action describe one pass. Resolve the active
+// view's choice after input instead of reusing Latest's hidden selection.
+size_t DetailIndex(int view, int shown, int right, size_t prompt,
+                   const std::vector<GenerationPromptHistory>& histories, size_t count) {
+    if (view == 2 && prompt < histories.size()) return histories[prompt].positions.back().first;
+    const int choice = view == 0 ? shown : view == 1 ? right : -1;
+    return choice < 0 ? count - 1 : static_cast<size_t>(choice);
+}
+
 ImFont* MonoFont() { return gui::GetCodeFont(); }
 
 }  // namespace
@@ -106,6 +106,9 @@ void GenerationPreviewView::SetFolder(const std::filesystem::path& folder) {
     stamp_.clear();
     shown_ = left_ = right_ = -1;
     prompt_ = 0;
+    histories_.clear();
+    comparison_.clear();
+    compared_left_ = compared_right_ = -1;
     open_timelines_.clear();
     copied_until_ = 0.0;
     export_note_.clear();
@@ -130,6 +133,17 @@ void GenerationPreviewView::Refresh(bool force) {
     };
     const auto shown = selected(shown_), left = selected(left_), right = selected(right_);
     ReloadGenerationPreviewReports(stamp_, stamp, reports_, &skipped_);
+    compared_left_ = compared_right_ = -1;
+    auto histories = GenerationPromptHistories(reports_);
+    size_t selected_prompt = 0;
+    if (prompt_ < histories_.size()) {
+        const auto& prior = histories_[prompt_];
+        for (size_t i = 0; i < histories.size(); ++i)
+            if (histories[i].prompt_index == prior.prompt_index && histories[i].prompt == prior.prompt)
+                selected_prompt = i;
+    }
+    histories_ = std::move(histories);
+    prompt_ = selected_prompt;
     stamp_ = std::move(stamp);
     const auto restore = [&](const std::filesystem::path& path) {
         if (path.empty()) return -1;
@@ -163,16 +177,16 @@ void GenerationPreviewView::Render() {
         ImGui::TableSetColumnIndex(0);
     }
     RenderToolbar();
-    const size_t shown_index = shown_ < 0 ? reports_.size() - 1 : static_cast<size_t>(shown_);
-    const auto& report = reports_[shown_index];
     if (view_ == 0) {
-        RenderSummary(shown_index);
-        RenderLatest(report);
+        const size_t index = shown_ < 0 ? reports_.size() - 1 : static_cast<size_t>(shown_);
+        RenderSummary(index);
+        RenderLatest(reports_[index]);
     } else if (view_ == 1) {
         RenderCompare();
     } else {
         RenderHistory();
     }
+    const auto& report = reports_[DetailIndex(view_, shown_, right_, prompt_, histories_, reports_.size())];
     if (wide) {
         ImGui::TableSetColumnIndex(1);
         RenderRail(report);
@@ -192,11 +206,13 @@ void GenerationPreviewView::RenderToolbar() {
     // SameLineRight leaves the cursor on the next row if the toolbar is full.
     ui::SameLineRight(ui::ButtonWidth(copy_label, ui::ButtonSize::Small));
     if (ui::SecondaryButton(copy_label)) {
-        const size_t index = static_cast<size_t>(shown_ < 0 ? static_cast<int>(reports_.size()) - 1 : shown_);
+        const size_t index = DetailIndex(view_, shown_, right_, prompt_, histories_, reports_.size());
         ImGui::SetClipboardText(GenerationPreviewMarkdown(reports_, index).c_str());
         copied_until_ = ImGui::GetTime() + 2.5;
     }
-    ui::Tooltip("Copy the shown pass with its settings, prompts, samples and verdicts.");
+    ui::Tooltip(view_ == 1 ? "Copy the pass on the right, including all its prompts."
+                          : view_ == 2 ? "Copy the last pass with this prompt, including all its prompts."
+                                       : "Copy the shown pass with its settings, prompts, samples and verdicts.");
     if (view_ != 0) return;
     // Latest: which pass to show.
     ImGui::SameLine(0.0f, 16.0f);
@@ -299,7 +315,7 @@ void GenerationPreviewView::RenderLatest(const GenerationPreviewReport& report) 
         if (first && first->rendered_prompt != first->prompt) {
             ImGui::SameLine();
             ImGui::TextColored(t.text_dim, "%s",
-                               FitText(FirstLine(first->prompt), ImGui::GetContentRegionAvail().x).c_str());
+                               ::gui::FitGenerationLabel(first->prompt, ImGui::GetContentRegionAvail().x).c_str());
         }
         if (first) {
             const int lines = static_cast<int>(std::count(first->rendered_prompt.begin(), first->rendered_prompt.end(), '\n')) + 1;
@@ -335,7 +351,10 @@ void GenerationPreviewView::RenderLatest(const GenerationPreviewReport& report) 
                         ImGui::TextColored(t.text_dim, "%s", GenerationPreviewPointLabel(r).c_str());
                         const GenerationPreviewSample* at = nullptr;
                         for (const auto& s : r.samples)
-                            if (s.prompt_index == prompt_index && s.sample_index == 0) { at = &s; break; }
+                            if (s.prompt_index == prompt_index && s.sample_index == 0 && first && s.prompt == first->prompt) {
+                                at = &s;
+                                break;
+                            }
                         if (at) RenderOutput(*at, r, line * 5.0f);
                         else ImGui::TextColored(t.text_faint, "not in this pass");
                         ImGui::PopID();
@@ -395,13 +414,15 @@ void GenerationPreviewView::RenderCompare() {
     ImGui::TableSetupColumn(GenerationPreviewPointLabel(a).c_str(), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn(GenerationPreviewPointLabel(b).c_str(), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableHeadersRow();
-    const auto find = [](const GenerationPreviewReport& r, const GenerationPreviewSample& s) -> const GenerationPreviewSample* {
-        for (const auto& x : r.samples)
-            if (x.prompt_index == s.prompt_index && x.sample_index == s.sample_index) return &x;
-        return nullptr;
-    };
-    for (const auto& s : b.samples) {
-        ImGui::PushID(s.prompt_index * 16 + s.sample_index);
+    if (left != compared_left_ || right != compared_right_) {
+        comparison_ = CompareGenerationSamples(a, b);
+        compared_left_ = left;
+        compared_right_ = right;
+    }
+    for (size_t i = 0; i < comparison_.size(); ++i) {
+        const auto& row = comparison_[i];
+        const auto& s = row.right ? b.samples[*row.right] : a.samples[*row.left];
+        ImGui::PushID(static_cast<int>(i));
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::PushTextWrapPos(0.0f);
@@ -412,12 +433,13 @@ void GenerationPreviewView::RenderCompare() {
         const float height = ImGui::GetTextLineHeightWithSpacing() * 6.0f;
         ImGui::TableSetColumnIndex(1);
         ImGui::PushID(0);
-        if (const auto* old = find(a, s)) RenderOutput(*old, a, height);
+        if (row.left) RenderOutput(a.samples[*row.left], a, height);
         else ImGui::TextColored(t.text_faint, "not in this pass");
         ImGui::PopID();
         ImGui::TableSetColumnIndex(2);
         ImGui::PushID(1);
-        RenderOutput(s, b, height);
+        if (row.right) RenderOutput(s, b, height);
+        else ImGui::TextColored(t.text_faint, "not in this pass");
         ImGui::PopID();
         ImGui::PopID();
     }
@@ -426,23 +448,23 @@ void GenerationPreviewView::RenderCompare() {
 
 void GenerationPreviewView::RenderHistory() {
     const auto& t = ui::CurrentTokens();
-    const auto& newest = reports_.back();
-    int prompts = 0;
-    for (const auto& s : newest.samples) prompts = std::max(prompts, s.prompt_index + 1);
-    prompt_ = std::clamp(prompt_, 0, std::max(0, prompts - 1));
+    if (histories_.empty()) {
+        ImGui::TextColored(t.text_dim, "No prompt samples in this run yet.");
+        return;
+    }
     ImGui::Spacing();
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(t.text_dim, "Prompt");
     ImGui::SameLine();
-    std::string current;
-    for (const auto& s : newest.samples)
-        if (s.prompt_index == prompt_) current = std::to_string(prompt_ + 1) + "  " + FirstLine(s.prompt);
+    const auto label = [](const GenerationPromptHistory& p, float width) {
+        return ::gui::FitGenerationLabel(p.prompt, width, std::to_string(p.prompt_index + 1) + "  ");
+    };
     ImGui::SetNextItemWidth(std::min(520.0f, ImGui::GetContentRegionAvail().x));
-    if (ImGui::BeginCombo("##history_prompt", FitText(current, 480.0f).c_str())) {
-        for (const auto& s : newest.samples) {
-            if (s.sample_index != 0) continue;
-            const std::string label = std::to_string(s.prompt_index + 1) + "  " + FirstLine(s.prompt);
-            if (ImGui::Selectable(FitText(label, 500.0f).c_str(), s.prompt_index == prompt_)) prompt_ = s.prompt_index;
+    if (ImGui::BeginCombo("##history_prompt", label(histories_[prompt_], 480.0f).c_str())) {
+        for (size_t i = 0; i < histories_.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(label(histories_[i], 500.0f).c_str(), i == prompt_)) prompt_ = i;
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
@@ -451,22 +473,21 @@ void GenerationPreviewView::RenderHistory() {
     ImGui::TableSetupColumn("Output", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthFixed, 280.0f);
     ImGui::TableHeadersRow();
-    for (size_t r = 0; r < reports_.size(); ++r) {
+    int id = 0;
+    for (const auto& [r, i] : histories_[prompt_].positions) {
         const auto& report = reports_[r];
-        for (const auto& s : report.samples) {
-            if (s.prompt_index != prompt_) continue;
-            ImGui::PushID(static_cast<int>(r * 16 + static_cast<size_t>(s.sample_index)));
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ImGui::TextColored(t.text_bright, "%s", GenerationPreviewPointLabel(report).c_str());
-            if (report.validation_loss)
-                ImGui::TextColored(t.text_dim, "val loss %s", FourDecimals(*report.validation_loss).c_str());
-            ImGui::TableSetColumnIndex(1);
-            RenderOutput(s, report, ImGui::GetTextLineHeightWithSpacing() * 4.0f);
-            ImGui::TableSetColumnIndex(2);
-            RenderVerdict(s, report);
-            ImGui::PopID();
-        }
+        const auto& s = report.samples[i];
+        ImGui::PushID(id++);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::TextColored(t.text_bright, "%s", GenerationPreviewPointLabel(report).c_str());
+        if (report.validation_loss)
+            ImGui::TextColored(t.text_dim, "val loss %s", FourDecimals(*report.validation_loss).c_str());
+        ImGui::TableSetColumnIndex(1);
+        RenderOutput(s, report, ImGui::GetTextLineHeightWithSpacing() * 4.0f);
+        ImGui::TableSetColumnIndex(2);
+        RenderVerdict(s, report);
+        ImGui::PopID();
     }
     ImGui::EndTable();
 }
@@ -474,7 +495,10 @@ void GenerationPreviewView::RenderHistory() {
 void GenerationPreviewView::RenderRail(const GenerationPreviewReport& report) {
     const auto& t = ui::CurrentTokens();
     ui::BeginCard("##gen_how");
-    ImGui::TextColored(t.text_bright, "How these were made");
+    ImGui::TextColored(t.text_bright, "%s", view_ == 1 ? "Right pass" : view_ == 2 ? "Last pass with this prompt"
+                                                                                   : "How these were made");
+    if (report.cancelled)
+        ImGui::TextColored(t.warning, "Cancelled. Samples may be incomplete.");
     std::string stops;
     for (const auto& stop : report.stop_texts) stops += (stops.empty() ? "" : " · ") + Shown(stop);
     const std::string decoding = cyxwiz::GenerationPreviewDecodingText(report);
