@@ -546,11 +546,24 @@ individual reads. A pipeline fixture also compares stratified and
 grouped partitions, shuffle order and crop draws with native C++ results.
 It checks gain and noise level, real-frame normalization against NumPy,
 train-only fitting with unavailable held-out files, mask replay, clean
-prediction and restoration of weights with fitted statistics.
+prediction and restoration of weights with fitted statistics. A second
+audio fixture checks recorded and generated rooms, cyclic noise, preemphasis,
+PCEN, first and second differences and five frame measurements. It compares
+the waveform and feature values to NumPy and checks clean prediction after
+reloading without the auxiliary files.
 
 The build needs libsndfile. On Windows compare the hash
 of the staged `pycyxwiz.pyd` with the newly built ABI-tagged file under
 `lib/Release` before starting Python.
+
+For a synchronized audio measurement, run
+`python reference/benchmark_audio_batch.py --runtime <build>/bin/Release --backend cpu`
+with the same DLL folders, then repeat on CUDA. Each batch reads six five-second
+WAVs and returns three-second log Mel windows to NumPy. The script separates
+first-call latency from the median after two warm-ups. Device memory is a
+snapshot after the timed batches, so it cannot establish a peak. For a
+numerical comparison, add `--save-dir <folder>` on the baseline and
+`--compare-dir <folder>` on the candidate with the same backend.
 
 `test_oracle_pair_verification` (ctest
 `oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`

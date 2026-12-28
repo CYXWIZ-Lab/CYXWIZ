@@ -249,15 +249,52 @@ in `train_audio`.
 `model.load_audio(paths)` returns one clean batch and its valid lengths.
 To reproduce a training batch, pass `phase="train"`, the one-based `epoch`
 and original `row_ids`. Decoding and channel averaging run on the CPU.
-ArrayFire handles resampling, gain and generated noise, feature extraction,
-normalization and feature masks. Short clips get the minimum samples for one
+ArrayFire handles resampling, gain, room echo, recorded and generated noise,
+feature extraction, normalization and feature masks. Short clips get the minimum samples for one
 frame. Right padding stays zero. If augmentation applies to all parts,
 validation and test reuse fixed draws. Prediction always stays clean.
 
 For direct SDK use, call `cx.AudioProcessing.load_batch(paths, 16000,
 feature="mel", n_fft=400, hop_length=160, n_mels=40, scale="log")`.
-Use Studio for whole-class splits, additional recording sources, room echo,
-extra frame values, PCEN, deltas and preemphasis.
+#### Add noise recordings and room responses
+
+Connect a separate audio **Data Input** to each active **Noise** or **Rooms**
+pin. Give the generated model the corresponding lists of usable files in
+manifest order before training. Keep those files separate from the main
+dataset, including validation and test clips.
+
+```python
+model = GeneratedModel()
+model.set_recordings(noise_paths=noise_files, room_paths=impulse_response_files)
+parts = model.train_audio(paths, class_ids)
+```
+
+Omit the argument for any unused pin. **Made** rooms need no impulse
+recordings. Keep the files available when preparing a new training run.
+Prediction and loading a trained model for inference need only the saved
+weights and preprocessing settings. The recording banks stay on the selected
+device for reuse. Call `set_recordings` again after changing devices.
+
+For direct SDK use, pass a `cx.AudioRecordings(paths, sample_rate)` object as
+`noise_bank` to `load_batch` and set `recorded_noise_probability`. Use
+`rooms=True` when constructing a `room_bank` and set `room_probability`.
+Choose `rooms="made"` with `room_probability` to synthesize responses.
+A room impulse may have at most 1,048,576 samples after resampling.
+The packed bank and temporary working arrays must fit on the device.
+
+#### Extend the feature vector
+
+Set `preemphasis` between 0 and 1. For Spectrogram and Mel Spectrogram,
+`scale="pcen"` uses per-channel energy normalization. MFCC requires a log
+or dB scale. Set `deltas="delta"` or `"delta_delta"` to append first or
+first and second differences. Use an odd `delta_win_length` from 3 to 99.
+The optional `rms`, `zero_crossings`, `spectral_centroid`,
+`spectral_bandwidth` and `spectral_rolloff` values follow those blocks
+in that order. A frequency mask repeats on each block and leaves those
+extra measurements intact. A time mask covers the entire frame.
+
+Use Studio for whole-class splits and for training on externally supplied
+validation or test datasets.
 
 ### Train a recurrent token classifier
 

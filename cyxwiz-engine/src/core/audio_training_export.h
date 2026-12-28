@@ -9,6 +9,14 @@
 
 namespace cyxwiz::sequence_export {
 
+// The exporter filters non-model sources out of the linear chain. Keep
+// their roles separately so graph pin identity survives that filtering.
+struct AudioSources {
+    int augmentation = -1;
+    bool noise = false;
+    bool rooms = false;
+};
+
 struct AudioPipeline {
     const gui::MLNode* split = nullptr;
     const gui::MLNode* loader = nullptr;
@@ -42,7 +50,7 @@ struct AudioPipeline {
         return true;
     }
 
-    void Write(const gui::MLNode& input, nlohmann::json& config) const {
+    void Write(const gui::MLNode& input, nlohmann::json& config, AudioSources sources) const {
         using namespace speaker_layer_detail;
         const SpeakerLayerParams empty;
         const auto& s = split ? split->parameters : empty;
@@ -98,17 +106,27 @@ struct AudioPipeline {
         }
         config["augmentation"] = nlohmann::json::object();
         config["augment_all"] = 0;
+        if (sources.augmentation >= 0 && (!augment || augment->id != sources.augmentation))
+            throw std::invalid_argument("Connect the recording sources to the active Audio Augmentation");
         if (augment) {
             AudioPreprocessingConfig read;
             if (auto error = ReadAudioAugmentationNode(*augment, read); !error.empty())
                 throw std::invalid_argument(error);
             const auto& a = read.augmentation;
-            if (a.Room()) throw std::invalid_argument("Use Studio for room echo augmentation");
+            const bool made = a.rooms == AudioRooms::Made;
+            if (auto reason = MadeRoomsRefusal(a, config.at("audio").at("sample_rate").get<int>()); !reason.empty())
+                throw std::invalid_argument(reason);
             if (a.OnFeatures() && !feature) throw std::invalid_argument("Audio masks require a feature node");
             config["augment_all"] = int(a.applies_to == AudioAppliesTo::AllParts);
             config["augmentation"] = {
                 {"gain_probability", a.gain_probability}, {"gain_min_db", a.gain_min_db}, {"gain_max_db", a.gain_max_db},
                 {"noise_probability", a.noise_probability}, {"snr_min_db", a.snr_min_db}, {"snr_max_db", a.snr_max_db},
+                {"recorded_noise_probability", sources.noise ? a.recorded_noise_probability : 0.0f},
+                {"recorded_snr_min_db", a.recorded_snr_min_db}, {"recorded_snr_max_db", a.recorded_snr_max_db},
+                {"rooms", made ? "made" : "recorded"},
+                {"room_probability", (made || sources.rooms) ? a.room_probability : 0.0f},
+                {"echo_min_s", a.echo_min_s}, {"echo_max_s", a.echo_max_s},
+                {"direct_min_db", a.direct_min_db}, {"direct_max_db", a.direct_max_db},
                 {"freq_mask_probability", a.freq_mask_probability}, {"freq_masks", a.freq_masks},
                 {"freq_mask_bins", a.freq_mask_bins}, {"time_mask_probability", a.time_mask_probability},
                 {"time_masks", a.time_masks}, {"time_mask_frames", a.time_mask_frames}};
@@ -171,6 +189,35 @@ def _audio_round(seed, epoch):
 )PY";
 
 inline constexpr char kAudio[] = R"PY(
+    def set_recordings(self, *, noise_paths=None, room_paths=None):
+        """Attach separate recording lists in manifest order on the model's current device."""
+        import os
+        a = CONFIG["augmentation"]
+        rate = CONFIG["audio"]["sample_rate"]
+        banks, names = {}, set()
+        # Do not keep an old source active if replacement fails.
+        self._recordings = {}
+        self._recording_paths = set()
+        for name, paths, required in (
+                ("noise", noise_paths, a.get("recorded_noise_probability", 0) > 0),
+                ("room", room_paths, a.get("room_probability", 0) > 0 and a.get("rooms") == "recorded")):
+            if required != (paths is not None):
+                raise ValueError(f"Check {name}_paths against the active Audio Augmentation pins")
+            if required:
+                paths = list(paths)
+                banks[name + "_bank"] = cx.AudioRecordings(paths, rate, rooms=name == "room")
+                names.update(os.path.normcase(os.path.realpath(p)) for p in paths)
+        self._recordings, self._recording_paths = banks, names
+
+    def _check_recordings(self, paths):
+        import os
+        a = CONFIG["augmentation"]
+        if (a.get("recorded_noise_probability", 0) > 0 and "noise_bank" not in self._recordings or
+                a.get("room_probability", 0) > 0 and a.get("rooms") == "recorded" and "room_bank" not in self._recordings):
+            raise ValueError("Call set_recordings with the Noise and/or Rooms recordings before training")
+        if self._recording_paths and any(os.path.normcase(os.path.realpath(p)) in self._recording_paths for p in paths):
+            raise ValueError("Keep the dataset, including held-out clips, separate from augmentation recordings")
+
     def load_audio(self, paths, *, row_ids=None, phase="predict", epoch=1, seed=None):
         """Read one batch. Use original row IDs for replay across shuffles."""
         if phase not in ("predict", "train", "validation", "test"):
@@ -192,6 +239,7 @@ inline constexpr char kAudio[] = R"PY(
             if not 0 <= seed <= 0xFFFFFFFF or epoch < 1:
                 raise ValueError("Use a 32-bit seed and one-based epoch")
             options.update(CONFIG["augmentation"])
+            options.update(self._recordings)
             training = phase == "train"
             options.update(training=training, row_ids=list(row_ids),
                            draw_round=_audio_round(seed, epoch) if training else _MASK)
@@ -296,6 +344,7 @@ inline constexpr char kAudio[] = R"PY(
         train, val, test = (np.flatnonzero(parts == p) for p in range(3))
         if not len(train) or (cfg["drop_last"] == "true" and len(train) < size):
             raise ValueError("No training batches. Check drop_last and the split")
+        self._check_recordings(paths)
         self.audio_metrics = []
         self._fit_audio(paths, train, size)
 

@@ -485,7 +485,9 @@ void CheckAudioAndTokenExport(bool dump) {
         if (!raw) {
             g.nodes[0].parameters["audio_clip_mode"] = "whole";
             g.nodes[1].parameters["deltas"] = "delta";
-            Check(Contains(generate(g), "cannot apply deltas"), "refuse to silently drop feature settings");
+            Check(Contains(generate(g), "\"deltas\": \"delta\""), name + " exports first differences");
+            g.nodes[1].parameters["delta_win_length"] = "2";
+            Check(!Contains(generate(g), "def train_audio("), "reject a bad delta window");
         }
     }
 
@@ -538,10 +540,45 @@ void CheckAudioAndTokenExport(bool dump) {
     invalid.links[invalid.links.size() - 2].from_pin = a.Node(loader).outputs[0].id;
     Check(!Contains(generate(invalid), "def train_audio("), "require the loader label pin");
 
+    auto scene = a;
+    auto& params = scene.nodes[3].parameters;
+    params["recorded_noise_probability"] = "1";
+    params["room_probability"] = "1";
+    params["recorded_snr_min_db"] = params["recorded_snr_max_db"] = "12";
+    params["time_mask_probability"] = params["freq_mask_probability"] = "0";
+    auto& mel = scene.nodes[4].parameters;
+    mel["scale"] = "pcen";
+    mel["pcen_time_constant"] = "0.2";
+    mel["preemphasis"] = "0.97";
+    mel["deltas"] = "delta_delta";
+    mel["delta_win_length"] = "7";
+    mel["rms"] = mel["zero_crossings"] = mel["spectral_centroid"] = "true";
+    mel["spectral_bandwidth"] = mel["spectral_rolloff"] = "true";
+    mel["rolloff_share"] = "0.9";
+    const int noise = scene.Add(T::DataInput, "Noise", {{"file_category", "audio"}, {"dataset_name", "field"}});
+    const int rooms = scene.Add(T::DataInput, "Rooms", {{"file_category", "audio"}, {"dataset_name", "responses"}});
+    scene.Connect(noise, scene.nodes[3].id, 0, 1);
+    scene.Connect(rooms, scene.nodes[3].id, 0, 2);
+    const auto connected = generate(scene);
+    Check(Contains(connected, "\"recorded_noise_probability\": 1") && Contains(connected, "\"room_probability\": 1") &&
+          Contains(connected, "\"input_size\": 23") && Contains(connected, "\"delta_win_length\": 7") &&
+          Contains(connected, "\"scale\": \"pcen\""), "carry recording pins and all extra feature settings");
+    emit("sources", connected);
+    invalid = scene;
+    invalid.Connect(rooms, invalid.nodes[3].id, 0, 1);
+    Check(Contains(generate(invalid), "just one Data Input"), "reject duplicate recording sources");
+    invalid = scene;
+    invalid.nodes[0].parameters["dataset_name"] = "field";
+    Check(Contains(generate(invalid), "main dataset"), "keep held-out examples out of noise recordings");
+    invalid = scene;
+    invalid.nodes[4].parameters["pcen_epsilon"] = "0";
+    Check(!Contains(generate(invalid), "def train_audio("), "reject invalid PCEN before executing Python");
     invalid = a;
-    const int noise = invalid.Add(T::DataInput, "Noise", {{"file_category", "audio"}});
-    invalid.Connect(noise, invalid.nodes[3].id, 0, 1);
-    Check(Contains(generate(invalid), "recorded noise"), "do not drop an extra recordings input");
+    invalid.nodes[3].parameters["rooms"] = "made";
+    invalid.nodes[3].parameters["room_probability"] = "1";
+    const auto made = generate(invalid);
+    Check(Contains(made, "\"rooms\": \"made\""), "generated rooms need no recording input");
+    emit("made", made);
 
     if (dump) {
         // Compare Python's partition and draw decisions with the native routines.

@@ -2272,6 +2272,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_readonly("valid", &cyxwiz::AudioFeatures::valid)
         .def_readonly("error_message", &cyxwiz::AudioFeatures::error_message);
 
+    using AudioRecordings = pycyxwiz_bindings::audio_batch::AudioRecordings;
+    py::class_<AudioRecordings, std::shared_ptr<AudioRecordings>>(m, "AudioRecordings",
+        "An ordered collection of noise clips or room responses, decoded once and kept on the active device.")
+        .def(py::init<const std::vector<std::filesystem::path>&, int, bool>(), py::arg("paths"),
+             py::arg("sample_rate"), py::arg("rooms") = false, py::call_guard<py::gil_scoped_release>());
+
     py::class_<cyxwiz::AudioProcessing>(m, "AudioProcessing")
         .def_static("load_batch", &pycyxwiz_bindings::audio_batch::Load,
                     py::arg("paths"), py::arg("sample_rate"), py::arg("max_samples") = 0,
@@ -2279,7 +2285,9 @@ PYBIND11_MODULE(pycyxwiz, m) {
                     "Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. "
                     "Choose clip_mode whole, head, centre or random. Capped modes require max_samples. "
                     "For replay use row_ids, training and draw_round. Optional spectrogram, mel or mfcc "
-                    "uses Studio feature parameters. Normalize with statistics, means and deviations.")
+                    "uses Studio feature parameters. Normalize with statistics, means and deviations. "
+                    "Set noise_bank or room_bank to AudioRecordings with the corresponding probability. "
+                    "Use preemphasis, deltas, delta_win_length, frame flags or scale='pcen' for extra features.")
         .def_static("batch_moments", &pycyxwiz_bindings::audio_batch::BatchMoments, py::arg("data"),
                     py::arg("lengths"), "Per-bin mean and sum of squared deviations [2, bins] over valid frames.")
         .def_static("read_audio", &cyxwiz::AudioProcessing::ReadAudio,

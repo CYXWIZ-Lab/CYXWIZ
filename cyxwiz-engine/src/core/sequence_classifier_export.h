@@ -39,9 +39,9 @@ inline nlohmann::json AudioSettings(const gui::MLNode& source, const gui::MLNode
         throw std::invalid_argument("Audio export supports Spectrogram, Mel Spectrogram or MFCC");
     AudioPreprocessingConfig read;
     if (const auto error = ReadAudioFeatureNode(*feature, read); !error.empty()) throw std::invalid_argument(error);
-    if (read.deltas != AudioDeltas::None || read.options.pcen || read.options.preemphasis != 0 ||
-        read.options.frame_values.Count())
-        throw std::invalid_argument("Audio export cannot apply deltas, PCEN, preemphasis or extra frame values");
+    if (read.options.pcen) {
+        if (auto reason = audio::ValidatePcen(*read.options.pcen); !reason.empty()) throw std::invalid_argument(reason);
+    }
     const auto spec = AudioFeatureSpecOf(read, rate);
     if (const auto error = audio::ValidateSpec(spec); !error.empty()) throw std::invalid_argument(error);
     if (cap && !audio::FrameCount(spec, cap)) throw std::invalid_argument("Audio cap is shorter than one frame");
@@ -52,6 +52,17 @@ inline nlohmann::json AudioSettings(const gui::MLNode& source, const gui::MLNode
                  {"window", kAudioWindowWords.at(static_cast<size_t>(spec.window))}, {"power", spec.power},
                  {"scale", kAudioScaleWords.at(static_cast<size_t>(spec.scale))}, {"floor", spec.floor},
                  {"top_db", spec.top_db}});
+    args["preemphasis"] = read.options.preemphasis;
+    args["deltas"] = kAudioDeltaWords.at(static_cast<size_t>(read.deltas));
+    args["delta_win_length"] = read.delta_win_length;
+    const auto flags = AudioFrameValueFlags(read.options.frame_values);
+    for (size_t i = 0; i < flags.size(); ++i) args[kAudioFrameValueWords[i]] = int(flags[i]);
+    args["rolloff_share"] = read.options.frame_values.rolloff_share;
+    if (read.options.pcen) {
+        const auto& pcen = *read.options.pcen;
+        args.update(nlohmann::json{{"scale", "pcen"}, {"pcen_gain", pcen.gain}, {"pcen_bias", pcen.bias},
+                     {"pcen_power", pcen.power}, {"pcen_time_constant", pcen.time_constant}, {"pcen_epsilon", pcen.epsilon}});
+    }
     if (feature->type != T::Spectrogram) {
         args.update(nlohmann::json{{"n_mels", spec.n_mels}, {"fmin", spec.f_min}, {"fmax", spec.f_max},
                      {"mel_scale", kAudioMelScaleWords.at(static_cast<size_t>(spec.mel_scale))},
@@ -61,7 +72,7 @@ inline nlohmann::json AudioSettings(const gui::MLNode& source, const gui::MLNode
     return args;
 }
 inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const std::vector<gui::NodeLink>& links,
-                            const std::map<int, int>& counted, bool& audio_batch) {
+                            const std::map<int, int>& counted, bool& audio_batch, AudioSources sources) {
     using T = gui::NodeType;
     using namespace speaker_layer_detail;
     size_t end = nodes.size();
@@ -120,7 +131,7 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
         if (tokens || loss.type == T::MSELoss)
             throw std::invalid_argument("Audio batches require one class label per recording");
         config["audio"] = AudioSettings(*nodes.front(), pipeline.feature, width);
-        pipeline.Write(*nodes.front(), config);
+        pipeline.Write(*nodes.front(), config, sources);
     } else {
         const auto shape = nlohmann::json::parse(Text(nodes.front()->parameters, "shape", ""), nullptr, false);
         if (!shape.is_array() || shape.size() != 2 || !shape[1].is_number_unsigned()) return {};
@@ -211,6 +222,8 @@ class GeneratedModel:
         _prepare_device()
         self.network = cx.Sequential()
         if "audio" in CONFIG:
+            self._recordings = {}
+            self._recording_paths = set()
             self.audio_statistics = None
             self.audio_metrics = []
         width = CONFIG["input_size"]

@@ -64,11 +64,19 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `compute_mfcc(audio: AudioData, config: MFCCConfig = MFCCConfig()) -> AudioFeatures` |  |
 | `compute_spectrogram(audio: AudioData, config: SpectrogramConfig = SpectrogramConfig()) -> AudioFeatures` |  |
 | `load_audio(filepath: os.PathLike \| str \| bytes, target_sr: int = 16000) -> AudioData` |  |
-| `load_batch(paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, max_samples: int = 0, feature: str = 'waveform', **kwargs) -> tuple[Tensor, list[int]]` | Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. Choose clip_mode whole, head, centre or random. Capped modes require max_samples. For replay use row_ids, training and draw_round. Optional spectrogram, mel or mfcc uses Studio feature parameters. Normalize with statistics, means and deviations. |
+| `load_batch(paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, max_samples: int = 0, feature: str = 'waveform', **kwargs) -> tuple[Tensor, list[int]]` | Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. Choose clip_mode whole, head, centre or random. Capped modes require max_samples. For replay use row_ids, training and draw_round. Optional spectrogram, mel or mfcc uses Studio feature parameters. Normalize with statistics, means and deviations. Set noise_bank or room_bank to AudioRecordings with the corresponding probability. Use preemphasis, deltas, delta_win_length, frame flags or scale='pcen' for extra features. |
 | `normalize(audio: AudioData) -> AudioData` |  |
 | `read_audio(filepath: os.PathLike \| str \| bytes, first_frame: int = 0, samples: int = 0, sample_rate: int = 0) -> AudioData` |  |
 | `resample(audio: AudioData, target_sr: int) -> AudioData` |  |
 | `trim_silence(audio: AudioData, threshold_db: float = -40.0) -> AudioData` |  |
+
+### `AudioRecordings`
+
+An ordered collection of noise clips or room responses, decoded once and kept on the active device.
+
+| Member | What it does |
+|---|---|
+| `AudioRecordings(self: AudioRecordings, paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, rooms: bool = False) -> None` |  |
 
 ### `MFCCConfig`
 

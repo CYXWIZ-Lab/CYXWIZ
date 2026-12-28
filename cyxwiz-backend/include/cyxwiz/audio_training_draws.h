@@ -50,6 +50,36 @@ WaveDraw DrawWave(const Spec& spec, uint64_t key) {
     return draws;
 }
 
+inline constexpr uint64_t kRoomStream = 0x524F4F4D31ull;  // "ROOM1"
+inline constexpr uint64_t kRecordedApplies = 6, kRecordedValue = 7, kRecording = 8, kRecordingStart = 9,
+                   kRoomApplies = 10, kRoomChoice = 11, kRoomRatio = 12;
+
+inline float Between(float low, float high, float u) { return low + (high - low) * u; }
+
+// Position floor(u x count) of `count`, u in [0, 1).
+inline int64_t PositionOf(float u, int64_t count) {
+    return std::clamp<int64_t>(static_cast<int64_t>(static_cast<double>(u) * static_cast<double>(count)), 0, count - 1);
+}
+
+template <class Spec, class Draw>
+void DrawSources(const Spec& spec, uint64_t key, bool recorded, bool room, bool made, Draw& draws) {
+    if (recorded && CounterUniform(key, kRecordedApplies) < spec.recorded_noise_probability) {
+        draws.recorded_snr_db =
+            Between(spec.recorded_snr_min_db, spec.recorded_snr_max_db, CounterUniform(key, kRecordedValue));
+        draws.recording = CounterUniform(key, kRecording);
+        draws.start = CounterUniform(key, kRecordingStart);
+    }
+    if (room && CounterUniform(key, kRoomApplies) < spec.room_probability) {
+        draws.echo = true;
+        draws.room = CounterUniform(key, kRoomChoice);
+        if (made) {
+            draws.echo_s = Between(spec.echo_min_s, spec.echo_max_s, draws.room);
+            draws.direct_db = Between(spec.direct_min_db, spec.direct_max_db, CounterUniform(key, kRoomRatio));
+            draws.room_key = CounterHash(key ^ kRoomStream);
+        }
+    }
+}
+
 using Spans = std::vector<std::pair<int64_t, int64_t>>;
 
 inline void DrawMasks(uint64_t key, bool time, float probability, int count, int param, int64_t size, Spans& spans) {

@@ -92,7 +92,7 @@ PYTHON_GROUPS = [
      ["DataLoader", "DataLoaderConfig", "ColumnInfo", "BatchIterator", "duckdb_available"], [], None),
     ("audio", "Audio",
      "Loading audio, spectrograms, mel spectrograms, MFCCs and audio augmentation.",
-     ["AudioData", "AudioFileFacts", "AudioFeatures", "AudioProcessing", "SpectrogramConfig", "MelConfig", "MFCCConfig"], [], None),
+     ["AudioData", "AudioFileFacts", "AudioFeatures", "AudioProcessing", "AudioRecordings", "SpectrogramConfig", "MelConfig", "MFCCConfig"], [], None),
     ("tokenizers", "Tokenizers and vocabularies",
      "Text tokenizers and vocabularies.",
      ["Tokenizer", "Vocabulary", "TokenizerType", "BPEInitialUnit", "ByteBPEPiecePolicy",

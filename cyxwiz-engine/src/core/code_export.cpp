@@ -682,6 +682,7 @@ public:
 
     GraphCodeExport Export(CodeFramework framework);
     bool ExportsAudioBatch() const { return audio_batch_; }
+    void SetAudioSources(sequence_export::AudioSources sources) { audio_sources_ = sources; }
 
 private:
     std::string StampText() const {
@@ -886,6 +887,7 @@ private:
     const MLNode* clean_loss_ = nullptr;
     int sample_rate_ = 0;  // the recordings', when a loss's windows need it
     bool audio_batch_ = false;
+    sequence_export::AudioSources audio_sources_;
     std::vector<ExportNamedInput> named_inputs_;
     // The lengths each Length Regulator makes and the layers that read them
     // (TOFIX251 251.16, CodeExportOptions::made_lengths).
@@ -3868,7 +3870,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         }
         try {
             if (order.size() == sorted_ids.size())
-                sequence = sequence_export::Settings(order, links_, counted_classes_, audio_batch_);
+                sequence = sequence_export::Settings(order, links_, counted_classes_, audio_batch_, audio_sources_);
         } catch (const std::invalid_argument& error) {
             return BlockedCodegenConfiguration("PyCyxWiz", error.what());
         }
@@ -5458,6 +5460,38 @@ static GraphCodeExport ExportImpl(const std::vector<MLNode>& nodes, const std::v
     const auto audio_note = AudioStepsNote(nodes, links);
     if (left_out.empty() && audio_note.empty()) return GraphCodeExporter(nodes, links, options, error).Export(framework);
 
+    // Validate the recording pins against the original graph. The linear
+    // model below sees just the row links, so it cannot infer these roles.
+    sequence_export::AudioSources sources;
+    if (framework == CodeFramework::PyCyxWiz) {
+        const auto refuse = [&](const std::string& why) {
+            error = "PyCyxWiz: Audio Augmentation: " + why;
+            GraphCodeExport blocked;
+            blocked.code = BlockedCodegenScript("PyCyxWiz", error);
+            return blocked;
+        };
+        for (const auto& input : RecordingsLinks(nodes, links)) {
+            if (!recordings.count(input.from->id) || input.from->outputs.empty() ||
+                GetParamOrDefault(*input.from, "file_category", "") != "audio")
+                return refuse("Wire a separate audio Data Input directly to " + input.pin->name);
+            if (sources.augmentation >= 0 && sources.augmentation != input.to->id)
+                return refuse("Use a single Audio Augmentation node");
+            sources.augmentation = input.to->id;
+            bool& wired = input.pin->name == kRoomsPin ? sources.rooms : sources.noise;
+            if (wired) return refuse("Connect just one Data Input to " + input.pin->name);
+            wired = true;
+            const auto edge = std::find_if(links.begin(), links.end(), [&](const auto& link) {
+                return link.to_node == input.to->id && link.to_pin == input.pin->id;
+            });
+            if (edge == links.end() || edge->from_pin != input.from->outputs.front().id)
+                return refuse("Connect the audio dataset output to " + input.pin->name);
+            const auto name = DatasetNameFromNode(*input.from);
+            if (!name.empty() && std::any_of(nodes.begin(), nodes.end(), [&](const auto& n) {
+                    return n.type == NodeType::DataInput && !recordings.count(n.id) && DatasetNameFromNode(n) == name;
+                })) return refuse("Keep the main dataset separate from " + input.pin->name);
+        }
+    }
+
     // Only an export that omits audio steps needs a filtered copy.
     std::vector<MLNode> written;
     std::unordered_set<int> kept;
@@ -5471,12 +5505,8 @@ static GraphCodeExport ExportImpl(const std::vector<MLNode>& nodes, const std::v
     for (const auto& link : LinksOfRows(nodes, links))
         if (kept.count(link.to_node)) written_links.push_back(link);
     GraphCodeExporter exporter(written, written_links, options, error);
+    exporter.SetAudioSources(sources);
     GraphCodeExport out = exporter.Export(framework);
-    if (exporter.ExportsAudioBatch() && !recordings.empty()) {
-        error = "PyCyxWiz: Use Studio for recorded noise and rooms inputs";
-        out.code = BlockedCodegenScript("PyCyxWiz", error);
-        return out;
-    }
     if (!exporter.ExportsAudioBatch()) left_out += audio_note;
     if (!out.code.empty()) out.code = left_out + out.code;
     return out;

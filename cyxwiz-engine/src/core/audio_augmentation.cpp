@@ -20,16 +20,7 @@ namespace cyxwiz {
 
 namespace {
 
-constexpr uint64_t kRoomStream = 0x524F4F4D31ull;  // "ROOM1"
-constexpr uint64_t kRecordedApplies = 6, kRecordedValue = 7, kRecording = 8, kRecordingStart = 9,
-                   kRoomApplies = 10, kRoomChoice = 11, kRoomRatio = 12;
-
-float Between(float low, float high, float u) { return low + (high - low) * u; }
-
-// Position floor(u x count) of `count`, u in [0, 1).
-int64_t PositionOf(float u, int64_t count) {
-    return std::clamp<int64_t>(static_cast<int64_t>(static_cast<double>(u) * static_cast<double>(count)), 0, count - 1);
-}
+using audio::training::PositionOf;
 
 int64_t MadeRoomTaps(const AudioAugmentationSpec& spec, int sample_rate) {
     return static_cast<int64_t>(std::ceil(static_cast<double>(spec.echo_max_s) * sample_rate)) + 1;
@@ -71,21 +62,7 @@ AudioWaveformDraws DrawAudioWaveform(const AudioAugmentationSpec& spec, uint64_t
     draws.gain_db = wave.gain_db;
     draws.snr_db = wave.snr_db;
     draws.noise_key = wave.noise_key;
-    if (spec.RecordedNoise() && audio::CounterUniform(key, kRecordedApplies) < spec.recorded_noise_probability) {
-        draws.recorded_snr_db =
-            Between(spec.recorded_snr_min_db, spec.recorded_snr_max_db, audio::CounterUniform(key, kRecordedValue));
-        draws.recording = audio::CounterUniform(key, kRecording);
-        draws.start = audio::CounterUniform(key, kRecordingStart);
-    }
-    if (spec.Room() && audio::CounterUniform(key, kRoomApplies) < spec.room_probability) {
-        draws.echo = true;
-        draws.room = audio::CounterUniform(key, kRoomChoice);
-        if (spec.rooms == AudioRooms::Made) {
-            draws.echo_s = Between(spec.echo_min_s, spec.echo_max_s, draws.room);
-            draws.direct_db = Between(spec.direct_min_db, spec.direct_max_db, audio::CounterUniform(key, kRoomRatio));
-            draws.room_key = audio::CounterHash(key ^ kRoomStream);
-        }
-    }
+    audio::training::DrawSources(spec, key, spec.RecordedNoise(), spec.Room(), spec.rooms == AudioRooms::Made, draws);
     return draws;
 }
 

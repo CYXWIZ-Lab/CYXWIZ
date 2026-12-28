@@ -469,11 +469,189 @@ def check_pipeline(folder):
           masked, "masked values, max mean error", max(abs(mean - stats["means"])), flush=True)
 
 
+def check_acoustics(folder):
+    import wave
+
+    def write(name, pcm, rate=8000):
+        path = folder / name
+        with wave.open(str(path), "wb") as f:
+            f.setparams((1, 2, rate, 0, "NONE", ""))
+            f.writeframes(np.asarray(pcm, dtype="<i2").tobytes())
+        return path
+
+    rng = np.random.default_rng(63)
+    clips = [rng.integers(-8500, 8500, n, dtype=np.int16) for n in (103, 103, 27, 87, 85, 51)]
+    paths = [write(f"sound{i}.wav", pcm) for i, pcm in enumerate(clips)]
+    noise = [[321, -810, 257], [-218, 301, 184, 12, -917]]
+    rooms = [[240, 16000, -8000, 0, 2000], [20000, 5000]]
+    noise_paths = [write(f"noise{i}.wav", pcm) for i, pcm in enumerate(noise)]
+    room_paths = [write(f"room{i}.wav", pcm) for i, pcm in enumerate(rooms)]
+    load = cx.AudioProcessing.load_batch
+    bank = cx.AudioRecordings(noise_paths, 8000)
+    responses = cx.AudioRecordings(room_paths, 8000, rooms=True)
+    options = dict(noise_bank=bank, recorded_noise_probability=1, recorded_snr_min_db=12,
+                   recorded_snr_max_db=12, room_bank=responses, room_probability=1,
+                   gain_probability=1, gain_min_db=6, gain_max_db=6, draw_round=314)
+    # Reproduce native uniform draws independently in Python. Exercise both
+    # direct-peak alignment and circular repetition of the selected noise.
+    def counter(z):
+        mask = (1 << 64) - 1
+        z = (z + 0x9e3779b97f4a7c15) & mask
+        z = ((z ^ (z >> 30)) * 0xbf58476d1ce4e5b9) & mask
+        z = ((z ^ (z >> 27)) * 0x94d049bb133111eb) & mask
+        return z ^ (z >> 31)
+
+    def pick(row, index, n):
+        key = counter(counter(314 ^ 0x41554731) ^ row)
+        return ((2 * (counter(key ^ counter(index)) >> 41) + 1) * n) >> 24
+
+    output, real = load(paths, 8000, **options)
+    batch = output.to_numpy()
+    error = 0
+    for i, pcm in enumerate(clips):
+        response = np.asarray(rooms[pick(i, 11, len(rooms))])
+        impulse = response[np.abs(response).argmax():]
+        dry = pcm / 32768 * 10**0.3
+        wet = np.convolve(dry, impulse / impulse[0])[:len(dry)]
+        added = np.asarray(noise[pick(i, 8, len(noise))], dtype=np.float64)
+        added = np.resize(np.roll(added, -pick(i, 9, len(added))), len(wet))
+        expected = wet + added * np.linalg.norm(wet) / np.linalg.norm(added) * 10**(-12/20)
+        assert real[i] == len(expected)
+        actual = batch[i, :real[i], 0]
+        np.testing.assert_allclose(actual, expected, atol=5e-6, rtol=2e-5)
+        np.testing.assert_array_equal(batch[i, real[i]:], 0)
+        error = max(error, max(abs(actual-expected)))
+    replay = load(paths[::-1], 8000, row_ids=list(reversed(range(len(paths)))), **options)[0].to_numpy()
+    np.testing.assert_allclose(replay[::-1], batch, atol=5e-6)
+    for bad in (dict(noise_bank=responses), dict(room_bank=bank), dict(room_probability=1),
+                dict(recorded_noise_probability=1), dict(room_probability=1, rooms="made", echo_min_s=-1),
+                dict(recorded_noise_probability=np.nan), dict(recorded_snr_min_db=-1000),
+                dict(rooms="made", room_bank=responses), dict(noise_bank=cx.AudioRecordings(noise_paths, 4000))):
+        with np.testing.assert_raises(ValueError):
+            load(paths, 8000, **bad)
+    with np.testing.assert_raises(ValueError):
+        cx.AudioRecordings([], 8000)
+    print("Recorded echo + noise, maximum waveform error", error, flush=True)
+
+    # Full random crops can start on different resampler phases. Their
+    # packed CUDA path must also match each independent read at that phase.
+    resampled = [write(f"phase{i}.wav", rng.integers(-10000, 10000, n, dtype=np.int16), 44100)
+                 for i, n in enumerate((6561, 7717, 8211, 463))]
+    windows = dict(max_samples=375, clip_mode="random", training=True, draw_round=563,
+                   feature="mel", n_fft=64, n_mels=12, hop_length=16, scale="log")
+    ids = [42, 17, 86, 1]
+    together, counts = load(resampled, 16000, row_ids=ids, **windows)
+    values = together.to_numpy()
+    for i, path in enumerate(resampled):
+        alone, steps = load([path], 16000, row_ids=[ids[i]], **windows)
+        assert steps == [counts[i]]
+        np.testing.assert_allclose(values[i], alone.to_numpy()[0], atol=2e-4, rtol=3e-5)
+        np.testing.assert_array_equal(values[i, counts[i]:], 0)
+    with np.testing.assert_raises(ValueError):
+        cx.AudioRecordings([folder / "missing-noise.wav"], 8000)
+    with np.testing.assert_raises(ValueError):
+        cx.AudioRecordings([write("too-long.wav", np.zeros(1048577, dtype=np.int16))], 8000, rooms=True)
+    with np.testing.assert_raises(ValueError):
+        load(paths[:1], 192000, rooms="made", room_probability=1, echo_max_s=10)
+    # A one-tap room is the identity. A short recording can be resampled
+    # once in the bank and wrapped many times without changing its SNR.
+    one = cx.AudioRecordings([write("one.wav", [123])], 8000, rooms=True)
+    dry = load(paths[:1], 8000)[0].to_numpy()
+    np.testing.assert_array_equal(load(paths[:1], 8000, room_bank=one, room_probability=1)[0].to_numpy(), dry)
+    other_rate = cx.AudioRecordings([write("down.wav", clips[2], 16000)], 8000)
+    mix = load(paths[:1], 8000, noise_bank=other_rate, recorded_noise_probability=1,
+               recorded_snr_min_db=8, recorded_snr_max_db=8)[0].to_numpy()
+    np.testing.assert_allclose(20 * np.log10(np.linalg.norm(dry) / np.linalg.norm(mix-dry)), 8, atol=2e-4)
+    print("Per-row resampler phases, source size limits, single tap and 8 dB resampled noise passed", flush=True)
+
+    # Independent PCM -> periodic Hann -> FFT -> HTK Mel -> PCEN.
+    mono = clips[0].astype(np.float64) / 32768
+    signal = np.r_[mono[0], mono[1:] - 0.97 * mono[:-1]]
+    frames = np.lib.stride_tricks.sliding_window_view(np.pad(signal, 16, mode="reflect"), 32)[::8]
+    magnitude = abs(np.fft.rfft(frames * np.hanning(33)[:-1]))
+    frequencies = np.arange(17) * 250
+    edges = 700 * (10 ** np.linspace(0, np.log10(1 + 4000 / 700), 8) - 1)
+    rising = (frequencies[:, None] - edges[:-2]) / (edges[1:-1] - edges[:-2])
+    falling = (edges[2:] - frequencies[:, None]) / (edges[2:] - edges[1:-1])
+    mel = magnitude**2 @ np.maximum(0, np.minimum(rising, falling))
+
+    def pcen(tau):
+        w = 2 / (np.sqrt(1 + 4 * (tau * 8000 / 8)**2) + 1)
+        level = mel.copy()
+        for i in range(1, len(mel)):
+            level[i] = level[i-1] * (1-w) + w * mel[i]
+        return np.sqrt(mel/(level + 1e-6)**0.98 + 2) - np.sqrt(2)
+
+    def delta(x):
+        edge = np.pad(x, ((3, 3), (0, 0)), mode="edge")
+        return sum(k * edge[3+k:3+k+len(x)] for k in range(-3, 4)) / 28
+
+    values = pcen(0.2)
+    centroid = magnitude @ frequencies / magnitude.sum(1)
+    bandwidth = np.sqrt((magnitude * (frequencies - centroid[:, None])**2).sum(1) / magnitude.sum(1))
+    rolloff = frequencies[(magnitude.cumsum(1) >= 0.9 * magnitude.sum(1)[:, None]).argmax(1)]
+    expected = np.column_stack((values, delta(values), delta(delta(values)),
+                                np.sqrt((frames**2).mean(1)), np.count_nonzero(np.diff(frames < -1e-10), axis=1)/32,
+                                centroid, bandwidth, rolloff))
+    model = generated("sources")
+    cfg = model.train_audio.__globals__["CONFIG"]
+    spec = dict(cfg["audio"], clip_mode="whole", max_samples=0)
+    features, lengths = load(paths, **spec)
+    actual = features.to_numpy()
+    assert actual.shape == (6, 13, 23) and lengths == [13, 13, 4, 11, 11, 7]
+    np.testing.assert_allclose(actual[0], expected, atol=3e-5, rtol=3e-5)
+    short = load(paths[:1], **dict(spec, pcen_time_constant=1e-13))[0].to_numpy()[0, :, :6]
+    np.testing.assert_allclose(short, pcen(1e-13), atol=3e-5, rtol=3e-5)
+    for i, n in enumerate(lengths):
+        alone = load([paths[i]], **spec)[0].to_numpy()[0]
+        np.testing.assert_allclose(actual[i, :n], alone, atol=3e-5, rtol=3e-5)
+        np.testing.assert_array_equal(actual[i, n:], 0)
+    masked = load(paths, **spec, freq_mask_probability=1, freq_masks=2, freq_mask_bins=5)[0].to_numpy()
+    np.testing.assert_array_equal(masked[:, :, 18:], actual[:, :, 18:])
+    mask = (masked[:, :, :6] == 0)
+    assert np.any(mask & (actual[:, :, :6] != 0))
+    for block in (6, 12):
+        np.testing.assert_array_equal(masked[:, :, block:block+6], np.where(mask, 0, actual[:, :, block:block+6]))
+    for bad in (dict(delta_win_length=100), dict(preemphasis=1.1), dict(rolloff_share=0),
+                dict(pcen_time_constant=0), dict(feature="mfcc"), dict(deltas="bad")):
+        with np.testing.assert_raises(ValueError):
+            load(paths, **dict(spec, **bad))
+    print("Preemphasis, PCEN, two deltas and five frame values, max errors",
+          np.max(abs(actual[0, :, :20]-expected[:, :20])), np.max(abs(actual[0, :, 20:]-expected[:, 20:])), flush=True)
+
+    labels = [0, 1, 0, 1, 2, 2]
+    with np.testing.assert_raises(ValueError):
+        model.train_audio(paths, labels)
+    model.set_recordings(noise_paths=paths[:1], room_paths=room_paths)
+    with np.testing.assert_raises(ValueError):
+        model.train_audio(paths, labels)
+    model.set_recordings(noise_paths=noise_paths, room_paths=room_paths)
+    parts = model.train_audio(paths, labels)
+    assert list(np.bincount(parts)) == [4, 1, 1]
+    scores = model.predict_audio(paths).to_numpy()
+    assert np.isfinite(scores).all()
+    saved = folder / "recordings.cyxmodel"
+    model.save_audio(saved)
+    clean = generated("sources")
+    clean.load_trained_audio(saved)
+    np.testing.assert_allclose(clean.predict_audio(paths).to_numpy(), scores, atol=2e-6)
+    with np.testing.assert_raises(ValueError):
+        model.set_recordings(noise_paths=noise_paths, room_paths=[])
+    with np.testing.assert_raises(ValueError):
+        model.train_audio(paths, labels)
+    made = generated("made")
+    made.train_audio(paths, labels, epochs=1)
+    assert np.isfinite(made.predict_audio(paths).to_numpy()).all()
+    assert device.is_active()
+    print("Recorded and generated rooms trained, clean reload and failed replacement passed", flush=True)
+
+
 check_dtypes()
 check_tokens()
 with tempfile.TemporaryDirectory() as tmp:
     check_audio(Path(tmp))
     check_pipeline(Path(tmp))
+    check_acoustics(Path(tmp))
 
 for cell in ("rnn", "gru", "lstm"):
     for speaker_head in (False, True):

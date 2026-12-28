@@ -30,7 +30,87 @@ void Choice(py::dict& opts, const char* name, T& value, std::initializer_list<co
     value = static_cast<T>(it - words.begin());
 }
 
-inline dsp::AudioFeatureSpec Settings(int rate, const std::string& feature, py::dict& opts) {
+// These operations run on groups with identical real lengths. Compute the
+// spectrum once, then reuse it for Mel projection and spectral measurements.
+struct ExtraFeatures {
+    float preemphasis = 0, rolloff_share = 0.85f;
+    int deltas = 0, window = 5;
+    bool use_pcen = false, rms = false, crossings = false, centroid = false, bandwidth = false, rolloff = false;
+    dsp::PcenSpec pcen;
+
+    int Count() const { return rms + crossings + centroid + bandwidth + rolloff; }
+
+    void Parse(py::dict& opts, dsp::AudioFeatureSpec& spec) {
+        Read(opts, "preemphasis", preemphasis);
+        Choice(opts, "deltas", deltas, {"none", "delta", "delta_delta"});
+        Read(opts, "delta_win_length", window);
+        Read(opts, "rms", rms);
+        Read(opts, "zero_crossings", crossings);
+        Read(opts, "spectral_centroid", centroid);
+        Read(opts, "spectral_bandwidth", bandwidth);
+        Read(opts, "spectral_rolloff", rolloff);
+        Read(opts, "rolloff_share", rolloff_share);
+        if (!(preemphasis >= 0 && preemphasis <= 1 && rolloff_share > 0 && rolloff_share < 1))
+            throw std::invalid_argument("Use preemphasis in [0,1] and rolloff_share in (0,1)");
+        if (window < 3 || window > 99 || window % 2 == 0)
+            throw std::invalid_argument("Use an odd delta_win_length between 3 and 99");
+        if (opts.contains("scale") && opts["scale"].cast<std::string>() == "pcen") {
+            opts.attr("pop")("scale");
+            spec.scale = dsp::FeatureScale::Linear;
+            use_pcen = true;
+            Read(opts, "pcen_gain", pcen.gain);
+            Read(opts, "pcen_bias", pcen.bias);
+            Read(opts, "pcen_power", pcen.power);
+            Read(opts, "pcen_time_constant", pcen.time_constant);
+            Read(opts, "pcen_epsilon", pcen.epsilon);
+            if (auto error = dsp::ValidatePcen(pcen); !error.empty()) throw std::invalid_argument(error);
+        } else {
+            Choice(opts, "scale", spec.scale, {"linear", "log", "db"});
+        }
+    }
+
+    af::array Compute(const af::array& waves, const dsp::AudioFeatureSpec& spec, const std::string& feature) const {
+        af::array scaled, spectrum;
+        const bool spectral = centroid || bandwidth || rolloff;
+        if (!spectral && !use_pcen) {
+            scaled = feature == "mel" ? dsp::MelSpectrogram(waves, spec)
+                   : feature == "mfcc" ? dsp::Mfcc(waves, spec) : dsp::Spectrogram(waves, spec);
+        } else {
+            auto power = spec;
+            power.scale = dsp::FeatureScale::Linear;
+            spectrum = dsp::Spectrogram(waves, power);
+            spectrum.eval();
+            const auto linear = feature == "spectrogram" ? spectrum : dsp::MelScaleSpectrogram(spectrum, power);
+            auto scale = spec;
+            if (feature == "mfcc" && spec.scale == dsp::FeatureScale::Decibel) scale.power = 2;
+            scaled = use_pcen ? dsp::Pcen(linear, spec, pcen) : dsp::ScaleFeatures(linear, scale);
+            if (feature == "mfcc") scaled = dsp::MfccFromMel(scaled, spec.n_mfcc);
+        }
+        if (deltas) {
+            scaled.eval();
+            auto first = dsp::ComputeDeltas(scaled, window);
+            if (deltas == 2) first.eval();
+            scaled = deltas == 1 ? af::join(0, scaled, first)
+                                 : af::join(0, scaled, first, dsp::ComputeDeltas(first, window));
+        }
+        if (!Count()) return scaled;
+        // Pack just the extra rows, so appending several scalars per frame
+        // only copies the (potentially much larger) feature block once.
+        af::array extra;
+        const auto add = [&](const af::array& row) { extra = extra.isempty() ? row : af::join(0, extra, row); };
+        if (rms) add(dsp::RmsEnergy(waves, spec));
+        if (crossings) add(dsp::ZeroCrossingRate(waves, spec));
+        if (spectral) {
+            const af::array magnitude = spec.power == 2.0f ? af::sqrt(spectrum) : spectrum;
+            if (centroid) add(dsp::SpectralCentroid(magnitude, spec));
+            if (bandwidth) add(dsp::SpectralBandwidth(magnitude, spec));
+            if (rolloff) add(dsp::SpectralRolloff(magnitude, spec, rolloff_share));
+        }
+        return af::join(0, scaled, extra);
+    }
+};
+
+inline dsp::AudioFeatureSpec Settings(int rate, const std::string& feature, py::dict& opts, ExtraFeatures& extra) {
     dsp::AudioFeatureSpec spec;
     spec.sample_rate = rate;
     spec.scale = dsp::FeatureScale::Decibel;
@@ -44,7 +124,7 @@ inline dsp::AudioFeatureSpec Settings(int rate, const std::string& feature, py::
         Read(opts, "center", spec.center);
         Choice(opts, "pad_mode", spec.pad_mode, {"reflect", "constant", "replicate"});
         Read(opts, "power", spec.power);
-        Choice(opts, "scale", spec.scale, {"linear", "log", "db"});
+        extra.Parse(opts, spec);
         Read(opts, "floor", spec.floor);
         Read(opts, "top_db", spec.top_db);
         if (feature != "spectrogram") {
@@ -72,11 +152,16 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
     if (paths.empty() || paths.size() > limit || rate < 1 || cap < 0)
         throw std::invalid_argument("Supply audio paths, a positive sample_rate and nonnegative max_samples");
     py::dict opts = kwargs.attr("copy")();
-    const auto options = ReadBatchOptions(opts, cap, paths.size());
-    const auto spec = Settings(rate, feature, opts);
+    const auto options = ReadBatchOptions(opts, cap, paths.size(), rate);
+    ExtraFeatures extra;
+    const auto spec = Settings(rate, feature, opts, extra);
     py::gil_scoped_release unlock;
     const bool raw = feature == "waveform";
-    const int bins = raw ? 1 : feature == "spectrogram" ? spec.Bins() : feature == "mel" ? spec.n_mels : spec.n_mfcc;
+    const int base_bins = raw ? 1 : feature == "spectrogram" ? spec.Bins() : feature == "mel" ? spec.n_mels : spec.n_mfcc;
+    const int blocks = 1 + extra.deltas;
+    if (base_bins < 1 || base_bins > (limit - extra.Count()) / blocks)
+        throw std::overflow_error("Audio feature width exceeds the device index range");
+    const int bins = base_bins * blocks + extra.Count();
     CheckScaling(options, raw, bins);
     const int minimum = raw ? 1 : !spec.center ? spec.n_fft :
                         spec.pad_mode == dsp::PadMode::Reflect ? spec.n_fft / 2 + 1 : 1;
@@ -86,6 +171,12 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
     int64_t longest = cap ? steps(cap) : 0;
     std::vector<int32_t> lengths;
     std::vector<cyxwiz::AudioData> audio;
+    // On CPU the extra gather and larger working set cost more than the
+    // saved launches. Bound the merged CUDA inputs and framing workspace.
+    const bool merge_crops = cap && af::getActiveBackend() == AF_BACKEND_CUDA &&
+                             cap <= (int64_t{1} << 22) / count &&
+                             (raw || steps(cap) <= (int64_t{1} << 25) / spec.n_fft / count);
+    std::vector<int64_t> offsets;
     std::map<std::tuple<int, size_t, int64_t>, std::vector<size_t>> groups;
     for (const auto& path : paths) {
         dsp::ResampleWindow window{};
@@ -125,7 +216,13 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
         if (real < 1 || longest > limit / count / bins || (!raw && real > limit / spec.n_fft))
             throw std::overflow_error("Audio batch exceeds the device index range");
         lengths.push_back(static_cast<int32_t>(real));
-        groups[{clip.sample_rate, clip.samples.size(), window.skip}].push_back(audio.size());
+        offsets.push_back(window.skip);
+        // Full crops at the same rate differ only in their resampler
+        // phase/context. Zero-extend that context, then gather the exact
+        // window for each column before augmentation or framing.
+        const bool full = merge_crops && samples == cap &&
+                          clip.samples.size() <= static_cast<size_t>((int64_t{1} << 22) / count);
+        groups[{clip.sample_rate, full ? 0 : clip.samples.size(), full ? 0 : window.skip}].push_back(audio.size());
         audio.push_back(std::move(clip));
     }
     af::array output, means, deviations;
@@ -134,7 +231,14 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
         deviations = af::array(bins, options.deviations.data());
     }
     for (const auto& [source, rows] : groups) {
-        const auto [hz, size, skip] = source;
+        const int hz = std::get<0>(source);
+        const int64_t skip = offsets[rows.front()];
+        size_t size = 0;
+        bool varied = false;
+        for (size_t i : rows) {
+            size = std::max(size, audio[i].samples.size());
+            varied |= offsets[i] != skip;
+        }
         const auto n = static_cast<dim_t>(rows.size());
         const auto frames = lengths[rows.front()];
         const auto samples = dsp::ResampledLength(size, hz, rate);
@@ -142,24 +246,30 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
             throw std::overflow_error("Audio workspace exceeds the device index range");
         std::vector<float> packed = std::move(audio[rows.front()].samples);
         packed.reserve(size * rows.size());
+        packed.resize(size, 0.0f);
         for (size_t j = 1; j < rows.size(); ++j) {
             auto& row = audio[rows[j]].samples;
             packed.insert(packed.end(), row.begin(), row.end());
+            packed.resize((j + 1) * size, 0.0f);
             std::vector<float>().swap(row);
         }
         af::array waves(size, n, packed.data());
         if (hz != rate) waves = dsp::Resample(waves, hz, rate);
-        if (cap && (skip || samples > cap))
+        if (varied) {
+            std::vector<int32_t> starts;
+            for (dim_t j = 0; j < n; ++j)
+                starts.push_back(static_cast<int32_t>(j * samples + offsets[rows[j]]));
+            const auto positions = af::range(af::dim4(cap, n), 0, s32) + af::tile(af::array(1, n, starts.data()), cap);
+            waves = af::moddims(af::lookup(af::flat(waves), af::flat(positions), 0), cap, n);
+        } else if (cap && (skip || samples > cap))
             waves = waves(af::seq(static_cast<double>(skip), static_cast<double>(std::min(samples, skip + cap) - 1)),
                           af::span);
         waves = Augment(waves, options, rows);
+        if (extra.preemphasis != 0) waves = dsp::Preemphasis(waves, extra.preemphasis);
         if (waves.dims(0) < minimum)
             waves = af::join(0, waves, af::constant(0, minimum - waves.dims(0), n, f32));
-        af::array part = raw ? af::moddims(waves, 1, frames, n)
-                        : feature == "mel" ? dsp::MelSpectrogram(waves, spec)
-                        : feature == "mfcc" ? dsp::Mfcc(waves, spec)
-                        : dsp::Spectrogram(waves, spec);
-        part = ScaleAndMask(std::move(part), options, rows, means, deviations);
+        af::array part = raw ? af::moddims(waves, 1, frames, n) : extra.Compute(waves, spec, feature);
+        part = ScaleAndMask(std::move(part), options, rows, means, deviations, base_bins, blocks);
         if (n == count && frames == longest) {
             output = std::move(part);
         } else {
