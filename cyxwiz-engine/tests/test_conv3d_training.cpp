@@ -288,6 +288,15 @@ int main(int, char** argv) {
     CheckRefused(with_conv("kernel_size", "2"), "odd kernel", "'same' padding with an even kernel");
     CheckRefused(with_conv("filters", "0"), "filters must be positive", "zero filters");
 
+    // Compile metadata only. Even a small output can need more CSR entries
+    // than ArrayFire's signed row offsets can represent.
+    auto large = with_conv("kernel_size", "1");
+    large.nodes[0].parameters["shape"] = "[4294967300,2,2,1]";
+    CheckRefused(large, "Conv3D input", "a depth that narrows to 4 on Windows");
+    auto gather = with_conv("kernel_size", "3");
+    gather.nodes[0].parameters["shape"] = "[512,512,512,1]";
+    CheckRefused(gather, "Conv3D gather", "the gather rows exceed signed 32-bit offsets");
+
     auto flat_rows = BuildGraph(first);
     flat_rows.nodes[0].parameters["shape"] = "[120]";
     CheckRefused(flat_rows, "[D, H, W, C] volume", "a Data Input without a volume shape");
