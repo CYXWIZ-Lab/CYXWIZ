@@ -525,6 +525,17 @@ bool CyxWizApp::Initialize() {
         io.AddKeyEvent(ImGuiKey_Delete, true);
         io.AddKeyEvent(ImGuiKey_Delete, false);
     });
+    // GLFW reports hovered viewports at NewFrame. With a queued down/up pair,
+    // ImGui consumes the press one frame before that report. Submit the press
+    // location and viewport first. The backend still owns the actual button
+    // events, including releases captured during a drag.
+    glfwSetMouseButtonCallback(window_, [](GLFWwindow* window, int, int action, int) {
+        if (action != GLFW_PRESS || !glfwGetWindowAttrib(window, GLFW_HOVERED)) return;
+        double x, y;
+        glfwGetCursorPos(window, &x, &y);
+        ImGui_ImplGlfw_CursorPosCallback(window, x, y);
+        gui::QueuePressViewport(window);
+    });
     // Windows can deliver a wheel tick before the pending cursor move. Queue its
     // position first so ImGui routes the tick to the panel under the pointer.
     // The GLFW backend chains this callback before submitting the wheel itself.
@@ -826,7 +837,7 @@ void CyxWizApp::HandleInput() {
         is_idle_ = true;
     }
 
-    const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) != 0;
+    const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) != 0 || gui::SeparateWindowFocused();
     const bool minimised = glfwGetWindowAttrib(window_, GLFW_ICONIFIED) != 0;
 
     // One decision for the frame (core/frame_pace.h). Every change is noted
