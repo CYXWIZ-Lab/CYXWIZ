@@ -1610,11 +1610,10 @@ install(DIRECTORY resources/
     DESTINATION share/cyxwiz/resources
 )
 
-# ===== Test: Python Compatibility Policy =====
+# The test supplies RunHidden so discovery uses deterministic interpreter aliases.
 add_executable(test_python_requirements
     tests/test_python_requirements.cpp
     src/core/python_detector.cpp
-    src/core/child_process.cpp
 )
 
 target_include_directories(test_python_requirements PRIVATE

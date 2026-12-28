@@ -193,8 +193,8 @@ Tensor ELUActivation::Forward(const Tensor& input) {
     try {
         af::array x = TensorToAf(input);
         // ELU: x if x > 0 else alpha * (exp(x) - 1)
-        af::array positive = af::max(x, 0.0f);
-        af::array negative = alpha_ * (af::exp(af::min(x, 0.0f)) - 1.0f);
+        // exp(x) rounds to 1 for small negative Float32 inputs.
+        af::array negative = alpha_ * af::expm1(af::min(x, 0.0f));
         // Only apply negative part where x <= 0
         af::array output = af::select(x > 0, x, negative);
         return AfToTensor(output, input);

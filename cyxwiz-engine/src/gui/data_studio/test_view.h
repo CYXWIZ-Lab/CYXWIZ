@@ -23,6 +23,7 @@
 #include "test_errors_by_value.h"
 #include "test_table_selection.h"
 #include "../../core/cross_validation_presentation.h"
+#include "../../core/kept_tests.h"
 #include "../../core/test_executor.h"
 #include "../../core/test_results_export.h"
 #include "../../core/test_predictions_metrics.h"
@@ -74,8 +75,9 @@ public:
     }
 
     void Render();
-    // A table being read as a test, or the error being sliced by a column.
-    bool IsRunning() const { return table_job_.Running() || by_value_.IsRunning(); }
+    bool IsRunning() const {
+        return kept_list_.Running() || kept_job_.Running() || table_job_.Running() || by_value_.IsRunning();
+    }
 
     std::function<void()> run_test;             // "Run test again"
     std::function<void()> keep;                 // "Keep as node..." (Results' dialog)
@@ -90,6 +92,11 @@ public:
 
 private:
     enum class Source { Latest, Kept, Table };
+    struct KeptList {
+        std::vector<KeptTest> tests;
+        std::string error;
+        bool ok() const { return error.empty(); }
+    };
     struct TableAnswer {
         TestingMetrics metrics;
         int64_t left_out = 0;
@@ -98,7 +105,7 @@ private:
     };
 
     const TestingMetrics* Shown() const;
-    void LoadKept(const std::string& path);  // with mutex_ held
+    void LoadKept(const KeptTest& test, const std::string& root);  // with mutex_ held
     void Rebuild();
     void RenderSource();
     void RenderTableChoices();
@@ -128,17 +135,18 @@ private:
     // Forgets the read IDs, so the next frame reads them again.
     void ResetExportIds();
 
-    mutable std::mutex mutex_;  // results_ / previous_ / failure_ (SetResults may come from another thread)
+    mutable std::mutex mutex_;  // results_ / comparison_ / failure_ (SetResults may come from another thread)
     TestingMetrics results_;
     bool has_results_ = false;
-    TestingMetrics previous_;  // the successful run before results_
-    bool has_previous_ = false;
+    test_report::Comparison comparison_;
     std::string failure_;      // the latest run failed: why
     bool dirty_ = true;
 
     Source source_ = Source::Latest;
-    TestingMetrics kept_;
-    std::string kept_name_, kept_path_, kept_error_;
+    ExploreJob<KeptList> kept_list_;
+    ExploreJob<TableAnswer> kept_job_;
+    const TableAnswer* kept_answer_ = nullptr;
+    std::string kept_name_, kept_path_, kept_root_, kept_display_path_;
 
     // A table read as a test.
     std::string table_name_;
