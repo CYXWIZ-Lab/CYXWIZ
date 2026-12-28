@@ -69,7 +69,8 @@ inline std::optional<double> ParseFiniteFloat(const std::string& text) {
     if (errno == ERANGE || end != text.c_str() + text.size() ||
         !std::isfinite(value) ||
         value > static_cast<double>(std::numeric_limits<float>::max()) ||
-        value < -static_cast<double>(std::numeric_limits<float>::max())) {
+        value < -static_cast<double>(std::numeric_limits<float>::max()) ||
+        (value != 0.0 && static_cast<float>(value) == 0.0f)) {
         return std::nullopt;
     }
     return value;
@@ -115,7 +116,7 @@ inline std::optional<std::string> ResolveDenseActivationConfiguration(
             const auto parsed = ParseFiniteFloat(*text);
             if (!parsed || *parsed < 0.0) {
                 return std::string(
-                    "LeakyReLU negative_slope must be a finite number >= 0.");
+                    "LeakyReLU negative_slope must be a finite number >= 0 within Float32 range.");
             }
             slope = *parsed;
         } else if (!std::isfinite(slope) || slope < 0.0) {
@@ -132,7 +133,7 @@ inline std::optional<std::string> ResolveDenseActivationConfiguration(
             const auto parsed = ParseFiniteFloat(*text);
             if (!parsed || *parsed <= 0.0) {
                 return std::string(
-                    "ELU alpha must be a finite number > 0.");
+                    "ELU alpha must be a finite number > 0 within Float32 range.");
             }
             alpha = *parsed;
         } else if (!std::isfinite(alpha) || alpha <= 0.0) {

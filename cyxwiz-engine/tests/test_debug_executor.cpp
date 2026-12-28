@@ -2537,7 +2537,7 @@ void TestDebugExecutorInputSample() {
 // graph plan), not as a straight chain. The 1.8 ResNet example (skips into
 // Add, stride-2 blocks with 1x1 projections) used to stop at the first
 // stride-2 block with "Conv2D forward input channel mismatch".
-TrainingConfiguration CompileResNetExample() {
+void InstallResNetExampleHooks() {
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return false; };
     hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
@@ -2547,7 +2547,10 @@ TrainingConfiguration CompileResNetExample() {
         return category == "image" ? cyxwiz::PreprocessingDomain::Image : cyxwiz::PreprocessingDomain::Tabular;
     };
     cyxwiz::SetGraphCompilerDatasetHooks(std::move(hooks));
+}
 
+TrainingConfiguration CompileResNetExample() {
+    InstallResNetExampleHooks();
     const std::filesystem::path path = std::filesystem::path(CYXWIZ_SOURCE_ROOT) / "examples" / "cyxgraph" /
                                        "cats_dogs_resnet_scratch.cyxgraph";
     std::ifstream in(path, std::ios::binary);
@@ -2559,6 +2562,95 @@ TrainingConfiguration CompileResNetExample() {
     auto config = cyxwiz::GraphCompiler{}.Compile(graph.nodes, graph.links, /*allow_unloaded_data=*/true);
     ExpectTrue(config.is_valid, "ResNet example compiles without its data");
     return config;
+}
+
+// Exercise the serialized node contract and the compiler, then isolate
+// the compiled activation so that unrelated weights cannot hide a mismatch.
+void TestGraphNumericBoundaries() {
+    const auto original_hooks = cyxwiz::GetGraphCompilerDatasetHooks();
+    const auto path = std::filesystem::path(CYXWIZ_SOURCE_ROOT) / "examples/cyxgraph/cats_dogs_resnet_scratch.cyxgraph";
+    std::ifstream in(path);
+    auto document = nlohmann::json::parse(in);
+    const auto compile = [&]() {
+        cyxwiz::GraphDocument graph;
+        std::string error;
+        ExpectTrue(cyxwiz::ParseGraphDocument(document.dump(), graph, error), "load activation graph: " + error);
+        return cyxwiz::GraphCompiler{}.Compile(graph.nodes, graph.links, true);
+    };
+    // Install the same offline data hooks as the shipped ResNet example.
+    InstallResNetExampleHooks();
+    auto& nodes = document.at("nodes");
+    auto activation = std::find_if(nodes.begin(), nodes.end(), [](const auto& n) {
+        return n.at("type") == static_cast<int>(gui::NodeType::ReLU);
+    });
+    ExpectTrue(activation != nodes.end(), "fixture needs an activation");
+    const float values[] = {-1.0f, -1e-8f, 0.0f, 1.0f};
+    const float weights[] = {0.5f, -2.0f, 3.0f, -1.0f};
+    bool correct = true;
+    for (auto type : {gui::NodeType::ELU, gui::NodeType::LeakyReLU}) {
+        const bool elu = type == gui::NodeType::ELU;
+        const std::string key = elu ? "alpha" : "negative_slope";
+        (*activation)["type"] = static_cast<int>(type);
+        (*activation)["name"] = elu ? "ELU" : "LeakyReLU";
+        (*activation)["parameters"] = {{key, "0.25"}};
+        const auto config = compile();
+        ExpectTrue(config.is_valid, "valid activation configuration " + key);
+        auto found = std::find_if(config.layers.begin(), config.layers.end(), [type](const auto& layer) {
+            return layer.type == type;
+        });
+        ExpectTrue(found != config.layers.end(), "compiled activation " + key);
+        auto isolated = MakeTabularConfig();
+        isolated.layers = {*found};
+        auto built = BuildSequentialFromConfig(isolated);
+        ExpectTrue(built.ok(), "build activation " + key);
+        auto y = built.model->Forward(Tensor({1, 4}, values, DataType::Float32));
+        auto dx = built.model->Backward(Tensor({1, 4}, weights, DataType::Float32));
+        ExpectTrue(y.Shape() == std::vector<size_t>{1, 4} && dx.Shape() == y.Shape(), "activation shapes");
+        const float* output = y.Data<float>();
+        const float* gradient = dx.Data<float>();
+        for (size_t i = 0; i < 4; ++i) {
+            const double x = values[i];
+            const double expected = x > 0 ? x : 0.25 * (elu ? std::expm1(x) : x);
+            const double derivative = x > 0 ? 1.0 : 0.25 * (elu ? std::exp(x) : 1.0);
+            if (!(std::abs(output[i] - expected) <= 1e-14 + 1e-6 * std::abs(expected)) ||
+                !(std::abs(gradient[i] - weights[i] * derivative) <= 1e-6)) {
+                std::cerr << key << " x=" << x << " expected " << expected << " got " << output[i]
+                          << " expected grad " << weights[i] * derivative << " got " << gradient[i] << '\n';
+                correct = false;
+            }
+        }
+        // Central differences at smooth points, using the model's actual output.
+        const float h = 0.001f;
+        const float plus[] = {-1.0f + h, 1.0f + h};
+        const float minus[] = {-1.0f - h, 1.0f - h};
+        auto high = built.model->Forward(Tensor({1, 2}, plus, DataType::Float32));
+        auto low = built.model->Forward(Tensor({1, 2}, minus, DataType::Float32));
+        for (size_t j = 0; j < 2; ++j) {
+            const float slope = (high.Data<float>()[j] - low.Data<float>()[j]) / (2 * h);
+            ExpectTrue(std::abs(slope * weights[3 * j] - gradient[3 * j]) < 1e-4f, "activation finite difference");
+        }
+        for (const char* bad : {"1e-50", "1e39"}) {
+            (*activation)["parameters"][key] = bad;
+            if (compile().is_valid) {
+                std::cerr << "accepted unrepresentable " << key << "=" << bad << '\n';
+                correct = false;
+            }
+        }
+        (*activation)["parameters"][key] = "0";
+        ExpectTrue(compile().is_valid == !elu, "zero is valid only for negative_slope");
+    }
+    for (const char* shape : {"[65536,65536,65536,65536]", "[-1,2]", "[12x,2]", "[18446744073709551616,1]"}) {
+        nodes.at(0)["parameters"]["shape"] = shape;
+        const auto invalid = compile();
+        if (invalid.is_valid || std::none_of(invalid.issues.begin(), invalid.issues.end(), [](const auto& issue) {
+                return issue.level == IssueLevel::Error && issue.message.find("Data Input shape") != std::string::npos;
+            })) {
+            std::cerr << "missing input shape diagnostic for " << shape << '\n';
+            correct = false;
+        }
+    }
+    cyxwiz::SetGraphCompilerDatasetHooks(original_hooks);
+    ExpectTrue(correct, "serialized activation and shape boundaries");
 }
 
 void TestDebugExecutorResNetExample() {
@@ -4652,11 +4744,19 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (argc == 2 && std::string(argv[1]) == "--activation-only") {
+            TestDenseActivationConfigurationContract();
+            TestGraphNumericBoundaries();
+            std::cout << "Graph activation and shape boundaries passed\n";
+            return 0;
+        }
+
         const bool run_slow_sentiment =
             std::getenv("CYXWIZ_RUN_SLOW_DEBUG_TESTS") != nullptr;
 
         TestBuildSequentialTabular();
         TestDenseActivationConfigurationContract();
+        TestGraphNumericBoundaries();
         TestRecurrentConfigurationFailClosed();
         TestTransformerConfigurationFailClosed();
         TestBuildSequentialLayerNorm();

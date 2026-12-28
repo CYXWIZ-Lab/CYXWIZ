@@ -59,6 +59,7 @@
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -73,6 +74,7 @@
 #include <set>
 #include <sstream>
 #include <stack>
+#include <string_view>
 #include <thread>
 #include <stdexcept>
 #include <unordered_map>
@@ -4467,6 +4469,32 @@ bool CheckedMultiplySize(size_t lhs, size_t rhs, size_t& out) {
     return true;
 }
 
+// Data Input stores a list of unsigned dimensions. An empty list means
+// the dataset supplies the shape. Parse directly into size_t on every ABI.
+bool ParseDataInputShape(std::string_view text, std::vector<size_t>& shape) {
+    const auto trim = [](std::string_view s) {
+        const auto start = s.find_first_not_of(" \t\r\n");
+        if (start == std::string_view::npos) return std::string_view{};
+        return s.substr(start, s.find_last_not_of(" \t\r\n") - start + 1);
+    };
+    text = trim(text);
+    if (text.size() >= 2 && text.front() == '[' && text.back() == ']')
+        text = trim(text.substr(1, text.size() - 2));
+    if (text.empty()) return true;
+    for (;;) {
+        const auto comma = text.find(',');
+        const auto token = trim(text.substr(0, comma));
+        if (token.empty()) return false;
+        size_t dimension = 0;
+        const auto* end = token.data() + token.size();
+        const auto parsed = std::from_chars(token.data(), end, dimension);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
+        shape.push_back(dimension);
+        if (comma == std::string_view::npos) return true;
+        text.remove_prefix(comma + 1);
+    }
+}
+
 size_t ShapeElementCount(const std::vector<size_t>& shape) {
     size_t count = 1;
     for (size_t dim : shape) {
@@ -6352,23 +6380,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          : "");
         }
 
-        // Extract input shape from dataset node
-        if (dataset_node->parameters.count("shape")) {
-            // Parse shape string like "[28, 28, 1]"
-            std::string shape_str = dataset_node->parameters.at("shape");
-            // Simple parsing - remove brackets and split by comma
-            shape_str.erase(std::remove(shape_str.begin(), shape_str.end(), '['), shape_str.end());
-            shape_str.erase(std::remove(shape_str.begin(), shape_str.end(), ']'), shape_str.end());
-            shape_str.erase(std::remove(shape_str.begin(), shape_str.end(), ' '), shape_str.end());
-
-            size_t pos = 0;
-            while ((pos = shape_str.find(',')) != std::string::npos) {
-                config.input_shape.push_back(std::stoul(shape_str.substr(0, pos)));
-                shape_str.erase(0, pos + 1);
-            }
-            if (!shape_str.empty()) {
-                config.input_shape.push_back(std::stoul(shape_str));
-            }
+        const auto shape_param = dataset_node->parameters.find("shape");
+        if (shape_param != dataset_node->parameters.end() &&
+            !ParseDataInputShape(shape_param->second, config.input_shape)) {
+            AddIssue(config, IssueLevel::Error, "Data Input shape requires non-negative integer dimensions in range",
+                     dataset_node->id, dataset_node->name, errors::Compiler::TensorShapeMismatch);
+            return config;
         }
 
         // Calculate input size. Plain datasets use flattened feature width.
@@ -6403,9 +6420,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 config.input_size = config.input_shape[0];
             }
         } else {
-            config.input_size = 1;
-            for (size_t dim : config.input_shape) {
-                config.input_size *= dim;
+            try {
+                config.input_size = ShapeElementCount(config.input_shape);
+            } catch (const std::overflow_error&) {
+                AddIssue(config, IssueLevel::Error, "Data Input shape element count overflows size_t",
+                         dataset_node->id, dataset_node->name, errors::Compiler::TensorShapeMismatch);
+                return config;
             }
         }
 
@@ -7589,7 +7609,13 @@ TrainingConfiguration GraphCompiler::CompileRun(
                     layer.output_shape = InferOutputShape(layer, current_shape);
                 }
             } else {
-                layer.output_shape = InferOutputShape(layer, current_shape);
+                try {
+                    layer.output_shape = InferOutputShape(layer, current_shape);
+                } catch (const std::overflow_error& error) {
+                    AddIssue(config, IssueLevel::Error, layer.name + " " + error.what(),
+                             node->id, node->name, errors::Compiler::TensorShapeMismatch);
+                    return config;
+                }
             }
             current_shape = layer.output_shape;
             if (branched) record_outputs(*node, current_shape);
@@ -8515,21 +8541,28 @@ TrainingConfiguration GraphCompiler::CompileRun(
     if (!config.HasErrors() && config.layers.size() >= 2 && (layer_stack || reads_data_rows(config.layers.front()))) {
         const CompiledLayer first = config.layers.front();
         const gui::NodeType next = config.layers[1].type;
-        const auto elements = [](const std::vector<size_t>& shape) {
-            size_t n = shape.empty() ? 0 : 1;
-            for (size_t d : shape) n *= d;
-            return n;
-        };
+        const bool reshape = first.type == gui::NodeType::Reshape || first.type == gui::NodeType::View;
+        size_t input_elements = 0, output_elements = 0;
+        if (reshape && first.output_shape.size() == 3) {
+            try {
+                if (!first.input_shape.empty()) input_elements = ShapeElementCount(first.input_shape);
+                output_elements = ShapeElementCount(first.output_shape);
+            } catch (const std::overflow_error& error) {
+                AddIssue(config, IssueLevel::Error, first.name + " " + error.what(),
+                         first.node_id, first.name, errors::Compiler::TensorShapeMismatch);
+                return config;
+            }
+        }
         // Before the data is loaded the rows' width is unknown; the data's
         // compile checks it.
         // Audio features, [frames, bins], are as many values in the same order.
         const bool rows_fit = first.input_shape.empty() ||
                               ((first.input_shape.size() == 1 || ReadsFrameSequences(config)) &&
-                               elements(first.input_shape) == elements(first.output_shape));
-        if ((first.type == gui::NodeType::Reshape || first.type == gui::NodeType::View) && rows_fit && first.output_shape.size() == 3 &&
+                               input_elements == output_elements);
+        if (reshape && rows_fit && first.output_shape.size() == 3 &&
             (spatial::IsSpatialLayer(next) || spatial::IsGlobalPoolLayer(next))) {
             config.input_shape = first.output_shape;
-            config.input_size = elements(first.output_shape);
+            config.input_size = output_elements;
             config.layers.erase(config.layers.begin());
             if (!layer_stack) {
                 auto& plan = config.graph_plan;
@@ -8546,7 +8579,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 }
             }
             AddIssue(config, IssueLevel::Info,
-                     first.name + " reads each row of " + std::to_string(elements(first.output_shape)) + " values as a [" +
+                     first.name + " reads each row of " + std::to_string(output_elements) + " values as a [" +
                          ShapeListText(first.output_shape) + "] image (height, width, channel order)",
                      first.node_id, first.name);
         }
@@ -10524,12 +10557,7 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
         }
 
         case gui::NodeType::Flatten:
-            // Flatten: [H, W, C] -> [H*W*C]
-            {
-                size_t flat_size = 1;
-                for (size_t dim : input_shape) flat_size *= dim;
-                output_shape = {flat_size};
-            }
+            output_shape = {ShapeElementCount(input_shape)};
             break;
 
         case gui::NodeType::Reshape:
