@@ -522,6 +522,21 @@ The PyTorch export writes these layers and the loss as classes of its own.
 text from `core/code_export.cpp` and runs it on the same cases: run it after a change
 to either.
 
+For the PyCyxWiz sequence export, build `test_code_export` and `pycyxwiz`
+and place the current extension and its runtime libraries in the test binary
+directory. From this folder run
+`python reference/verify_sequence_export.py --runtime <build>/bin/Release --backend cpu`.
+On Windows, add `--dll-dir <path>` for each extra runtime DLL folder. Repeat
+with `--backend cuda` on a CUDA device. Use a trusted local build because the
+test executes the generated source.
+
+The test exports bidirectional RNN, GRU and LSTM graphs with last-state
+regression or attentive pooling and a cosine classifier. It compares scores,
+loss, input and parameter gradients with packed PyTorch using identical
+weights. It changes padding, checks margin growth and reloads saved weights
+into a fresh instance. The speaker path uses the PyTorch classes checked by
+`verify_speaker_code_export.py`, so run that fixture check too.
+
 `test_oracle_pair_verification` (ctest
 `oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`
 (`core/metric_learning_metrics.h`): every pair of rows compared, the equal error

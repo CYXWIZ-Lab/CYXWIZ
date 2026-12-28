@@ -424,6 +424,47 @@ std::string PyTorchOf(const Graph& g) {
 
 // The Engine hands the next layer the last time step unless the recurrent
 // layer returns sequences; the criterion is the graph's loss node.
+void CheckSequenceTrainingExport(bool dump) {
+    using T = gui::NodeType;
+    const auto exported = [](const Graph& graph) {
+        return cyxwiz::ExportGraphCode(graph.nodes, graph.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+    };
+    for (auto type : {T::LSTM, T::GRU, T::RNN}) {
+        const std::string cell = type == T::LSTM ? "lstm" : type == T::GRU ? "gru" : "rnn";
+        Graph g;
+        int prev = g.Add(T::DataInput, "Frames", {{"shape", "[5,3]"}});
+        auto append = [&](T kind, std::map<std::string, std::string> params) {
+            const int id = g.Add(kind, "Stage", std::move(params));
+            g.Connect(prev, id);
+            prev = id;
+        };
+        append(type, {{"hidden_size", "4"}, {"return_sequences", "true"}, {"bidirectional", "true"}});
+        append(T::AttentivePool, {{"attention_size", "5"}});
+        append(T::CosineDense, {{"classes", "typed"}, {"num_classes", "3"}, {"scale", "7"}});
+        append(T::AngularMarginLoss, {{"margin", "0.25"}, {"grow_epochs", "3"}});
+        append(T::Adam, {{"learning_rate", "0.003"}});
+        const auto code = exported(g);
+        Check(Contains(code, "\"cell\": \"" + cell + "\"") && Contains(code, "\"grow_epochs\": 3") &&
+                  Contains(code, "self.network.add_attentive_pool(") && Contains(code, "cx.AngularMarginLoss("),
+              cell + " masked speaker chain with margin schedule");
+        auto last = Recurrent(type, "false", T::MSELoss);
+        last.nodes[1].parameters["bidirectional"] = "true";
+        if (dump) {
+            const auto last_code = exported(last);  // Finish compiler logging before writing either script.
+            std::cout << "BEGIN " << cell << "\n" << code << "\nEND " << cell << "\n" << std::flush;
+            std::cout << "BEGIN " << cell << "_last\n" << last_code << "\nEND " << cell << "_last\n" << std::flush;
+        }
+        g.nodes[1].parameters["hidden_size"] = "2147483647";
+        Check(Contains(exported(g), "too wide"), "reject bidirectional width overflow");
+        g.nodes[1].parameters["hidden_size"] = "4";
+        g.nodes[1].parameters["return_sequences"] = "false";
+        Check(Contains(exported(g), "Enable return_sequences"), "reject a pooled scalar");
+        g.nodes[1].parameters["return_sequences"] = "true";
+        g.links.back().from_pin = -1;
+        Check(!Contains(exported(g), "class GeneratedModel"), "a wrong optimizer wire cannot become a speaker chain");
+    }
+}
+
 void CheckRecurrentAndLoss() {
     const std::string last_step = "x = x[:, -1, :]  # return_sequences=false: the last time step";
     for (const auto type : {gui::NodeType::LSTM, gui::NodeType::GRU, gui::NodeType::RNN}) {
@@ -442,27 +483,22 @@ void CheckRecurrentAndLoss() {
                   !Contains(bi_code, last_step),
               name + " bidirectional without return_sequences: the forward last step and the reverse first step");
 
-        // PyCyxWiz: cx.LSTM / GRU / RNN return every step; the layer runs in
-        // forward() and the Engine's final step follows, and the head after
-        // it is the next layer (the recurrent layer was skipped in forward(),
-        // so the head called the recurrent layer's object).
         const auto pycyxwiz = [](const Graph& g) {
             return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyCyxWiz).code;
         };
         const std::string cx_last = pycyxwiz(Recurrent(type, "false", gui::NodeType::MSELoss));
-        Check(Contains(cx_last, "= self.layer0.forward(") && Contains(cx_last, "= self.layer1.forward(") &&
-                  Contains(cx_last, ".shape()[1] - 1, ") &&
-                  Contains(cx_last, ".squeeze(1)  # return_sequences=false: the last time step"),
-              name + " PyCyxWiz without return_sequences: the layer runs, then its last step, then the head");
+        Check(Contains(cx_last, "\"return_sequences\": 0") && Contains(cx_last, "self.network.train_batch(") &&
+                  Contains(cx_last, "self.network.add_linear(width") && Contains(cx_last, "cx.MSELoss()") &&
+                  !Contains(cx_last, "loss.backward()"),
+              name + " PyCyxWiz final-step regression uses the native trainable sequence module and MSE");
         const std::string cx_all = pycyxwiz(Recurrent(type, "true", gui::NodeType::MSELoss));
         Check(Contains(cx_all, "= self.layer0.forward(") && Contains(cx_all, "= self.layer1.forward(") &&
-                  !Contains(cx_all, "# return_sequences=false"),
+                  !Contains(cx_all, "# return_sequences=false") && Contains(cx_all, "# Forward only.") &&
+                  !Contains(cx_all, "loss.backward()"),
               name + " PyCyxWiz with return_sequences: every step goes on");
         const std::string cx_bi = pycyxwiz(bi);
-        Check(Contains(cx_bi, ".slice(2, 0, 5).slice(1, ") &&
-                  Contains(cx_bi, ".slice(2, 5, 2 * 5).slice(1, 0, 1).squeeze(1)], 1)  # return_sequences=false: "
-                                  "forward after the last step, reverse after the first"),
-              name + " PyCyxWiz bidirectional: the forward half's last step joined with the reverse half's first");
+        Check(Contains(cx_bi, "\"bidirectional\": 1") && Contains(cx_bi, "\"return_sequences\": 0"),
+              name + " PyCyxWiz bidirectional last-step readout delegates to the native module");
     }
 
     const std::string mse = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::MSELoss));
@@ -522,8 +558,15 @@ void CheckRecurrentAndLoss() {
     for (const auto framework :
          {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras, cyxwiz::CodeFramework::PyCyxWiz}) {
         const std::string code = cyxwiz::ExportGraphCode(preference.nodes, preference.links, framework).code;
-        Check(Contains(code, "# Loss: preference tuning (DPO) is not exported; the cross-entropy below is a placeholder"),
-              "preference loss: the fixed cross-entropy of the other exports is marked a placeholder");
+        if (framework == cyxwiz::CodeFramework::PyCyxWiz) {
+            Check(Contains(code, "# Loss: preference tuning (DPO) is not exported.") &&
+                      Contains(code, "# Forward only.") && !Contains(code, "cx.CrossEntropyLoss(") &&
+                      !Contains(code, "def train("),
+                  "PyCyxWiz names the unavailable DPO loss and omits the incorrect training loop");
+        } else {
+            Check(Contains(code, "# Loss: preference tuning (DPO) is not exported; the cross-entropy below is a placeholder"),
+                  "preference loss: the fixed cross-entropy of the other exports is marked a placeholder");
+        }
     }
 }
 
@@ -2662,6 +2705,10 @@ int main(int argc, char** argv) {
             }
         }
     }
+    if (argc == 2 && std::string(argv[1]) == "--dump-sequence") {
+        CheckSequenceTrainingExport(true);
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--dump-softmax") {
         CheckSequenceSoftmax(true);
         return g_failures == 0 ? 0 : 1;
@@ -2674,6 +2721,7 @@ int main(int argc, char** argv) {
         for (const auto type : {gui::NodeType::L1Loss, gui::NodeType::SmoothL1Loss, gui::NodeType::HuberLoss})
             CheckCsvClassifier(false, true, false, type);
         CheckSequenceSoftmax(false);
+        CheckSequenceTrainingExport(false);
         CheckPReLUProperties();
         CheckPyTorch();
         CheckOtherFrameworks();

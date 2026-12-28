@@ -171,6 +171,45 @@ column names to check their order. Use a Studio training checkpoint to
 resume training with optimizer state. The inference file is specific to
 the exported graph and framework.
 
+### Train PyCyxWiz on prepared sequence batches
+
+Use **Data Input** with sample shape `[steps, features]` and connect a single
+chain ending in **Adam**. The following layouts accept one target per sequence.
+
+- **RNN**, **GRU** or **LSTM** with **Return sequences** off → **Dense** →
+  **MSE** or **Cross Entropy**. A bidirectional layer joins the final forward
+  state with the final reverse state for each row.
+- **Attentive Pool** → optional **Dense** embedding → **Cosine Dense** →
+  **Angular Margin Loss**. An optional recurrent layer before the pool must
+  return every step. Use the class count from loaded training data or select
+  **Typed** on Cosine Dense.
+
+Supply prepared features and targets from Python. The exported model accepts
+right-padded input and a list of real step counts. Each count must be between
+one and the padded width. For example, after generating a three-class speaker
+model with three input features, run this in the same Python session.
+
+```python
+import numpy as np
+import pycyxwiz as cx
+
+model = GeneratedModel()
+frames = np.random.default_rng(60).normal(size=(3, 5, 3)).astype(np.float32)
+x = cx.Tensor.from_numpy(frames)
+y = cx.Tensor.from_numpy(np.array([1, 2, 0], dtype=np.int32))
+lengths = [5, 3, 1]
+model.train(lambda epoch: [(x, y, lengths)], epochs=3)
+scores = model.predict(x, lengths).to_numpy()
+```
+
+The batch function receives the epoch number starting at one. It can read
+and yield successive batches from your own loader. The angular margin grows
+according to the saved epoch setting. For MSE use floating-point targets
+shaped `[batch, output_width]`. The recipe uses mean loss, constant Adam
+settings, no gradient clipping and zero weight decay. It starts from framed
+inputs and leaves audio decoding and splitting to the caller. Other recurrent
+exports marked **Forward only** require Studio for training.
+
 ## Compile, Local Debug and Train
 
 The right side of the bar holds the three steps from a graph to a trained

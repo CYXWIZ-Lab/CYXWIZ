@@ -3,6 +3,7 @@
 #include "code_export.h"
 #include "column_role_exclusions.h"
 #include "loss_node_types.h"
+#include "pycyxwiz_device_export.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -506,24 +507,6 @@ def _restore(model, weights):
 )PY";
 
 inline constexpr char kPyCyxWiz[] = R"PY(
-
-def _prepare_device():
-    # A fresh interpreter has no Studio device. ArrayFire allocates weights
-    # during add_linear, before the first forward or training step.
-    import os
-    backend = os.environ.get("AF_BACKEND", "").strip().upper()
-    if not backend:
-        if not cx.initialize():
-            raise RuntimeError("PyCyxWiz could not initialize a compute device")
-        return
-    if backend not in ("CPU", "CUDA", "OPENCL", "ONEAPI"):
-        raise ValueError(f"Unsupported AF_BACKEND {backend!r}")
-    device = cx.Device(getattr(cx.DeviceType, backend), 0)
-    result = device.activate_exact(True)
-    if not (result.success and result.execution_validated and device.is_active()):
-        raise RuntimeError(f"Could not activate {backend} for PyCyxWiz: {result.message}")
-
-
 def make_model(width):
     _prepare_device()
     model = cx.Sequential()
@@ -703,7 +686,7 @@ inline std::string Script(const Recipe& recipe, CodeFramework framework) {
     std::string code = recipe.settings + kLoader;
     switch (framework) {
         case CodeFramework::PyTorch: code += kPyTorch; break;
-        case CodeFramework::PyCyxWiz: code += kPyCyxWiz; break;
+        case CodeFramework::PyCyxWiz: code += code_export::kPrepareDevice; code += kPyCyxWiz; break;
         case CodeFramework::TensorFlow:
         case CodeFramework::Keras:
             code += "\n\ndef make_model(width):\n    network = ";

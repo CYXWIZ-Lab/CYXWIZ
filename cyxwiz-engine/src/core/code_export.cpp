@@ -2,6 +2,7 @@
 // Editor): see code_export.h.
 #include "code_export_checked.h"
 #include "csv_classifier_export.h"
+#include "sequence_classifier_export.h"
 
 #include "activation_codegen_contract.h"
 #include "prelu_configuration.h"
@@ -339,15 +340,16 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
 // compiles a cross-entropy says so, so the example does not train another loss
 // unseen. The graph's losses (GraphCodeExporter::ExportLosses): the first such
 // loss among them is named.
-std::string UnexportedLossNote(const std::vector<const MLNode*>& losses, const std::string& indent) {
+std::string UnexportedLossNote(const std::vector<const MLNode*>& losses, const std::string& indent,
+                               bool placeholder = true) {
     const auto found = std::find_if(losses.begin(), losses.end(), [](const MLNode* n) {
         return n && (n->type == NodeType::PreferencePairLoss || n->type == NodeType::CoxLoss);
     });
     if (found == losses.end()) return {};
     const MLNode* node = *found;
     const char* what = node->type == NodeType::CoxLoss ? "time to event (Cox Loss)" : "preference tuning (DPO)";
-    return indent + "# " + EffectiveNodeName(*node) + ": " + what +
-           " is not exported; the cross-entropy below is a placeholder, not the graph's loss\n";
+    return indent + "# " + EffectiveNodeName(*node) + ": " + what + " is not exported" +
+           (placeholder ? "; the cross-entropy below is a placeholder, not the graph's loss\n" : ".\n");
 }
 
 
@@ -1152,7 +1154,8 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     modules_.clear();
     counted_classes_.clear();
     for (const int id : sorted_ids) {
-        const MLNode* node = framework == CodeFramework::PyTorch ? FindNodeById(id) : nullptr;
+        const MLNode* node = framework == CodeFramework::PyTorch || framework == CodeFramework::PyCyxWiz
+                                 ? FindNodeById(id) : nullptr;
         if (!node || node->type != NodeType::CosineDense ||
             GetParamOrDefault(*node, kCosineClassesParameter, "train") == kCosineClassesTyped)
             continue;
@@ -3855,8 +3858,21 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     if (IsRLGraph(sorted_ids)) {
         return GenerateRLCode(sorted_ids);
     }
-    if (const auto error = FindPyTorchOnlyLayerRefusal(sorted_ids, "PyCyxWiz")) {
-        return BlockedCodegenConfiguration("PyCyxWiz", *error);
+    std::string sequence;
+    if (sorted_ids.size() >= 5 && !named_source_ && !clean_loss_ && rows_as_steps_.empty()) {
+        std::vector<const MLNode*> order;
+        for (int id : sorted_ids) {
+            if (const auto* node = FindNodeById(id)) order.push_back(node);
+        }
+        try {
+            if (order.size() == sorted_ids.size()) sequence = sequence_export::Settings(order, links_, counted_classes_);
+        } catch (const std::invalid_argument& error) {
+            return BlockedCodegenConfiguration("PyCyxWiz", error.what());
+        }
+    }
+    if (sequence.empty()) {
+        if (const auto error = FindPyTorchOnlyLayerRefusal(sorted_ids, "PyCyxWiz"))
+            return BlockedCodegenConfiguration("PyCyxWiz", *error);
     }
     if (const auto error = FindExportRefusal(CodeFramework::PyCyxWiz)) {
         return BlockedCodegenConfiguration("PyCyxWiz", *error);
@@ -3903,6 +3919,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "import numpy as np\n\n";
 
     if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::PyCyxWiz);
+    if (!sequence.empty()) return code + sequence + code_export::kPrepareDevice + sequence_export::kModel;
 
     // Model class using pycyxwiz
     code += "class GeneratedModel:\n";
@@ -4294,6 +4311,11 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     }
     code += "        return " + last_expr + "\n\n";
     if (functional_model) return code;
+    if (std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return IsRecurrentLayer(n.type); })) {
+        // The generic layer-by-layer model has no Sequential optimizer state.
+        return code + UnexportedLossNote(ExportLosses(), "", /*placeholder=*/false) +
+               "# Forward only. Use Studio to train this recurrent graph.\n";
+    }
 
     code += "    def train(self, x_train, y_train, epochs=10, learning_rate=0.001):\n";
     code += "        \"\"\"Training loop using CyxWiz backend\"\"\"\n";

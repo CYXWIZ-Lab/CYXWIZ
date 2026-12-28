@@ -112,6 +112,10 @@ int main() {
     // The old environment has two modules; the new one its own `shared`, and
     // a .pth file that adds a folder.
     WriteFile(old_env.site_packages / "oldmod.py", "VALUE = 'old'\n");
+    WriteFile(scratch / "first_extra" / "firstmod.py", "VALUE = 'initial'\n");
+    const auto extra = (scratch / "first_extra").lexically_relative(old_env.site_packages).string();
+    WriteFile(old_env.site_packages / "initial.pth", "# Comment\nimport sys; sys._unexpected_hook = True\n" +
+                                                     extra + "\n" + extra + "\nmissing\n");
     WriteFile(old_env.site_packages / "shared.py", "VALUE = 'old'\n");
     WriteFile(new_env.site_packages / "shared.py", "VALUE = 'new'\n");
     WriteFile(scratch / "extra" / "extramod.py", "VALUE = 'extra'\n");
@@ -130,11 +134,19 @@ int main() {
         path.insert(0, old_env.site_packages.string());
         path.insert(1, (scratch / "old_scripts").string());
     }
+    scripting::ConfigureInitialVenv(old_env.venv_root.string(), old_env.site_packages.string());
+    auto sys = py::module_::import("sys");
+    Check(sys.attr("prefix").cast<std::string>() == old_env.venv_root.string() &&
+              sys.attr("exec_prefix").cast<std::string>() == old_env.venv_root.string(),
+          "the initial session names the venv");
+    Check(!py::hasattr(sys, "_unexpected_hook") && py::len(sys.attr("_cyxwiz_site_paths")) == 1 &&
+              ImportValue("firstmod") == "initial", "initial .pth directories load once without running hooks");
     Check(ImportValue("shared") == "old" && ImportValue("oldmod") == "old", "the old environment's modules load");
     Check(ImportValue("oldscript") == "old script", "the old scripts folder loads");
 
     auto compiled = scripting::SwitchEnvironmentInPlace(old_env, new_env, (scratch / "old_scripts").string(), "");
     Check(compiled.empty(), "pure Python modules do not stop the move");
+    Check(!Loaded("firstmod") && !OnSysPath(scratch / "first_extra"), "initial .pth directories leave with the venv");
     Check(!Loaded("shared") && !Loaded("oldmod") && !Loaded("oldscript"),
           "the old environment's and scripts folder's modules are forgotten");
     Check(!OnSysPath(old_env.site_packages) && !OnSysPath(scratch / "old_scripts"),
