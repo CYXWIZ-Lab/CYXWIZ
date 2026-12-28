@@ -582,7 +582,6 @@ private:
     std::mt19937 rng_;
     std::mt19937 balance_rng_;
     std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
-    uint32_t balance_seed_ = 42;
     bool balance_classes_ = false;
     std::string balance_mode_ = "none";
     std::string balance_target_ = "max";
