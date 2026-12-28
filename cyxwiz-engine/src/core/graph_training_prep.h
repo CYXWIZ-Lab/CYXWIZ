@@ -58,6 +58,13 @@ void ReconcileRuntimeDatasetTarget(TrainingConfiguration& config, const std::str
                                    const std::string& dataset_name);
 void ReconcileRuntimeTabularFeatureWidth(const std::string& dataset_name, const std::string& label_column,
                                          TrainingConfiguration& config);
+// Points a freshly compiled `config` at the table a trained model read:
+// `dataset_name`, and its label as that table names it (a Text Tokenizer
+// writes the graph's label out as `y`), for the Train role and the target the
+// batchers read. Run Test and a loaded checkpoint compile the graph again and
+// need it. Returns why the label cannot be read, empty when it can.
+std::string ReadTrainedTable(TrainingConfiguration& config, const std::string& dataset_name,
+                             const std::string& label_column, const std::vector<gui::MLNode>& nodes);
 // A table model's inputs by name, in training order: the numeric columns the
 // Arrow or Parquet training batchers of `config` read from the loaded dataset
 // (TrainingFeatureColumnNames); empty when the dataset is not loaded or has no

@@ -36,7 +36,7 @@ bool NumberOf(const std::string& text, double& value) {
 }  // namespace
 
 TargetForm RunTargetForm(const TrainingConfiguration& config) {
-    if (UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config)) return TargetForm::Float;
+    if (UsesValueTargets(config)) return TargetForm::Float;
     // The Pair / Triplet Dataset Builder groups rows by their class id.
     if (config.metric_sampling != MetricSampling::None) return TargetForm::ClassIndex;
     if (UsesScalarBinaryTargets(config.loss_type)) return TargetForm::Float;
@@ -135,8 +135,24 @@ RoleTransform ItemRoleTransform(const TrainingConfiguration& config, std::shared
     return transform;
 }
 
+std::vector<std::string> RunClassNames(const LabelPolicy* labels, const std::vector<std::string>& class_names) {
+    if (!labels || labels->item_classes.empty()) return class_names;
+    std::vector<std::string> names(class_names.size());
+    for (size_t c = 0; c < class_names.size(); ++c) {
+        const auto run = static_cast<size_t>(labels->RunClassOf(static_cast<int>(c)));
+        if (run < names.size()) names[run] = class_names[c];
+    }
+    return names;
+}
+
 Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& classes, const char* batcher) {
     const size_t n = classes.size();
+    if (transform.form == TargetForm::ClassIndex && transform.labels && !transform.labels->item_classes.empty()) {
+        // Whole classes apart: the set's class numbers become the run's.
+        std::vector<int32_t> targets(n);
+        for (size_t i = 0; i < n; ++i) targets[i] = transform.labels->RunClassOf(classes[i]);
+        return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
+    }
     if (transform.form == TargetForm::ClassIndex) {
         // HostBatchTensor copies the values into tensor-owned storage.
         if constexpr (std::is_same_v<int, int32_t>) {

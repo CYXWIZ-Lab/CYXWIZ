@@ -75,6 +75,21 @@ std::string LinearModule::GetName() const {
 }
 
 // ============================================================================
+// CosineDenseModule Implementation
+// ============================================================================
+
+CosineDenseModule::CosineDenseModule(size_t in_features, size_t classes, float scale)
+    : layer_(std::make_unique<CosineDenseLayer>(in_features, classes, scale)) {}
+
+Tensor CosineDenseModule::Forward(const Tensor& input) {
+    return layer_->Forward(input);
+}
+
+Tensor CosineDenseModule::Backward(const Tensor& grad_output) {
+    return layer_->Backward(grad_output);
+}
+
+// ============================================================================
 // TimeDistributedDenseModule Implementation
 // ============================================================================
 
@@ -435,8 +450,9 @@ Tensor PositionalEncodingModule::ForwardAt(const Tensor& input, size_t position_
             "PositionalEncodingModule: input must be Float32 [batch, seq_len, d_model]");
     }
     if (shape[1] + position_offset > max_sequence_length_) {
-        throw std::runtime_error(
-            "PositionalEncodingModule: sequence length exceeds max_sequence_length");
+        throw std::runtime_error("PositionalEncodingModule: sequence length " +
+                                 std::to_string(shape[1] + position_offset) + " exceeds max_sequence_length " +
+                                 std::to_string(max_sequence_length_));
     }
 
     try {
@@ -596,7 +612,9 @@ Tensor LearnedPositionalEmbeddingModule::ForwardAt(const Tensor& input, size_t p
         throw std::runtime_error("LearnedPositionalEmbedding: input must be Float32 [batch, seq_len, d_model]");
     }
     if (shape[1] + position_offset > max_sequence_length_) {
-        throw std::runtime_error("LearnedPositionalEmbedding: sequence length exceeds max_sequence_length");
+        throw std::runtime_error("LearnedPositionalEmbedding: sequence length " +
+                                 std::to_string(shape[1] + position_offset) + " exceeds max_sequence_length " +
+                                 std::to_string(max_sequence_length_));
     }
     cached_seq_len_ = shape[1];
     try {

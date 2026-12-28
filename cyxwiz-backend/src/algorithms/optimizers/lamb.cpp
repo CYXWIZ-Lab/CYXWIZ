@@ -178,10 +178,10 @@ void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
             param.SetFromSemanticArray(param_gpu, param.Shape());
             m_[name].SetFromSemanticArray(m_gpu, m_[name].Shape());
             v_[name].SetFromSemanticArray(v_gpu, v_[name].Shape());
-            continue;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(kOperation, e);
         }
+        ParameterStepped(name, param);
     }
     step_count_ = next_step;
 }

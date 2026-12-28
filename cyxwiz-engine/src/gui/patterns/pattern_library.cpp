@@ -141,19 +141,28 @@ bool PatternLibrary::LoadPatternFile(const std::string& filepath, bool user) {
 }
 
 bool PatternLibrary::ReadPatternFile(const std::string& filepath, Pattern& out_pattern, std::string* error) const {
+    std::ifstream file(filepath, std::ios::binary);
+    if (!file.is_open()) {
+        if (error) *error = "the file cannot be opened";
+        return false;
+    }
+    const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (!ReadPatternText(content, fs::path(filepath).stem().string(), out_pattern, error)) return false;
+    out_pattern.file_path = filepath;
+    return true;
+}
+
+bool PatternLibrary::ReadPatternText(const std::string& text, const std::string& file_name, Pattern& out_pattern,
+                                     std::string* error) const {
     const auto fail = [error](std::string reason) {
         if (error) *error = std::move(reason);
         return false;
     };
-    std::ifstream file(filepath, std::ios::binary);
-    if (!file.is_open()) return fail("the file cannot be opened");
-    const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     out_pattern = {};
-    if (!ParsePatternJson(content, out_pattern)) return fail("it is not valid pattern JSON");
+    if (!ParsePatternJson(text, out_pattern)) return fail("it is not valid pattern JSON");
     if (out_pattern.template_data.nodes.empty()) return fail("it has no template nodes");
     // Use filename (without extension) as ID if not specified
-    if (out_pattern.id.empty()) out_pattern.id = fs::path(filepath).stem().string();
-    out_pattern.file_path = filepath;
+    if (out_pattern.id.empty()) out_pattern.id = file_name;
     return true;
 }
 

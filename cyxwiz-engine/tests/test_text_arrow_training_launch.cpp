@@ -219,7 +219,7 @@ void CheckPreparedNumericRows(const std::filesystem::path& dir) {
               "the model receives the normalized row");
         auto traces = DebugOperatorTraceProducer{}.TracePreprocessingGraph(
             "f6", nodes, links, registry.GetArrowDataset(name)->GetArrowTable(), name, index, 1, &*sample.table_split,
-            &h);
+            nullptr, &h);
         Check(traces.size() == 2 && traces[0].status == "ok" && traces[1].status == "ok",
               "Fill and Split node debug use actual preparation");
         Check(debug_prep::Save(h, "numeric-test", 37), "save row history");

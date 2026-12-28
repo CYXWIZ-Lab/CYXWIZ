@@ -2,6 +2,7 @@
 
 #include "graph_model.h"
 #include "sql_step_contract.h"
+#include "subgraph_order.h"
 
 #include <map>
 #include <set>
@@ -44,17 +45,22 @@ std::map<std::string, std::string> Parameters(const json& node) {
 
 // Inputs a step needs bound inside the recipe: two for table combiners, one
 // per named input for a SQL step.
-int RequiredInputs(const json& node) {
-    switch (static_cast<gui::NodeType>(node.at("type").get<int>())) {
+int RequiredInputs(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
+    switch (type) {
     case gui::NodeType::JoinTables:
     case gui::NodeType::RowAppender:
     case gui::NodeType::ColumnAppender:
         return 2;
     case gui::NodeType::SQLQuery:
-        return static_cast<int>(SqlStepInputAliases(Parameters(node)).size());
+        return static_cast<int>(SqlStepInputAliases(parameters).size());
     default:
         return 1;
     }
+}
+
+int RequiredInputs(const json& node) {
+    const auto type = static_cast<gui::NodeType>(node.at("type").get<int>());
+    return RequiredInputs(type, type == gui::NodeType::SQLQuery ? Parameters(node) : std::map<std::string, std::string>{});
 }
 
 bool IsKnownContract(const std::string& version) {
@@ -62,6 +68,23 @@ bool IsKnownContract(const std::string& version) {
 }
 
 }  // namespace
+
+int PreparationRecipeOutput(const gui::MLNode& wrapper, const gui::SubgraphData& data,
+                            const SubgraphOrder& order) {
+    const auto role = wrapper.parameters.find(kRecipeRoleParameter);
+    const auto version = wrapper.parameters.find(kRecipeContractParameter);
+    if (wrapper.type != gui::NodeType::Subgraph || wrapper.id != data.subgraph_node_id ||
+        role == wrapper.parameters.end() || role->second != kPreparationRecipeRole ||
+        version == wrapper.parameters.end() || !IsKnownContract(version->second) ||
+        order.primary_sink < 0 || wrapper.outputs.size() != 1 || wrapper.inputs.empty() ||
+        wrapper.inputs.size() != data.input_pin_mappings.size() ||
+        wrapper.inputs.size() > (version->second == "1" ? 1 : kPreparationRecipeMaxInputs)) return -1;
+    for (const auto* step : order.steps) {
+        if (!IsPreparationRecipeStepType(step->type) ||
+            static_cast<int>(step->inputs.size()) != RequiredInputs(step->type, step->parameters)) return -1;
+    }
+    return order.primary_sink;
+}
 
 const char* RecipeStepGroup(gui::NodeType type) {
     switch (type) {

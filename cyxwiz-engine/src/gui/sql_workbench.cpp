@@ -202,7 +202,7 @@ void SqlWorkbenchDialog::RefreshInputs() {
         table.source = SpacedType(input.type) + " \"" + input.name + "\"";
         table.node_id = input.id;
         const auto it = facts.find(input.id);
-        if (it != facts.end() && !it->second.output_dataset.empty()) {
+        if (it != facts.end() && !it->second.stale && !it->second.output_dataset.empty()) {
             const auto source = cyxwiz::SqlInputForDataset(table.alias, it->second.output_dataset);
             if (source.table) {
                 table.table = source.table;
@@ -789,7 +789,7 @@ void SqlWorkbenchDialog::RenderInputsTab() {
         if (input.table) {
             const auto& facts = node_editor_->GetNodeRunFacts();
             const auto found = facts.find(input.node_id);
-            if (open_table_ && found != facts.end() && ui::LinkButton("Open input in Table Viewer")) {
+            if (open_table_ && found != facts.end() && !found->second.stale && ui::LinkButton("Open input in Table Viewer")) {
                 open_table_(found->second.output_dataset, input.source);
             }
             for (const auto& field : input.table->schema()->fields()) {

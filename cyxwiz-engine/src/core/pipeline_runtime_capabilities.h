@@ -305,8 +305,20 @@ bool IsPipelineSourceRuntimeNode(const std::string& legacy_type_name);
 
 // The steps that learn from every row they are given (their operators'
 // LearnsFromEveryRow, TOFIX178 S0-g5): before a Data Split they learn from
-// the Validation and Test rows too.
+// the Validation and Test rows too. The clustering steps, t-SNE and UMAP,
+// Linear and Polynomial Regression, Naive Bayes, KNN, Logistic Regression and
+// the SVM classifier and regressor (TOFIX274: the trees moved to the Train
+// rows).
 bool PipelineStepLearnsFromEveryRow(gui::NodeType type);
+
+// The steps that learn from the Train rows when the pipeline run marks them
+// (TrainRowsOf, TrainRowMask, Fill Missing's fit; TOFIX178 S0-g3): the
+// fit-capable nodes (IsFitCapableNode), the Target Encoder, the Outlier
+// Detector, the Text Tokenizer, Linear Solve, Portfolio Weights, the Cox
+// Model, the Decision Tree, the Random Forest and Gradient Boosting. With no
+// marks they learn from every row. A fit-capable node in Transform Only
+// applies saved values and learns nothing (IsTransformOnly).
+bool PipelineStepLearnsFromTrainRows(gui::NodeType type);
 
 std::optional<int> ResolvePipelineRequiredInputCount(const std::string& legacy_type_name);
 

@@ -262,6 +262,8 @@ std::string TraceSourceLabel(const DebugTraceRecord& trace) {
     const std::string producer = JsonString(payload, "trace_producer");
     const std::string diagnostic_phase = JsonString(payload, "diagnostic_phase");
 
+    if (trace.phase == "SQLQuery") return "prepared SQL result";
+    if (trace.phase == "DataSplit") return "observed row partition";
     if (producer == "DebugOperatorTraceProducer" ||
         JsonBool(payload, "operator_backed", false)) {
         return "operator-backed preprocessing trace";
@@ -682,9 +684,9 @@ void StudioDebuggerPanel::SetSession(StudioDebuggerSnapshot session) {
     // The run already carries its evidence (loaded on the worker); the panel
     // does no disk I/O here and never replaces the run's training truth with
     // whatever trace is newest (tofix96). One copy is kept.
+    training_trace_revision_ = 0;
     ResetReplay();
     shown_training_run_.clear();
-    training_trace_revision_ = 0;
     session_ = std::move(session);
     parked_latest_.reset();
     selection_error_.clear();
@@ -1016,11 +1018,11 @@ void StudioDebuggerPanel::Clear() {
     if (run_in_progress_) {
         return;
     }
+    training_trace_revision_ = 0;
     ResetReplay();
     shown_training_run_.clear();
     layer_capture_.reset();
     ++layer_capture_id_;
-    training_trace_revision_ = 0;
     session_ = StudioDebuggerSnapshot{};
     run_view_.reset();
     parked_latest_.reset();
@@ -4634,6 +4636,8 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
             } else {
                 ImGui::TextWrapped("%s", JsonString(trace.payload, "message").c_str());
             }
+        } else if (trace.phase == "SQLQuery" && JsonHas(trace.payload, "output_rows")) {
+            ImGui::TextWrapped("%s", JsonString(trace.payload, "message").c_str());
         } else if (semantic_text_trace && trace.phase == "TextTokenizer") {
             ImGui::Text("Input: raw text (tensor shape not applicable)");
             ImGui::Text("Output: %.0f tokens",

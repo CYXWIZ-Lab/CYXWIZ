@@ -1,4 +1,5 @@
 #include "random_forest_trainer.h"
+#include "seed_mix.h"
 #include "cyxwiz/portable_random.h"
 
 #include <algorithm>
@@ -20,13 +21,6 @@ std::vector<double> ProjectRow(const std::vector<double>& row,
         projected.push_back(row[feature_index]);
     }
     return projected;
-}
-
-uint32_t MixSeed(int seed, int tree_index) {
-    uint32_t value = static_cast<uint32_t>(seed);
-    value ^= 0x9e3779b9u + static_cast<uint32_t>(tree_index) +
-             (value << 6) + (value >> 2);
-    return value;
 }
 
 } // namespace

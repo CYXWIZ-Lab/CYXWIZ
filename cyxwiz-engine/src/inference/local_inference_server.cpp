@@ -341,7 +341,9 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         // The lengths contract pairs with the rebuilt model or the package is
         // refused, before the server holds any of it.
         ServedSequenceLengths new_served_lengths;
+        size_t new_embedding_modules = 0;
         try {
+            new_embedding_modules = EmbeddingModulesFromMetadata(probe.custom_metadata, new_model->Size());
             new_served_lengths =
                 ServedSequenceLengthsOf(*new_model, probe.token_pad_id, probe.sequence_length_readers);
         } catch (const std::exception& e) {
@@ -362,6 +364,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         has_sequence_tag_vocabulary_ = new_has_sequence_tag_vocabulary;
         sequence_batch_first_ = new_sequence_batch_first;
         served_lengths_ = std::move(new_served_lengths);
+        embedding_modules_ = new_embedding_modules;
         if (served_lengths_.Active())
             spdlog::info("Loaded model reads each token row's length ({} layer(s), pad id {})",
                          served_lengths_.reader_modules.size(), *served_lengths_.pad_id);
@@ -404,6 +407,7 @@ void LocalInferenceServer::UnloadModel() {
     has_sequence_tag_vocabulary_ = false;
     sequence_batch_first_ = true;
     served_lengths_ = {};
+    embedding_modules_ = 0;
     sequence_create_causal_lm_targets_ = false;
     sequence_max_sequence_length_ = 0;
     sequence_word_pad_id_ = 0;
@@ -1059,8 +1063,7 @@ void LocalInferenceServer::HandleEmbeddings(const httplib::Request& req,
         if (!model_) {
             throw std::runtime_error("Model unloaded during request");
         }
-        served_lengths_.Give(*model_, input.input);
-        embeddings = model_->Forward(input.input);
+        embeddings = ForwardEmbeddings(input.input);
         request_count_++;
     } catch (const std::exception& e) {
         json error = {
@@ -1096,6 +1099,11 @@ void LocalInferenceServer::HandleEmbeddings(const httplib::Request& req,
         res.status = 500;
         res.set_content(error.dump(), "application/json");
     }
+}
+
+Tensor LocalInferenceServer::ForwardEmbeddings(const Tensor& input) {
+    served_lengths_.Give(*model_, input);
+    return embedding_modules_ > 0 ? model_->ForwardModules(input, 0, embedding_modules_) : model_->Forward(input);
 }
 
 void LocalInferenceServer::HandlePairScore(const httplib::Request& req,
@@ -1155,10 +1163,8 @@ void LocalInferenceServer::HandlePairScore(const httplib::Request& req,
         if (!model_) {
             throw std::runtime_error("Model unloaded during request");
         }
-        served_lengths_.Give(*model_, input.input_a);
-        embedding_a = model_->Forward(input.input_a);
-        served_lengths_.Give(*model_, input.input_b);
-        embedding_b = model_->Forward(input.input_b);
+        embedding_a = ForwardEmbeddings(input.input_a);
+        embedding_b = ForwardEmbeddings(input.input_b);
         request_count_++;
     } catch (const std::exception& e) {
         json error = {
@@ -1385,6 +1391,10 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
         LanguageModelGenerationConfig generation_config;
         generation_config.max_new_tokens = max_new_tokens;
         generation_config.eos_token_id = eos_token_id;
+        // The padding token is never written unless the request lists what to
+        // block itself (an empty list blocks nothing).
+        generation_config.blocked_token_ids =
+            BlockedGenerationTokenIds(static_cast<int64_t>(text_tokenizer_->GetPadId()), eos_token_id);
         generation_config.include_prompt = true;
 
         // Decoding options: the same knobs the training previews have. Greedy
@@ -1427,6 +1437,18 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
             if (request_body.contains("seed") && problem.empty()) {
                 if (!request_body["seed"].is_number_unsigned()) problem = "seed must be an unsigned integer";
                 else seed = static_cast<uint32_t>(request_body["seed"].get<uint64_t>());
+            }
+            if (request_body.contains("blocked_token_ids") && problem.empty()) {
+                const auto& ids = request_body["blocked_token_ids"];
+                if (!ids.is_array() || ids.size() > 64) {
+                    problem = "blocked_token_ids must be an array of at most 64 token IDs";
+                } else {
+                    generation_config.blocked_token_ids.clear();
+                    for (const auto& id : ids) {
+                        if (!id.is_number_unsigned()) { problem = "blocked_token_ids must hold unsigned integers"; break; }
+                        generation_config.blocked_token_ids.push_back(static_cast<int64_t>(id.get<uint64_t>()));
+                    }
+                }
             }
             if (request_body.contains("stop") && problem.empty()) {
                 if (!request_body["stop"].is_array() || request_body["stop"].size() > 8) {
@@ -1489,6 +1511,7 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
             {"generated_token_ids", generated_ids},
             {"new_token_ids", new_token_ids},
             {"eos_token_id", eos_token_id},
+            {"blocked_token_ids", generation_config.blocked_token_ids},
             {"max_new_tokens", max_new_tokens},
             {"decoding", decoding},
             {"stop_reason", LanguageModelGenerationStopReasonName(generation.stop_reason)},

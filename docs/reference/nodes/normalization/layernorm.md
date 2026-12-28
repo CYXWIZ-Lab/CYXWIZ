@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -77,3 +77,9 @@ Normalizes each sample independently.
 
 - Use in Transformers and RNNs.
 - Works with batch size 1 unlike BatchNorm.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice

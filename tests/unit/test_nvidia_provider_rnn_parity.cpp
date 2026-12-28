@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,23 @@ cyxwiz::Tensor FilledTensor(const std::vector<size_t>& shape, float scale,
         data[i] = scale * std::sin(0.29f * static_cast<float>(i) + phase);
     }
     return tensor;
+}
+
+// The device memory `iterations` runs do not give back. The driver reports the
+// whole card, where other programs take and free memory too, so this is the
+// least of a few rounds: what a run leaks is missing after every one.
+template <typename Run>
+size_t LeakedDeviceBytes(const Run& run_once, int iterations, size_t tolerance) {
+    size_t least = std::numeric_limits<size_t>::max();
+    for (int round = 0; round < 8 && least > tolerance; ++round) {
+        size_t free_before = 0, total_before = 0, free_after = 0, total_after = 0;
+        REQUIRE(cyxwiz::NvidiaProviderDeviceMemoryForTesting(free_before, total_before));
+        for (int i = 0; i < iterations; ++i) run_once();
+        REQUIRE(cyxwiz::NvidiaProviderDeviceMemoryForTesting(free_after, total_after));
+        CHECK(total_after == total_before);
+        least = std::min(least, free_before > free_after ? free_before - free_after : 0);
+    }
+    return least;
 }
 
 } // namespace
@@ -753,21 +771,8 @@ TEST_CASE("NVIDIA provider repeated gru training runs do not leak device memory"
     for (int i = 0; i < 3; ++i) {
         run_once();
     }
-    size_t free_before = 0, total_before = 0;
-    REQUIRE(cyxwiz::NvidiaProviderDeviceMemoryForTesting(free_before,
-                                                          total_before));
-    for (int i = 0; i < kIterations; ++i) {
-        run_once();
-    }
-    size_t free_after = 0, total_after = 0;
-    REQUIRE(cyxwiz::NvidiaProviderDeviceMemoryForTesting(free_after,
-                                                          total_after));
-    CHECK(total_after == total_before);
-    const size_t drop =
-        free_before > free_after ? free_before - free_after : 0;
-    INFO("free before=" << free_before << " after=" << free_after
-                        << " drop=" << drop << " bytes over " << kIterations
-                        << " gru forward+backward runs");
+    const size_t drop = LeakedDeviceBytes(run_once, kIterations, kToleranceBytes);
+    INFO("drop=" << drop << " bytes over " << kIterations << " gru forward+backward runs");
     CHECK(drop <= kToleranceBytes);
 }
 
@@ -1184,25 +1189,11 @@ TEST_CASE("NVIDIA provider repeated lstm training runs do not leak device memory
     for (int i = 0; i < 3; ++i) {
         run_once();  // warm-up: module load, cuBLAS workspace
     }
-    size_t free_before = 0;
-    size_t total_before = 0;
-    REQUIRE(cyxwiz::NvidiaProviderDeviceMemoryForTesting(free_before,
-                                                          total_before));
-    for (int i = 0; i < kIterations; ++i) {
-        run_once();
-    }
-    size_t free_after = 0;
-    size_t total_after = 0;
-    REQUIRE(cyxwiz::NvidiaProviderDeviceMemoryForTesting(free_after,
-                                                          total_after));
-    CHECK(total_after == total_before);
     // A per-run leak of the backward workspace alone would cost at least
     // 8x the tolerance (asserted above); the tolerance absorbs unrelated
     // device activity (display, driver caches).
-    const size_t drop =
-        free_before > free_after ? free_before - free_after : 0;
-    INFO("free before=" << free_before << " after=" << free_after
-                        << " drop=" << drop << " bytes over " << kIterations
+    const size_t drop = LeakedDeviceBytes(run_once, kIterations, kToleranceBytes);
+    INFO("drop=" << drop << " bytes over " << kIterations
                         << " forward+backward runs (backward workspace "
                         << "estimate " << bwd_estimate.workspace_bytes
                         << " bytes)");

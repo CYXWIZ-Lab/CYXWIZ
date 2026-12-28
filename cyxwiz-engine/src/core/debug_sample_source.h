@@ -38,7 +38,18 @@ struct DebugTableSplit {
     std::string selected_part;
 };
 
+// Dimensions of the actual pipeline result used by the Arrow batcher. Never
+// keep another table alive or replay a query against a preview of the input.
+struct DebugPreparedTable {
+    int node_id;
+    int source_node_id;
+    size_t selected_index;
+    size_t rows;
+    size_t columns;
+};
+
 struct DebugSample {
+    std::optional<DebugPreparedTable> prepared_table;
     std::optional<DebugTableSplit> table_split;
     std::shared_ptr<const Batch> named_sample;
     Tensor features;
@@ -87,7 +98,8 @@ struct DebugSampleRequest {
 
 // Resolve the graph's prepared input and target for both Smoke and Local.
 // Returns the reason if preparation failed. The caller owns a debug-only config.
-std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRequest& request);
+std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRequest& request,
+                              int* prepared_node = nullptr);
 
 // `config` is reconciled to the data the sample comes from as Train
 // reconciles it (label column, target, input width), so the model Local Debug

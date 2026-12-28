@@ -7,7 +7,11 @@
 //
 //   load_plugin(folder) -> plugin id       environments() -> [dict]
 //   Batch(key, count, settings) .reset(seed) .step(actions) .close()
+//
+// environment_host_training.cpp adds the Engine's own training: a graph file,
+// its run and its policy.
 
+#include "environment_host_training.h"
 #include "plugin_loader.h"
 #include "plugin_manager.h"
 #include "plugin_pack_trust.h"
@@ -108,6 +112,7 @@ std::string LoadPlugin(const std::string& folder_text) {
 // Unloads what load_plugin started (at interpreter exit). A batch still
 // alive keeps its library loaded until it goes.
 void Shutdown() {
+    cyxwiz::plugin::StopHostRuns();  // a run steps the plugin's environments
     auto& manager = cyxwiz::plugin::PluginManager::Instance();
     for (auto it = loaded_plugins.rbegin(); it != loaded_plugins.rend(); ++it) manager.UnloadPlugin(*it);
     loaded_plugins.clear();
@@ -268,6 +273,9 @@ private:
 
 PYBIND11_MODULE(_cyxwiz_envs, m) {
     m.doc() = "Plugin environments for reinforcement learning (use pycyxwiz.rl)";
+    m.attr("plugin_api") = cyxwiz::plugin::PluginVersion{
+        cyxwiz::plugin::PLUGIN_API_VERSION_MAJOR, cyxwiz::plugin::PLUGIN_API_VERSION_MINOR,
+        cyxwiz::plugin::PLUGIN_API_VERSION_PATCH}.ToString();
     m.def("load_plugin", &LoadPlugin, py::arg("folder"),
           "Load and start the plugin in a folder (plugin.json); returns its id");
     m.def("environments", &Environments, "The environments the loaded plugins offer");
@@ -283,5 +291,6 @@ PYBIND11_MODULE(_cyxwiz_envs, m) {
         .def("step", &Batch::Step, py::arg("actions"),
              "Returns (observations, rewards, terminated, truncated, final_observations, reward_terms, ended_by)")
         .def("close", &Batch::Close);
+    cyxwiz::plugin::BindHostTraining(m);
     py::module_::import("atexit").attr("register")(m.attr("_shutdown"));
 }

@@ -80,6 +80,17 @@ struct BatchField {
     bool HasLengths() const { return !lengths.Shape().empty(); }
 };
 
+// The steps a batch of padded rows is given: `longest_row` rounded up to a
+// multiple of `multiple`, at most `longest`, the most any batch can need (a set
+// whose `longest` is not past `above` has few lengths and is not rounded). A
+// device's buffer cache then holds a few sizes. With one per length the cache
+// fills the device's memory with buffers no later batch can use, and freeing
+// them stalls it for seconds.
+inline size_t PaddedBatchSteps(size_t longest_row, size_t longest, size_t multiple, size_t above) {
+    if (longest <= above || multiple <= 1) return std::min(longest, longest_row);
+    return std::min(longest, (longest_row + multiple - 1) / multiple * multiple);
+}
+
 /**
  * A batch of data ready for training: rows (tabular, image, audio, sparse)
  * or token sequences (token tagging, causal LM). One type for every kind
@@ -327,6 +338,11 @@ public:
     // 6.0b, Local Debug's picked sample). nullopt: this batcher cannot reach
     // items by number. A number outside the data throws.
     virtual std::optional<Batch> GetSourceSamples(const std::vector<size_t>& /*indices*/) { return std::nullopt; }
+    // The current phase's items by those numbers, in the order an evaluation
+    // pass reads them, for a pass that reads some of them only (Pair Metrics
+    // over a part larger than it compares) or the Train part without its
+    // augmentation (Embedding Output); nullopt: not reached by number.
+    virtual std::optional<std::vector<size_t>> PhaseItems() const { return std::nullopt; }
     // How many items the source holds (every part of the split), the numbers
     // GetSourceSamples takes are below it; 0 when the batcher cannot tell.
     virtual size_t SourceSampleCount() const { return 0; }

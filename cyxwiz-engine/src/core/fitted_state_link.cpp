@@ -47,6 +47,7 @@ std::string WhatItCarries(PinType type) {
         case PinType::Loss: return "a loss";
         case PinType::Optimizer: return "an optimizer";
         case PinType::Environment: return "an environment";
+        case PinType::Task: return "a task's terms";
         case PinType::State: return "fitted values";
     }
     return "rows";
@@ -70,25 +71,8 @@ const gui::NodePin* FindPin(const std::vector<gui::NodePin>& pins, int id) {
 
 }  // namespace
 
-bool IsFitCapableNode(NodeType type) {
-    switch (type) {
-        case NodeType::StandardScaler:
-        case NodeType::MinMaxScaler:
-        case NodeType::RobustScaler:
-        case NodeType::MaxAbsScaler:
-        case NodeType::QuantileTransform:
-        case NodeType::PowerTransform:
-        case NodeType::PCANode:
-        case NodeType::TruncatedSVD:
-        case NodeType::Whitening:
-        case NodeType::FillMissingValues:
-        case NodeType::CountVectorizer:
-        case NodeType::TFIDFVectorizer:
-            return true;
-        default:
-            return false;
-    }
-}
+// IsFitCapableNode is defined in pipeline_runtime_capabilities.cpp, beside the
+// steps that learn from the Train rows.
 
 std::string FittingNodeKind(NodeType type) {
     return KindName(type);

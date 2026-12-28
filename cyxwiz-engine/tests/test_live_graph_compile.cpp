@@ -6,6 +6,7 @@
 // the count cannot be made).
 #include "../src/core/extension_node_registry.h"
 #include "../src/core/live_graph_compile.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/rl/engine_terms.h"
 
 #include <cyxwiz/sequential.h>
@@ -47,7 +48,8 @@ public:
 // Calls Update until the running compile has been collected.
 void Finish(cyxwiz::LiveGraphCompile& live, const std::vector<gui::MLNode>& nodes,
             const std::vector<gui::NodeLink>& links, bool count, Clock::time_point& now) {
-    for (int i = 0; i < 600 && live.ParametersCounting(); ++i) {
+    // A minute at most: 6 s was too short with other tests on the same threads.
+    for (int i = 0; i < 6000 && live.ParametersCounting(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         now += std::chrono::milliseconds(10);
         live.Update(nodes, links, count, now);
@@ -221,6 +223,18 @@ int main() {
     live.Update(nodes, links, true, now);
     Finish(live, nodes, links, true, now);
     Check(live.UpToDate() && live.ResultSerial() == settled + 1, "Invalidate compiles the graph once more");
+
+    // A profile (or a table a run made) the Normalize column check can read
+    // now: compiled again, once, so its notes follow without an edit.
+    const auto before_profile = live.ResultSerial();
+    const auto profiled = std::make_shared<int>(0);
+    cyxwiz::KeepProfiledColumns("live_profiled", profiled, {}, 0);
+    for (int i = 0; i < 3; ++i) {
+        now += live.debounce + std::chrono::milliseconds(1);
+        live.Update(nodes, links, true, now);
+        Finish(live, nodes, links, true, now);
+    }
+    Check(live.ResultSerial() == before_profile + 1, "a profile kept for the column check compiles the graph again");
 
     std::cout << "test_live_graph_compile: all checks passed\n";
     return 0;

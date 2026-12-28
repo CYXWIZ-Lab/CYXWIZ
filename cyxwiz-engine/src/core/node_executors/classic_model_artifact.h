@@ -28,7 +28,9 @@ struct ClassicModelArtifact {
     LogisticModel logistic;
     SVMModel svm;
     // CoxModel (TOFIX269 269.2): the coefficients and the fitted rows' means;
-    // a row's risk is (x - mean) . coef.
+    // a row's risk is (x - mean) . coef, the features whose coefficient is 0
+    // (left out of the fit, or set to 0 by the L1 part) adding nothing
+    // (CoxLogPartialHazard).
     std::vector<double> cox_coef;
     std::vector<double> cox_mean;
 

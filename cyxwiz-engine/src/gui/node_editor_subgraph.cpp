@@ -8,6 +8,7 @@
 #include "../core/node_metadata_registry.h"
 #include "../core/preparation_recipe.h"
 #include "../core/sql_step_contract.h"
+#include "../core/subgraph_order.h"
 #include "properties.h"
 #include <imnodes.h>
 #include <spdlog/spdlog.h>
@@ -471,9 +472,11 @@ bool NodeEditor::SetSubgraphPreparationRecipe(int node_id, bool recipe) {
 
 const MLNode* NodeEditor::FindStep(int node_id) const {
     if (const MLNode* node = FindNodeById(node_id)) return node;
-    for (const auto& data : subgraphs_)
+    for (const auto& data : subgraphs_) {
+        if (data.expanded) continue;  // A missing live step was deleted.
         for (const auto& internal : data.internal_nodes)
             if (internal.id == node_id) return &internal;
+    }
     return nullptr;
 }
 
@@ -485,9 +488,11 @@ void NodeEditor::KeepNamedStateFiles() const {
 bool NodeEditor::SetStepParameters(int node_id, const std::map<std::string, std::string>& values,
                                    const std::vector<std::string>& erase, const std::string& name) {
     MLNode* node = FindNodeById(node_id);
-    for (auto it = subgraphs_.begin(); !node && it != subgraphs_.end(); ++it)
+    for (auto it = subgraphs_.begin(); !node && it != subgraphs_.end(); ++it) {
+        if (it->expanded) continue;
         for (auto& internal : it->internal_nodes)
             if (internal.id == node_id) node = &internal;
+    }
     if (!node) return false;
     SaveUndoState();
     for (const auto& [key, value] : values) node->parameters[key] = value;
@@ -507,7 +512,8 @@ NodeEditor::SubgraphSummary NodeEditor::GetSubgraphSummary(int node_id) const {
     if (!wrapper || !data || wrapper->type != NodeType::Subgraph) return summary;
     summary.found = true;
     summary.expanded = data->expanded;
-    summary.recipe = IsPreparationRecipeNode(node_id);
+    const auto role = wrapper->parameters.find(cyxwiz::kRecipeRoleParameter);
+    summary.recipe = role != wrapper->parameters.end() && role->second == cyxwiz::kPreparationRecipeRole;
     if (const auto it = wrapper->parameters.find(cyxwiz::kRecipeContractParameter);
         it != wrapper->parameters.end()) {
         summary.recipe_contract = it->second;
@@ -515,43 +521,10 @@ NodeEditor::SubgraphSummary NodeEditor::GetSubgraphSummary(int node_id) const {
     summary.inputs = wrapper->inputs.size();
     summary.outputs = wrapper->outputs.size();
 
-    // While expanded the steps live on the canvas and the stored copies are
-    // stale until it collapses.
-    std::vector<const MLNode*> members;
-    std::map<int, int> indegree;
-    for (const auto& internal : data->internal_nodes) {
-        const MLNode* live = data->expanded ? FindNodeById(internal.id) : &internal;
-        if (!live) continue;
-        members.push_back(live);
-        indegree[live->id] = 0;
-    }
-    std::map<int, std::vector<int>> next;
-    for (const auto& link : data->expanded ? links_ : data->internal_links) {
-        if (link.from_node == link.to_node || !indegree.count(link.from_node) || !indegree.count(link.to_node)) {
-            continue;
-        }
-        next[link.from_node].push_back(link.to_node);
-        ++indegree[link.to_node];
-    }
-    // Run order: the internal links sorted topologically, ties in stored order;
-    // a cycle (rejected at run time) keeps the rest in stored order.
-    std::vector<bool> placed(members.size(), false);
-    while (summary.steps.size() < members.size()) {
-        size_t pick = members.size();
-        for (size_t i = 0; i < members.size(); ++i) {
-            if (!placed[i] && indegree[members[i]->id] == 0) {
-                pick = i;
-                break;
-            }
-        }
-        if (pick == members.size()) {
-            pick = static_cast<size_t>(std::find(placed.begin(), placed.end(), false) - placed.begin());
-            indegree[members[pick]->id] = 0;
-        }
-        placed[pick] = true;
-        summary.steps.push_back({members[pick]->id, members[pick]->type, members[pick]->name});
-        for (const int to : next[members[pick]->id]) --indegree[to];
-    }
+    const auto order = cyxwiz::SubgraphIndex(nodes_, links_).Order(*data);
+    summary.steps.reserve(order.steps.size());
+    for (const auto* step : order.steps)
+        summary.steps.push_back({step->id, step->type, step->name});
     return summary;
 }
 

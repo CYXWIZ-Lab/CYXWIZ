@@ -1,10 +1,20 @@
 {
  "about": "Every oracle fixture and the script that writes it, with both hashes (scripts/checks/check_oracle_fixtures.py, TOFIX228 1.4). Baseline 2026-11-22: the hashes were recorded from the committed files.",
  "fixtures": {
+  "apply_mask_pytorch.json": {
+   "fixture_sha256": "c92dedd3ad3b612ae1dd15223fa1dfef67ea6fdec3d1ebe21936138fb11f1789",
+   "generator": "reference/generate_apply_mask_fixtures.py",
+   "generator_sha256": "a62826fd84865d61aed6bb0dea4a61135c2914a9f275d2d58d9b98f9f23ba322"
+  },
   "attention_padding_pytorch.json": {
    "fixture_sha256": "6921598eb4b53e4397ee1d7100aa0573191b219c1404f92615ea7eb7340fe581",
    "generator": "reference/generate_attention_padding_fixtures.py",
    "generator_sha256": "54cb15e456ab9976546c1e797b93a51f95beadda86c0f7e3584e5665abaa40ae"
+  },
+  "audio_activity_reference.json": {
+   "fixture_sha256": "eb974660bfb96417e6f0ef228af5aca30a0b99e14a3c8118e4ea5de1f5563b24",
+   "generator": "reference/generate_audio_activity_fixtures.py",
+   "generator_sha256": "2a9511d5c067cf81d10a85d7006faee3198cc6b21d9c6caddfbd49c7a3a96ab5"
   },
   "audio_augment_torchaudio.json": {
    "fixture_sha256": "26e680157bf33b78c9bcc21171f65727451b471d59320f6c6d562fb1be0423de",
@@ -26,15 +36,45 @@
    "generator": "reference/generate_audio_dsp_fixtures.py",
    "generator_sha256": "ce6006ec9181964a8e34b52f5f5f3c9d0a168f2cac8eb84a463b3eaf4631d777"
   },
+  "audio_kaldi_torchaudio.json": {
+   "fixture_sha256": "bc9a5e69945a83a03bb1452fc0b53386dbfc78a5630108cec7898a29ca687632",
+   "generator": "reference/generate_audio_kaldi_fixtures.py",
+   "generator_sha256": "c798144fb6c6a8f389fad5ca0597ca147de46c3f72c35818b7b487bf6a6e271f"
+  },
+  "audio_measures_librosa.json": {
+   "fixture_sha256": "8618a5f34504842db4d863f457ec3133fa56929abbf56ded44eca8cfa636e9fc",
+   "generator": "reference/generate_audio_measures_fixtures.py",
+   "generator_sha256": "422b837ab740ea0d95ce9785a501ae1040b9bab4dc9380dbdc067f5b3c916c43"
+  },
   "audio_nodes_torchaudio.json": {
    "fixture_sha256": "1747ab348ec5df9260901ae1b25e985222ded676c1b2f14e36e0d6decf0dc89c",
    "generator": "reference/generate_audio_node_fixtures.py",
    "generator_sha256": "396982cc3518d097363ebd9867b2780495f165deb4410821cbfb29fd34ced094"
   },
+  "audio_pitch_digits_librosa.json": {
+   "fixture_sha256": "62d90cf8a71496bccc1b7838f52d42d8ba46d502a800990085adcb7466724ddb",
+   "generator": "reference/generate_audio_pitch_digits_fixtures.py",
+   "generator_sha256": "726c735b7f59f5759fabab3c2cf357f078a2340c8999b221e547b0719e34a64e"
+  },
+  "audio_pitch_reference.json": {
+   "fixture_sha256": "09f07239ae5075af8575bdfaa76da4323fefc501f15d5318f1d495125ec98e00",
+   "generator": "reference/generate_audio_pitch_fixtures.py",
+   "generator_sha256": "cc77dd9ddf9bac918d287085a67e97ae15bed394d1dd8133051b1c8b736e1b28"
+  },
   "audio_resample_torchaudio.json": {
    "fixture_sha256": "2f63eb2af85de178a8e55183e08250eaca994ae24b65c77bfaf0aea7c886630f",
    "generator": "reference/generate_audio_dsp_fixtures.py",
    "generator_sha256": "ce6006ec9181964a8e34b52f5f5f3c9d0a168f2cac8eb84a463b3eaf4631d777"
+  },
+  "audio_room_torchaudio.json": {
+   "fixture_sha256": "e7585494a0a68aad0baf3cfd55222196ad22e40a9448763c49e739a68294e717",
+   "generator": "reference/generate_audio_room_fixtures.py",
+   "generator_sha256": "505f6ec3120ae555da69eb1a616c1089bf76b76ba30b7aedc6f0fd99eb5cd5ef"
+  },
+  "audio_synthesis_torchaudio.json": {
+   "fixture_sha256": "bca41c3517fb87b15cc0a482404a610507c8ecdded1ff35d174daa0dafd5c157",
+   "generator": "reference/generate_audio_synthesis_fixtures.py",
+   "generator_sha256": "66c3931b590e4c64f22666b2707662b833f71055d36503c4c7294a1d8a7efd7b"
   },
   "batchnorm1d_pytorch.json": {
    "fixture_sha256": "44068eb704bbab597e49ac0b31e8d7b72490bd45e86aafe1619586df3371f5f7",
@@ -57,9 +97,10 @@
    "generator_sha256": "34fb89631185383288815f267966740c0b379107fa00b53caf0ebc54041b3f5a"
   },
   "classic_ml_sklearn.json": {
-   "fixture_sha256": "ac6617c71b33117c0d8e7fcfdd176cab9d158951400f5fba32c3379991d99cbf",
+   "fixture_sha256": "a8cfec8082d113b5552636303f8683f45ff292af435decc9865fe9c8bdacb54a",
    "generator": "reference/generate_classic_ml_fixtures.py",
-   "generator_sha256": "27fdaec76893b5fc77c0d400663355b264cb43d506c88cb574ce80165e2cd317"
+   "generator_sha256": "000085969e68a777f4ee73a7795fe6463ac5037bd153348de51420e8fdb0fd1f",
+   "note": "the 20 classic model cases are kept as first generated; the boosted_numbers section was added with scikit-learn 1.8.0, numpy 2.5.5, scipy 1.18.1, where regenerating the old cases moves one probability of one logistic case by 1e-16 (not taken)"
   },
   "classification_metrics_sklearn_pytorch.json": {
    "fixture_sha256": "952fdb7348b14f820bd0aa8669ce49900f1184754b74df1ab6273944e6978ea0",
@@ -76,10 +117,21 @@
    "generator": "reference/generate_cnn_graph_fixtures.py",
    "generator_sha256": "2ff2e3cf6053f9dccff253b934956bf4ae42397dd54612b4f39b219940d19f43"
   },
+  "combine_predictions_pandas.json": {
+   "fixture_sha256": "9fdf3d90ef21afb7f72efb6d418a91c54af6e56dc1f0a30cfef0c533d9f3baf9",
+   "generator": "reference/generate_combine_predictions_fixtures.py",
+   "generator_sha256": "aad1cde5abcd9ac04aaaeb32d913609929e8c1b74c49e11296cf0506a52ae3f9",
+   "note": "pandas rank(pct=True), inside groups with groupby, and weighted means on 200 rows with ties, missing values and rows without a group; read by test_combine_predictions"
+  },
   "conv1d_graph_pytorch.json": {
    "fixture_sha256": "7d9b1a2ee5aa5c1fc73fae98954af7a60244a32054f3f0809d5f411b1e7cd79b",
    "generator": "reference/generate_conv1d_graph_fixtures.py",
    "generator_sha256": "b7a0faa6cd4c0a162c3315d642da115d40797ebb0098c300a673773ff4e9ef68"
+  },
+  "conv1d_paths_pytorch.json": {
+   "fixture_sha256": "abf60948e59a9a5327d7f6b6028ac365705f9794f6f7d73faaa7af4b1dcd1154",
+   "generator": "reference/generate_conv1d_paths_fixtures.py",
+   "generator_sha256": "26c3887794412bbca7bc490ffcf57341b7315f41fc0d7e31563c4d5da8e897c4"
   },
   "conv3d_pytorch.json": {
    "fixture_sha256": "7a5973a16bc476b1fdadd16721b61d633cf029427f68cefef8bcea63785c47ef",
@@ -91,11 +143,29 @@
    "generator": "reference/generate_cross_attention_graph_fixtures.py",
    "generator_sha256": "2e8fe0a49e7881f8ed73924c1cfa8bc5f98f218d8408dec311d1930a4da04d07"
   },
+  "cross_validation_cox_model.json": {
+   "fixture_sha256": "2b1ea5c63155ea9a846c030a7cab08b02cf4aa29aefd637d4eee759f6f7bad11",
+   "generator": "reference/generate_cross_validation_cox_model_fixtures.py",
+   "generator_sha256": "65db413b7ef853490a14bde06a55c328d62f9d84f02cac7b224d3e56e69e8308",
+   "note": "reads the rows and repeat 1's folds from cross_validation_time_to_event.json (re-run this generator when that fixture changes); lifelines CoxPHFitter per fold (penalizer 0 and 0.1, Efron) on float32-rounded features, held-out concordance_index plain and per variant; one fold with a column left out. test_cross_validation_cox_model: each fold's C-index within 1e-6, coefficients within 1e-6 + 1e-6 |reference|. all_rows: one fit on every row outside repeat 1's fold 5 (penalizer 0.1), that fold scored as the test rows; test_cross_validation_all_rows: the fit on all rows' coefficients within 1e-6 + 1e-6 |reference|, the test rows' C-index (plain and per variant) within 1e-6, counts exact. lifelines_k_fold is a sanity figure only (its own folds), not compared."
+  },
+  "cross_validation_model_steps.json": {
+   "fixture_sha256": "ba96e2b935fa8cb1ce48c1ce33ad14220786826f1f61a825a1838a63f3b5cb79",
+   "generator": "reference/generate_cross_validation_model_steps_fixtures.py",
+   "generator_sha256": "9e0d38024e4a5c052543a4596b81f4a94afe83b03c4fd1fc3932bb0e990b9acf",
+   "note": "each fold's score of six graphs that fit model steps on 300 rows with five given folds: lifelines, xgboost survival:cox, pandas, scikit-learn; helpers from generate_time_to_event_fixtures.py and generate_gradient_boosting_time_to_event_fixtures.py; read by test_cross_validation_model_steps"
+  },
   "cross_validation_pytorch.json": {
    "fixture_sha256": "41f5abc4fd2e8733006ec0e3b216215bbf633d6828c4ea260a7c696d7be4a917",
    "generator": "reference/generate_cross_validation_fixtures.py",
    "generator_sha256": "62001d0b468da4f48d4f43997809d7bdad6880c848a110a53a69e4bef40384e0",
    "live_skip": "needs the Palmer penguins CSV (not committed): py -3.12 generate_cross_validation_fixtures.py path/to/penguins.csv"
+  },
+  "cross_validation_time_to_event.json": {
+   "fixture_sha256": "bf89b5ebaaf37cc72e4c6965ad8af7ff3c06cfc48e30df3f3b1069dcfb8640e1",
+   "generator": "reference/generate_cross_validation_time_to_event_fixtures.py",
+   "generator_sha256": "8fc2ae0ae8aa5a8411ac8e6cf41a0c07e9b110d62ec772c98b4c63c380c06d5f",
+   "note": "also writes cross_validation_time_to_event_init.pth (the fixed starting weights, 'risk.weight' / 'risk.bias'). Held-out C-index: against the spread of 8 seeds (mean +- max(3 sd, 0.01); each stratum max(3 sd, 0.015)). The best epoch and the best validation C-index are not checked against the seeds: the best epoch is the first on a flat top of the validation curve and moves with the starting weights (epochs 2 .. 50 over the seeds in one fold), and the best validation C-index is a maximum over the epochs. They are checked against the run from the fixed starting weights ('exact'), which the Engine also starts from: the validation C-index after every epoch, the best epoch (or one tying the best) and the held-out C-index."
   },
   "data_parity_audio.json": {
    "fixture_sha256": "de8953f6b29b0fd8c8890aa55766c7c154a97b6f9528c5e2e525a06336949a3f",
@@ -159,6 +229,11 @@
    "generator": "reference/generate_dqn_step_fixture.py",
    "generator_sha256": "388636a25b617237aa2bd219c428d72c5b873c9c4b910738df0a00f274ed7703"
   },
+  "duration_average_pytorch.json": {
+   "fixture_sha256": "9f60f247751bd5e56b5e5fd0c7ebb02451eeed9e43210d4555820b9661ddf03a",
+   "generator": "reference/generate_duration_average_fixtures.py",
+   "generator_sha256": "10d58a667b1d8861ee3a55b2ef8d661f4e55974a11d9739eb0cd944e8e305db8"
+  },
   "fasttext_reference.json": {
    "fixture_sha256": "fd0ffde600139afd2f6b5b1582d55dc928b08a529d533e174e36b325db4b3233",
    "generator": "reference/generate_fasttext_fixtures.py",
@@ -168,6 +243,12 @@
    "fixture_sha256": "562ff506cf3931543938576234e86f177ea6478ee93ef4648ede02245df40023",
    "generator": "reference/generate_glove_fixtures.py",
    "generator_sha256": "4a410dfdb49bb2d9e5742378fc23d4b05ac7b3ffa57d354727557048822194c6"
+  },
+  "gradient_boosting_time_to_event.json": {
+   "fixture_sha256": "931fe486ed59d52d7ebb071698ed6bfd78a07c2054f44746f7fea0b173e4b75c",
+   "generator": "reference/generate_gradient_boosting_time_to_event_fixtures.py",
+   "generator_sha256": "15777d7748d352e3cb20257588f399afe39bab4e602e9d7b86f81111586dbf72",
+   "note": "per-row Breslow g and h by torch autograd (7 cases, with and without ties); xgboost survival:cox margins on a tie-free table of 300 rows (5 settings); helpers from generate_time_to_event_fixtures.py; read by test_gradient_boosting_time_to_event"
   },
   "gradient_clipping_pytorch.json": {
    "fixture_sha256": "61a5be5218cf2be1c0039a80ee20d5e86c4eb27d4dbd25368e36155ee81f601b",
@@ -298,6 +379,11 @@
    "generator": "reference/generate_optimizer_trajectory_fixtures.py",
    "generator_sha256": "a5c9558a0a7c637c3ffd716a433b633e04fd78eb9d52f0d0f4958ae64f6f3a30"
   },
+  "pair_verification_numpy.json": {
+   "fixture_sha256": "f403b3cc44fdc31c0234bfb06791551408c606a0a19aff6ddcbc8112b5ecf59c",
+   "generator": "reference/generate_pair_verification_fixtures.py",
+   "generator_sha256": "b309767cf26a707c8b19ebcadba6609f493740a0342410171e3e0ab1b195e9c6"
+  },
   "ppo_pytorch.json": {
    "fixture_sha256": "087bfeda6a2bd4d05d58cd5f9b5a6f72ee014b98851ca47e05be29ec13cf0d0b",
    "generator": "reference/generate_ppo_fixtures.py",
@@ -324,9 +410,9 @@
    "generator_sha256": "ce36c0ad5cc5b45a4860e21f36e6741eb925720cc4e5bb6f105167038e907159"
   },
   "regularization_node_pytorch.json": {
-   "fixture_sha256": "52b3990fb9d2fa41eb2e35a5f217af79c3b777d64973afdd92a11772530cf1dc",
+   "fixture_sha256": "94b02a867d6e273953ba6868604cb8b02e05986e90f9cac8d832a832f65f9cb8",
    "generator": "reference/generate_regularization_node_fixtures.py",
-   "generator_sha256": "b86ad756f3c8e8e7879aa4e84053f9d835c4990ef4d3afd183b125dedebfeaa3"
+   "generator_sha256": "e81e3921c16154c5cb8e8e97f218d766a9ca867929cbdb7e591b86fa7f73eab6"
   },
   "resnet18_imagenet.cyxgraph": {
    "fixture_sha256": "13ae686185378c6fbe235e2d44888ba67af0b4651a165d8a57493607e0358f85",
@@ -412,6 +498,11 @@
    "generator": "reference/generate_signal_fixtures.py",
    "generator_sha256": "cc295a1a94d710f1136920fe05b71efa65cfd9b62ef6d07906c07d09658dcdc0"
   },
+  "sound_losses_pytorch.json": {
+   "fixture_sha256": "c813030e03cde24ec0740006b05ca51c4c01e3023ba7270ed51ff4c0597dfbcd",
+   "generator": "reference/generate_sound_loss_fixtures.py",
+   "generator_sha256": "ab543c3b58b2be67bf59a1706e42573c86d0a69f2028229ab8aa42594324fc51"
+  },
   "sparse_linear_pytorch.json": {
    "fixture_sha256": "db97ed8d077c1250b63d23dbfe46fa6e6af3a7e15d8e0d9b83f65eae1ee16061",
    "generator": "reference/generate_sparse_linear_fixture.py",
@@ -421,6 +512,37 @@
    "fixture_sha256": "f4a8a0b5fc0b35c4fdad4378f0bdb761e4203a2788d9fb39ea2b6dea1af19e2f",
    "generator": "reference/generate_spatial_layer_fixtures.py",
    "generator_sha256": "e9896ab784b1c7c8f02acf7c8f6af8d3f0f1fe05b93894295ac4cbb9494f296f"
+  },
+  "speak_mel_pytorch.json": {
+   "fixture_sha256": "0427f396f10b57661d9174ff5554ef03b139c115cc89a0d702305aa58ac84a76",
+   "generator": "reference/generate_speak_mel_fixtures.py",
+   "generator_sha256": "3d670a736c0663102e24b20c1944707ff7566748a9f5928797d30cd201f1a001"
+  },
+  "speaker_graph_pytorch.json": {
+   "fixture_sha256": "e911617df66f2d6fd27aba6136d33d69339d7c1318a91d78809c229154cb2b7e",
+   "generator": "reference/generate_speaker_graph_fixtures.py",
+   "generator_sha256": "5b881d1bb0e52002d39677fd42367ac710b0471fd97e30d2f0dfe8acae6edceb"
+  },
+  "speaker_layers_pytorch.json": {
+   "fixture_sha256": "feee5d8f9addcff123af9c2b0ad0dd570949bddd129686342d4ec7d5ec06df3a",
+   "generator": "reference/generate_speaker_layer_fixtures.py",
+   "generator_sha256": "68676167a1f9a2e8c0faeb54b3b77a19b6d132095d8e133d55b8517de275947f"
+  },
+  "speech_conv_pytorch.json": {
+   "fixture_sha256": "b6363e9b8b75d05e15b97870aac257d9216d0220992c78239fe43450f16623e2",
+   "generator": "reference/generate_speech_conv_fixtures.py",
+   "generator_sha256": "977828668e9abae42bbb6bfa623ca0b1de7245c68f3b19e4042173cfe84f0d81"
+  },
+  "speech_durations_numpy.json": {
+   "fixture_sha256": "13b65813ef8c318eb5f7bbbcbcb6b200a00082944f82a0eb975aca6a217c8f67",
+   "generator": "reference/generate_speech_durations_fixtures.py",
+   "generator_sha256": "36a9f2ffb6ae12ecf687cb30f5a132d19034f8874b491b04663afaf167f93b9e",
+   "note": "NumPy only; test_paired_speech_source (durations counted in other frames, seconds or milliseconds)"
+  },
+  "speech_pitch_pytorch.json": {
+   "fixture_sha256": "8a97a361ed5fbfcaf7a2515a7d34fdd395f2c82725118fd9e8f6cfee4846e4bf",
+   "generator": "reference/generate_speech_pitch_fixtures.py",
+   "generator_sha256": "b7561c2906d727a02ca57fa5b6d68039b9612a186ba6136d01ac575bee904a0d"
   },
   "statistical_tests_scipy.json": {
    "fixture_sha256": "870f66d4b1082730e81b9c99d39470acd16ff00f4dcb122ddd4b174d7a99c682",
@@ -458,14 +580,24 @@
    "generator_sha256": "079aee832c7fb114f96a2ca42c8398821eff198a2322d694b639aaab8b672e0e"
   },
   "time_to_event_pytorch_lifelines.json": {
-   "fixture_sha256": "a465deaf50e2d2ac3790c78367b10f1356d8849851d282ddcb9a41686911f10d",
+   "fixture_sha256": "48602a21807346902674b44f4a3d64314788f57603a751df0b8a50e3d1207356",
    "generator": "reference/generate_time_to_event_fixtures.py",
-   "generator_sha256": "bed1372c44f70ea83d9aa74a0944c96659069a5a854b030af7756859059fc83b"
+   "generator_sha256": "2b7ebdc1b0a386bf1a77e34fa5f748d5f445f8c07f9d2a274680c07e6da24686"
+  },
+  "tiny_tts_pitch_pytorch.json": {
+   "fixture_sha256": "53240d9ee36124a992f1c4b4c5d8497cea45551202c64ae223116cd2fcd8c27e",
+   "generator": "reference/generate_tiny_tts_fixtures.py",
+   "generator_sha256": "b3a5819f87adc8d81cbcb3d0bae11222d2e10a094488aeae84f64f04e5d56853"
+  },
+  "tiny_tts_pytorch.json": {
+   "fixture_sha256": "40e247b0ba19583fd8804cd6fe63cacf544f6abbde453cd27db2ce7c04a10af1",
+   "generator": "reference/generate_tiny_tts_fixtures.py",
+   "generator_sha256": "b3a5819f87adc8d81cbcb3d0bae11222d2e10a094488aeae84f64f04e5d56853"
   },
   "train_trajectory_pytorch.json": {
-   "fixture_sha256": "baf382b3ed75d51b90f94bc0dc4af820f71dc88ac24690a81a6f87960222143c",
+   "fixture_sha256": "6b31c5834f4fb98aa078c0f73acbed3b7f9b94567d9c90f1fddef1f0999f9de7",
    "generator": "reference/generate_train_trajectory_fixtures.py",
-   "generator_sha256": "3073bc971f12055c6a32967a7411089e4e311485ed272ce700ed3485e20df579",
+   "generator_sha256": "f9130a6f5c00d0fb0531f4387da134495d3dbe899f79213f648f64bb89ce309d",
    "note": "made from the committed exports in train_trajectory/ (test_oracle_train --write-exports); the test checks a fresh export equals them and the fixture's export_sha256"
   },
   "training_core_pytorch.json": {

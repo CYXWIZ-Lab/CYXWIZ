@@ -2,11 +2,18 @@
 // words, the figure cards, the updates CSV. The run: CartPole-v1, PPO x 8 on
 // the CPU, with the figures of a real run's updates (policy loss, value loss,
 // KL and clip fraction of its update 121) on a shorter, rounder schedule.
+#include "../src/core/async_task_manager.h"
 #include "../src/core/rl_dashboard_presentation.h"
+#include "../src/gui/rl_check_card.h"
+#include "../src/plugin/registries/plugin_environment_registry.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -580,9 +587,57 @@ void CheckReturnParts() {
           "return parts: an environment that names only its endings shows only them, with no title about reward terms");
 }
 
+// A plugin that stops waits for a Check task that is making copies of its environment
+class SlowProvider final : public cyxwiz::plugin::IEnvironmentProvider {
+public:
+    std::vector<cyxwiz::plugin::PluginEnvironmentInfo> GetEnvironments() override {
+        cyxwiz::plugin::PluginEnvironmentInfo info;
+        info.id = "Slow-v0";
+        info.name = "Slow";
+        info.observation_size = info.action_size = 1;
+        info.action_low = {-1.0f};
+        info.action_high = {1.0f};
+        return {info};
+    }
+    cyxwiz::plugin::PluginEnvironmentCreateResult CreateEnvironments(const std::string&,
+                                                                     const std::map<std::string, std::string>&,
+                                                                     int) override {
+        inside = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        inside = false;
+        return {nullptr, "It makes none."};
+    }
+    std::atomic<bool> inside{false};
+};
+
+void CheckCardLetsGoOfItsPlugin() {
+    SlowProvider provider;
+    auto& registry = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+    registry.Register("com.example.slow", provider.GetEnvironments()[0], &provider, nullptr);
+    {
+        ::gui::RLCheckCard card;
+        card.StopIfUses([](const std::string&) { return true; });  // no check yet: nothing to wait for
+        cyxwiz::rl_rules::Page page;
+        page.title = "Slow";
+        page.target.key = "com.example.slow:Slow-v0";
+        card.Start(page);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!provider.inside && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Check(provider.inside, "check card: the check makes its copies");
+        card.StopIfUses([](const std::string& key) { return key.rfind("com.example.other:", 0) == 0; });
+        Check(provider.inside, "check card: another plugin's stop does not wait for the check");
+        card.StopIfUses([](const std::string& key) { return key.rfind("com.example.slow:", 0) == 0; });
+        Check(!provider.inside, "check card: its own plugin's stop waits until the check is out of the plugin");
+    }
+    cyxwiz::AsyncTaskManager::Instance().Shutdown();
+    registry.RemoveByPlugin("com.example.slow");
+}
+
 }  // namespace
 
 int main() {
+    CheckCardLetsGoOfItsPlugin();
     CheckReturnParts();
     CheckTraining();
     CheckEnds();

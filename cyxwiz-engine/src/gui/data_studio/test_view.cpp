@@ -3,12 +3,12 @@
 #include "explore_plots.h"
 
 #include "../../core/arrow_dataset.h"
+#include "../../core/arrow_number.h"
 #include "../../core/column_role_store.h"
 #include "../../core/compiled_node_presentation.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_catalog.h"
 #include "../../core/file_dialogs.h"
-#include "../../core/kept_tests.h"
 #include "../../core/project_manager.h"
 #include "../../core/test_results_export.h"
 #include "../icons.h"
@@ -17,6 +17,7 @@
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
 #include "../model_images.h"
+#include "../pair_scores_view.h"
 #include "../../core/test_predictions_metrics.h"
 
 #include <arrow/compute/api.h>
@@ -61,7 +62,7 @@ std::string ExportsFolder() {
 // The dataset row shown for test row i: 1-based, "" when not recorded.
 std::string DatasetRow(const TestingMetrics& m, size_t i, size_t samples) {
     if (m.row_ids.size() != samples || i >= samples) return {};
-    return std::to_string(m.row_ids[i] + 1);
+    return std::to_string(DatasetRowNumber(m.row_ids[i]));
 }
 
 std::string Fixed(double v, int decimals) {
@@ -75,18 +76,18 @@ std::shared_ptr<arrow::Table> RegisteredTable(const std::string& name) {
     return dataset ? dataset->GetArrowTable() : nullptr;
 }
 
-// A combo of `options` (by value); true when the pick changed.
-bool Pick(const char* id, std::string& value, const std::vector<std::string>& options, const char* none = nullptr,
+// Enumerate datasets or schema fields only while the picker is open.
+template <typename Options>
+bool Pick(const char* id, std::string& value, Options&& options, const char* none = nullptr,
           float width = 200.0f) {
     bool changed = false;
     ImGui::SetNextItemWidth((std::min)(width, ImGui::GetContentRegionAvail().x));
-    const std::string shown = value.empty() && none ? none : value;
-    if (ImGui::BeginCombo(id, shown.c_str())) {
+    if (ImGui::BeginCombo(id, value.empty() && none ? none : value.c_str())) {
         if (none && ImGui::Selectable(none, value.empty())) {
             changed = !value.empty();
             value.clear();
         }
-        for (const auto& option : options)
+        for (const auto& option : options())
             if (ImGui::Selectable(option.c_str(), option == value)) {
                 changed = changed || option != value;
                 value = option;
@@ -123,10 +124,7 @@ void TestView::SetResults(const TestingMetrics& results) {
         failure_ = results.status_message;
         spdlog::warn("Results > Test: the test failed: {}", results.status_message);
     } else {
-        if (has_results_) {
-            previous_ = results_;
-            has_previous_ = true;
-        }
+        if (has_results_) comparison_ = test_report::CompareRuns(results_, results);
         results_ = results;
         has_results_ = true;
         failure_.clear();
@@ -141,34 +139,36 @@ bool TestView::HasResults() const {
     return has_results_;
 }
 
-std::optional<double> TestView::LatestScore() const {
+std::optional<folds_view::SingleTest> TestView::LatestScore() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!has_results_ || results_.causal_lm_mode) return std::nullopt;
-    return results_.regression_mode ? static_cast<double>(results_.test_mae) : static_cast<double>(results_.test_accuracy);
+    if (!has_results_) return std::nullopt;
+    return folds_view::SingleTestOf(results_);
 }
 
-void TestView::LoadKept(const std::string& path) {
+void TestView::LoadKept(const KeptTest& test, const std::string& root) {
     source_ = Source::Kept;
     dirty_ = true;
-    std::string error;
-    const auto rows = ReadKeptTest(path, error);
-    TestingMetrics kept;
-    if (!rows || !MetricsFromPredictionsTable(*rows, kept, error)) {
-        kept_error_ = "Cannot open the kept test " + path + ": " + error;
-        kept_path_ = path;
-        kept_ = TestingMetrics{};
-        spdlog::warn("Results > Test: {}", kept_error_);
-        return;
-    }
-    std::string name = std::filesystem::path(path).stem().string();
-    if (const auto metadata = rows->schema()->metadata()) {
-        const int at = metadata->FindKey(kKeptTestNameKey);
-        if (at >= 0 && !metadata->value(at).empty()) name = metadata->value(at);
-    }
-    kept_ = std::move(kept);
-    kept_name_ = name;
-    kept_path_ = path;
-    kept_error_.clear();
+    kept_answer_ = nullptr;
+    kept_job_.Reset();  // Reselecting the same path also retries a failed read.
+    kept_name_ = test.name;
+    kept_root_ = root;
+    kept_path_ = test.path.string();
+    kept_display_path_ = test.path.lexically_relative(root).generic_string();
+    if (kept_display_path_.empty()) kept_display_path_ = kept_path_;
+    kept_job_.Ask("Opening kept test", kept_path_, [path = kept_path_](LambdaTask& task) {
+        TableAnswer a;
+        try {
+            const auto rows = ReadKeptTest(path, a.error);
+            if (task.ShouldStop()) {
+                a.error = "Cancelled.";
+            } else if (!rows || !MetricsFromPredictionsTable(*rows, a.metrics, a.error)) {
+                if (a.error.empty()) a.error = "The file has no readable test results.";
+            }
+        } catch (const std::exception& e) {
+            a.error = e.what();
+        }
+        return a;
+    });
 }
 
 void TestView::ShowComparison() {
@@ -194,7 +194,7 @@ bool TestView::ExportReport() {
 const TestingMetrics* TestView::Shown() const {
     switch (source_) {
         case Source::Latest: return has_results_ ? &results_ : nullptr;
-        case Source::Kept: return kept_error_.empty() && !kept_path_.empty() ? &kept_ : nullptr;
+        case Source::Kept: return kept_answer_ ? &kept_answer_->metrics : nullptr;
         case Source::Table: return table_answer_ ? &table_answer_->metrics : nullptr;
     }
     return nullptr;
@@ -206,15 +206,13 @@ void TestView::Rebuild() {
     ++shown_version_;
     curves_key_.clear();
     keep_message_.clear();  // it spoke of the results before these
+    by_value_.SetRows(nullptr);
+    row_errors_loaded_ = false;
     if (!m) {
         view_ = test_report::View{};
-        rows_ = nullptr;
-        by_value_.SetRows(nullptr);
         return;
     }
-    view_ = test_report::BuildView(*m, source_ == Source::Latest && has_previous_ ? &previous_ : nullptr);
-    rows_ = PredictionsTableFromMetrics(*m);
-    by_value_.SetRows(rows_);
+    view_ = test_report::BuildView(*m, nullptr);
     const int classes = static_cast<int>(m->per_class_metrics.size());
     if (positive_ >= classes) positive_ = -1;
 }
@@ -230,6 +228,17 @@ void TestView::Render() {
         ImGui::Dummy(ImVec2(0.0f, t.space_sm));
     }
     RenderSource();
+    if (source_ == Source::Kept) {
+        const auto* answer = kept_job_.Answer(kept_path_);
+        if (answer != kept_answer_) {
+            kept_answer_ = answer;
+            dirty_ = true;
+        }
+    } else if (!kept_path_.empty()) {
+        kept_answer_ = nullptr;
+        kept_job_.Reset();
+        kept_path_.clear();
+    }
     if (source_ == Source::Table) {
         const TableAnswer* answer = table_job_.Answer("table");
         if (answer != table_answer_) {
@@ -243,7 +252,12 @@ void TestView::Render() {
         if (source_ == Source::Latest && failure_.empty())
             ui::EmptyState(ICON_FA_GAUGE, "No test results yet",
                            "Train the graph, then Train > Test > Run Test (F8). Or show A table... of predictions.");
-        if (source_ == Source::Kept && !kept_error_.empty()) Wrapped(t.error, kept_error_);
+        if (source_ == Source::Kept) {
+            if (kept_job_.Running()) ImGui::TextColored(t.text_dim, ICON_FA_SPINNER " Opening kept test...");
+            else if (!kept_job_.Error().empty())
+                Wrapped(t.error, "Cannot open the kept test " + kept_path_ + ": " + kept_job_.Error());
+            else Wrapped(t.text_dim, "Opening cancelled. Select the kept test again to retry.");
+        }
         return;
     }
     RenderHeader(*m);
@@ -274,7 +288,15 @@ void TestView::Render() {
             section("Plots###plots", [&] { RenderRegressionPlots(*m); });
             section("Predictions###predictions", [&] { RenderRegressionRows(*m); });
         }
-        if (rows_) section("By column value###by_value", [&] { by_value_.Render(); });
+        if (!m->causal_lm_mode && (m->regression_mode ? !m->regression_truth.empty() : !m->ground_truth.empty())) {
+            section("By column value###by_value", [&] {
+                if (!row_errors_loaded_) {
+                    by_value_.SetRows(PredictionsTableFromMetrics(*m));
+                    row_errors_loaded_ = true;
+                }
+                by_value_.Render();
+            });
+        }
         if (!RowPredictionChoices(*m).empty())
             section("Export predictions###export_predictions", [&] { RenderExportPredictions(*m); });
         if (source_ == Source::Latest)
@@ -289,7 +311,11 @@ void TestView::Render() {
 // Showing: the latest test, a kept test (results/tests in the project), or a table.
 void TestView::RenderSource() {
     const ui::Tokens& t = ui::CurrentTokens();
-    const std::string root = ProjectManager::Instance().GetProjectRoot();
+    const std::string& root = ProjectManager::Instance().GetProjectRoot();
+    if (source_ == Source::Kept && root != kept_root_) {
+        source_ = Source::Latest;
+        dirty_ = true;
+    }
     Label("Showing");
     ImGui::SetNextItemWidth((std::min)(300.0f, ImGui::GetContentRegionAvail().x));
     const std::string current = source_ == Source::Kept    ? "Kept: " + kept_name_
@@ -300,24 +326,42 @@ void TestView::RenderSource() {
             source_ = Source::Latest;
             dirty_ = true;
         }
-        const auto kept = root.empty() ? std::vector<KeptTest>{} : ListKeptTests(KeptTestsFolder(root));
-        for (const auto& k : kept) {
-            const std::string label = "Kept: " + k.name + "##" + k.path.string();
-            if (ImGui::Selectable(label.c_str(), source_ == Source::Kept && kept_path_ == k.path.string())) LoadKept(k.path.string());
-        }
-        if (kept.empty() && !root.empty()) ImGui::TextColored(t.text_faint, "No kept tests yet (Keep as node keeps one)");
         if (ImGui::Selectable("A table...", source_ == Source::Table)) {
             source_ = Source::Table;
             dirty_ = true;
+        }
+        if (!root.empty()) {
+            // One scan per opening. Keep the source choices above the list
+            // so a late directory read cannot move them under the pointer.
+            if (ImGui::IsWindowAppearing()) kept_list_.Reset();
+            kept_list_.Ask("Listing kept tests", root, [root](LambdaTask&) {
+                KeptList list;
+                try {
+                    list.tests = ListKeptTests(KeptTestsFolder(root));
+                } catch (const std::exception& e) {
+                    list.error = e.what();
+                }
+                return list;
+            });
+            if (const auto* list = kept_list_.Answer(root)) {
+                for (const auto& k : list->tests) {
+                    const std::string label = "Kept: " + k.name + "##" + k.path.string();
+                    if (ImGui::Selectable(label.c_str(), source_ == Source::Kept && kept_path_ == k.path.string()))
+                        LoadKept(k, root);
+                }
+                if (list->tests.empty()) ImGui::TextColored(t.text_faint, "No kept tests yet (Keep as node keeps one)");
+            } else if (!kept_list_.Error().empty()) {
+                Wrapped(t.error, kept_list_.Error());
+            } else {
+                ImGui::TextColored(t.text_faint, "Looking for kept tests...");
+            }
         }
         ImGui::EndCombo();
     }
     if (source_ == Source::Kept && !kept_path_.empty()) {
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
-        std::error_code ec;
-        const std::string shown = root.empty() ? kept_path_ : std::filesystem::relative(kept_path_, root, ec).generic_string();
-        ImGui::TextColored(t.text_faint, "%s", (ec || shown.empty() ? kept_path_ : shown).c_str());
+        ImGui::TextColored(t.text_faint, "%s", kept_display_path_.c_str());
     }
     if (source_ == Source::Table) RenderTableChoices();
     ImGui::Dummy(ImVec2(0.0f, t.space_xs));
@@ -327,12 +371,13 @@ void TestView::RenderSource() {
 // and score columns (a first guess by name), read in the background.
 void TestView::RenderTableChoices() {
     const ui::Tokens& t = ui::CurrentTokens();
-    // The tables in memory (the catalog lists every kind of dataset).
-    std::vector<std::string> tables;
-    for (const auto& entry : DatasetCatalog::Instance().List())
-        if (DataRegistry::Instance().GetArrowDataset(entry.name)) tables.push_back(entry.name);
     ImGui::SameLine();
-    Pick("##table", table_name_, tables, "Pick a table", 240.0f);
+    Pick("##table", table_name_, [] {
+        std::vector<std::string> tables;
+        for (const auto& entry : DatasetCatalog::Instance().List())
+            if (DataRegistry::Instance().GetArrowDataset(entry.name)) tables.push_back(entry.name);
+        return tables;
+    }, "Pick a table", 240.0f);
     const auto table = table_name_.empty() ? nullptr : RegisteredTable(table_name_);
     auto& columns = table_selection_.Select(table_name_, table);
     const auto update_request = [&] {
@@ -346,18 +391,11 @@ void TestView::RenderTableChoices() {
     };
     if (!table) {
         update_request();
-        Wrapped(t.text_dim, tables.empty() ? "No table is loaded. Bring one in (a Data Input), or run a step that makes one."
-                                           : "Pick a table with a true column and a predicted column, and scores for the "
-                                             "curves: a model scored in a script, an imported CSV, a node's result.");
+        Wrapped(t.text_dim, "Pick a table with true and predicted columns. If the list is empty, load a Data Input "
+                            "or run a step that produces a table.");
         return;
     }
-    std::vector<std::string> names, numbers;
-    for (const auto& field : table->schema()->fields()) {
-        names.push_back(field->name());
-        if (field->type()->id() != arrow::Type::STRING && field->type()->id() != arrow::Type::LARGE_STRING &&
-            field->type()->id() != arrow::Type::BOOL)
-            numbers.push_back(field->name());
-    }
+    const auto names = [&] { return table->ColumnNames(); };
     ui::FlowRow row;
     static const char* const kKinds[] = {"Classes", "Numbers"};
     int kind = columns.numbers ? 1 : 0;
@@ -376,14 +414,20 @@ void TestView::RenderTableChoices() {
     if (!columns.numbers) {
         // Scores: none, one per class (score_<class>), or one column (two classes).
         std::vector<std::string> per_class;
-        for (const auto& name : names)
-            if (name.rfind("score_", 0) == 0) per_class.push_back(name);
+        const auto options = [&] {
+            std::vector<std::string> choices;
+            for (const auto& field : table->schema()->fields()) {
+                if (!IsArrowNumber(field->type()->id())) continue;
+                const auto& name = field->name();
+                if (name == columns.truth || name == columns.predicted) continue;
+                if (IsClassScoreColumn(name)) per_class.push_back(name);
+                choices.push_back(name);
+            }
+            if (per_class.size() >= 2) choices.insert(choices.begin(), "score_ (one per class)");
+            return choices;
+        };
         std::string scores = columns.scores.empty() ? std::string() : columns.scores.size() == 1 ? columns.scores[0]
                                                                                                     : "score_ (one per class)";
-        std::vector<std::string> options;
-        if (per_class.size() >= 2) options.push_back("score_ (one per class)");
-        for (const auto& name : numbers)
-            if (name != columns.truth && name != columns.predicted) options.push_back(name);
         row.Next(ImGui::CalcTextSize("Scores").x + 220.0f);
         Label("Scores");
         if (Pick("##scores", scores, options, "none (no curves)", 200.0f)) {
@@ -418,7 +462,7 @@ void TestView::RenderTableChoices() {
             std::vector<std::string> classes = {test_report::ClassName(m, 0), test_report::ClassName(m, 1)};
             std::string of = columns.positive.empty() ? classes[1] : columns.positive;
             Label("The score is the chance of");
-            if (Pick("##score_of", of, classes, nullptr, 160.0f)) columns.positive = of;
+            if (Pick("##score_of", of, [&]() -> const auto& { return classes; }, nullptr, 160.0f)) columns.positive = of;
         }
         if (a->left_out > 0)
             Wrapped(t.text_dim, FormatCompiledCount(a->left_out) + " rows without a true or predicted value (or score) are left out.");
@@ -433,7 +477,7 @@ void TestView::RenderHeader(const TestingMetrics& m) {
         ImGui::TextColored(TestToneColour(view_.headline_tone), "%s", view_.headline.c_str());
     }
     Wrapped(t.text_dim, view_.subtitle);
-    if (!view_.note.empty()) Wrapped(t.caution, view_.note);
+    if (!view_.note.empty()) Wrapped(TestToneColour(view_.note_tone), view_.note);
     ui::FlowRow chips;
     for (const auto& chip : view_.chips) {
         chips.Next(ui::ChipWidth(chip.text.c_str()));
@@ -444,6 +488,33 @@ void TestView::RenderHeader(const TestingMetrics& m) {
 
 void TestView::RenderOverview() {
     const ui::Tokens& t = ui::CurrentTokens();
+    // The model's own measure: its name, the value and what it is over.
+    if (!view_.measure_tiles.empty()) {
+        ui::FlowRow tiles;
+        for (const auto& tile : view_.measure_tiles) {
+            float w = 0.0f;
+            {
+                ui::FontScope heading(ui::Font::Heading);
+                w = ImGui::CalcTextSize(tile.value.c_str()).x;
+            }
+            w = (std::max)({w, ImGui::CalcTextSize(tile.name.c_str()).x, ImGui::CalcTextSize(tile.detail.c_str()).x}) +
+                t.space_lg;
+            tiles.Next(w);
+            ImGui::BeginGroup();
+            ImGui::TextColored(t.text_dim, "%s", tile.name.c_str());
+            {
+                ui::FontScope heading(ui::Font::Heading);
+                ImGui::TextUnformatted(tile.value.c_str());
+            }
+            ImGui::TextColored(t.text_dim, "%s", tile.detail.c_str());
+            ImGui::EndGroup();
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::Dummy(ImVec2(t.space_lg, 0.0f));
+        }
+        ImGui::NewLine();
+        ImGui::Dummy(ImVec2(0.0f, t.space_sm));
+    }
+    RenderPairScores();
     if (!view_.tiles.empty()) {
         ui::FlowRow tiles;
         for (const auto& tile : view_.tiles) {
@@ -481,6 +552,18 @@ void TestView::RenderOverview() {
         }
         ImGui::EndTable();
     }
+}
+
+// Pair Metrics over every pair: the scores of the two kinds of pairs, with
+// the threshold between them.
+void TestView::RenderPairScores() {
+    const PairScoresChart& chart = view_.pair_scores;
+    if (chart.Empty()) return;
+    const ui::Tokens& t = ui::CurrentTokens();
+    pair_scores_view::Key(chart);
+    pair_scores_view::Plot("##pair_scores", chart, 170.0f);
+    if (!chart.note.empty()) Wrapped(t.text_dim, chart.note);
+    ImGui::Dummy(ImVec2(0.0f, t.space_sm));
 }
 
 void TestView::RenderMatrix() {
@@ -1026,7 +1109,10 @@ void TestView::RenderPredictions(const TestingMetrics& m) {
 void TestView::RenderRegressionRows(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-    const size_t samples = width ? m.regression_truth.size() / width : 0;
+    const size_t samples = width && m.regression_truth.size() == m.regression_predictions.size() &&
+                                   m.regression_truth.size() % width == 0
+                               ? m.regression_truth.size() / width
+                               : 0;
     if (samples == 0) {
         Wrapped(t.text_dim, m.regression_note.empty() ? "No rows were kept for this run." : m.regression_note);
         return;
@@ -1077,34 +1163,51 @@ void TestView::RenderRegressionRows(const TestingMetrics& m) {
 void TestView::RenderRegressionPlots(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-    const size_t samples = width ? m.regression_truth.size() / width : 0;
+    const size_t samples = width && m.regression_truth.size() == m.regression_predictions.size() &&
+                                   m.regression_truth.size() % width == 0
+                               ? m.regression_truth.size() / width
+                               : 0;
     if (samples == 0) {
         Wrapped(t.text_dim, m.regression_note.empty() ? "No rows were kept for this run." : m.regression_note);
         return;
     }
     if (plotted_version_ != shown_version_) {
         plotted_version_ = shown_version_;
-        truth_.resize(samples);
-        predicted_.resize(samples);
-        residuals_.resize(samples);
+        truth_.clear();
+        predicted_.clear();
+        residuals_.clear();
+        truth_.reserve(samples);
+        predicted_.reserve(samples);
+        residuals_.reserve(samples);
+        plot_bias_ = 0.0;
         for (size_t i = 0; i < samples; ++i) {
-            truth_[i] = m.regression_truth[i * width];
-            predicted_[i] = m.regression_predictions[i * width];
-            residuals_[i] = predicted_[i] - truth_[i];
+            const double truth = m.regression_truth[i * width];
+            const double predicted = m.regression_predictions[i * width];
+            if (!std::isfinite(truth) || !std::isfinite(predicted)) continue;
+            truth_.push_back(truth);
+            predicted_.push_back(predicted);
+            residuals_.push_back(predicted - truth);
+            plot_bias_ += residuals_.back();
         }
-        const auto [lo, hi] = std::minmax_element(residuals_.begin(), residuals_.end());
-        bins_lo_ = *lo;
-        bins_hi_ = *hi;
-        bins_ = DataTransform::Histogram(residuals_, 24, bins_lo_, bins_hi_);
+        if (!residuals_.empty()) {
+            plot_bias_ /= static_cast<double>(residuals_.size());
+            const auto [lo, hi] = std::minmax_element(residuals_.begin(), residuals_.end());
+            bins_lo_ = *lo;
+            bins_hi_ = *hi;
+            bins_ = DataTransform::Histogram(residuals_, 24, bins_lo_, bins_hi_);
+        }
     }
+    if (residuals_.empty()) {
+        Wrapped(t.text_dim, "No measured and predicted pairs for the first target.");
+        return;
+    }
+    if (residuals_.size() != samples)
+        Wrapped(t.text_dim, std::to_string(samples - residuals_.size()) + " rows without a complete first target were omitted.");
     static const char* const kPlots[] = {"Predicted vs actual", "Residuals vs predicted", "Residual histogram"};
     ui::SegmentedControl("##regression_plot", kPlots, 3, &plot_);
     if (width > 1) Wrapped(t.text_dim, std::to_string(width) + " targets: the first is drawn.");
     const float w = ImGui::GetContentRegionAvail().x;
     const float h = std::clamp(ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing() * 3.0f, 140.0f, 420.0f);
-    double bias = 0.0;
-    for (const double r : residuals_) bias += r;
-    bias /= static_cast<double>(residuals_.size());
     switch (plot_) {
         case 1:
             explore_plot::Scatter(predicted_, residuals_, w, h, nullptr, 1, "predicted", "residual (predicted - actual)");
@@ -1112,7 +1215,7 @@ void TestView::RenderRegressionPlots(const TestingMetrics& m) {
             break;
         case 2:
             explore_plot::Bars(bins_, bins_lo_, bins_hi_, w, h * 0.8f);
-            Wrapped(t.text_dim, "Residuals (predicted - actual); their mean, the bias, is " + Fixed(bias, 4) + ".");
+            Wrapped(t.text_dim, "Residuals (predicted - actual); their mean, the bias, is " + Fixed(plot_bias_, 4) + ".");
             break;
         default:
             explore_plot::Scatter(truth_, predicted_, w, h, nullptr, 2, "actual", "predicted");
@@ -1123,8 +1226,9 @@ void TestView::RenderRegressionPlots(const TestingMetrics& m) {
 
 void TestView::RenderComparison() {
     const ui::Tokens& t = ui::CurrentTokens();
-    if (view_.comparison.empty()) {
-        Wrapped(t.text_dim, "One run so far. Run a second test to compare it with this one.");
+    if (comparison_.rows.empty()) {
+        Wrapped(t.text_dim, comparison_.note.empty() ? "One run so far. Run a second test to compare it with this one."
+                                                     : comparison_.note);
         return;
     }
     Wrapped(t.text_dim, "The run before beside the latest run. Change is latest minus before; for loss, MAE and RMSE a negative "
@@ -1135,7 +1239,7 @@ void TestView::RenderComparison() {
         ImGui::TableSetupColumn("Latest", 0, 1.0f);
         ImGui::TableSetupColumn("Change", 0, 1.0f);
         ImGui::TableHeadersRow();
-        for (const auto& row : view_.comparison) {
+        for (const auto& row : comparison_.rows) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(row.metric.c_str());
@@ -1148,7 +1252,7 @@ void TestView::RenderComparison() {
         }
         ImGui::EndTable();
     }
-    if (!view_.comparison_note.empty()) Wrapped(t.text_dim, view_.comparison_note);
+    if (!comparison_.note.empty()) Wrapped(t.text_dim, comparison_.note);
 }
 
 void TestView::RenderFooter(const TestingMetrics& m) {
@@ -1188,9 +1292,8 @@ void TestView::RenderFooter(const TestingMetrics& m) {
         ImGui::Spacing();
         if (ui::DangerButton("Clear")) {
             results_ = TestingMetrics();
-            previous_ = TestingMetrics();
+            comparison_ = {};
             has_results_ = false;
-            has_previous_ = false;
             failure_.clear();
             note_.clear();
             dirty_ = true;
@@ -1301,7 +1404,7 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
     const std::vector<std::string>* ids = nullptr;
     size_t missing_ids = 0;
     if (export_id_column_.empty()) {
-        for (size_t i = 0; i < m.row_ids.size() && i < kPreviewRows; ++i) row_numbers.push_back(std::to_string(m.row_ids[i] + 1));
+        for (size_t i = 0; i < m.row_ids.size() && i < kPreviewRows; ++i) row_numbers.push_back(std::to_string(DatasetRowNumber(m.row_ids[i])));
         ids = &row_numbers;
     } else if (const RowIds* read = export_ids_.Answer(key)) {
         ids = &read->ids;
@@ -1345,7 +1448,7 @@ void TestView::ExportPredictions(const TestingMetrics& m) {
     const std::string key = std::to_string(shown_version_) + "|" + export_id_column_;
     if (export_id_column_.empty()) {
         row_numbers.reserve(m.row_ids.size());
-        for (const int64_t row : m.row_ids) row_numbers.push_back(std::to_string(row + 1));
+        for (const int64_t row : m.row_ids) row_numbers.push_back(std::to_string(DatasetRowNumber(row)));
         ids = &row_numbers;
     } else if (const RowIds* read = export_ids_.Answer(key)) {
         ids = &read->ids;

@@ -1,6 +1,6 @@
 ---
 title: What runs on my hardware
-description: For each kind of operation and each device family, what computes it: ArrayFire or a CyxWiz provider.
+description: "For each kind of operation and each device family, what computes it: ArrayFire or a CyxWiz provider."
 type: reference
 area: training
 audience: user

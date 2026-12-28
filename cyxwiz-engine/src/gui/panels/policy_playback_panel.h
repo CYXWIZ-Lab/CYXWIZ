@@ -8,8 +8,11 @@
 #include "../../core/rl/policy_playback.h"
 #include "../../core/rl/policy_stress_test.h"
 
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +24,9 @@ public:
     // Plays `policy` from the Preferences defaults and shows the panel.
     // file_name: where it was loaded from (empty: this session's run).
     bool Play(std::shared_ptr<rl::TrainedPolicy> policy, std::string file_name, std::string& error);
+    // Plays one start of an evaluation again, beside `ghost` when it is not null
+    bool WatchStart(std::shared_ptr<rl::TrainedPolicy> policy, std::string file_name, std::shared_ptr<rl::TrainedPolicy> ghost,
+                    std::string ghost_file, rl::PolicyPlayback::EvaluatedStart start, std::string& error);
     // Stops the playback and a stress test that runs
     void Stop();
     // Stops whichever of them steps an environment `uses` owns (its plugin is stopping)
@@ -92,6 +98,9 @@ private:
     // The ghost played beside the policy (Show as a ghost), kept for later plays
     std::shared_ptr<rl::TrainedPolicy> ghost_policy_;
     std::string ghost_file_;
+    // The user's own ghost, set aside while a watched start shows the evaluation's
+    std::optional<std::pair<std::shared_ptr<rl::TrainedPolicy>, std::string>> own_ghost_;
+    void TakeBackOwnGhost();
     // From Preferences > Simulation, read when the tab is first drawn
     bool stress_defaults_read_ = false;
     int stress_kind_ = 0;

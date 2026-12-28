@@ -1,0 +1,12 @@
+{
+ "layer0": "Text embedding",
+ "layer1": "Speaker embedding",
+ "layer2": "Positions",
+ "layer3": "Text encoder 1",
+ "layer4": "Text encoder 2",
+ "layer5": "Duration head",
+ "layer6": "Length Regulator",
+ "layer7": "Frame encoder 1",
+ "layer8": "Frame encoder 2",
+ "layer9": "Mel head"
+}

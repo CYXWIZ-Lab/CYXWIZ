@@ -178,22 +178,30 @@ const cyxwiz::BackendPlacementEntry* FindPlacement(
 }
 
 // A step before the Data Split that learns from every row (K-Means here, behind
-// another step) is warned with CW-C-0206 (TOFIX178 S0-g5). Its own function:
-// main's frame is near the stack limit.
+// another step) is warned with CW-C-0206 (TOFIX178 S0-g5). A Decision Tree in
+// the same chain learns from the Train rows (TOFIX274 274.2a) and is not
+// warned. Its own function: main's frame is near the stack limit.
 void CheckEveryRowStepWarned(const gui::MLNode& source, const gui::MLNode& run_step,
                              const std::vector<gui::MLNode>& split_to_model) {
+    auto train_rows = Node(
+        69,
+        gui::NodeType::DecisionTreeClassifier,
+        "Tree",
+        {Pin(6901, gui::PinType::Dataset, "Data", true)},
+        {Pin(6902, gui::PinType::Dataset, "Predictions", false)});
     auto every_row = Node(
         68,
         gui::NodeType::KMeansCluster,
         "Group",
         {Pin(6801, gui::PinType::Dataset, "Data", true)},
         {Pin(6802, gui::PinType::Dataset, "Reduced", false)});
-    std::vector<gui::MLNode> nodes = {source, run_step, every_row};
+    std::vector<gui::MLNode> nodes = {source, run_step, train_rows, every_row};
     nodes.insert(nodes.end(), split_to_model.begin(), split_to_model.end());
     cyxwiz::GraphCompiler compiler;
     const auto config = compiler.Compile(nodes, {
         Link(1, 60, 6001, 66, 6601),
-        Link(2, 66, 6602, 68, 6801),
+        Link(2, 66, 6602, 69, 6901),
+        Link(9, 69, 6902, 68, 6801),
         Link(3, 68, 6802, 62, 6201),
         Link(4, 62, 6204, 63, 6301),
         Link(5, 63, 6302, 2, 201),
@@ -201,11 +209,16 @@ void CheckEveryRowStepWarned(const gui::MLNode& source, const gui::MLNode& run_s
         Link(7, 63, 6303, 14, 1402),
         Link(8, 14, 1403, 5, 501)}, true);
     bool warned = false;
-    for (const auto& issue : config.issues)
+    bool tree_warned = false;
+    for (const auto& issue : config.issues) {
         warned |= issue.level == cyxwiz::IssueLevel::Warning && issue.node_id == every_row.id &&
                   issue.error_code == std::string(cyxwiz::errors::Compiler::LearnsFromEveryRow) &&
                   issue.message.find("'Group' learns from every row before the Data Split") != std::string::npos;
+        tree_warned |= issue.node_id == train_rows.id &&
+                       issue.error_code == std::string(cyxwiz::errors::Compiler::LearnsFromEveryRow);
+    }
     Check(warned, "K-Means behind another step before the Data Split is warned (CW-C-0206)");
+    Check(!tree_warned, "a Decision Tree before the Data Split learns from the Train rows and is not warned");
 }
 
 // The Data Loader's Labels wired into a node of the model: the forward hands
@@ -2021,24 +2034,18 @@ int main() {
 
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid,
-          "typed metric-learning output node should be invalid");
-    Check(config.metric_learning_graph.detected,
-          "metric-learning contract should detect typed PairScoreOutput");
-    Check(config.metric_learning_graph.kind ==
-              cyxwiz::MetricLearningGraphKind::PairScoring,
-          "PairScoreOutput should infer pair-scoring contract kind");
+          "a Pair Score Output between the model and its loss should be invalid");
+    Check(!config.metric_learning_graph.detected,
+          "a Pair Score Output alone does not make a model a metric-learning one");
     Check(config.metric_learning_graph.pair_score_output_node_ids.size() == 1 &&
               config.metric_learning_graph.pair_score_output_node_ids[0] == 42,
           "metric-learning contract should record pair-score output node");
-    // Pair Score Output is an implemented side node on the encoder output of
-    // a Pair / Triplet Dataset Builder graph since 1f89033e (TOFIX140 A5);
-    // without that training graph it is refused with that requirement.
-    Check(HasMetricLearningBlocker(
-              config, "metric-learning outputs need a model trained by a Pair or Triplet Dataset Builder"),
-          "pair-score contract should report the missing metric-learning training graph");
+    // It reads a layer beside the model: with the loss after it, the loss has
+    // no numbers of the model to train on.
     Check(HasIssueText(config, cyxwiz::IssueLevel::Error,
-                       "train it with a Pair or Triplet Dataset Builder and its loss"),
-          "Pair Score Output without a metric-learning model should name the training requirement");
+                       "Pair Score Output 'Renamed Pair Scorer' gives the loss nothing to train on: link the loss from "
+                       "the layer before it, and keep this node beside it"),
+          "Pair Score Output before the loss should say what the loss needs");
 
     auto metric_side_output = Node(39,
                                    gui::NodeType::Output,

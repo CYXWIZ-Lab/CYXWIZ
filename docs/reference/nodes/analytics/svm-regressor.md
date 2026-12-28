@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -44,8 +44,8 @@ Fits epsilon-insensitive kernel support vector regression on the selected device
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Columns | Target column | `target_col` | Text | (empty) |   | The run | Numeric target column in the input table. Required. |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target. |
-| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added. |
+| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column; it must be a new one, so two model steps in a row need two names. |
 | Artifact | Save model path | `model_path` | Text | (empty) |   | The run | JSON path to save the fitted model; empty saves it in the project's artifacts. |
 | Model | Regularisation (C) | `C` | Number | `1.0` |   | The run | Penalty for errors beyond epsilon; smaller is smoother. |
 | Model | Epsilon | `epsilon` | Number | `0.1` |   | The run | Errors smaller than this cost nothing (the width of the tube) |

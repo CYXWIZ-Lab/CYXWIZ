@@ -835,6 +835,15 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
                          Action(f, "tools.embeddings", "Word Embeddings", "Opens the Text tab on Embeddings: word vectors learned from the column, nearest words and the word map."),
                          Action(f, "tools.sentiment", "Sentiment Analysis", "Opens the Text tab on Sentiment: VADER on every row, per group too."),
                          Tool(f, "tools.language_model", "Language Model Generation")}));
+        i.push_back(Action(
+            f, "tools.speak", "Speak",
+            "Opens the Speak window: a trained speech model says a typed text, to play or to save as a WAV file."));
+        i.push_back(Action(f, "tools.clean_recording", "Clean a Recording",
+                           "Opens the Clean a Recording window: a trained noise removal model takes the noise out of "
+                           "a recording, to play beside it or to save as a WAV file."));
+        i.push_back(Action(f, "tools.compare_voices", "Compare Voices",
+                           "Opens the Compare Voices window: a trained speaker model says whether two voices are the "
+                           "same person, and how sure that is."));
         i.push_back(Sub("tools.utilities", "Utilities", "Small helper tools.",
                         {Tool(f, "tools.calculator", "Calculator"),
                          Tool(f, "tools.unit_converter", "Unit Converter"),

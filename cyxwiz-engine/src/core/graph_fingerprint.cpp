@@ -28,8 +28,8 @@ void Mix(uint64_t& h, int v) {
 
 }  // namespace
 
-bool IsVisualizationNode(gui::NodeType type) {
-    return type == gui::NodeType::Plot || type == gui::NodeType::Dashboard;
+bool IsOutsideTheModel(gui::NodeType type) {
+    return type == gui::NodeType::Plot || type == gui::NodeType::Dashboard || type == gui::NodeType::MelToAudio;
 }
 
 namespace {
@@ -44,7 +44,7 @@ struct GraphView {
         std::set<int> left_out;
         sorted_nodes.reserve(nodes.size());
         for (const auto& n : nodes) {
-            if (IsVisualizationNode(n.type)) left_out.insert(n.id);
+            if (IsOutsideTheModel(n.type)) left_out.insert(n.id);
             else sorted_nodes.push_back(&n);
         }
         const auto by_id = [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; };
@@ -159,6 +159,18 @@ struct RunGraph {
 
 uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     return GraphView(nodes, links).Hash();
+}
+
+uint64_t EditorGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                         const std::vector<gui::SubgraphData>& subgraphs) {
+    uint64_t hash = ModelGraphHash(nodes, links);
+    for (const auto& subgraph : subgraphs) {
+        Mix(hash, subgraph.subgraph_node_id);
+        Mix(hash, subgraph.expanded ? 1 : 0);
+        hash ^= ModelGraphHash(subgraph.internal_nodes, subgraph.internal_links);
+        hash *= 0x100000001b3ULL;
+    }
+    return hash;
 }
 
 uint64_t NodeRunSettingsHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id) {

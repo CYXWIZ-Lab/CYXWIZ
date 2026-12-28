@@ -123,16 +123,6 @@ int RouteOrder(DeviceType type, bool cpu_card) {
     }
 }
 
-int PreferenceRank(DeviceType type) {
-    switch (type) {
-        case DeviceType::CUDA: return 0;
-        case DeviceType::OPENCL: return 1;
-        case DeviceType::CPU: return 2;
-        case DeviceType::ONEAPI: return 3;
-        default: return 4;
-    }
-}
-
 void AddDetail(std::vector<ComputeDetail>& details, const char* key,
                const std::string& value) {
     if (!value.empty()) details.emplace_back(key, value);
@@ -828,22 +818,17 @@ std::string CudaDeprecationSentence(const CardBuild& build) {
 
 void Recommend(CardBuild& build, const std::optional<ComputeFastestRoute>& fastest) {
     auto& card = build.card;
-    const bool opencl_verified = std::any_of(
+    const bool oneapi_verified = std::any_of(
         card.routes.begin(), card.routes.end(), [](const ComputeRouteView& r) {
-            return r.type == DeviceType::OPENCL &&
+            return !SuggestedForTraining(r.type) &&
                 r.status == ComputeRouteStatus::Verified;
         });
-    const bool has_oneapi = std::any_of(
-        card.routes.begin(), card.routes.end(),
-        [](const ComputeRouteView& r) { return r.type == DeviceType::ONEAPI; });
     ComputeRouteView* best = nullptr;
     double best_ms = 0.0;
     for (size_t i = 0; i < card.routes.size(); ++i) {
         auto& route = card.routes[i];
         if (route.status != ComputeRouteStatus::Verified) continue;
-        // On Intel GPUs OpenCL is preferred until ArrayFire exposes its SYCL
-        // queue and the oneAPI provider can share buffers.
-        if (route.type == DeviceType::ONEAPI && opencl_verified) continue;
+        if (!SuggestedForTraining(route.type)) continue;
         const auto& evidence = build.inputs[i].evidence;
         const double ms = evidence ? evidence->benchmark_median_iteration_ms : 0.0;
         if (!best) {
@@ -851,11 +836,7 @@ void Recommend(CardBuild& build, const std::optional<ComputeFastestRoute>& faste
             best_ms = ms;
             continue;
         }
-        const bool both_measured = ms > 0.0 && best_ms > 0.0;
-        if ((both_measured && ms < best_ms) ||
-            (!both_measured && ms > 0.0 && best_ms <= 0.0) ||
-            (!both_measured && (ms > 0.0) == (best_ms > 0.0) &&
-             PreferenceRank(route.type) < PreferenceRank(best->type))) {
+        if (BetterForTraining(route.type, ms, best->type, best_ms)) {
             best = &route;
             best_ms = ms;
         }
@@ -867,7 +848,10 @@ void Recommend(CardBuild& build, const std::optional<ComputeFastestRoute>& faste
             });
         card.recommendation_reason = any_unverified
             ? "Not verified yet. Verify the routes on this device before training on it."
+            : oneapi_verified
+            ? "Train on another device, or verify OpenCL on this one."
             : "No route on this device passed verification; training uses a verified route on another device.";
+        if (oneapi_verified) card.recommendation_reason += std::string(" ") + kOneApiLeftOut;
         card.recommendation_reason += CudaDeprecationSentence(build);
         return;
     }
@@ -876,9 +860,7 @@ void Recommend(CardBuild& build, const std::optional<ComputeFastestRoute>& faste
     std::string reason = best->route_label + " is the verified route for training on this device";
     if (best_ms > 0.0) reason += " (median " + FormatMs(best_ms) + ")";
     reason += ".";
-    if (best->type == DeviceType::OPENCL && has_oneapi && !build.cpu) {
-        reason += " OpenCL is preferred over oneAPI here until ArrayFire exposes its SYCL queue.";
-    }
+    if (oneapi_verified) reason += std::string(" ") + kOneApiLeftOut;
     std::vector<std::string> others;
     for (const auto& route : card.routes) {
         if (&route != best && route.status == ComputeRouteStatus::Verified) {

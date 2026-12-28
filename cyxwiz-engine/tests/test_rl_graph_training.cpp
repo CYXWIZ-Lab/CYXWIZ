@@ -24,6 +24,7 @@
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/formats/cyxmodel_format.h"
+#include "../src/core/path_text.h"
 #include "../src/core/training_trace_collector.h"
 #include "../src/core/training_activity.h"
 #include <cyxwiz/neural_provider.h>
@@ -134,7 +135,7 @@ std::vector<float> SampleObservations(size_t rows, size_t width) {
 }
 
 // Save, load, and the same actions; the optimizer states and updates come back
-void CheckSaveAndLoad(cyxwiz::rl::TrainedPolicy& trained, const std::string& file) {
+void CheckSaveAndLoad(cyxwiz::rl::TrainedPolicy& trained, const std::filesystem::path& file) {
     const auto path = std::filesystem::temp_directory_path() / file;
     std::string error;
     Check(cyxwiz::rl::SaveTrainedPolicy(trained, path, error), "the policy saves: " + error);
@@ -232,6 +233,10 @@ void CheckGhostSettings() {
           "the played ground, the ghost's own observation: " + error);
     const auto same = GhostSettings({{"ground", "rough"}}, {{"ground", "flat"}}, 17, size, error);
     Check(same && same->at("ground") == "rough", "the same observation: the played settings whole");
+    // Only the played policy names the setting: the ghost was trained with its default
+    const auto unnamed = GhostSettings({{"ground", "rough"}, {"look_ahead", "1"}}, {}, 17, size, error);
+    Check(unnamed && unnamed->at("ground") == "rough" && !unnamed->count("look_ahead"),
+          "what the ghost never named goes back to its default: " + error);
     Check(!GhostSettings({{"ground", "rough"}}, {{"ground", "flat"}}, 30, size, error) &&
               error == "The ghost observes 30 values; this environment gives 17.",
           "no mix fits: why: " + error);
@@ -245,6 +250,134 @@ void CheckGhostSettings() {
     Check(without && without->empty(), "a ghost without the Python observation plays without it: " + error);
     const auto with = GhostSettings({}, seen, 20, terms_size, error);
     Check(with && with->size() == 1, "and one with it plays with it: " + error);
+}
+
+// A trained CartPole policy evaluated on conditions: what is refused, the same
+// starts for every player, and a start played again in a smaller batch
+void CheckEvaluation(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
+    using namespace cyxwiz::rl;
+    EvaluationSpec spec;
+    spec.environment_key = policy->config.environment_key;
+    spec.environment_settings = policy->config.environment_settings;
+    spec.players = {{"a", EvaluationPlayer::Kind::Policy, policy}, {"random", EvaluationPlayer::Kind::RandomActions, nullptr},
+                    {"b", EvaluationPlayer::Kind::Policy, policy}};
+    spec.conditions = {{"Short", {{"max_episode_steps", "60"}}, 9000, EvaluationUse::SeenInTraining},
+                       {"As trained", {}, 9001, EvaluationUse::SeenInTraining}};
+    spec.episodes = 6;
+    const auto all = RunPolicyEvaluation(spec, {});
+    Check(all.state == EvaluationOutcome::State::Finished && all.results.size() == 3 && all.results[0].size() == 2,
+          "a policy is evaluated beside a baseline: " + all.message);
+    if (all.state != EvaluationOutcome::State::Finished) return;
+    const auto same = [](const EvaluatedEpisode& x, const EvaluatedEpisode& y) {
+        return x.total_return == y.total_return && x.steps == y.steps && x.terminated == y.terminated && x.ending == y.ending;
+    };
+    bool equal = true, limited = true;
+    for (size_t c = 0; c < 2; ++c)
+        for (size_t i = 0; i < 6; ++i) {
+            equal = equal && same(all.results[0][c].episodes[i], all.results[2][c].episodes[i]);
+            limited = limited && all.results[0][0].episodes[i].steps <= 60;
+        }
+    Check(equal && limited, "the same policy plays the same episodes, and the condition's own settings hold");
+    Check(all.results[0][1].MeanReturn() > all.results[1][1].MeanReturn(), "trained beats random actions");
+    spec.players = {spec.players[0]};
+    spec.episodes = 4;
+    const auto fewer = RunPolicyEvaluation(spec, {});
+    Check(fewer.state == EvaluationOutcome::State::Finished &&
+              same(fewer.results[0][1].episodes[3], all.results[0][1].episodes[3]),
+          "start 4 plays again in a batch of four");
+
+    // Watch plays start 4 again and again: each time the evaluation's episode
+    PolicyPlayback again;
+    auto settings = spec.environment_settings;
+    for (const auto& [key, value] : spec.conditions[0].settings) settings[key] = value;
+    again.SetEvaluatedStart({settings, settings, spec.conditions[0].seed, 3, 6});
+    again.SetGhost(policy, "ghost", "played");
+    std::string error;
+    Check(again.Start(policy, PlaybackSpeed::Fastest, true, error), "a start is played again: " + error);
+    for (int i = 0; i < 3000 && again.Get().returns.size() < 3 && again.Get().state == PolicyPlayback::State::Playing; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto seen = again.Get();
+    again.Stop();
+    const auto each_is_the_start = [&all](const std::vector<double>& returns) {
+        return returns.size() >= 2 && std::all_of(returns.begin(), returns.end(), [&all](double r) {
+                   return r == all.results[0][0].episodes[3].total_return;
+               });
+    };
+    Check(seen.returns.size() >= 3 && each_is_the_start(seen.returns),
+          "with the return the evaluation gave it, every time " + seen.message);
+    Check(each_is_the_start(seen.ghost_returns), "and the ghost with its own: " + seen.ghost_note);
+
+    // Two that end apart still begin each round together: the ghost's episodes stop at 20 steps
+    PolicyPlayback apart;
+    auto shorter = settings;
+    shorter["max_episode_steps"] = "20";
+    apart.SetEvaluatedStart({settings, shorter, spec.conditions[0].seed, 3, 6});
+    apart.SetGhost(policy, "ghost", "played");
+    Check(apart.Start(policy, PlaybackSpeed::Fastest, true, error), "two that end apart play: " + error);
+    for (int i = 0; i < 3000 && apart.Get().returns.size() < 3 && apart.Get().state == PolicyPlayback::State::Playing; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto rounds = apart.Get();
+    apart.Stop();
+    const size_t played = rounds.returns.size(), ghosts = rounds.ghost_returns.size();
+    Check(played >= 3 && (ghosts == played || ghosts == played + 1) && rounds.episode == rounds.ghost_episode,
+          "the one that ends first waits for the other: " + std::to_string(played) + " and " + std::to_string(ghosts));
+
+    // Training met every step up to its limit: only longer episodes can be held out
+    auto held_out = spec;
+    held_out.conditions[0].use = EvaluationUse::HeldOut;
+    Check(EvaluationProblem(held_out).find("cannot be held out") != std::string::npos,
+          "a shorter episode is not held out: " + EvaluationProblem(held_out));
+    held_out.conditions[0].settings["max_episode_steps"] = "1000";
+    Check(EvaluationProblem(held_out).empty(), "a longer one is: " + EvaluationProblem(held_out));
+
+    auto trained_on = held_out;
+    trained_on.conditions[0].seed = cyxwiz::RLSeed(policy->config);
+    Check(EvaluationProblem(trained_on).find("was trained with") != std::string::npos,
+          "the training's seed is refused: " + EvaluationProblem(trained_on));
+    trained_on.conditions[0].use = trained_on.conditions[1].use = EvaluationUse::Unmarked;
+    Check(EvaluationProblem(trained_on).empty(), "but not of a condition that claims nothing");
+    // A second policy, trained on episodes of up to 1000 steps
+    const auto other = [&policy, &error](size_t observations) {
+        auto made = std::make_shared<cyxwiz::rl::TrainedPolicy>();
+        made->config = policy->config;
+        made->config.observation_size = observations;
+        made->config.environment_settings["max_episode_steps"] = "1000";
+        made->policy = cyxwiz::rl::BuildRLPolicyNetwork(made->config, error);
+        Check(made->policy != nullptr, "a second policy: " + error);
+        return made;
+    };
+    auto two = spec;
+    two.players = {{"a", EvaluationPlayer::Kind::Policy, policy}, {"longer", EvaluationPlayer::Kind::Policy, other(4)}};
+    two.conditions = {{"Long", {{"max_episode_steps", "1000"}}, 9000, EvaluationUse::HeldOut}};
+    Check(EvaluationProblem(two) == "Long cannot be held out: longer was trained with the same settings.",
+          "held out is out of every policy's training: " + EvaluationProblem(two));
+    two.conditions[0].settings["max_episode_steps"] = "800";
+    Check(EvaluationProblem(two).find("Long cannot be held out: longer trained on") == 0,
+          "also inside what the second one met: " + EvaluationProblem(two));
+    two.conditions[0].settings["max_episode_steps"] = "1200";
+    Check(EvaluationProblem(two).empty(), "longer than both is held out: " + EvaluationProblem(two));
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment cart_pole;
+    Check(cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Find(spec.environment_key, cart_pole), "Cart Pole is there");
+    Check(OwnSettings(cart_pole.info, two, two.conditions[0]).empty() &&
+              OwnSettings(cart_pole.info, two, {"Own", {}, 1}) == std::vector<std::string>{"max_episode_steps"} &&
+              OwnSettings(cart_pole.info, spec, {"Own", {}, 1}).empty(),
+          "a setting the policies were trained with differently is each one's own where a condition leaves it");
+
+    // A ghost whose environment gives other observations than it was trained on does not play
+    PolicyPlayback unlike;
+    unlike.SetEvaluatedStart({settings, settings, spec.conditions[0].seed, 0, 1});
+    unlike.SetGhost(other(5), "ghost", "played");
+    Check(unlike.Start(policy, PlaybackSpeed::Fastest, true, error), "the played policy still plays: " + error);
+    for (int i = 0; i < 3000 && unlike.Get().returns.empty() && unlike.Get().state == PolicyPlayback::State::Playing; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto alone = unlike.Get();
+    unlike.Stop();
+    Check(!alone.ghost && !alone.returns.empty() && alone.ghost_note == "The ghost observes 5 values; this environment now gives 4.",
+          "and says why the ghost does not: " + alone.ghost_note);
+
+    auto elsewhere = spec;
+    elsewhere.environment_key = "cyxwiz.builtin:Gone";
+    Check(EvaluationProblem(elsewhere).find("not available") != std::string::npos, "an environment that is gone is refused");
 }
 
 void CheckCartPole() {
@@ -328,6 +461,7 @@ void CheckCartPole() {
     const auto trained = run.Trained();
     Check(trained != nullptr, "the finished run keeps its policy");
     if (!trained) return;
+    CheckEvaluation(trained);
     Check(!updates.empty() && trained->steps == updates.back().timesteps && trained->updates.size() == updates.size(),
           "the kept policy knows its steps and updates");
     Check(!updates.empty() && !trained->updates.empty() && !updates.back().compute_parts.empty() &&
@@ -625,6 +759,8 @@ void CheckSac(const rl_graph_test::Graph& ppo_graph) {
     Check(best == cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 99) && sampled != best,
           "its best actions are deterministic, its sampled ones are not");
     CheckSaveAndLoad(*trained, "cyxwiz_rl_sac_policy_test.cyxmodel");
+    // Letters no single code page has together
+    CheckSaveAndLoad(*trained, cyxwiz::PathFromText("cyxwiz_rl_\xD0\xBA\xD0\xBE\xD0\xBD\xD1\x8C_\xE9\xA6\xAC.cyxmodel"));
     {
         const auto path = std::filesystem::temp_directory_path() / "cyxwiz_rl_sac_networks_test.cyxmodel";
         Check(cyxwiz::rl::SaveTrainedPolicy(*trained, path, error), "the SAC policy saves: " + error);

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
+
+#include <memory>
 
 namespace cyxwiz {
 
@@ -57,6 +60,22 @@ public:
 
 private:
   std::vector<size_t> input_shape_;
+};
+
+// Flatten on a Conv1D's steps in a graph that branches (TOFIX251 251.20a):
+// [N,L,C] -> the same [N, C*L] rows. It reads the rows' lengths: the steps
+// after a row's own are written as 0 and get no gradient, so the rows never
+// depend on the padding. A module of its own, because a saved chain counts
+// its length readers and its Flatten is none.
+class SequenceStepsFlattenModule final : public Module, public WindowedSequenceLengthReader {
+public:
+  Tensor Forward(const Tensor &input) override;
+  Tensor Backward(const Tensor &gradient) override;
+  std::string GetName() const override { return "SequenceFlatten(batch first)"; }
+
+private:
+  std::vector<size_t> input_shape_;
+  std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
 } // namespace cyxwiz

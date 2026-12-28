@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -17,7 +17,7 @@ related:
 
 Decision Tree classifier.
 
-Learns decision rules from tabular features and appends a prediction column.
+Learns decision rules from tabular features. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the tree's nodes and depth. Train > Cross-validate scores a graph that trains nothing (rows -> Decision Tree -> Data Split): each fold fits the tree on its own training rows and is scored by the accuracy and macro F1 of the rows it holds out.
 
 | | |
 | --- | --- |
@@ -44,8 +44,8 @@ Learns decision rules from tabular features and appends a prediction column.
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Columns | Target column | `target_col` | Text | (empty) |   | The run | Target label column in the input table. Required. |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target. |
-| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added. |
+| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column; it must be a new one, so two model steps in a row need two names. |
 | Artifact | Save model path | `model_path` | Text | (empty) |   | The run | JSON path to save the fitted tree artifact; empty saves it in the project's artifacts. |
 |   | max_depth | `max_depth` | Integer | `10` | `1-2147483647` | The run | Maximum tree depth. |
 |   | min_samples_split | `min_samples_split` | Integer | `2` | `2-2147483647` | The run | Minimum samples required to split a node. |

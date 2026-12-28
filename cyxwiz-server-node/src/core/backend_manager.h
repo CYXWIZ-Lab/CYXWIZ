@@ -1,6 +1,7 @@
 // backend_manager.h - Singleton service container for server node
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <mutex>
@@ -9,14 +10,6 @@
 namespace cyxwiz::servernode::api {
     class APIKeyManager;
 }
-#ifdef CYXWIZ_IS_DAEMON
-namespace cyxwiz::servernode {
-    class JobExecutor;
-    class DeploymentManager;
-    class NodeClient;
-    class OpenAIAPIServer;
-}
-#endif
 
 namespace cyxwiz::servernode::core {
 
@@ -25,10 +18,11 @@ class StateManager;
 class ConfigManager;
 
 struct NodeConfig {
-    // Node identity
+    // Node identity. The central server gives the id; it is kept in
+    // node_registration.json, not in the settings file.
     std::string node_id;
-    std::string node_name = "CyxWiz Server Node";
-    std::string region = "us-west-2";
+    std::string node_name;  // empty: "CyxWiz-Node-" and the start of the id
+    std::string region;     // empty: listed as "unknown"
 
     // Network - Server addresses. `cyxwiz_server` is the one server address
     // (TOFIX168: https://HOST front door with TLS, http://HOST:PORT without,
@@ -46,16 +40,12 @@ struct NodeConfig {
     std::string AuthApiUrl() const;
     std::string ipc_address = "localhost:50054";
     std::string p2p_address = "0.0.0.0:50052";
-    std::string terminal_address = "0.0.0.0:50053";
     std::string node_service_address = "0.0.0.0:50055";
-    std::string deployment_address = "0.0.0.0:50056";
-    std::string inference_address = "0.0.0.0:50057";
-    int p2p_port = 50052;
-    int terminal_port = 50053;
-    int node_service_port = 50054;
-    int deployment_port = 50055;
+    // These answer anyone who reaches them, so by default only this machine.
+    std::string deployment_address = "127.0.0.1:50056";
+    std::string inference_address = "127.0.0.1:50057";
+    std::string http_api_address = "127.0.0.1";
     int http_api_port = 8082;
-    int inference_port = 50057;
     bool enable_tls = false;
     std::string cert_path;
     std::string key_path;
@@ -70,48 +60,15 @@ struct NodeConfig {
     // Training
     bool training_enabled = true;
     int max_concurrent_jobs = 2;
-    float gpu_allocation = 0.8f;
 
-    // Deployment
+    // Deployment: off opens none of the model services (deployment, inference,
+    // HTTP API)
     bool deployment_enabled = true;
     std::string models_directory = "./models";
-    int max_loaded_models = 3;
-
-    // API
-    bool api_require_auth = true;
-    int api_default_rate_limit = 100;
-
-    // Pricing - what this node charges for compute
-    enum class BillingModel {
-        Hourly = 0,        // Charged per hour of compute time
-        PerEpoch = 1,      // Charged per training epoch
-        PerJob = 2,        // Fixed price per job
-        PerInference = 3   // Charged per inference request
-    };
-    BillingModel billing_model = BillingModel::Hourly;
-
-    // Base prices
-    double price_per_hour = 0.10;           // Default: 0.10 per hour
-    double price_per_epoch = 0.01;          // Default: 0.01 per epoch
-    double price_per_job_base = 1.0;        // Default: 1.0 flat rate
-    double price_per_inference = 0.0001;    // Default: 0.0001 per inference
-
-    // Minimum charges
-    double minimum_charge = 0.01;           // Minimum 0.01 per job
-    int minimum_duration_minutes = 1;       // Minimum 1 minute billing
-
-    // Volume discounts (as percentages, e.g., 0.05 = 5% off)
-    double discount_1h_plus = 0.0;          // Discount for jobs > 1 hour
-    double discount_24h_plus = 0.10;        // 10% off for jobs > 24 hours
-    double discount_bulk = 0.15;            // 15% off for repeat customers
-
-    // Free tier
-    bool free_tier_enabled = false;
-    int free_tier_minutes = 5;              // 5 minutes free for new users
 
     // Logging
     std::string log_level = "info";
-    std::string log_file = "./logs/server-node.log";
+    std::string log_file;  // empty: server-node.log in the node's own folder (core/node_log.h)
 };
 
 class BackendManager {
@@ -134,18 +91,12 @@ public:
     StateManager* GetStateManager();
     ConfigManager* GetConfigManager();
     api::APIKeyManager* GetAPIKeyManager();
-#ifdef CYXWIZ_IS_DAEMON
-    JobExecutor* GetJobExecutor();
-    DeploymentManager* GetDeploymentManager();
-    NodeClient* GetNodeClient();
-    OpenAIAPIServer* GetAPIServer();
-#endif
 
     // Configuration
     const NodeConfig& GetConfig() const { return config_; }
-    // Keeps the config and saves it to the file it was loaded from
-    // (ConfigManager::FindConfigFile). False when the file was not written.
-    bool UpdateConfig(const NodeConfig& config);
+    // Applies `change` to the settings and to their file. False when the file
+    // could not be read or written: the change then holds for this run only.
+    bool UpdateConfig(const std::function<void(NodeConfig&)>& change);
 
 private:
     BackendManager() = default;
@@ -159,12 +110,6 @@ private:
     std::shared_ptr<StateManager> state_manager_;
     std::shared_ptr<ConfigManager> config_manager_;
     std::shared_ptr<api::APIKeyManager> api_key_manager_;
-#ifdef CYXWIZ_IS_DAEMON
-    std::shared_ptr<JobExecutor> job_executor_;
-    std::shared_ptr<DeploymentManager> deployment_manager_;
-    std::shared_ptr<NodeClient> node_client_;
-    std::unique_ptr<OpenAIAPIServer> api_server_;
-#endif
 
     mutable std::mutex mutex_;
 };

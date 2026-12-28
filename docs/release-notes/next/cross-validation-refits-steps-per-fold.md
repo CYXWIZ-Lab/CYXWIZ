@@ -1,0 +1,5 @@
+kind: fixed
+area: evaluation
+page: user-guide/evaluation/cross-validation-and-learning-curves.md
+
+**Cross-validation fits the data steps again in each fold, and every fold trains and scores on all its rows.** On a graph with data steps before its Data Split (Missing Value, scalers, encoders, a Cox Model, ...), each fold now runs them again from the Data Input's rows, and the steps that learn from the data learn from that fold's training rows only. Before, they learned once from the graph's own training rows and every fold reused that, so the rows a fold scored had shaped its data and the scores could look better than the model was. Each fold also trained only on its rows that the graph's own split had put in training, and was scored only on those; now it trains on all of its training rows and is scored on all of the rows it holds out, as the fold table's counts say. These runs keep no files: the project's prepared data, models and exports stay as they are. A Data Split with a separate Validation input is refused with the reason; a separate Test input stays out of every fold. Learning curves get the same fixes.

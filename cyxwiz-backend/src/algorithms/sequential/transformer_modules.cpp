@@ -57,8 +57,7 @@ TransformerEncoderModule::TransformerEncoderModule(size_t d_model, size_t num_he
 }
 
 Tensor TransformerEncoderModule::Forward(const Tensor& input) {
-    layer_->SetSequenceLengths(std::move(lengths_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 

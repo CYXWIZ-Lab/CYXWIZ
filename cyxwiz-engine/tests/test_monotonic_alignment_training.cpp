@@ -311,20 +311,19 @@ Alignment AlignTrainRows(cyxwiz::IExecutableModel& model, const cyxwiz::Training
             for (size_t b = 0; same && b < n; ++b)
                 same = lengths[b] == static_cast<int32_t>(batcher.Rows()[first_row + b].ids.size());
         }
-        out.targets_read = out.targets_read && same;
-
-        if (first_row == 0) {
-            // The debugger evaluates the primary loss on a borrowed sample.
-            auto sample_config = config;
-            sample_config.losses = {config.losses[duration]};
+        if (same && first_row == 0) {
+            auto debug = config;
+            debug.losses = {config.losses.at(duration)};
             cyxwiz::Tensor storage;
-            auto sample = cyxwiz::TrainingPassBatches::SampleStep(*step.batch, sample_config, storage);
-            Check(!sample.targets, when + ": sample waits for model-produced durations");
-            cyxwiz::TrainingPassBatches::ResolveSampleTarget(model, sample_config, sample, storage);
-            Check(sample.targets == &storage && made.targets && sample.target_lengths &&
-                      sample.target_lengths->MaxLength() == width && Floats(storage) == Floats(*made.targets),
-                  when + ": debugger keeps the same converted duration targets as training");
+            auto sample = cyxwiz::TrainingPassBatches::SampleStep(*step.batch, debug, storage);
+            Check(!sample.targets, "a debug sample defers its model-generated target");
+            cyxwiz::TrainingPassBatches::ResolveSampleTarget(model, debug, sample, storage);
+            Check(sample.targets == &storage && sample.target_lengths &&
+                      Ints(sample.target_lengths->Lengths()) == Ints(made.target_lengths->Lengths()) &&
+                      Floats(storage) == Floats(*made.targets),
+                  "debug and training read identical transformed durations and lengths");
         }
+        out.targets_read = out.targets_read && same;
 
         for (size_t b = 0; b < n; ++b) {
             const Row& row = batcher.Rows()[first_row + b];

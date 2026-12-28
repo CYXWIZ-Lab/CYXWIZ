@@ -61,8 +61,8 @@ Status Test(bool pass) { return pass ? Status::Match : Status::Block; }
 struct Evidence {
     CheckpointManifestV2 manifest;
     TrainingResumeRuntime runtime;
-    std::map<int, bool> frozen;
-    std::map<std::string, std::string> providers;
+    std::map<int, bool> frozen{};
+    std::map<std::string, std::string> providers{};
 };
 
 std::optional<Evidence> ReadEvidence(const TrainingRunRecord& run, const std::filesystem::path& root) {
@@ -218,7 +218,10 @@ std::vector<Observation> Outputs(const LayerCapture& capture) {
 bool Read(const Tensor& t, std::vector<double>& values) {
     const auto* data = t.ReadData();
     if (!data || !t.NumElements()) return false;
-    auto copy = [&](auto* p) { values.assign(p, p + t.NumElements()); };
+    auto copy = [&](auto* p) {
+        values.resize(t.NumElements());
+        std::transform(p, p + t.NumElements(), values.begin(), [](auto v) { return static_cast<double>(v); });
+    };
     switch (t.GetDataType()) {
         case DataType::Float32: copy(static_cast<const float*>(data)); break;
         case DataType::Float64: copy(static_cast<const double*>(data)); break;

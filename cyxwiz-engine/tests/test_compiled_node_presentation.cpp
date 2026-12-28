@@ -212,7 +212,7 @@ void CheckPaddedTargetLossCard() {
         made.fields = {text};
         cyxwiz::CompiledLoss compiled;
         compiled.node_id = 4;
-        compiled.target_made_by = {7, 70};
+        compiled.target_made_by = {7, 70, "durations"};
         made.losses = {compiled};
         cyxwiz::CompiledNodeInputs made_inputs = inputs;
         made_inputs.config = &made;
@@ -221,6 +221,26 @@ void CheckPaddedTargetLossCard() {
               "a made target's loss averages over real tokens: " + detail(made_card, "Reduction"));
         Check(detail(made_card, "Target") == "Durations of 'Aligner', found while training, as log(1 + target)",
               "it compares with the aligner's Durations: " + detail(made_card, "Target"));
+
+        // The recordings' pitch per character, a Duration Average's.
+        gui::MLNode average = aligner;
+        average.name = "Average";
+        average.type = gui::NodeType::DurationAverage;
+        gui::MLNode pitch_loss = duration_loss;
+        pitch_loss.parameters = {{"reduction", "mean"}};
+        made.losses.front().target_made_by.part = "pitch";
+        const auto pitch_card = cyxwiz::BuildCompiledNodeCard({speech, pitch_loss, average}, {}, 4, made_inputs);
+        Check(detail(pitch_card, "Target").rfind("Pitch per character of 'Average'", 0) == 0,
+              "the pitch loss compares with the average: " + detail(pitch_card, "Target"));
+    }
+
+    {
+        gui::MLNode sound;
+        sound.id = 8;
+        sound.name = "Sound";
+        sound.type = gui::NodeType::MelToAudio;
+        const auto sound_card = cyxwiz::BuildCompiledNodeCard({speech, loss, sound}, {}, 8, inputs);
+        Check(sound_card.role == "Speak only", "a Mel to Audio node says where it runs: " + sound_card.role);
     }
 
     config.fields.clear();

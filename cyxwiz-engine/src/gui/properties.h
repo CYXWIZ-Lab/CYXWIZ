@@ -158,6 +158,7 @@ private:
     // at most once a second.
     std::vector<properties_truth::DatasetTruthFact> dataset_facts_;
     uint64_t facts_serial_ = 0;
+    uint64_t voice_activity_serial_ = 0;  // cyxwiz::KnownVoiceActivitySerial() when last looked
     std::chrono::steady_clock::time_point facts_time_{};
     std::vector<properties_truth::BackendPlacementTruthFact> backend_placement_facts_;
 

@@ -2,6 +2,7 @@
 #include "image_loader.h"
 
 #include "../../core/async_task_manager.h"
+#include "../../core/data_input_parameters.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_audit.h"
 #include "../../core/image_index_service.h"
@@ -185,9 +186,7 @@ CompletedLoadDescription ImageLoader::DescribeCompletedLoad(
     const AsyncLoadState& state) const {
     CompletedLoadDescription d;
     d.memory_is_estimate = true;
-    d.node_description_suffix =
-        std::to_string(state.rows) + " images, " +
-        std::to_string(state.num_classes) + " classes";
+    d.node_description_suffix = cyxwiz::ImageLoadSummary(state.rows, static_cast<int64_t>(state.num_classes));
 
     fs::path p(state.source_path);
     d.default_status_message = std::string("Loaded images from ") +

@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -44,8 +44,8 @@ Classifies each row by the votes of its nearest training rows, computed on the s
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Columns | Target column | `target_col` | Text | (empty) |   | The run | Target label column in the input table. Required. |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target. |
-| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added. |
+| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column; it must be a new one, so two model steps in a row need two names. |
 | Output | Probability columns | `probability_columns` | On / off | `false` |   | The run | Also append one probability column per class, named &lt;prediction column>_p_&lt;class> (for ROC and precision-recall) |
 | Artifact | Save model path | `model_path` | Text | (empty) |   | The run | JSON path to save the fitted model; empty saves it in the project's artifacts. |
 | Model | Neighbours | `n_neighbors` | Integer | `5` |   | The run | Training rows that vote for each prediction. |

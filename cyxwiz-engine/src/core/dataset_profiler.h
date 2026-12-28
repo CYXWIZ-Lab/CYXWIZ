@@ -110,4 +110,14 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
 // engine: the same queries, nothing saved. Blocks; call it off the UI thread.
 DatasetProfile ProfileArrow(const std::shared_ptr<arrow::Table>& table, const ProfileOptions& options = {});
 
+// Hands a profile of the loaded dataset `dataset` to the Normalize column
+// check (KeepProfiledColumns, normalize_from_training.h), so Compile and a
+// new Normalize read its numbers instead of a sample of the rows. `table` is
+// what held the dataset's rows when the profile started
+// (GraphTableIdentity); nothing is kept when another table holds them now. A
+// column with texts marked missing is left to the rows: the profile counts
+// those texts as missing.
+void KeepProfileForColumnCheck(const std::string& dataset, const std::weak_ptr<const void>& table,
+                               const DatasetProfile& profile);
+
 }  // namespace cyxwiz

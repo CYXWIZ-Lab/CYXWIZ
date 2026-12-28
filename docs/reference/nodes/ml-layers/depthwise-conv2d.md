@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -45,7 +45,7 @@ torch.nn.Conv2d(C, C x M, kernel_size, stride, padding, groups=C): output channe
 | Convolution | Kernel Size | `kernel_size` | Integer | `3` | `1-1048576` | The run | Square kernel size. Required. |
 | Convolution | Stride | `stride` | Integer | `1` | `1-1048576` | The run | Convolution stride. Required. |
 | Convolution | Padding | `padding` | Choice | `same` | `same`, `valid` | The run | same: (kernel_size - 1) / 2 zeros each side (odd kernels); valid: none. Required. |
-| Convolution | Depth Multiplier | `depth_multiplier` | Integer | `1` | `1-1048576` | The run | Output channels per input channel (M) Required. |
+| Convolution | Depth Multiplier | `depth_multiplier` | Integer | `1` | `1-1048576` | The run | Output channels per input channel (M). Required. |
 | Convolution | Bias | `use_bias` | On / off | `true` |   | The run | Adds a learned value per output channel. Turn it off when a BatchNorm follows (the BatchNorm's shift does the same job), as torchvision's ResNet and MobileNet do. |
 | Fine-tuning | Frozen | `frozen` | On / off | `false` |   | The run | Keeps this layer's weights as they are while the rest of the model trains: no gradient step, no weight decay, no optimizer memory. Use it on layers that start from a weights file (fine-tuning), then turn it off to train them too. |
 

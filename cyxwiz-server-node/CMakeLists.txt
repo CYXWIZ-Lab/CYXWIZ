@@ -50,12 +50,10 @@ include(${CMAKE_SOURCE_DIR}/cmake/CyxWizTrainingCore.cmake)
 # ========== Shared Core Sources (Used by both daemon and client) ==========
 set(SHARED_CORE_SOURCES
     src/core/backend_manager.cpp
-    src/core/allocation_device_type.cpp
     src/core/state_manager.cpp
     src/core/config_manager.cpp
     src/core/metrics_collector.cpp
     src/core/metrics_storage.cpp
-    src/core/device_pool.cpp
     src/api/api_key_manager.cpp
     src/auth/token_refresh.cpp
 )
@@ -84,10 +82,11 @@ set(IPC_CLIENT_SOURCES
 set(DAEMON_SOURCES
     src/daemon_main.cpp
     src/core/secret_file.cpp
+    src/core/node_log.cpp
     src/deployment_handler.cpp
     src/deployment_manager.cpp
     src/model_loader.cpp
-    src/terminal_handler.cpp
+    src/core/lent_devices.cpp
     src/node_client.cpp
     src/node_service.cpp
     src/job_execution_service.cpp
@@ -251,7 +250,6 @@ if(CYXWIZ_BUILD_DAEMON)
     endif()
 
     # Mark as daemon build (for conditional includes in shared code)
-    target_compile_definitions(cyxwiz-server-daemon PRIVATE CYXWIZ_IS_DAEMON)
 
     target_compile_features(cyxwiz-server-daemon PRIVATE cxx_std_20)
 
@@ -403,13 +401,6 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
     message(STATUS "Building cyxwiz-server-gui (GUI/TUI client)")
 endif()
 
-# ========================================
-# Legacy: Single executable (for backward compatibility)
-# Can be removed once dual-process is fully adopted
-# ========================================
-# Keeping the old main.cpp target commented out for reference
-# add_executable(cyxwiz-server-node src/main.cpp ...)
-
 # ========== Tests ==========
 if(CYXWIZ_BUILD_TESTS)
     find_package(Catch2 CONFIG REQUIRED)
@@ -419,12 +410,14 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_job_execution_service
         tests/test_job_execution_service.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/network/dataset_file_server.cpp
+        src/core/lent_devices.cpp
         src/job_execution_service.cpp
         src/job_executor.cpp
         src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
         src/node_client.cpp
         src/node_doctor.cpp
+        src/node_service.cpp
         src/auth/p2p_jwt_validator.cpp
         ${SHARED_CORE_SOURCES}
     )
@@ -474,6 +467,7 @@ if(CYXWIZ_BUILD_TESTS)
     # A node's part in a training group (TOFIX166): a scripted coordinator in-process
     add_executable(test_group_worker
         tests/test_group_worker.cpp
+        src/core/lent_devices.cpp
         src/group_worker.cpp
         src/cloud_dataset_fetcher.cpp
     )
@@ -504,6 +498,7 @@ if(CYXWIZ_BUILD_TESTS)
     # A group worker without the rest of the daemon, for a whole group on one machine
     add_executable(group_worker_tool
         tests/group_worker_tool.cpp
+        src/core/lent_devices.cpp
         src/group_worker.cpp
         src/cloud_dataset_fetcher.cpp
         src/core/secret_file.cpp
@@ -566,18 +561,11 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_sign_in_presentation PRIVATE cxx_std_17)
     add_test(NAME test_sign_in_presentation COMMAND test_sign_in_presentation)
 
-    # The runtime behind a lent GPU (TOFIX139 P8): pure mapping
-    add_executable(test_allocation_device_type
-        tests/test_allocation_device_type.cpp
-        src/core/allocation_device_type.cpp
-    )
-    target_include_directories(test_allocation_device_type PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
-    )
-    target_link_libraries(test_allocation_device_type PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
-    target_compile_features(test_allocation_device_type PRIVATE cxx_std_17)
-    add_test(NAME test_allocation_device_type COMMAND test_allocation_device_type)
+    # What the owner lends decides which path a job trains on, and how much memory it may need
+    add_executable(test_lent_devices tests/test_lent_devices.cpp src/core/lent_devices.cpp)
+    target_include_directories(test_lent_devices PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_lent_devices PRIVATE cyxwiz-training-core cyxwiz-backend Catch2::Catch2 Catch2::Catch2WithMain)
+    add_test(NAME test_lent_devices COMMAND test_lent_devices)
 
     # A daemon's gRPC ports are its own: a second daemon cannot share them
     add_executable(test_grpc_listen tests/test_grpc_listen.cpp)
@@ -585,6 +573,25 @@ if(CYXWIZ_BUILD_TESTS)
     target_link_libraries(test_grpc_listen PRIVATE cyxwiz-protocol Catch2::Catch2 Catch2::Catch2WithMain)
     target_compile_features(test_grpc_listen PRIVATE cxx_std_17)
     add_test(NAME test_grpc_listen COMMAND test_grpc_listen)
+
+    # Services that check no caller answer this machine only, unless told otherwise
+    add_executable(test_node_open_ports tests/test_node_open_ports.cpp src/core/config_manager.cpp)
+    target_include_directories(test_node_open_ports PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_node_open_ports PRIVATE
+        CYXWIZ_NODE_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/config")
+    target_link_libraries(test_node_open_ports PRIVATE cyxwiz-protocol yaml-cpp::yaml-cpp spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_open_ports PRIVATE cxx_std_20)
+    add_test(NAME test_node_open_ports COMMAND test_node_open_ports)
+
+    # Every setting of the node's file does what it says, and so does its log
+    add_executable(test_node_settings tests/test_node_settings.cpp src/core/config_manager.cpp src/core/node_log.cpp)
+    target_include_directories(test_node_settings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_node_settings PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(test_node_settings PRIVATE cyxwiz-backend cyxwiz-protocol yaml-cpp::yaml-cpp spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_settings PRIVATE cxx_std_20)
+    add_test(NAME test_node_settings COMMAND test_node_settings)
 
     # The P2P secret is read from a file kept to its owner
     add_executable(test_secret_file tests/test_secret_file.cpp src/core/secret_file.cpp)
@@ -600,8 +607,38 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_daemon_client_reconnect PRIVATE cxx_std_17)
     add_test(NAME test_daemon_client_reconnect COMMAND test_daemon_client_reconnect)
 
+    # A node whose sign-in ran out goes on after its owner signs in again
+    add_executable(test_node_sign_in
+        tests/test_node_sign_in.cpp
+        src/core/lent_devices.cpp
+        src/node_client.cpp
+        src/node_doctor.cpp
+        ${SHARED_CORE_SOURCES}
+    )
+    target_include_directories(test_node_sign_in PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_node_sign_in PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(test_node_sign_in PRIVATE
+        cyxwiz-training-core
+        cyxwiz-backend
+        cyxwiz-protocol
+        Catch2::Catch2
+        Catch2::Catch2WithMain
+        spdlog::spdlog
+        nlohmann_json::nlohmann_json
+        gRPC::grpc++
+        yaml-cpp::yaml-cpp
+        unofficial::sqlite3::sqlite3
+        jwt-cpp::jwt-cpp
+        httplib::httplib
+        ${SHARED_CORE_PLATFORM_LIBS}
+    )
+    if(WIN32)
+        target_compile_definitions(test_node_sign_in PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NOGDI)
+    endif()
+    add_test(NAME test_node_sign_in COMMAND test_node_sign_in)
+
     # Admission and the job thread use the route the process chose, on any thread
-    add_executable(test_node_job_route tests/test_node_job_route.cpp)
+    add_executable(test_node_job_route tests/test_node_job_route.cpp src/core/lent_devices.cpp)
     target_include_directories(test_node_job_route PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(test_node_job_route PRIVATE cyxwiz-training-core cyxwiz-backend Catch2::Catch2 Catch2::Catch2WithMain)
     add_test(NAME test_node_job_route COMMAND test_node_job_route)
@@ -654,6 +691,7 @@ if(CYXWIZ_BUILD_TESTS)
     # Standalone P2P Server (for manual testing)
     add_executable(standalone_p2p_server
         tests/standalone_p2p_server.cpp
+        src/core/lent_devices.cpp
         src/job_execution_service.cpp
         src/job_executor.cpp
         src/remote_dataset_fetcher.cpp
@@ -814,6 +852,7 @@ if(CYXWIZ_BUILD_TESTS)
 
     # Register tests with CTest
     add_test(NAME P2PServiceTests COMMAND test_job_execution_service)
+    set_tests_properties(P2PServiceTests PROPERTIES TIMEOUT 900)  # a stop that hangs must fail
     add_test(NAME SecurityTests COMMAND test_security)
 
     message(STATUS "Server Node P2P tests enabled")

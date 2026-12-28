@@ -1,0 +1,36 @@
+{
+  "batch_size": 8,
+  "classes": 0,
+  "image_rows": false,
+  "input_shape": [
+    18
+  ],
+  "model": "window_branches",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Long"
+    },
+    {
+      "module": "layer1",
+      "node": "Gated"
+    },
+    {
+      "module": "layer2",
+      "node": "Conv"
+    },
+    {
+      "module": "layer3",
+      "node": "Rows"
+    },
+    {
+      "module": "layer4",
+      "node": "Head"
+    }
+  ],
+  "rows": 40,
+  "summary": "a Time Series Window's rows (6 steps of 3 columns, a column after another) read as steps by LSTM 4 (last step), GRU 3 (last step) and Conv1D 4 (k3, valid) with Tanh and Global Avg Pool, and as plain rows by Dense 2; Concatenate, Dense 1; mean squared error; SGD momentum",
+  "task": "regression",
+  "token_ids": 0,
+  "window_rows": true
+}

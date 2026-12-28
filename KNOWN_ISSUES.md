@@ -5,10 +5,14 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-10.
+Last updated: 2026-12-27.
 
 ## GPU runtimes
 
+- **oneAPI: training can give wrong results or stop** (Intel Iris Xe, oneAPI, ArrayFire 3.10.0).
+  A longer run can stop with "Internal error:998", and a calculation can give wrong values without an
+  error. Verify can still pass. Train on OpenCL, which the Engine recommends on Intel GPUs, or on the
+  CPU.
 - **ArrayFire oneAPI: indexed min / max along rows return wrong results** (Intel GPUs, oneAPI,
   ArrayFire 3.10.0). No effect in CyxWiz. In your own ArrayFire code on oneAPI, reduce along dim 0
   instead of dim 1. Upstream: arrayfire/arrayfire#3732.
@@ -16,6 +20,9 @@ Last updated: 2026-12-10.
   GPUs, oneAPI, ArrayFire 3.10.0). No effect in CyxWiz. In your own code, use `af::lookup` or
   `copy()` the slice first. Upstream: arrayfire/arrayfire#3733, fixed in ArrayFire 3.10.1; CyxWiz
   still ships 3.10.0.
+- **ArrayFire oneAPI: a real Fourier transform queued behind other work can return garbage** (Intel
+  GPUs, oneAPI, ArrayFire 3.10.0). No effect in CyxWiz, which waits for the device first. In your own
+  code, call `af::sync()` before `af::fftR2C`.
 - **ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start** (Intel
   GPUs, OpenCL and oneAPI, ArrayFire 3.10.0). No effect found in CyxWiz. In your own code, use
   `af::lookup` or `copy()` the index slice first, for example when you cut minibatches out of a
@@ -25,8 +32,8 @@ Last updated: 2026-12-10.
   calculations in the same task fail with "OpenCL Error (-51): Invalid Argument Size" or the Engine
   closes. A replay buffer too large for the device is now refused before the GPU is asked. If the
   error keeps coming back, save and restart the Engine.
-- **Intel GPUs: maximum, minimum and Clip turn NaN into a number** (OpenCL and oneAPI, ArrayFire
-  3.10.0, seen on Iris Xe). A NaN that reaches a Clip step comes out as the bound, and one that
+- **GPUs: maximum, minimum and Clip turn NaN into a number** (CUDA, OpenCL and oneAPI, ArrayFire
+  3.10.0, seen on a GTX 1050 Ti, Iris Xe and UHD 630). A NaN that reaches a Clip step comes out as the bound, and one that
   reaches ReLU comes out as 0, where the CPU route shows NaN. Check the data for missing values, or
   run once on the CPU route. Not worked around yet.
 - **oneAPI does not run on Intel UHD 630.** Use OpenCL on that GPU; the Engine recommends it on
@@ -53,6 +60,15 @@ Last updated: 2026-12-10.
   issues.
 - **PyCyxWiz code's training loop does not run** (it calls names pycyxwiz does not have). Keep the
   exported model and write the loop as the Python library's training-loop guide shows.
+
+## Data pipeline
+
+- **Clustering and most classic model nodes learn from every row, the Validation and Test rows
+  too** (K-Means, DBSCAN, Hierarchical Clustering, GMM Clustering, Linear Regression, Polynomial
+  Regression, Naive Bayes, KNN, Logistic Regression, SVM Classifier, SVM Regressor). Placed before a
+  Data Split, their scores on the Validation and Test rows read better than new data would; Compile
+  warns. Put them after the Data Split. The Decision Tree, Random Forest, Gradient Boosting and Cox
+  Model learn from the Train rows.
 
 ## Tools
 

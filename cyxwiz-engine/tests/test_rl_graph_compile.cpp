@@ -9,6 +9,8 @@
 // same shape with a Q Head, its settings, its refusals (a choice of actions,
 // a batch larger than the buffer, a Q branch not starting with a Dense, two
 // learners) and its presentation (Q Head facts, replay memory, the preset).
+// The dashboard's Task rules page: a plugin's rules, what is said without them,
+// a task's Python terms and what each learner makes of an episode's end.
 // The shipped examples (examples/cyxgraph/rl) open as File > Open opens a
 // pattern file and compile; the SAC ones to the stability gate's settings,
 // with their recorded SB3 reference.
@@ -19,6 +21,8 @@
 #include "../src/core/pipeline_runtime_capabilities.h"
 #include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_graph_presentation.h"
+#include "../src/core/rl_check_presentation.h"
+#include "../src/core/rl_rules_presentation.h"
 #include "../src/core/rl_graph_task.h"
 #include "../src/core/rl/replay_buffer.h"
 #include "../src/core/rl/rl_reference.h"
@@ -95,6 +99,10 @@ cyxwiz::plugin::PluginEnvironmentInfo Pendulum() {
     info.action_high = {3.0f};
     info.max_episode_steps = 1000;
     info.step_seconds = 0.04;
+    cyxwiz::plugin::PluginEnvironmentSetting grounds;
+    grounds.key = "grounds";
+    grounds.label = "Grounds";
+    info.settings.push_back(grounds);
     return info;
 }
 
@@ -164,7 +172,7 @@ void CheckErrors() {
         const auto config = Compile(g);
         Check(!config.is_valid && !config.rl &&
                   HasIssue(config, cyxwiz::IssueLevel::Error,
-                           "HalfCheetah-v5 comes from the plugin com.cyxwiz.simulation.mujoco, which is not loaded"),
+                           "HalfCheetah-v5 comes from the plugin com.cyxwiz.simulation.mujoco, which is not loaded or does not offer it"),
               "an environment of a plugin that is not loaded is refused:" + Issues(config));
     }
     {
@@ -254,7 +262,7 @@ void CheckPresentation() {
 
     const std::vector<ListedEnvironment> listed = {{"cyxwiz.builtin:CartPole-v1", "CyxWiz (built in)", CartPole()}};
     const auto choices = EnvironmentChoices(listed, "com.cyxwiz.simulation.mujoco:HalfCheetah-v5");
-    Check(choices.size() == 2 && choices[0].label == "com.cyxwiz.simulation.mujoco:HalfCheetah-v5 · not loaded" &&
+    Check(choices.size() == 2 && choices[0].label == "com.cyxwiz.simulation.mujoco:HalfCheetah-v5 · not available" &&
               choices[1].label == "CartPole-v1 · CyxWiz (built in)",
           "a saved environment whose plugin is not loaded stays listed, marked");
     {
@@ -1256,6 +1264,16 @@ void CheckGraphTask() {
         Check(HasIssue(config, IssueLevel::Warning, "has a task of its own"),
               "task nodes wired into an environment with its own task are warned about:" + Issues(config));
     }
+    {   // A setting without its prefix is not read: said, with the name that is
+        Ids id;
+        Graph g = Pattern(id);
+        g.At(id.env).parameters["environment"] = "test.continuous:InvertedPendulum-v5";
+        Check(!IssueWith(Compile(g), "is not used"), "a graph without stray settings has no such warning");
+        g.At(id.env).parameters["grounds"] = "rough";
+        const auto config = Compile(g);
+        Check(HasIssue(config, IssueLevel::Warning, "\"grounds\" is not used: Grounds is read from \"setting.grounds\""),
+              "a setting under the wrong name is warned about:" + Issues(config));
+    }
     {   // What the Engine can see is wrong, on the node it is about
         Ids id;
         TaskIds task;
@@ -1430,6 +1448,275 @@ void CheckGraphTask() {
         Check(gui::ResolveNodeTypeImportName(name).has_value(), std::string("a saved graph names the node ") + name);
 }
 
+// A page's row, as one text: "name: text | name: text"
+std::string RowText(const cyxwiz::rl_rules::Page& page, const std::string& label) {
+    std::string all;
+    for (const auto& row : page.rows)
+        if (row.label == label)
+            for (const auto& line : row.lines) all += (all.empty() ? "" : " | ") + line.name + ": " + line.text;
+    return all;
+}
+
+void CheckRulesPage() {
+    using namespace cyxwiz::rl_rules;
+    using cyxwiz::RLAlgorithm;
+    using cyxwiz::plugin::PluginEnvironmentRules;
+    using cyxwiz::plugin::PluginRuleKind;
+    const std::string dot = " \xC2\xB7 ";
+    const auto row = [](const Page& page, const char* label, const std::string& wanted) {
+        const std::string got = RowText(page, label);
+        Check(got == wanted, std::string(label) + ": wanted '" + wanted + "', got '" + got + "'");
+    };
+
+    // A plugin that gives its rules
+    Inputs in;
+    in.key = "sim:Arm";
+    in.info = Cheetah();
+    in.info.id = "Arm";
+    in.info.description = "An arm.";
+    in.info.action_low = {-1.0f, -1.0f, -2.0f, -3.0f, -std::numeric_limits<float>::infinity(), 0.0f};
+    in.info.action_high = {1.0f, 1.0f, 2.0f, 2.0f, std::numeric_limits<float>::infinity(),
+                           std::numeric_limits<float>::infinity()};
+    in.rules = PluginEnvironmentRules{"Rigid bodies 2.0",
+                                      "arm.xml",
+                                      {{PluginRuleKind::Start, "At rest", "Hanging down", "", 1},
+                                       {PluginRuleKind::Observation, "Joints", "Each joint's angle", "rad", 16},
+                                       {PluginRuleKind::Observation, "Height", "", "1", 1},
+                                       {PluginRuleKind::Action, "Lift", "The shoulder", "N m", 2},
+                                       {PluginRuleKind::Action, "Turn", "", "", 2},
+                                       {PluginRuleKind::Action, "Slide", "", "m/s", 1},
+                                       {PluginRuleKind::Action, "Grip", "", "", 1},
+                                       {PluginRuleKind::Reward, "Reach", "Nearer is better", "", 1},
+                                       {PluginRuleKind::Ending, "Fallen", "Below 0.2 m", "", 1}}};
+    in.learner = RLAlgorithm::PPO;
+    Page page = BuildPage(in);
+    Check(page.title == "Arm" && page.subtitle == "Rigid bodies 2.0" + dot + "0.05 s per action" && page.empty.empty() &&
+              page.problem.empty() && page.description.empty(),
+          "the title and what simulates it: " + page.subtitle);
+    Check(page.flow[0].value == "17 observations" && page.flow[1].value == "6 actions" &&
+              page.flow[2].value == "Reward + state",
+          "what goes round");
+    Check(page.rows.size() == 5, "a row for each kind, and none for disturbances it does not have");
+    row(page, "Start", "At rest: Hanging down");
+    row(page, "Observations", "Joints (16 values, rad): Each joint's angle | Height: ");
+    row(page, "Action", "Lift (2 values, N m): -1 to 1" + dot + "The shoulder | Turn (2 values): each value has its own bounds | "
+                        "Slide (m/s): without bounds | Grip: 0 or more");
+    row(page, "Reward", "Reach: Nearer is better");
+    row(page, "Episode end", "Fallen: Below 0.2 m | Step limit: Cut after 1000 actions");
+    Check(page.source.size() == 2 && page.source[0].value == "sim:Arm" && page.source[1].value == "arm.xml", "its source");
+    in.rules->rules.push_back({PluginRuleKind::During, "Pushes", "Every 2 to 6 s"});
+    page = BuildPage(in);
+    Check(page.rows.size() == 6 && page.rows[3].label == "During the episode", "what disturbs an episode has its own row");
+    row(page, "During the episode", "Pushes: Every 2 to 6 s");
+    const std::string of_graph = page.from;
+    in.from = From::Run;
+    Check(BuildPage(in).from != of_graph, "a run's rules are told from the graph's");
+
+    // Without rules: the description's own facts, and nothing made up
+    in = {};
+    in.key = "old:Line";
+    in.info = Pendulum();
+    in.info.description = "A pole on a cart.";
+    in.info.reward_terms = {{"alive", "+1"}, {"effort", ""}};
+    in.info.endings = {"fell"};
+    page = BuildPage(in);
+    Check(page.subtitle == "Physics: not described by the plugin" + dot + "0.04 s per action" &&
+              page.description == "A pole on a cart.",
+          "an older plugin's own words are shown: " + page.subtitle);
+    row(page, "Start", ": Not described by the plugin");
+    row(page, "Observations", "4 values: Not described by the plugin");
+    row(page, "Action", "1 value: -3 to 3" + dot + "Not described by the plugin");
+    row(page, "Reward", "alive: +1 | effort: ");
+    row(page, "Episode end", "fell:  | Step limit: Cut after 1000 actions");
+    Check(page.source[1].value == kNotDescribed, "nor is a source made up");
+    in.info.step_seconds = 2.0 / 60.0;
+    Check(BuildPage(in).subtitle == "Physics: not described by the plugin" + dot + "0.0333 s per action", "a short step time");
+    in.info.reward_terms.clear();
+    in.info.endings.clear();
+    in.info.max_episode_steps = 0;
+    in.info.step_seconds = 0.0;
+    in.rules_problem = "The plugin old failed.";
+    page = BuildPage(in);
+    Check(page.problem == in.rules_problem && page.subtitle == "Physics: not described by the plugin",
+          "why the rules are not here is shown, and no step time is made up");
+    row(page, "Reward", ": Not described by the plugin");
+    row(page, "Episode end", "Before the step limit: Not described by the plugin | Step limit: None");
+
+    // Rules that leave a kind out fall back for that kind alone
+    in.rules = PluginEnvironmentRules{"", "", {{PluginRuleKind::Reward, "Alive", "+1 a step", "", 1}}};
+    in.rules_problem.clear();
+    page = BuildPage(in);
+    row(page, "Reward", "Alive: +1 a step");
+    row(page, "Start", ": Not described by the plugin");
+
+    // A choice of actions
+    in = {};
+    in.info = CartPole();
+    in.rules = PluginEnvironmentRules{"", "", {{PluginRuleKind::Action, "Push", "Left or right", "", 1}}};
+    page = BuildPage(in);
+    Check(page.flow[1].value == "1 of 2 choices", "a choice is no number of actions");
+    row(page, "Action", "Push: one of 2 choices" + dot + "Left or right");
+
+    // The task's Python terms are the Engine's
+    const auto python = [](int group, const char* name, int size, double weight) {
+        cyxwiz::rl::EngineTerm term;
+        term.kind.group = group;
+        term.kind.label = "Upright";
+        term.kind.size = size;
+        term.name = name;
+        term.weight = weight;
+        return term;
+    };
+    in.info = Pendulum();
+    in.rules.reset();
+    in.engine_terms = {python(0, "lean", 2, 1.0), python(1, "up", 1, 0.5), python(2, "down", 1, 1.0)};
+    page = BuildPage(in);
+    Check(page.flow[0].value == "6 observations", "the policy sees the Python observations too: " + page.flow[0].value);
+    row(page, "Observations", "4 values: Not described by the plugin | lean: Upright, a Python term the Engine runs" + dot +
+                                  "2 values");
+    row(page, "Reward", ": Not described by the plugin | up: Upright, a Python term the Engine runs" + dot + "weight 0.5");
+    in.info.task_setting = "task";
+    page = BuildPage(in);
+    row(page, "Reward", "up: Upright, a Python term the Engine runs" + dot + "weight 0.5");
+    row(page, "Episode end", "down: Upright, a Python term the Engine runs | Step limit: Cut after 1000 actions");
+
+    // Each learner: its own words, and an end told from a cut
+    std::set<std::string> texts;
+    for (const auto learner : {RLAlgorithm::PPO, RLAlgorithm::SAC, RLAlgorithm::TD3, RLAlgorithm::DQN}) {
+        in.learner = learner;
+        const std::string learns = BuildPage(in).learns;
+        const std::string name = cyxwiz::RLAlgorithmName(learner);
+        texts.insert(learns);
+        Check(learns.find(name) != std::string::npos, name + " is named: " + learns);
+        Check(learns.find("A terminal state ends the return.") != std::string::npos &&
+                  learns.find("could have gone on") != std::string::npos,
+              name + " tells an end from a cut: " + learns);
+        Check((learns.find("replay buffer") != std::string::npos) == (learner != RLAlgorithm::PPO),
+              name + " learns from a replay buffer, except PPO");
+        Check((learns.find("Two Q networks") != std::string::npos) ==
+                  (learner == RLAlgorithm::SAC || learner == RLAlgorithm::TD3),
+              name + "'s Q networks");
+    }
+    Check(texts.size() == 4, "each learner has its own words");
+    in.learner.reset();
+    Check(BuildPage(in).learns.find("No learner") == 0, "without a learner the page says what to wire");
+
+    Check(!NoEnvironment().empty.empty() && NoEnvironment().rows.empty(), "no environment: one line");
+    page = Unavailable("sim:Gone", "Its plugin is not loaded.");
+    Check(page.title == "sim:Gone" && page.problem == "Its plugin is not loaded." && page.rows.empty() && page.empty.empty(),
+          "an environment that is not here: its key and the reason, no rules");
+}
+
+// The Check task card: each state's words, its button and its rows
+void CheckTaskCard() {
+    using namespace cyxwiz::rl_check;
+    using namespace cyxwiz::rl;
+    Facts facts;
+    facts.shown = {"sim:Hop", {{"speed", "1"}}, 3, 1};
+    Card card = BuildCard(facts);
+    Check(card.headline == "Check task" && card.button == "Check task" && card.action == Action::Check &&
+              card.disabled_reason.empty() && card.rows.empty() && card.progress < 0.0f,
+          "before a check: what it does, and the button");
+
+    facts.checked = facts.shown;
+    facts.checked_name = "Hop";
+    facts.running = true;
+    facts.steps = 550;
+    card = BuildCard(facts);
+    Check(card.text == "Step 550 of at most 1100" && card.progress == 0.5f && card.action == Action::Cancel,
+          "running: how far, and Cancel: " + card.text);
+    facts.stopping = true;
+    card = BuildCard(facts);
+    Check(card.headline == "Stopping..." && !card.disabled_reason.empty(), "asked to stop: it waits for the simulator");
+    facts.stopping = false;
+    facts.shown.key = "sim:Other";
+    Check(BuildCard(facts).headline == "Checking Hop...", "another task on the tab: the one being checked is named");
+    facts.running = false;
+    Check(BuildCard(facts).headline == "Check task", "and its result is not shown for this one");
+    facts.shown.key = "sim:Hop";
+    Check(BuildCard(facts).headline == "Check cancelled", "a check that never began");
+
+    TaskCheckResult result;
+    for (const auto id : {TaskCheckId::Starts, TaskCheckId::Steps, TaskCheckId::Finite, TaskCheckId::SameSeed,
+                          TaskCheckId::Actions, TaskCheckId::Ends})
+        result.findings.push_back({id, "check " + std::to_string(static_cast<int>(id)), TaskCheckOutcome::Passed, "Fine."});
+    result.findings.push_back({TaskCheckId::RewardTerms, "Reward terms", TaskCheckOutcome::NotNeeded, "None."});
+    result.steps = 100;
+    result.first_end_text = "Copy 0 ended first, at step 35: Leaning.";
+    facts.result = result;
+    card = BuildCard(facts);
+    Check(card.tone == Tone::Good && card.headline == "Task checked" && !card.open && card.rows.size() == 7 &&
+              card.text == "No problems in 100 steps. Copy 0 ended first, at step 35: Leaning." && card.button == "Check again",
+          "passed: closed, with how the first episode ended: " + card.text);
+
+    auto partly = result;
+    partly.findings[5] = {TaskCheckId::Ends, "Episode ends", TaskCheckOutcome::NotChecked, "No episode ended."};
+    facts.result = partly;
+    card = BuildCard(facts);
+    Check(card.tone == Tone::Caution && card.open && card.rows[0].checked == "Episode ends" && card.text == "No episode ended.",
+          "partly: what was not checked comes first");
+
+    auto failed = partly;
+    failed.findings[3] = {TaskCheckId::SameSeed, "Same seed, same run", TaskCheckOutcome::Failed, "They differ."};
+    facts.result = failed;
+    card = BuildCard(facts);
+    Check(card.tone == Tone::Bad && card.open && card.headline == "Problem found: Same seed, same run" &&
+              card.text == "They differ. You can still train, but results will not repeat." &&
+              card.rows[0].tone == Tone::Bad && card.rows[1].checked == "Episode ends",
+          "a problem first, then what was not checked: " + card.text);
+    failed.findings[1] = {TaskCheckId::Steps, "Steps", TaskCheckOutcome::Failed, "Step 3 failed."};
+    facts.result = failed;
+    card = BuildCard(facts);
+    Check(card.headline == "2 problems found" && card.text == "Steps: Step 3 failed. You can still train.",
+          "two problems: how many, and the first: " + card.text);
+
+    // A check cut short that had found a problem still tells it
+    failed.stopped = TaskCheckStop::Cancelled;
+    facts.result = failed;
+    Check(BuildCard(facts).tone == Tone::Bad, "cancelled after a problem: the problem");
+    partly.stopped = TaskCheckStop::Cancelled;
+    partly.steps = 12;
+    facts.result = partly;
+    card = BuildCard(facts);
+    Check(card.headline == "Check cancelled" && card.text == "Stopped after 12 steps." && card.rows.empty(), "cancelled");
+
+    facts.result = result;
+    facts.shown.settings["speed"] = "2";
+    card = BuildCard(facts);
+    Check(card.headline == "The settings changed since this check" && card.rows.empty() && card.button == "Check again",
+          "an old result is not shown as this task's");
+    facts.shown = facts.checked;
+    facts.shown.engine_terms = 9;
+    Check(BuildCard(facts).headline.find("Python terms changed") != std::string::npos, "nor after a term's code changed");
+    facts.training = true;
+    card = BuildCard(facts);
+    Check(!card.disabled_reason.empty() && card.text == "Available when training ends.", "not beside a training run");
+}
+
+// Which Environment node the page is about
+void CheckEnvironmentToShow() {
+    using cyxwiz::rl_graph::EnvironmentToShow;
+    Check(EnvironmentToShow({}, {}).node == nullptr, "an empty graph has none");
+    Ids id{};
+    Graph g = Pattern(id);
+    auto shown = EnvironmentToShow(g.nodes, g.links);
+    Check(shown.node && shown.node->id == id.env && shown.learner == NodeType::PPO, "the one PPO trains on");
+    const int spare = g.Add(NodeType::RLEnvironment, "Spare");
+    shown = EnvironmentToShow(g.nodes, g.links);
+    Check(shown.node && shown.node->id == id.env, "a spare Environment is not picked over it");
+    shown = EnvironmentToShow(g.nodes, g.links, spare);
+    Check(shown.node && shown.node->id == spare && shown.learner == NodeType::Unknown,
+          "the one asked for is shown, without a learner");
+    shown = EnvironmentToShow(g.nodes, g.links, id.ppo);
+    Check(shown.node && shown.node->id == id.env, "a node that is no Environment is not taken for one");
+    Graph sac = Pattern(id, 64, NodeType::ReLU, NodeType::SAC);
+    Check(EnvironmentToShow(sac.nodes, sac.links, id.env).learner == NodeType::SAC, "SAC's");
+    Graph alone;
+    const int only = alone.Add(NodeType::RLEnvironment, "Environment");
+    shown = EnvironmentToShow(alone.nodes, alone.links);
+    Check(shown.node && shown.node->id == only && shown.learner == NodeType::Unknown, "one without a learner is still shown");
+}
+
 }  // namespace
 
 int main() {
@@ -1474,6 +1761,9 @@ int main() {
     CheckErrors();
     CheckGraphTask();
     CheckPresentation();
+    CheckRulesPage();
+    CheckTaskCard();
+    CheckEnvironmentToShow();
     CheckReference();
     CheckSacReference();
     CheckTd3Reference();

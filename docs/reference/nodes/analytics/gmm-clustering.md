@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -42,7 +42,7 @@ Fits a Gaussian mixture to selected numeric features and appends Int32 cluster_i
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added. |
 | Columns | Label column | `label_col` | Text | (empty) |   | The run | Optional label column excluded from automatic feature detection. |
 |   | n_components | `n_components` | Integer | `3` | `1-2147483647` | The run | Number of mixture components. |
 |   | covariance_type | `covariance_type` | Choice | `full` | `full`, `tied`, `diag`, `spherical` | The run | Covariance model. |

@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -41,12 +41,12 @@ Enlarges the sample by the stride (PyTorch ConvTranspose2d rules: (H-1)\*stride 
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Transposed Convolution | Input Channels | `in_channels` | Integer | `64` | `1-1048576` | The run | Expected input channels (the compiler uses the actual count) Required. |
+| Transposed Convolution | Input Channels | `in_channels` | Integer | `64` | `1-1048576` | The run | Expected input channels (the compiler uses the actual count). Required. |
 | Transposed Convolution | Output Channels | `out_channels` | Integer | `32` | `1-1048576` | The run | Output channels. Required. |
 | Transposed Convolution | Kernel Size | `kernel_size` | Integer | `3` | `1-1048576` | The run | Square kernel size. Required. |
-| Transposed Convolution | Stride | `stride` | Integer | `2` | `1-1048576` | The run | Spatial stride (the upsampling factor) Required. |
+| Transposed Convolution | Stride | `stride` | Integer | `2` | `1-1048576` | The run | Spatial stride (the upsampling factor). Required. |
 | Transposed Convolution | Padding | `padding` | Integer | `1` | `0-1048576` | The run | Symmetric input padding. Required. |
-| Transposed Convolution | Output Padding | `output_padding` | Integer | `1` | `0-1048576` | The run | Extra size on one side of the output (smaller than the stride) Required. |
+| Transposed Convolution | Output Padding | `output_padding` | Integer | `1` | `0-1048576` | The run | Extra size on one side of the output (smaller than the stride). Required. |
 | Transposed Convolution | Bias | `use_bias` | On / off | `true` |   | The run | Adds a learned value per output channel. Turn it off when a BatchNorm follows (the BatchNorm's shift does the same job), as torchvision's ResNet and MobileNet do. |
 | Fine-tuning | Frozen | `frozen` | On / off | `false` |   | The run | Keeps this layer's weights as they are while the rest of the model trains: no gradient step, no weight decay, no optimizer memory. Use it on layers that start from a weights file (fine-tuning), then turn it off to train them too. |
 

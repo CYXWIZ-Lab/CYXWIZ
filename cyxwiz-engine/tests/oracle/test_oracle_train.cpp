@@ -26,16 +26,21 @@
 // first step holds both outputs, each loss and every gradient of the
 // weighted backward to torch's. A Length Regulator model
 // (speech_length_regulator, TOFIX251 251.16) and a Monotonic Alignment model
-// (speech_aligner, 251.16a) train 20 steps each, held to 1e-4 (their first
+// (speech_aligner, 251.16a) train 20 steps each, a voice model with Conv1D
+// blocks (speech_conv_voice, 251.20a) 6 and the aligner's with the recordings'
+// pitch (speech_pitch, 251.20b) 20, held to 1e-4 (their first
 // step to 1e-5); the aligner's durations, a target the model makes, are
 // held exactly at every step, and each search's closest decision is kept
-// past a score bound so rounding cannot pick another path.
+// past a score bound so rounding cannot pick another path. A model that takes
+// noise out of recordings (noise_removal, 251.21d) trains 20 steps on two
+// losses that compare sounds, held in the same way.
 //
 //   test_oracle_train                      compare with the committed fixture
 //   test_oracle_train --write-exports DIR  write each model's export and spec
 //                                          (then run the generator)
 #include "training_oracle_test.h"
 #include "train_oracle_support.h"
+#include "../noise_removal_graph_test_util.h"
 #include "../paired_speech_graph_test_util.h"
 #include "../../src/core/arrow_dataset.h"
 #include "../../src/core/code_export.h"
@@ -45,10 +50,12 @@
 #include "../../src/core/graph_compiler_dataset_hooks.h"
 #include "../../src/core/graph_node_factory.h"
 #include "../../src/core/loss_node_types.h"
+#include "../../src/core/noise_removal.h"
 #include "../../src/core/paired_speech_text.h"
 #include "../../src/core/sequence_batcher.h"
 #include "../../src/core/sequence_length_readers.h"
 #include "../../src/core/sha256_digest.h"
+#include "../../src/core/split_partitioning.h"
 #include "../../src/core/training_executor.h"
 #include "../../src/core/training_pass.h"
 #include "../../src/core/weight_match.h"
@@ -112,6 +119,13 @@ struct ZooModel : cyxwiz::test::TrainGraph {
     // Rows are token ids padded at the end with 0, a Text Tokenizer's table:
     // the Engine reads each row's length, the export packs them (TOFIX242 2.5f).
     bool token_padding = false;
+    // Rows are a Time Series Window's, one channel's steps after another's,
+    // with its target `y` and the partition its split writes.
+    bool window_rows = false;
+    // The generator picks the rows PyTorch itself trains alike on when its
+    // start is moved by rounding (rounding_nudge.py): a maximum or a ReLU next
+    // to a tie falls either way.
+    bool held_rows = false;
     int rows = 0;
     int batch_size = 0;
 };
@@ -565,11 +579,229 @@ ZooModel Conv1DBatchNormTextPadded() {
     return With(g, model);
 }
 
+// A Time Series Window's node and its Data Loader after `g`'s Data Input:
+// `steps` past values of three columns, one value to forecast. The loader
+// feeds the model and gives the loss its target.
+struct WindowSource {
+    int data = -1, loader = -1;
+};
+
+WindowSource Windows(GraphBuilder& g, int steps) {
+    WindowSource source;
+    source.data = g.Add(NodeType::DataInput, "Series",
+                        {{"file_category", "timeseries"}, {"dataset_name", "oracle_train"}, {"label_column", ""}});
+    source.loader = g.Chain(source.data, {g.Add(NodeType::TimeSeriesWindow, "Window",
+                                                {{"value_col", "value"}, {"feature_cols", "second,third"},
+                                                 {"input_width", std::to_string(steps)}, {"label_width", "1"}}),
+                                          g.Add(NodeType::DataLoader, "Loader")});
+    return source;
+}
+
+// A chain on a Time Series Window's rows: 5 steps of 3 columns, an LSTM 4
+// (last step), Dense 1; mean squared error; SGD momentum. A row holds the 5
+// steps of one column after another's: the model turns it into [5, 3] steps
+// before the LSTM, and so must the export (it handed the LSTM the plain row).
+ZooModel LstmWindows() {
+    GraphBuilder g;
+    const WindowSource source = Windows(g, 5);
+    const int last = g.Chain(source.loader, {g.Add(NodeType::LSTM, "Recurrent", {{"hidden_size", "4"}}),
+                                             g.Add(NodeType::Dense, "Head", {{"units", "1"}})});
+    const int loss = g.Add(NodeType::MSELoss, "Loss");
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.1"}, {"momentum", "0.9"}});
+    g.Finish(source.loader, last, loss, sgd);
+    ZooModel model;
+    model.name = "lstm_windows";
+    model.summary = "a Time Series Window's rows (5 steps of 3 columns, a column after another), LSTM 4 on the steps "
+                    "(last step), Dense 1; mean squared error; SGD momentum";
+    model.input_shape = {15};
+    model.window_rows = true;
+    model.task = "regression";
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// `last` -> Dense 3, cross-entropy, SGD with momentum (Adam would scale the
+// rounding of a gradient that is 0 up to whole steps), on padded token rows of
+// up to `width` tokens.
+ZooModel PaddedTokenModel(GraphBuilder& g, int data, int last, size_t width, const std::string& name,
+                          const std::string& summary) {
+    last = g.Chain(last, {g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.05"}, {"momentum", "0.9"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = name;
+    model.summary = "padded token rows (pad 0, lengths 1-" + std::to_string(width) + ", one row of pads), " + summary +
+                    ", Dense 3; cross-entropy; SGD momentum";
+    model.input_shape = {width};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.held_rows = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// 1-D layers in graphs that branch and in chains that form no Conv1D section
+// (TOFIX251 251.20a). Every one has rows shorter than a kernel: such a row
+// keeps no step, and the layers after give what the Engine gives.
+
+int TokenVectors(GraphBuilder& g, int data, int width) {
+    return g.Chain(data, {g.Add(NodeType::Embedding, "Tokens",
+                                {{"num_embeddings", "20"}, {"embedding_dim", std::to_string(width)}})});
+}
+
+int Conv(GraphBuilder& g, const std::string& name, int filters, int kernel, int stride, const std::string& padding) {
+    return g.Add(NodeType::Conv1D, name, {{"filters", std::to_string(filters)}, {"kernel_size", std::to_string(kernel)},
+                                          {"stride", std::to_string(stride)}, {"padding", padding}});
+}
+
+// Kernels 3, 4 and 5 over one embedding, each branch with its own lengths.
+ZooModel TextCnnBranches() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int tokens = TokenVectors(g, data, 6);
+    const int joined = g.Add(NodeType::Concatenate, "Joined", {{"dim", "1"}});
+    size_t input = 0;
+    for (const int kernel : {3, 4, 5}) {
+        const std::string k = " " + std::to_string(kernel);
+        const int pool = g.Chain(tokens, {Conv(g, "Conv" + k, 4, kernel, 1, kernel == 3 ? "same" : "valid"),
+                                          g.Add(NodeType::ReLU, "ReLU" + k),
+                                          g.Add(NodeType::GlobalMaxPool, "Pool" + k)});
+        g.Connect(pool, joined, 0, input++);
+    }
+    return PaddedTokenModel(g, data, joined, 8, "text_cnn_branches",
+                            "Embedding 20 x 6, three branches (Conv1D 4 of kernel 3 same, 4 valid and 5 valid, ReLU, "
+                            "Global Max Pool over each row's own steps), Concatenate");
+}
+
+// Two paths that halve the steps by one rule, a Batch Norm over the real ones.
+ZooModel Conv1DResidual() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int tokens = TokenVectors(g, data, 6);
+    const int norm = g.Chain(tokens, {Conv(g, "Half", 6, 2, 2, "valid"), g.Add(NodeType::BatchNorm, "Norm")});
+    const int skip = g.Chain(tokens, {g.Add(NodeType::MaxPool1D, "Skip", {{"pool_size", "2"}, {"stride", "2"}})});
+    const int sum = g.Add(NodeType::Add, "Sum");
+    g.Connect(norm, sum, 0, 0);
+    g.Connect(skip, sum, 0, 1);
+    const int last = g.Chain(sum, {g.Add(NodeType::ReLU, "ReLU"), Conv(g, "Conv", 6, 3, 1, "same"),
+                                   g.Add(NodeType::BatchNorm, "Norm 2"),
+                                   g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean"}})});
+    return PaddedTokenModel(g, data, last, 8, "conv1d_residual",
+                            "Embedding 20 x 6, Conv1D 6 (k2 s2) and Batch Norm beside Max Pool 1D 2 s2, Add, ReLU, "
+                            "Conv1D 6 (k3, same), Batch Norm, Global Avg Pool, each over the rows' own steps");
+}
+
+// Flatten on two branches: channel by channel, 0 after each row's own steps.
+ZooModel Conv1DFlattenBranches() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int tokens = TokenVectors(g, data, 6);
+    const int joined = g.Add(NodeType::Concatenate, "Joined", {{"dim", "1"}});
+    g.Connect(g.Chain(tokens, {Conv(g, "Conv", 4, 3, 1, "same"), g.Add(NodeType::Tanh, "Tanh"),
+                               g.Add(NodeType::Flatten, "Flatten")}),
+              joined, 0, 0);
+    g.Connect(g.Chain(tokens, {g.Add(NodeType::AvgPool1D, "Average", {{"pool_size", "2"}, {"stride", "2"}}),
+                               g.Add(NodeType::Flatten, "Flatten 2")}),
+              joined, 0, 1);
+    return PaddedTokenModel(g, data, joined, 8, "conv1d_flatten_branches",
+                            "Embedding 20 x 6, Conv1D 4 (k3, same), Tanh and Flatten beside Avg Pool 1D 2 s2 and "
+                            "Flatten, Concatenate (32 + 24)");
+}
+
+// A chain: rows of fewer than 5 tokens reach the LSTM with no step.
+ZooModel Conv1DLstm() {
+    GraphBuilder g;
+    const int data = g.Data({12});
+    const int last = g.Chain(TokenVectors(g, data, 6), {Conv(g, "Conv", 6, 5, 2, "valid"),
+                                                        g.Add(NodeType::LSTM, "Recurrent", {{"hidden_size", "5"}})});
+    return PaddedTokenModel(g, data, last, 12, "conv1d_lstm",
+                            "Embedding 20 x 6, Conv1D 6 (k5 s2, valid), LSTM 5 (last step; a row with no step gives 0)");
+}
+
+// The same rows through both attention layers: a row with no step attends to
+// nothing.
+ZooModel Conv1DAttention() {
+    GraphBuilder g;
+    const int data = g.Data({12});
+    const int conv = g.Chain(TokenVectors(g, data, 6), {Conv(g, "Conv", 8, 5, 2, "valid")});
+    const int encoder = g.Add(NodeType::TransformerEncoder, "Encoder",
+                              {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0.0"},
+                               {"ffn_dropout", "0.0"}});
+    const int attention =
+        g.Add(NodeType::MultiHeadAttention, "Attention", {{"embed_dim", "8"}, {"num_heads", "2"}, {"dropout", "0.0"}});
+    const int sum = g.Add(NodeType::Add, "Sum");
+    g.Chain(conv, {encoder});
+    g.Chain(conv, {attention});
+    g.Connect(encoder, sum, 0, 0);
+    g.Connect(attention, sum, 0, 1);
+    const int last = g.Chain(sum, {g.Add(NodeType::LayerNorm, "Norm"),
+                                   g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean_std"}})});
+    return PaddedTokenModel(g, data, last, 12, "conv1d_attention",
+                            "Embedding 20 x 6, Conv1D 8 (k5 s2, valid), a transformer encoder (d 8, 2 heads, ff 16) "
+                            "beside multi-head attention (8, 2 heads), Add, Layer Norm, Global Avg Pool mean + std");
+}
+
+// 1-D layers after and between layers on steps, in a chain.
+ZooModel EncoderConv1DRecurrent() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(
+        TokenVectors(g, data, 8),
+        {g.Add(NodeType::TransformerEncoder, "Encoder",
+               {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0.0"}, {"ffn_dropout", "0.0"}}),
+         Conv(g, "Conv", 6, 3, 1, "same"), g.Add(NodeType::LayerNorm, "Norm"),
+         g.Add(NodeType::GRU, "Recurrent",
+               {{"hidden_size", "4"}, {"bidirectional", "true"}, {"return_sequences", "true"}}),
+         g.Add(NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}}),
+         g.Add(NodeType::LSTM, "Recurrent 2", {{"hidden_size", "5"}})});
+    return PaddedTokenModel(g, data, last, 8, "encoder_conv1d_recurrent",
+                            "Embedding 20 x 8, transformer encoder (d 8, 2 heads, ff 16), Conv1D 6 (k3, same), Layer "
+                            "Norm, bidirectional GRU 4 (every step), Max Pool 1D 2 s2, LSTM 5 (last step)");
+}
+
+// One Time Series Window's rows read as steps by three branches and as plain
+// rows by a fourth.
+ZooModel WindowBranches() {
+    GraphBuilder g;
+    const WindowSource source = Windows(g, 6);
+    const int joined = g.Add(NodeType::Concatenate, "Joined", {{"dim", "1"}});
+    g.Connect(g.Chain(source.loader, {g.Add(NodeType::LSTM, "Long", {{"hidden_size", "4"}})}), joined, 0, 0);
+    g.Connect(g.Chain(source.loader, {g.Add(NodeType::GRU, "Gated", {{"hidden_size", "3"}})}), joined, 0, 1);
+    g.Connect(g.Chain(source.loader, {Conv(g, "Conv", 4, 3, 1, "valid"), g.Add(NodeType::Tanh, "Tanh"),
+                                      g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean"}})}),
+              joined, 0, 2);
+    const int with_rows = g.Add(NodeType::Concatenate, "With rows", {{"dim", "1"}});
+    g.Connect(joined, with_rows, 0, 0);
+    g.Connect(g.Chain(source.loader, {g.Add(NodeType::Dense, "Rows", {{"units", "2"}})}), with_rows, 0, 1);
+    const int last = g.Chain(with_rows, {g.Add(NodeType::Dense, "Head", {{"units", "1"}})});
+    const int loss = g.Add(NodeType::MSELoss, "Loss");
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.05"}, {"momentum", "0.9"}});
+    g.Finish(source.loader, last, loss, sgd);
+    ZooModel model;
+    model.name = "window_branches";
+    model.summary = "a Time Series Window's rows (6 steps of 3 columns, a column after another) read as steps by LSTM 4 "
+                    "(last step), GRU 3 (last step) and Conv1D 4 (k3, valid) with Tanh and Global Avg Pool, and as "
+                    "plain rows by Dense 2; Concatenate, Dense 1; mean squared error; SGD momentum";
+    model.input_shape = {18};
+    model.window_rows = true;
+    model.task = "regression";
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
 std::vector<ZooModel> Zoo() {
     return {MlpBatchNorm(),          GruRegressor(),          TransformerClassifier(),  ResNetBlock(),
             BiLstmClassifier(),      BiLstmTagger(),          LstmTextPadded(),         TransformerTextPadded(),
             MhaTextPadded(),         MlpSoftmaxHead(),        PooledTextPadded(true),   PooledTextPadded(false),
-            Conv1DRows(),            Conv1DTextPadded(),        Conv1DBatchNormTextPadded()};
+            Conv1DRows(),            Conv1DTextPadded(),        Conv1DBatchNormTextPadded(), LstmWindows(),
+            TextCnnBranches(),       Conv1DResidual(),        Conv1DFlattenBranches(),  Conv1DLstm(),
+            Conv1DAttention(),       EncoderConv1DRecurrent(), WindowBranches()};
 }
 
 // The run's token contract, as the Engine's data gives it: a token-tagging
@@ -612,6 +844,8 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
             {"task", model.task},      {"classes", model.classes}, {"rows", model.rows},
             {"batch_size", model.batch_size}, {"modules", modules}};
     if (model.token_padding) spec["token_padding"] = true;
+    if (model.window_rows) spec["window_rows"] = true;
+    if (model.held_rows) spec["held_rows"] = true;
     return spec;
 }
 
@@ -848,7 +1082,99 @@ cyxwiz::test::paired_graph::Graph AlignerTrainingGraph() {
     return g;
 }
 
-// The generator's spec for the two (the rows are made there: the text with
+// The voice graph (TOFIX251 251.20a; paired_speech_graph_test_util.h,
+// VoiceGraph): the speaker on every character, a Transformer Encoder and a
+// residual Conv1D block on the characters and on the frames, a Conv1D duration
+// head, the aligner. Its export masks each Conv1D by the characters' lengths
+// or by the frames' lengths the regulator makes; the generator holds it in
+// float64 against torch's own modules run on each recording alone. SGD, as
+// for the models on steps above.
+const char* const kVoiceModel = "speech_conv_voice";
+
+cyxwiz::test::paired_graph::Graph VoiceTrainingGraph() {
+    cyxwiz::test::paired_graph::Graph g = cyxwiz::test::paired_graph::VoiceGraph(12).g;
+    for (auto& node : g.nodes)
+        if (node.type == NodeType::Adam) {
+            node.type = NodeType::SGD;
+            node.parameters = {{"learning_rate", "0.05"}, {"momentum", "0.9"}};
+        }
+    return g;
+}
+
+// The recordings' pitch (TOFIX251 251.20b): the aligner graph with 4 Mel
+// bands and AddPitch (paired_speech_graph_test_util.h): each character's mean
+// pitch over its voiced frames through a Conv1D onto the characters the decoder
+// repeats, and the target of a pitch head's loss (weight 0.1). Its export takes
+// `pitch` and `voiced` as two more arguments, writes the Duration Average as a
+// helper module under no gradient and returns its values after the aligner's
+// durations. SGD, as for the voice.
+const char* const kPitchModel = "speech_pitch";
+
+cyxwiz::test::paired_graph::Graph PitchTrainingGraph() {
+    cyxwiz::test::paired_graph::Aligner a = cyxwiz::test::paired_graph::AlignerGraph(4);
+    cyxwiz::test::paired_graph::AddPitch(a.g, a.decoder);
+    for (auto& node : a.g.nodes)
+        if (node.type == NodeType::Adam) {
+            node.type = NodeType::SGD;
+            node.parameters = {{"learning_rate", "0.05"}, {"momentum", "0.9"}};
+        }
+    return a.g;
+}
+
+// Noise taken out of whole recordings (TOFIX251 251.21d): the graph of
+// noise_removal_graph_test_util.h at a small FFT, its loader's `clean` part the
+// targets of both losses. The batches hold the features scaled, so the graph
+// has no Normalize to fit. Its export takes the features and the noisy sound,
+// each with its lengths.
+const char* const kNoiseRemovalModel = "noise_removal";
+
+cyxwiz::test::paired_graph::Graph NoiseRemovalTrainingGraph() {
+    namespace noisy = cyxwiz::test::noise_graph;
+    noisy::NoiseRemoval n = noisy::NoiseRemovalGraph({}, {{"n_fft", "32"}, {"win_length", "32"}, {"hop_length", "8"}});
+    n.g.Node(n.gru).parameters["hidden_size"] = "4";
+    n.g.Node(n.head).parameters["units"] = "17";
+    noisy::Rewire(n.g, n.gru, 0, n.spectrogram);
+    noisy::Remove(n.g, n.scale);
+    return n.g;
+}
+
+// The recordings its Compile reads: whole ones of 270 to 320 samples at 8000 Hz.
+void InstallNoiseRemovalRecordings() { cyxwiz::test::noise_graph::InstallRecordings(320, 270); }
+
+// Its spec: the generator makes the recordings, the noise and the features.
+json NoiseRemovalSpec(const cyxwiz::test::paired_graph::Graph& g, const cyxwiz::GraphCodeExport& exported) {
+    json modules = json::array();
+    for (const auto& module : exported.modules)
+        for (const auto& node : g.nodes)
+            if (node.id == module.node_id) modules.push_back({{"node", node.name}, {"module", module.name}});
+    return {{"model", kNoiseRemovalModel},
+            {"summary",
+             "noise taken out of whole recordings at 8000 Hz (270 to 320 samples, padded to the batch's longest): the "
+             "noisy sound's log spectrum (n_fft 32, hop 8, 17 frequencies) -> GRU 4 over each recording's own frames -> "
+             "a per-frame head (17 units) -> Sigmoid, the mask an Apply Mask puts on the noisy sound's spectrum and "
+             "turns back to sound; SI-SDR Loss, weight 1, and Multi-Resolution STFT Loss (10 / 25 / 50 ms), weight 0.5, "
+             "both on that sound against the clean one, the mean over the recordings; Adam; 20 steps over 8 "
+             "recordings"},
+            {"modules", modules},
+            {"task", "several_losses"},
+            {"rows", 40},
+            {"batch_size", 2},
+            {"steps", 20},
+            {"tolerance", {{"atol", 1e-4}, {"rtol", 1e-4}}},
+            {"step_one", {{"tolerance", 1e-5}, {"gradient_tolerance", 1e-4}}},
+            {"sound_parts",
+             {{"recordings", 8},
+              {"shortest", 270},
+              {"samples", 320},
+              {"sample_rate", 8000},
+              {"snr_db", 3.0},
+              {"n_fft", 32},
+              {"hop", 8},
+              {"windows_ms", json::array({{10, 2}, {25, 5}, {50, 10}})}}},
+            {"losses", json::array({{{"name", "head1"}, {"weight", 1.0}}, {{"name", "head2"}, {"weight", 0.5}}})}};
+}
+
+// The generator's spec for the four (the rows are made there: the text with
 // no id twice in a row, the audio's features from templates of the
 // characters, each recording as many frames as its durations sum to, padded
 // to its batch's longest), each run's steps and its tolerance.
@@ -879,6 +1205,49 @@ json SpeechPartsSpec(const std::string& name, const cyxwiz::test::paired_graph::
                                 {"durations_top", 4},
                                 {"audio", {{"bins", 12}, {"scale", 1.0}, {"noise", 0.3}}}};
         spec["losses"] = json::array({{{"name", "audio"}, {"weight", 1.0}}, {{"name", "durations"}, {"weight", 0.1}}});
+    } else if (name == kVoiceModel) {
+        spec["summary"] =
+            "a voice model with Conv1D blocks on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> "
+            "Embedding 64 x 8 plus the speaker's Embedding 3 x 8; a transformer encoder (d 8, 2 heads, ff 16) and a "
+            "block (Conv1D 8 k3 same, ReLU, Conv1D 8 k3 same, Add, Layer Norm) on the characters; the aligner on a "
+            "means head (12 units) and the audio's 12 Mel bands finds each character's frames; the means repeated by "
+            "them, MSE on the audio; the characters repeated by them, a second encoder and a block of kernel 5, a "
+            "per-frame head (12 units), L1 on the audio; Conv1D 6 k3 same, ReLU, Layer Norm and a per-token duration "
+            "head, MSE on the found durations (log(1 + target)), weight 0.1; every loss the mean over its real "
+            "elements; SGD momentum; 6 steps";
+        spec["rows"] = 24;
+        spec["steps"] = 6;
+        spec["speech_parts"] = {{"data_seed", 0},
+                                {"text", {{"ids", 12}, {"steps", 5}}},
+                                {"speakers", 3},
+                                {"durations_top", 3},
+                                {"audio", {{"bins", 12}, {"scale", 1.0}, {"noise", 0.3}}},
+                                {"aligner", true},
+                                {"score_bound", kAlignmentScoreBound},
+                                {"held_rows", true}};
+        spec["losses"] = json::array({{{"name", "audio"}, {"weight", 1.0}},
+                                      {{"name", "prior"}, {"weight", 1.0}},
+                                      {{"name", "aligned_durations"}, {"weight", 0.1}}});
+    } else if (name == kPitchModel) {
+        spec["summary"] =
+            "the recordings' pitch on a paired speech Data Loader's named pins: the speech_aligner model (text of 1-5 "
+            "characters -> Embedding 64 x 8, a means head, the aligner on 4 Mel bands, a duration head) with a "
+            "Duration Average: each character's mean of the pitch part over its voiced frames, 0 without one, through "
+            "Conv1D 8 k3 same onto the embeddings the decoder repeats, and the target of a per-token pitch head, MSE, "
+            "weight 0.1; the other three losses weight 1; every loss the mean over its real elements; SGD momentum; 20 "
+            "steps";
+        spec["speech_parts"] = {{"data_seed", 0},
+                                {"text", {{"ids", 12}, {"steps", 5}}},
+                                {"durations_top", 3},
+                                {"audio", {{"bins", 4}, {"scale", 3.0}, {"noise", 0.3}}},
+                                {"pitch", {{"voiced", 0.6}, {"scale", 1.0}}},
+                                {"aligner", true},
+                                {"score_bound", kAlignmentScoreBound},
+                                {"held_rows", true}};
+        spec["losses"] = json::array({{{"name", "audio"}, {"weight", 1.0}},
+                                      {{"name", "prior"}, {"weight", 1.0}},
+                                      {{"name", "aligned_durations"}, {"weight", 1.0}},
+                                      {{"name", "average_pitch"}, {"weight", 0.1}}});
     } else {
         spec["summary"] =
             "a Monotonic Alignment on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> "
@@ -923,12 +1292,17 @@ void CheckNamedExport(const json& fixture, const std::string& name,
     // held by the training trajectory (step one within 1e-5), so the message
     // names only what this check compares.
     const bool loss_recorded = reference.contains("loss_max_abs");
+    // A model that gives sound: a gradient's distance over its parameter's
+    // largest value.
+    const bool relative = reference.contains("gradient_tolerance");
     Check(tolerance <= 1e-5 && reference.at("output_max_abs").get<double>() <= tolerance &&
-              reference.at("gradient_max_abs").get<double>() <= tolerance &&
+              (relative ? reference.at("gradient_max_relative").get<double>() <=
+                              (std::min)(1e-4, reference.at("gradient_tolerance").get<double>())
+                        : reference.at("gradient_max_abs").get<double>() <= tolerance) &&
               (!loss_recorded || reference.at("loss_max_abs").get<double>() <= tolerance),
           name + (loss_recorded ? ": the export's output, gradients and loss are torch's own model's within "
                                 : ": the export's output and gradients are torch's own model's within ") +
-              std::to_string(tolerance));
+              std::to_string(tolerance) + (relative ? " (the gradients within 0.0001 of their largest)" : ""));
 }
 
 int WriteExports(const fs::path& dir) {
@@ -953,13 +1327,24 @@ int WriteExports(const fs::path& dir) {
     std::cout << "wrote " << (dir / (two_name + ".py")).string() << "\n";
     for (const auto& [speech_name, speech_graph] :
          std::vector<std::pair<std::string, cyxwiz::test::paired_graph::Graph>>{
-             {kLengthRegulatorModel, LengthRegulatorGraph()}, {kAlignerModel, AlignerTrainingGraph()}}) {
+             {kLengthRegulatorModel, LengthRegulatorGraph()},
+             {kAlignerModel, AlignerTrainingGraph()},
+             {kVoiceModel, VoiceTrainingGraph()},
+             {kPitchModel, PitchTrainingGraph()}}) {
         const auto speech_exported = NamedInputsExport(speech_graph);
         std::ofstream(dir / (speech_name + ".py"), std::ios::binary) << speech_exported.code;
         std::ofstream(dir / (speech_name + ".json"), std::ios::binary)
             << SpeechPartsSpec(speech_name, speech_graph, speech_exported).dump(2) << "\n";
         std::cout << "wrote " << (dir / (speech_name + ".py")).string() << "\n";
     }
+    InstallNoiseRemovalRecordings();
+    const auto noisy = NoiseRemovalTrainingGraph();
+    const auto noisy_exported = NamedInputsExport(noisy);
+    const std::string noisy_name = kNoiseRemovalModel;
+    std::ofstream(dir / (noisy_name + ".py"), std::ios::binary) << noisy_exported.code;
+    std::ofstream(dir / (noisy_name + ".json"), std::ios::binary)
+        << NoiseRemovalSpec(noisy, noisy_exported).dump(2) << "\n";
+    std::cout << "wrote " << (dir / (noisy_name + ".py")).string() << "\n";
     return 0;
 }
 
@@ -1000,8 +1385,17 @@ std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
         fields.push_back(arrow::field("label", arrow::int64()));
         columns.push_back(IntColumn(c.at("y").get<std::vector<int64_t>>()));
     } else {
-        fields.push_back(arrow::field("label", arrow::float32()));
+        const bool windows = c.value("window_rows", false);
+        fields.push_back(arrow::field(windows ? "y" : "label", arrow::float32()));
         columns.push_back(FloatColumn(c.at("y").get<std::vector<float>>()));
+        if (windows) {  // every row the split gave to Train
+            arrow::Int8Builder parts;
+            std::shared_ptr<arrow::Array> train;
+            (void)parts.AppendValues(std::vector<int8_t>(rows, 0));
+            (void)parts.Finish(&train);
+            fields.push_back(arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8()));
+            columns.push_back(train);
+        }
     }
     auto table = arrow::Table::Make(arrow::schema(fields), columns, static_cast<int64_t>(rows));
     return std::make_shared<cyxwiz::ArrowDataset>(std::move(table), "oracle_train");
@@ -1098,13 +1492,15 @@ private:
     bool ended_ = false;
 };
 
-// A speech-parts fixture's rows (speech_length_regulator, speech_aligner) as
+// A speech-parts fixture's rows (speech_length_regulator, speech_aligner,
+// speech_conv_voice, speech_pitch) as
 // the speech batcher hands them out: the text Int64 [B, steps] padded with 0
 // and its lengths; the durations Int32 [B, steps] with the text's lengths,
 // where the fixture has them; the audio's features Float32 [B, frames, bins]
 // padded with 0 to the batch's longest recording (the speech batcher's
 // padding: a Length Regulator's frame count is that width) and each
-// recording's frames; in order, Train only.
+// recording's frames; the pitch and voiced Float32 [B, frames, 1] on the same
+// frames, where the fixture has them; in order, Train only.
 class SpeechPartsBatches final : public cyxwiz::IBatcher {
 public:
     SpeechPartsBatches(const json& c, size_t batch_size)
@@ -1116,6 +1512,10 @@ public:
         const auto& parts = c.at("speech_parts");
         if (parts.contains(cyxwiz::kSpeechDurationsField))
             durations_ = parts.at(cyxwiz::kSpeechDurationsField).at("values").get<std::vector<float>>();
+        if (parts.contains(cyxwiz::kSpeechSpeakerField))
+            speaker_ = parts.at(cyxwiz::kSpeechSpeakerField).at("values").get<std::vector<float>>();
+        for (const char* part : {cyxwiz::kSpeechPitchField, cyxwiz::kSpeechVoicedField})
+            if (parts.contains(part)) frame_parts_.emplace_back(part, parts.at(part).at("values").get<std::vector<float>>());
         const auto shape = parts.at(cyxwiz::kSpeechAudioField).at("shape").get<std::vector<size_t>>();
         steps_ = text_lengths_.empty() ? 0 : text_.size() / text_lengths_.size();
         frames_ = shape.size() == 3 ? shape[1] : 0;
@@ -1152,10 +1552,24 @@ public:
         batch.fields.push_back({cyxwiz::kSpeechAudioField,
                                 cyxwiz::Tensor(std::vector<size_t>{n, width, bins_}, audio.data(), cyxwiz::DataType::Float32),
                                 cyxwiz::Tensor(std::vector<size_t>{n}, frames.data(), cyxwiz::DataType::Int32)});
+        if (!speaker_.empty()) {
+            std::vector<int64_t> speaker(n);
+            for (size_t r = 0; r < n; ++r) speaker[r] = static_cast<int64_t>(speaker_[first + r]);
+            batch.fields.push_back({cyxwiz::kSpeechSpeakerField,
+                                    cyxwiz::Tensor(std::vector<size_t>{n}, speaker.data(), cyxwiz::DataType::Int64),
+                                    cyxwiz::Tensor()});
+        }
         if (!durations_.empty())
             batch.fields.push_back(
                 {cyxwiz::kSpeechDurationsField,
                  cyxwiz::Tensor(std::vector<size_t>{n, steps_}, durations.data(), cyxwiz::DataType::Int32), text_lengths});
+        for (const auto& [part, values] : frame_parts_) {
+            std::vector<float> cut(n * width);
+            for (size_t r = 0; r < n; ++r)
+                std::copy_n(values.begin() + (first + r) * frames_, width, cut.begin() + r * width);
+            batch.fields.push_back({part, cyxwiz::Tensor(std::vector<size_t>{n, width, 1}, cut.data(), cyxwiz::DataType::Float32),
+                                    cyxwiz::Tensor(std::vector<size_t>{n}, frames.data(), cyxwiz::DataType::Int32)});
+        }
         for (size_t r = 0; r < n; ++r) batch.row_ids.push_back(static_cast<int64_t>(first + r));
         batch.size = n;
         batch.last = first + n == text_lengths_.size();
@@ -1173,13 +1587,90 @@ public:
     void SetFlatten(bool) override {}
 
 private:
-    std::vector<float> text_, audio_, durations_;
+    std::vector<float> text_, audio_, durations_, speaker_;
+    std::vector<std::pair<std::string, std::vector<float>>> frame_parts_;  // a value per frame: pitch, voiced
     std::vector<int32_t> text_lengths_, audio_lengths_;
     size_t batch_size_ = 1;
     size_t steps_ = 0, frames_ = 0, bins_ = 0;
     size_t next_ = 0;
     bool ended_ = false;
 };
+
+// The sound_parts fixture's batches (noise_removal), as the audio batcher hands
+// them out: the noisy recordings' features [B, frames, bins], the noisy sounds
+// and the clean ones [B, samples, 1], each padded with 0 to the batch's longest
+// recording, with each one's own frames or samples; the recordings in order,
+// from the first again after the last, for the fixture's steps; Train only.
+class SoundPartsBatches final : public cyxwiz::IBatcher {
+public:
+    SoundPartsBatches(const json& c, size_t batch_size) : batch_size_(batch_size), steps_(c.at("steps").size()) {
+        for (const char* name : {cyxwiz::kSpeechAudioField, cyxwiz::kSoundPart, cyxwiz::kCleanPart}) {
+            const json& given = c.at("sound_parts").at(name);
+            Part part{name, given.at("shape").back().get<size_t>(), given.at("values").get<std::vector<float>>(),
+                      c.at("part_lengths").at(name).get<std::vector<int32_t>>(), {0}};
+            for (const int32_t length : part.lengths)
+                part.starts.push_back(part.starts.back() + static_cast<size_t>(length) * part.width);
+            parts_.push_back(std::move(part));
+        }
+    }
+
+    cyxwiz::Batch GetNextBatch() override {
+        cyxwiz::Batch batch;
+        if (next_ >= steps_) {
+            ended_ = true;
+            return batch;
+        }
+        const size_t recordings = parts_.front().lengths.size(), first = next_++ * batch_size_;
+        for (const Part& part : parts_) {
+            std::vector<int32_t> lengths;
+            for (size_t r = 0; r < batch_size_; ++r) lengths.push_back(part.lengths[(first + r) % recordings]);
+            const size_t longest = static_cast<size_t>(*std::max_element(lengths.begin(), lengths.end()));
+            std::vector<float> values(batch_size_ * longest * part.width, 0.0f);
+            for (size_t r = 0; r < batch_size_; ++r) {
+                const size_t row = (first + r) % recordings;
+                std::copy(part.values.begin() + part.starts[row], part.values.begin() + part.starts[row + 1],
+                          values.begin() + r * longest * part.width);
+            }
+            batch.fields.push_back(
+                {part.name,
+                 cyxwiz::Tensor(std::vector<size_t>{batch_size_, longest, part.width}, values.data(),
+                                cyxwiz::DataType::Float32),
+                 cyxwiz::Tensor(std::vector<size_t>{batch_size_}, lengths.data(), cyxwiz::DataType::Int32)});
+        }
+        for (size_t r = 0; r < batch_size_; ++r) batch.row_ids.push_back(static_cast<int64_t>((first + r) % recordings));
+        batch.size = batch_size_;
+        batch.last = next_ == steps_;
+        return batch;
+    }
+    void Reset() override {
+        next_ = 0;
+        ended_ = false;
+    }
+    bool IsEpochComplete() const override { return ended_; }
+    size_t GetNumBatches() const override { return steps_; }
+    size_t GetNumSamples() const override { return steps_ * batch_size_; }
+    bool HasPhase(cyxwiz::BatcherPhase phase) const override { return phase == cyxwiz::BatcherPhase::Train; }
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+
+private:
+    struct Part {
+        std::string name;
+        size_t width = 1;
+        std::vector<float> values;      // the recordings one after another
+        std::vector<int32_t> lengths;   // each one's frames or samples
+        std::vector<size_t> starts;     // where each begins in `values`
+    };
+    std::vector<Part> parts_;
+    size_t batch_size_ = 1, steps_ = 0, next_ = 0;
+    bool ended_ = false;
+};
+
+// The batches of a fixture whose batches hold parts by name.
+std::shared_ptr<cyxwiz::IBatcher> PartsBatches(const json& c, size_t batch_size) {
+    if (c.contains("sound_parts")) return std::make_shared<SoundPartsBatches>(c, batch_size);
+    return std::make_shared<SpeechPartsBatches>(c, batch_size);
+}
 
 std::vector<std::string> TagNames(const json& c) {
     std::vector<std::string> names;
@@ -1189,8 +1680,8 @@ std::vector<std::string> TagNames(const json& c) {
 
 std::unique_ptr<cyxwiz::TrainingExecutor> MakeExecutor(const cyxwiz::TrainingConfiguration& config, const json& c,
                                                        int batch_size) {
-    if (c.contains("speech_parts")) {
-        auto parts = std::make_shared<SpeechPartsBatches>(c, static_cast<size_t>(batch_size));
+    if (c.contains("speech_parts") || c.contains("sound_parts")) {
+        auto parts = PartsBatches(c, static_cast<size_t>(batch_size));
         return std::make_unique<cyxwiz::TrainingExecutor>(
             config, cyxwiz::RunBatchers::RolesFrom([parts](const cyxwiz::TrainingConfiguration&, int) {
                 cyxwiz::RoleBatchers roles;
@@ -1748,8 +2239,9 @@ bool SameDurations(const cyxwiz::IExecutableModel& model, std::pair<int, int> al
 // (RunObjective, ObjectivePass; a made target read after the forward,
 // TrainingPassBatches::ReadMadeTargets): every output, each loss and every
 // parameter's gradient of the weighted backward, before clipping and the
-// optimizer, within the reference's tolerance (1e-5); with an aligner, the
-// durations it found exactly.
+// optimizer, within the reference's tolerance (1e-5; each gradient within its
+// gradient_tolerance of the parameter's largest where it has one: a loss in dB
+// has large ones); with an aligner, the durations it found exactly.
 void CheckSpeechPartsStepOne(const std::string& name, const cyxwiz::TrainingConfiguration& config, const json& c,
                              std::pair<int, int> aligner) {
     cyxwiz::test::PinTrainingDevice();
@@ -1764,8 +2256,8 @@ void CheckSpeechPartsStepOne(const std::string& name, const cyxwiz::TrainingConf
                                             report.Summary() + ")");
     if (!started) return;
     built.model->SetTraining(true);
-    SpeechPartsBatches batcher(c, static_cast<size_t>(config.batch_size));
-    cyxwiz::TrainingPassBatches batches(batcher, config);
+    const auto batcher = PartsBatches(c, static_cast<size_t>(config.batch_size));
+    cyxwiz::TrainingPassBatches batches(*batcher, config);
     cyxwiz::TrainingStepInput step;
     const size_t losses_count = c.at("losses").size();
     Check(batches.Next(step) && step.more_targets.size() + 1 == losses_count,
@@ -1810,7 +2302,13 @@ void CheckSpeechPartsStepOne(const std::string& name, const cyxwiz::TrainingConf
             worst.where = "step one: the model has no gradient " + key;
             continue;
         }
-        Compare(NumbersOf(it->second), wanted, tolerance, 0.0, "step one gradient " + key, worst);
+        double held_to = tolerance;
+        if (c.at("reference").contains("gradient_tolerance")) {
+            double largest = 0.0;
+            for (const float value : wanted) largest = (std::max)(largest, std::fabs(static_cast<double>(value)));
+            held_to = c.at("reference").at("gradient_tolerance").get<double>() * largest;
+        }
+        Compare(NumbersOf(it->second), wanted, held_to, 0.0, "step one gradient " + key, worst);
         ++compared;
     }
     Check(problem.empty() && compared == have.size() && compared > 0,
@@ -1917,24 +2415,29 @@ void CheckSpeechPartsTraining(const json& fixture, const std::string& name, cyxw
     fs::remove_all(work);
 }
 
+// What the Studio's loader tells the compiler about a dataset: a paired speech
+// set is audio (the Mel node is on its graphs' training path).
+void RegisterDatasetHooks() {
+    cyxwiz::GraphCompilerDatasetHooks hooks;
+    hooks.is_dataset_registered = [](const std::string&) { return false; };
+    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
+        return category == "paired_speech";
+    };
+    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "timeseries") return cyxwiz::PreprocessingDomain::TimeSeries;
+        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
+        return std::nullopt;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    RegisterDatasetHooks();
     if (argc == 3 && std::string(argv[1]) == "--write-exports") return WriteExports(argv[2]);
     if (!cyxwiz::test::BeginTrainingOracleTest("test_oracle_train")) return 1;
     try {
-        cyxwiz::GraphCompilerDatasetHooks hooks;
-        hooks.is_dataset_registered = [](const std::string&) { return false; };
-        // A paired speech set is audio: the regulator's and the aligner's graphs
-        // have the Mel node on their training path (the Studio's loader says so).
-        hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-            return category == "paired_speech";
-        };
-        hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
-            if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
-            return std::nullopt;
-        };
-        cyxwiz::SetGraphCompilerDatasetHooks(hooks);
         const fs::path debug_root = fs::temp_directory_path() / "cyxwiz_oracle_train_debug";
         const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_override(debug_root);
 
@@ -1957,6 +2460,14 @@ int main(int argc, char** argv) {
         CheckSpeechPartsTraining(fixture, kLengthRegulatorModel, LengthRegulatorGraph());
         CheckNamedExport(fixture, kAlignerModel, AlignerTrainingGraph());
         CheckSpeechPartsTraining(fixture, kAlignerModel, AlignerTrainingGraph());
+        CheckNamedExport(fixture, kVoiceModel, VoiceTrainingGraph());
+        CheckSpeechPartsTraining(fixture, kVoiceModel, VoiceTrainingGraph());
+        CheckNamedExport(fixture, kPitchModel, PitchTrainingGraph());
+        CheckSpeechPartsTraining(fixture, kPitchModel, PitchTrainingGraph());
+        // Last: the loaded recordings its Compile reads stand in for every audio set after them.
+        InstallNoiseRemovalRecordings();
+        CheckNamedExport(fixture, kNoiseRemovalModel, NoiseRemovalTrainingGraph());
+        CheckSpeechPartsTraining(fixture, kNoiseRemovalModel, NoiseRemovalTrainingGraph());
         const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();
         Check(device_problem.empty(), "every run on the requested device: " + device_problem);
     } catch (const std::exception& e) {

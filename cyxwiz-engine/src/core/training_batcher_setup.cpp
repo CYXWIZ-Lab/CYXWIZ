@@ -89,11 +89,22 @@ std::string TrimAscii(const std::string& value) {
 // Split's setting) decides between a seeded draw, like scikit-learn's
 // train_test_split, and contiguous slices in file order with the rule's
 // largest-remainder counts; stratified, each class by itself (a continuous
-// target: each of its quantile bins, owner Q19). The Data
+// target: each of its quantile bins, owner Q19; a time-to-event target: each
+// value of its event column, owner D7). The Data
 // Loader's shuffle orders the batches and has no say in the split (it once
 // had: with it off, or without a Data Split, validation was the last rows of
 // the file, one class of a file sorted by class; TRN-11). A time series is cut
 // in time order by its own split's marks.
+// The column a stratified split keeps each part's shares of, when it is not
+// the label (owner D7, TOFIX272): a time-to-event target's event column, so
+// every part keeps the table's share of events. Empty: the label (a
+// continuous one by its quantile bins).
+std::string SplitStrataColumn(const TrainingConfiguration& config) {
+    return UsesTimeToEventTargets(config) ? config.target.event_column : std::string();
+}
+
+}  // namespace
+
 SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, const std::string& label_column,
                                          const char* log_context) {
     return SplitPartitionOptions{label_column,
@@ -104,8 +115,12 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
                                  static_cast<uint32_t>(std::max(0, config.split_seed)),
                                  config.stratified,
                                  log_context,
-                                 UsesValueTargets(config)};
+                                 UsesContinuousTargetMetrics(config),
+                                 SplitStrataColumn(config),
+                                 config.dataset_roles.policy.whole_classes};
 }
+
+namespace {
 
 // A class label goes through the policy; so does a binary loss's label, text
 // or number (TOFIX242 2.7d): its number targets are checked, and kept as
@@ -192,7 +207,7 @@ std::shared_ptr<const LabelPolicy> ParquetLabelPolicy(const TrainingConfiguratio
     const int position = schema && !label_column.empty() ? schema->GetFieldIndex(label_column) : -1;
     if (mode == LabelMode::None || position < 0 || !NeedsLabelPolicy(mode, *schema->field(position)->type()))
         return nullptr;
-    LabelPass pass(mode, label_column, RunClassOutputs(config));
+    LabelPass pass(mode, label_column, RunClassOutputs(config), config.dataset_roles.policy.whole_classes);
     for (int g = 0; g < dataset.GetNumRowGroups(); ++g) {
         const auto column = dataset.ReadRowGroupColumn(g, label_column);
         if (!column) throw std::runtime_error("label column '" + label_column + "' could not be read");
@@ -317,7 +332,7 @@ std::shared_ptr<const LabelPolicy> TableLabelPolicy(const TrainingConfiguration&
     if (mode == LabelMode::None || !column || !NeedsLabelPolicy(mode, *column->type())) return nullptr;
     if (!parts.empty() && parts.size() != static_cast<size_t>(column->length()))
         throw std::runtime_error("the row parts do not cover the label column '" + label_column + "'");
-    LabelPass pass(mode, label_column, RunClassOutputs(config));
+    LabelPass pass(mode, label_column, RunClassOutputs(config), config.dataset_roles.policy.whole_classes);
     pass.Add(*column, parts.empty() ? nullptr : parts.data());
     return RunLabelPolicy(config, pass);
 }
@@ -433,16 +448,39 @@ std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& 
     auto policy = std::make_shared<LabelPolicy>();
     policy->mode = LabelMode::ClassIndex;
     policy->num_classes = outputs;
+    if (config.dataset_roles.policy.whole_classes) {
+        // Validation and Test hold other classes: the Train classes are 0 to
+        // K-1 in the set's order, the others K on.
+        std::vector<bool> in_train(class_names.size(), false);
+        for (const int c : train_classes)
+            if (c >= 0 && static_cast<size_t>(c) < in_train.size()) in_train[static_cast<size_t>(c)] = true;
+        policy->item_classes.assign(class_names.size(), 0);
+        for (const bool train : {true, false}) {
+            for (size_t c = 0; c < class_names.size(); ++c) {
+                if (in_train[c] != train) continue;
+                policy->item_classes[c] =
+                    static_cast<int32_t>(policy->classes.size() + policy->other_classes.size());
+                (train ? policy->classes : policy->other_classes).push_back(class_names[c]);
+            }
+        }
+        if (policy->classes.size() != outputs)
+            throw std::runtime_error("the Train part holds " + std::to_string(policy->classes.size()) +
+                                     " classes, and the model has " + std::to_string(outputs) +
+                                     " class outputs: compile the graph again, or set the last layer to " +
+                                     std::to_string(policy->classes.size()) + " classes");
+    } else {
+        // The set's class names (its folders, a CSV's labels), so a class is
+        // named and found by its name (ClassOf).
+        policy->classes = class_names;
+    }
     policy->train_counts.assign(outputs, 0);
     for (const int c : train_classes) {
-        if (c < 0) ++policy->train_missing;
-        else if (static_cast<size_t>(c) < outputs) ++policy->train_counts[static_cast<size_t>(c)];
+        const int32_t run = policy->RunClassOf(c);
+        if (run < 0) ++policy->train_missing;
+        else if (static_cast<size_t>(run) < outputs) ++policy->train_counts[static_cast<size_t>(run)];
     }
-    // The set's class names (its folders, a CSV's labels), so a class is
-    // named and found by its name (ClassOf).
-    policy->classes = class_names;
-    for (size_t c = 0; c < class_names.size(); ++c)
-        policy->text_classes.emplace(class_names[c], static_cast<int32_t>(c));
+    const std::vector<std::string> names = policy->AllClassNames();
+    for (size_t c = 0; c < names.size(); ++c) policy->text_classes.emplace(names[c], static_cast<int32_t>(c));
     if (IsBalancedClassWeightRequest(config)) policy->class_weights = BalancedClassWeights(*policy);
     LogLabelPolicy(*policy);
     return policy;
@@ -628,8 +666,14 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     std::shared_ptr<const ParquetRowSplit> row_split;
     if (partition_col.empty() && dataset && (marked || config.train_ratio < 1.0f)) {
         // A continuous target is stratified by its quantile bins (owner Q19),
-        // as in memory.
-        const std::string stratify = !marked && config.stratified ? class_label : std::string();
+        // a time-to-event target by its event column (owner D7), as in memory.
+        const std::string strata_column = SplitStrataColumn(config);
+        const bool whole_classes = config.dataset_roles.policy.whole_classes;
+        const bool quantile_bins = continuous_target && strata_column.empty() && !whole_classes;
+        const std::string stratify = marked              ? std::string()
+                                     : whole_classes     ? class_label
+                                     : config.stratified ? (strata_column.empty() ? class_label : strata_column)
+                                                         : std::string();
         std::string split_error;
         const auto split = marked
             ? ParquetRowSplitFromPartition(*dataset, split_error)
@@ -637,14 +681,15 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
                                    std::array<double, 3>{config.train_ratio, config.val_ratio, config.test_ratio},
                                    config.dataset_roles.policy.shuffle,
                                    static_cast<uint32_t>(std::max(0, config.split_seed)), split_error,
-                                   continuous_target);
+                                   quantile_bins, whole_classes);
         if (!split) {
             throw std::runtime_error("the training, validation and test split could not be prepared: " + split_error);
         }
         spdlog::info("TrainingExecutor: Parquet row split{} train={} val={} test={} ({} in memory)",
                      marked ? " as the data steps marked the rows"
                             : stratify.empty()    ? ""
-                            : continuous_target   ? " stratified by quantile bins of '" + stratify + "'"
+                            : whole_classes       ? " by whole classes of '" + stratify + "'"
+                            : quantile_bins       ? " stratified by quantile bins of '" + stratify + "'"
                                                   : " stratified by '" + stratify + "'",
                      split->counts[0], split->counts[1], split->counts[2], FormatDataBytes(split->bucket.size()));
         row_split = split;

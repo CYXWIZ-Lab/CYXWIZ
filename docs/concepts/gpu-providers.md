@@ -422,8 +422,9 @@ During the run:
 
 A graph whose optimizer is **Adam** steps all of its weights in one launch
 on the provider: the gradient clip, the moments and the new weights of every
-tensor together, up to 32 tensors. A model with more tensors steps tensor by
-tensor on ArrayFire, and its compute path says so. The weights match the
+tensor together, up to 32 tensors and below 64 MiB of trained weights. A
+model with more tensors or larger weights steps layer by layer on ArrayFire,
+which holds less memory, and its compute path says so. The weights match the
 tensor-by-tensor step to rounding (about 1e-5 of a weight), not bit for bit.
 If the provider declines the step or no provider serves the device, the run
 steps tensor by tensor on ArrayFire for the rest of that run; if the

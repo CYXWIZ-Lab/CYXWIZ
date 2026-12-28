@@ -26,6 +26,15 @@ inline constexpr int kRouteQualificationOperationCount =
 #undef CYXWIZ_ROUTE_OPERATION
     ;
 
+// Whether the Engine suggests this backend for training. Longer runs on
+// ArrayFire's oneAPI can give wrong results or stop (docs/known-issues.md),
+// which Verify's short checks do not see, so no suggestion names it.
+inline constexpr bool SuggestedForTraining(DeviceType type) {
+    return type != DeviceType::ONEAPI;
+}
+inline constexpr const char* kOneApiLeftOut =
+    "oneAPI is left out: longer training runs on it can give wrong results.";
+
 inline const char* RouteQualificationEvidenceLabel(
     std::string_view matrix_id) {
     if (matrix_id.empty()) return "Not available";
@@ -190,6 +199,23 @@ struct RouteQualificationRecord {
     // optional key of the evidence file: older files have none.
     std::vector<ComputePathEvidence> compute_paths;
 };
+
+// The better of two verified paths for training: the faster one in Verify's
+// measure, a measured one before one that is not, else CUDA, OpenCL, CPU.
+inline int TrainingPreferenceRank(DeviceType type) {
+    switch (type) {
+        case DeviceType::CUDA: return 0;
+        case DeviceType::OPENCL: return 1;
+        case DeviceType::CPU: return 2;
+        case DeviceType::ONEAPI: return 3;
+        default: return 4;
+    }
+}
+inline bool BetterForTraining(DeviceType type, double median_ms, DeviceType than, double than_median_ms) {
+    if (median_ms > 0.0 && than_median_ms > 0.0) return median_ms < than_median_ms;
+    if ((median_ms > 0.0) != (than_median_ms > 0.0)) return median_ms > 0.0;
+    return TrainingPreferenceRank(type) < TrainingPreferenceRank(than);
+}
 
 struct BackendPackQualificationIdentity {
     DeviceType type = DeviceType::CPU;

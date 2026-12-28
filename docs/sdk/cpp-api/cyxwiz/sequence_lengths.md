@@ -33,6 +33,15 @@ Backend header of the plugin SDK; [every header](../index.md).
 - `const Tensor& LastIndex() const`: int32 [batch]: each row's last real step, lengths - 1.
 - `const Tensor& ReverseIndex() const`: int32 [batch \* max_length]: for the batch-first sequence seen as rows [batch \* max_length, features] (row b + batch \* t, ArrayFire's order), the row that holds step lengths[b] - 1 - t of the same batch row for a real step t, and the row itself for a pad. Gathering by it reverses each row within its length; gathering twice gives the sequence back.
 
+## SequenceTimeAxis
+
+`enum class cyxwiz::SequenceTimeAxis`
+
+Where the time axis is in a layer's input.
+
+- `BatchFirst`: [N,T,F]: audio frames, token vectors, a recurrent or attention layer's steps
+- `TimeFirst`: [T,F,N]: a 1-D convolution's [L,C,N]
+
 ## SequenceWindow
 
 `struct cyxwiz::SequenceWindow`
@@ -52,6 +61,15 @@ A module that reads the batch's lengths (the built-in recurrent layers' modules)
 
 - `virtual ~SequenceLengthReader() = default`
 - `virtual void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) = 0`
+
+## WindowedSequenceLengthReader
+
+`class cyxwiz::WindowedSequenceLengthReader : public cyxwiz::SequenceLengthReader`
+
+The SequenceLengthReader the built-in modules derive from: it keeps the lengths for the module's next Forward only and reads them through the 1-D windows before the module. The lengths given are those of the model's input (or of the sequence a SequenceLengthsMaker starts); SetLengthWindows names the convolutions and pools between that sequence and the module, which then reads each row's own steps after them (SequenceLengthsAfterWindows). Without windows, the default, it reads the lengths as they are given. A row that keeps no step: a recurrent module gives it 0 and a zero gradient, and an attention module lets none of its steps be read (its output is finite).
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
+- `void SetLengthWindows(std::vector<SequenceWindow> windows)`: The windows before this module, in order.
 
 ## SequenceLengthsBySlotReader
 

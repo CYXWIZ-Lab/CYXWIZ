@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -43,7 +43,7 @@ Transforms features to have mean=0 and std=1.
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-|   | columns | `columns` | Text | (empty) |   | The run | Columns to scale (empty = numeric auto-detect) |
+|   | columns | `columns` | Text | (empty) |   | The run | Columns to scale (empty = numeric auto-detect, except the columns earlier model steps added) |
 |   | label_col | `label_col` | Text | (empty) |   | The run | Label column to exclude. |
 |   | exclude_columns | `exclude_columns` | Text | (empty) |   | The run | Additional columns to exclude from numeric auto-detect (comma-separated) |
 |   | with_mean | `with_mean` | On / off | `true` |   | The run | Center data. |

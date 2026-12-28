@@ -124,8 +124,10 @@ std::vector<std::string> PythonDetector::GetCandidatePaths() {
     return candidates;
 }
 
-std::optional<PythonDetector::PythonInstallation> PythonDetector::CheckPython(const std::string& path) {
-    PythonInstallation result;
+namespace {
+
+std::optional<PythonDetector::PythonInstallation> ReadInterpreter(const std::string& path) {
+    PythonDetector::PythonInstallation result;
 
     // The interpreter's facts as JSON.
     std::vector<std::string> args = InterpreterArgs(path);
@@ -163,9 +165,19 @@ std::optional<PythonDetector::PythonInstallation> PythonDetector::CheckPython(co
         return std::nullopt;
     }
 
+    return result;
+}
+
+void CheckTools(PythonDetector::PythonInstallation& result) {
     result.has_venv_module = RunHidden({result.executable_path, "-m", "venv", "--help"}) == 0;
     result.has_pip = RunHidden({result.executable_path, "-m", "pip", "--version"}) == 0;
+}
 
+} // namespace
+
+std::optional<PythonDetector::PythonInstallation> PythonDetector::CheckPython(const std::string& path) {
+    auto result = ReadInterpreter(path);
+    if (result) CheckTools(*result);
     return result;
 }
 
@@ -241,23 +253,19 @@ std::vector<PythonDetector::PythonInstallation> PythonDetector::FindAllPythonIns
 
     spdlog::info("Scanning for Python installations ({} candidates)...", candidates.size());
 
+    // Launcher aliases and PATH entries can resolve to the same executable.
+    // Probe venv and pip once per executable, keeping discovery order.
+    const auto found = [&](const std::string& path) {
+        return std::any_of(installations.begin(), installations.end(),
+                           [&](const auto& existing) { return existing.executable_path == path; });
+    };
     for (const auto& candidate : candidates) {
-        auto python = CheckPython(candidate);
-        if (python.has_value()) {
-            // Check for duplicates (same executable path)
-            bool duplicate = false;
-            for (const auto& existing : installations) {
-                if (existing.executable_path == python->executable_path) {
-                    duplicate = true;
-                    break;
-                }
-            }
-
-            if (!duplicate) {
-                installations.push_back(*python);
-                spdlog::info("Found Python: {} ({})", python->executable_path, python->version);
-            }
-        }
+        if (found(candidate)) continue;
+        auto python = ReadInterpreter(candidate);
+        if (!python || found(python->executable_path)) continue;
+        CheckTools(*python);
+        spdlog::info("Found Python: {} ({})", python->executable_path, python->version);
+        installations.push_back(std::move(*python));
     }
 
     spdlog::info("Found {} Python installation(s)", installations.size());

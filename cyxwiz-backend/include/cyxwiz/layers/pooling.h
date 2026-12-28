@@ -87,10 +87,14 @@ private:
 // on are 0 and no gradient flows from or to a padded step, so the row gives
 // at its own steps what it gives alone. Overlapping windows add their
 // gradients.
+//
+// BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and
+// output turned on the device in Forward and in Backward, so the same bits.
 class CYXWIZ_API MaxPool1DLayer : public Layer {
 public:
     // stride -1: the pool size.
-    MaxPool1DLayer(int pool_size, int stride = -1, int padding = 0);
+    MaxPool1DLayer(int pool_size, int stride = -1, int padding = 0,
+                   SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     // Lengths of the input's steps for the next Forward; null: every step is real.
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
@@ -101,11 +105,16 @@ public:
     void SetParameters(const std::map<std::string, Tensor>&) override {}
     std::string GetName() const override { return "MaxPool1D"; }
     SequenceWindow Window() const;
+    SequenceTimeAxis Axis() const { return axis_; }
 
 private:
+    Tensor ForwardTimeFirst(const Tensor& input);
+    Tensor BackwardTimeFirst(const Tensor& grad_output);
+
     int pool_size_;
     int stride_;
     int padding_;
+    SequenceTimeAxis axis_;
     std::shared_ptr<const SequenceLengths> lengths_;
     // What the last Forward kept for its Backward.
     std::shared_ptr<const SequenceLengths> forward_lengths_;
@@ -120,10 +129,11 @@ private:
 // sequence, divided by pool_size (the zero padding counts). With lengths, as
 // MaxPool1DLayer: a padded step is read as 0 (the clip alone has zero padding
 // there), the output steps after a row's own are 0, no gradient flows from or
-// to a padded step.
+// to a padded step. BatchFirst: [N, L, C], as MaxPool1DLayer.
 class CYXWIZ_API AvgPool1DLayer : public Layer {
 public:
-    AvgPool1DLayer(int pool_size, int stride = -1, int padding = 0);
+    AvgPool1DLayer(int pool_size, int stride = -1, int padding = 0,
+                   SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
 
@@ -133,11 +143,16 @@ public:
     void SetParameters(const std::map<std::string, Tensor>&) override {}
     std::string GetName() const override { return "AvgPool1D"; }
     SequenceWindow Window() const;
+    SequenceTimeAxis Axis() const { return axis_; }
 
 private:
+    Tensor ForwardTimeFirst(const Tensor& input);
+    Tensor BackwardTimeFirst(const Tensor& grad_output);
+
     int pool_size_;
     int stride_;
     int padding_;
+    SequenceTimeAxis axis_;
     std::shared_ptr<const SequenceLengths> lengths_;
     std::shared_ptr<const SequenceLengths> forward_lengths_;
     std::shared_ptr<const SequenceLengths> output_lengths_;
@@ -217,12 +232,6 @@ enum class SequencePoolStatistic {
     MeanStd,  // [N,2F]: the means, then the standard deviations (statistics pooling, x-vector)
 };
 
-// Where the time axis is in the input.
-enum class SequenceTimeAxis {
-    BatchFirst,  // [N,T,F]: audio frames, token vectors, a recurrent or attention layer's steps
-    TimeFirst,   // [T,F,N]: a 1-D convolution's [L,C,N]
-};
-
 // Pools each row of a padded batch over its own steps only; without lengths
 // every step is real. With lengths (SetSequenceLengths, kept for the next
 // Forward and its Backward) row b reads steps 0 .. lengths[b] - 1. Mean: the
@@ -236,10 +245,10 @@ enum class SequenceTimeAxis {
 // sqrt(sum((x - mean)^2) / lengths[b] + std_epsilon), as BatchNorm and
 // LayerNorm; a one-step row gives sqrt(std_epsilon) and a gradient of 0. The
 // padded steps are never read (NaN or Inf there change nothing) and get a
-// gradient of exactly 0. A row whose length is 0 pools to 0 with no gradient
-// (the batchers never give one). A batch whose lengths are all T gives what it
-// gives without lengths, bit for bit. Output [N,F] rows ([N,2F] for MeanStd:
-// the means, then the stds).
+// gradient of exactly 0. A row whose length is 0 pools to 0 (its std to
+// sqrt(std_epsilon)) with no gradient (the batchers never give one). A batch
+// whose lengths are all T gives what it gives without lengths, bit for bit.
+// Output [N,F] rows ([N,2F] for MeanStd: the means, then the stds).
 class CYXWIZ_API SequencePoolLayer : public Layer {
 public:
     explicit SequencePoolLayer(SequencePoolStatistic statistic,
@@ -269,6 +278,79 @@ private:
     Tensor centred_;  // [N,T,F]: x - mean at the valid steps, 0 at the pads (MeanStd)
     Tensor std_;      // [N,F] (MeanStd)
     Tensor argmax_;   // [N,F] int32: the step holding the maximum (Max)
+    bool has_forward_ = false;
+};
+
+// ============================================================================
+// AttentivePool Layer - weighted statistics over time, the weights learned
+// ============================================================================
+
+// Attentive statistics pooling with one weight per step and channel (ECAPA-TDNN,
+// Desplanques et al. 2020, equations 1 to 4). For row n, step t, channel c:
+//     score   e = V tanh(W h + b) + k
+//     weight  a = softmax of e over the row's own steps, each channel alone
+//     mean    m = sum over t of a x
+//     std     s = sqrt(sum over t of a (x - m)^2 + std_epsilon)
+// h is the step's C values; with `context` it is 3C wide: the step, then the
+// plain mean and the plain std of the row's own steps (SequencePoolLayer's
+// MeanStd, the same epsilon), the same for every step, so that a step is
+// weighed against the whole recording. Input [N,T,C] (or [T,C,N]), output
+// [N,2C]: the means, then the stds. The variance is summed from the centred
+// steps, so it is never below 0 and needs no floor beyond the epsilon.
+//
+// With lengths (SetSequenceLengths, kept for the next Forward and its Backward)
+// row n reads steps 0 .. lengths[n] - 1 only: the padded steps get a weight and
+// a gradient of exactly 0 and are never read (NaN there changes nothing). A row
+// of length 0 gives 0 and passes no gradient. Lengths that are all T give what
+// no lengths give, bit for bit (OpenCL's compiler may round the two kernels
+// apart). A row of one step has weight 1: its mean is the step and its std
+// sqrt(std_epsilon).
+//
+// Parameters, made as LinearLayer makes its own: attention_weight [A, C or 3C]
+// (W), attention_bias [A] (b), score_weight [C, A] (V), score_bias [C] (k).
+// score_bias is in the paper's equation and does nothing: the same value added
+// to every step of a channel leaves the softmax as it was. Its gradient is
+// therefore given as exactly 0 rather than the rounding left by summing it,
+// which an optimizer that divides by the gradient's size would step along.
+class CYXWIZ_API AttentivePoolLayer : public Layer {
+public:
+    // channels: C. attention_size: A, the width the scores are made from.
+    explicit AttentivePoolLayer(size_t channels, size_t attention_size = 128, bool context = true,
+                                SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst, float std_epsilon = 1e-5f);
+
+    // Lengths for the next Forward (and its Backward); null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override;
+    // Takes the names it holds; throws std::invalid_argument for another shape.
+    void SetParameters(const std::map<std::string, Tensor>& params) override;
+    std::map<std::string, Tensor> GetGradients();
+    std::string GetName() const override;
+
+    size_t Channels() const { return channels_; }
+    size_t AttentionSize() const { return attention_size_; }
+    bool Context() const { return context_ != nullptr; }
+    SequenceTimeAxis Axis() const { return axis_; }
+    float StdEpsilon() const { return std_epsilon_; }
+
+private:
+    size_t channels_;
+    size_t attention_size_;
+    SequenceTimeAxis axis_;
+    float std_epsilon_;
+    std::unique_ptr<SequencePoolLayer> context_;  // the row's plain mean and std (null: no context)
+    std::shared_ptr<const SequenceLengths> lengths_;
+    Tensor attention_weight_, attention_bias_, score_weight_, score_bias_;
+    Tensor attention_weight_grad_, attention_bias_grad_, score_weight_grad_, score_bias_grad_;
+    // What the last Forward kept for its Backward (the lengths above too).
+    std::vector<size_t> input_shape_;
+    Tensor steps_;          // [N,T,C]: the input, 0 at the pads
+    Tensor hidden_;         // [N,T,A]: tanh(W h + b)
+    Tensor weights_;        // [N,T,C]: a, 0 at the pads
+    Tensor context_stats_;  // [N,2C]: the plain means and stds (context)
+    Tensor mean_, std_;     // [N,C]: m and s
     bool has_forward_ = false;
 };
 

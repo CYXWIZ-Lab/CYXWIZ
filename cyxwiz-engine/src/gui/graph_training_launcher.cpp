@@ -8,6 +8,7 @@
 #include "../core/arrow_dataset.h"
 #include "../core/async_task_manager.h"
 #include "../core/data_registry.h"
+#include "../core/held_training_input.h"
 #include "../core/label_column_resolver.h"
 #include "../core/missing_values.h"
 #include "../core/parquet_backed_dataset.h"
@@ -599,7 +600,7 @@ GraphMaterializationPreflightResult PreflightGraphMaterialization(
 
 GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     const std::vector<MLNode>& nodes,
-    const std::vector<NodeLink>& /*links*/,
+    const std::vector<NodeLink>& links,
     cyxwiz::TrainingConfiguration config,
     cyxwiz::DataRegistry& registry,
     std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,
@@ -610,7 +611,8 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     std::filesystem::path project_root,
     std::string canvas_prepared_dataset,
     cyxwiz::PreparedDataKey prepared_data_key,
-    std::function<void(std::vector<MissingValuesBlock>)> on_missing_values) {
+    std::function<void(std::vector<MissingValuesBlock>)> on_missing_values,
+    std::function<void(bool started, const std::string& why)> on_launch_end) {
 
     GraphTrainingLaunchResult result;
 
@@ -742,6 +744,9 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     result.batch_size = batch_size;
 
     auto steps = detail::CaptureTrainingSteps(nodes, label_column, config.target.primary_column);
+    // What the training table is made from as this start begins
+    // (held_training_input.h), taken with the steps' snapshot.
+    auto run_start = cyxwiz::TrainingInputRunStartOf(nodes, links);
     auto materialization_cache_config =
         DefaultMaterializationCacheConfig(project_root);
     // Taken for this run; given back when the check below refuses it.
@@ -771,9 +776,14 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
         preparation_node_editor_callback(true);
     }
 
+    // Set once the dispatch took the run: the completion's success also
+    // covers a launch that stopped at missing values.
+    auto launched = std::make_shared<std::atomic_bool>(false);
     auto launch_task = std::make_shared<cyxwiz::LambdaTask>(
         kGraphTrainingPreparationTaskName,
-        [steps = std::move(steps),
+        [launched,
+         steps = std::move(steps),
+         run_start = std::move(run_start),
          config = std::move(config),
          &registry,
          dataset_name = std::move(dataset_name),
@@ -959,6 +969,10 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                         panel.SetMaterializationComplete(prepared_dataset, 0, prepared_origin);
                     });
                 effective_dataset_name = prepared_dataset;
+                // The training table this start loaded from the prepared data
+                // cache, while it is current, for Compile's look at its columns
+                // (held_training_input.h); the canvas run kept its own.
+                if (prepared_dataset != canvas_dataset) cyxwiz::KeepTrainingInputTable(run_start, prepared_dataset);
                 // The label on the data the steps before the Data Split made
                 // (TOFIX178 S0-e): the column the graph names, or the one a
                 // step declares it wrote the label to. Missing from the
@@ -1061,6 +1075,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
             }
 
             task.ReportProgress(1.0f, "Training started");
+            launched->store(true);
             task.MarkCompleted("Training started", "started");
             PostPlotPanelUpdate(
                 plot_panel,
@@ -1069,7 +1084,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 });
         });
     launch_task->SetCompletionCallback(
-        [plot_panel, preparation_node_editor_callback](
+        [plot_panel, preparation_node_editor_callback, launched, on_launch_end = std::move(on_launch_end)](
             bool success,
             const std::string& error) {
             if (!success) {
@@ -1080,6 +1095,14 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 if (preparation_node_editor_callback) {
                     preparation_node_editor_callback(false);
                 }
+            }
+            if (!on_launch_end) return;
+            if (launched->load()) {
+                on_launch_end(true, std::string());
+            } else if (success) {
+                on_launch_end(false, std::string());  // stopped at missing values: on_missing_values said it
+            } else {
+                on_launch_end(false, error.empty() ? std::string("the training preparation was cancelled") : error);
             }
         });
     cyxwiz::AsyncTaskManager::Instance().Submit(launch_task);

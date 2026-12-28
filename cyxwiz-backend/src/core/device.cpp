@@ -525,6 +525,7 @@ DeviceInfo Device::GetInfo() const {
         info.device_selectable = type_ == DeviceType::CPU;
         if (info.device_selectable) {
             info.kind = DeviceKind::CPU;
+            info.shares_host_memory = info.shares_host_memory_known = true;
             info.identity_confidence =
                 DeviceIdentityConfidence::BackendLocal;
         }

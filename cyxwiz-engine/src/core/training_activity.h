@@ -6,12 +6,12 @@
 namespace cyxwiz {
 
 // Preparation, the manager and its executor overlap during handoff. Count
-// those stages together. RL and the one-step probe each need the process
+// those stages together. RL, replay and one-step probes each need the process
 // debug hooks and the device to themselves, even before their first batch.
 // A claim may move to a worker and must never wait on the GUI thread.
 class TrainingActivity {
 public:
-    enum class Kind { Supervised = 1, RL = -1, Probe = -2 };
+    enum class Kind { Supervised = 1, RL = -1, Probe = -2, Replay = -3 };
 
     explicit TrainingActivity(Kind kind = Kind::Supervised) {
         const int delta = static_cast<int>(kind);

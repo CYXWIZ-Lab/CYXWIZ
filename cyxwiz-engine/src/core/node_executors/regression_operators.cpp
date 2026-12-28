@@ -119,8 +119,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendPredictionResidual(
     ARROW_RETURN_NOT_OK(pred_builder.Finish(&pred_arr));
     ARROW_RETURN_NOT_OK(resid_builder.Finish(&resid_arr));
 
-    auto pred_field = arrow::field("prediction", arrow::float32());
-    auto resid_field = arrow::field("residual", arrow::float32());
+    auto pred_field = ModelOutputField(arrow::field("prediction", arrow::float32()));
+    auto resid_field = ModelOutputField(arrow::field("residual", arrow::float32()));
 
     ARROW_ASSIGN_OR_RAISE(
         auto with_pred,

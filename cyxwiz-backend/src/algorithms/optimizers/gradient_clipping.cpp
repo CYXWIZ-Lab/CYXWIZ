@@ -41,8 +41,16 @@ float ClipGradientsByGlobalNorm(std::map<std::string, Tensor>& gradients, float 
     const float norm = static_cast<float>(std::sqrt(squared));
     // As torch: coef clamped at 1, a NaN kept (so a NaN norm scales by NaN)
     const float coef = max_norm / (norm + 1e-6f);
-    if (!(coef >= 1.0f))
-        for (auto& [name, grad] : gradients) grad = grad * coef;
+    if (coef >= 1.0f) return norm;
+    try {
+        // Left unevaluated: the optimizer's step works out the scaled gradient
+        // in its own kernels, so a second copy of every gradient is never held
+        for (auto& [name, grad] : gradients)
+            grad = Tensor::FromSemanticArray(grad.GetSemanticArray() * coef, grad.Shape());
+    } catch (const af::exception& e) {
+        throw std::runtime_error(std::string("ClipGradientsByGlobalNorm failed on the ArrayFire device: ") +
+                                 e.what());
+    }
     return norm;
 }
 

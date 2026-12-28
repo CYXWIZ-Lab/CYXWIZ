@@ -54,7 +54,9 @@ flowchart LR
    trains small zoo models (an MLP with batch norm, a GRU regressor, a
    transformer encoder classifier, a residual block on image rows, a
    bidirectional LSTM on token ids, a model on a paired speech set's named
-   pins with a padded durations target) for a few steps and compares every
+   pins with a padded durations target, 1-D layers in branches and beside
+   recurrent and attention layers on rows shorter than a kernel, recurrent
+   layers on window rows, a voice model) for a few steps and compares every
    step with PyTorch running the Engine's own generated PyTorch code for the
    same graph. The export is tested too: the test fails when a fresh export
    differs from the committed one. For the speech model the first step's
@@ -110,7 +112,8 @@ device: cpu 0 (float64)
 - Tests that train pin every run to that device with the Strict policy and
   check at the end that every run used it:
   `training device: every run (N) on arrayfire_cpu 0, strict`.
-- Host-only tests (text, utilities, VecNormalize) print `device: host`.
+- Host-only tests (text, utilities, VecNormalize, Gradient Boosting's time to
+  event) print `device: host`.
 
 CMake registers each test once per device in `CYXWIZ_ORACLE_DEVICES` as
 `oracle_<test>_<device>` with labels `oracle;<device>` (host tests once, as

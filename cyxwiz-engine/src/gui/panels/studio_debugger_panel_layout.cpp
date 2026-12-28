@@ -490,7 +490,7 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
             SameLineIfFits(140.f);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 7.0f);
             ImGui::PushStyleColor(ImGuiCol_PlotHistogram, DebuggerInfo());
-            ImGui::ProgressBar(running_progress_, ImVec2(140.0f, 6.0f), "");
+            ImGui::ProgressBar(running_progress_, ImVec2(std::min(140.f, ImGui::GetContentRegionAvail().x), 6.0f), "");
             ImGui::PopStyleColor();
             const double elapsed = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - run_started_).count();
@@ -567,6 +567,7 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
             ImGui::PopTextWrapPos();
         }
     }
+    ImGui::PopTextWrapPos();
     if (rebuild_prepared_data_next_run_ && !run_in_progress_) {
         ImGui::TextColored(DebuggerWarning(), ICON_FA_ROTATE " The next run rebuilds the prepared data (no cache).");
     }
@@ -772,8 +773,10 @@ void StudioDebuggerPanel::RenderRunningBoard() {
     RenderRunSteps(running_steps_);
     if (BeginCard("StudioDebuggerRunningSteps")) {
         CardHeading(StudioDebuggerRunModeLabel(running_mode_));
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(DebuggerMuted(),
                            "Each step stops the run early if it finds a blocking problem.");
+        ImGui::PopTextWrapPos();
         ImGui::Spacing();
         const double elapsed = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - run_started_).count();
@@ -1042,12 +1045,9 @@ void StudioDebuggerPanel::RenderCanvasFindings(int node_id, uint64_t graph_hash)
     int seen = 0;
     for (const auto& trace : session_.traces) {
         if (trace.node_id != node_id) continue;
-        if ((trace.phase == "FillMissing" || trace.phase == "Normalize") && trace.payload.contains("message")) {
-            ImGui::TextWrapped("%s", trace.payload.value("message", "").c_str());
-            ++seen;
-            continue;
-        }
-        if (trace.phase == "DataSplit" && trace.payload.contains("selected_part")) {
+        if (((trace.phase == "FillMissing" || trace.phase == "Normalize") && trace.payload.contains("message")) ||
+            (trace.phase == "DataSplit" && trace.payload.contains("selected_part")) ||
+            (trace.phase == "SQLQuery" && trace.payload.contains("output_rows"))) {
             ImGui::TextWrapped("%s", trace.payload.value("message", "").c_str());
             ++seen;
             continue;
@@ -1278,7 +1278,7 @@ void StudioDebuggerPanel::RenderInspectorPane() {
         RenderIssueList();
         ImGui::EndTabItem();
     }
-    const std::string fixes = "Fixes (" + std::to_string(session_.recommendations.size()) + ")###Fixes";
+    const std::string fixes = "Fixes (" + std::to_string(CountStudioDebuggerFixes(session_)) + ")###Fixes";
     if (ImGui::BeginTabItem(fixes.c_str())) {
         RenderRecommendations();
         ImGui::EndTabItem();

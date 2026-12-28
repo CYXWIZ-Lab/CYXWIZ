@@ -1,0 +1,92 @@
+{
+  "batch_size": 4,
+  "losses": [
+    {
+      "name": "audio",
+      "weight": 1.0
+    },
+    {
+      "name": "prior",
+      "weight": 1.0
+    },
+    {
+      "name": "aligned_durations",
+      "weight": 1.0
+    },
+    {
+      "name": "average_pitch",
+      "weight": 0.1
+    }
+  ],
+  "model": "speech_pitch",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Text embedding"
+    },
+    {
+      "module": "layer1",
+      "node": "Means head"
+    },
+    {
+      "module": "layer2",
+      "node": "Duration head"
+    },
+    {
+      "module": "layer3",
+      "node": "Pitch head"
+    },
+    {
+      "module": "layer4",
+      "node": "Aligner"
+    },
+    {
+      "module": "layer5",
+      "node": "Prior"
+    },
+    {
+      "module": "layer6",
+      "node": "Pitch average"
+    },
+    {
+      "module": "layer7",
+      "node": "Pitch conv"
+    },
+    {
+      "module": "layer8",
+      "node": "Decoder"
+    },
+    {
+      "module": "layer9",
+      "node": "Frames head"
+    }
+  ],
+  "rows": 80,
+  "speech_parts": {
+    "aligner": true,
+    "audio": {
+      "bins": 4,
+      "noise": 0.3,
+      "scale": 3.0
+    },
+    "data_seed": 0,
+    "durations_top": 3,
+    "held_rows": true,
+    "pitch": {
+      "scale": 1.0,
+      "voiced": 0.6
+    },
+    "score_bound": 0.1,
+    "text": {
+      "ids": 12,
+      "steps": 5
+    }
+  },
+  "steps": 20,
+  "summary": "the recordings' pitch on a paired speech Data Loader's named pins: the speech_aligner model (text of 1-5 characters -> Embedding 64 x 8, a means head, the aligner on 4 Mel bands, a duration head) with a Duration Average: each character's mean of the pitch part over its voiced frames, 0 without one, through Conv1D 8 k3 same onto the embeddings the decoder repeats, and the target of a per-token pitch head, MSE, weight 0.1; the other three losses weight 1; every loss the mean over its real elements; SGD momentum; 20 steps",
+  "task": "several_losses",
+  "tolerance": {
+    "atol": 0.0001,
+    "rtol": 0.0001
+  }
+}

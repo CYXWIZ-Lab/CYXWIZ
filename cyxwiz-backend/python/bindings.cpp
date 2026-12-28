@@ -359,7 +359,9 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_readonly("memory_available_known", &cyxwiz::DeviceInfo::memory_available_known)
         .def_readonly("compute_units_known", &cyxwiz::DeviceInfo::compute_units_known)
         .def_readonly("supports_fp64_known", &cyxwiz::DeviceInfo::supports_fp64_known)
-        .def_readonly("supports_fp16_known", &cyxwiz::DeviceInfo::supports_fp16_known);
+        .def_readonly("supports_fp16_known", &cyxwiz::DeviceInfo::supports_fp16_known)
+        .def_readonly("shares_host_memory", &cyxwiz::DeviceInfo::shares_host_memory)
+        .def_readonly("shares_host_memory_known", &cyxwiz::DeviceInfo::shares_host_memory_known);
 
     // Device
     py::class_<cyxwiz::Device>(m, "Device")
@@ -2662,7 +2664,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("get_parameters", &cyxwiz::SequentialModel::GetParameters,
              "Get every parameter of the model, frozen layers included")
         .def("get_trainable_parameters", &cyxwiz::SequentialModel::GetTrainableParameters,
-             "Get the parameters of the layers that are not frozen")
+             "Get the parameters of the layers that are not frozen, without running statistics")
         .def("get_frozen_parameter_names", &cyxwiz::SequentialModel::GetFrozenParameterNames,
              "Names of the parameters that belong to frozen layers")
         .def("set_parameters", &cyxwiz::SequentialModel::SetParameters,

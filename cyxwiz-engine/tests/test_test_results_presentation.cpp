@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -128,14 +129,15 @@ void CheckTimeToEvent() {
     m.time_to_event_mode = true;
     m.total_samples = 300;
     m.test_loss = 4.4761f;
-    m.test_c_index = 0.718f;
-    m.test_c_index_text = "0.718 (A 0.733, B 0.703)";
+    m.measure = std::make_shared<const RunMeasure>(CIndexMeasure());
+    m.test_measure.value = 0.718;
+    m.test_measure.text = "0.718 (A 0.733, B 0.703)";
     const View v = BuildView(m, nullptr);
     bool accuracy = v.headline.find("ccuracy") != std::string::npos;
     for (const auto& chip : v.chips) accuracy = accuracy || chip.text.find("ccuracy") != std::string::npos;
     Check(v.headline == "Test C-index 0.718 (A 0.733, B 0.703)" && !accuracy,
           "time to event: the headline is the test C-index, no accuracy: " + v.headline);
-    m.test_c_index_text.clear();
+    m.test_measure = {};
     Check(BuildView(m, nullptr).headline == "Test C-index no comparable pairs",
           "time to event without a comparable pair: " + BuildView(m, nullptr).headline);
 }
@@ -197,6 +199,16 @@ void CheckRegressionRows() {
     Check(v.largest_errors == std::vector<int>({1, 0, 2}), "largest mean |error| first, ties in test order");
     Check(!v.facts.empty() && v.facts.back().first == "Bias" && v.facts.back().second == "+0.5000 (predicts high)",
           "bias: " + (v.facts.empty() ? std::string() : v.facts.back().second));
+    const float missing = std::numeric_limits<float>::quiet_NaN();
+    m.regression_predictions = {missing, missing, 4, 4, missing, 8};
+    const View partial = BuildView(m, nullptr);
+    Check(partial.largest_errors == std::vector<int>({2, 1, 0}), "rank available targets and keep unmeasured rows last");
+    Check(!partial.facts.empty() && partial.facts.back().second == "+3.0000 (predicts high)",
+          "bias uses the three measured targets");
+    m.regression_predictions.assign(6, missing);
+    const View empty = BuildView(m, nullptr);
+    Check(empty.largest_errors == std::vector<int>({0, 1, 2}) &&
+              (empty.facts.empty() || empty.facts.back().first != "Bias"), "no bias without measurements");
     m.regression_truth.clear();
     m.regression_predictions.clear();
     Check(BuildView(m, nullptr).largest_errors.empty(), "no kept rows: no largest errors");
@@ -435,6 +447,33 @@ void CheckTableAsTest() {
                   Near(curves.roc.auc, j["auc"][classes[static_cast<size_t>(c)]].get<double>(), Curve(1e-6)),
               "AUC " + classes[static_cast<size_t>(c)] + " " + Num(curves.roc.auc));
     }
+    // The prefix is case-insensitive, the class name following it is not.
+    // The table is still in reverse class order.
+    auto mixed_fields = fields;
+    for (size_t i = 2; i < fields.size(); ++i)
+        mixed_fields[i] = arrow::field("ScOrE_" + fields[i]->name().substr(6), arrow::float64());
+    mixed_fields.push_back(arrow::field("score_notes", arrow::utf8()));
+    auto mixed_arrays = arrays;
+    mixed_arrays.push_back(arrays.front());
+    const auto mixed = arrow::Table::Make(arrow::schema(mixed_fields), mixed_arrays);
+    const auto mixed_guess = GuessPredictionColumns(*mixed);
+    TestingMetrics reordered;
+    Check(mixed_guess.scores.size() == classes.size() &&
+              MetricsFromColumns(*mixed, mixed_guess, reordered, left_out, error) &&
+              reordered.class_probabilities == m.class_probabilities && reordered.confidences == m.confidences,
+          "mixed-case score prefixes preserve per-class probability order and confidence");
+    auto held_out = mixed_guess;
+    held_out.rows = {1, 3};
+    TestingMetrics subset;
+    Check(MetricsFromColumns(*mixed, held_out, subset, left_out, error) && left_out == 0 &&
+              subset.row_ids == held_out.rows && subset.total_samples == 2 && subset.per_class_metrics.size() == 3 &&
+              subset.confidences == std::vector<float>({m.confidences[1], m.confidences[3]}) &&
+              subset.class_probabilities.size() == 6 &&
+              std::equal(subset.class_probabilities.begin(), subset.class_probabilities.begin() + 3,
+                         m.class_probabilities.begin() + 3) &&
+              std::equal(subset.class_probabilities.begin() + 3, subset.class_probabilities.end(),
+                         m.class_probabilities.begin() + 9),
+          "held-out rows keep original IDs, all three classes and matching score vectors");
     PredictionColumns one = guess;
     one.scores = {"score_Gentoo"};
     Check(!MetricsFromColumns(*table, one, m, left_out, error) && error.find("one score column fits two classes") == 0,
@@ -481,6 +520,19 @@ void CheckMappedRows() {
               m.class_probabilities == std::vector<float>({0.25f, 0.75f, 0.75f, 0.25f}) &&
               m.confidences == std::vector<float>({0.75f, 0.75f}),
           "reversed positive class and score cursor stay aligned across missing labels, NaN and empty chunks");
+
+    // A label is data. An embedded newline cannot create an extra class.
+    const auto multiline = arrow::Table::Make(
+        arrow::schema({arrow::field("truth", arrow::utf8()), arrow::field("prediction", arrow::utf8())}),
+        {TextArray({"A\nB", "C", "C"}), TextArray({"A\nB", "C", "A\nB"})});
+    auto plain = c;
+    plain.scores.clear();
+    plain.positive.clear();
+    Check(MetricsFromColumns(*multiline, plain, m, skipped, error) && skipped == 0 &&
+              m.per_class_metrics.size() == 2 && ClassName(m, 0) == "A\nB" && ClassName(m, 1) == "C" &&
+              m.correct_predictions == 2 && m.total_samples == 3 && m.is_complete &&
+              m.row_ids == std::vector<int64_t>({0, 1, 2}) && m.class_probabilities.empty() &&
+              m.confidences == std::vector<float>({1, 1, 1}), "mapped labels stay intact without scores");
 
     arrow::Int64Builder truth;
     arrow::UInt64Builder predicted;
@@ -543,6 +595,12 @@ void CheckComparison() {
               v.comparison[1].change_tone == Tone::Ok,
           "accuracy compared");
     Check(v.comparison_note == "The previous run was a quick test (first batches only).", "quick-test note");
+    TestingMetrics regression;
+    regression.is_complete = true;
+    regression.regression_mode = true;
+    const auto mixed = CompareRuns(before, regression);
+    Check(mixed.rows.empty() && !mixed.note.empty(), "do not compare a previous classifier's default MAE to regression");
+    Check(BuildView(before, &regression).comparison.empty(), "do not compare regression to classifier accuracy");
     TestingMetrics failed;
     failed.status_message = "Model has no layers";
     Check(IsFailedRun(failed) && BuildView(SentimentRun(true), &failed).comparison.empty(),
@@ -579,7 +637,7 @@ void CheckExports() {
     // With the rows of the tested table (TOFIX157): each prediction names its
     // dataset row (1-based); a regression writes its rows.
     TestingMetrics rows = SentimentRun(true);
-    rows.row_ids = {106, 319, 410, 6};
+    rows.row_ids = {106, (std::numeric_limits<int64_t>::max)(), 410, 6};
     rows.source_dataset = "blobs";
     Check(WriteTestResultsCsv(rows, (dir / "rows.csv").string(), &error), "csv with rows: " + error);
     std::stringstream rows_csv;
@@ -588,13 +646,16 @@ void CheckExports() {
         rows_csv << in.rdbuf();
     }
     Check(Contains(rows_csv.str(), "Tested table,blobs") && Contains(rows_csv.str(), "Index,Dataset row,Predicted") &&
-              Contains(rows_csv.str(), "0,107,Normal,Anxiety,no,0.93"),
+              Contains(rows_csv.str(), "0,107,Normal,Anxiety,no,0.93") &&
+              Contains(rows_csv.str(), "1,9223372036854775808,"),
           "csv predictions carry the dataset row");
     Check(WriteTestResultsJson(rows, (dir / "rows.json").string(), &error), "json with rows: " + error);
     {
         std::ifstream in(dir / "rows.json");
         const auto rj = nlohmann::json::parse(in);
-        Check(rj["tested_table"] == "blobs" && rj["predictions"][3]["dataset_row"] == 7, "json predictions carry the dataset row");
+        Check(rj["tested_table"] == "blobs" && rj["predictions"][3]["dataset_row"] == 7 &&
+                  rj["predictions"][1]["dataset_row"] == 9223372036854775808ULL,
+              "json predictions carry the dataset row without signed overflow");
     }
     TestingMetrics regression;
     regression.is_complete = true;
@@ -629,8 +690,9 @@ void CheckRowPredictions() {
     tte.time_to_event_mode = true;
     tte.risks = {0.5, -1.25, 2.0, 0.1};
     tte.row_ids = {4, 0, 9, 2};
-    tte.test_c_index = 0.75f;
-    tte.test_c_index_text = "0.750";
+    tte.measure = std::make_shared<const RunMeasure>(CIndexMeasure());
+    tte.test_measure.value = 0.75;
+    tte.test_measure.text = "0.750";
     const std::vector<std::string> ids = {"r0005", "r0001", "r0010", "r0003"};
     Check(RowPredictionChoices(tte) == std::vector<RowPrediction>({RowPrediction::Value}) &&
               std::string(RowPredictionLabel(tte, RowPrediction::Value)) == "Risk",

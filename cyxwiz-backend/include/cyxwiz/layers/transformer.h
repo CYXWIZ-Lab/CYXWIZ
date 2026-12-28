@@ -40,6 +40,8 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "TransformerEncoderLayer"; }
+    const MultiHeadAttentionLayer& GetSelfAttention() const { return *self_attn_; }
+    float GetFeedForwardDropout() const { return ffn_dropout_->GetProbability(); }
 
     void SetTraining(bool training) override;
 
@@ -59,10 +61,7 @@ private:
     std::unique_ptr<DropoutLayer> dropout1_;
     std::unique_ptr<DropoutLayer> dropout2_;
 
-    Tensor cached_attn_output_;
     Tensor cached_ffn_mid_;
-    Tensor cached_residual1_;
-    Tensor cached_residual2_;
 };
 
 // Block choices beyond the classic layout (tofix112). Defaults reproduce the
@@ -175,6 +174,8 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "TransformerDecoderLayer"; }
+    const MultiHeadAttentionLayer& GetSelfAttention() const { return *self_attn_; }
+    float GetFeedForwardDropout() const { return ffn_dropout_->GetProbability(); }
 
     void SetTraining(bool training) override;
 
@@ -212,15 +213,9 @@ private:
     std::unique_ptr<DropoutLayer> dropout2_;
     std::unique_ptr<DropoutLayer> dropout3_;
 
-    Tensor cached_self_attn_output_;
-    Tensor cached_cross_attn_output_;
     Tensor cached_ffn_mid_;       // activation input (MLP) / gate pre-activation (gated)
     Tensor cached_ffn_up_;        // gated: up projection output
     Tensor cached_ffn_gate_act_;  // gated: act(gate) output
-    Tensor cached_memory_;
-    Tensor cached_residual1_;
-    Tensor cached_residual2_;
-    Tensor cached_residual3_;
     bool cached_has_cross_attention_ = false;
 
     std::unique_ptr<Layer> MakeNorm() const;
@@ -243,6 +238,7 @@ private:
     Tensor step_embedding_;                          // [repeat, d_model]
     Tensor grad_step_embedding_;
     std::map<std::string, Tensor> loop_gradients_;   // grad_* keys, summed over passes
+    void ReleaseBlockGradients();                    // one pass's, once they are in the sum
     bool IsLooped() const { return !replicas_.empty(); }
     Tensor ForwardBlock(const Tensor& input);        // one pass (decoder-only)
     Tensor BackwardBlock(const Tensor& grad_output);

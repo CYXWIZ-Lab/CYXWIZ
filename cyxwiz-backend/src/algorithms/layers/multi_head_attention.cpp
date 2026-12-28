@@ -346,6 +346,12 @@ std::map<std::string, Tensor> MultiHeadAttentionLayer::GetParameters() {
     return params;
 }
 
+void MultiHeadAttentionLayer::ReleaseGradients() {
+    for (Tensor* gradient : {&grad_W_q_, &grad_W_k_, &grad_W_v_, &grad_W_o_, &grad_b_q_, &grad_b_k_, &grad_b_v_,
+                             &grad_b_o_, &grad_q_norm_gamma_, &grad_k_norm_gamma_})
+        *gradient = Tensor();
+}
+
 void MultiHeadAttentionLayer::SetParameters(const std::map<std::string, Tensor>& params) {
     if (params.count("W_q")) W_q_ = params.at("W_q");
     if (params.count("W_k")) W_k_ = params.at("W_k");

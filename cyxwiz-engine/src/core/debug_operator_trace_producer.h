@@ -12,6 +12,7 @@ namespace cyxwiz {
 
 namespace debug_prep { struct History; }
 struct DebugTableSplit;
+struct DebugPreparedTable;
 
 class DebugOperatorTraceProducer {
 public:
@@ -24,6 +25,7 @@ public:
         size_t selected_sample_index = 0,
         size_t max_debug_rows = 32,
         const DebugTableSplit* split = nullptr,
+        const DebugPreparedTable* prepared = nullptr,
         const debug_prep::History* preparation = nullptr) const;
 
 private:

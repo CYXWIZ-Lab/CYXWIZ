@@ -5,6 +5,9 @@
 #include "../src/core/data_budget.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_profiler.h"
+#include "../src/core/arrow_dataset.h"
+#include "../src/core/graph_compiler_dataset_hooks.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/gui/data_studio/profile_view.h"
 
 #include <arrow/api.h>
@@ -209,6 +212,47 @@ int main() {
         const auto notes_profile = ProfileArrow(t);
         const ProfiledColumn* note = notes_profile.Find("note");
         Check(note && note->empty_text == 2 && note->missing == 1 && note->facts.distinct == 3, "two empty texts, one null");
+    }
+    {
+        // A profile of a loaded table hands its numbers to the Normalize
+        // column check while that table is still the one loaded; one with
+        // texts marked missing leaves that column to the rows.
+        const auto tracks = Tracks();
+        auto loaded = std::make_shared<std::shared_ptr<ArrowDataset>>(std::make_shared<ArrowDataset>(tracks, "tracks"));
+        const auto catalog = GetGraphDatasetCatalog();
+        auto installed = catalog;
+        installed.arrow_dataset = [loaded](const std::string& name) {
+            return name == "tracks" ? *loaded : std::shared_ptr<ArrowDataset>();
+        };
+        SetGraphDatasetCatalog(installed);
+        const std::vector<std::string> features = {"popularity"};
+        const std::weak_ptr<const void> profiled = GraphTableIdentity("tracks");
+        const DatasetProfile p = ProfileArrow(tracks);
+        KeepProfileForColumnCheck("tracks", profiled, p);
+        const auto sample = SampleTableColumns("tracks", tracks, features);
+        const ProfiledColumn* pop = p.Find("popularity");
+        // The profile's std is the sample std (n - 1); a read of the rows
+        // gives the population std (n): which one came back tells them apart.
+        Check(sample && sample->of == 11 && pop && sample->columns[0].high == pop->max &&
+                  sample->columns[0].std == pop->std && sample->columns[0].whole,
+              "the column check reads the profile of the loaded table: its range, std, and whole numbers by type");
+
+        ProfileOptions marked;
+        marked.missing_text["popularity"] = {"100"};
+        KeepProfileForColumnCheck("tracks", profiled, ProfileArrow(tracks, marked));
+        const auto left = SampleTableColumns("tracks", tracks, features);
+        Check(left && pop && left->columns[0].std != pop->std,
+              "a column with texts marked missing is left to the rows");
+
+        // Reloaded while it was profiled: another table holds the rows now.
+        const std::weak_ptr<const void> before = GraphTableIdentity("tracks");
+        const auto again = Tracks();
+        *loaded = std::make_shared<ArrowDataset>(again, "tracks");
+        KeepProfileForColumnCheck("tracks", before, p);
+        const auto reread = SampleTableColumns("tracks", again, features);
+        Check(reread && pop && reread->columns[0].std != pop->std,
+              "a profile of a table replaced while it ran is not kept");
+        SetGraphDatasetCatalog(catalog);
     }
     CheckProfileSelection();
     fs::remove_all(root, ec);

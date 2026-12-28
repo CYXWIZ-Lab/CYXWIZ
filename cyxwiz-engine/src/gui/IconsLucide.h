@@ -64,3 +64,4 @@
 #define ICON_LU_ZAP              "\xee\x86\xaa"  // U+E1AA zap
 #define ICON_LU_STRETCH_HORIZONTAL "\xee\x89\xb3"  // U+E273 stretch-horizontal
 #define ICON_LU_ROUTE "\xee\x95\x82"  // U+E542 route
+#define ICON_LU_VOLUME_2 "\xee\x86\x9e"  // U+E19E volume-2

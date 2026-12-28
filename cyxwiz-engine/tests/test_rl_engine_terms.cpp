@@ -896,6 +896,23 @@ void CheckStamp() {
     Check(rl::MixEngineTerms("", "").empty() && rl::MixEngineTerms("", ghost).empty(), "nothing of either is nothing");
 }
 
+// The registry gives a page of rules the plugin's part and the Python terms apart
+void CheckRulesApart() {
+    Install({Kind(kUpright, "Upright"), Seen(kLean, "Lean", 2)});
+    const rl::TaskValues angle = {{"angle", TaskValue::Text("pole.angle")}};
+    auto& registry = plugin::PluginEnvironmentRegistry::Instance();
+    plugin::PluginEnvironmentRegistry::Rules rules;
+    std::string error;
+    const std::map<std::string, std::string> settings = {
+        {rl::kEngineTermsSetting, Terms({Term(kUpright, "upright", angle)}, {Term(kLean, "lean", angle)})}};
+    Check(registry.DescribeRules(kCartPole, settings, rules, error) && rules.described && rules.info.observation_size == 4 &&
+              rules.info.reward_terms.empty() && rules.engine_terms.size() == 2,
+          "the plugin's sizes and rules without the Python terms, which are listed beside: " + error + rules.problem);
+    Install({});
+    Check(!registry.DescribeRules(kCartPole, settings, rules, error) && Has(error, "com.example.terms"),
+          "a term whose bundle is not here is said, as when the run is made: " + error);
+}
+
 }  // namespace
 
 int main() {
@@ -910,6 +927,7 @@ int main() {
     CheckRewardRange();
     CheckRefusals();
     CheckStamp();
+    CheckRulesApart();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

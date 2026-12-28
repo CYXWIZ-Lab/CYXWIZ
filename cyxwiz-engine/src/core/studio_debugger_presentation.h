@@ -79,6 +79,7 @@ struct StudioDebuggerCounts {
     size_t warnings = 0;
     size_t fixes = 0;
 };
+size_t CountStudioDebuggerFixes(const StudioDebuggerSnapshot& snapshot);
 StudioDebuggerCounts CountStudioDebuggerFindings(const StudioDebuggerSnapshot& snapshot);
 
 // The single status line under the command bar.

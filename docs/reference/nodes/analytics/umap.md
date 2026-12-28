@@ -42,7 +42,7 @@ UMAP of the chosen numeric columns (umap-learn's fuzzy graph and a / b curve, PC
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added. |
 | Columns | Label column | `label_col` | Text | (empty) |   | The run | Optional column excluded from automatic feature detection. |
 |   | n_components | `n_components` | Integer | `2` | `2-3` | The run | Output dimensions (2 or 3) |
 |   | n_neighbors | `n_neighbors` | Integer | `15` | `2-2147483647` | The run | Neighbours (the row itself included) that shape the layout. |

@@ -19,8 +19,8 @@ class DeploymentManager;
 // HTTP REST API server providing inference endpoints
 class OpenAIAPIServer {
 public:
-    explicit OpenAIAPIServer(int port);
-    OpenAIAPIServer(int port, DeploymentManager* deployment_manager);
+    // `address`: "127.0.0.1" answers this machine only, "0.0.0.0" every network.
+    OpenAIAPIServer(std::string address, int port, DeploymentManager* deployment_manager = nullptr);
     ~OpenAIAPIServer();
 
     // Start the HTTP server (non-blocking, runs in a thread)
@@ -52,6 +52,7 @@ private:
     void HandlePredict();
 
 private:
+    std::string address_;
     int port_;
     DeploymentManager* deployment_manager_;
     std::unique_ptr<httplib::Server> server_;

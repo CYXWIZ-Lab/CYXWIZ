@@ -198,6 +198,30 @@ void TestGenerationPreviewPresentation() {
     auto shown=loaded; shown.validation_loss=2.5;
     auto earlier=loaded; earlier.epoch=3; earlier.validation_loss=2.9;
     const std::vector<GenerationPreviewReport> three{base,earlier,shown};
+    {
+        auto partial=shown;
+        partial.cancelled=true;
+        Require(GenerationPreviewPointLabel(partial).find("cancelled")!=std::string::npos,"mark cancelled passes");
+        partial.samples.resize(1);
+        const auto rows=CompareGenerationSamples(earlier,partial);
+        Require(rows.size()==2 && rows[0].left==0 && rows[0].right==0 &&
+                rows[1].left==1 && !rows[1].right,"keep left-only samples on cancellation");
+        const auto reverse=CompareGenerationSamples(partial,earlier);
+        Require(reverse.size()==2 && !reverse[1].left && reverse[1].right==1,"keep right-only samples");
+        partial.samples[0].prompt="changed prompt";
+        Require(CompareGenerationSamples(earlier,partial).size()==3,"separate changed prompts");
+        partial.samples.clear();
+        Require(CompareGenerationSamples(earlier,partial).size()==2,"empty final pass retains comparison");
+        auto changed=earlier;
+        changed.samples[0].prompt="changed prompt";
+        changed.samples.push_back(changed.samples[1]);
+        changed.samples.back().sample_index=1;
+        const auto histories=GenerationPromptHistories({earlier,changed,partial});
+        Require(histories.size()==3 && histories[0].positions.size()==1 && histories[1].positions.size()==3 &&
+                histories[1].positions.back().first==1 && histories[1].positions.back().second==2 &&
+                histories[2].prompt=="changed prompt","preserve earlier prompts, repetitions and changed prompts");
+        Require(GenerationPromptHistories({partial}).empty(),"no prompts in empty run");
+    }
     const auto tiles=GenerationPreviewTiles(three,2);
     Require(tiles.size()==4&&tiles[0].label=="Stopped by themselves"&&tiles[0].value=="1"&&tiles[0].unit=="of 2"&&
             tiles[0].note=="The other 1 ran to the budget. The base model: 0 of 2.",("stopped tile: "+tiles[0].note).c_str());
@@ -275,6 +299,20 @@ void TestGenerationPreviewPresentation() {
     Require(repeated.front().pass_number==1&&repeated[1].pass_number==2&&repeated[2].pass_number==10,
             "pass numbers come from the saved suffix even with gaps");
     Require(GenerationPreviewPointLabel(repeated.back())=="Epoch 4 of 4 · pass 10","distinct repeated epoch label");
+    {
+        std::string error;
+        Require(ExportGenerationPreviewSamples(repeated,run_folder/"retries.jsonl",error),"export retries");
+        std::ifstream exported(run_folder/"retries.jsonl");
+        std::string line;
+        for (const auto& pass : repeated) {
+            for (const auto& sample : pass.samples) {
+                Require(static_cast<bool>(std::getline(exported,line)),"export every retry sample");
+                const auto item=nlohmann::json::parse(line);
+                Require(item.value("pass_number",0)==pass.pass_number && item.at("cancelled")==pass.cancelled &&
+                        item.at("sample_index")==sample.sample_index,"export distinguishes passes 1, 2 and 10");
+            }
+        }
+    }
     const auto step_file=directory/"step_1200_3.json";
     auto step_report=report;
     step_report["point"]="step";
@@ -344,6 +382,16 @@ void TestTrainingGenerationPreview() {
     nlohmann::json stopped;std::ifstream(directory/"step_100.json")>>stopped;
     Require(stopped["samples"][0]["stop_reason"]=="stop_text"&&stopped["samples"][0]["stop_text"]=="two"&&
             stopped["samples"][0]["text"]=="one ","stop text cut");
+    module->script.clear();
+
+    // The model's most likely first token is [PAD] (0): a preview never writes it.
+    module->script={0,4}; module->produced=0;
+    GenerationPreviewPoint padding_point; padding_point.kind="step"; padding_point.step=200;
+    Require(preview.Run(model,padding_point,"test",directory,{}),"padding run");
+    nlohmann::json padded;std::ifstream(directory/"step_200.json")>>padded;
+    Require(padded["samples"][0]["new_token_ids"].size()==2,"padding run writes its tokens");
+    for(const auto& sample:padded["samples"])
+        for(const auto& id:sample["new_token_ids"]) Require(id.get<int>()!=0,"the padding token is never written");
     module->script.clear();
 
     module->SetTraining(false);

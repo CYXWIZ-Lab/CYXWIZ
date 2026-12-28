@@ -3,6 +3,7 @@
 #include "core/jwt_expiry.h"
 #include "node_client.h"
 #include "core/backend_manager.h"
+#include "core/grpc_listen.h"
 #include <cyxwiz/cyxwiz.h>
 #include <spdlog/spdlog.h>
 #include <chrono>
@@ -35,7 +36,9 @@
 #endif
 
 #include "core/execution_device_preferences.h"
+#include "core/lent_devices.h"
 #include "core/machine_capability.h"
+#include "node_job_route.h"
 #include "node_job_timing.h"
 
 // Workaround for MSVC protobuf arena allocation issue
@@ -59,7 +62,8 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
 
     // Basic identification
     info.set_node_id(node_id);
-    info.set_name("CyxWiz-Node-" + node_id.substr(0, 8));
+    const auto& settings = core::BackendManager::Instance().GetConfig();
+    info.set_name(settings.node_name.empty() ? "CyxWiz-Node-" + node_id.substr(0, 8) : settings.node_name);
 
     auto* version = info.mutable_version();
     // Parse version string (e.g., "0.1.0") or use defaults
@@ -82,10 +86,8 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
 
     // Network
     info.set_ip_address(GetLocalIPAddress());
-    auto& backend = cyxwiz::servernode::core::BackendManager::Instance();
-    int p2p_port = backend.IsInitialized() ? backend.GetConfig().p2p_port : 50052;
-    info.set_port(p2p_port);
-    info.set_region("unknown");  // TODO: Detect geographic region
+    info.set_port(core::PortOf(settings.p2p_address));
+    info.set_region(settings.region.empty() ? "unknown" : settings.region);
 
     // Performance: measured training capability (TOFIX118 P3)
     HardwareDetector::FillMeasuredCapability(&info);
@@ -111,7 +113,6 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
     info.add_supported_formats("GGUF");
     info.add_supported_formats("PyTorch");
     info.set_max_model_size(10LL * 1024 * 1024 * 1024);  // 10 GB
-    info.set_supports_terminal_access(true);
     info.add_available_runtimes("onnxruntime");
     info.add_available_runtimes("llama.cpp");
     info.add_available_runtimes("pytorch");
@@ -120,10 +121,22 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
 }
 
 void HardwareDetector::FillMeasuredCapability(protocol::NodeInfo* info) {
+    // Only what the owner lends, and the speed of the path its jobs take
     const auto capability = DetectMachineCapability();
-    info->set_compute_score(capability.compute_score);
+    const auto lent = core::GetLentPaths();
+    const auto job_route = NodeJobRoute();
+    double score = 0.0;
     for (const auto& entry : capability.routes) {
         const auto& route = entry.route;
+        if (lent && std::none_of(lent->begin(), lent->end(), [&](const core::LentPath& path) {
+                return path.type == route.type && path.device_id == route.device_id;
+            })) {
+            continue;
+        }
+        if (job_route && job_route->type == route.type && job_route->device_id == route.device_id && route.certified &&
+            entry.benchmark && entry.benchmark_current && entry.benchmark->ok) {
+            score = entry.benchmark->tokens_per_second;
+        }
         auto* out = info->add_routes();
         out->set_backend(ExecutionDeviceSelectionBackendName(route.type));
         out->set_device_id(route.device_id);
@@ -162,11 +175,14 @@ void HardwareDetector::FillMeasuredCapability(protocol::NodeInfo* info) {
         }
     }
     FillEnvironmentFingerprint(capability.environment, info->mutable_environment());
-    if (capability.compute_score > 0.0) {
-        spdlog::info("Measured capability: {:.0f} tokens/s on {} ({} verified route(s))", capability.compute_score,
-                     capability.compute_score_route, capability.routes.size());
+    info->set_compute_score(score);
+    if (score > 0.0) {
+        spdlog::info("Measured capability: {:.0f} tokens/s on {} ({} verified route(s))", score,
+                     ExecutionDeviceSelectionBackendName(job_route->type) + ":" + std::to_string(job_route->device_id),
+                     info->routes_size());
     } else {
-        spdlog::warn("No current training benchmark; compute_score 0 (run cyxwiz-server-daemon --benchmark)");
+        spdlog::warn("No current training benchmark for the path jobs take; compute_score 0 "
+                     "(run cyxwiz-server-daemon --benchmark)");
     }
 }
 
@@ -449,7 +465,7 @@ bool NodeClient::Register() {
     }
 }
 
-bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations) {
+bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations, std::string* refusal) {
     spdlog::info("Registering node {} with {} device allocations...", node_id_, allocations.size());
 
     // Count enabled devices
@@ -481,7 +497,7 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
         protocol::DeviceCaps device;
 
         // DeviceAllocation::device_type: 0=CPU, 1=CUDA, 2=OpenCL, 3=Metal
-        // (core/allocation_device_type.h); the protocol has its own values.
+        // (core/lent_devices.h); the protocol has its own values.
         switch (alloc.device_type) {
             case 0: device.set_device_type(protocol::DEVICE_CPU); break;
             case 1: device.set_device_type(protocol::DEVICE_CUDA); break;
@@ -548,22 +564,29 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
             spdlog::info("  Session token: received ({} characters)", session_token_.size());
             return true;
         } else {
-            spdlog::error("Registration with allocations failed: {}",
-                         response.has_error() ? response.error().message() : "Unknown error");
+            const std::string reason = response.has_error() ? response.error().message() : "Unknown error";
+            spdlog::error("Registration with allocations failed: {}", reason);
+            if (refusal) *refusal = reason;
             return false;
         }
     } else {
         spdlog::error("gRPC error during registration with allocations: {} (code: {})",
                      status.error_message(), static_cast<int>(status.error_code()));
+        if (refusal && status.error_code() != grpc::StatusCode::UNAVAILABLE &&
+            status.error_code() != grpc::StatusCode::DEADLINE_EXCEEDED) {
+            *refusal = status.error_message();
+        }
         return false;
     }
 }
 
 bool NodeClient::StartHeartbeat(int interval_seconds) {
+    std::lock_guard<std::mutex> lock(heartbeat_mutex_);
     if (!is_registered_) {
         spdlog::error("Cannot start heartbeat: node not registered");
         return false;
     }
+    if (heartbeat_thread_.joinable()) return true;  // running already
 
     heartbeat_interval_seconds_ = interval_seconds;
     should_stop_heartbeat_ = false;
@@ -575,6 +598,7 @@ bool NodeClient::StartHeartbeat(int interval_seconds) {
 }
 
 void NodeClient::StopHeartbeat() {
+    std::lock_guard<std::mutex> lock(heartbeat_mutex_);
     should_stop_heartbeat_ = true;
     if (heartbeat_thread_.joinable()) {
         heartbeat_thread_.join();
@@ -595,11 +619,11 @@ bool NodeClient::SendHeartbeat() {
     }
 
     protocol::HeartbeatRequest request;
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
 
     // Add current status
     auto* current_status = request.mutable_current_status();
-    current_status->set_node_id(node_id_);
+    current_status->set_node_id(GetNodeId());
     current_status->set_is_online(true);
     current_status->set_ram_available(HardwareDetector::GetAvailableRAM());
     current_status->set_last_heartbeat(
@@ -621,26 +645,21 @@ bool NodeClient::SendHeartbeat() {
 
     auto deadline = std::chrono::system_clock::now() + std::chrono::seconds(5);
     context.set_deadline(deadline);
+    const std::string token = CurrentToken();
     AddAuthMetadata(context);
 
     grpc::Status status = stub_->Heartbeat(&context, request, &response);
 
     if (status.ok() && response.status() == protocol::STATUS_SUCCESS) {
         spdlog::debug("Heartbeat sent successfully");
-        auth_failed_ = false;  // Reset auth failed flag on success
+        {
+            std::lock_guard<std::mutex> lock(token_mutex_);
+            if (auth_token_ == token) needs_sign_in_ = false;
+        }
         return response.keep_alive();
     } else {
-        // Check if this is an authentication failure
         if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED) {
-            spdlog::error("Heartbeat failed: Authentication error - {}", status.error_message());
-
-            // Only call callback once to avoid spamming
-            if (!auth_failed_.exchange(true)) {
-                if (auth_failed_callback_) {
-                    spdlog::warn("Notifying listeners of authentication failure...");
-                    auth_failed_callback_(status.error_message());
-                }
-            }
+            SignInRefused(token, status.error_message());
         } else {
             spdlog::warn("Heartbeat failed: {}", status.error_message());
         }
@@ -653,21 +672,53 @@ void NodeClient::SetActiveJobs(const std::vector<std::string>& job_ids) {
     active_jobs_ = job_ids;
 }
 
+bool NodeClient::SignIn(const std::string& token) {
+    const std::string current = CurrentToken();
+    if (cyxwiz::JwtSubject(token) == cyxwiz::JwtSubject(current)) {
+        // The app keeps its own copy; the one this node renewed may last longer.
+        if (!NeedsSignIn() && cyxwiz::JwtExpiry(token) < cyxwiz::JwtExpiry(current)) return true;
+    } else if (is_registered_) {
+        if (!NeedsSignIn()) {
+            spdlog::warn("Another account signed in; this node stays with the account it is registered under");
+            return false;
+        }
+        spdlog::info("Another account signed in; the node leaves the account whose sign-in ran out");
+        Disconnect();
+    }
+    SetAuthToken(token);
+    spdlog::info("Signed in{}", is_registered_ ? "; the node goes back online" : "");
+    return true;
+}
+
+void NodeClient::SignInRefused(const std::string& token, const std::string& reason) {
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        // An answer to a token the owner has replaced since, or said already.
+        if (auth_token_ != token || needs_sign_in_) return;
+        needs_sign_in_ = true;
+    }
+    spdlog::error("The sign-in is no longer valid ({}). The node is offline until you sign in again in the Server Node app.",
+                  reason);
+}
+
 bool NodeClient::RefreshAuthTokenIfDue() {
     const std::string token = CurrentToken();
     if (token.empty()) return false;
     const long long now = static_cast<long long>(std::time(nullptr));
     const long long left = cyxwiz::JwtExpiry(token) - now;
     if (left >= cyxwiz::kJwtRefreshBeforeSeconds) return true;
+    if (left <= 0 && NeedsSignIn()) return false;  // only a new sign-in helps
 
     if (const auto fresh = auth::RefreshTokenWithApi(auth_api_url_, token)) {
-        SetAuthToken(*fresh);
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        if (auth_token_ != token) return true;  // the owner signed in meanwhile
+        auth_token_ = *fresh;
+        needs_sign_in_ = false;
         spdlog::info("Sign-in token refreshed ({} min were left)", left / 60);
         return true;
     }
     if (left <= 0) {
-        spdlog::error("Sign-in token expired and could not be refreshed: sign in again in the Server Node app");
-        if (auth_failed_callback_) auth_failed_callback_("Sign-in expired");
+        SignInRefused(token, "it ran out and could not be renewed");
         return false;
     }
     return true;  // still valid; try again on the next heartbeat
@@ -680,8 +731,8 @@ void NodeClient::HeartbeatLoop() {
     int consecutive_failures = 0;
 
     while (!should_stop_heartbeat_) {
-        RefreshAuthTokenIfDue();
-        bool heartbeat_success = SendHeartbeat();
+        const bool worth_sending = RefreshAuthTokenIfDue() || !HasAuthToken();
+        bool heartbeat_success = worth_sending && SendHeartbeat();
 
         if (!heartbeat_success) {
             consecutive_failures++;
@@ -699,7 +750,7 @@ void NodeClient::HeartbeatLoop() {
                 }
             } else {
                 // Subsequent failures - only log periodically to avoid spam
-                if (consecutive_failures % 6 == 0) {  // Every minute (6 x 10s)
+                if (consecutive_failures % 6 == 0 && !NeedsSignIn()) {  // Every minute (6 x 10s)
                     spdlog::warn("Still attempting to reconnect to Central Server... ({} attempts)", consecutive_failures);
                 }
             }
@@ -749,7 +800,7 @@ bool NodeClient::UpdateJobStatus(
 
     // Build request
     protocol::UpdateJobStatusRequest request;
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
     request.set_job_id(job_id);
     request.set_status(status);
     request.set_progress(progress);
@@ -814,7 +865,7 @@ bool NodeClient::ReportJobResult(
 
     // Build request
     protocol::ReportJobResultRequest request;
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
     request.set_job_id(job_id);
     request.set_final_status(final_status);
     request.set_model_weights_uri(model_weights_uri);
@@ -887,7 +938,7 @@ bool NodeClient::ReportJobCompleteFromNode(
     protocol::ReportJobCompleteFromNodeRequest request;
     request.set_reservation_id(reservation_id);
     request.set_job_id(job_id);
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
     request.set_success(success);
     request.set_model_hash(model_hash);
     request.set_training_time_seconds(training_time_seconds);
@@ -952,7 +1003,7 @@ bool NodeClient::ReportReservationEndFromNode(
     // Build request
     protocol::ReportReservationEndFromNodeRequest request;
     request.set_reservation_id(reservation_id);
-    request.set_node_id(node_id_);
+    request.set_node_id(GetNodeId());
     request.set_jobs_completed(jobs_completed);
     request.set_total_compute_time(total_compute_time);
     request.set_node_available(node_available);

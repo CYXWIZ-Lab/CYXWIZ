@@ -57,11 +57,11 @@ Training uses only routes that passed **verification** on your machine.
 **Verify all** runs a short qualification of each route in a separate
 process, so a crashing driver cannot take the Engine down, and records the
 measured speed of a fixed dense benchmark. **Use fastest route** picks the
-fastest verified one; a real model's speed can differ.
+fastest verified one, oneAPI left out; a real model's speed can differ.
 
-On Intel GPUs the Engine recommends OpenCL. oneAPI is known to fail on Intel
-UHD 630 while the device activates; see the
-[known issues](../known-issues.md).
+On Intel GPUs the Engine recommends OpenCL. Longer training runs on oneAPI can
+give wrong results or stop, and on Intel UHD 630 it fails while the device
+activates; see the [known issues](../known-issues.md).
 
 ## The CPU fallback and the execution policy
 

@@ -6,6 +6,7 @@
 #include <cyxwiz/loss.h>
 #include <cyxwiz/optimizer.h>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -25,10 +26,10 @@ struct BuiltModuleProvenance {
     int node_id = -1;
     std::string node_name;
     gui::NodeType node_type = gui::NodeType::Dense;
-    std::string module_name;
-    std::vector<size_t> input_shape;
-    std::vector<size_t> output_shape;
-    std::map<std::string, std::string> configured_parameters;
+    std::string module_name{};
+    std::vector<size_t> input_shape{};
+    std::vector<size_t> output_shape{};
+    std::map<std::string, std::string> configured_parameters{};
 
     bool created() const { return module_index.has_value(); }
 };
@@ -38,6 +39,18 @@ struct BuiltModuleProvenance {
 // several (a Conv1D section or a recurrent layer on time-series rows puts
 // layout modules before its own), so N is not the layer's index.
 std::map<size_t, size_t> CompiledLayerOfModule(const std::vector<BuiltModuleProvenance>& provenance);
+
+// Gives a chain that is not told yet where each node's modules end (a model
+// loaded from a file, or handed over as a bare SequentialModel) what the
+// builder gives its own (SequentialExecutableModel::SetNodeEnds), when `config`
+// has a side node on a layer inside the graph (embedding_node_id). A graph
+// model knows its nodes.
+void GiveNodeEnds(IExecutableModel& model, const TrainingConfiguration& config);
+
+// The modules of the layer stack `config` builds up to the layer its side
+// nodes read; nullopt when that is the model's own output, or the graph is no
+// layer stack. For a saved model, which is served as its modules alone.
+std::optional<size_t> ModulesUpToEmbedding(const TrainingConfiguration& config);
 
 // Result of assembling a SequentialModel + Loss + Optimizer from a
 // compiled TrainingConfiguration. On failure, `model` is nullptr and the
@@ -148,6 +161,20 @@ BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& conf
 // The layers alone, from a flat input of input_size values: no loss and no
 // optimizer (the PPO run's policy and value networks, TOFIX195 S4.3).
 BuiltExecutableModel BuildNetworkFromLayers(const std::vector<CompiledLayer>& layers, size_t input_size);
+
+// Builds config's layers one at a time and drops each before the next, so a
+// model larger than the device can be looked at: `layer` holds one compiled
+// layer's modules only (none for an Output), `provenance` lists them as a
+// whole build would, their module_index counted in the whole model. describe:
+// one value per compiled layer; a Dense, a Time Distributed or an Embedding
+// without a weights file asked for there is not built, only named, for a
+// caller that knows its tensors (model_cut_contract.h). Nor is a projection
+// that shares an Embedding's table, which has none. False with `error` when a
+// layer does not build.
+using BuiltLayerVisitor =
+    std::function<void(SequentialModel& layer, const std::vector<BuiltModuleProvenance>& provenance)>;
+bool VisitModelLayers(const TrainingConfiguration& config, const std::vector<bool>& describe,
+                      const BuiltLayerVisitor& visit, std::string& error);
 
 // While alive, graph compiles and model builds on this thread do not log
 // their info lines (the background compile runs after every edit and counts

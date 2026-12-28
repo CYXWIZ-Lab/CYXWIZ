@@ -94,6 +94,10 @@ int main() {
         Same(rows[0].result, "pass \xC2\xB7 15,349 rows", "paragraphs passed");
         Same(rows[3].result, "pass \xC2\xB7 0 rows", "nothing admitted passed");
         Check(rows[0].tone == Tone::Ok, "a pass is ok");
+        auto previous = ran;
+        previous[1].stale = true;
+        const auto stale = CheckRows(previous);
+        Check(stale[0].tone == Tone::Warn && stale[0].result == "Rerun", "an earlier pass needs a new run");
         Same(rows[1].detail, outcomes[1], "the outcome in full");
 
         // A failure, and a check that could not look at the data.

@@ -3,10 +3,12 @@
 #include "graph_label_column.h"
 #include "fitted_state_link.h"
 
+#include "fitted_model_step.h"
 #include "materialization_memory_guard.h"
 #include "node_executors/pipeline_operator_factory.h"
 #include "pipeline_runtime_capabilities.h"
 #include "sparse_feature_dataset.h"
+#include "speaker_layers.h"
 
 #include <spdlog/spdlog.h>
 
@@ -56,7 +58,7 @@ std::string SourceColumn(std::string label, int feeder, const std::vector<gui::M
 }  // namespace
 
 std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::MLNode>& nodes,
-                                                         const std::vector<gui::NodeLink>& links) {
+                                                         const std::vector<gui::NodeLink>& links, bool in_order_too) {
     const auto* split = FindTrainingSplit(nodes, links);
     if (!split) return std::nullopt;
 
@@ -84,17 +86,20 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     const std::string shuffle = param(*split, "shuffle");
     policy.shuffle = shuffle.empty() || shuffle == "true" || shuffle == "1";
     policy.label_column = DeclaredColumn(*split, "label_column");
+    policy.whole_classes = SplitsWholeClasses(split->parameters);
     // A continuous loss stratifies by the target's quantile bins (the loss
     // types UsesContinuousTargetMetrics reads; a plugin loss's targets are
-    // known only at compile); so does a time-to-event loss, by its time's
-    // (UsesValueTargets).
+    // known only at compile). A time-to-event loss stratifies by its event
+    // column (owner D7, TOFIX272; the Data Split's wins, as at compile), so
+    // each part keeps its share of events.
+    bool time_to_event = false;
     const auto downstream = CollectReachableNodeIds(split->id, links);
     for (const auto& node : nodes) {
         if (!downstream.count(node.id)) continue;
         if (node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
-            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss ||
-            node.type == gui::NodeType::CoxLoss)
+            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss)
             policy.continuous_target = true;
+        if (node.type == gui::NodeType::CoxLoss) time_to_event = true;
     }
 
     const int feeder = TrainingInputFeeder(nodes, links);
@@ -113,6 +118,41 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     if (source_count == 1) policy.training_input = source_input->id;
     if (policy.label_column.empty()) policy.label_column = common_label;
     else if (source_count == 1) policy.label_column = SourceColumn(policy.label_column, feeder, nodes, links);
+    if (time_to_event) {
+        policy.continuous_target = false;
+        policy.stratify_column = source_input ? EventColumnOf(*source_input, split) : EventColumnOf(*split, nullptr);
+    } else if (const auto model = FittedModelStepOf(nodes, links);
+               model && model->kind == CrossValidationTarget::TimeToEvent) {
+        // A graph that trains nothing, its time-to-event model fitted by the
+        // steps (a Cox Model, Gradient Boosting, a blend of them): by the
+        // Data Split's own Event column when it names one; else by its own
+        // Label Column when it names one other than the model's time and
+        // event (a classifier after the Split reads that label; by the time
+        // it would be one group per distinct time); else by the model's event
+        // column, as a Cox Loss graph is by its event column (owner D7;
+        // TOFIX272 272.3).
+        const std::string split_label = param(*split, "label_column");
+        const bool own_label =
+            !split_label.empty() && split_label != model->time_column && split_label != model->event_column;
+        if (const std::string split_event = EventColumnOf(*split, nullptr); !split_event.empty())
+            policy.stratify_column = split_event;
+        else if (!own_label) {
+            policy.stratify_column = model->event_column;
+            // A model's event the steps make (a Rename Columns before it):
+            // the Data Input's own event column, when the source has it.
+            if (source_input) policy.stratify_fallback_column = EventColumnOf(*source_input, nullptr);
+            policy.shares_by_model = policy.stratify_fallback_column.empty();
+            if (policy.stratify_fallback_column == policy.stratify_column) policy.stratify_fallback_column.clear();
+        }
+    } else if (model && model->refusal.empty() && policy.label_column.empty() && !policy.whole_classes) {
+        // The step fits classes or numbers, and neither the Data Split nor
+        // the Data Input names a label (one they name wins): by the model's
+        // target, numbers by their quantile bins (TOFIX274 274.2c). Parts of
+        // whole classes still ask for a label of their own.
+        policy.label_column = model->target_column;
+        policy.shares_by_model = !policy.label_column.empty();
+        policy.continuous_target = model->kind == CrossValidationTarget::Numbers;
+    }
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2
     // (the compiler refuses steps there).
@@ -133,7 +173,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         policy.train = std::max(0.0f, 1.0f - policy.val - policy.test);
         return policy;
     }
-    if (!policy.stratified && !policy.shuffle) {
+    if (!policy.stratified && !policy.shuffle && !policy.whole_classes && !in_order_too) {
         // Ordered data can wait for the batcher to split it only if no
         // preceding step learns from the rows. Otherwise mark the very
         // same ordered shares before fitting and include them in the cache key.
@@ -144,10 +184,6 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         if (source_count != 1 || !learns) return std::nullopt;
     }
     return policy;
-}
-
-int TrainingInputFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
-    return FindTrainingFeeder(nodes, links);
 }
 
 namespace {

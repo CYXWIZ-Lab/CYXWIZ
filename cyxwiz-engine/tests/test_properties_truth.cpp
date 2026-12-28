@@ -1,7 +1,9 @@
 #include "../src/gui/properties_truth.h"
 #include "../src/gui/properties_parameter_rules.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/node_metadata_registry.h"
 #include "../src/core/paired_speech_text.h"
+#include "../src/core/parameter_visibility.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -147,6 +149,70 @@ int main() {
     }
 
     {
+        // Gradient Boosting (TOFIX274 274.2b2): the event column and the least
+        // leaf weight are fields of the objective time to event, and the
+        // target and the prediction column read as the time and the risk.
+        auto boosting = MakeNode(104, gui::NodeType::GradientBoostingClassifier, "Gradient Boosting");
+        const auto hidden = [&](const char* name) {
+            cyxwiz::ParameterDefinition param;
+            param.name = name;
+            return gui::properties_rules::ShouldHideGenericParameter(boosting, param);
+        };
+        const auto label = [&](const char* name) {
+            return cyxwiz::ParameterLabelFor(boosting.type, name, boosting.parameters);
+        };
+        // A node with no objective learns classes (the registry's default).
+        for (const char* objective : {"", "classes", "numbers"}) {
+            boosting.parameters["objective"] = objective;
+            const std::string with = std::string("objective '") + objective + "': ";
+            Check(hidden("event_column") && hidden("min_child_weight"),
+                  with + "no Event column and no Min leaf weight");
+            Check(!hidden("target_col") && !hidden("prediction_col") && !hidden("min_samples_leaf") && !hidden("l2"),
+                  with + "the other fields stay");
+            Check(label("target_col").empty() && label("prediction_col").empty(),
+                  with + "the target and the prediction column keep their labels");
+        }
+        boosting.parameters["objective"] = "time_to_event";
+        Check(!hidden("event_column") && !hidden("min_child_weight") && !hidden("target_col") && !hidden("min_samples_leaf"),
+              "time to event shows Event column and Min leaf weight");
+        Check(label("target_col") == "Time column" && label("prediction_col") == "Risk column",
+              "time to event names the Time column and the Risk column");
+        Check(label("event_column").empty() && label("l2").empty(), "the other fields keep their labels");
+        // A rule is about one node type.
+        Check(cyxwiz::ParameterShownFor(gui::NodeType::DecisionTreeClassifier, "event_column", {}),
+              "a parameter no rule names is shown");
+        // The words for a node type's texts, where no node says which it is.
+        Check(cyxwiz::ParameterShownWhen(boosting.type, "event_column") == "Objective is time to event" &&
+                  cyxwiz::ParameterShownWhen(boosting.type, "min_child_weight") == "Objective is time to event",
+              "the hover text of the node says when Event column shows");
+        Check(cyxwiz::ParameterShownWhen(boosting.type, "target_col").empty() &&
+                  cyxwiz::ParameterShownWhen(boosting.type, "l2").empty() &&
+                  cyxwiz::ParameterShownWhen(gui::NodeType::DecisionTreeClassifier, "event_column").empty(),
+              "a field that is always there, under one label or two, has no such words");
+        // Each rule names parameters its node has, and values the controller offers.
+        auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
+        registry.Initialize();
+        for (const auto& rule : cyxwiz::ParameterFollowRules()) {
+            const auto* metadata = registry.GetMetadata(rule.type);
+            Check(metadata != nullptr, std::string("a rule's node type is registered: ") + rule.parameter);
+            const auto find = [&](const char* name) -> const cyxwiz::ParameterDefinition* {
+                for (const auto& definition : metadata->parameters) {
+                    if (definition.name == name) return &definition;
+                }
+                return nullptr;
+            };
+            const auto* follows = find(rule.follows);
+            Check(find(rule.parameter) != nullptr && follows != nullptr,
+                  std::string("a rule names two parameters of its node: ") + rule.parameter + ", " + rule.follows);
+            for (const auto& value : rule.values) {
+                Check(std::find(follows->enum_values.begin(), follows->enum_values.end(), value) !=
+                          follows->enum_values.end(),
+                      std::string("a rule's value is one ") + rule.follows + " offers: " + value);
+            }
+        }
+    }
+
+    {
         // A file parameter's patterns become the Browse dialog's filter.
         cyxwiz::ParameterDefinition model_path(
             "model_path", "file", "", "", {}, "*.cyxclassic.json; *.json");
@@ -167,8 +233,9 @@ int main() {
         // WordEmbeddings (TOFIX152) + Max-Abs Scaler, Quantile Transform and
         // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9)
         // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16)
-        // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a).
-        Check(covered.size() == 89,
+        // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a) + Mel to Audio (TOFIX251 251.18)
+        // + SI-SDR Loss and Multi-Resolution STFT Loss (TOFIX251 251.21d).
+        Check(covered.size() == 92,
               "the baseline should record each specialized truth-covered node");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::CoxLoss),
               "Cox Loss should be in specialized truth coverage");
@@ -682,6 +749,17 @@ int main() {
                   speaker && speaker->effective_value == "found by its name, or none" && durations &&
                   durations->effective_value == "from the column 'frames'",
               "paired speech: the category, the picked text column, a speaker found by name, the durations' column");
+        const auto* counted = FindProperty(unloaded, "audio_durations_unit");
+        auto counted_input = input;
+        counted_input.parameters["audio_durations_unit"] = "frames";
+        counted_input.parameters["audio_durations_hop"] = "256";
+        counted_input.parameters["audio_durations_rate"] = "22050";
+        const auto other = gui::properties_truth::ResolveNodeTruth(counted_input, gui::properties_truth::NodeTruthContext{});
+        const auto* converted = FindProperty(other, "audio_durations_unit");
+        Check(counted && counted->effective_value == "this Mel's frames" && converted &&
+                  converted->effective_value == "256-sample frames at 22050 Hz" &&
+                  converted->message.find("converts") != std::string::npos,
+              "paired speech: what the durations are counted in, and that the Engine converts them");
         Check(!FindProperty(unloaded, "paired_speech_training") && durations &&
                   !HasStatus(*durations, gui::properties_truth::TruthStatus::Unsupported) &&
                   durations->message.find("aligner") == std::string::npos,
@@ -713,6 +791,7 @@ int main() {
         const auto align = gui::properties_truth::ResolveNodeTruth(
             align_input, gui::properties_truth::NodeTruthContext{&canvas, &text_only});
         const auto* aligned = FindProperty(align, "audio_durations");
+        Check(!FindProperty(align, "audio_durations_unit"), "paired speech, Align: no durations column is counted in anything");
         Check(aligned && aligned->effective_value == "align in the Engine" &&
                   !HasStatus(*aligned, gui::properties_truth::TruthStatus::Unsupported) &&
                   aligned->message == "Align: a Monotonic Alignment node in the graph finds each character's frames "
@@ -2224,6 +2303,23 @@ int main() {
         gui::properties_truth::NodeTruthContext context;
         context.nodes = &nodes;
         context.links = &links;
+        {
+            auto sound = MakeNode(9, gui::NodeType::MelToAudio, "Sound");
+            AddInput(sound, 91, "Mel");
+            const auto loose = gui::properties_truth::ResolveNodeTruth(sound, context);
+            const auto* none = FindProperty(loose, "pin.mel");
+            Check(none && HasStatus(*none, gui::properties_truth::TruthStatus::Missing) &&
+                      none->message == "Mel to Audio 'Sound' has nothing on its Mel pin: wire the layer trained against "
+                                       "the Mel, or delete the node.",
+                  "Mel to Audio: nothing on its Mel pin is said");
+            const std::vector<gui::NodeLink> to_sound = {make_link(1, 5, 52, 9, 91)};
+            gui::properties_truth::NodeTruthContext wired = context;
+            wired.links = &to_sound;
+            const auto heard = gui::properties_truth::ResolveNodeTruth(sound, wired);
+            const auto* row = FindProperty(heard, "pin.mel");
+            Check(row && row->effective_value == "Means" && HasStatus(*row, gui::properties_truth::TruthStatus::OK),
+                  "Mel to Audio: the Mel row names its source");
+        }
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::MonotonicAlignment),
               "Monotonic Alignment has truth rows of its own");
         const auto report = gui::properties_truth::ResolveNodeTruth(aligner, context);

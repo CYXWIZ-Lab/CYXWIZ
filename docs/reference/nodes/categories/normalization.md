@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -21,6 +21,6 @@ The **Normalization** group of the node palette has 5 nodes: all run.
 | [GroupNorm](../normalization/groupnorm.md) | Runs | Normalize channels in groups for each sample. |
 | [InstanceNorm](../normalization/instancenorm.md) | Runs | Normalize each channel independently per sample. |
 | [LayerNorm](../normalization/layernorm.md) | Runs | Normalize the trailing feature dimensions of each sample. |
-| [Squeeze-Excitation](../normalization/squeeze-excitation.md) | Runs | Scale each channel of a feature map by a learned gate. |
+| [Squeeze-Excitation](../normalization/squeeze-excitation.md) | Runs | Scale each channel of a feature map, or of a sound's steps, by a learned gate. |
 
 [All nodes](../index.md)

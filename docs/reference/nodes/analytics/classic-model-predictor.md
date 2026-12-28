@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -44,7 +44,7 @@ Applies a fitted Naive Bayes, KNN, Logistic Regression, SVM Classifier, SVM Regr
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Artifact | Saved model | `model_path` | File | (empty) | `*.cyxclassic.json;*.json` | The run | Saved classic model (.cyxclassic.json) to use when the Model input is not connected. |
-| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
+| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column; it must be a new one, so two model steps in a row need two names. |
 | Output | Probability columns | `probability_columns` | On / off | `false` |   | The run | Also append one probability column per class, named &lt;prediction column>_p_&lt;class> (for ROC and precision-recall) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).

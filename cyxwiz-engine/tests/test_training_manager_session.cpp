@@ -300,6 +300,18 @@ int main(int argc, char** argv) {
         Check(rl && !StartArrow(manager, MakeConfig(work_dir / "rl_busy"), MakeDataset(), "label", 1, 2, {}) &&
               !manager.IsTrainingActive() && started == trace.RunStartedNs(),
               "manager refuses to attach to RL without replacing its trace");
+        Check(manager.VerifyReplay("busy", {}, {}, [] { return false; }) ==
+                  "Replay requires an idle training runtime.",
+              "replay refuses a busy runtime before touching the device or checkpoints");
+    }
+    {
+        using Activity = cyxwiz::TrainingActivity;
+        Activity replay(Activity::Kind::Replay);
+        Check(replay && !Activity{} && !Activity(Activity::Kind::RL) && !Activity(Activity::Kind::Probe) &&
+                  !Activity(Activity::Kind::Replay),
+              "replay excludes competing training, probes and other replays");
+        Check(!StartArrow(manager, MakeConfig(work_dir / "replay_busy"), MakeDataset(), "label", 1, 2, {}),
+              "manager cannot start during replay verification");
     }
 
     // Neither tracker runs until both recipes have finished. Reading the
@@ -520,6 +532,40 @@ int main(int argc, char** argv) {
                   stopped_metrics.terminal_status + ", " + std::to_string(manager_epochs.load()) + " epochs)");
         manager.ClearTrainedModel();
         std::cout << "PASS: a stop before Train is kept; an executor trains once\n";
+    }
+
+    // A stopped run keeps its best checkpoint, and says where: the windows
+    // that use a trained model (Speak, Clean a Recording, Compare Voices) read
+    // it from there. The model in use is its state at the stop.
+    {
+        auto config = MakeConfig(work_dir / "stopped_with_best");
+        config.train_ratio = 0.5f;
+        config.val_ratio = 1.0f / 6.0f;
+        config.test_ratio = 1.0f / 3.0f;
+        config.save_best_checkpoint = true;
+        manager.SetOnProgress([&](int epoch, float, float) {
+            if (epoch >= 2) manager.StopTraining();
+        });
+        std::atomic<bool> release_end{false};
+        manager.SetOnTrainingEnd([&](bool, const cyxwiz::TrainingMetrics&) {
+            while (!release_end.load()) std::this_thread::yield();
+        });
+        Check(manager.StartTrainingRecipe(cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label"), config, 50, 2, {}),
+              "the run to stop starts");
+        const uint64_t task_id = manager.GetCurrentTaskId();
+        release_end.store(true);
+        WaitForTerminalTask(manager, tasks, task_id, "stopped with a best checkpoint");
+        manager.SetOnTrainingEnd(nullptr);
+        manager.SetOnProgress(nullptr);
+        const auto metrics = manager.GetCurrentMetrics();
+        const auto info = manager.GetActiveModelSnapshot().info;
+        Check(metrics.terminal_status == "cancelled" && metrics.last_executed_epoch < 50,
+              "the run was stopped (" + metrics.terminal_status + ")");
+        Check(info && info->checkpoint_path.empty() && !info->best_checkpoint_kept.empty() &&
+                  std::filesystem::is_directory(info->best_checkpoint_kept),
+              "a stopped run names the best checkpoint it kept");
+        manager.ClearTrainedModel();
+        std::cout << "PASS: a stopped run names the best checkpoint it kept\n";
     }
 
     // Load Checkpoint for Testing reads a checkpoint v2 (TOFIX242 2.6c): the

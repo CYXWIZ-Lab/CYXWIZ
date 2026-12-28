@@ -2,6 +2,7 @@
 // against a headless ImGui context with a pretend platform (one monitor; a
 // window of its own is a position, a size and a title).
 #include "../src/gui/separate_windows.h"
+#include "../src/gui/startup_window_bounds.h"
 #include "../src/gui/dock_style.h"
 
 #include <imgui.h>
@@ -188,6 +189,12 @@ void CheckShortSidebar() {
 }  // namespace
 
 int main() {
+    const auto desktop = cyxwiz::gui::RestoreBounds(0, 0, 1920, 1032);
+    Check(desktop.width == 1280 && desktop.height == 720 && desktop.x == 320 && desktop.y == 156,
+          "Restore Down centers the normal frame within the desktop work area");
+    const auto small = cyxwiz::gui::RestoreBounds(-1280, 48, 1280, 672);
+    Check(small.x > -1280 && small.y > 48 && small.x + small.width < 0 && small.y + small.height < 720,
+          "normal frame stays inside a small left monitor with a top taskbar");
     Setup();
     Check(ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable, "the mode is on");
 
@@ -334,6 +341,17 @@ int main() {
     gui::BringToFront("Never drawn");  // let go after a while, no harm
     for (int i = 0; i < 40; ++i) Frame();
     Check(Window(kDashboard)->DockTabIsVisible, "a request for a missing window changes nothing");
+    ImGui::DockBuilderDockWindow(kProperties, 0);  // folded to its title bar: a floating window only
+    for (int i = 0; i < 2; ++i) Frame();
+    ImGui::SetWindowCollapsed(Window(kProperties), true);
+    for (int i = 0; i < 2; ++i) Frame();
+    Check(Window(kProperties)->Collapsed, "a floating window folds");
+    gui::BringToFront(kProperties);
+    for (int i = 0; i < 2; ++i) Frame();
+    Check(!Window(kProperties)->Collapsed, "and unfolds when it is asked for");
+    Check(gui::FocusedWindowName() == kProperties, "with the focus: " + gui::FocusedWindowName());
+    ImGui::DockBuilderDockWindow(kProperties, kDockSpace);
+    for (int i = 0; i < 2; ++i) Frame();
 
     // Between sessions: outside at the end of one, outside at the start of
     // the next (also when its window overlaps the main window).

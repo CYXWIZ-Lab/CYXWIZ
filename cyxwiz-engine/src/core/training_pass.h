@@ -17,7 +17,9 @@
 #include "graph_compiler.h"
 #include "metric_accumulator.h"
 #include "optimizer_step.h"
+#include "run_measure.h"
 #include "sequence_tag_metrics.h"
+#include "sound_gain.h"
 
 #include <cyxwiz/loss.h>
 #include <cyxwiz/sequence_lengths.h>
@@ -115,7 +117,8 @@ public:
     // Debug and snapshot evaluation of the primary loss. The returned step
     // borrows the selected source batch and any converted targets in storage.
     static TrainingStepInput SampleStep(const Batch& batch, const TrainingConfiguration& config, Tensor& storage);
-    // Resolve a model-produced primary target after the debug sample's forward.
+    // Resolve a primary target produced by the forward pass, using the same
+    // device conversion as training. Source targets are already bound.
     static void ResolveSampleTarget(const IExecutableModel& model, const TrainingConfiguration& config,
                                     TrainingStepInput& step, Tensor& storage);
 
@@ -135,11 +138,12 @@ private:
     };
     // `read`'s targets of the current batch, and their lengths when padded;
     // null for a made target (ReadMadeTargets reads it after the forward).
-    explicit TrainingPassBatches(const TrainingConfiguration& config);
-    static const Tensor* ReadTargets(const Batch& batch, TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths);
+    static const Tensor* ReadTargets(const Batch& batch, TargetRead& read,
+                                     std::shared_ptr<const SequenceLengths>& lengths);
     // `values` as `read`'s loss reads them: as they are, or cast into
     // `read.cast` (Float32 for a regression loss, then log(1 + target)).
     static const Tensor* AsLossReads(const Tensor& values, TargetRead& read);
+    explicit TrainingPassBatches(const TrainingConfiguration& config);
 
     IBatcher* batcher_ = nullptr;
     StepKind kind_ = StepKind::Rows;
@@ -184,6 +188,11 @@ std::optional<int> ClassificationMetricIgnoreIndex(const TrainingConfiguration& 
 Tensor ForwardRows(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch);
 // The model's output for any step (a token batch's ids as they are).
 Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config, const TrainingStepInput& step);
+// The numbers a row batch's rows are compared by (TOFIX251 251.21e): the output
+// of the layer the graph's side nodes read (TrainingConfiguration::
+// embedding_node_id), the model run no further than it; -1: the model's output.
+// A padded batch's lengths reach the layers that read them, as in a step.
+Tensor ForwardEmbeddings(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch);
 // The step's target lengths to the loss (TOFIX251 251.14), on every step: a
 // loss that reads them (SequenceLengthReader: the regression losses) gets the
 // step's, or null for a step without them, so no step inherits another's
@@ -219,6 +228,9 @@ public:
     // A time-to-event pass (TOFIX269 269.1): no counts or MAE; its rows are
     // kept for the C-index (`concordance`), scored after the pass.
     bool TimeToEvent() const { return time_to_event_; }
+    // The targets are clean clips (TOFIX251 251.21d): the loss's sums alone;
+    // the pass's SI-SDR gain is ObjectivePass's.
+    bool Sound() const { return sound_; }
     bool Sequences() const { return sequences_; }
     // Token tagging: its accuracy is known on the host after every batch.
     bool Tagging() const { return sequences_ && !language_model_; }
@@ -252,6 +264,7 @@ private:
     bool sequences_ = false;
     bool regression_ = false;
     bool time_to_event_ = false;
+    bool sound_ = false;
     bool language_model_ = false;
     std::optional<int> ignore_index_;
 };
@@ -264,6 +277,9 @@ private:
 // (TimeToEventPartProblem).
 PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingConfiguration& config,
                                     const IBatcher* batcher, std::string_view operation, const std::string& where);
+// The C-index as the run's measure (CIndexMeasure): its text with each
+// stratum, and the pass's counts as figures.
+RunMeasureValue MeasureValueOf(const PassConcordance& concordance);
 
 // The run's objective (TOFIX251 251.15, design section 16): every loss of
 // the graph with its weight, built once from RunLosses(config). The graph
@@ -318,6 +334,9 @@ public:
     PassMetrics& First() { return *parts_.front(); }
     PassMetrics& Part(size_t i) { return *parts_[i]; }
     const PassMetrics& Part(size_t i) const { return *parts_[i]; }
+    // The SI-SDR gain of a run whose targets are clean clips (TOFIX251
+    // 251.21d), from the first loss's predictions; null for any other run.
+    SoundGain* Gain() const { return gain_.get(); }
     // The step's losses on the device (StepLossForward), in the losses' order.
     std::vector<Tensor> Forward(const std::vector<Tensor>& predictions, const TrainingStepInput& step) const;
     // Forward's losses added to their sums, each with its weight in its
@@ -344,7 +363,16 @@ public:
 private:
     const RunObjective& objective_;
     std::vector<std::unique_ptr<PassMetrics>> parts_;
+    std::unique_ptr<SoundGain> gain_;
 };
+
+// The pass's value of the run's own measure (RunMeasureOf), read once at its
+// end; nullopt when the run has none. `batcher` and `where` (its rows, in
+// words) as ReadPassConcordance takes them. Training, validation and the
+// held-out test read theirs here.
+std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const TrainingConfiguration& config,
+                                               const IBatcher* batcher, std::string_view operation,
+                                               const std::string& where);
 
 // A step's loss on the device, added to the pass's sums with its weight, and
 // the batch's metrics (counts: as PassMetrics::Add). Nothing is read to the

@@ -107,6 +107,24 @@ inline std::optional<PairScoreDefaults> PairScoreDefaultsFromMetadata(
     return defaults;
 }
 
+// The modules of a saved layer stack up to the one that gives the embedding
+// (ExportOptions::custom_metadata), when that is a layer inside the model: the
+// server's /v1/embeddings and /v1/pair-score end there.
+inline constexpr const char* kEmbeddingModulesKey = "embedding_modules";
+
+// 0: the model's own output is the embedding. Throws for a number that is none
+// of the model's `modules`.
+inline size_t EmbeddingModulesFromMetadata(const std::map<std::string, std::string>& metadata, size_t modules) {
+    const auto kept = metadata.find(kEmbeddingModulesKey);
+    if (kept == metadata.end()) return 0;
+    size_t read = 0;
+    const unsigned long long count = std::stoull(kept->second, &read);
+    if (read != kept->second.size() || count == 0 || count > modules)
+        throw std::invalid_argument("the package ends its embedding after " + kept->second + " of the model's " +
+                                    std::to_string(modules) + " layers");
+    return static_cast<size_t>(count);
+}
+
 // Same when the distance is at most the threshold, the negative distance at
 // least -threshold, or the cosine similarity at least the threshold.
 inline bool PairScoreMeansSame(PairScoreMode mode, double score, double threshold) {

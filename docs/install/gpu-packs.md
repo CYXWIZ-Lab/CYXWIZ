@@ -37,7 +37,8 @@ are CPU only until their packs can be verified on real hardware.
 A pack is published only after its routes pass on real hardware. The Windows
 packs are verified on NVIDIA GeForce (CUDA, OpenCL) and Intel UHD 630 and
 Iris Xe (OpenCL, oneAPI). On Intel GPUs the Engine recommends OpenCL;
-oneAPI is known to fail on Intel UHD 630. Which route suits your GPU is in
+on oneAPI, longer training runs [can give wrong results](../known-issues.md),
+and it fails on Intel UHD 630. Which route suits your GPU is in
 [Supported GPUs](supported-gpus.md).
 
 ## Before you start
@@ -86,7 +87,7 @@ Training uses only routes that passed verification on your machine.
    **Cancel verification**.
 4. Read **Latest verification result**. It names the fastest verified route
    for a fixed dense benchmark; select **Use fastest route** to take it.
-   Actual model speed can differ.
+   Actual model speed can differ. oneAPI is left out, even when it is faster.
 5. Optional: to choose another route, select the circle in front of it, then
    **Use this device**. The Engine checks the route, then uses it.
 

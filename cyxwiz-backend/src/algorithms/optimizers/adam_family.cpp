@@ -233,6 +233,10 @@ void AdamOptimizer::StepImpl(
         const Tensor& grad = grad_it->second;
 
 
+        // A large parameter one tensor at a time: each new moment replaces the
+        // old one, whose memory is free before the next is worked out.
+        const bool in_turn = param.NumBytes() >= kStepInTurnBytes;
+
         // Initialize state only after fallback policy authorizes work.
         if (m_.find(name) == m_.end()) {
             m_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
@@ -249,18 +253,24 @@ void AdamOptimizer::StepImpl(
         try {
             af::array param_gpu = param.GetSemanticArray();
             af::array grad_gpu = grad.GetSemanticArray();
-            af::array m_gpu = m_[name].GetSemanticArray();
-            af::array v_gpu = v_[name].GetSemanticArray();
+            // Waited for: queued work holds the tensors it reads
+            const auto store_now = [&](Tensor& stored, const af::array& value) {
+                value.eval();
+                af::sync();
+                stored.SetFromSemanticArray(value, param.Shape());
+            };
 
             if (wd > 0.0f) {
                 param_gpu = param_gpu * (1.0f - lr * wd);
             }
 
             // Update biased first moment estimate: m = b1 * m + (1 - b1) * grad
-            m_gpu = b1 * m_gpu + (1.0f - b1) * grad_gpu;
+            af::array m_gpu = b1 * m_[name].GetSemanticArray() + (1.0f - b1) * grad_gpu;
+            if (in_turn) store_now(m_[name], m_gpu);
 
             // Update biased second moment estimate: v = b2 * v + (1 - b2) * grad^2
-            v_gpu = b2 * v_gpu + (1.0f - b2) * grad_gpu * grad_gpu;
+            af::array v_gpu = b2 * v_[name].GetSemanticArray() + (1.0f - b2) * grad_gpu * grad_gpu;
+            if (in_turn) store_now(v_[name], v_gpu);
 
             // Compute bias-corrected estimates
             const af::array m_hat = m_gpu / bias_correction1;
@@ -268,18 +278,21 @@ void AdamOptimizer::StepImpl(
 
             // Update parameters: param = param - lr * m_hat / (sqrt(v_hat) + eps)
             param_gpu = param_gpu - lr * m_hat / (af::sqrt(v_hat) + eps);
-            // One kernel writes all three: a small network's step is bound by
-            // launches, not arithmetic
-            EvalArrays(m_gpu, v_gpu, param_gpu);
-
-            param.SetFromSemanticArray(param_gpu, param.Shape());
-            m_[name].SetFromSemanticArray(m_gpu, m_[name].Shape());
-            v_[name].SetFromSemanticArray(v_gpu, v_[name].Shape());
+            if (in_turn) {
+                store_now(param, param_gpu);
+            } else {
+                // One kernel writes all three: a small network's step is bound by
+                // launches, not arithmetic
+                EvalArrays(m_gpu, v_gpu, param_gpu);
+                param.SetFromSemanticArray(param_gpu, param.Shape());
+                m_[name].SetFromSemanticArray(m_gpu, param.Shape());
+                v_[name].SetFromSemanticArray(v_gpu, param.Shape());
+            }
             parameter_steps_[name] = parameter_step;
-            continue;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(operation_name, e);
         }
+        ParameterStepped(name, param);
     }
     ++step_count_;
 }
@@ -750,10 +763,10 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
             v_[name].SetFromSemanticArray(v_gpu, v_[name].Shape());
             parameter_steps_[name] = parameter_step;
             mu_products_[name] = mu_product;
-            continue;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(kOperation, e);
         }
+        ParameterStepped(name, param);
     }
     ++step_count_;
 }
