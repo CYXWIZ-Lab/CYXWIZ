@@ -381,9 +381,22 @@ the original CSV available, the engine can reload the data and evaluate
 the saved model without another Local Debug run. Check whether the
 inspector reports a fresh evaluation or a recorded result.
 
-If the project or graph changed, use the saved **Reference canvas**.
-A similarly named node on the current canvas can represent a different
-computation.
+### Check a saved run against the open graph
+
+Open the recording, then choose **Overview > Runs**. Select a node on
+the **Reference canvas** to see the recorded input and output pins.
+
+- **Link available** means the project, graph revision and pins match.
+  Choose **Focus in Studio** to select that node on the live canvas.
+- **Reference only** keeps navigation inside the recording. If you see
+  **Connections changed**, choose **Inspect changed input**. Compare the
+  source node and pin in the warning with the recorded route below the
+  canvas. Choose **Inspect recording** to open that node in replay.
+
+New graph files save the identities of every pin, including unused inputs.
+Older files may lack enough information to verify a match after reopening.
+If that happens, inspect the recording before editing any wires. Two nodes
+with the same name can represent different computations.
 
 ## Clean up and continue
 

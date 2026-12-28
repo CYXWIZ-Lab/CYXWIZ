@@ -1,6 +1,7 @@
 #include "subgraph_document.h"
 #include "../core/extension_node_document.h"
 #include "../core/graph_fingerprint.h"
+#include "../core/graph_pin_identity.h"
 #include "../core/preparation_recipe.h"
 #include <algorithm>
 #include <cmath>
@@ -36,6 +37,7 @@ json Nodes(const std::vector<MLNode>& nodes, const std::map<int, ImVec2>& positi
         json entry = {{"id", node.id}, {"type", static_cast<int>(node.type)},
             {"category", static_cast<int>(node.category)}, {"name", node.name},
             {"description", node.description}, {"parameters", node.parameters},
+            {cyxwiz::graph_pins::kKey, cyxwiz::graph_pins::Save(node)},
             {"pos_x", CanvasUnits(pos.x)}, {"pos_y", CanvasUnits(pos.y)}};
         // An extension node is identified by its type id and keeps its pins.
         if (node.type == NodeType::PluginCustom) entry["extension"] = cyxwiz::WriteExtensionBlock(node);
