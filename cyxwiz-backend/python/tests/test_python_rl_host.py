@@ -21,6 +21,14 @@ import sys
 import sysconfig
 import tempfile
 
+# The plugin loader caches the test library. Set its user folders before importing the host.
+user = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["LOCALAPPDATA"] = os.path.join(user.name, "AppData", "Local")
+os.environ["APPDATA"] = os.path.join(user.name, "AppData", "Roaming")
+os.environ["HOME"] = user.name
+os.environ["XDG_CACHE_HOME"] = os.path.join(user.name, ".cache")
+os.environ["XDG_STATE_HOME"] = os.path.join(user.name, ".local", "state")
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pycyxwiz_test_env import Checks, import_pycyxwiz  # noqa: E402
 

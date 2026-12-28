@@ -3464,7 +3464,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/test_plugins/lifecycle/plugin.json" CO
 ")
 target_compile_definitions(test_plugin_unload_registrations PRIVATE
     LIFECYCLE_PLUGIN_DIR="${CMAKE_BINARY_DIR}/test_plugins/lifecycle")
-add_dependencies(test_plugin_unload_registrations lifecycle_failing_plugin)
+add_dependencies(test_plugin_unload_registrations lifecycle_failing_plugin image_nodes)
 if(WIN32)
     target_compile_definitions(test_plugin_unload_registrations PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
