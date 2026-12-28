@@ -22,6 +22,7 @@
 #include "cyxwiz/data_loader.h"
 #include "bindings_tensor.h"
 #include "bindings_module.h"
+#include "bindings_sequence.h"
 #include "bindings_optimize.h"
 #include "bindings_utilities.h"
 #include "bindings_system.h"
@@ -1244,6 +1245,13 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("reduction") = cyxwiz::Reduction::Mean,
              "Huber error with positive transition width delta")
         .def_property_readonly("delta", &cyxwiz::HuberLoss::GetDelta);
+
+    py::class_<cyxwiz::AngularMarginLoss, cyxwiz::Loss>(m, "AngularMarginLoss")
+        .def(py::init<float, float, cyxwiz::Reduction, int>(), py::arg("scale") = 30.0f, py::arg("margin") = 0.2f,
+             py::arg("reduction") = cyxwiz::Reduction::Mean, py::arg("ignore_index") = -100,
+             "Angular margin on scaled cosine scores. Use the same scale as add_cosine_dense.")
+        .def_property_readonly("scale", &cyxwiz::AngularMarginLoss::GetScale)
+        .def_property("margin", &cyxwiz::AngularMarginLoss::GetMargin, &cyxwiz::AngularMarginLoss::SetMargin);
 
     // CrossEntropy Loss (concrete implementation)
     py::class_<cyxwiz::CrossEntropyLoss, cyxwiz::Loss>(m, "CrossEntropyLoss")
@@ -2600,9 +2608,10 @@ PYBIND11_MODULE(pycyxwiz, m) {
              "Create a learned position embedding table [max_sequence_length, d_model]");
 
     // SequentialModel - the main model class
-    py::class_<cyxwiz::SequentialModel>(m, "Sequential",
-        "Sequential model container for building neural networks")
-        .def(py::init<>(), "Create an empty Sequential model")
+    py::class_<cyxwiz::SequentialModel> sequential(m, "Sequential",
+        "Sequential model container for building neural networks");
+    pycyxwiz_bindings::BindSequenceModules(sequential);
+    sequential.def(py::init<>(), "Create an empty Sequential model")
 
         .def("add", &pycyxwiz_bindings::AddModuleToSequential, py::arg("module"),
              "Append a module: a built-in one or a subclass of pycyxwiz.Module. "
@@ -2671,9 +2680,8 @@ PYBIND11_MODULE(pycyxwiz, m) {
         }, "Add a ReLU6 activation")
 
         // Core methods
-        .def("forward", &cyxwiz::SequentialModel::Forward,
-             py::arg("input"),
-             "Forward pass through all layers")
+        .def("forward", &pycyxwiz_bindings::SequenceForward, py::arg("input"), py::arg("lengths") = py::none(),
+             "Forward pass. For padded [batch, steps, features], supply real step counts for the sequence modules.")
         .def("backward", &cyxwiz::SequentialModel::Backward,
              py::arg("grad_output"),
              "Backward pass through all layers (reverse order)")
@@ -2692,21 +2700,25 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("optimizer"),
              "Apply optimizer to all parameters")
         .def("train_batch", [](cyxwiz::SequentialModel& self, const cyxwiz::Tensor& input,
-                               const cyxwiz::Tensor& targets, cyxwiz::Loss& loss, cyxwiz::Optimizer& optimizer) {
+                               const cyxwiz::Tensor& targets, cyxwiz::Loss& loss, cyxwiz::Optimizer& optimizer,
+                               const pycyxwiz_bindings::BatchLengths& lengths) {
             // Keep activation caches and the gradient on the active device.
             // Leave the GIL held: both loss and modules can be Python overrides.
             self.SetTraining(true);
-            const auto output = self.Forward(input);
+            const auto output = pycyxwiz_bindings::SequenceForward(self, input, lengths);
             auto value = loss.Forward(output, targets);
             self.Backward(loss.Backward(output, targets));
             self.UpdateParameters(&optimizer);
             return value;
         }, py::arg("input"), py::arg("targets"), py::arg("loss"), py::arg("optimizer"),
-           "Enter training mode, run one forward/backward/update and return the pre-update loss tensor.")
-        .def("predict", [](cyxwiz::SequentialModel& self, const cyxwiz::Tensor& input) {
+           py::arg("lengths") = py::none(),
+           "Run a training update and return the pre-update loss. Optional lengths apply to sequence inputs.")
+        .def("predict", [](cyxwiz::SequentialModel& self, const cyxwiz::Tensor& input,
+                           const pycyxwiz_bindings::BatchLengths& lengths) {
             self.SetTraining(false);
-            return self.Forward(input);
-        }, py::arg("input"), "Enter evaluation mode and return the model output. Leaves the model in eval mode.")
+            return pycyxwiz_bindings::SequenceForward(self, input, lengths);
+        }, py::arg("input"), py::arg("lengths") = py::none(),
+           "Run in evaluation mode with optional input lengths. Leaves the model in eval mode.")
 
         // Training control
         .def("set_training", &cyxwiz::SequentialModel::SetTraining,

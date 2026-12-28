@@ -22,6 +22,16 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 
 ## Classes
 
+### `AngularMarginLoss`
+
+Derives from `Loss`.
+
+| Member | What it does |
+|---|---|
+| `AngularMarginLoss(self: AngularMarginLoss, scale: float = 30.0, margin: float = 0.20000000298023224, reduction: Reduction = Reduction.Mean, ignore_index: int = -100) -> None` | Angular margin on scaled cosine scores. Use the same scale as add_cosine_dense. |
+| `margin` (property) |  |
+| `scale` (property) |  |
+
 ### `BCEWithLogitsLoss`
 
 Derives from `Loss`.
