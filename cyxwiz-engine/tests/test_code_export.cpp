@@ -424,6 +424,69 @@ std::string PyTorchOf(const Graph& g) {
 
 // The Engine hands the next layer the last time step unless the recurrent
 // layer returns sequences; the criterion is the graph's loss node.
+void CheckAudioAndTokenExport(bool dump) {
+    using T = gui::NodeType;
+    const auto generate = [](const Graph& g) {
+        return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+    };
+    auto emit = [&](const std::string& tag, const std::string& code) {
+        if (dump) std::cout << "BEGIN " << tag << "\n" << code << "\nEND " << tag << "\n" << std::flush;
+    };
+    Graph tags;
+    int prev = tags.Add(T::DataInput, "Input", {{"shape", "[5,3]"}});
+    auto append = [&](Graph& graph, T kind, std::map<std::string, std::string> params = {}) {
+        int id = graph.Add(kind, "Stage", std::move(params));
+        graph.Connect(prev, id);
+        prev = id;
+    };
+    append(tags, T::GRU, {{"hidden_size", "4"}, {"return_sequences", "true"}, {"bidirectional", "true"}});
+    append(tags, T::TimeDistributed, {{"units", "4"}});
+    append(tags, T::CrossEntropyLoss, {{"ignore_index", "-7"}});
+    append(tags, T::Adam);
+    const auto training = generate(tags);
+    Check(Contains(training, "\"ignore_index\": -7") && Contains(training, "cx.mask_token_targets("),
+          "Time Distributed CE masks padding with the configured ignore index");
+    emit("tags", training);
+    tags.nodes[1].parameters["return_sequences"] = "false";
+    Check(Contains(generate(tags), "Enable return_sequences"), "reject a scalar readout for tagging");
+    tags.nodes[1].parameters["return_sequences"] = "true";
+    tags.nodes[2].parameters["tie_embedding"] = "true";
+    Check(Contains(generate(tags), "requires an embedding"), "reject a tied head without an embedding");
+
+    for (const auto feature : {T::DataInput, T::Spectrogram, T::MelSpectrogram, T::MFCC}) {
+        Graph g;
+        const bool raw = feature == T::DataInput;
+        prev = g.Add(T::DataInput, "Recordings", {{"file_category", "audio"}, {"sample_rate", "8000"},
+                     {"audio_clip_mode", raw ? "head" : "whole"}, {"max_duration", "0.008"}});
+        if (!raw)
+            append(g, feature, {{"n_fft", "32"}, {"hop_length", "8"}, {"n_mels", "6"}, {"n_mfcc", "4"},
+                                {"scale", "db"}, {"top_db", "45"}});
+        append(g, T::GRU, {{"hidden_size", "4"}, {"return_sequences", "true"}});
+        append(g, T::AttentivePool, {{"attention_size", "5"}});
+        append(g, T::Dense, {{"units", "6"}});
+        append(g, T::CosineDense, {{"classes", "typed"}, {"num_classes", "3"}, {"scale", "7"}});
+        append(g, T::AngularMarginLoss, {{"margin", "0.25"}, {"grow_epochs", "3"}});
+        append(g, T::Adam);
+        const std::string name = raw ? "raw" : feature == T::Spectrogram ? "spec" :
+                                 feature == T::MelSpectrogram ? "mel" : "mfcc";
+        const auto code = generate(g);
+        Check(Contains(code, "def train_audio(") && Contains(code, "\"sample_rate\": 8000") &&
+              Contains(code, raw ? "\"max_samples\": 64" : "\"max_samples\": 0") &&
+              !Contains(code, "The code does not do them"), name + " speaker training from paths");
+        emit(name, code);
+        g.nodes[0].parameters["audio_clip_mode"] = "random";
+        Check(Contains(generate(g), "Head or Whole"), "refuse to replace a random crop with the start");
+        g.nodes[0].parameters["audio_clip_mode"] = "head";
+        g.nodes[0].parameters["max_duration"] = "1e10";
+        Check(Contains(generate(g), "indexable clip"), "guard before narrowing the clip cap");
+        if (!raw) {
+            g.nodes[0].parameters["audio_clip_mode"] = "whole";
+            g.nodes[1].parameters["deltas"] = "delta";
+            Check(Contains(generate(g), "cannot apply deltas"), "refuse to silently drop feature settings");
+        }
+    }
+}
+
 void CheckSequenceTrainingExport(bool dump) {
     using T = gui::NodeType;
     const auto exported = [](const Graph& graph) {
@@ -2706,6 +2769,7 @@ int main(int argc, char** argv) {
         }
     }
     if (argc == 2 && std::string(argv[1]) == "--dump-sequence") {
+        CheckAudioAndTokenExport(true);
         CheckSequenceTrainingExport(true);
         return g_failures == 0 ? 0 : 1;
     }
@@ -2721,6 +2785,7 @@ int main(int argc, char** argv) {
         for (const auto type : {gui::NodeType::L1Loss, gui::NodeType::SmoothL1Loss, gui::NodeType::HuberLoss})
             CheckCsvClassifier(false, true, false, type);
         CheckSequenceSoftmax(false);
+        CheckAudioAndTokenExport(false);
         CheckSequenceTrainingExport(false);
         CheckPReLUProperties();
         CheckPyTorch();

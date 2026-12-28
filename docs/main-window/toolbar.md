@@ -206,9 +206,43 @@ The batch function receives the epoch number starting at one. It can read
 and yield successive batches from your own loader. The angular margin grows
 according to the saved epoch setting. For MSE use floating-point targets
 shaped `[batch, output_width]`. The recipe uses mean loss, constant Adam
-settings, no gradient clipping and zero weight decay. It starts from framed
-inputs and leaves audio decoding and splitting to the caller. Other recurrent
-exports marked **Forward only** require Studio for training.
+settings, no gradient clipping and zero weight decay. Other recurrent exports
+marked **Forward only** require Studio for training.
+
+### Train from audio files
+
+For a single audio **Data Input** with **Whole** or **Head** clips, use a
+classification chain above. Feed the waveform directly or place a
+**Spectrogram**, **Mel Spectrogram** or **MFCC** node before the model.
+Select a sample rate and, for Head, a positive maximum duration. The generated
+PyCyxWiz script accepts file paths and integer labels for the split you supply.
+Use the same class map for training and evaluation.
+
+```python
+model = GeneratedModel()
+model.train_audio(train_paths, train_ids, batch_size=16, epochs=3, seed=42)
+scores = model.predict_audio(test_paths[:16]).to_numpy()
+```
+
+`model.load_audio(paths)` returns the tensor and valid lengths for one batch.
+The loader averages channels on the CPU, resamples and computes features on
+the active ArrayFire device, and pads after each clip's real steps. A clip
+shorter than a single frame is zero-extended to the minimum for that frame.
+For direct SDK use, call `cx.AudioProcessing.load_batch(paths, 16000,
+feature="mel", n_fft=400, hop_length=160, n_mels=40, scale="log")`.
+Use Studio for random or centre crops, extra frame values, PCEN, deltas,
+preemphasis, augmentation, fitted normalization and automatic dataset splits.
+
+### Train a recurrent token classifier
+
+For prepared `[batch, steps, features]` inputs, enable **Return sequences**
+on the recurrent layer. Connect **TimeDistributed Dense** with untied weights,
+**Cross Entropy** and **Adam**. Supply Int32 `[batch, steps]` class IDs
+and a valid length for each right-padded row. Call
+`model.train_batch(x, token_ids, lengths)`. The script replaces padded
+positions with the loss's ignore index and excludes any real positions
+already marked with that value. Predictions retain every step. Use the
+lengths to discard padding when interpreting the scores.
 
 ## Compile, Local Debug and Train
 

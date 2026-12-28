@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio_features.h"
 #include "code_export.h"
 #include "loss_node_types.h"
 #include "recurrent_configuration_policy.h"
@@ -14,10 +15,53 @@
 
 namespace cyxwiz::sequence_export {
 
-// One already-framed sequence per row. Targets come from the caller.
-// A graph with preprocessing, multiple inputs or branches needs a different reader.
+// Data Input stores the recording rate and clip policy. Feature settings are
+// resolved by the same reader as the compiler before creating Python source.
+inline nlohmann::json AudioSettings(const gui::MLNode& source, const gui::MLNode* feature, size_t& width) {
+    using namespace speaker_layer_detail;
+    using T = gui::NodeType;
+    const auto& p = source.parameters;
+    const int rate = Whole(p, "sample_rate", "", 1, "Audio sample rate");
+    const auto mode = Text(p, "audio_clip_mode", "head");
+    if (mode != "head" && mode != "whole")
+        throw std::invalid_argument("Audio export requires Head or Whole clip mode");
+    int64_t cap = 0;
+    if (mode == "head") {
+        const auto seconds = Number(p, "max_duration", "", "Audio duration");
+        if (seconds <= 0 || static_cast<double>(rate * seconds) > std::numeric_limits<int>::max())
+            throw std::invalid_argument("Audio duration must give a positive, indexable clip");
+        cap = AudioClipSamples(rate, seconds);
+    }
+    nlohmann::json args = {{"sample_rate", rate}, {"max_samples", cap}, {"feature", "waveform"}};
+    width = 1;
+    if (!feature) return args;
+    if (feature->type != T::Spectrogram && feature->type != T::MelSpectrogram && feature->type != T::MFCC)
+        throw std::invalid_argument("Audio export supports Spectrogram, Mel Spectrogram or MFCC");
+    AudioPreprocessingConfig read;
+    if (const auto error = ReadAudioFeatureNode(*feature, read); !error.empty()) throw std::invalid_argument(error);
+    if (read.deltas != AudioDeltas::None || read.options.pcen || read.options.preemphasis != 0 ||
+        read.options.frame_values.Count())
+        throw std::invalid_argument("Audio export cannot apply deltas, PCEN, preemphasis or extra frame values");
+    const auto spec = AudioFeatureSpecOf(read, rate);
+    if (const auto error = audio::ValidateSpec(spec); !error.empty()) throw std::invalid_argument(error);
+    if (cap && !audio::FrameCount(spec, cap)) throw std::invalid_argument("Audio cap is shorter than one frame");
+    width = AudioFeatureBins(read);
+    args.update(nlohmann::json{{"feature", feature->type == T::MFCC ? "mfcc" : feature->type == T::Spectrogram ? "spectrogram" : "mel"},
+                 {"n_fft", spec.n_fft}, {"win_length", spec.win_length}, {"hop_length", spec.hop_length},
+                 {"center", int(spec.center)}, {"pad_mode", kAudioPadWords.at(static_cast<size_t>(spec.pad_mode))},
+                 {"window", kAudioWindowWords.at(static_cast<size_t>(spec.window))}, {"power", spec.power},
+                 {"scale", kAudioScaleWords.at(static_cast<size_t>(spec.scale))}, {"floor", spec.floor},
+                 {"top_db", spec.top_db}});
+    if (feature->type != T::Spectrogram) {
+        args.update(nlohmann::json{{"n_mels", spec.n_mels}, {"fmin", spec.f_min}, {"fmax", spec.f_max},
+                     {"mel_scale", kAudioMelScaleWords.at(static_cast<size_t>(spec.mel_scale))},
+                     {"mel_norm", kAudioMelNormWords.at(static_cast<size_t>(spec.mel_norm))}});
+    }
+    if (feature->type == T::MFCC) args["n_mfcc"] = spec.n_mfcc;
+    return args;
+}
 inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const std::vector<gui::NodeLink>& links,
-                            const std::map<int, int>& counted) {
+                            const std::map<int, int>& counted, bool& audio_batch) {
     using T = gui::NodeType;
     using namespace speaker_layer_detail;
     size_t end = nodes.size();
@@ -27,16 +71,20 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
     const bool angular = loss.type == T::AngularMarginLoss;
     if (!angular && loss.type != T::CrossEntropyLoss && loss.type != T::MSELoss) return {};
     const auto& head = *nodes[end - 3];
-    if (head.type != (angular ? T::CosineDense : T::Dense)) return {};
+    const bool tokens = head.type == T::TimeDistributed && loss.type == T::CrossEntropyLoss;
+    if (!tokens && head.type != (angular ? T::CosineDense : T::Dense)) return {};
     size_t i = 1;
-    const auto cell = nodes[i]->type;
+    const auto* feature = IsAudioFeatureNode(nodes[i]->type) ? nodes[i++] : nullptr;
+    const bool audio = feature || Text(nodes.front()->parameters, "file_category", "") == "audio";
+    const auto* encoder = nodes[i];
+    const auto cell = encoder->type;
     const bool recurrent = cell == T::GRU || cell == T::RNN || cell == T::LSTM;
     if (recurrent) ++i;
     const bool pool = nodes[i]->type == T::AttentivePool;
     if (pool) ++i;
     const bool embedding = angular && nodes[i]->type == T::Dense;
     if (embedding) ++i;
-    if ((!pool && !recurrent) || i != end - 3) return {};
+    if ((!pool && !recurrent) || (tokens && pool) || i != end - 3) return {};
 
     // Topological order alone does not imply that the model is a chain.
     if (links.size() != nodes.size() - 1) return {};
@@ -49,15 +97,29 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
                        link.to_node == to.id && link.to_pin == to.inputs.front().id;
             })) return {};
     }
-    const auto shape = nlohmann::json::parse(Text(nodes.front()->parameters, "shape", ""), nullptr, false);
-    if (!shape.is_array() || shape.size() != 2 || !shape[1].is_number_unsigned()) return {};
-    size_t width = shape[1].get<size_t>();
+    size_t width = 0;
     constexpr size_t limit = std::numeric_limits<int>::max();
+    nlohmann::json config = {{"cell", ""}, {"pool", 0}, {"embedding", 0}, {"tokens", int(tokens)}};
+    if (audio) {
+        if (tokens || loss.type == T::MSELoss)
+            throw std::invalid_argument("Audio batches require one class label per recording");
+        config["audio"] = AudioSettings(*nodes.front(), feature, width);
+    } else {
+        const auto shape = nlohmann::json::parse(Text(nodes.front()->parameters, "shape", ""), nullptr, false);
+        if (!shape.is_array() || shape.size() != 2 || !shape[1].is_number_unsigned()) return {};
+        width = shape[1].get<size_t>();
+    }
     if (!width || width > limit) throw std::invalid_argument("Expected a positive sequence feature width");
-
-    nlohmann::json config = {{"input_size", width}, {"cell", ""}, {"pool", 0}, {"embedding", 0}};
+    config["input_size"] = width;
+    if (tokens) {
+        const auto tie = Text(head.parameters, "tie_embedding", "false");
+        if (tie != "false" && tie != "0")
+            throw std::invalid_argument("A tied Time Distributed head requires an embedding");
+        config["ignore_index"] = Whole(loss.parameters, "ignore_index", "-100",
+                                       std::numeric_limits<int>::min(), "Ignore index");
+    }
     if (recurrent) {
-        const auto& p = nodes[1]->parameters;
+        const auto& p = encoder->parameters;
         if (auto reason = ResolvePipelineUnsupportedSequentialModelConfigurationReason(cell, p))
             throw std::invalid_argument(*reason);
         const auto flag = [&](const char* key) {
@@ -66,7 +128,9 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
             if (value == "false" || value == "0") return false;
             throw std::invalid_argument(std::string(key) + " must be true or false");
         };
-        if (flag("return_sequences") != pool) {
+        if (tokens && !flag("return_sequences"))
+            throw std::invalid_argument("Enable return_sequences before Time Distributed");
+        if (!tokens && flag("return_sequences") != pool) {
             if (!pool) return {};  // Per-step predictions are a different model.
             throw std::invalid_argument("Enable return_sequences before Attentive Pool");
         }
@@ -76,12 +140,12 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
         if (width > limit) throw std::invalid_argument("Recurrent output is too wide");
         config["cell"] = cell == T::LSTM ? "lstm" : cell == T::GRU ? "gru" : "rnn";
         config["options"] = {{"hidden_size", hidden}, {"num_layers", Whole(p, "num_layers", "1", 1, "Layers")},
-                             {"bidirectional", int(bidi)}, {"return_sequences", int(pool)},
+                             {"bidirectional", int(bidi)}, {"return_sequences", int(pool || tokens)},
                              {"dropout", RecurrentDropout(p)}};
         if (cell == T::RNN) config["options"]["nonlinearity"] = RnnNonlinearity(p);
     }
     if (pool) {
-        const auto settings = ResolveAttentivePool(nodes[recurrent ? 2 : 1]->parameters);
+        const auto settings = ResolveAttentivePool(nodes[i - 1 - int(embedding)]->parameters);
         if (width > limit / 2) throw std::invalid_argument("Attentive Pool output is too wide");
         config["pool"] = settings.attention_size;
         config["context"] = int(settings.context);
@@ -99,14 +163,16 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
         config["margin"] = schedule.margin;
         config["grow_epochs"] = schedule.grow_epochs;
     } else {
-        config["units"] = Whole(head.parameters, "units", "64", 1, "Dense width");
+        config["units"] = Whole(head.parameters, "units", tokens ? "128" : "64", 1, "Dense width");
+        if (tokens && width > limit / config["units"].get<size_t>())
+            throw std::invalid_argument("Time Distributed weight count exceeds the device index range");
     }
     config["objective"] = angular ? "angular" : loss.type == T::MSELoss ? "mse" : "cross_entropy";
     const auto& opt = nodes[end - 1]->parameters;
     if (Text(opt, "lr_schedule", "none") != "none" || Number(opt, "weight_decay", "0", "Weight decay") != 0 ||
         Number(opt, "grad_clip_norm", "0", "Gradient clipping") != 0 ||
         Text(loss.parameters, "reduction", "mean") != "mean" || Text(loss.parameters, "class_weight", "none") != "none" ||
-        Text(loss.parameters, "ignore_index", "-100") != "-100" || LossTargetsLog1p(loss.parameters) ||
+        (!tokens && Text(loss.parameters, "ignore_index", "-100") != "-100") || LossTargetsLog1p(loss.parameters) ||
         Number(loss.parameters, "label_smoothing", "0", "Label smoothing") != 0 ||
         LossWeightOf(loss.parameters).value_or(0.0f) != 1.0f)
         throw std::invalid_argument("Sequence batches require constant Adam, no decay or clipping and unweighted mean loss");
@@ -116,6 +182,7 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
     if (lr <= 0 || b1 < 0 || b1 >= 1 || b2 < 0 || b2 >= 1 || eps <= 0)
         throw std::invalid_argument("Check sequence Adam learning rate, betas and epsilon");
     config["adam"] = {lr, b1, b2, eps};
+    audio_batch = audio;
     return "\nCONFIG = " + config.dump(4) + "\n";
 }
 
@@ -140,6 +207,9 @@ class GeneratedModel:
         if CONFIG["objective"] == "angular":
             self.network.add_cosine_dense(width, CONFIG["units"], CONFIG["scale"])
             self.loss = cx.AngularMarginLoss(CONFIG["scale"], CONFIG["margin"])
+        elif CONFIG["tokens"]:
+            self.network.add_time_distributed(width, CONFIG["units"])
+            self.loss = cx.CrossEntropyLoss(ignore_index=CONFIG["ignore_index"])
         else:
             self.network.add_linear(width, CONFIG["units"])
             self.loss = cx.MSELoss() if CONFIG["objective"] == "mse" else cx.CrossEntropyLoss()
@@ -153,7 +223,12 @@ class GeneratedModel:
         return self.network.predict(x, lengths)
 
     def train_batch(self, x, targets, lengths=None, *, epoch=1):
-        """Take cx.Tensor inputs, one target per sequence and a one-based epoch."""
+        """Use Int32 [batch, steps] for token labels or one target per sequence otherwise."""
+        if CONFIG["tokens"]:
+            if tuple(targets.shape()) != tuple(x.shape()[:2]):
+                raise ValueError("Token labels must match the batch and step dimensions")
+            if lengths is not None:
+                targets = cx.mask_token_targets(targets, lengths, CONFIG["ignore_index"])
         if epoch < 1:
             raise ValueError("Epochs start at 1")
         if CONFIG["objective"] == "angular":
@@ -168,9 +243,45 @@ class GeneratedModel:
                 self.train_batch(x, targets, lengths, epoch=epoch)
 
 
+)PY";
+
+inline constexpr char kAudio[] = R"PY(
+    def load_audio(self, paths):
+        """Read one batch in file order and return [batch, steps, bins] plus valid lengths."""
+        return cx.AudioProcessing.load_batch(paths, **CONFIG["audio"])
+
+    def predict_audio(self, paths):
+        x, lengths = self.load_audio(paths)
+        return self.predict(x, lengths)
+
+    def train_audio(self, paths, labels, *, batch_size=32, epochs=1, shuffle=True, seed=42):
+        """Train on the supplied split. Class IDs follow the caller's fixed speaker/class map."""
+        paths = list(paths)
+        labels = np.asarray(labels)
+        if not paths or labels.shape != (len(paths),) or labels.dtype.kind not in "iu":
+            raise ValueError("Supply one integer class ID per recording")
+        if labels.min() < 0 or labels.max() >= CONFIG["units"]:
+            raise ValueError("Class ID outside the output range")
+        if batch_size < 1 or epochs < 1:
+            raise ValueError("Batch size and epochs must be positive")
+        rng = np.random.default_rng(seed)
+        def batches(epoch):
+            order = rng.permutation(len(paths)) if shuffle else np.arange(len(paths))
+            for start in range(0, len(paths), batch_size):
+                rows = order[start:start + batch_size]
+                x, lengths = self.load_audio([paths[i] for i in rows])
+                yield x, cx.Tensor.from_numpy(labels[rows].astype(np.int32, copy=False)), lengths
+        self.train(batches, epochs)
+)PY";
+
+inline constexpr char kMain[] = R"PY(
+
 if __name__ == "__main__":
     model = GeneratedModel()
-    print("Model ready. Supply prepared sequence batches to model.train(batches, epochs).")
+    if "audio" in CONFIG:
+        print("Model ready. Call model.train_audio(paths, labels) or model.predict_audio(paths).")
+    else:
+        print("Model ready. Supply prepared sequence batches to model.train(batches, epochs).")
 )PY";
 
 }  // namespace cyxwiz::sequence_export

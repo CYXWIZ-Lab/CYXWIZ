@@ -681,6 +681,7 @@ public:
     }
 
     GraphCodeExport Export(CodeFramework framework);
+    bool ExportsAudioBatch() const { return audio_batch_; }
 
 private:
     std::string StampText() const {
@@ -884,6 +885,7 @@ private:
     // the Spectrogram after it.
     const MLNode* clean_loss_ = nullptr;
     int sample_rate_ = 0;  // the recordings', when a loss's windows need it
+    bool audio_batch_ = false;
     std::vector<ExportNamedInput> named_inputs_;
     // The lengths each Length Regulator makes and the layers that read them
     // (TOFIX251 251.16, CodeExportOptions::made_lengths).
@@ -3865,7 +3867,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             if (const auto* node = FindNodeById(id)) order.push_back(node);
         }
         try {
-            if (order.size() == sorted_ids.size()) sequence = sequence_export::Settings(order, links_, counted_classes_);
+            if (order.size() == sorted_ids.size())
+                sequence = sequence_export::Settings(order, links_, counted_classes_, audio_batch_);
         } catch (const std::invalid_argument& error) {
             return BlockedCodegenConfiguration("PyCyxWiz", error.what());
         }
@@ -3919,7 +3922,9 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "import numpy as np\n\n";
 
     if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::PyCyxWiz);
-    if (!sequence.empty()) return code + sequence + code_export::kPrepareDevice + sequence_export::kModel;
+    if (!sequence.empty())
+        return code + sequence + code_export::kPrepareDevice + sequence_export::kModel +
+               (audio_batch_ ? sequence_export::kAudio : "") + sequence_export::kMain;
 
     // Model class using pycyxwiz
     code += "class GeneratedModel:\n";
@@ -5443,8 +5448,8 @@ static GraphCodeExport ExportImpl(const std::vector<MLNode>& nodes, const std::v
             left_out += "# Mel to Audio '" + OnOneLine(node.name) + "' is left out: it turns the Mel into sound in Speak "
                         "only and takes no part in training.\n";
     }
-    left_out += AudioStepsNote(nodes, links);
-    if (left_out.empty()) return GraphCodeExporter(nodes, links, options, error).Export(framework);
+    const auto audio_note = AudioStepsNote(nodes, links);
+    if (left_out.empty() && audio_note.empty()) return GraphCodeExporter(nodes, links, options, error).Export(framework);
 
     // Only an export that omits audio steps needs a filtered copy.
     std::vector<MLNode> written;
@@ -5458,7 +5463,9 @@ static GraphCodeExport ExportImpl(const std::vector<MLNode>& nodes, const std::v
     std::vector<NodeLink> written_links;
     for (const auto& link : LinksOfRows(nodes, links))
         if (kept.count(link.to_node)) written_links.push_back(link);
-    GraphCodeExport out = GraphCodeExporter(written, written_links, options, error).Export(framework);
+    GraphCodeExporter exporter(written, written_links, options, error);
+    GraphCodeExport out = exporter.Export(framework);
+    if (!exporter.ExportsAudioBatch()) left_out += audio_note;
     if (!out.code.empty()) out.code = left_out + out.code;
     return out;
 }

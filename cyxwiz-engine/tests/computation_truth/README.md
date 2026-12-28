@@ -537,6 +537,15 @@ weights. It changes padding, checks margin growth and reloads saved weights
 into a fresh instance. The speaker path uses the PyTorch classes checked by
 `verify_speaker_code_export.py`, so run that fixture check too.
 
+The same test verifies an untied TimeDistributed GRU tagger with an explicit
+ignore index and invalid IDs in padding. It generates PCM WAV files with mixed
+rates and channel counts and runs four speaker exports through training and
+prediction. It compares waveform, power spectrum, HTK Mel and MFCC values
+with NumPy, including 2:1 resampling, and verifies mixed-batch outputs against
+individual reads. The build needs libsndfile. On Windows compare the hash
+of the staged `pycyxwiz.pyd` with the newly built ABI-tagged file under
+`lib/Release` before starting Python.
+
 `test_oracle_pair_verification` (ctest
 `oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`
 (`core/metric_learning_metrics.h`): every pair of rows compared, the equal error
