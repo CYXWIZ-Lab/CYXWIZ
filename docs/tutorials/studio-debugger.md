@@ -257,8 +257,11 @@ Return to the digit graph before continuing.
 1. On the unchanged graph, start **Train** with **F5**. Wait for completion.
 2. In **Overview > Compare**, choose **Open saved runs**. If a run is
    already open, choose **Change run**. Find the training recording by
-   project and time, then choose **Compare** on its row. Check the run ID
-   and snapshot count in **Inspector**. **Snapshots** lists the recorded epochs.
+   project and time. If another window saved the recording, choose
+   **Refresh** in **Overview > Runs**. Use **All projects** to include
+   older recordings without a project identity. Choose **Compare** on
+   the matching row. Check the run ID and snapshot count in **Inspector**.
+   **Snapshots** lists the recorded epochs.
 3. In **Training > Loss & metrics**, select the last epoch on the curve.
    The point summarizes the epoch. It cannot identify which digit
    contributed most to the loss. You need a snapshot to inspect tensors.
@@ -395,7 +398,9 @@ Use [Split audit](studio-debugger-sample-trace.md#check-split-evidence) to compa
 To see how two loss heads contribute to one gradient, follow the
 [branching classifier tutorial](studio-debugger-backward.md).
 
-Keep the project copy and recording for [Watch tensors and pause training](studio-debugger-watches.md).
+Use the same project in [Watch tensors and pause training](studio-debugger-watches.md)
+to stop on a specific input or output, follow its gradient and find the
+matching event in Console.
 To finish here, restore your [layer capture settings](../user-guide/training/layer-capture.md)
 and close the copy. Keep its run folder if you want to reopen these snapshots.
 

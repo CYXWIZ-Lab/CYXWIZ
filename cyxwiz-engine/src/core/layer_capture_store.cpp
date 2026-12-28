@@ -292,16 +292,21 @@ std::vector<std::string> ListLayerCaptures(const std::string& run_id) {
     return labels;
 }
 
-std::vector<LayerCaptureInfo> ListLayerCaptureInfo(const std::string& run_id) {
+std::vector<LayerCaptureInfo> ListLayerCaptureInfo(const std::string& run_id, CaptureRead read) {
     std::vector<LayerCaptureInfo> infos;
     for (const auto& label : ListLayerCaptures(run_id)) {
         LayerCaptureInfo info;
         info.label = label;
         int epoch = 0;
         if (std::sscanf(label.c_str(), "epoch_%d", &epoch) == 1) info.epoch = epoch;
-        std::error_code ec;
-        for (const auto& entry : fs::directory_iterator(LayerCaptureDir(run_id, label), ec))
-            if (entry.is_regular_file(ec)) info.bytes += entry.file_size(ec);
+        if (read == CaptureRead::Full) {
+            std::error_code ec;
+            for (const auto& entry : fs::directory_iterator(LayerCaptureDir(run_id, label), ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                const auto bytes = entry.file_size(ec);
+                if (!ec) info.bytes += bytes;
+            }
+        }
         infos.push_back(std::move(info));
     }
     return infos;
@@ -375,13 +380,20 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
     }
 }
 
-std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id) {
+std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id, CaptureRead read) {
     if (!SafeFolderName(run_id)) return std::nullopt;
     try {
         std::ifstream file(GetDebugRunStoreRoot() / run_id / "layers" / kTrainingFile);
         if (!file.is_open()) return std::nullopt;
-        nlohmann::json json;
-        file >> json;
+        using Json = nlohmann::json;
+        Json::parser_callback_t filter;
+        if (read == CaptureRead::History) {
+            filter = [](int depth, Json::parse_event_t event, Json& value) {
+                if (depth != 1 || event != Json::parse_event_t::key) return true;
+                return value != "sample_trace" && value != "sample";
+            };
+        }
+        const auto json = Json::parse(file, filter);
         if (json.value("schema", std::string{}) != kTrainingSchema) return std::nullopt;
         TrainingRunRecord record;
         record.run_id = run_id;

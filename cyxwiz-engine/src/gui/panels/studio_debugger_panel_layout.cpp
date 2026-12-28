@@ -7,6 +7,7 @@
 #include "../../core/tensor_watch.h"
 #include "studio_debugger_colors.h"
 #include "studio_debugger_widgets.h"
+#include "../../core/studio_pin_presentation.h"
 #include "../ui_buttons.h"
 
 #include <algorithm>
@@ -300,7 +301,7 @@ void StudioDebuggerPanel::RenderToolbar() {
     const float full_width = ui::ButtonWidth(full_label, ui::ButtonSize::Small);
     RightAlignOnLine(saved_width + full_width + gear_width + ui::ButtonWidth(runs_label, ui::ButtonSize::Small)
                      + 3.0f * ImGui::GetStyle().ItemSpacing.x);
-    const bool locked = RecordingBusy() || history_refresh_in_progress_;
+    const bool locked = RecordingBusy();
     if (ui::GhostButton(runs_label, !locked, "Wait for the active run or load")) BrowseRuns();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Browse and compare saved training and debugger runs");
     SameLineIfFits(saved_width);
@@ -316,9 +317,8 @@ void StudioDebuggerPanel::RenderToolbar() {
     ImGui::SetNextItemWidth(saved_width);
     ImGui::SetNextWindowSizeConstraints(ImVec2(330.f, 0.f), ImVec2(580.f, 430.f));
     if (ImGui::BeginCombo("##StudioDebuggerSavedRun", saved_preview.c_str())) {
-        if (ImGui::IsWindowAppearing()) {
+        if (ImGui::IsWindowAppearing() && (!history_loaded_ || history_scope_ != RunScope()))
             RequestRunHistoryRefresh();
-        }
         if (history_refresh_in_progress_ && session_.run_history.empty()) {
             ImGui::TextColored(DebuggerMuted(), "Loading saved runs...");
         } else if (history_failed_) {
@@ -470,7 +470,9 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
         line.provenance.clear();
     }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 4.0f));
-    const bool summary = !run_in_progress_ && active_section_ == StudioDebuggerSection::Overview && section_view_[0] == 0;
+    // Keep the selector in place when moving from the initial summary to Runs.
+    const bool summary = has_session_ && !run_in_progress_ &&
+                         active_section_ == StudioDebuggerSection::Overview && section_view_[0] == 0;
     if (!summary) {
         if (has_session_ && session_.run_id != current_run_id_ && !run_in_progress_) {
             ImGui::TextColored(DebuggerMuted(), "Saved session");
@@ -662,12 +664,16 @@ void StudioDebuggerPanel::RenderDebuggerOutline() {
         for (int i = 0; i < static_cast<int>(view.calls.size()); ++i) {
             ImGui::PushID(i);
             const auto& c = *view.calls[i];
-            const auto label = c.name + " #" + std::to_string(c.node);
+            const auto label = std::to_string(i+1) + "   " + c.name +
+                (c.pin < 0 ? "" : (c.returning ? "  IN " : "  OUT ") + std::to_string(c.pin));
             if (ImGui::Selectable(label.c_str(), i == live_index_)) {
                 live_index_ = i;
                 compact_pane_ = CompactPane::Workspace;
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect captured module %zu without advancing training", c.module);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s\n%s    Call %zu\nInspect without advancing training",
+                    studio_pins::Label(live_->Marker().graph, c.node, c.pin, c.returning).c_str(),
+                    studio_pins::Kind(c.backward, c.returning), c.invocation);
             ImGui::PopID();
         }
         return;
@@ -889,7 +895,9 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
     switch (active_section_) {
         case StudioDebuggerSection::Overview: {
             static const char* const kViews[] = {"Summary", "Runs", "Compare"};
+            const int previous = view;
             selector("StudioDebuggerOverviewViews", kViews, 3);
+            if (previous == 0 && view != 0) EnsureHistory();
             active_lens_ = StudioDebuggerLens::Overview;
             if (view != 0 && !selection_error_.empty()) ImGui::TextWrapped("%s", selection_error_.c_str());
             if (view == 0) {
@@ -1126,11 +1134,11 @@ void StudioDebuggerPanel::RenderInspectorPane() {
                 ImGui::TextWrapped("Watches disarmed for the edited graph.");
             ImGui::TextWrapped("Watch graph revision %llu", static_cast<unsigned long long>(marker.graph.revision));
             for (const auto& w : marker.watches) {
-                const auto* node = marker.graph.Find(w.node);
                 const char* rule = !w.rule.enabled ? "Muted" : w.rule.condition == 2 ? "NaN or infinity" :
-                                   w.rule.condition == 1 ? "Maximum exceeds" : w.backward ? "Gradient arrives" : "Call completes";
-                ImGui::TextWrapped("%s #%d    %s", node ? node->name.c_str() : "Unknown", w.node,
-                                   w.backward ? "Incoming gradient" : "Output");
+                                   w.rule.condition == 1 ? "Maximum exceeds" : w.returning ? "Gradient returns" :
+                                   w.backward ? "Gradient arrives" : "Call completes";
+                ImGui::TextWrapped("%s", studio_pins::Title(marker.graph, w).c_str());
+                if (w.call) ImGui::TextDisabled("Call %d", w.call);
                 if (w.rule.enabled && w.rule.condition == 1)
                     ImGui::TextDisabled("%s %.8g", rule, w.rule.threshold);
                 else ImGui::TextDisabled("%s", rule);
@@ -1138,7 +1146,7 @@ void StudioDebuggerPanel::RenderInspectorPane() {
             ImGui::Spacing();
         }
         if (view.calls.empty()) {
-            ImGui::TextWrapped("Each watch has its own condition. Match outputs after forward or incoming gradients before backward. "
+            ImGui::TextWrapped("Each watch has its own condition. Watch forward outputs, incoming gradients or input returns before addition. "
                                "Step next follows the paused pass. Previous recorded reviews history without rewinding training.");
             ImGui::TextWrapped("Continue releases this marker for the rest of the run.");
             return;
@@ -1149,20 +1157,20 @@ void StudioDebuggerPanel::RenderInspectorPane() {
         ImGui::TextWrapped("%s", view.run.c_str());
         if (view.paused) ImGui::TextColored(view.calls.back()->match >= 0 && view.calls.back()->rule.Breach() ?
             DebuggerDanger() : DebuggerInfo(), "Worker paused at #%d", view.calls.back()->node);
-        ImGui::TextWrapped("%s #%d    Module %zu", call.name.c_str(), call.node, call.module);
-        ImGui::TextWrapped("Epoch %d    %s %d", call.epoch, view.message.find("Evaluation") == 0 ? "Update" : "Batch", call.batch);
-        int reference = -1;
-        for (const auto& edge : marker.graph.edges) {
-            if (edge[0] != call.node) continue;
-            if (reference >= 0 && reference != edge[1]) { reference = -1; break; }
-            reference = edge[1];
+        ImGui::TextWrapped("%s", studio_pins::Label(marker.graph, call.node, call.pin, call.returning).c_str());
+        if (call.module == kGraphWatch) ImGui::TextDisabled("Graph operation");
+        else ImGui::TextDisabled("Module %zu", call.module);
+        if (call.mapped) ImGui::TextWrapped("Sequential boundary mapped from module provenance.");
+        if (call.source >= 0) {
+            ImGui::TextWrapped("Returns to %s", studio_pins::Label(marker.graph, call.source, call.source_pin, false).c_str());
+            if (call.source_call) ImGui::TextWrapped("Producer call %zu", call.source_call);
         }
-        if (reference >= 0) ImGui::TextWrapped("Graph link    Output pin %d (reference only)", reference);
+        ImGui::TextWrapped("Epoch %d    %s %d", call.epoch, view.message.find("Evaluation") == 0 ? "Update" : "Batch", call.batch);
         const auto describe = [&](const LiveValues& v, bool output) {
             std::string shape;
             for (auto d : v.shape) shape += (shape.empty() ? "" : " x ") + std::to_string(d);
             ImGui::Separator();
-            ImGui::TextWrapped("%s   %s", call.backward ? "Incoming dL/dY" : output ? "Output" : "First input", shape.c_str());
+            ImGui::TextWrapped("%s   %s", call.returning ? "Returned dL/dX" : call.backward ? "Incoming dL/dY" : output ? "Output" : "First input", shape.c_str());
             const auto offset = static_cast<size_t>(live_offsets_[{index, output}]);
             if (offset < v.data.size()) ImGui::TextWrapped("Offset %zu    %.9g", offset, v.data[offset]);
             else if (output && call.match >= 0 && !call.match_page.empty() && offset / 64 == size_t(call.match) / 64)
@@ -1174,7 +1182,7 @@ void StudioDebuggerPanel::RenderInspectorPane() {
             }
             ImGui::TextWrapped("%zu preview values retained", v.data.size() + (output ? call.match_page.size() : 0));
         };
-        if (!call.backward) describe(call.input, false);
+        if (!call.input.shape.empty()) describe(call.input, false);
         describe(call.output, true);
         ImGui::Separator();
         ImGui::TextWrapped("Green cells are positive and blue cells are negative. Red marks a breach or a nonfinite value. The outline marks the selection.");
@@ -1447,6 +1455,11 @@ void StudioDebuggerPanel::Render() {
     ::gui::TabMenu(title.c_str(), &visible_);
     if (shown) {
         RefreshLiveTrainingTrace();
+        // Warm the project list once, off the UI thread. Opening Runs, Compare
+        // and the recording picker shares this request and its result.
+        if (ImGui::IsWindowAppearing() && !RecordingBusy() &&
+            (!history_loaded_ || history_scope_ != RunScope()))
+            RequestRunHistoryRefresh();
         RenderToolbar();
         RenderSessionStatusStrip();
         RenderLiveStatus();

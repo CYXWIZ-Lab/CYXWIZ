@@ -1,4 +1,5 @@
 #include "backward_history.h"
+#include "studio_pin_binding.h"
 #include "classification_argmax.h"
 #include <cyxwiz/loss.h>
 #include "debug_host_read.h"
@@ -56,17 +57,12 @@ void Identify(const StudioRecording& graph, Event& e) {
     if (!node) return;
     if (e.name.empty()) e.name = node->name;
     if (e.op.empty()) e.op = Operation(node->type);
-    if (e.pin < 0) {
-        for (const auto& p : node->pins) if (p[0] == (e.input ? 0 : 1)) {
-            e.pin = p[1];
-            break;
-        }
-    }
-    if (e.input && e.source < 0) for (const auto& edge : graph.edges) {
+    if (e.pin < 0) e.pin = StudioBoundaryPin(graph, *node, e.input);
+    if (e.input && e.pin >= 0 && e.source < 0 && e.note != "Unwired") for (const auto& edge : graph.edges) {
         if (edge[2] == e.node && edge[3] == e.pin) {
+            if (e.source >= 0) { e.source = e.output = -1; break; }
             e.source = edge[0];
             e.output = edge[1];
-            break;
         }
     }
 }
@@ -348,11 +344,28 @@ std::optional<double> Contribution(const RowLoss& loss, size_t slot, float weigh
     return double(loss.terms[slot]) * weight / loss.denominator;
 }
 
+// Older captures have no producer invocation. Only use a unique directed arrival.
+static bool UniqueArrival(const Pass& pass, const Event& out) {
+    return out.node >= 0 && out.pin >= 0 && !out.input &&
+        std::count_if(pass.events.begin(), pass.events.end(), [&](const Event& x) {
+            return !x.input && x.node == out.node && x.pin == out.pin;
+        }) == 1;
+}
+
 std::optional<BranchCheck> CheckBranch(const Pass& pass, size_t event, size_t index,
                                         const std::vector<size_t>& inputs) {
     if (pass.truncated || event>=pass.events.size() || inputs.size()<2) return {};
     const auto& out=pass.events[event];
     if (out.input || index>=out.values.size() || !std::isfinite(out.values[index])) return {};
+    if (!UniqueArrival(pass, out)) return {};
+    size_t terms = 0;
+    for (size_t i = 0; i < pass.events.size(); ++i) {
+        const auto& term = pass.events[i];
+        if (!term.input || term.source != out.node || term.output != out.pin || term.Structural()) continue;
+        if (std::count(inputs.begin(), inputs.end(), i) != 1) return {};
+        ++terms;
+    }
+    if (terms != inputs.size()) return {};
     BranchCheck result;
     for (auto i:inputs) {
         if (i>=event) return {};
@@ -547,12 +560,13 @@ void Recorder::Graph(int node, int pin, int slot, bool input, int source, int ou
     Append(std::move(e), value);
 } catch (...) { pass_.truncated = true; }
 
-std::optional<size_t> MapIndex(const Pass& pass, size_t from, size_t to, size_t index) {
+static std::optional<size_t> DirectIndex(const Pass& pass, size_t from, size_t to, size_t index) {
     const auto& a = pass.events.at(from);
     const auto& b = pass.events.at(to);
     if (index >= a.count || !b.count) return {};
-    auto feeds = [](const Event& x, const Event& y) {
-        return x.input && !y.input && x.source >= 0 && x.source == y.node && x.output == y.pin;
+    auto feeds = [&](const Event& x, const Event& y) {
+        return x.input && !y.input && x.source >= 0 && x.source == y.node && x.output == y.pin &&
+               !pass.truncated && UniqueArrival(pass, y);
     };
     if (from == to || ((feeds(a,b) || feeds(b,a)) && a.shape == b.shape)) return index;
     if (a.node != b.node || a.module != b.module || a.call != b.call || a.input == b.input) return {};
@@ -568,15 +582,46 @@ std::optional<size_t> MapIndex(const Pass& pass, size_t from, size_t to, size_t 
     size_t stride = 1, offset = 0;
     for (size_t j = a.axis + 1; j < whole.shape.size(); ++j) stride *= whole.shape[j];
     const size_t width = whole.shape[a.axis] * stride, size = part.shape[a.axis] * stride;
-    for (const auto& x : pass.events) {
-        if (x.node != a.node || x.call != a.call || x.input != part.input || x.slot >= part.slot) continue;
-        if (x.shape.size() != whole.shape.size() || x.shape[a.axis] > (width - offset)/stride) return {};
-        offset += x.shape[a.axis] * stride;
+    if (!stride || !width || part.slot < 0 || size_t(part.slot) >= pass.events.size()) return {};
+    for (int slot = 0; slot <= part.slot; ++slot) {
+        const Event* piece = nullptr;
+        for (const auto& x : pass.events) {
+            if (x.node != a.node || x.module != a.module || x.call != a.call ||
+                x.input != part.input || x.slot != slot) continue;
+            if (piece || x.axis != a.axis || x.shape.size() != whole.shape.size()) return {};
+            for (size_t d = 0; d < whole.shape.size(); ++d)
+                if (int(d) != a.axis && x.shape[d] != whole.shape[d]) return {};
+            piece = &x;
+        }
+        if (!piece || piece->shape[a.axis] > (width - offset)/stride) return {};
+        if (slot < part.slot) offset += piece->shape[a.axis] * stride;
     }
     if (!size || size > width - offset) return {};
     if (join) return index/size*width + offset + index%size;
     const size_t col = index%width;
     if (col < offset || col-offset >= size) return {};
     return index/width*size + col-offset;
+}
+
+std::optional<size_t> MapIndex(const Pass& pass, size_t from, size_t to, size_t index) {
+    if (from >= pass.events.size() || to >= pass.events.size()) return {};
+    if (const auto hit = DirectIndex(pass, from, to, index)) return hit;
+    const auto& a = pass.events[from];
+    const auto& b = pass.events[to];
+    if (pass.truncated || a.input != b.input || a.node == b.node) return {};
+    // Cross exactly one wire plus one slice. Reject ambiguous paths.
+    std::optional<size_t> result;
+    for (size_t i = 0; i < pass.events.size(); ++i) {
+        const auto& mid = pass.events[i];
+        if (mid.input == a.input || (mid.node != a.node && mid.node != b.node) ||
+            (mid.op != "Split" && mid.op != "Concatenate")) continue;
+        auto mapped = DirectIndex(pass, from, i, index);
+        if (!mapped) continue;
+        auto target = DirectIndex(pass, i, to, *mapped);
+        if (!target) continue;
+        if (result) return {};
+        result = target;
+    }
+    return result;
 }
 } // namespace cyxwiz::backward_history

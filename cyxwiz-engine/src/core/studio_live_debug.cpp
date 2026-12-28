@@ -1,9 +1,11 @@
 #include "studio_live_debug.h"
+#include "studio_pin_binding.h"
 #include "debug_host_read.h"
 #include "model_builder.h"
 #include "tensor_watch.h"
 #include <algorithm>
 #include <spdlog/spdlog.h>
+#include <fmt/format.h>
 
 namespace cyxwiz {
 namespace {
@@ -30,34 +32,98 @@ std::vector<float> ReadPageValues(const Tensor& tensor, size_t start) {
 }
 } // namespace
 
-void StudioLiveDebug::Bind(const std::string& id, const std::vector<BuiltModuleProvenance>& modules) {
+void StudioLiveDebug::Bind(const std::string& id, const std::vector<BuiltModuleProvenance>& modules,
+                           const TrainingConfiguration* config) {
     std::lock_guard lock(mutex_);
     view_.run = id;
+    const bool graph = config && config->RunsOnGraphRuntime();
     bindings_.resize(modules.size());
-    size_t missing = 0;
     for (const auto& p : modules) {
         if (!p.module_index || *p.module_index >= modules.size()) continue;
         const auto index = *p.module_index;
         if (modules_.size() <= index) modules_.resize(index+1, {-1, {}});
         modules_[index] = {p.node_id, p.node_name};
-    }
-    for (const auto& w : marker_.watches) {
-        if (!w.rule.enabled) continue;
-        bool bound = false;
-        for (const auto& p : modules) {
-            if (p.node_id != w.node || p.compiled_layer_index != w.layer ||
-                !p.module_index || *p.module_index >= bindings_.size()) continue;
-            bindings_[*p.module_index].rule[w.backward] = w.rule;
-            directions_[w.backward] = true;
-            bound = true;
+        auto& b = bindings_[index];
+        b.layer = p.compiled_layer_index;
+        b.discrete = p.node_type == gui::NodeType::Embedding;
+        if (marker_.watches.empty()) continue;
+        by_node_.try_emplace(p.node_id, index);
+        if (const auto* node = marker_.graph.Find(p.node_id)) {
+            b.output = StudioBoundaryPin(marker_.graph, *node, false);
+            b.input = StudioBoundaryPin(marker_.graph, *node, true);
         }
-        if (!bound) ++missing;
     }
-    if (missing) view_.coverage = std::to_string(missing) + " enabled watches have no observable module.";
+    // Adapter modules may share one canvas node. Only the outer boundaries
+    // correspond to that node's pins on the sequential path.
+    for (size_t i = 1; i < modules_.size(); ++i) {
+        if (modules_[i].first == modules_[i-1].first && bindings_[i].layer == bindings_[i-1].layer)
+            bindings_[i].first = bindings_[i-1].last = false;
+    }
+    size_t missing = 0;
+    for (const auto& w : marker_.watches) {
+        auto& coverage = view_.pins.emplace_back();
+        if (!w.rule.enabled) {
+            coverage.status = PinStatus::Muted;
+            continue;
+        }
+        pin_mode_ |= w.pin >= 0 || w.returning || w.call != 0;
+        const auto* node = marker_.graph.Find(w.node);
+        const bool directed = w.pin < 0 || (node && std::any_of(node->pins.begin(), node->pins.end(),
+            [&](auto port) { return port[0] == !w.returning && port[1] == w.pin; }));
+        bool bound = false;
+        if (directed && (!w.returning || w.backward) && w.call >= 0) {
+            if (graph && w.layer == kGraphWatch && w.pin >= 0) {
+                const auto& ops = config->graph_op_node_ids;
+                bound = std::find(ops.begin(), ops.end(), w.node) != ops.end();
+            }
+            for (size_t i = 0; i < modules_.size(); ++i) {
+                auto& b = bindings_[i];
+                if (modules_[i].first != w.node || b.layer != w.layer) continue;
+                if (!graph && w.pin >= 0 &&
+                    !(w.returning ? b.first && b.input == w.pin : b.last && b.output == w.pin)) continue;
+                b.rule[w.backward] = w.rule;
+                bound = true;
+            }
+        }
+        if (bound) directions_[w.backward] = true;
+        else {
+            coverage.status = PinStatus::Unbound;
+            ++missing;
+        }
+    }
+    if (missing) view_.coverage = std::to_string(missing) + " watch target(s) unavailable in this model.";
     if (!directions_[0] && !directions_[1]) {
         armed_ = false;
-        if (missing) view_.message = "No observable module. Training continues.";
+        if (missing) view_.message = "No observable target. Training continues.";
     }
+}
+
+void StudioLiveDebug::Unsupported(const char* reason) {
+    std::lock_guard lock(mutex_);
+    armed_ = false;
+    view_.message = reason;
+    for (auto& p : view_.pins)
+        if (p.status != PinStatus::Muted && p.status != PinStatus::Unbound)
+            p.status = PinStatus::Unsupported;
+}
+
+void StudioLiveDebug::Report(int node, int pin, bool backward, bool returning, PinStatus status,
+                             int epoch, int batch, size_t call) {
+    std::lock_guard lock(mutex_);
+    for (size_t i = 0; i < marker_.watches.size(); ++i) {
+        const auto& w = marker_.watches[i];
+        auto& p = view_.pins[i];
+        if (!w.rule.enabled || w.node != node || w.backward != backward ||
+            p.status == PinStatus::Unbound) continue;
+        if (status != PinStatus::Skipped &&
+            ((w.pin >= 0 && w.pin != pin) || w.returning != returning ||
+             (call && w.call && size_t(w.call) != call))) continue;
+        p = {status, epoch, batch, call};
+    }
+}
+
+void StudioLiveDebug::Skipped(int node, int epoch, int batch) {
+    if (Watching(true)) Report(node, -1, true, false, PinStatus::Skipped, epoch, batch);
 }
 
 void StudioLiveDebug::BeginBatch(int completed_updates, size_t samples, bool spatial) {
@@ -65,18 +131,26 @@ void StudioLiveDebug::BeginBatch(int completed_updates, size_t samples, bool spa
     samples_ = samples;
     spatial_ = spatial;
     updates_ = completed_updates;
+    if (pin_mode_) {
+        std::lock_guard lock(mutex_);
+        for (auto& p : view_.pins)
+            if (p.status != PinStatus::Muted && p.status != PinStatus::Unbound)
+                p = {};
+    }
 }
 
 std::shared_ptr<LiveCall> StudioLiveDebug::Copy(size_t index, const Tensor* in, const Tensor& out,
                                                       int epoch, int batch) {
     auto call = std::make_shared<LiveCall>();
     call->module = index;
-    call->node = modules_.at(index).first;
-    call->name = modules_[index].second;
+    if (index < modules_.size()) {
+        call->node = modules_[index].first;
+        call->name = modules_[index].second;
+        call->invocation = bindings_[index].calls[!in];
+    }
     call->epoch = epoch;
     call->batch = batch;
     call->backward = !in;
-    call->invocation = bindings_[index].calls[!in];
     call->order = order_;
     call->updates = updates_;
     if (in) call->input = Preview(*in);
@@ -85,32 +159,83 @@ std::shared_ptr<LiveCall> StudioLiveDebug::Copy(size_t index, const Tensor* in, 
 }
 
 void StudioLiveDebug::Observe(size_t index, const Tensor& input, const Tensor& output, int epoch, int batch) {
-    if (Watching(false)) StopAt(index, &input, output, epoch, batch);
+    if (!Watching(false) || index >= modules_.size()) return;
+    const auto& b = bindings_[index];
+    if (pin_mode_ && !b.last) return;
+    StopAt(index, &input, output, epoch, batch,
+           {modules_[index].first, pin_mode_ ? b.output : -1, false, false, pin_mode_});
 }
 
 void StudioLiveDebug::ObserveBackward(size_t index, const Tensor& gradient, int epoch, int batch) {
-    if (Watching(true)) StopAt(index, nullptr, gradient, epoch, batch);
+    if (Watching(true)) SequentialPin(index, false, gradient, epoch, batch);
 }
 
-void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& output, int epoch, int batch) {
-    if (!armed_ || index >= modules_.size()) return;
-    const bool backward = !input;
-    auto& binding = bindings_[index];
-    const auto invocation = ++binding.calls[backward];
+void StudioLiveDebug::SequentialPin(size_t index, bool returning, const Tensor& value, int epoch, int batch) {
+    if (!Watching(true) || index >= modules_.size()) return;
+    const auto& b = bindings_[index];
+    if (pin_mode_ && !(returning ? b.first : b.last)) return;
+    const int pin = pin_mode_ ? (returning ? b.input : b.output) : -1;
+    const int node = modules_[index].first;
+    if (returning && b.discrete) {
+        Report(node, pin, true, true, PinStatus::NoDerivative, epoch, batch);
+        return;
+    }
+    StopAt(index, nullptr, value, epoch, batch, {node, pin, true, returning, pin_mode_});
+}
+
+void StudioLiveDebug::GraphPin(int node, int pin, bool backward, bool returning, const Tensor* input,
+                               const Tensor* value, int epoch, int batch, int source, int output,
+                               const char* reason, int slot, size_t source_call) {
+    if (!Watching(backward)) return;
+    const auto it = by_node_.find(node);
+    const size_t index = it == by_node_.end() ? kGraphWatch : it->second;
+    const std::string_view note(reason ? reason : "");
+    const bool discrete = returning && index != kGraphWatch && bindings_[index].discrete;
+    if (!note.empty() || discrete || !value || !value->NumElements()) {
+        const auto status = note == "Unwired" ? PinStatus::Unwired :
+            discrete || note == "No derivative" ? PinStatus::NoDerivative :
+            note == "Unused output, zero fill" ? PinStatus::ZeroFill : PinStatus::Unavailable;
+        Report(node, pin, backward, returning, status, epoch, batch);
+        return;
+    }
+    StopAt(index, input, *value, epoch, batch, {node, pin, backward, returning, false, source, output, slot, source_call});
+}
+
+void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& output, int epoch,
+                             int batch, const Point& point) {
+    if (!armed_) return;
+    const bool backward = point.backward;
+    if (pin_mode_ && (output.Shape().empty() || !output.NumElements())) {
+        Report(point.node, point.pin, backward, point.returning, PinStatus::Unavailable, epoch, batch);
+        return;
+    }
+    const auto invocation = pin_mode_ ?
+        ++pin_calls_[{point.node, point.pin, backward, point.returning}] : ++bindings_[index].calls[backward];
     ++order_;
-    const auto& rule = binding.rule[backward];
+    std::optional<WatchRule> rule;
     bool stepping;
     {
         std::lock_guard lock(mutex_);
         stepping = step_;
+        if (!pin_mode_) rule = bindings_[index].rule[backward];
+        else for (size_t i = 0; i < marker_.watches.size(); ++i) {
+            const auto& w = marker_.watches[i];
+            if (w.rule.enabled && w.node == point.node && w.backward == backward &&
+                w.returning == point.returning && (w.pin < 0 || w.pin == point.pin) &&
+                (w.call == 0 || size_t(w.call) == invocation) && view_.pins[i].status != PinStatus::Unbound) {
+                rule = w.rule;
+                break;
+            }
+        }
     }
     if (!stepping && !rule) return;
     visited_ = true;
-    const Identity key{index, backward, invocation};
+    const Identity key{index, point.node, point.pin, point.returning, backward, invocation};
     std::optional<int> offset;
     if (!stepping) {
         offset = tensor_watch::Match(output, rule->condition, rule->threshold);
         if (!offset) {
+            Report(point.node, point.pin, backward, point.returning, PinStatus::NoMatch, epoch, batch, invocation);
             // Bound history independently of model depth and recurrent call count.
             // Only the same slot of the immediately preceding batch is comparable.
             if (history_.size() < 64 || history_.contains(key))
@@ -119,6 +244,22 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
         }
     }
     auto call = Copy(index, input, output, epoch, batch);
+    call->node = point.node;
+    if (index == kGraphWatch)
+        if (const auto* n = marker_.graph.Find(point.node)) call->name = n->name;
+    call->invocation = invocation;
+    call->backward = backward;
+    call->returning = point.returning;
+    call->pin = point.pin;
+    call->mapped = point.mapped;
+    call->source = point.source;
+    call->source_pin = point.source_pin;
+    call->slot = point.slot;
+    call->source_call = point.source_call;
+    if (call->name == "Dense N" && !point.returning && !call->output.shape.empty())
+        call->name = "Dense " + std::to_string(call->output.shape.back());
+    Report(point.node, point.pin, backward, point.returning,
+           stepping ? PinStatus::Stepped : PinStatus::Matched, epoch, batch, invocation);
     if (offset) {
         call->match = *offset;
         call->rule = *rule;
@@ -155,9 +296,15 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
     view_.calls.push_back(call);
     ++view_.sequence;
     view_.paused = true;
-    view_.message = input ? "Paused after forward" : "Paused before backward";
-    spdlog::info("Studio Debugger: {} {} node {} module {} epoch {} batch {} call {} order {} match {} value {}",
-                 view_.run, view_.message, call->node, index, epoch, batch, invocation, order_, call->match, call->value);
+    view_.message = !backward ? "Paused after forward" :
+        point.returning ? "Paused on return before accumulation" : "Paused before backward";
+    const std::string owner = index == kGraphWatch ? "graph operation" : "module " + std::to_string(index);
+    const std::string port = point.pin < 0 ? "module only" :
+        (point.returning ? "IN " : "OUT ") + std::to_string(point.pin);
+    const std::string match = stepping ? "step" :
+        fmt::format("match {} value {}", call->match, call->value);
+    spdlog::info("Studio Debugger: {} {} node {} {} epoch {} batch {} call {} order {} {} {}",
+                 view_.run, view_.message, call->node, owner, epoch, batch, invocation, order_, match, port);
     // Only the training thread can access the tensors. A release invalidates both
     // queued reads and any response in flight, even if the same layer runs again.
     while (view_.paused) {
@@ -179,7 +326,7 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
 
 void StudioLiveDebug::RequestPage(int sequence, bool output, size_t offset) {
     std::lock_guard lock(mutex_);
-    if (!view_.paused || view_.sequence != sequence || (!output && view_.calls.back()->backward)) return;
+    if (!view_.paused || view_.sequence != sequence || (!output && view_.calls.back()->input.shape.empty())) return;
     const size_t start = offset / 64 * 64;
     if (pages_[output] && pages_[output]->start == start) return;
     pending_[output] = std::make_shared<Page>(Page{sequence, output, start, {}, {}});
@@ -193,9 +340,21 @@ std::shared_ptr<const StudioLiveDebug::Page> StudioLiveDebug::ReadPage(bool outp
 
 void StudioLiveDebug::EndPass(bool backward) {
     order_ = 0;
+    pin_calls_.clear();
     for (auto& binding : bindings_) binding.calls[backward] = 0;
     std::lock_guard lock(mutex_);
     if (!armed_) return;
+    if (pin_mode_) {
+        for (size_t i = 0; i < view_.pins.size(); ++i) {
+            auto& status = view_.pins[i].status;
+            if (marker_.watches[i].backward == backward && status == PinStatus::Waiting)
+                status = PinStatus::Unobserved;
+        }
+        if (!step_) {
+            visited_ = false;
+            return; // Routing can change on the next batch.
+        }
+    }
     // A skipped forward branch must not cancel the incoming gradient hook.
     if (!backward && directions_[1] && !step_) return;
     if (step_ || !visited_) {
@@ -213,6 +372,9 @@ void StudioLiveDebug::Release(bool next) {
     step_ = next;
     armed_ = next;
     if (view_.paused) view_.message = next ? "Stepping" : "Continued";
+    if (!next)
+        for (auto& p : view_.pins)
+            if (p.status == PinStatus::Waiting) p.status = PinStatus::Unobserved;
     for (auto& page : pages_) page.reset();
     for (auto& request : pending_) request.reset();
     view_.paused = false;

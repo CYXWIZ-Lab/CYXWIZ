@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-28
 related:
   - studio-debugger.md
   - studio-debugger-differences.md
@@ -67,7 +67,10 @@ and preference training do not record this history.
 
 ## 2. Check the sum
 
-1. In **Backward order**, select **OUT 0** on the shared ReLU.
+1. In **Backward order**, select the shared ReLU output, **OUT 12** in
+   the live example below. The number is the pin ID in this graph. Slot
+   numbers count from one within each operation. Older recordings without
+   a pin ID show only the slot.
    The numbers show when the host observed each pin during backward.
    Several pins can belong to one call. These numbers cannot tell you
    when a GPU kernel finished.
@@ -78,7 +81,7 @@ and preference training do not record this history.
 3. Compare your result with **Sum** at the same index. Allow for rounding.
    **OUT** names a forward output. During backward it receives the gradient
    of the loss with respect to that output.
-4. Select **Returns** on **IN 0**. This is the gradient sent toward the
+4. Select **Returns** on the shared ReLU input. This is the gradient sent toward the
    preceding layer. A ReLU can return zero even when the arriving value
    is nonzero. A missing value has no such numerical interpretation.
 
@@ -89,6 +92,26 @@ observation 10 contributes `-0.000713528076`. Their sum is approximately
 `-0.000250892102` at observation 11. The debugger retained 128 of the
 512 values in this 32 × 16 tensor. Your values depend on the batch and
 initial weights.
+
+### Watch the two contributions live
+
+For a new run, open **Runtime > Breakpoints** and enable **Record backward
+history**. Choose **Add a pin watch...**, select the **Auxiliary: Classes**
+input with **Backward return** and choose **Gradient returns**. Start
+**Train** and inspect offset `0`.
+
+1. At the first stop, read the return to **Shared: ReLU**. The example
+   below shows `0.000462636` on the auxiliary input.
+2. Choose **Step next** until **Main: Dense** returns its input gradient
+   to the same shared output. At the same offset it returns `−0.000713527`.
+3. Step to the shared output's **Backward arrival**. The inspector shows
+   `−0.000250891`, the sum of the two returns. **Go to match** takes you
+   back to the first contribution while the worker stays at the sum.
+4. Choose **Continue**. After training, compare the saved events by epoch,
+   batch, pin and call. Live event numbers count observed tensors. Saved
+   history also records loss returns, so its event numbers can differ.
+
+![The debugger paused at the shared ReLU with its incoming gradient, the auxiliary input as the first hit and both branch returns in the observation list](images/studio-debugger-live-pins-1.0.8.jpg)
 
 ## 3. Compare another recording
 
@@ -107,11 +130,11 @@ initial weights.
    **Partial** means only a prefix was retained. A row can show differences
    and still be partial. **Missing** means a comparison was unavailable.
    An earlier unrecorded value could differ.
-6. To trace another value, select the shared ReLU **OUT 0** and choose
+6. To trace another value, select the shared ReLU output and choose
    **Inspect tensor**. The grid shows absolute errors. Select a cell to
    see the actual A and B values, then choose **Return to comparison**.
    In the example above, offset 127 is row 7, column 15. Follow **Returns**
-   to check the same position on **IN 0**. When no corresponding retained
+   to check the same position on the input. When no corresponding retained
    element exists, navigation opens the destination at its first value.
 
 ## 4. Follow a slice through Concatenate
@@ -120,15 +143,24 @@ Try `examples/cyxgraph/branching/blobs_split_heads_classifier.cyxgraph`.
 Record a new training batch and inspect **A** alone. In a narrow dock,
 choose **Backward history** from the dropdown under **Numerical differences**.
 
-1. In **Backward order**, select **Concatenate** on **OUT 0**. Its 16
+1. In **Backward order**, select the **Concatenate** output. Its 16
    columns consist of eight from Head A followed by eight from Head B.
 2. In **Tensor values**, set **Flat index** to `8`. This is the first
    element of Head B in row zero. Under **Gradient flow**, follow
-   **Returns** on **IN 1**. The index changes to `0` in the eight-column
+   **Returns** on the second input. The index changes to `0` in the eight-column
    tensor. The gradient value stays the same.
 3. Follow **To Head B: ReLU**. Check that the same value arrives at
-   **OUT 0**. Use **Previous event** and **Next event** to walk the
+   its output. Use **Previous event** and **Next event** to walk the
    recorded order, which can alternate between branches.
+
+You can also select **Concatenate** and use **Follow this element** to
+reach the matching producer directly. Check the mapped index before
+opening the link. **Open separately** starts at the first retained value.
+An ambiguous producer call or missing slice prevents an exact link.
+
+For a shared output, select its arrival and check **Contributions before
+sum**. Compare **Sum**, **Received**, **Gap** and **Tolerance** at the
+same index. A missing term or truncated pass leaves the result unverified.
 
 The auxiliary classifier adds two contributions at one shared output.
 Here each input gets its own slice of the arriving gradient.

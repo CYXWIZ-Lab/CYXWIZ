@@ -1,6 +1,8 @@
 #include "../src/core/graph_executable_model.h"
 #include "../src/core/backward_history.h"
 #include "../src/core/studio_recording.h"
+#include "../src/core/studio_live_pins.h"
+#include "../src/core/studio_pin_presentation.h"
 #include "../src/core/debug_run_paths.h"
 #include <chrono>
 #include "../src/core/layer_capture.h"
@@ -360,6 +362,157 @@ void CheckRepeatedDecoderCapture() {
     }
 }
 
+void CheckSharedAttentionPins() {
+    using namespace cyxwiz;
+    TrainingConfiguration cfg;
+    cfg.multi_input_layer_node_ids = {2};
+    cfg.layers.resize(1);
+    cfg.layers.front().node_id = 2;
+    auto& plan = cfg.graph_plan;
+    plan = MergePlan(gui::NodeType::CrossAttention);
+    auto& attention = plan.nodes[1];
+    attention.input_pin_ids = {201, 202, 204};
+    plan.edges.push_back(PlanEdge(1, 101, 2, 204));
+    auto layers = std::make_unique<SequentialModel>();
+    layers->Add<CrossAttentionModule>(4, 2, 0.f, true);
+    layers->GetModule(0)->Freeze();
+    GraphExecutableModel graph(std::move(layers), plan, {2});
+    LiveMarker marker;
+    marker.graph.nodes = {{2, int(gui::NodeType::CrossAttention), "Attention",
+                           {{0,201,0},{0,202,0},{0,204,0},{1,203,0}}}};
+    marker.graph.nodes[0].pin_names = {{201,"Query"}, {202,"Key"}, {204,"Value"}};
+    marker.watches = studio_pins::Targets(cfg, marker.graph);
+    Check(marker.watches.size() == 5 && marker.watches[3].pin == 202 &&
+          studio_pins::Title(marker.graph, marker.watches[3]).find("Key") != std::string::npos,
+          "shared attention pin order and names");
+    StudioLiveDebug live(marker);
+    live.Bind("frozen-attention", {{0,0,2,"Attention",gui::NodeType::CrossAttention}}, &cfg);
+    const float data[] = {1,2,3,4, 2,1,0,1, 3,1,4,-1};
+    const Tensor x({1,3,4}, data);
+    const auto dy = Tensor::Ones({1,3,4});
+    graph.Forward(x);
+    const auto expected = graph.Backward(dy);
+    live.BeginBatch(0,1,false);
+    {
+        LivePinScope scope(graph, live, 1, 1);
+        graph.Forward(x);
+        live.EndPass();
+        const auto dx = graph.Backward(dy);
+        live.EndPass(true);
+        Check(af::max<float>(af::abs(dx.GetRowMajorFlatArray() - expected.GetRowMajorFlatArray())) < 1e-5f &&
+              af::max<float>(af::abs(dx.GetRowMajorFlatArray())) > 0.f, "nonzero frozen return agrees with baseline");
+    }
+    const auto result = live.Read();
+    for (const auto& p : result.pins)
+        Check(p.status == PinStatus::NoMatch && p.call == 1, "all shared-source pins observed independently");
+    std::cout << "Frozen cross attention, Query, Key, Value and baseline gradient passed\n";
+}
+
+void CheckLivePinRoutes(bool profile) {
+    using namespace cyxwiz;
+    TrainingConfiguration cfg;
+    auto& plan = cfg.graph_plan;
+    plan = MergePlan(gui::NodeType::Add);
+    auto split = PlanNode(gui::NodeType::Split, 6, "Split", {{"dim", "1"}, {"split_size", "1"}});
+    split.output_pin_ids = {612, 611};
+    auto unused = split;
+    unused.node_id = 7;
+    unused.output_pin_ids = {712, 711};
+    plan.nodes.insert(plan.nodes.begin()+1, {split, unused});
+    plan.edges[0] = PlanEdge(6, 612, 2, 201);
+    plan.edges[1] = PlanEdge(6, 612, 2, 202);
+    plan.edges.push_back(PlanEdge(1, 101, 6, 610));
+    plan.edges.push_back(PlanEdge(6, 611, 7, 710));
+    cfg.graph_op_node_ids = {6, 7, 2};
+    GraphExecutableModel graph(std::make_unique<SequentialModel>(), plan, {}, cfg.graph_op_node_ids);
+    LiveMarker marker;
+    marker.graph.project = "routing";
+    marker.graph.revision = 7;
+    marker.graph.nodes = {
+        {6, int(gui::NodeType::Split), "Split", {{0,610,1},{1,612,1},{1,611,1}}},
+        {7, int(gui::NodeType::Split), "Unused", {{0,710,1},{1,712,1},{1,711,1}}},
+        {2, int(gui::NodeType::Add), "Add", {{0,201,1},{0,202,1},{1,203,1}}}
+    };
+    marker.graph.nodes[0].pin_names[612] = "First";
+    const auto targets = studio_pins::Targets(cfg, marker.graph);
+    Check(targets.size() == 14 && targets[0].pin == 612 && targets[2].pin == 611,
+          "ordered outputs, both arrival and return targets");
+    marker.watches = {{6,kGraphWatch,false,{2},611}, {6,kGraphWatch,true,{2},611},
+                      {7,kGraphWatch,true,{2},712}, {2,kGraphWatch,true,{2},202,true},
+                      {6,kGraphWatch,true,{2},610,true}, {6,kGraphWatch,true,{2},612},
+                      {2,kGraphWatch,true,{2},202,true,2}};
+    auto edited = StudioRecording::Decode(marker.graph.Encode());
+    Check(edited.Find(6) && edited.Find(6)->pin_names.at(612) == "First", "round trip pin name");
+    ++edited.revision;
+    Check(!MatchStudioGraph(marker.graph, edited, 6).allowed &&
+          studio_pins::Rebound(marker, edited, targets).has_value(), "edited requires explicit compatible rebind");
+    edited.project = "other";
+    Check(!studio_pins::Rebound(marker, edited, targets), "project boundary");
+    edited.project = marker.graph.project;
+    edited.nodes[0].pins.pop_back();
+    Check(!studio_pins::Rebound(marker, edited, targets), "removed pin blocks rebind");
+    StudioLiveDebug live(marker);
+    live.Bind("graph", {}, &cfg);
+    Check(live.Armed() && live.PinMode(), "graph ops bind without modules");
+    const auto x = MakeTensor({3, 5, 7});
+    const auto nonzero = MakeTensor({3});
+    const auto zero = MakeTensor({0});
+    for (int i = 0; i < 2; ++i) {
+        live.BeginBatch(i, 1, false);
+        {
+            LivePinScope scope(graph, live, 1, i+1);
+            CheckTensorNear(graph.Forward(x), MakeTensor({6}), "shared input added twice");
+            live.EndPass();
+            const auto gradient = graph.Backward(i ? zero : nonzero);
+            live.EndPass(true);
+            CheckTensorNear(gradient, MakeTensor({i ? 0.f : 6.f, 0, 0}), "observed sum preserves true math");
+        }
+        const auto view = live.Read();
+        Check(!graph.History() && !view.paused && view.calls.empty(), "restore observers");
+        Check(view.pins[0].status == PinStatus::NoMatch && view.pins[1].status == PinStatus::ZeroFill &&
+              view.pins[2].status == PinStatus::Skipped && view.pins[3].status == PinStatus::NoMatch &&
+              view.pins[4].status == PinStatus::NoMatch && view.pins[5].status == PinStatus::NoMatch &&
+              view.pins[6].status == PinStatus::Unobserved, "distinguish observed zero, fill, skipped and missing call");
+    }
+    if (profile) {
+        // Use the same preallocated inputs, device and topology. Verify the
+        // final gradient outside the timing window on every alternating pair.
+        const auto expected = MakeTensor({6,0,0});
+        const auto run = [&](bool observe) {
+            Tensor result;
+            af::sync();
+            const auto start = std::chrono::steady_clock::now();
+            for (int batch = 0; batch < 32; ++batch) {
+                std::optional<LivePinScope> pins;
+                if (observe) {
+                    live.BeginBatch(batch,1,false);
+                    pins.emplace(graph, live, 1, batch+1);
+                }
+                graph.Forward(x);
+                if (observe) live.EndPass();
+                result = graph.Backward(nonzero);
+                if (observe) live.EndPass(true);
+            }
+            af::sync();
+            const auto end = std::chrono::steady_clock::now();
+            CheckTensorNear(result, expected, "profile preserves gradient");
+            return std::chrono::duration<double,std::milli>(end-start).count();
+        };
+        run(false);
+        run(true);
+        for (int i = 0; i < 5; ++i) {
+            double elapsed[2];
+            elapsed[i%2] = run(i%2 != 0);
+            elapsed[1-i%2] = run(i%2 == 0);
+            std::cout << "Pin profile 32 passes off " << elapsed[0] << " on " << elapsed[1] << " ms\n";
+        }
+    }
+    live.Unsupported("Sparse CSR");
+    Check(!live.Armed() && live.Read().pins[0].status == PinStatus::Unsupported, "sparse has no skip verdict");
+    std::cout << "Pin routes, repeated source, skips, zero fill and rebind passed, backend "
+              << int(af::getActiveBackend()) << "\n";
+}
+
 void CheckSplitCapture() {
     auto plan = MergePlan(gui::NodeType::Concatenate);
     auto split = PlanNode(gui::NodeType::Split, 6, "Partition", {{"dim", "1"}, {"split_size", "1"}});
@@ -418,6 +571,13 @@ void CheckSplitCapture() {
           events[5].input && events[5].values == std::vector<float>({3,5,7}), "split rejoins true pin gradients");
     Check(bh::MapIndex(*saved, 4, 5, 0) == 1 && bh::MapIndex(*saved, 5, 4, 2) == 1 &&
           bh::MapIndex(*saved, 0, 2, 1) == 0 && !bh::MapIndex(*saved, 0, 1, 1), "slice navigation both ways");
+    Check(bh::MapIndex(*saved, 5, 2, 2) == 1 && bh::MapIndex(*saved, 2, 5, 1) == 2 &&
+          bh::MapIndex(*saved, 0, 4, 2) == 1 && !bh::MapIndex(*saved, 0, 3, 2),
+          "follow a wire plus a slice in either direction");
+    auto ambiguous = *saved;
+    ambiguous.events.push_back(events[4]);
+    Check(!bh::MapIndex(ambiguous, 5, 2, 2) && !bh::MapIndex(ambiguous, 2, 4, 1),
+          "a duplicate producer cannot be guessed");
     const std::vector<cyxwiz::BuiltModuleProvenance> wrapped = {
         {0, 0, 77, "wrapped", gui::NodeType::ReLU}, {0, 1, 77, "wrapped", gui::NodeType::ReLU}};
     sample.run = "wrapped";
@@ -1454,7 +1614,13 @@ void CheckDefaultTensorHoldsNoValues() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (const char* device = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND")) {
+        if (std::string(device) == "cpu") af::setBackend(AF_BACKEND_CPU);
+        if (std::string(device) == "cuda") af::setBackend(AF_BACKEND_CUDA);
+    }
+    CheckLivePinRoutes(argc == 2 && std::string(argv[1]) == "--pin-profile");
+    CheckSharedAttentionPins();
     cyxwiz::TrainingConfiguration config = LinearConfig();
 
     cyxwiz::BuiltModel sequential = cyxwiz::BuildSequentialFromConfig(config);

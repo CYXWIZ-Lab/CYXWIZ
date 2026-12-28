@@ -384,11 +384,11 @@ void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
 }
 
 void StudioDebuggerPanel::BrowseRuns() {
-    if (RecordingBusy() || history_refresh_in_progress_) return;
+    if (RecordingBusy()) return;
     selection_error_.clear();
     SelectSection(StudioDebuggerSection::Overview);
     section_view_[0] = 1;
-    RequestRunHistoryRefresh();
+    EnsureHistory();
 }
 
 void StudioDebuggerPanel::InspectRun(const ts::RunRow& row) {
@@ -502,6 +502,12 @@ void StudioDebuggerPanel::RenderRunHistory() {
         EnsureHistory();
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Include earlier recordings with unknown project identity");
+    if (!history_failed_) {
+        SameLineIfFits(95.f);
+        if (ui::GhostButton("Refresh", !history_refresh_in_progress_, "Reading saved runs"))
+            RequestRunHistoryRefresh();
+        ImGui::SetItemTooltip("Check the recording folder again, including runs saved by another window.");
+    }
     ImGui::EndDisabled();
     if (busy || history_failed_) {
         Wrapped(DebuggerMuted(), busy ? "Wait for the active run or load to finish." : "Could not read saved runs.");
@@ -511,7 +517,7 @@ void StudioDebuggerPanel::RenderRunHistory() {
     }
     Wrapped(DebuggerMuted(), "Newest recordings first. Choose Compare to inspect a saved run.");
     if (!shown_training_run_.empty() || has_session_) RenderRecordedGraph(false);
-    if (history_refresh_in_progress_) {
+    if (history_refresh_in_progress_ || !history_loaded_ || history_scope_ != RunScope()) {
         ImGui::TextDisabled("Reading saved runs...");
         ImGui::EndChild();
         return;

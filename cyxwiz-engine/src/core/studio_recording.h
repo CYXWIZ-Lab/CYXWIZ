@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -16,6 +17,8 @@ struct RecordedNode {
     std::string name;
     std::vector<std::array<int, 3>> pins{}; // direction, pin ID, type
     float x = 0, y = 0;
+    // Display metadata only. Graph identity uses the directed pin IDs above.
+    std::map<int, std::string> pin_names{};
 };
 using RecordedEdge = std::array<int, 5>; // source, pin, destination, pin, type
 

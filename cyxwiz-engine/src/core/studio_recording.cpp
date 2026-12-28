@@ -8,7 +8,19 @@
 #include <nlohmann/json.hpp>
 
 namespace cyxwiz {
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(RecordedNode, id, type, name, pins, x, y)
+void to_json(nlohmann::json& j, const RecordedNode& n) {
+    j = {{"id", n.id}, {"type", n.type}, {"name", n.name}, {"pins", n.pins}, {"x", n.x}, {"y", n.y}};
+    if (!n.pin_names.empty()) j["pin_names"] = n.pin_names;
+}
+void from_json(const nlohmann::json& j, RecordedNode& n) {
+    j.at("id").get_to(n.id);
+    j.at("type").get_to(n.type);
+    j.at("name").get_to(n.name);
+    j.at("pins").get_to(n.pins);
+    j.at("x").get_to(n.x);
+    j.at("y").get_to(n.y);
+    if (j.contains("pin_names")) j.at("pin_names").get_to(n.pin_names);
+}
 
 std::string StudioProjectKey(const std::filesystem::path& root) {
     if (!root.is_absolute()) return {};
@@ -42,6 +54,8 @@ StudioRecording RecordStudioGraph(const std::filesystem::path& root, uint64_t re
         r.y = n.initial_pos_y;
         for (const auto& p : n.inputs) r.pins.push_back({0, p.id, static_cast<int>(p.type)});
         for (const auto& p : n.outputs) r.pins.push_back({1, p.id, static_cast<int>(p.type)});
+        for (const auto& p : n.inputs) if (!p.name.empty()) r.pin_names.emplace(p.id, p.name);
+        for (const auto& p : n.outputs) if (!p.name.empty()) r.pin_names.emplace(p.id, p.name);
         std::sort(r.pins.begin(), r.pins.end());
         graph.nodes.push_back(std::move(r));
     }

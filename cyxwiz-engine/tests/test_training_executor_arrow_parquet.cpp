@@ -1086,9 +1086,13 @@ public:
 
 void TestFirstWatchFailure() {
     using namespace cyxwiz;
-    for (const bool backward : {false, true}) {
+    for (const bool pins : {false, true}) for (const bool backward : {false, true}) {
         LiveMarker marker;
         marker.watches = {{10, 0, false, {2}}, {10, 0, true, {2}}};
+        if (pins) {
+            marker.graph.nodes = {{10, int(gui::NodeType::Dense), "Observed", {{0,11,0},{1,12,0}}}};
+            for (auto& watch : marker.watches) { watch.pin = 12; watch.call = 2; }
+        }
         StudioLiveDebug live(marker);
         live.Bind("watch-fixture", {{0, 0, 10, "Observed"}});
         std::vector<float> values(1024, 0.125f);
@@ -1106,6 +1110,7 @@ void TestFirstWatchFailure() {
                 if (view.paused) {
                     const auto& c = *view.calls.back();
                     passed = c.backward == backward && c.match == offset && c.invocation == 2 &&
+                             (!pins || (c.mapped && c.pin == 12 && c.order == 2)) &&
                              c.rule.Breach() && c.batch == 2 && c.updates == 1 &&
                              c.sample == size_t(offset / 256) && !std::isfinite(c.value) &&
                              (backward ? (!c.prior && c.match_page.size() == 64 && std::isinf(c.match_page[7]))
@@ -1134,7 +1139,7 @@ void TestFirstWatchFailure() {
 }
 
 void TestBackwardBreakpoint(const std::filesystem::path& work_dir) {
-    for (const bool stop : {false,true}) {
+    for (const bool pins : {false,true}) for (const bool stop : {false,true}) {
         auto config = MakeConfig(work_dir / "reverse-debug");
         config.layers.front().node_id = 30;
         auto first = config.layers.front();
@@ -1147,6 +1152,11 @@ void TestBackwardBreakpoint(const std::filesystem::path& work_dir) {
         cyxwiz::LiveMarker marker;
         marker.watches = {{10, 0, false, {2}}, {20, 1, false, {0, 1.f, false}},
                           {30, 2, false, {1, 1.e20f}}, {30, 2, true, {1, -1.f}}};
+        if (pins) {
+            marker.graph.nodes = {{30, int(gui::NodeType::Dense), "Scores", {{0,31,0},{1,32,0}}},
+                                  {20, int(gui::NodeType::ReLU), "Activation", {{0,21,0},{1,22,0}}}};
+            marker.watches = {{30, 2, true, {0}, 31, true}, {20, 1, true, {2}, 22}};
+        }
         auto live = std::make_shared<cyxwiz::StudioLiveDebug>(marker);
         cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(ThreeRowFactory()));
         executor.SetStudioDebug({},live);
@@ -1159,11 +1169,14 @@ void TestBackwardBreakpoint(const std::filesystem::path& work_dir) {
                 const auto view = live->Read();
                 if (view.paused && view.sequence == 1) {
                     const auto& call = *view.calls.back();
-                    first_hit = call.backward && call.node == 30 && call.input.data.empty() && call.output.data.size() == 6;
+                    first_hit = call.backward && call.node == 30 && call.input.data.empty() &&
+                        (pins ? (call.returning && call.pin == 31 && call.order == 2 && call.output.data.size() == 512)
+                              : call.output.data.size() == 6);
                     live->Release(true);
                 } else if (view.paused && view.sequence == 2) {
                     const auto& call = *view.calls.back();
-                    next_hit = view.calls.size() == 2 && call.node == 20 && call.invocation == 1 && call.order == 2 &&
+                    next_hit = view.calls.size() == 2 && call.node == 20 && call.invocation == 1 && call.order == (pins ? 3u : 2u) &&
+                               (!pins || (!call.returning && call.pin == 22)) &&
                                call.output.data.size() == 512 && call.batch == 1;
                     if (!asked) {
                         live->RequestPage(1,true,512);

@@ -1,5 +1,6 @@
 #include "training_executor.h"
 #include "studio_live_debug.h"
+#include "studio_live_pins.h"
 #include "backward_history.h"
 #include "user_folders.h"
 #include "training_report_window.h"
@@ -926,7 +927,7 @@ void TrainingExecutor::Train(
             fail_run("initialization_failed");
             return;
         }
-        if (studio_live_) studio_live_->Bind(training_run_id, module_provenance_);
+        if (studio_live_) studio_live_->Bind(training_run_id, module_provenance_, &config_);
         LogTrainingBackendPlacementPlan(config_);
         // A sequential model's chains of Dense layers, fused as the placement
         // plan placed them (the same plan, from the same configuration)
@@ -4102,14 +4103,23 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     if (model) model->SetLayerBackwardObserver(std::move(prior));
                 }
             } reverse;
-            if (studio_live_ && studio_live_->Armed() && !preference_reference_)
-                studio_live_->BeginBatch(OptimizerSteps(), step.size, UsesSpatialSequentialInput(config_));
+            std::optional<LivePinScope> pins;
+            if (studio_live_ && studio_live_->Armed()) {
+                if (preference_reference_)
+                    studio_live_->Unsupported("Live watches are unavailable for preference pairs.");
+                else if (step.batch && step.batch->HasSparseFeatures())
+                    studio_live_->Unsupported("Sparse CSR bypasses pin callbacks. Gradient coverage is unknown.");
+                else {
+                    studio_live_->BeginBatch(OptimizerSteps(), step.size, UsesSpatialSequentialInput(config_));
+                    if (studio_live_->PinMode()) pins.emplace(*model_, *studio_live_, epoch, batch_num);
+                }
+            }
             if (studio_live_ && studio_live_->Watching(true) && !preference_reference_) {
                 reverse.model = model_.get();
                 reverse.prior = model_->ExchangeBackwardObserver({});
                 model_->SetLayerBackwardObserver([&](size_t i, const Tensor& gradient) {
                     if (reverse.prior) reverse.prior(i, gradient);
-                    if (!ShouldStop()) studio_live_->ObserveBackward(i, gradient, epoch, batch_num);
+                    if (!pins && !ShouldStop()) studio_live_->ObserveBackward(i, gradient, epoch, batch_num);
                 });
             }
             if (preference_reference_) {
@@ -4136,7 +4146,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 } restore{*model_, model_->ExchangeForwardObserver({})};
                 model_->SetLayerForwardObserver([&](size_t i, const Tensor& in, const Tensor& out, float ms) {
                     if (restore.prior) restore.prior(i, in, out, ms);
-                    if (!ShouldStop()) studio_live_->Observe(i, in, out, epoch, batch_num);
+                    if (!ShouldStop() && (!pins || !pins->GraphForward()))
+                        studio_live_->Observe(i, in, out, epoch, batch_num);
                 });
                 predictions = StepForward(step);
                 studio_live_->EndPass();
@@ -4149,6 +4160,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 }
             } else {
                 predictions = StepForward(step);
+            }
+            if (!preference_reference_) {
                 // A loss target the model makes (a Monotonic Alignment's
                 // Durations, TOFIX251 251.16a), read after the forward.
                 batches.ReadMadeTargets(*model_, step);

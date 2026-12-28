@@ -313,6 +313,7 @@ private:
     // The shown training run's epochs (none for a debug run).
     const std::optional<TrainingRunRecord>& ShownTrainingRecord() const;
     void LoadStoredRun(const std::string& run_id);
+    void InvalidateHistory() { history_loaded_ = false; ++history_revision_; }
     void RequestRunHistoryRefresh();
     void PollRunProgress();
     void RefreshSmokeCapability();
@@ -412,6 +413,7 @@ private:
     bool load_in_progress_ = false;
     bool history_refresh_in_progress_ = false;
     bool history_loaded_ = false;
+    std::uint64_t history_revision_ = 0;
     bool history_failed_ = false;
     bool open_capture_requested_ = false;
     std::string history_error_;
@@ -428,6 +430,7 @@ private:
     void RenderRecordedGraph(bool replay);
     void SelectRecordedGraphNode(int id);
     LiveMarker marker_;
+    int selected_watch_ = 0;
     struct WatchSet {
         std::map<std::string, WatchRule> pins;
         std::string selected, result, match;
