@@ -52,7 +52,7 @@ with open(os.path.join(examples, "ppo_cartpole.cyxgraph"), encoding="utf-8") as 
     pattern = json.load(f)
 for node in pattern["template"]["nodes"]:
     if node["type"] == "PPO":
-        node["params"].update(total_timesteps="4096", stop_at_return="false")
+        node["params"].update(total_timesteps="4096", stop_at_return="false", learning_rate="0.001")
 short = os.path.join(user.name, "short.cyxgraph")
 with open(short, "w", encoding="utf-8") as f:
     json.dump(pattern, f)
@@ -180,8 +180,9 @@ check(kept.environment == graph.environment and kept.steps <= 2048, "and the pol
 check(run.folder is None and run.saved is None and "no checkpoints" in refusal(run.save_now),
       "a run without a checkpoints folder writes none")
 check("trained all its steps" in refusal(lambda: rl.resume(part.folder)), "a run at its end goes on only for more steps")
-said = refusal(lambda: rl.resume(part.folder, {"PPO": {"total_timesteps": 4096, "learning_rate": 0.001}}))
-check("not the one this run was trained with" in said, "another learning rate is refused by name: " + said)
+said = refusal(lambda: rl.resume(part.folder, {"PPO": {"total_timesteps": 4096, "learning_rate": 0.002}}))
+check("not the one this run was trained with" in said and "PPO learning_rate" in said,
+      "another learning rate is refused by name: " + said)
 check("no checkpoint" in refusal(lambda: rl.resume(user.name)), "a folder that holds no run is refused")
 check(rl.runs(os.path.join(user.name, "none")) == [], "a folder that is not there lists nothing")
 whole = rl.resume(part.folder, {"PPO": {"total_timesteps": 4096}})

@@ -575,7 +575,17 @@ void CheckReplayRows() {
     };
     for (int i = 0; i < 9; ++i) add(3 * i, 3);  // 27 in all: 17 to 26 are held
     Check(buffer.Added() == 27 && buffer.Size() == 10 && buffer.Width() == 7, "the buffer counts what it was given");
-    const auto rows = buffer.Read(17, 10);
+    static uint64_t checkpoint_bytes;
+    checkpoint_bytes = 0;
+    std::vector<float> rows;
+    {
+        ScopedArrayFireHostSyncObserver observe([](const ArrayFireHostSyncEvent& event) {
+            if (event.attribution_category == "checkpoint_output" && event.attribution_operation == "ReplayBuffer::Read")
+                checkpoint_bytes += event.bytes;
+        });
+        rows = buffer.Read(17, 10);
+    }
+    Check(checkpoint_bytes == 70 * sizeof(float), "checkpoint accounting covers both sides of the ring");
     bool right = rows.size() == 70;
     for (int i = 0; right && i < 10; ++i) {
         const float* row = rows.data() + 7 * i;

@@ -643,7 +643,7 @@ py::list CheckpointedRuns(const std::filesystem::path& folder) {
         d["folder"] = TextOrNone(run.folder.parent_path());
         d["checkpoint"] = TextOrNone(run.folder);
         d["learner"] = run.learner;
-        d["environment"] = run.environment;
+        d["environment"] = run.environment_key.empty() ? run.environment : run.environment_key;
         d["update"] = run.update;
         d["steps"] = run.steps;
         d["total_steps"] = run.total_steps;

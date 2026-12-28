@@ -1054,8 +1054,11 @@ bool ReadInfo(const fs::path& folder, const CheckpointManifestV2& manifest, RunC
         const json& plan = runtime.at("plan");
         info.plan_json = plan.dump();
         info.total_steps = plan.at("free").value("total_timesteps", int64_t{0});
-        if (plan.contains("environment") && plan["environment"].is_object())
-            info.copies = plan["environment"].value("copies", 0);
+        if (plan.contains("environment") && plan["environment"].is_object()) {
+            const auto& environment = plan["environment"];
+            info.environment_key = environment.value("key", std::string());
+            info.copies = environment.value("copies", 0);
+        }
         if (plan.contains("settings") && plan["settings"].is_object()) {
             if (info.learner == "PPO")
                 info.steps_per_update = plan["settings"].value("n_steps", int64_t{0}) * info.copies;

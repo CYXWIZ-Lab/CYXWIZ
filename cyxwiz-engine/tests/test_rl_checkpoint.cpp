@@ -487,6 +487,7 @@ void CheckPpo(const fs::path& root) {
     if (listed.size() == 1) {
         const auto& info = listed[0];
         Check(info.folder == folder && info.run_id == "ppo-1" && info.learner == "PPO" && info.environment == "Reach" &&
+                  info.environment_key == run.config->environment_key &&
                   info.steps == 40 && info.update == 4 && info.same_copies && info.best_update == 3 &&
                   info.best_steps == 30 && info.learning_starts == 0 &&
                   info.best_mean_return == -20.0f && info.mean_return == -12.5f && info.seconds == 61.5 &&

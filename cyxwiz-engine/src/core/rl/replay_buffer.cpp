@@ -1,6 +1,7 @@
 #include "replay_buffer.h"
 
 #include "../device_data_budget.h"
+#include "algorithms/arrayfire_host_materialization.h"
 #include "algorithms/device_random.h"
 
 #include <arrayfire.h>
@@ -118,7 +119,9 @@ std::vector<float> ReplayBuffer::Read(int64_t from, int64_t count) const {
         // [width, part] column-major: a transition after the other
         const af::array rows =
             table_->rows(af::seq(static_cast<double>(row), static_cast<double>(row + part) - 1.0), af::span).T();
-        rows.host(out.data() + static_cast<size_t>(done) * width);
+        MaterializeArrayFireToHost(rows, out.data() + static_cast<size_t>(done) * width,
+                                   ArrayFireHostSyncCategory::CheckpointOutput, "ReplayBuffer::Read",
+                                   "arrayfire_column_major");
         done += part;
     }
     return out;

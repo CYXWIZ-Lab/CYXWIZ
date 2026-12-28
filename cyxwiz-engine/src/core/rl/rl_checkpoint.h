@@ -204,7 +204,8 @@ struct RunCheckpointInfo {
     std::filesystem::path folder;
     std::string run_id;
     std::string learner;      // "PPO"
-    std::string environment;  // its id
+    std::string environment;      // short id for display
+    std::string environment_key;  // qualified key for opening the environment
     std::string saved_utc;
     std::string engine_version;
     std::string backend_version;
