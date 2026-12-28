@@ -110,8 +110,7 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         const auto momentum = param(optimizer, "momentum", "0.9");
         const auto nesterov = param(optimizer, "nesterov", "false");
         double value = 0;
-        const auto result = std::from_chars(momentum.data(), momentum.data() + momentum.size(), value);
-        if (result.ec != std::errc{} || result.ptr != momentum.data() + momentum.size() ||
+        if (!ReadNumber(momentum, value) ||
             !(value >= 0 && value < 1) || (nesterov != "false" && nesterov != "true") ||
             (nesterov == "true" && value == 0))
             return {{}, "SGD requires momentum in [0, 1) and positive momentum for Nesterov."};

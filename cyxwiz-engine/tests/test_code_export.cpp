@@ -314,7 +314,7 @@ void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false) {
         for (const char* invalid : {"1e-999", "0x0", "0.1", "0.e", "0,0"}) {
             adam["weight_decay"] = invalid;
             Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty() &&
-                      Contains(error, "Adam update"), std::string("invalid or nonzero weight decay blocks CSV training: ") + invalid);
+                      Contains(error, "optimizer update"), std::string("invalid or nonzero weight decay blocks CSV training: ") + invalid);
         }
         adam.erase("weight_decay");
         g.nodes[2].parameters["grad_accum_steps"] = "3";

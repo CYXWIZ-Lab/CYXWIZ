@@ -4413,12 +4413,12 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     double fetch_max_ms = 0.0;
 
     batches.Reset();
-    std::optional<backward_history::Validation> trace;
+    std::unique_ptr<backward_history::Validation> trace;
     if (validation_epoch>0 && validation_epoch<=backward_history::kEpochs &&
         studio_live_ && studio_live_->record_history && !preference_reference_ && !batches.Sequences() &&
         !studio_graph_.empty() && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save) &&
         objective_->Count()<=16) {
-        trace.emplace();
+        trace = std::make_unique<backward_history::Validation>();
         trace->run=snapshot_run_record_.run_id;
         trace->epoch=validation_epoch;
     }

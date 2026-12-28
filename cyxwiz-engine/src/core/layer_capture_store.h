@@ -56,13 +56,13 @@ std::vector<std::string> ListRunsWithLayerCaptures(bool include_metrics = false)
 struct TrainingEpochRecord {
     int epoch = 0;
     float train_loss = 0.0f;
-    std::optional<float> train_metric;
-    std::optional<float> val_loss;
-    std::optional<float> val_metric;
-    std::optional<float> train_rmse, val_rmse;
+    std::optional<float> train_metric{};
+    std::optional<float> val_loss{};
+    std::optional<float> val_metric{};
+    std::optional<float> train_rmse{}, val_rmse{};
     bool train_no_pairs = false, val_no_pairs = false;
-    std::string train_detail, val_detail;
-    std::string log_line; // Exact epoch message emitted by this run, without the sink prefix.
+    std::string train_detail{}, val_detail{};
+    std::string log_line{}; // Exact epoch message emitted by this run, without the sink prefix.
 };
 struct TrainingRunRecord {
     std::string run_id;
