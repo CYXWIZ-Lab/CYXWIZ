@@ -1,6 +1,7 @@
 #include "../src/core/graph_executable_model.h"
 #include "../src/core/backward_history.h"
 #include "../src/core/studio_recording.h"
+#include "../src/core/studio_health.h"
 #include "../src/core/studio_live_pins.h"
 #include "../src/core/studio_pin_presentation.h"
 #include "../src/core/debug_run_paths.h"
@@ -473,6 +474,40 @@ void CheckLivePinRoutes(bool profile) {
               view.pins[2].status == PinStatus::Skipped && view.pins[3].status == PinStatus::NoMatch &&
               view.pins[4].status == PinStatus::NoMatch && view.pins[5].status == PinStatus::NoMatch &&
               view.pins[6].status == PinStatus::Unobserved, "distinguish observed zero, fill, skipped and missing call");
+    }
+    {
+        // Monitor the first Split output under the live pin observer. Its two
+        // downstream edges both contribute to the same incoming derivative.
+        health::History plan_health;
+        plan_health.revision = marker.graph.revision;
+        for (const auto kind : {health::Kind::Shift, health::Kind::Gradient}) {
+            auto& series = plan_health.streams.emplace_back();
+            series.target = {kind, 6, 612, 1, kGraphWatch, "Split"};
+            series.rule = health::Defaults(kind);
+            series.rule.enabled = true;
+        }
+        health::Session watch(plan_health);
+        watch.Bind("split", {}, marker.graph);
+        Batch batch;
+        batch.size = 1;
+        batch.row_ids = {53};
+        TrainingStepInput step;
+        step.batch = &batch;
+        step.size = 1;
+        live.BeginBatch(2, 1, false);
+        {
+            auto observer = watch.Observe(graph, step, 1, 3, false, false);
+            LivePinScope scope(graph, live, 1, 3);
+            CheckTensorNear(graph.Forward(x), MakeTensor({6}), "health preserves Split forward");
+            live.EndPass();
+            CheckTensorNear(graph.Backward(nonzero), MakeTensor({6,0,0}), "health preserves branch sum");
+            live.EndPass(true);
+        }
+        uint64_t version = 0;
+        auto h = watch.Read(version);
+        Check(!graph.History() && h && h->streams[0].points.size() == 1 &&
+              h->streams[0].points[0].stats[0] == 3 && h->streams[1].points[0].raw == 6,
+              "health uses ordered Split pin, summed arrival and restores observers");
     }
     if (profile) {
         // Use the same preallocated inputs, device and topology. Verify the
@@ -1615,10 +1650,6 @@ void CheckDefaultTensorHoldsNoValues() {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (const char* device = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND")) {
-        if (std::string(device) == "cpu") af::setBackend(AF_BACKEND_CPU);
-        if (std::string(device) == "cuda") af::setBackend(AF_BACKEND_CUDA);
-    }
     CheckLivePinRoutes(argc == 2 && std::string(argv[1]) == "--pin-profile");
     CheckSharedAttentionPins();
     cyxwiz::TrainingConfiguration config = LinearConfig();

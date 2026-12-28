@@ -27,6 +27,7 @@ std::shared_ptr<StudioLiveDebug> StudioDebuggerPanel::PrepareLiveDebug(const Stu
     live_sequence_ = live_index_ = 0;
     live_offsets_.clear();
     live_ = std::make_shared<StudioLiveDebug>(std::move(next), StudioLiveDebug::record_next_runs);
+    PrepareHealth(graph);
     return live_;
 }
 

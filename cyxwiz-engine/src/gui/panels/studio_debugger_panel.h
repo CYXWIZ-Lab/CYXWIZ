@@ -39,6 +39,7 @@ namespace studio_hover { struct Evidence; }
 struct StudioRestart;
 struct StudioOptimizerView;
 struct StudioDifferenceView;
+struct StudioHealthView;
 class DebugModelSession;
 struct ItemsRun;
 namespace occlusion {
@@ -443,6 +444,12 @@ private:
     std::string watch_page_key_;
     std::vector<float> watch_page_, watch_before_;
     void RenderWatches();
+    std::shared_ptr<StudioHealthView> health_view_;
+    bool show_health_ = false;
+    void RenderHealth();
+    void RenderHealthInspector();
+    StudioRecording* NextHealthGraph();
+    void PrepareHealth(const StudioRecording& graph);
     void RenderLoader();
     void RenderEventPicker();
     void RenderEventList();

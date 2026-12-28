@@ -263,7 +263,8 @@ void StudioDebuggerPanel::TrackInputLoad(const std::function<void()>& load) {
     // edit between polls must invalidate both watches and priorities.
     const auto panel = capture_panel_;
     const int anchor = marker_.Anchor();
-    if (!current_graph || (anchor < 0 && (!panel || panel->stars.empty()))) {
+    auto* health_graph = NextHealthGraph();
+    if (!current_graph || (!health_graph && anchor < 0 && (!panel || panel->stars.empty()))) {
         load();
         return;
     }
@@ -271,8 +272,10 @@ void StudioDebuggerPanel::TrackInputLoad(const std::function<void()>& load) {
     const bool armed = anchor >= 0 && MatchStudioGraph(marker_.graph, before, anchor).allowed;
     const bool selected = panel && !panel->stars.empty() && panel->project == before.project &&
                           panel->revision && panel->revision == before.revision;
+    const int health_anchor = health_graph ? health_graph->nodes.front().id : -1;
+    const bool watching = health_graph && MatchStudioGraph(*health_graph, before, health_anchor).allowed;
     load();
-    if (!armed && !selected) return;
+    if (!armed && !selected && !watching) return;
     auto after = current_graph();
     const auto revision = after.revision;
     if (!revision || revision == before.revision) return;
@@ -280,6 +283,8 @@ void StudioDebuggerPanel::TrackInputLoad(const std::function<void()>& load) {
     // Only parameter metadata may have changed. Require all pins, edges,
     // node identities and the project to match across the loader call.
     if (armed && MatchStudioGraph(before, after, anchor).allowed) marker_.graph.revision = revision;
+    if (watching && MatchStudioGraph(before, after, health_anchor).allowed)
+        health_graph->revision = revision;
     if (selected && MatchStudioGraph(before, after, panel->stars.front().node).allowed)
         panel->revision = revision;
 }

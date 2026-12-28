@@ -1,5 +1,6 @@
 #include "training_executor.h"
 #include "studio_live_debug.h"
+#include "studio_health.h"
 #include "studio_live_pins.h"
 #include "backward_history.h"
 #include "user_folders.h"
@@ -4095,6 +4096,10 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     record.transforms=std::move(receipt->steps);
                 history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
             }
+            // Install after the recorder and before breakpoints so all observers chain.
+            auto health_scope = studio_live_ && studio_live_->health_session
+                ? studio_live_->health_session->Observe(*model_, step, epoch, batch_num,
+                    UsesSpatialSequentialInput(config_), bool(preference_reference_)) : nullptr;
             // Preserve existing instrumentation through the entire observed step.
             struct ReverseScope {
                 IExecutableModel* model = nullptr;

@@ -829,6 +829,7 @@ set(ENGINE_SOURCES
     src/gui/panels/studio_debugger_preparation.cpp
     src/gui/panels/studio_debugger_run_view.cpp
     src/gui/panels/studio_debugger_runtime.cpp
+    src/gui/panels/studio_debugger_health.cpp
     src/gui/panels/studio_debugger_replay.cpp
     src/gui/panels/studio_debugger_sample_trace.cpp
     src/gui/panels/studio_debugger_live.cpp
@@ -4368,6 +4369,16 @@ set_target_properties(test_round_update_codec PROPERTIES
 )
 
 # ===== Test: Graph Executable Model =====
+add_executable(test_studio_health_presentation tests/test_studio_health_presentation.cpp)
+target_include_directories(test_studio_health_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_studio_health_presentation PRIVATE cyxwiz-training-core imgui::imgui
+    spdlog::spdlog fmt::fmt cyxwiz-backend)
+if(WIN32)
+    target_compile_definitions(test_studio_health_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_studio_health_presentation PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 add_executable(test_graph_executable_model
     tests/test_graph_executable_model.cpp
 )

@@ -1,4 +1,5 @@
 #include "studio_live_debug.h"
+#include "studio_health.h"
 #include "studio_pin_binding.h"
 #include "debug_host_read.h"
 #include "model_builder.h"
@@ -36,6 +37,7 @@ void StudioLiveDebug::Bind(const std::string& id, const std::vector<BuiltModuleP
                            const TrainingConfiguration* config) {
     std::lock_guard lock(mutex_);
     view_.run = id;
+    if (health_session) health_session->Bind(id, modules, marker_.graph);
     const bool graph = config && config->RunsOnGraphRuntime();
     bindings_.resize(modules.size());
     for (const auto& p : modules) {
@@ -417,6 +419,7 @@ void StudioLiveDebug::FinishSample(const std::string& error) {
 }
 void StudioLiveDebug::Finish() {
     Release(false);
+    if (health_session) health_session->Finish();
     Boundary(false, false);
     std::lock_guard lock(mutex_);
     if (view_.message.empty() && (directions_[0] || directions_[1])) view_.message = "Training ended without a hit";

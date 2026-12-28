@@ -228,8 +228,129 @@ Saved parameter gradients in **Training > Gradients** describe weights.
    seeds, partition, device or graph cannot be verified, keep the saved
    state for inspection.
 
+## 6. Check for sustained changes
+
+Use **Runtime > Watches > Health over time** when a single tensor cannot
+tell you whether a change persists. Allow one more short training run.
+A warning marks a window worth investigating. Training keeps running.
+
+1. Open a graph that compiles. The [branching classifier](studio-debugger-backward.md)
+   gives you a shared representation and two heads. Use a local training
+   run with several full batches and known row IDs.
+2. Open **Next run**. Under **Activation shift**, choose a classifier
+   output and select **Enable this check**. Choose the same output for
+   **Vanishing gradients**. For **Inactive ReLU units**, choose a ReLU
+   that returns a matrix of rows by units. Skip this check if your
+   model has no such layer.
+3. Expand **Rule settings**. Verify the node, output pin and **Call**.
+   Call 1 means the first invocation in each batch. Leave **Window**
+   at 3 and **Min. rows** at 16 for this exercise. If you edit the
+   graph, review the bindings and use **Reset for this graph** when
+   prompted. Enable the checks again on the new outputs.
+4. Start **Train**. In **Live run**, inspect the run ID, then select
+   a check. Use **First warning** when available, or click a point.
+   The shaded range ends at the selected observation. Use **Previous**
+   and **Next** to check when the change began. **Latest** follows the
+   newest measurement. **Play history** steps through recorded points.
+5. In the inspector, compare recorded observations with the total.
+   A cross marks a gap. A short final batch can change the tensor
+   shape and end a window, even if the previous window gave a warning.
+   Select the gap to compare expected and observed shapes.
+6. Change a limit in the review panel and check the same point again.
+   In a narrow pane, use **Rules** and **Chart** to move between the
+   settings and the plot. Review changes affect only this view. Return
+   to **Next run** to change what the next training run will collect.
+
+| Check | Default live rule | What to inspect |
+| --- | --- | --- |
+| Activation shift | The largest change exceeds 0.8 reference standard deviations for three consecutive observations. | Compare the mean, population standard deviation, 10th percentile, median and 90th percentile with a fixed reference. Check the batch composition and loss before diagnosing instability. |
+| Vanishing gradients | The unscaled L2 norm of the incoming output gradient stays below 0.001 for three observations. | Check the raw norm, loss scale, upstream path and loss weights. This is the derivative with respect to the chosen output. Parameter gradients are separate. |
+| Inactive ReLU units | At least 20% of the same units have no positive response across all rows in the window. | Compare the single observation with the persistent units in the grid. Test a wider range of samples before concluding a unit is dead. |
+
+For activation shift the first observation is the default reference.
+The debugger divides each absolute difference by the reference standard
+deviation and uses the largest ratio. Select a comparable **Reference**
+with nonzero spread. The window starts after that reference.
+
+For example, a three-epoch run of the branching classifier produced
+33 batches. Each epoch ended with a batch of 16 rows after ten
+batches of 32. The inspector showed 30 of 33 observations recorded
+for each check. **First warning** opened epoch 2, batch 8. The
+activation shift measured 1.5148 standard deviations and the three
+batches covered 96 distinct rows. The incoming gradient norm at
+that point was 0.10301, well above the default lower limit. A shift
+in activations can occur while gradients remain within the limit.
+
+The minimum row count applies across the window. Repeated row IDs count
+once. Three batches containing the same eight rows still cover eight
+rows. A missing call, a changed shape or a nonfinite tensor breaks
+the window. Unknown loss scaling prevents a gradient verdict.
+
+### Reopen a health recording
+
+Open the training recording in **Saved runs**, return to **Health over
+time** and choose **Saved run**. Check the run ID before comparing
+results. When a saved training record is available, the debugger
+keeps the selected summaries with that run. It does not need to
+train again to show them.
+
+For older recordings, select a captured output and choose **Read history**
+if available. Evaluation snapshots cover the same sample range at each
+epoch. The review counts that range once and uses a two-observation
+window. The default minimum is eight rows for shift and 16 for ReLU.
+The shift limit starts at 0.3 standard deviations. A partial backward
+preview cannot give a full norm. Even a complete older gradient needs
+verified loss scaling before it can trigger a warning.
+
+### Check the cost and coverage
+
+Open **Recording details** to see the history estimate, summary time
+and bytes read back for the selected live check. Device waits can
+contribute to that time. The history estimate excludes temporary
+device buffers, the row counter and copies used to draw the view.
+Open **Coverage and cost** before training to see how each check
+reads its output.
+
+- **GPU and smaller CPU outputs** use ArrayFire reductions. The
+  debugger reads the resulting summaries. Activation shift sorts
+  the values on the selected device.
+- **CPU outputs with 65,536 or more values** use a temporary local
+  copy for each check. Activation shift selects the exact values
+  needed for the three percentiles and interpolates between adjacent
+  ranks. Mean, deviation and gradient norm use double precision
+  accumulation, which can change the last few digits.
+
+**Readback** adds up all reads for the selected check. For example,
+32 rows by 4,096 units use 512 KiB per local copy. After 30 matching
+batches, the check reports 15 MiB. The worker releases each copy
+before the next check. One copy is at most 4 MiB, plus about 40 KiB
+of lookup tables for percentiles. Saved health history contains
+summaries only.
+
+To measure the cost on your model, warm up the same device, time
+several batches with checks off and repeat with just the checks you
+need. Keep the batch size and training settings fixed. On an Intel
+Core i7-8750H, all three checks together added about 1.1 ms per batch
+at 32 rows by 128 units and 13.2 ms at 256 rows by 4,096 units.
+These are median forward and backward timing differences across
+three runs. They exclude optimizer work and data loading. Results
+depend on hardware, output shape and the distribution of values.
+
+- Live capture retains the first 256 training batches. Each check
+  follows one output and one call. Windows can cover up to 64 observations.
+- A batch needs at most 512 identified rows. The check accepts up to
+  1,048,576 float32 values per tensor and up to 4,096 ReLU units.
+  Padded or sequence batches without verified masks, named fields,
+  sparse inputs and preference pairs are excluded.
+- Older evaluation history is limited to 32 observations, with a
+  32 MiB limit per snapshot and a 128 MiB total reading budget.
+  Missing epochs break the window.
+- Health checks are off by default. Use **Tensor watches** to return
+  to individual tensor checks and **Breakpoints** to pause training.
+
 ## Clean up
 
+In **Health over time > Next run**, clear each enabled check.
 Choose **Reset rules** in **Runtime > Breakpoints** to clear live watches.
 In **Watches**, use each row's cross to remove recorded pins. Select **Layer capture > Use my defaults** if available.
 Keep the project copy for later replay. See [Debugger options](../user-guide/training/studio-debugger.md#debugger-options)

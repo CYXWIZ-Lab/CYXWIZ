@@ -414,6 +414,9 @@ To see how two loss heads contribute to one gradient, follow the
 Use the same project in [Watch tensors and pause training](studio-debugger-watches.md)
 to stop on a specific input or output, follow its gradient and find the
 matching event in Console.
+To investigate a change across multiple batches, [check for sustained changes](studio-debugger-watches.md#6-check-for-sustained-changes).
+Compare activation shifts, small incoming gradients and persistently
+inactive ReLU units, then reopen the first warning in the saved run.
 To finish here, restore your [layer capture settings](../user-guide/training/layer-capture.md)
 and close the copy. Keep its run folder if you want to reopen these snapshots.
 

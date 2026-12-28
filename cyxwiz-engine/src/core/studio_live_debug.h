@@ -13,6 +13,7 @@
 namespace cyxwiz {
 class Tensor;
 class IBatcher;
+namespace health { class Session; }
 struct TrainingConfiguration;
 namespace debug_prep { struct History; }
 struct BuiltModuleProvenance;
@@ -84,6 +85,7 @@ public:
     // UI session preference. Freeze the choice for each run at launch.
     inline static bool record_next_runs = false;
     const bool record_history;
+    std::shared_ptr<health::Session> health_session; // Optional, frozen before launch.
     // Set once before dispatch. Consume only after the real Train fit has finished.
     std::function<std::shared_ptr<const debug_prep::History>(
         const std::string&, const TrainingConfiguration&, IBatcher*, IBatcher*, IBatcher*)> on_prepared;
