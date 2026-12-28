@@ -123,9 +123,7 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     float beta = 1.0f;
     if (loss.type == NodeType::SmoothL1Loss || loss.type == NodeType::HuberLoss) {
         const auto value = param(loss, "beta", "1.0");
-        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), beta);
-        if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !std::isfinite(beta) ||
-            beta < 0 || (loss.type == NodeType::HuberLoss && beta == 0))
+        if (!ReadNumber(value, beta) || beta < 0 || (loss.type == NodeType::HuberLoss && beta == 0))
             return {{}, "Smooth L1 requires finite beta >= 0. Huber requires finite beta > 0."};
     }
     if (sgd) {
