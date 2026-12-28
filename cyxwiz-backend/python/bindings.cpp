@@ -2272,6 +2272,23 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_readonly("valid", &cyxwiz::AudioFeatures::valid)
         .def_readonly("error_message", &cyxwiz::AudioFeatures::error_message);
 
+    py::class_<cyxwiz::AudioFileHeader>(m, "AudioFileHeader",
+        "Audio metadata before decoding. Frames may be approximate or -1 for unknown length.")
+        .def_readonly("sample_rate", &cyxwiz::AudioFileHeader::sample_rate)
+        .def_readonly("channels", &cyxwiz::AudioFileHeader::channels)
+        .def_readonly("frames", &cyxwiz::AudioFileHeader::frames)
+        .def_readonly("sample_format", &cyxwiz::AudioFileHeader::sample_format)
+        .def_readonly("valid", &cyxwiz::AudioFileHeader::valid)
+        .def_readonly("error_message", &cyxwiz::AudioFileHeader::error_message);
+
+    using AudioClipCache = pycyxwiz_bindings::audio_batch::AudioClipCache;
+    py::class_<AudioClipCache, std::shared_ptr<AudioClipCache>>(m, "AudioClipCache",
+        "Bounded host cache for decoded mono clips. Pass as clip_cache to load_batch. "
+        "The byte limit counts retained sample buffers. Clear it after replacing files.")
+        .def(py::init<int64_t>(), py::arg("max_bytes") = 32 * 1024 * 1024)
+        .def_property_readonly("bytes_used", &AudioClipCache::Bytes, "Retained sample capacity in bytes.")
+        .def("clear", &AudioClipCache::Clear, "Release cached audio.", py::call_guard<py::gil_scoped_release>());
+
     using AudioRecordings = pycyxwiz_bindings::audio_batch::AudioRecordings;
     py::class_<AudioRecordings, std::shared_ptr<AudioRecordings>>(m, "AudioRecordings",
         "An ordered collection of noise clips or room responses. Use storage='device' to decode once "
@@ -2286,16 +2303,21 @@ PYBIND11_MODULE(pycyxwiz, m) {
                     py::arg("feature") = "waveform",
                     "Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. "
                     "Choose clip_mode whole, head, centre or random. Capped modes require max_samples. "
+                    "Optional clip_cache reuses original PCM across calls without freezing draws. "
                     "For replay use row_ids, training and draw_round. Optional spectrogram, mel or mfcc "
                     "uses Studio feature parameters. Normalize with statistics, means and deviations. "
                     "Set noise_bank or room_bank to AudioRecordings with the corresponding probability. "
                     "Use preemphasis, deltas, delta_win_length, frame flags or scale='pcen' for extra features.")
         .def_static("batch_moments", &pycyxwiz_bindings::audio_batch::BatchMoments, py::arg("data"),
                     py::arg("lengths"), "Per-bin mean and sum of squared deviations [2, bins] over valid frames.")
+        .def_static("read_audio_header", &cyxwiz::AudioProcessing::ReadAudioHeader,
+                    py::arg("filepath"), "Inspect a file without a full decode. Use check_audio for verified lengths.",
+                    py::call_guard<py::gil_scoped_release>())
         .def_static("read_audio", &cyxwiz::AudioProcessing::ReadAudio,
                     py::arg("filepath"), py::arg("first_frame") = 0, py::arg("samples") = 0,
-                    py::arg("sample_rate") = 0)
-        .def_static("check_audio", &cyxwiz::AudioProcessing::CheckAudio, py::arg("filepath"))
+                    py::arg("sample_rate") = 0, py::call_guard<py::gil_scoped_release>())
+        .def_static("check_audio", &cyxwiz::AudioProcessing::CheckAudio, py::arg("filepath"),
+                    py::call_guard<py::gil_scoped_release>())
         .def_static("load_audio", &cyxwiz::AudioProcessing::LoadAudio,
                     py::arg("filepath"), py::arg("target_sr") = 16000)
         .def_static("compute_spectrogram", &cyxwiz::AudioProcessing::ComputeSpectrogram,

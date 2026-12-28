@@ -218,7 +218,7 @@ inline constexpr char kAudio[] = R"PY(
         if self._recording_paths and any(os.path.normcase(os.path.realpath(p)) in self._recording_paths for p in paths):
             raise ValueError("Keep the dataset, including held-out clips, separate from augmentation recordings")
 
-    def load_audio(self, paths, *, row_ids=None, phase="predict", epoch=1, seed=None):
+    def load_audio(self, paths, *, row_ids=None, phase="predict", epoch=1, seed=None, clip_cache=None):
         """Read one batch. Use original row IDs for replay across shuffles."""
         if phase not in ("predict", "train", "validation", "test"):
             raise ValueError("Unknown audio phase")
@@ -243,13 +243,13 @@ inline constexpr char kAudio[] = R"PY(
             training = phase == "train"
             options.update(training=training, row_ids=list(row_ids),
                            draw_round=_audio_round(seed, epoch) if training else _MASK)
-        return cx.AudioProcessing.load_batch(paths, **options)
+        return cx.AudioProcessing.load_batch(paths, clip_cache=clip_cache, **options)
 
-    def predict_audio(self, paths):
-        x, lengths = self.load_audio(paths)
+    def predict_audio(self, paths, *, clip_cache=None):
+        x, lengths = self.load_audio(paths, clip_cache=clip_cache)
         return self.predict(x, lengths)
 
-    def _fit_audio(self, paths, rows, batch_size):
+    def _fit_audio(self, paths, rows, batch_size, clip_cache=None):
         # Clean, centre-cropped training recordings only. Merge real-frame
         # moments rather than giving short and long clips the same weight.
         self.audio_statistics = None
@@ -260,7 +260,7 @@ inline constexpr char kAudio[] = R"PY(
         m2 = np.zeros_like(mean)
         for start in range(0, len(rows), batch_size):
             chunk = [paths[i] for i in rows[start:start + batch_size]]
-            x, lengths = cx.AudioProcessing.load_batch(chunk, **CONFIG["audio"])
+            x, lengths = cx.AudioProcessing.load_batch(chunk, clip_cache=clip_cache, **CONFIG["audio"])
             avg, squares = cx.AudioProcessing.batch_moments(x, lengths).to_numpy()
             n = sum(lengths)
             delta = avg - mean
@@ -303,7 +303,7 @@ inline constexpr char kAudio[] = R"PY(
         self.audio_statistics = stats
 
     def train_audio(self, paths, labels, *, groups=None, row_ids=None, pre_split=False, batch_size=None,
-                    epochs=None, shuffle=None, seed=None):
+                    epochs=None, shuffle=None, seed=None, clip_cache=None):
         """Use manifest order. Return 0/1/2 for train/validation/test.
 
         Without a split node the engine defaults to shuffled 80/10/10.
@@ -346,7 +346,7 @@ inline constexpr char kAudio[] = R"PY(
             raise ValueError("No training batches. Check drop_last and the split")
         self._check_recordings(paths)
         self.audio_metrics = []
-        self._fit_audio(paths, train, size)
+        self._fit_audio(paths, train, size, clip_cache=clip_cache)
 
         def evaluate(rows, phase, epoch):
             if not len(rows):
@@ -354,7 +354,8 @@ inline constexpr char kAudio[] = R"PY(
             correct = 0
             for start in range(0, len(rows), size):
                 ids = rows[start:start + size]
-                x, lengths = self.load_audio([paths[i] for i in ids], row_ids=original(ids), phase=phase)
+                x, lengths = self.load_audio([paths[i] for i in ids], row_ids=original(ids), phase=phase,
+                                             clip_cache=clip_cache)
                 scores = self.predict(x, lengths).to_numpy()
                 correct += int(np.sum(scores.argmax(axis=1) == labels[ids]))
             self.audio_metrics.append(dict(phase=phase, epoch=epoch, count=len(rows), accuracy=correct / len(rows)))
@@ -362,7 +363,7 @@ inline constexpr char kAudio[] = R"PY(
         for epoch in range(1, epochs + 1):
             for rows in train_batches(parts, epoch, cfg):
                 x, lengths = self.load_audio([paths[i] for i in rows], row_ids=original(rows), phase="train",
-                                             epoch=epoch, seed=cfg["seed"])
+                                             epoch=epoch, seed=cfg["seed"], clip_cache=clip_cache)
                 targets = cx.Tensor.from_numpy(labels[rows].astype(np.int32, copy=False))
                 self.train_batch(x, targets, lengths, epoch=epoch)
             if epoch % cfg["validation_freq"] == 0 or epoch == epochs:

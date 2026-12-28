@@ -1,0 +1,111 @@
+"""Check exact decoded windows and cached audio batches on CPU or CUDA.
+
+Pass --runtime <build>/bin/Release, --backend and any --dll-dir arguments.
+FFmpeg with FLAC, Vorbis, LAME and Opus encoders creates the test fixtures.
+The reference for each lossy encoding is its own sequential decode.
+"""
+import argparse
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+import numpy as np
+
+
+def check(cx, folder, ext, encoder, rate):
+    path = folder / ("source." + ext)
+    data = np.random.default_rng(65).integers(-15000, 15000, rate * 17 + 17, dtype="<i2")
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le", "-ar", str(rate),
+                    "-ac", "1", "-i", "-", "-threads", "1", "-c:a", encoder, str(path)],
+                   input=data.tobytes(), check=True)
+    audio = cx.AudioProcessing
+    header = audio.read_audio_header(path)
+    facts = audio.check_audio(path)
+    assert header.valid and facts.valid and header.sample_rate == facts.sample_rate == rate
+    assert header.channels == facts.channels == 1
+    raw, lengths = audio.load_batch([path], rate)
+    whole = raw.to_numpy()[0, :, 0]
+    n = len(whole)
+    assert lengths == [facts.frames] == [n] and whole.dtype == np.float32
+    if ext == "flac":
+        np.testing.assert_array_equal(whole, data / 32768)
+    for pos in (0, 51, 1287, n // 2, n - 239):
+        part = audio.read_audio(path, pos, 1601, rate)
+        assert part.valid, part.error_message
+        np.testing.assert_array_equal(part.samples, whole[pos:pos + 1601])
+    assert not audio.read_audio(path, n + 1, 1, rate).valid
+
+    cache = cx.AudioClipCache(max_bytes=8 * 1024 * 1024)
+    decoded = audio.load_batch([path], 16000)[0].to_numpy()[0, :, 0]
+    first = (len(decoded) - 16000) // 2
+    expected = decoded[first:first + 16000]
+    medians = []
+    for current in (None, cache):
+        times = []
+        for _ in range(8):
+            start = time.perf_counter()
+            y, real = audio.load_batch([path], 16000, clip_mode="centre", max_samples=16000,
+                                       clip_cache=current)
+            output = y.to_numpy()[0, :, 0]
+            times.append((time.perf_counter() - start) * 1000)
+            assert real == [16000]
+            np.testing.assert_allclose(output, expected, atol=2e-6, rtol=1e-5)
+        medians.append(round(statistics.median(times[1:]), 3))
+    assert n * 4 <= cache.bytes_used <= 8 * 1024 * 1024
+    previous = None
+    for draw in (35, 36):
+        opts = dict(clip_mode="random", training=True, draw_round=draw,
+                    max_samples=8123, row_ids=[309, 778])
+        plain = audio.load_batch([path, path], 16000, **opts)[0].to_numpy()
+        cached = audio.load_batch([path, path], 16000, clip_cache=cache, **opts)[0].to_numpy()
+        np.testing.assert_allclose(cached, plain, atol=2e-6, rtol=1e-5)
+        if previous is not None:
+            assert not np.array_equal(previous, cached)
+        previous = cached
+    source = dict(recorded_noise_probability=1, draw_round=451, clip_mode="head", max_samples=12931)
+    dry = folder / "voice.wav"
+    with wave.open(str(dry), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", ""))
+        wav.writeframes(np.random.default_rng(25).integers(-6000, 6000, 16000, dtype="<i2").tobytes())
+
+    def mix(mode):
+        bank = cx.AudioRecordings([path], 16000, storage=mode)
+        return audio.load_batch([dry], 16000, noise_bank=bank, **source)[0].to_numpy()
+    np.testing.assert_allclose(mix("stream"), mix("device"), atol=5e-6, rtol=2e-5)
+    print(ext, "frames", n, "centre ms uncached/cached", medians, "bytes", cache.bytes_used, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime", required=True, type=Path)
+    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--dll-dir", action="append", type=Path, default=[])
+    args = parser.parse_args()
+    dirs = [str(p.resolve()) for p in (args.runtime, *args.dll_dir)]
+    os.environ["PATH"] = os.pathsep.join([*dirs, os.environ["PATH"]])
+    os.environ["AF_BACKEND"] = args.backend
+    if os.name == "nt":
+        handles = [os.add_dll_directory(p) for p in dirs]
+    sys.path.insert(0, dirs[0])
+    import pycyxwiz as cx
+
+    device = cx.Device(getattr(cx.DeviceType, args.backend.upper()), 0)
+    activation = device.activate_exact(True)
+    if not (activation.success and activation.execution_validated and device.is_active()):
+        raise RuntimeError(activation.message)
+    print("Validated device", device.get_type(), device.get_info().name, cx.__file__)
+    with tempfile.TemporaryDirectory() as folder:
+        for ext, encoder, rate in (("flac", "flac", 16000), ("ogg", "libvorbis", 16000),
+                                   ("mp3", "libmp3lame", 16000), ("opus", "libopus", 48000)):
+            check(cx, Path(folder), ext, encoder, rate)
+    assert device.is_active()
+    print("PASS")
+
+
+if __name__ == "__main__":
+    main()

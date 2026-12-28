@@ -615,6 +615,43 @@ def check_acoustics(folder):
     np.testing.assert_allclose(20 * np.log10(np.linalg.norm(dry) / np.linalg.norm(mix-dry)), 8, atol=2e-4)
     print("Per-row resampler phases, source size limits, single tap and 8 dB resampled noise passed", flush=True)
 
+    # Original mono samples can be reused across rates and crops. The
+    # cached buffer never contains a training draw or fitted features.
+    with np.testing.assert_raises(ValueError):
+        cx.AudioClipCache(max_bytes=-1)
+    with np.testing.assert_raises(ValueError):
+        cx.AudioClipCache(max_bytes=2**32 + 1)
+    cache = cx.AudioClipCache(max_bytes=1024)
+    probe = write("mutable.wav", clips[0])
+    header = cx.AudioProcessing.read_audio_header(probe)
+    assert header.valid and header.frames == len(clips[0]) and header.sample_format == "16-bit"
+    assert not cx.AudioProcessing.read_audio_header(folder / "absent.wav").valid
+    first = load([probe], 8000, clip_cache=cache)[0].to_numpy()
+    assert 0 < cache.bytes_used <= 1024
+    load(paths[1:4], 8000, clip_cache=cache)
+    assert 0 < cache.bytes_used <= 1024
+    np.testing.assert_array_equal(load([probe], 8000, clip_cache=cache)[0].to_numpy(), first)
+    write("mutable.wav", clips[2])
+    after, actual_lengths = load([probe], 8000, clip_cache=cache)
+    assert actual_lengths == [len(clips[2])]
+    np.testing.assert_array_equal(after.to_numpy()[0, :, 0], clips[2] / 32768)
+    probe.unlink()
+    with np.testing.assert_raises(ValueError):
+        load([probe], 8000, clip_cache=cache)
+    cache.clear()
+    assert cache.bytes_used == 0
+    tiny = cx.AudioClipCache(max_bytes=16)
+    np.testing.assert_array_equal(load(paths[:1], 8000, clip_cache=tiny)[0].to_numpy(), first)
+    assert tiny.bytes_used == 0
+    wide = cx.AudioClipCache()
+    for draw in (563, 564):
+        params = dict(windows, draw_round=draw, row_ids=ids)
+        cold, valid = load(resampled, 16000, **params)
+        hit, cached_valid = load(resampled, 16000, clip_cache=wide, **params)
+        assert valid == cached_valid
+        np.testing.assert_allclose(hit.to_numpy(), cold.to_numpy(), atol=2e-4, rtol=3e-5)
+    print("Clip cache, stale files, bounded retention and random resampled crops passed", flush=True)
+
     # Independent PCM -> periodic Hann -> FFT -> HTK Mel -> PCEN.
     mono = clips[0].astype(np.float64) / 32768
     signal = np.r_[mono[0], mono[1:] - 0.97 * mono[:-1]]
@@ -677,14 +714,16 @@ def check_acoustics(folder):
     with np.testing.assert_raises(ValueError):
         model.train_audio(paths, labels)
     model.set_recordings(noise_paths=noise_paths, room_paths=room_paths, storage="stream")
-    parts = model.train_audio(paths, labels)
-    streamed, streamed_steps = model.load_audio(paths, phase="train", row_ids=range(len(paths)))
+    cache = cx.AudioClipCache()
+    parts = model.train_audio(paths, labels, clip_cache=cache)
+    assert cache.bytes_used > 0
+    streamed, streamed_steps = model.load_audio(paths, phase="train", row_ids=range(len(paths)), clip_cache=cache)
     model.set_recordings(noise_paths=noise_paths, room_paths=room_paths)
     resident, steps = model.load_audio(paths, phase="train", row_ids=range(len(paths)))
     assert streamed_steps == steps
     np.testing.assert_allclose(streamed.to_numpy(), resident.to_numpy(), atol=5e-6)
     assert list(np.bincount(parts)) == [4, 1, 1]
-    scores = model.predict_audio(paths).to_numpy()
+    scores = model.predict_audio(paths, clip_cache=cache).to_numpy()
     assert np.isfinite(scores).all()
     saved = folder / "recordings.cyxmodel"
     model.save_audio(saved)

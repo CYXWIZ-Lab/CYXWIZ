@@ -914,6 +914,12 @@ int Run() {
                "ResampledLength: equal rates keep the count; ceil(160 x samples / 441) for 44.1 -> 16 kHz");
         Expect(audio::FrameCount(base, 1600) == 9 && audio::FrameCount(base, 200) == 0,
                "FrameCount: 1 + 1600 / 200 with center, 0 for a clip reflect padding cannot take");
+        Expect(audio::FrameCount(base, last) == 1 + last / base.HopLength(),
+               "center padding does not overflow a representable frame count");
+        base.hop_length = 1;
+        refused("one frame past the index limit", [&] { audio::FrameCount(base, last); });
+        base.n_fft = 401;
+        Expect(audio::FrameCount(base, last) == last, "odd centered window consumes one sample");
     }
 
     std::cout << "audio DSP matches torchaudio: " << checks << " checks, " << failures << " failed\n";

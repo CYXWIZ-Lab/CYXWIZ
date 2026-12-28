@@ -256,6 +256,42 @@ validation and test reuse fixed draws. Prediction always stays clean.
 
 For direct SDK use, call `cx.AudioProcessing.load_batch(paths, 16000,
 feature="mel", n_fft=400, hop_length=160, n_mels=40, scale="log")`.
+#### Reuse decoded clips
+
+For repeated crops, pass the same optional host cache to the SDK or to a
+generated model. For example, after setting up any required recording pins,
+
+```python
+cache = cx.AudioClipCache(max_bytes=32 * 1024 * 1024)
+parts = model.train_audio(paths, class_ids, clip_cache=cache)
+scores = model.predict_audio(paths, clip_cache=cache)
+cache.clear()
+```
+
+The same argument works with `model.load_audio` and
+`cx.AudioProcessing.load_batch`. The cache keeps original mono samples at
+their source rate. Each request still applies its own crop, resampling,
+augmentation and normalization. Model weights and saved graphs exclude
+cached samples. Omit the argument for one-off reads.
+
+The default cache budget is 32 MiB. `cache.bytes_used` reports retained
+sample buffers. Metadata, temporary decoded clips and active batches have
+separate costs. Oversized clips use the regular reader. The cache checks
+file size and modification time. Clear it after replacing files, especially
+if an edit preserves both values.
+
+Use `cx.AudioProcessing.read_audio_header(path)` for a quick inspection.
+Header frame counts can be approximate or unknown. Use
+`cx.AudioProcessing.check_audio(path)` for a verified count. To match a
+full decode, uncached MP3 and Ogg windows decode and discard the prefix in
+bounded blocks. Later crops of a long compressed recording can take longer.
+
+On Windows, CUDA can reuse compiled ArrayFire kernels across launches in
+`%LOCALAPPDATA%\CyxWiz\Cache\ArrayFire` when ArrayFire uses its default
+temporary directory. An explicit `AF_JIT_KERNEL_CACHE_DIRECTORY` takes
+precedence. This cache holds compiled kernels, separate from audio clips.
+An empty cache still needs compilation on first use.
+
 #### Add noise recordings and room responses
 
 Connect a separate audio **Data Input** to each active **Noise** or **Rooms**

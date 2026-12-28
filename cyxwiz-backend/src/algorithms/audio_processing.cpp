@@ -117,6 +117,25 @@ bool WritePcm16(SNDFILE* file, const std::vector<float>& samples, int64_t& clipp
     return true;
 }
 
+// A successful codec seek can still return the wrong PCM (e.g. missing
+// MP3 bit reservoir history or an Ogg page near EOF). Match a sequential
+// decode exactly, discarding the prefix in bounded blocks for these codecs.
+bool StartAt(SNDFILE* file, const SF_INFO& info, int64_t first) {
+    if (first <= 0) return first == 0;
+    const int type = info.format & SF_FORMAT_TYPEMASK;
+    if (type != SF_FORMAT_MPEG && type != SF_FORMAT_OGG)
+        return sf_seek(file, first, SEEK_SET) == first;
+    const auto channels = static_cast<size_t>(info.channels);
+    const auto frames = std::max<size_t>(1, 65536 / channels);
+    std::vector<float> discard(frames * channels);
+    while (first > 0) {
+        const auto count = std::min<int64_t>(first, static_cast<int64_t>(frames));
+        if (sf_readf_float(file, discard.data(), count) != count) return false;
+        first -= count;
+    }
+    return true;
+}
+
 // A name beside `target` that no other write uses.
 std::filesystem::path TemporaryBeside(const std::filesystem::path& target) {
     static std::atomic<unsigned> count{0};
@@ -201,7 +220,7 @@ AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int6
         result.error_message = "Cannot open audio file: " + result.filepath + " (" + SndfileError(nullptr) + ")";
         return result;
     }
-    if (first_frame < 0 || (first_frame > 0 && sf_seek(file.get(), first_frame, SEEK_SET) != first_frame)) {
+    if (!StartAt(file.get(), info, first_frame)) {
         result.error_message = "Cannot read " + result.filepath + " from frame " + std::to_string(first_frame) +
                                " (its header says " + std::to_string(info.frames) + " frames)";
         return result;

@@ -1,5 +1,6 @@
 #include "cyxwiz/cyxwiz.h"
 #include "cyxwiz/engine.h"
+#include "cuda_kernel_cache.h"
 #include <spdlog/spdlog.h>
 #include <atomic>
 #include <chrono>
@@ -135,6 +136,7 @@ bool TryActivateCUDABackend() {
         }
 
         af::setDevice(0);
+        detail::ConfigureCudaKernelCache();
         LogActiveDevice("CUDA", DeviceType::CUDA, 0);
         return true;
     } catch (af::exception& error) {

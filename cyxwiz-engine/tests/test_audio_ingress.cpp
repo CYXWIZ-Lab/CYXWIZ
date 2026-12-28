@@ -196,6 +196,39 @@ void TestHeaderClaims(const fs::path& root) {
           "4000 samples at 16 kHz read " + std::to_string(needed.samples.size()) + " frames at 8 kHz");
 }
 
+void TestCompressedWindows(const fs::path& root) {
+    // Use a nonperiodic signal. An incorrect seek can look right on a tone.
+    std::vector<float> data(272017);
+    uint32_t state = 65;
+    for (auto& v : data) {
+        state = 1664525u * state + 1013904223u;
+        v = (static_cast<float>(state >> 16) - 32768.0f) / 65536.0f;
+    }
+    for (const auto format : {kFlac, SF_FORMAT_OGG | SF_FORMAT_VORBIS, SF_FORMAT_OGG | SF_FORMAT_OPUS,
+                              SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III}) {
+        const auto file = root / ("window_" + std::to_string(format));
+        const int rate = (format & SF_FORMAT_SUBMASK) == SF_FORMAT_OPUS ? 48000 : 16000;
+        SF_INFO info{};
+        info.format = format;
+        info.samplerate = rate;
+        info.channels = 1;
+        if (!sf_format_check(&info)) continue;
+        WriteAudio(file, format, rate, data);
+        const auto whole = AudioProcessing::ReadAudio(file);
+        const auto n = static_cast<int64_t>(whole.samples.size());
+        Check(whole.valid && n > 1601, "compressed window fixture " + std::to_string(format));
+        if (!whole.valid || n <= 1601) continue;
+        for (const auto first : {n / 2, n - 239}) {
+            const auto part = AudioProcessing::ReadAudio(file, first, 1601, rate);
+            const auto count = std::min<int64_t>(1601, n - first);
+            Check(part.valid && static_cast<int64_t>(part.samples.size()) == count &&
+                      std::equal(part.samples.begin(), part.samples.end(), whole.samples.begin() + first),
+                  std::to_string(format) + " matches a sequential decode from " + std::to_string(first));
+        }
+        Check(!AudioProcessing::ReadAudio(file, n + 1, 1, rate).valid, "reject a read past the last frame");
+    }
+}
+
 void TestFormats(const fs::path& root) {
     std::cout << "one table of audio types\n";
     const auto format_of = [](std::string_view ext) {
@@ -436,6 +469,7 @@ int main() {
         TestDecodeAgainstScipy(root);
         TestHeaderClaims(root);
         TestFormats(root);
+        TestCompressedWindows(root);
         TestUnicodeNames(root);
         TestCsvNames(root);
         TestWaveformBatch();

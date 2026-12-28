@@ -5,6 +5,8 @@ for each DLL search folder. To compare compatible extension builds, run
 once with --save-dir and then again with --compare-dir in a fresh process.
 Compare --bank-storage device and stream separately from unaugmented runs.
 Use --sample-memory for additional untimed runs with a polling thread.
+Use --first-rate 16000 to isolate the matched-rate cold start. Compare
+--clip-cache with the default reader using identical seeds and saved outputs.
 """
 import argparse
 import json
@@ -56,6 +58,8 @@ def measure(cx, device, args, folder, rate):
         paths.append(path)
 
     options = {}
+    if args.clip_cache:
+        options["clip_cache"] = cx.AudioClipCache()
     bank = {}
     if args.bank_storage:
         # Eight independent two-minute recordings, ~59 MiB as float32.
@@ -100,6 +104,8 @@ def measure(cx, device, args, folder, rate):
     result = dict(rate=rate, first_ms=first, median_ms=median, clips_per_second=6000/median,
                   samples_ms=times, memory_after_batch=cx.system.device_memory_held())
     result.update(bank)
+    if args.clip_cache:
+        result["clip_bytes"] = options["clip_cache"].bytes_used
     if args.sample_memory:
         result["live_samples"] = sample_memory(cx, run)
     prefix = "noise" if args.bank_storage else "mel"
@@ -120,8 +126,10 @@ def main():
     parser.add_argument("--module-dir", type=Path, help="Optional directory of a compatible PyCyxWiz extension")
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dll-dir", action="append", type=Path, default=[])
+    parser.add_argument("--first-rate", type=int, choices=(44100, 16000), default=44100)
     parser.add_argument("--repetitions", type=int, default=9)
     parser.add_argument("--bank-storage", choices=("device", "stream"))
+    parser.add_argument("--clip-cache", action="store_true")
     parser.add_argument("--sample-memory", action="store_true")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--save-dir", type=Path)
@@ -135,17 +143,23 @@ def main():
     if os.name == "nt":
         handles = [os.add_dll_directory(p) for p in dirs]
     sys.path.insert(0, str((args.module_dir or args.runtime).resolve()))
+    start = time.perf_counter()
     import pycyxwiz as cx
+    imported = time.perf_counter()
 
+    init = time.perf_counter()
     if not cx.initialize():
         raise RuntimeError("Could not initialize PyCyxWiz")
+    initialized = time.perf_counter()
     device = cx.Device(getattr(cx.DeviceType, args.backend.upper()), 0)
     result = device.activate_exact(True)
     if not (result.success and result.execution_validated and device.is_active()):
         raise RuntimeError(result.message)
+    print(json.dumps(dict(import_ms=1000*(imported-start), initialize_ms=1000*(initialized-init),
+                          activate_ms=1000*(time.perf_counter()-initialized))))
     print("Validated device", device.get_type(), device.get_info().name, cx.__file__)
     with tempfile.TemporaryDirectory() as folder:
-        for rate in (44100, 16000):
+        for rate in (args.first_rate, 16000 if args.first_rate == 44100 else 44100):
             measure(cx, device, args, Path(folder), rate)
     print("PASS")
 

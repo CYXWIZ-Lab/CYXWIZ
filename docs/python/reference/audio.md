@@ -17,6 +17,16 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 
 ## Classes
 
+### `AudioClipCache`
+
+Bounded host cache for decoded mono clips. Pass as clip_cache to load_batch. The byte limit counts retained sample buffers. Clear it after replacing files.
+
+| Member | What it does |
+|---|---|
+| `AudioClipCache(self: AudioClipCache, max_bytes: int = 33554432) -> None` |  |
+| `bytes_used` (property) | Retained sample capacity in bytes. |
+| `clear(self: AudioClipCache) -> None` | Release cached audio. |
+
 ### `AudioData`
 
 | Member | What it does |
@@ -52,6 +62,20 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `sample_rate` (property) |  |
 | `valid` (property) |  |
 
+### `AudioFileHeader`
+
+Audio metadata before decoding. Frames may be approximate or -1 for unknown length.
+
+| Member | What it does |
+|---|---|
+| `AudioFileHeader(/, *args, **kwargs)` |  |
+| `channels` (property) |  |
+| `error_message` (property) |  |
+| `frames` (property) |  |
+| `sample_format` (property) |  |
+| `sample_rate` (property) |  |
+| `valid` (property) |  |
+
 ### `AudioProcessing`
 
 | Member | What it does |
@@ -64,9 +88,10 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `compute_mfcc(audio: AudioData, config: MFCCConfig = MFCCConfig()) -> AudioFeatures` |  |
 | `compute_spectrogram(audio: AudioData, config: SpectrogramConfig = SpectrogramConfig()) -> AudioFeatures` |  |
 | `load_audio(filepath: os.PathLike \| str \| bytes, target_sr: int = 16000) -> AudioData` |  |
-| `load_batch(paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, max_samples: int = 0, feature: str = 'waveform', **kwargs) -> tuple[Tensor, list[int]]` | Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. Choose clip_mode whole, head, centre or random. Capped modes require max_samples. For replay use row_ids, training and draw_round. Optional spectrogram, mel or mfcc uses Studio feature parameters. Normalize with statistics, means and deviations. Set noise_bank or room_bank to AudioRecordings with the corresponding probability. Use preemphasis, deltas, delta_win_length, frame flags or scale='pcen' for extra features. |
+| `load_batch(paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, max_samples: int = 0, feature: str = 'waveform', **kwargs) -> tuple[Tensor, list[int]]` | Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. Choose clip_mode whole, head, centre or random. Capped modes require max_samples. Optional clip_cache reuses original PCM across calls without freezing draws. For replay use row_ids, training and draw_round. Optional spectrogram, mel or mfcc uses Studio feature parameters. Normalize with statistics, means and deviations. Set noise_bank or room_bank to AudioRecordings with the corresponding probability. Use preemphasis, deltas, delta_win_length, frame flags or scale='pcen' for extra features. |
 | `normalize(audio: AudioData) -> AudioData` |  |
 | `read_audio(filepath: os.PathLike \| str \| bytes, first_frame: int = 0, samples: int = 0, sample_rate: int = 0) -> AudioData` |  |
+| `read_audio_header(filepath: os.PathLike \| str \| bytes) -> AudioFileHeader` | Inspect a file without a full decode. Use check_audio for verified lengths. |
 | `resample(audio: AudioData, target_sr: int) -> AudioData` |  |
 | `trim_silence(audio: AudioData, threshold_db: float = -40.0) -> AudioData` |  |
 
