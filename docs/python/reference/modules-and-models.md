@@ -225,6 +225,7 @@ Sequential model container for building neural networks
 | `get_trainable_parameters(self: Sequential) -> dict[str, Tensor]` | Get the parameters of the layers that are not frozen, without running statistics |
 | `is_layer_trainable(self: Sequential, layer_idx: int) -> bool` | Check if a layer is trainable |
 | `load(self: Sequential, path: str) -> bool` | Load model weights from file |
+| `predict(self: Sequential, input: Tensor) -> Tensor` | Enter evaluation mode and return the model output. Leaves the model in eval mode. |
 | `save(self: Sequential, path: str) -> bool` | Save model to file |
 | `set_description(self: Sequential, description: str) -> None` | Set model description |
 | `set_name(self: Sequential, name: str) -> None` | Set model name |
@@ -233,6 +234,7 @@ Sequential model container for building neural networks
 | `size(self: Sequential) -> int` | Get number of modules |
 | `summary(self: Sequential) -> None` | Print model summary |
 | `train(self: Sequential) -> None` | Set model to training mode |
+| `train_batch(self: Sequential, input: Tensor, targets: Tensor, loss: Loss, optimizer: Optimizer) -> Tensor` | Enter training mode, run one forward/backward/update and return the pre-update loss tensor. |
 | `unfreeze_all(self: Sequential) -> None` | Unfreeze all layers |
 | `update_parameters(self: Sequential, optimizer: Optimizer) -> None` | Apply optimizer to all parameters |
 

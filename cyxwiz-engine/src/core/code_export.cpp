@@ -1,8 +1,10 @@
 // The Python code a graph exports to (TOFIX228 1.5a, moved out of the Node
 // Editor): see code_export.h.
-#include "code_export.h"
+#include "code_export_checked.h"
+#include "csv_classifier_export.h"
 
 #include "activation_codegen_contract.h"
+#include "prelu_configuration.h"
 #include "audio_features.h"
 #include "backend_placement_capabilities.h"
 #include "extension_node_metadata.h"
@@ -37,6 +39,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -135,7 +138,7 @@ std::string PythonBoolLiteral(const std::string& value) {
     return (lower == "true" || lower == "1" || lower == "yes") ? "True" : "False";
 }
 
-std::string BlockedCodegenConfiguration(
+std::string BlockedCodegenScript(
     const char* framework,
     const std::string& error) {
     std::string escaped_error;
@@ -668,8 +671,12 @@ bool IsForwardModelNode(const MLNode& n) {
 class GraphCodeExporter {
 public:
     GraphCodeExporter(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
-                      const CodeExportOptions& options)
-        : nodes_(nodes), links_(links), options_(options) {}
+                      const CodeExportOptions& options, std::string& error)
+        : nodes_(nodes), links_(links), options_(options), error_(error) {
+        nodes_by_id_.reserve(nodes.size());
+        for (const auto& node : nodes) nodes_by_id_.emplace(node.id, &node);
+        for (const auto& link : links) input_links_.emplace(std::make_pair(link.to_node, link.to_pin), &link);
+    }
 
     GraphCodeExport Export(CodeFramework framework);
 
@@ -821,9 +828,8 @@ private:
     // left-out activation (a reader of it reads what feeds it).
     const NodeLink* FeedingLink(int node_id, int to_pin) const;
     const MLNode* FindNodeById(int node_id) const {
-        for (const auto& node : nodes_)
-            if (node.id == node_id) return &node;
-        return nullptr;
+        const auto it = nodes_by_id_.find(node_id);
+        return it == nodes_by_id_.end() ? nullptr : it->second;
     }
 
     // A Cyx Transformer Decoder that repeats its block (TOFIX124): the export
@@ -838,6 +844,28 @@ private:
     const std::vector<MLNode>& nodes_;
     const std::vector<NodeLink>& links_;
     const CodeExportOptions& options_;
+    csv_export::Recipe csv_;
+    std::string& error_;
+    std::string BlockedCodegenConfiguration(const char* framework, const std::string& reason) const {
+        error_ = std::string(framework) + ": " + reason;
+        return BlockedCodegenScript(framework, reason);
+    }
+    std::unordered_map<int, const MLNode*> nodes_by_id_;
+    std::multimap<std::pair<int, int>, const NodeLink*> input_links_;
+
+    // No trainable parameters, input width or loss can be inferred for a
+    // stand-alone activation. Keep unrelated pipelines out of this exception.
+    bool IsActivationOnlyGraph() const {
+        bool found = false;
+        for (const auto& node : nodes_) {
+            if (node.type == NodeType::DataInput || node.type == NodeType::Output ||
+                node.type == NodeType::SequenceTagOutput || node.id == left_out_node_id_) continue;
+            if (!cyxwiz::IsExecutableActivationNode(node.type)) return false;
+            found = true;
+        }
+        return found;
+    }
+
     std::vector<ExportedModule> modules_;
     // The last activation the loss applies itself (TOFIX242 2.7b, G1): the
     // graph compiler leaves it out of the trained model, so every export
@@ -949,9 +977,8 @@ void GraphCodeExporter::ReadSequenceLayers(const std::function<const TrainingCon
             reads.batch_norm = BuildsSequenceBatchNorm(config, i);
             reads.flatten = BuildsSequenceStepsFlatten(config, i);
             reads.pool = PoolsSequenceSteps(config, i);
-            const auto slopes = layer.parameters.find("num_parameters");
-            if (layer.type == NodeType::PReLU && reads.path.steps && slopes != layer.parameters.end() &&
-                std::atoi(slopes->second.c_str()) > 1)
+            if (layer.type == NodeType::PReLU && reads.path.steps &&
+                cyxwiz::ReadPReLUConfiguration(layer.parameters).slopes > 1)
                 sequence_section_refusal_ = layer.name + ": code export writes a PReLU on a sequence's steps with one "
                                                          "slope only; set its slopes to 1 or train it in Studio";
             steps_layers_[layer.node_id] = std::move(reads);
@@ -1060,10 +1087,14 @@ std::optional<std::string> GraphCodeExporter::FindSequenceSectionRefusal(const s
 
 GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     GraphCodeExport out;
-    if (nodes_.empty()) return out;
+    if (nodes_.empty()) {
+        error_ = "No model nodes to export.";
+        return out;
+    }
     std::vector<int> sorted_ids = TopologicalSort();
     if (sorted_ids.empty()) {
-        spdlog::error("Failed to perform topological sort - graph may have cycles");
+        error_ = "Cannot order the graph. Check for cycles or invalid links.";
+        spdlog::error("{}", error_);
         return out;
     }
     // The model the Engine trains: without the activation the loss applies
@@ -1129,6 +1160,26 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
             if (layer.node_id == id && layer.units > 0) counted_classes_[id] = layer.units;
     }
     ReadSequenceLayers(compiled);
+    if (sorted_ids.size() >= 6 && left_out_node_id_ < 0) {
+        const auto* first = FindNodeById(sorted_ids.front());
+        if (first && first->type == NodeType::DataInput && GetParamOrDefault(*first, "file_type", "") == "csv") {
+            std::vector<const MLNode*> order;
+            order.reserve(sorted_ids.size());
+            for (int id : sorted_ids) {
+                const auto* node = FindNodeById(id);
+                if (!node) {
+                    error_ = "CSV graph contains a missing node.";
+                    return out;
+                }
+                order.push_back(node);
+            }
+            csv_ = csv_export::Read(order, links_);
+            if (!csv_.error.empty()) {
+                out.code = BlockedCodegenConfiguration("CSV classifier", csv_.error);
+                return out;
+            }
+        }
+    }
     switch (framework) {
         case CodeFramework::PyTorch: out.code = GeneratePyTorchCode(sorted_ids); break;
         case CodeFramework::TensorFlow: out.code = GenerateTensorFlowCode(sorted_ids); break;
@@ -1463,6 +1514,10 @@ GraphCodeExporter::FindDenseActivationConfigurationError(
     for (const int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (!node) continue;
+        if (node->type == NodeType::PReLU) {
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node->parameters);
+            if (!prelu.error.empty()) return EffectiveNodeName(*node) + ": " + prelu.error;
+        }
         if (const auto error =
                 cyxwiz::ResolveInvalidDenseActivationConfigurationReason(
                     node->type, node->parameters)) {
@@ -1708,12 +1763,8 @@ const MLNode* GraphCodeExporter::MadeTargetOf(const MLNode& loss) const {
 }
 
 const NodeLink* GraphCodeExporter::FeedingLink(int node_id, int to_pin) const {
-    const NodeLink* found = nullptr;
-    for (const auto& link : links_)
-        if (link.to_node == node_id && link.to_pin == to_pin) {
-            found = &link;
-            break;
-        }
+    const auto it = input_links_.find({node_id, to_pin});
+    const NodeLink* found = it == input_links_.end() ? nullptr : it->second;
     // A reader of the left-out activation reads what feeds it.
     if (found && found->from_node == left_out_node_id_ && left_out_node_id_ >= 0) {
         const MLNode* left_out = FindNodeById(left_out_node_id_);
@@ -2300,7 +2351,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     }
     // A data or analysis pipeline (PCA, K-Means, a solver...) has no layers;
     // an extension node's own code is still written.
-    if (layer_idx == 0 && !plugin_code) {
+    const bool functional_model = layer_idx == 0 && !plugin_code && IsActivationOnlyGraph();
+    if (layer_idx == 0 && !plugin_code && !functional_model) {
         return BlockedCodegenConfiguration(
             "PyTorch", "the graph has no model layers (it is a data or analysis pipeline): there is no PyTorch "
                        "model to write; run it in Studio");
@@ -3084,6 +3136,10 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "        return x\n\n";
     }
 
+    if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::PyTorch);
+    // Functional activations have no parameters for an optimizer.
+    if (functional_model) return code;
+
     // Training code
     code += "# Training setup\n";
     code += "if __name__ == '__main__':\n";
@@ -3536,6 +3592,8 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
         if (node && (node->type == NodeType::TransformerEncoder ||
                      IsDecoderBlockNode(node->type) ||
                      node->type == NodeType::PositionalEncoding)) {
+            error_ = "TensorFlow: " + EffectiveNodeName(*node) +
+                     ": Transformer and positional encoding export requires PyTorch or PyCyxWiz.";
             return "# TensorFlow export is blocked for the current CyxWiz "
                    "Transformer/PositionalEncoding runtime contract.\n"
                    "raise NotImplementedError('Use PyTorch or PyCyxWiz export "
@@ -3543,6 +3601,8 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
         }
         if (node && node->type == NodeType::LayerNorm &&
             !GetParamOrDefault(*node, "normalized_shape", "").empty()) {
+            error_ = "TensorFlow: " + EffectiveNodeName(*node) +
+                     ": LayerNorm with an explicit normalized_shape requires PyTorch or PyCyxWiz.";
             return "# TensorFlow export is blocked for explicit Studio "
                    "LayerNorm normalized_shape.\n"
                    "raise NotImplementedError('TensorFlow LayerNormalization "
@@ -3640,6 +3700,8 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
         }
     }
     code += "        return x\n\n";
+    if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::TensorFlow);
+    if (IsActivationOnlyGraph()) return code;
 
     // Training code
     code += "# Training setup\n";
@@ -3697,6 +3759,8 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
         if (node && (node->type == NodeType::TransformerEncoder ||
                      IsDecoderBlockNode(node->type) ||
                      node->type == NodeType::PositionalEncoding)) {
+            error_ = "Keras: " + EffectiveNodeName(*node) +
+                     ": Transformer and positional encoding export requires PyTorch or PyCyxWiz.";
             return "# Keras export is blocked for the current CyxWiz "
                    "Transformer/PositionalEncoding runtime contract.\n"
                    "raise NotImplementedError('Use PyTorch or PyCyxWiz export "
@@ -3704,6 +3768,8 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
         }
         if (node && node->type == NodeType::LayerNorm &&
             !GetParamOrDefault(*node, "normalized_shape", "").empty()) {
+            error_ = "Keras: " + EffectiveNodeName(*node) +
+                     ": LayerNorm with an explicit normalized_shape requires PyTorch or PyCyxWiz.";
             return "# Keras export is blocked for explicit Studio LayerNorm "
                    "normalized_shape.\n"
                    "raise NotImplementedError('Keras LayerNormalization "
@@ -3752,6 +3818,8 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
 
     code += "\n])\n\n";
     if (!simulation_comments.empty()) code += simulation_comments + "\n";
+    if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::Keras);
+    if (IsActivationOnlyGraph()) return code;
 
     // Model summary and compilation
     code += "# Model configuration\n";
@@ -3804,6 +3872,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     for (int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (node && node->type == NodeType::BatchNorm) {
+            error_ = "PyCyxWiz: " + EffectiveNodeName(*node) +
+                     ": The binding supports spatial BatchNorm2D only. Use PyTorch for BatchNorm1D.";
             return "# PyCyxWiz export is blocked for Studio BatchNorm1D.\n"
                    "raise NotImplementedError('The current cx.BatchNorm binding "
                    "is spatial BatchNorm2D; use Engine, PyTorch, or TensorFlow "
@@ -3811,6 +3881,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         }
         if (node && node->type == NodeType::LayerNorm &&
             GetParamOrDefault(*node, "normalized_shape", "AUTO") == "AUTO" && InferredInputWidth(*node).empty()) {
+            error_ = "PyCyxWiz: " + EffectiveNodeName(*node) +
+                     ": Set normalized_shape explicitly for LayerNorm.";
             return "# PyCyxWiz export is blocked for automatic Studio "
                    "LayerNorm shape.\n"
                    "raise NotImplementedError('Set normalized_shape explicitly "
@@ -3826,6 +3898,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "# Generated at: " + StampText() + "\n\n";
     code += "import pycyxwiz as cx\n";
     code += "import numpy as np\n\n";
+
+    if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::PyCyxWiz);
 
     // Model class using pycyxwiz
     code += "class GeneratedModel:\n";
@@ -3854,10 +3928,12 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         }
     }
 
+    if (layer_idx == 0) code += "        pass\n";
+    const bool functional_model = layer_idx == 0 && IsActivationOnlyGraph();
     code += "\n";
 
     // Forward method
-    code += "    def forward(self, x):\n";
+    code += "    def forward(self, x, training=False):\n";
     layer_idx = 0;
     std::map<int, std::string> node_outputs;
     std::map<int, std::string> pin_outputs;
@@ -3872,19 +3948,11 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             return last_expr;
         }
 
-        const int target_pin = node.inputs[input_index].id;
-        for (const auto& link : links_) {
-            if (link.to_node == node.id && link.to_pin == target_pin) {
-                auto pin_it = pin_outputs.find(link.from_pin);
-                if (pin_it != pin_outputs.end()) {
-                    return pin_it->second;
-                }
-                auto it = node_outputs.find(link.from_node);
-                if (it != node_outputs.end()) {
-                    return it->second;
-                }
-                return std::string("x");
-            }
+        if (const auto* link = FeedingLink(node.id, node.inputs[input_index].id)) {
+            auto pin_it = pin_outputs.find(link->from_pin);
+            if (pin_it != pin_outputs.end()) return pin_it->second;
+            auto it = node_outputs.find(link->from_node);
+            return it != node_outputs.end() ? it->second : std::string("x");
         }
 
         return last_expr;
@@ -3893,17 +3961,16 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     auto all_input_exprs = [&](const MLNode& node) {
         std::vector<std::string> inputs;
         for (size_t i = 0; i < node.inputs.size(); ++i) {
-            const int target_pin = node.inputs[i].id;
-            for (const auto& link : links_) {
-                if (link.to_node == node.id && link.to_pin == target_pin) {
-                    auto pin_it = pin_outputs.find(link.from_pin);
-                    if (pin_it != pin_outputs.end()) {
-                        inputs.push_back(pin_it->second);
-                        continue;
-                    }
-                    auto it = node_outputs.find(link.from_node);
-                    inputs.push_back(it != node_outputs.end() ? it->second : "x");
+            const auto range = input_links_.equal_range({node.id, node.inputs[i].id});
+            for (auto it = range.first; it != range.second; ++it) {
+                const auto& link = *it->second;
+                auto pin_it = pin_outputs.find(link.from_pin);
+                if (pin_it != pin_outputs.end()) {
+                    inputs.push_back(pin_it->second);
+                    continue;
                 }
+                const auto source = node_outputs.find(link.from_node);
+                inputs.push_back(source != node_outputs.end() ? source->second : "x");
             }
         }
         if (inputs.empty()) {
@@ -3957,7 +4024,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             case NodeType::Dropout:
                 code += "        " + out + " = cx.dropout(" +
                         input_expr(*node, 0) + ", p=" +
-                        GetParamOrDefault(*node, "rate", "0.5") + ")\n";
+                        GetParamOrDefault(*node, "rate", "0.5") + ", training=training)\n";
                 record_output(out);
                 break;
 
@@ -4223,6 +4290,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         }
     }
     code += "        return " + last_expr + "\n\n";
+    if (functional_model) return code;
 
     code += "    def train(self, x_train, y_train, epochs=10, learning_rate=0.001):\n";
     code += "        \"\"\"Training loop using CyxWiz backend\"\"\"\n";
@@ -4231,7 +4299,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "        loss_fn = cx.CrossEntropyLoss()\n\n";
     code += "        for epoch in range(epochs):\n";
     code += "            # Forward pass\n";
-    code += "            predictions = self.forward(x_train)\n";
+    code += "            predictions = self.forward(x_train, training=True)\n";
     const std::string weight = OneLossWeight();
     code += "            loss = " + (weight.empty() ? std::string() : weight + " * ") + "loss_fn(predictions, y_train)\n\n";
     code += "            # Backward pass\n";
@@ -4746,10 +4814,12 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
                    ", dropout=" + GetParamOrDefault(node, "dropout", "0.0") + ")";
             break;
 
-        case NodeType::PReLU:
-            code = "nn.PReLU(num_parameters=" + GetParamOrDefault(node, "num_parameters", "1") +
-                   ", init=" + GetParamOrDefault(node, "init", "0.25") + ")";
+        case NodeType::PReLU: {
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node.parameters);
+            code = "nn.PReLU(num_parameters=" + std::to_string(prelu.slopes) +
+                   ", init=" + gui::ActivationCodegenFloat(prelu.initial) + ")";
             break;
+        }
 
         // The helper modules written before the model (TOFIX251 251.16 /
         // 251.16a / 251.20b); the forward gives them their inputs and lengths.
@@ -4894,8 +4964,9 @@ std::string GraphCodeExporter::NodeTypeToTensorFlowLayer(const MLNode& node, int
 
         case NodeType::PReLU: {
             // One shared slope shares the alpha over every non-batch axis.
-            const std::string init = GetParamOrDefault(node, "init", "0.25");
-            code = GetParamOrDefault(node, "num_parameters", "1") == "1"
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node.parameters);
+            const std::string init = gui::ActivationCodegenFloat(prelu.initial);
+            code = prelu.slopes == 1
                 ? "layers.PReLU(alpha_initializer=tf.keras.initializers.Constant(" + init + "), shared_axes=[1])"
                 : "layers.PReLU(alpha_initializer=tf.keras.initializers.Constant(" + init + "))";
             break;
@@ -4993,8 +5064,9 @@ std::string GraphCodeExporter::NodeTypeToKerasLayer(const MLNode& node) {
 
         case NodeType::PReLU: {
             // One shared slope shares the alpha over every non-batch axis.
-            const std::string init = GetParamOrDefault(node, "init", "0.25");
-            code = GetParamOrDefault(node, "num_parameters", "1") == "1"
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node.parameters);
+            const std::string init = gui::ActivationCodegenFloat(prelu.initial);
+            code = prelu.slopes == 1
                 ? "layers.PReLU(alpha_initializer=keras.initializers.Constant(" + init + "), shared_axes=[1])"
                 : "layers.PReLU(alpha_initializer=keras.initializers.Constant(" + init + "))";
             break;
@@ -5271,10 +5343,12 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
             code = "";
             break;
 
-        case NodeType::PReLU:
-            code = "cx.PReLU(num_parameters=" + GetParamOrDefault(node, "num_parameters", "1") +
-                   ", init=" + GetParamOrDefault(node, "init", "0.25") + ")";
+        case NodeType::PReLU: {
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node.parameters);
+            code = "cx.PReLU(num_parameters=" + std::to_string(prelu.slopes) +
+                   ", init=" + gui::ActivationCodegenFloat(prelu.initial) + ")";
             break;
+        }
 
         default:
             // Other node types handled in forward pass or not yet implemented
@@ -5303,24 +5377,22 @@ std::vector<int> GraphCodeExporter::TopologicalSort() {
     }
 
     // Find all nodes with in-degree 0 (starting nodes)
-    std::vector<int> queue;
+    result.reserve(nodes_.size());
     for (const auto& [node_id, degree] : in_degree) {
         if (degree == 0) {
-            queue.push_back(node_id);
+            result.push_back(node_id);
         }
     }
 
-    // Process nodes
-    while (!queue.empty()) {
-        int current = queue.front();
-        queue.erase(queue.begin());
-        result.push_back(current);
+    // The result doubles as a FIFO without repeatedly shifting its remaining IDs.
+    for (size_t next = 0; next < result.size(); ++next) {
+        const int current = result[next];
 
         // Reduce in-degree for neighbors
         for (int neighbor : adj_list[current]) {
             in_degree[neighbor]--;
             if (in_degree[neighbor] == 0) {
-                queue.push_back(neighbor);
+                result.push_back(neighbor);
             }
         }
     }
@@ -5334,30 +5406,56 @@ std::vector<int> GraphCodeExporter::TopologicalSort() {
     return result;
 }
 
-GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
-                                CodeFramework framework, const CodeExportOptions& options) {
+static GraphCodeExport ExportImpl(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                  CodeFramework framework, const CodeExportOptions& options, std::string& error) {
     // A Mel to Audio node only runs in Speak, and an Audio Augmentation's
     // recordings are no input of the model: the code is that of the graph
     // without them, and says so.
     const std::unordered_set<int> recordings = RecordingsInputIds(nodes, links);
-    std::vector<MLNode> written;
     std::string left_out;
     for (const auto& node : nodes) {
         if (node.type == NodeType::MelToAudio)
             left_out += "# Mel to Audio '" + OnOneLine(node.name) + "' is left out: it turns the Mel into sound in Speak "
                         "only and takes no part in training.\n";
-        else if (!recordings.count(node.id))
-            written.push_back(node);
     }
     left_out += AudioStepsNote(nodes, links);
-    if (left_out.empty()) return GraphCodeExporter(nodes, links, options).Export(framework);
+    if (left_out.empty()) return GraphCodeExporter(nodes, links, options, error).Export(framework);
+
+    // Only an export that omits audio steps needs a filtered copy.
+    std::vector<MLNode> written;
+    std::unordered_set<int> kept;
+    written.reserve(nodes.size());
+    for (const auto& node : nodes) {
+        if (node.type == NodeType::MelToAudio || recordings.count(node.id)) continue;
+        written.push_back(node);
+        kept.insert(node.id);
+    }
     std::vector<NodeLink> written_links;
     for (const auto& link : LinksOfRows(nodes, links))
-        if (std::any_of(written.begin(), written.end(), [&](const MLNode& n) { return n.id == link.to_node; }))
-            written_links.push_back(link);
-    GraphCodeExport out = GraphCodeExporter(written, written_links, options).Export(framework);
+        if (kept.count(link.to_node)) written_links.push_back(link);
+    GraphCodeExport out = GraphCodeExporter(written, written_links, options, error).Export(framework);
     if (!out.code.empty()) out.code = left_out + out.code;
     return out;
+}
+
+GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                CodeFramework framework, const CodeExportOptions& options) {
+    std::string error;
+    return ExportImpl(nodes, links, framework, options, error);
+}
+
+std::string ExportGraphCodeChecked(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                   CodeFramework framework, std::string& error, const CodeExportOptions& options) {
+    error.clear();
+    try {
+        auto result = ExportImpl(nodes, links, framework, options, error);
+        if (!error.empty()) return {};
+        if (result.code.empty()) error = "No code generated for the selected framework.";
+        return std::move(result.code);
+    } catch (const std::exception& e) {
+        error = e.what();
+        return {};
+    }
 }
 
 }  // namespace cyxwiz

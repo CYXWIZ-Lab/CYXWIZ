@@ -1340,12 +1340,10 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::Softmax] = {
         "Softmax",
-        "Converts logits to probability distribution that sums to 1. "
-        "Standard output for multi-class classification.",
+        "Converts logits to probabilities along the last dimension. "
+        "For sequences, the probabilities sum to 1 at each step.",
         "softmax(x_i) = exp(x_i) / sum(exp(x_j)).",
-        {
-            {"dim", "Dimension to apply softmax (default: -1)"}
-        },
+        {},
         {
             "Right before Cross Entropy or Focal Loss it is left out of the trained model: the loss applies it",
             "Softmax then Tensor Log gives the log-probabilities NLL Loss takes",

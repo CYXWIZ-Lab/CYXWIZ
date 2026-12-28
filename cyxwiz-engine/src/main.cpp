@@ -80,10 +80,17 @@ int RunExportCode(const std::string& framework_name, const std::filesystem::path
             result = 2;
         } else {
             const std::string code = editor.GenerateCodeText(framework);
-            std::ofstream file(out, std::ios::binary | std::ios::trunc);
-            if (code.empty() || !file || !(file << code)) {
+            if (code.empty()) {
                 std::cerr << "no code generated for " << graph.string() << "\n";
                 result = 1;
+            } else {
+                std::ofstream file(out, std::ios::binary | std::ios::trunc);
+                file << code;
+                file.close();
+                if (!file) {
+                    std::cerr << "cannot write " << out.string() << "\n";
+                    result = 1;
+                }
             }
         }
     }

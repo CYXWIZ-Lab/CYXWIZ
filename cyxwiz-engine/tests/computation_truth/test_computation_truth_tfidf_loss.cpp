@@ -1578,6 +1578,43 @@ void TestElementwiseActivationParity(const json& cases) {
 }
 
 void TestSoftmaxParity(const json& cases) {
+    // The graph node uses the last axis. Two timesteps must never share
+    // a normalizer, even for large offsets and a trailing singleton axis.
+    using namespace cyxwiz;
+    const float logits[] = {1000.f, 1001.f, 1002.f, -1.f, -1.f, -1.f};
+    const float upstream[] = {1.f, 0.f, -1.f, -1.f, 1.f, 0.f};
+    const Tensor tokens({1, 2, 3}, logits), grad({1, 2, 3}, upstream);
+    SoftmaxModule op;
+    Tensor output = op.Forward(tokens);
+    {
+        const ScopedArrayFireHostSyncAttribution readback(ArrayFireHostSyncCategory::DebugSampleDump, "Softmax output");
+        const auto* y = output.ReadData<float>();
+        CheckNear(y[0], 0.09003057f, 1e-6f, "per-token stable softmax");
+        CheckNear(y[5], 1.f / 3.f, 1e-6f, "uniform second token");
+        output.MutableData<float>()[0] = 0.f;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto dx = op.Backward(grad);
+        const ScopedArrayFireHostSyncAttribution readback(ArrayFireHostSyncCategory::DebugSampleDump, "Softmax gradient");
+        CheckNear(dx.ReadData<float>()[0], 0.1418171f, 1e-6f, "repeated Softmax backward");
+    }
+    bool bad_input = false, stale = false;
+    try { op.Forward(Tensor(tokens.Shape(), DataType::Int32)); }
+    catch (const std::exception&) { bad_input = true; }
+    try { op.Backward(grad); } catch (const std::exception&) { stale = true; }
+    Check(bad_input && stale, "failed Softmax forward must invalidate the saved output");
+    const auto one = Tensor::Ones({2, 3, 1});
+    const auto single = op.Forward(one);
+    const auto zero = op.Backward(one);
+    Check(single.Shape() == one.Shape() && zero.Shape() == one.Shape(), "Softmax trailing singleton shape");
+    {
+        const ScopedArrayFireHostSyncAttribution singleton(ArrayFireHostSyncCategory::DebugSampleDump, "Softmax singleton");
+        for (size_t i = 0; i < one.NumElements(); ++i) {
+            CheckNear(single.ReadData<float>()[i], 1.f, 0.f, "singleton Softmax output");
+            CheckNear(zero.ReadData<float>()[i], 0.f, 0.f, "singleton Softmax derivative");
+        }
+    }
+
     for (const auto& test_case : cases.at("softmax_forward_backward_f32")) {
         const std::string name = test_case.at("name").get<std::string>();
         Check(test_case.value("operation", "") ==

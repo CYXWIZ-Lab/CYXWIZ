@@ -16,8 +16,14 @@ related:
   - ../user-guide/training/index.md
 ---
 
-Use this when you train a model from a script. pycyxwiz has no `fit`
-function: you write the loop, and each step is the same four calls.
+Use `Sequential.train_batch(inputs, targets, loss_fn, optimizer)` for one
+optimizer update. It enters training mode and returns the loss tensor measured
+before the update. Reuse the same optimizer across batches so it keeps its state.
+
+For validation and test rows, `Sequential.predict(inputs)` returns the model
+output and leaves the model in evaluation mode. The next `train_batch` enables
+training again. If you need to inspect or modify gradients before the update,
+use the individual calls below.
 
 > Checked against pycyxwiz 0.2.0. The samples on this page run, in order,
 > as one script. The data is made up in the first sample (a fixed seed), so

@@ -1,7 +1,9 @@
 // The graph code export (core/code_export, TOFIX228 1.5a): GUI-free, the same
 // text for the same graph, the PyTorch module each node becomes, and the
 // refusals (empty graph, cycle, a layer the export cannot write).
-#include "../src/core/code_export.h"
+#include "../src/core/code_export_checked.h"
+#include "../src/core/split_partitioning.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/sequence_length_readers.h"
 #include "noise_removal_graph_test_util.h"
@@ -81,6 +83,76 @@ Graph Mlp() {
     return g;
 }
 
+// An unweighted graph keeps Softmax in the model, with no loss to absorb it.
+// The optional dump is consumed by the live Python parity check.
+void CheckSequenceSoftmax(bool dump) {
+    Graph graph;
+    const int data = graph.Add(gui::NodeType::DataInput, "Sequence", {{"shape", "[3,4]"}});
+    const int softmax = graph.Add(gui::NodeType::Softmax, "Probabilities");
+    graph.Connect(data, softmax);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    using cyxwiz::CodeFramework;
+    for (const auto& [target, name, expression] :
+         std::vector<std::tuple<CodeFramework, std::string, std::string>>{
+             {CodeFramework::PyTorch, "torch", "F.softmax(x, dim=-1)"},
+             {CodeFramework::TensorFlow, "tf", "tf.nn.softmax(x, axis=-1)"},
+             {CodeFramework::Keras, "keras", "layers.Softmax(axis=-1)"},
+             {CodeFramework::PyCyxWiz, "cx", "cx.softmax(x, dim=-1)"}}) {
+        const auto script = cyxwiz::ExportGraphCode(graph.nodes, graph.links, target, options).code;
+        if (dump) std::cout << "BEGIN " << name << '\n' << script << "\nEND " << name << '\n';
+        Check(Contains(script, expression), name + " normalizes the final feature dimension");
+        Check(!Contains(script, "model.build(") && !Contains(script, "model.compile(") &&
+                  !Contains(script, "# Training setup"),
+              name + " avoids an invented input width and training loss for activation-only graphs");
+        Check(!Contains(script, "def __init__(self):\n\n") &&
+                  !Contains(script, "def __init__(self):\n    def"),
+              name + " keeps an executable constructor for a functional model");
+    }
+    const auto mlp = Mlp();
+    const auto cx = cyxwiz::ExportGraphCode(mlp.nodes, mlp.links, CodeFramework::PyCyxWiz, options).code;
+    Check(Contains(cx, "def forward(self, x, training=False)") &&
+              Contains(cx, "p=0.25, training=training)") && Contains(cx, "self.forward(x_train, training=True)"),
+          "PyCyxWiz enables dropout only for training");
+}
+
+void CheckPReLUProperties() {
+    using cyxwiz::CodeFramework;
+    auto graph = Mlp();
+    auto& node = graph.nodes.at(2);
+    node.type = gui::NodeType::PReLU;
+    node.name = "Slopes";
+    cyxwiz::CodeExportOptions plain;
+    plain.timestamp = false;
+    for (auto target : {CodeFramework::PyTorch, CodeFramework::TensorFlow,
+                        CodeFramework::Keras, CodeFramework::PyCyxWiz}) {
+        const auto emit = [&] { return cyxwiz::ExportGraphCode(graph.nodes, graph.links, target, plain).code; };
+        node.parameters = {{"num_parameters", "001"}, {"init", "-0.1250"}};
+        const auto code = emit();
+        const bool keras = target == CodeFramework::TensorFlow || target == CodeFramework::Keras;
+        Check(Contains(code, keras ? "Constant(-0.125), shared_axes=[1]" : "PReLU(num_parameters=1, init=-0.125)"),
+              "PReLU canonical shared count and negative initial slope");
+        node.parameters["num_parameters"] = "16";
+        const auto per_feature = emit();
+        Check(Contains(per_feature, keras ? "Constant(-0.125))" : "PReLU(num_parameters=16, init=-0.125)") &&
+                  !Contains(per_feature, "shared_axes=[1]"), "PReLU per-feature slopes");
+        for (auto count : {"0", "2x", "-1", "2147483648"}) {
+            node.parameters["num_parameters"] = count;
+            const auto invalid = emit();
+            Check(Contains(invalid, "raise ValueError") && Contains(invalid, "PReLU num_parameters"),
+                  "PReLU rejects malformed or out-of-range slope count");
+        }
+        node.parameters["num_parameters"] = "1";
+        for (auto initial : {"1e-50", "nan", "0.25x"}) {
+            node.parameters["init"] = initial;
+            const auto invalid = emit();
+            Check(Contains(invalid, "raise ValueError") && Contains(invalid, "PReLU init"),
+                  "PReLU rejects invalid Float32 initial slope");
+        }
+    }
+}
+
 void CheckPyTorch() {
     const Graph g = Mlp();
     cyxwiz::CodeExportOptions plain;
@@ -127,6 +199,80 @@ void CheckOtherFrameworks() {
     }
 }
 
+// A small tabular classifier with the canvas's separate target link.
+Graph CsvClassifier() {
+    using gui::NodeType;
+    Graph g;
+    const int data = g.Add(NodeType::DataInput, "Features", {{"source_type", "file"}, {"file_category", "tabular"},
+                           {"file_type", "csv"}, {"has_header", "true"}, {"label_column", "class"},
+                           {"shape", "[2]"}});
+    const int split = g.Add(NodeType::DataSplit, "Split", {{"train_ratio", "0.6"}, {"val_ratio", "0.2"},
+                            {"test_ratio", "0.2"}, {"seed", "37"}, {"stratified", "true"}});
+    const int loader = g.Add(NodeType::DataLoader, "Loader", {{"batch_size", "3"}, {"epochs", "2"},
+                             {"shuffle", "true"}, {"seed", "11"}});
+    const int dense = g.Add(NodeType::Dense, "Hidden", {{"units", "4"}});
+    const int relu = g.Add(NodeType::ReLU, "ReLU");
+    const int drop = g.Add(NodeType::Dropout, "Dropout", {{"rate", "0.25"}});
+    const int head = g.Add(NodeType::Dense, "Head", {{"units", "2"}});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int opt = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
+    g.Connect(data, split);
+    g.Connect(split, loader);
+    g.Connect(loader, dense);
+    g.Connect(dense, relu);
+    g.Connect(relu, drop);
+    g.Connect(drop, head);
+    g.Connect(head, loss);
+    g.Connect(loader, loss, 1, 1);
+    g.Connect(loss, opt);
+    return g;
+}
+
+void CheckCsvClassifier(bool dump) {
+    using cyxwiz::CodeFramework;
+    auto g = CsvClassifier();
+    cyxwiz::CodeExportOptions opts;
+    opts.timestamp = false;
+    // This fixture has no terminal activation. Prevent diagnostic output
+    // from another model-import compile interleaving with the Python dump.
+    if (dump) opts.output_activation_left_out_node_id = -1;
+    for (const auto& [framework, name] : std::vector<std::pair<CodeFramework, std::string>>{
+             {CodeFramework::PyTorch, "torch"}, {CodeFramework::TensorFlow, "tf"},
+             {CodeFramework::Keras, "keras"}, {CodeFramework::PyCyxWiz, "cx"}}) {
+        std::string error;
+        const auto source = cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, opts);
+        Check(error.empty() && !source.empty(), name + " CSV: " + error);
+        Check(Contains(source, "def train_csv(path):") && Contains(source, "def predict(model, x):") &&
+                  !Contains(source, "in_features=AUTO") && !Contains(source, "None, 784") &&
+                  !Contains(source, "TODO: Add your training data"),
+              name + " emits a runnable CSV classifier");
+        if (dump) std::cout << "BEGIN " << name << '\n' << source << "\nEND " << name << '\n' << std::flush;
+    }
+    if (!dump) {
+        g.nodes[2].parameters["grad_accum_steps"] = "3";
+        std::string error;
+        Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty() &&
+                  Contains(error, "Adam update"), "unsupported accumulation cannot silently change the recipe");
+        return;
+    }
+    // Feed the live comparison actual Engine partitions and Arrow batch order.
+    std::vector<uint32_t> classes;
+    for (uint32_t i = 0; i < 13; ++i) classes.push_back(i % 2);
+    const auto parts = cyxwiz::AssignSplitPartitions(classes.size(), classes, 0.6f, 0.2f, 0.2f, true, 37);
+    std::cout << "PARTITIONS";
+    for (auto p : parts) std::cout << ' ' << static_cast<int>(p);
+    std::cout << '\n';
+    for (int epoch = 1; epoch <= 2; ++epoch) {
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < parts.size(); ++i) if (parts[i] == 0) indices.push_back(i);
+        std::mt19937 rng(static_cast<uint32_t>(cyxwiz::TrainingEpochSeed(11, epoch)));
+        cyxwiz::portable::Shuffle(indices.begin(), indices.end(), rng);
+        std::cout << "EPOCH" << epoch;
+        for (auto i : indices) std::cout << ' ' << i;
+        std::cout << '\n';
+    }
+}
+
 void CheckRefusals() {
     Check(cyxwiz::ExportGraphCode({}, {}, cyxwiz::CodeFramework::PyTorch).code.empty(), "an empty graph exports nothing");
 
@@ -144,6 +290,22 @@ void CheckRefusals() {
     const auto out = cyxwiz::ExportGraphCode(blocked.nodes, blocked.links, cyxwiz::CodeFramework::PyTorch);
     Check(Contains(out.code, "raise ValueError(") && Contains(out.code, "Volume") && Contains(out.code, "Conv3D"),
           "a layer the export cannot write: a script that raises with the node and the reason");
+    using cyxwiz::CodeFramework;
+    std::string error;
+    auto checked = [&](const Graph& graph, CodeFramework target) {
+        return cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, target, error);
+    };
+    Check(checked(blocked, CodeFramework::PyTorch).empty() && Contains(error, "Volume") && Contains(error, "Conv3D"),
+          "Editor reports the refused node instead of loading a throwing script");
+    Check(checked(cycle, CodeFramework::PyTorch).empty() && Contains(error, "cycles"), "Editor reports cycles");
+    Check(checked({}, CodeFramework::PyTorch).empty() && !error.empty(), "Editor reports an empty graph");
+    Check(!checked(Mlp(), CodeFramework::PyTorch).empty() && error.empty(), "Success clears a previous error");
+    for (const auto target : {CodeFramework::TensorFlow, CodeFramework::Keras, CodeFramework::PyCyxWiz}) {
+        auto unsupported = Mlp();
+        unsupported.nodes[2].type = target == CodeFramework::PyCyxWiz ? gui::NodeType::BatchNorm
+                                                                      : gui::NodeType::TransformerEncoder;
+        Check(checked(unsupported, target).empty() && !error.empty(), "Editor reports unsupported framework layers");
+    }
 }
 
 // Data [6, 3] -> recurrent -> Dense 1 -> `loss` -> Adam.
@@ -2391,9 +2553,20 @@ void CheckSpeakerExport() {
           "Squeeze-Excitation on a feature map: its places are the steps, and a feature map comes out");
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dump-csv") {
+        CheckCsvClassifier(true);
+        return g_failures == 0 ? 0 : 1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--dump-softmax") {
+        CheckSequenceSoftmax(true);
+        return g_failures == 0 ? 0 : 1;
+    }
     std::cout << "test_code_export\n";
     try {
+        CheckCsvClassifier(false);
+        CheckSequenceSoftmax(false);
+        CheckPReLUProperties();
         CheckPyTorch();
         CheckOtherFrameworks();
         CheckRefusals();

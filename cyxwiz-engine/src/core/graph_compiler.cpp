@@ -33,6 +33,7 @@
 #include "guarded_extension_module.h"
 #include "data_registry.h"
 #include "dense_activation_configuration_policy.h"
+#include "prelu_configuration.h"
 #include "upsampling_configuration_policy.h"
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
@@ -7357,6 +7358,17 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 } catch (const std::invalid_argument& e) {
                     AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name,
                              errors::Compiler::TensorShapeMismatch);
+                }
+            }
+            if (node->type == gui::NodeType::PReLU) {
+                const auto prelu = ReadPReLUConfiguration(layer.parameters);
+                if (!prelu.error.empty()) {
+                    AddIssue(config, IssueLevel::Error, prelu.error, node->id, node->name,
+                             errors::Compiler::InvalidParameter);
+                } else if (prelu.slopes > 1 && layer.input_shape.size() == 1 && layer.input_shape[0] &&
+                           static_cast<size_t>(prelu.slopes) != layer.input_shape[0]) {
+                    AddIssue(config, IssueLevel::Error, "PReLU needs one slope or one per input feature",
+                             node->id, node->name, errors::Compiler::TensorShapeMismatch);
                 }
             }
             // A transformer layer takes its width from its parameter (default

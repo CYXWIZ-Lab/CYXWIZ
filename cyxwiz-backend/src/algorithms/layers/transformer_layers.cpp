@@ -69,6 +69,49 @@ void ValidateTransformerSequence(const Tensor& input, int width, int feedforward
     attention_dimensions::Elements({shape[0], shape[1], static_cast<size_t>(feedforward)}, "Transformer FFN");
 }
 
+// Check a complete update before any sub-layer changes. GetParameters()
+// would also copy the old weights and gradients just to obtain their shapes.
+void ValidateBlockWeights(const std::map<std::string, Tensor>& params, size_t width, size_t heads,
+                          size_t kv_heads, size_t hidden, bool gated, bool bias, bool cross,
+                          std::map<std::string, Tensor>* shared = nullptr) {
+    const size_t head_width = width / heads;
+    const size_t kv_width = head_width * kv_heads;
+    const auto check = [&](const std::string& name, std::initializer_list<size_t> dims) {
+        const auto it = params.find(name);
+        if (it == params.end()) return;
+        if (it->second.GetDataType() != DataType::Float32 ||
+            it->second.Shape() != std::vector<size_t>(dims))
+            throw std::invalid_argument("Transformer invalid Float32 shape or type for " + name);
+        // Upload each host-loaded weight just once for all loop passes.
+        if (shared) shared->emplace(name, Tensor::FromSemanticArray(it->second.GetSemanticArray(), it->second.Shape()));
+    };
+    const auto attention = [&](const std::string& prefix, size_t kv) {
+        for (const char letter : {'q', 'k', 'v', 'o'}) {
+            const size_t rows = letter == 'k' || letter == 'v' ? kv : width;
+            check(prefix + "W_" + letter, {rows, width});
+            check(prefix + "b_" + letter, {rows});
+        }
+    };
+    attention("self_attn.", kv_width);
+    check("self_attn.q_norm_gamma", {head_width});
+    check("self_attn.k_norm_gamma", {head_width});
+    if (cross) attention("cross_attn.", width);
+    for (const std::string prefix : {"norm1.", "norm2.", "norm3.", "post_attn_norm.", "post_ffn_norm."}) {
+        if (!cross && prefix == "norm3.") continue;
+        check(prefix + "gamma", {width});
+        check(prefix + "beta", {width});
+    }
+    const auto dense = [&](const std::string& prefix, size_t rows, size_t cols) {
+        check(prefix + "weights", {rows, cols});
+        if (!bias && params.count(prefix + "bias"))
+            throw std::invalid_argument("Transformer bias supplied to a bias-free layer");
+        check(prefix + "bias", {rows});
+    };
+    dense("linear1.", hidden, width);
+    dense("linear2.", width, hidden);
+    if (gated) dense("ffn_gate.", hidden, width);
+}
+
 Tensor FlattenTransformerSequenceForDense(const Tensor& input) {
     const auto& shape = input.Shape();
     if (shape.size() != 3) {
@@ -117,6 +160,9 @@ TransformerEncoderLayer::TransformerEncoderLayer(int d_model, int nhead,
     ffn_dropout_ = std::make_unique<DropoutLayer>(ffn_dropout);
 
     self_attn_ = std::make_unique<MultiHeadAttentionLayer>(d_model, nhead, dropout);
+    // Unmasked bidirectional attention can use the fused provider. Explicit
+    // source masks still select the additive-mask ArrayFire implementation.
+    self_attn_->DeclareStandardMask(false, 0);
     norm1_ = std::make_unique<LayerNormLayer>(std::vector<int>{d_model});
     norm2_ = std::make_unique<LayerNormLayer>(std::vector<int>{d_model});
     linear1_ = std::make_unique<DenseLayer>(d_model, dim_feedforward);
@@ -241,36 +287,20 @@ Tensor TransformerEncoderLayer::Backward(const Tensor& grad_output) {
 
 std::map<std::string, Tensor> TransformerEncoderLayer::GetParameters() {
     std::map<std::string, Tensor> params;
-
-    auto attn_params = self_attn_->GetParameters();
-    for (const auto& [key, val] : attn_params) {
-        params["self_attn." + key] = val;
-    }
-
-    auto norm1_params = norm1_->GetParameters();
-    for (const auto& [key, val] : norm1_params) {
-        params["norm1." + key] = val;
-    }
-
-    auto norm2_params = norm2_->GetParameters();
-    for (const auto& [key, val] : norm2_params) {
-        params["norm2." + key] = val;
-    }
-
-    auto linear1_params = linear1_->GetParameters();
-    for (const auto& [key, val] : linear1_params) {
-        params["linear1." + key] = val;
-    }
-
-    auto linear2_params = linear2_->GetParameters();
-    for (const auto& [key, val] : linear2_params) {
-        params["linear2." + key] = val;
-    }
-
+    const auto append = [&](const char* prefix, Layer& layer) {
+        for (auto& [key, value] : layer.GetParameters())
+            params.emplace(prefix + key, std::move(value));
+    };
+    append("self_attn.", *self_attn_);
+    append("norm1.", *norm1_);
+    append("norm2.", *norm2_);
+    append("linear1.", *linear1_);
+    append("linear2.", *linear2_);
     return params;
 }
 
 void TransformerEncoderLayer::SetParameters(const std::map<std::string, Tensor>& params) {
+    ValidateBlockWeights(params, d_model_, nhead_, nhead_, dim_feedforward_, false, true, false);
     std::map<std::string, Tensor> attn_params, norm1_params, norm2_params;
     std::map<std::string, Tensor> linear1_params, linear2_params;
 
@@ -430,11 +460,25 @@ TransformerDecoderLayer::TransformerDecoderLayer(int d_model, int nhead,
         TransformerBlockOptions one_pass = options_;
         one_pass.repeat = 1;
         one_pass.step_signal = TransformerStepSignal::None;
-        for (int pass = 1; pass < options_.repeat; ++pass) {
-            replicas_.push_back(std::make_unique<TransformerDecoderLayer>(
-                d_model, nhead, dim_feedforward, dropout, norm_first, ffn_dropout, one_pass));
+        // Tie one replica at a time. Preserve the seeded construction order,
+        // but never retain all the disposable initial weights and gradients.
+        auto weights = GetBlockParameters();
+        for (auto it = weights.begin(); it != weights.end();) {
+            if (IsGradientKey(it->first) || it->first.rfind("cross_attn.", 0) == 0 ||
+                it->first.rfind("norm3.", 0) == 0)
+                it = weights.erase(it);
+            else
+                ++it;
         }
-        PushToReplicas(GetBlockParameters());
+        replicas_.reserve(static_cast<size_t>(options_.repeat - 1));
+        for (int pass = 1; pass < options_.repeat; ++pass) {
+            auto replica = std::make_unique<TransformerDecoderLayer>(
+                d_model, nhead, dim_feedforward, dropout, norm_first, ffn_dropout, one_pass);
+            replica->DisableCrossAttention();
+            replica->ReleaseBlockGradients();
+            replica->SetBlockParameters(weights);
+            replicas_.push_back(std::move(replica));
+        }
         if (options_.step_signal == TransformerStepSignal::StepEmbedding) {
             const std::vector<size_t> shape{static_cast<size_t>(options_.repeat),
                                             static_cast<size_t>(d_model)};
@@ -444,12 +488,8 @@ TransformerDecoderLayer::TransformerDecoderLayer(int d_model, int nhead,
     }
 }
 
-void TransformerDecoderLayer::PushToReplicas(const std::map<std::string, Tensor>& params) {
-    std::map<std::string, Tensor> weights;
-    for (const auto& [key, value] : params) {
-        if (!IsGradientKey(key) && key != "step_embedding") weights[key] = value;
-    }
-    for (auto& replica : replicas_) replica->SetParameters(weights);
+void TransformerDecoderLayer::PushToReplicas(const std::map<std::string, Tensor>& weights) {
+    for (auto& replica : replicas_) replica->SetBlockParameters(weights);
 }
 
 Tensor TransformerDecoderLayer::AddStepSignal(const Tensor& x, const Tensor& block_input, size_t pass) {
@@ -580,10 +620,14 @@ void ClearDecoderActivations(Tensor& mid, Tensor& up, Tensor& gate) {
 Tensor TransformerDecoderLayer::Forward(const Tensor& input) try {
     if (!IsLooped()) return ForwardBlock(input);
     ValidateTransformerSequence(input, d_model_, dim_feedforward_);
-    Tensor x = input;
-    for (size_t pass = 0; pass < replicas_.size() + 1; ++pass) {
-        Tensor pass_input = AddStepSignal(x, input, pass);
-        x = pass == 0 ? ForwardBlock(pass_input) : replicas_[pass - 1]->Forward(pass_input);
+    // Borrow the original input, including when it has a current host mirror.
+    // Only step embeddings change the first pass's input.
+    Tensor x = options_.step_signal == TransformerStepSignal::StepEmbedding
+        ? ForwardBlock(AddStepSignal(input, input, 0)) : ForwardBlock(input);
+    for (size_t pass = 1; pass <= replicas_.size(); ++pass) {
+        auto& replica = *replicas_[pass - 1];
+        x = options_.step_signal == TransformerStepSignal::None
+            ? replica.Forward(x) : replica.Forward(AddStepSignal(x, input, pass));
     }
     return x;
 } catch (...) {
@@ -900,67 +944,52 @@ std::map<std::string, Tensor> TransformerDecoderLayer::GetParameters() {
 }
 
 void TransformerDecoderLayer::SetParameters(const std::map<std::string, Tensor>& params) {
-    SetBlockParameters(params);
-    if (!IsLooped()) return;
-    PushToReplicas(params);
-    if (options_.step_signal != TransformerStepSignal::StepEmbedding) return;
-    const auto it = params.find("step_embedding");
-    if (it == params.end()) return;
-    const std::vector<size_t> shape{static_cast<size_t>(options_.repeat), static_cast<size_t>(d_model_)};
-    if (it->second.GetDataType() != DataType::Float32 || it->second.Shape() != shape) {
-        throw std::invalid_argument("TransformerDecoderLayer step_embedding must be Float32 [repeat, d_model]");
+    if (params.empty()) return;
+    std::map<std::string, Tensor> weights;
+    ValidateBlockWeights(params, d_model_, nhead_, self_attn_->GetNumKvHeads(), dim_feedforward_,
+                         ffn_gate_ != nullptr, options_.ffn_bias, cross_attn_ != nullptr,
+                         IsLooped() ? &weights : nullptr);
+    if (!IsLooped()) {
+        SetBlockParameters(params);
+        ResetIncrementalState();
+        return;
     }
-    step_embedding_ = it->second;
+
+    // Check the complete update before mutating any pass. In particular, a
+    // rejected step embedding must not leave already-updated projections.
+    Tensor step;
+    const auto it = params.find("step_embedding");
+    if (options_.step_signal == TransformerStepSignal::StepEmbedding && it != params.end()) {
+        const auto& value = it->second;
+        if (value.GetDataType() != DataType::Float32 || value.Shape() != step_embedding_.Shape())
+            throw std::invalid_argument("TransformerDecoderLayer step_embedding must be Float32 [repeat, d_model]");
+        step = Tensor::FromSemanticArray(value.GetSemanticArray(), value.Shape());
+    }
+    if (weights.empty() && step.Shape().empty()) return;
+    SetBlockParameters(weights);
+    PushToReplicas(weights);
+    if (!step.Shape().empty()) step_embedding_ = std::move(step);
+    ResetIncrementalState();
 }
 
 std::map<std::string, Tensor> TransformerDecoderLayer::GetBlockParameters() {
     std::map<std::string, Tensor> params;
-
-    auto self_attn_params = self_attn_->GetParameters();
-    for (const auto& [key, val] : self_attn_params) {
-        params["self_attn." + key] = val;
-    }
-
-    if (cross_attn_) {
-        for (const auto& [key, val] : cross_attn_->GetParameters()) params["cross_attn." + key] = val;
-    }
-
-    auto norm1_params = norm1_->GetParameters();
-    for (const auto& [key, val] : norm1_params) {
-        params["norm1." + key] = val;
-    }
-
-    // Parallel blocks share norm1 between attention and FFN; norm2 is unused.
-    if (options_.block_layout != TransformerBlockLayout::Parallel) {
-        for (const auto& [key, val] : norm2_->GetParameters()) {
-            params["norm2." + key] = val;
-        }
-    }
-
-    if (norm3_) {
-        for (const auto& [key, val] : norm3_->GetParameters()) params["norm3." + key] = val;
-    }
-
-    auto linear1_params = linear1_->GetParameters();
-    for (const auto& [key, val] : linear1_params) {
-        params["linear1." + key] = val;
-    }
-
-    auto linear2_params = linear2_->GetParameters();
-    for (const auto& [key, val] : linear2_params) {
-        params["linear2." + key] = val;
-    }
-
-    if (ffn_gate_) {
-        for (const auto& [key, val] : ffn_gate_->GetParameters()) {
-            params["ffn_gate." + key] = val;
-        }
-    }
-    if (post_attn_norm_) {
-        for (const auto& [key, val] : post_attn_norm_->GetParameters()) params["post_attn_norm." + key] = val;
-        for (const auto& [key, val] : post_ffn_norm_->GetParameters()) params["post_ffn_norm." + key] = val;
-    }
-
+    const auto append = [&](const char* prefix, Layer* layer) {
+        if (!layer) return;
+        for (auto& [key, value] : layer->GetParameters())
+            params.emplace(prefix + key, std::move(value));
+    };
+    append("self_attn.", self_attn_.get());
+    append("cross_attn.", cross_attn_.get());
+    append("norm1.", norm1_.get());
+    // Parallel blocks share norm1 between attention and FFN.
+    if (options_.block_layout != TransformerBlockLayout::Parallel) append("norm2.", norm2_.get());
+    append("norm3.", norm3_.get());
+    append("linear1.", linear1_.get());
+    append("linear2.", linear2_.get());
+    append("ffn_gate.", ffn_gate_.get());
+    append("post_attn_norm.", post_attn_norm_.get());
+    append("post_ffn_norm.", post_ffn_norm_.get());
     return params;
 }
 
@@ -1037,11 +1066,14 @@ Tensor TransformerDecoderLayer::ForwardIncremental(const Tensor& input, size_t p
     // Each pass keeps its own key/value cache (pass 1 here, the others in the
     // replicas), so a looped block decodes like `repeat` stacked blocks.
     ValidateTransformerSequence(input, d_model_, dim_feedforward_);
-    Tensor x = input;
-    for (size_t pass = 0; pass < replicas_.size() + 1; ++pass) {
-        Tensor pass_input = AddStepSignal(x, input, pass);
-        x = pass == 0 ? ForwardIncrementalBlock(pass_input, position_offset)
-                      : replicas_[pass - 1]->ForwardIncremental(pass_input, position_offset);
+    Tensor x = options_.step_signal == TransformerStepSignal::StepEmbedding
+        ? ForwardIncrementalBlock(AddStepSignal(input, input, 0), position_offset)
+        : ForwardIncrementalBlock(input, position_offset);
+    for (size_t pass = 1; pass <= replicas_.size(); ++pass) {
+        auto& replica = *replicas_[pass - 1];
+        x = options_.step_signal == TransformerStepSignal::None
+            ? replica.ForwardIncremental(x, position_offset)
+            : replica.ForwardIncremental(AddStepSignal(x, input, pass), position_offset);
     }
     return x;
 }

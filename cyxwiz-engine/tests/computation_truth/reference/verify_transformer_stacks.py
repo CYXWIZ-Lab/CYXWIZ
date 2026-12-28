@@ -85,7 +85,7 @@ def stack_case(kind, pre):
     for _ in range(2):
         ref_cls = torch.nn.TransformerDecoderLayer if kind == 'memory' else torch.nn.TransformerEncoderLayer
         ref = ref_cls(4, 2, 7, dropout=0., batch_first=True, norm_first=pre)
-        cls = cx.TransformerEncoderLayer if kind == 'encoder' else cx.TransformerDecoderLayer
+        cls = cx.TransformerEncoderLayer if kind in ('encoder', 'masked_encoder') else cx.TransformerDecoderLayer
         layer = cls(4, 2, 7, 0., pre)
         layer.set_training(True)
         layer.set_parameters({k: tensor(v.detach().numpy()) for k, v in mapping(ref, kind).items()})
@@ -101,6 +101,9 @@ def stack_case(kind, pre):
         if kind == 'memory':
             actual = layer.forward_with_memory(actual, cmemory, cmask)
             expected = ref(expected, memory, tgt_mask=mask)
+        elif kind == 'masked_encoder':
+            actual = layer.forward_with_mask(actual, cmask)
+            expected = ref(expected, src_mask=mask)
         else:
             actual = layer.forward(actual)
             expected = ref(expected, src_mask=mask if kind == 'causal' else None)
@@ -126,7 +129,7 @@ def stack_case(kind, pre):
 
 results = {'torch_version': torch.__version__, 'device': 'ArrayFire ' + backend,
            'dropout': 0, 'atol': 3e-5, 'rtol': 3e-4, 'cases': []}
-for kind in ['encoder', 'causal', 'memory']:
+for kind in ['encoder', 'masked_encoder', 'causal', 'memory']:
     for pre in [False, True]:
         case = stack_case(kind, pre)
         results['cases'].append(case)

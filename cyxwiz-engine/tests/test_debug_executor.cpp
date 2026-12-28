@@ -2686,6 +2686,32 @@ void TestGraphNumericBoundaries() {
         return n.at("type") == static_cast<int>(gui::NodeType::ReLU);
     });
     ExpectTrue(activation != nodes.end(), "fixture needs an activation");
+    (*activation)["type"] = static_cast<int>(gui::NodeType::PReLU);
+    (*activation)["name"] = "PReLU";
+    (*activation)["parameters"] = {{"num_parameters", "001"}, {"init", "-0.1250"}};
+    const auto prelu = compile();
+    ExpectTrue(prelu.is_valid, "PReLU accepts a shared slope on the spatial path");
+    const auto found_prelu = std::find_if(prelu.layers.begin(), prelu.layers.end(), [](const auto& layer) {
+        return layer.type == gui::NodeType::PReLU;
+    });
+    ExpectTrue(found_prelu != prelu.layers.end(), "compiled PReLU");
+    auto single = MakeTabularConfig();
+    single.layers = {*found_prelu};
+    auto model = BuildSequentialFromConfig(single);
+    ExpectTrue(model.ok(), "build shared PReLU");
+    const float sample[] = {-2.f, 2.f};
+    const auto result = model.model->Forward(Tensor({1, 2}, sample));
+    ExpectTrue(result.ReadData<float>()[0] == 0.25f && result.ReadData<float>()[1] == 2.f,
+               "PReLU preserves the initial slope from the graph");
+    for (const auto* count : {"2147483648", "1x", "-1", "0"}) {
+        (*activation)["parameters"]["num_parameters"] = count;
+        single.layers.front().parameters["num_parameters"] = count;
+        ExpectTrue(!compile().is_valid && !BuildSequentialFromConfig(single).ok(),
+                   "PReLU count rejected in both compiler and builder");
+    }
+    (*activation)["parameters"]["num_parameters"] = "1";
+    (*activation)["parameters"]["init"] = "1e-50";
+    ExpectTrue(!compile().is_valid, "PReLU init cannot silently round to zero");
     const float values[] = {-1.0f, -1e-8f, 0.0f, 1.0f};
     const float weights[] = {0.5f, -2.0f, 3.0f, -1.0f};
     bool correct = true;

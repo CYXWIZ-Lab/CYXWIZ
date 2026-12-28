@@ -56,6 +56,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 |---|---|---|
 | `cyxwiz/activation.h` |  | `Activation`, `ReLUActivation`, `LeakyReLUActivation`, `ELUActivation`, `GELUActivation`, `SwishActivation`, `SigmoidActivation`, `TanhActivation`, `SoftmaxActivation`, `MishActivation`, `HardswishActivation`, `HardsigmoidActivation`, `ReLU6Activation`, `SquaredReLUActivation`, `GELUExactActivation`, `SELUActivation`, `PReLUActivation`, `ActivationType` |
 | `cyxwiz/api_export.h` | This header includes the CMake-generated export header and provides the CYXWIZ_API macro for backward compatibility |  |
+| `cyxwiz/attention_dimensions.h` |  |  |
 | `cyxwiz/audio_dsp.h` | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN, chroma, energy and spectral values per frame, band-limited... Needs ArrayFire headers. | `AudioFeatureSpec`, `KaldiFbankSpec`, `PcenSpec`, `ResampleWindow`, `MaskSpan`, `MadeRoom`, `RecordingPiece`, `VoiceActivitySpec`, `MelToAudioOptions`, `PitchSpec`, `WindowType`, `PadMode`, `MelScale`, `MelNorm`, `FeatureScale`, `KaldiWindow`, `SilenceTrim` |
 | `cyxwiz/audio_layers.h` | Layers that work on sound inside a network, on the DSP core (cyxwiz/audio_dsp.h). | `ApplyMaskModule`, `MaskKind` |
 | `cyxwiz/audio_processing.h` |  | `AudioData`, `AudioFileFacts`, `AudioFileHeader`, `AudioWriteResult`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures`, `AudioProcessing`, `WavFormat` |
@@ -110,8 +111,10 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/text_processing.h` |  | `TokenizationResult`, `WordFrequencyResult`, `TFIDFResult`, `EmbeddingResult`, `VaderScores`, `TextProcessing` |
 | `cyxwiz/time_series.h` |  | `DecompositionResult`, `AutocorrelationResult`, `StationarityResult`, `Differenced`, `SeasonalityResult`, `ForecastResult`, `TimeSeriesStop`, `TimeSeries`, `WindowConfig`, `WindowResult` |
 | `cyxwiz/tokenizer.h` |  | `TokenizedText`, `Vocabulary`, `Tokenizer`, `TokenizerType`, `ByteBPEPiecePolicy`, `BPEInitialUnit` |
+| `cyxwiz/training_trace.h` |  Needs ArrayFire headers. | `LossTrace`, `ImageTrace` |
 | `cyxwiz/utilities.h` |  | `CalculatorResult`, `UnitDefinition`, `UnitConversionResult`, `RandomNumberResult`, `HashResult`, `JSONResult`, `JSONLookup`, `RegexMatch`, `RegexResult`, `Utilities` |
 | `cyxwiz/version.h` |  |  |
+| `cyxwiz/window_geometry.h` | Geometry shared by graph shape inference and the ArrayFire implementations. No device objects or allocations are needed to validate a saved graph. | `Volume` |
 | `cyxwiz/word_embeddings.h` | Word vectors: pretrained files read as gensim reads them (KeyedVectors.load_word2vec_format), and a table lined up with a token vocabulary for the Embedding layer. Files are read on the host; the matrix work runs on the selected ArrayFire device. | `WordVectors`, `WordAlignmentOptions`, `WordAlignment`, `Word2VecOptions`, `Word2VecBatch`, `Word2VecModel`, `GloVeOptions`, `GloVeCounts`, `GloVeState`, `GloVeBatch`, `GloVeModel`, `FastTextOptions`, `FastTextModel`, `FastTextFileInfo`, `WordEmbeddings`, `FastTextSource` |
 | `cyxwiz/activations/relu.h` |  | `ReLU` |
 | `cyxwiz/activations/sigmoid.h` |  | `Sigmoid` |

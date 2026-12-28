@@ -3,7 +3,7 @@
 #include "node_editor.h"
 #include "../plugin/plugin_manager.h"
 #include "panels/script_editor.h"
-#include "../core/code_export.h"
+#include "../core/code_export_checked.h"
 #include "../core/graph_compiler.h"
 #include "../core/sequence_length_readers.h"
 #include "../core/file_dialogs.h"
@@ -41,7 +41,10 @@ std::string NodeEditor::CodeProblem() {
     return {};
 }
 
-std::string NodeEditor::GenerateCodeText(cyxwiz::CodeFramework framework) {
+namespace {
+
+std::string GenerateForEditor(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                              cyxwiz::CodeFramework framework, std::string& error) try {
     cyxwiz::CodeExportOptions options;
     options.plugin_dir = [](const std::string& provider) {
         const auto* loaded = cyxwiz::plugin::PluginManager::Instance().GetLoadedPlugin(provider);
@@ -53,13 +56,14 @@ std::string NodeEditor::GenerateCodeText(cyxwiz::CodeFramework framework) {
     // (TOFIX242 2.5f).
     cyxwiz::GraphCompiler compiler;
     const auto config =
-        compiler.Compile(nodes_, links_, /*allow_unloaded_data=*/true, cyxwiz::GraphCompiler::Purpose::ModelImport);
+        compiler.Compile(nodes, links, /*allow_unloaded_data=*/true, cyxwiz::GraphCompiler::Purpose::ModelImport);
     options.output_activation_left_out_node_id = config.output_activation_left_out_node_id;
     if (framework == cyxwiz::CodeFramework::PyTorch) cyxwiz::AddSequenceLengthsToExport(config, options);
-    return cyxwiz::ExportGraphCode(nodes_, links_, framework, options).code;
+    return cyxwiz::ExportGraphCodeChecked(nodes, links, framework, error, options);
+} catch (const std::exception& e) {
+    error = e.what();
+    return {};
 }
-
-namespace {
 
 // What Generate and Save as .py report.
 cyxwiz::studio_toolbar::CodeResult StartResult(cyxwiz::CodeFramework framework) {
@@ -71,13 +75,21 @@ cyxwiz::studio_toolbar::CodeResult StartResult(cyxwiz::CodeFramework framework) 
 
 }  // namespace
 
+std::string NodeEditor::GenerateCodeText(cyxwiz::CodeFramework framework) {
+    std::string error;
+    auto code = GenerateForEditor(nodes_, links_, framework, error);
+    if (!error.empty()) spdlog::error("Code export failed: {}", error);
+    return code;
+}
+
 // On the interface thread: the code is built from the graph as it is now, so
 // no worker reads the graph while it is being edited.
 void NodeEditor::GenerateCodeIntoEditor() {
     namespace st = cyxwiz::studio_toolbar;
     st::CodeResult result = StartResult(selected_framework_);
-    const std::string problem = CodeProblem();
-    const std::string code = problem.empty() ? GenerateCodeText(selected_framework_) : std::string();
+    std::string problem = CodeProblem();
+    const std::string code = problem.empty() ? GenerateForEditor(nodes_, links_, selected_framework_, problem)
+                                             : std::string();
     st::CodeInputs in;
     in.framework = result.framework;
     in.graph = current_file_path_.empty() ? std::string() : GetGraphStem();
@@ -105,8 +117,9 @@ void NodeEditor::SaveCodeAsPython() {
     namespace st = cyxwiz::studio_toolbar;
     st::CodeResult result = StartResult(selected_framework_);
     result.to_file = true;
-    const std::string problem = CodeProblem();
-    const std::string code = problem.empty() ? GenerateCodeText(selected_framework_) : std::string();
+    std::string problem = CodeProblem();
+    const std::string code = problem.empty() ? GenerateForEditor(nodes_, links_, selected_framework_, problem)
+                                             : std::string();
     if (!problem.empty() || code.empty()) {
         result.error = problem.empty() ? "the graph has a cycle, or no node in it writes " + result.framework + " code"
                                        : problem;
@@ -122,7 +135,9 @@ void NodeEditor::SaveCodeAsPython() {
                                                         start.empty() ? nullptr : start.c_str(), file_name.c_str());
         if (!path) return;  // cancelled: nothing to report
         std::ofstream file(*path, std::ios::binary | std::ios::trunc);
-        if (!file || !(file << code)) {
+        file << code;
+        file.close();
+        if (!file) {
             result.error = "cannot write " + *path;
         } else {
             result.ok = true;
