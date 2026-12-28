@@ -627,6 +627,9 @@ jobs:
           redist.tests.test_macho_runtime_closure
           redist.tests.test_package_release.PackageReleaseTests.test_deterministic_zip_preserves_extensionless_executable_mode
 
+      - name: Select Xcode with C++20 thread cancellation
+        run: bash scripts/checks/select_macos_xcode.sh
+
       - name: Install macOS build dependencies
         run: |
           brew install arrayfire autoconf autoconf-archive automake bison \
