@@ -89,12 +89,10 @@ what it does:
   - When the graph cannot become code, both are greyed out with the reason
     ("The canvas is empty. Add a node first.", "Graph must have at least
     one Output node.").
-  - A graph the framework cannot express is written as a script that stops
-    at its first line with the reason: a graph with no model layers (a data
-    or analysis pipeline such as PCA, K-Means or a portfolio solver; run it
-    in the Studio), a reinforcement-learning graph that does not compile,
-    or, in PyTorch, a graph with a layer the export cannot write yet (an
-    Upsample, for example), named in the reason. TensorFlow and Keras write
+  - If the exporter detects an unsupported layer, **Generate** and **Save**
+    report the reason on the canvas before opening an editor or file picker.
+    For example, a Conv3D graph can train in Studio even when Python export
+    is unavailable. TensorFlow and Keras write
     a straight chain of layers only, so they refuse a graph that branches (a
     Split, a merge such as Add or Concatenate, or a layer two layers read)
     and name the node where it branches: export it to PyTorch. PyTorch
@@ -122,6 +120,40 @@ what it does:
 - A graph with simulation nodes shows **Run Sim** instead, and during a run
   **Pause** (or **Resume**), **Step**, **Stop Sim** and the simulation time.
   See [Graph simulation](../user-guide/simulation/graph-simulation.md).
+
+### Train a dense model from a numeric CSV and reuse its predictions
+
+For a CSV with a header and a named label, connect **Data Input → Data Split
+→ Data Loader → Dense**. Connect the loader's labels to the loss separately.
+The runnable export supports a row split, optional **Normalize** after the
+loader, ReLU, Tanh, Sigmoid and Dropout between dense layers, and either
+integer class IDs with cross entropy or one numeric target with MSE. Use
+mean reduction and one Adam or SGD update per batch, a constant learning
+rate, zero weight decay and no gradient clipping. SGD supports momentum and
+Nesterov.
+
+The generated program trains new weights. To keep them for inference, pass
+a new filename when you run the saved script. For example, with a PyTorch
+export named `graph_pytorch.py`, run
+`python graph_pytorch.py rows.csv --save-inference fitted.npz`.
+Omit `rows.csv` to use the graph's source path.
+
+In a later Python session, import the same script and pass **raw** feature
+rows in training order. Replace these example names with your CSV headers
+and leave out the label.
+
+```python
+from graph_pytorch import load_inference
+
+model = load_inference("fitted.npz")
+output = model.predict([[1, 7], [2, 7]], columns=["feature", "constant"])
+```
+
+The file keeps the weights, column order and normalization fitted during
+training. The prediction returns class scores or a scalar per row. Supply
+column names to check their order. Use a Studio training checkpoint to
+resume training with optimizer state. The inference file is specific to
+the exported graph and framework.
 
 ## Compile, Local Debug and Train
 

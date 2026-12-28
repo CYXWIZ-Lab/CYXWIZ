@@ -1,4 +1,4 @@
-"""Exercise the exact CSV classifier scripts emitted by a trusted test_code_export build.
+"""Exercise CSV training and inference from test_code_export and test_normalize_from_training.
 
 Run with --runtime <build>/bin/Release --backend cpu or cuda and --dll-dir for
 each dependency. Install TensorFlow to also run TensorFlow and Keras.
@@ -56,6 +56,41 @@ def native_rows(key):
     return [int(i) for i in dump.split(key + " ", 1)[1].splitlines()[0].split()]
 
 
+def round_trip(api, trained, path, x, columns, *, normalized):
+    # No training input, optimizer, or graph-specific global fit is available on reload.
+    load = api["load_inference"]
+    model = load(path)
+    assert model.columns == tuple(columns)
+    reference = api["predict"](trained, x)
+    np.testing.assert_allclose(model.predict(x, columns), reference, atol=1e-6)
+    np.testing.assert_allclose(model.predict(x[::-1], columns), reference[::-1], atol=1e-6)
+    with np.testing.assert_raises(ValueError):
+        model.predict(x, columns[::-1])
+    with np.testing.assert_raises(ValueError):
+        model.predict(x[:, :1])
+    with np.testing.assert_raises(FileExistsError):
+        model.save(path)
+    if normalized:
+        for actual, expected in zip(model.stats, trained.stats):
+            np.testing.assert_array_equal(actual, expected)
+    else:
+        assert model.stats is None
+    with np.load(path, allow_pickle=False) as saved:
+        arrays = dict(saved)
+    bad = path.with_suffix(".bad.npz")
+    key = next(k for k in arrays if k not in ("contract", "columns", "mean", "std"))
+    for change in ({"contract": "other"}, {"columns": ["duplicate"] * 2},
+                   {"std": np.zeros(2, np.float32)}, {key: np.zeros((1, 9), np.float32)},
+                   {key: np.full_like(arrays[key], np.nan)}, {key: arrays[key].astype(np.float64)}):
+        np.savez(bad, **{**arrays, **change})
+        with np.testing.assert_raises(ValueError):
+            load(bad)
+    del arrays[key]
+    np.savez(bad, **arrays)
+    with np.testing.assert_raises(ValueError):
+        load(bad)
+
+
 def exercise(name, api, path):
     x, y, parts = api["load_csv"](path)
     np.testing.assert_array_equal(parts, native_rows("PARTITIONS"))
@@ -85,7 +120,8 @@ def exercise(name, api, path):
 
     api.update(train_batch=checked_step, predict=checked_predict)
     try:
-        trained = api["train_csv"](path)
+        archive = path.with_suffix(f".{name}.npz")
+        trained = api["train_csv"](path, save_to=archive)
     finally:
         api.update(train_batch=step, predict=predict)
     assert len(seen) == len(expected)
@@ -95,7 +131,8 @@ def exercise(name, api, path):
     first = predict(trained, x)
     assert first.shape == (13, 2) and np.isfinite(first).all()
     np.testing.assert_allclose(predict(trained, x), first, atol=1e-6)
-    print(name, "passed native split, epoch order, 6 updates, validation, held-out test and repeat inference")
+    round_trip(api, trained, archive, x, ["id", "value"], normalized=False)
+    print(name, "passed native split, epoch order, 6 updates, validation, held-out test and inference reload")
     return x, y
 
 
@@ -145,6 +182,46 @@ assert device.is_active()
 print("Cross entropy error", abs(actual_loss - loss), "post-Adam maximum logit error", np.max(np.abs(actual-after)))
 
 
+arrow = subprocess.check_output([runtime / exe.replace("code_export", "normalize_from_training"),
+                                 "--dump-export-fit"], text=True, stderr=subprocess.STDOUT)
+
+
+def arrow_values(key):
+    return np.fromstring(arrow.split(key + " ", 1)[1].splitlines()[0], dtype=np.float32, sep=" ")
+
+
+def check_fresh_cx(dump, path):
+    # A parent test that activates a device before exec() masks startup faults
+    # in the standalone script. Each subprocess imports the SDK from scratch.
+    source = dump.split("BEGIN cx\n", 1)[1].split("\nEND cx", 1)[0]
+    script = path.with_name("generated.py")
+    script.write_text(source, encoding="utf-8")
+    env = os.environ.copy()
+    if args.backend == "cpu":
+        env["CUDA_VISIBLE_DEVICES"] = "-1"
+    bootstrap = """
+import os, runpy, sys
+if os.name == "nt":
+    handles = [os.add_dll_directory(d) for d in sys.argv[1:]]
+sys.path.insert(0, sys.argv[1])
+"""
+    for program in ("""
+sys.argv = ["generated.py", "regression.csv", "--save-inference", "model.fit"]
+trained = runpy.run_path("generated.py", run_name="__main__")["trained_model"]
+import numpy as np
+np.save("reference.npy", trained.predict([[1, 7], [2, 7]]))
+""", """
+api = runpy.run_path("generated.py", run_name="verify")
+model = api["load_inference"]("model.fit")
+import numpy as np
+np.testing.assert_allclose(model.predict([[1, 7], [2, 7]], ["feature", "constant"]),
+                           np.load("reference.npy"), rtol=1e-6, atol=1e-6)
+"""):
+        subprocess.run([sys.executable, "-X", "faulthandler", "-c", bootstrap + program, *dirs],
+                       cwd=path.parent, env=env, check=True, timeout=180)
+    print("cx passed standalone training and inference reload", args.backend)
+
+
 def exercise_regression(api, path):
     x, y, parts = api["load_csv"](path)
     np.testing.assert_array_equal(parts, native_rows("PARTITIONS"))
@@ -153,6 +230,11 @@ def exercise_regression(api, path):
     for epoch in (1, 2):
         np.testing.assert_array_equal(np.concatenate(list(api["train_batches"](parts, epoch))),
                                       native_rows(f"EPOCH{epoch}"))
+    np.testing.assert_array_equal(np.sort(arrow_values("TRAIN_ROWS")), np.flatnonzero(parts == 0))
+    for mode, key in (("one", "POOLED"), ("column", "BY_COLUMN")):
+        api["CONFIG"]["scale"] = mode
+        mean, std = api["fit_normalize"](x, parts)
+        np.testing.assert_allclose(((x - mean) / std).ravel(), arrow_values(key), atol=1e-6)
     raw = np.array([[0, 7], [4, 7], [12, 8]], np.float32)
     mean, std = api["fit_normalize"](raw, np.array([0, 0, 2]))
     np.testing.assert_array_equal(((raw - mean) / std).ravel(), native_rows("SCALED"))
@@ -174,6 +256,9 @@ def exercise_regression(api, path):
     np.testing.assert_allclose(mean, x[parts == 0].mean(axis=0, dtype=np.float64), atol=1e-6)
     np.testing.assert_allclose(std, [x[parts == 0, 0].std(dtype=np.float64), 1], atol=1e-6)
     trained = api["train_csv"](path)
+    archive = path.with_suffix(f".{api['_FRAMEWORK']}.fit")
+    trained.save(archive)
+    round_trip(api, trained, archive, x, ["feature", "constant"], normalized=True)
     result = trained.predict(x, ["feature", "constant"])
     assert result.shape == y.shape and np.isfinite(result).all()
     np.testing.assert_allclose(result, api["predict"](trained.network, (x - mean) / std), atol=1e-6)
@@ -192,9 +277,10 @@ regressors = compile_models(dump)
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "regression.csv"
     path.write_text("feature,class,constant\n" + "".join(f"{i},{(i%9-4)*0.25},7\n" for i in range(31)))
+    check_fresh_cx(dump, path)
     for name, api in regressors.items():
         x, y = exercise_regression(api, path)
-        print(name, "passed MSE, split, normalization, constant column, leakage and raw inference checks")
+        print(name, "passed MSE, Arrow fit, constant column, leakage and raw inference reload checks")
 
 # An explicit same-weight, no-dropout reference makes a [B] vs [B,1] error visible.
 tc, pc = regressors["torch"], regressors["cx"]
@@ -218,4 +304,56 @@ for _ in range(2):
     expected = tc["predict"](pt, x)
     np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-5)
     print("MSE error", abs(actual_loss - loss.item()), "post-Adam max error", np.max(np.abs(actual - expected)))
+assert device.is_active()
+
+# A second optimizer recipe, including a non-default LR and momentum. Run
+# the original training script first, then compare two deterministic updates.
+dump = subprocess.check_output([runtime / exe, "--dump-sgd"], text=True, stderr=subprocess.STDOUT)
+sgd = compile_models(dump)
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "sgd.csv"
+    path.write_text("id,class,value\n" + "".join(f"{i},{i%2},{1-2*(i%2)}\n" for i in range(13)))
+    for name, api in sgd.items():
+        assert api["CONFIG"]["optimizer"] == "sgd"
+        x, y = exercise(name, api, path)
+
+tc = sgd["torch"]
+pt, offered = tc["make_model"](2)
+assert isinstance(offered, torch.optim.SGD)
+group = offered.param_groups[0]
+assert (group["lr"], group["momentum"], group["nesterov"]) == (0.025, 0.65, True)
+tc["predict"](pt, x)
+params = tc["_weights"](pt)
+models = {}
+for name, api in sgd.items():
+    if name == "torch":
+        continue
+    if name == "cx":
+        api["CONFIG"]["layers"][2][1] = "0"
+    model, optimizer = api["make_model"](2)
+    if name == "cx":
+        weights = {k: params[k.replace("layer3.", "layer1.")] for k in model.get_parameters()}
+    else:
+        for layer in model.layers:
+            if isinstance(layer, api["tf"].keras.layers.Dropout):
+                layer.rate = 0.0
+        api["predict"](model, x)
+        weights = {f"w{i}": params[f"layer{i//2}." + ("bias" if i % 2 else "weight")].T for i in range(4)}
+    api["_restore"](model, weights)
+    np.testing.assert_allclose(api["predict"](model, x), tc["predict"](pt, x), atol=2e-6, rtol=1e-5)
+    models[name] = model, optimizer
+
+reference = torch.optim.SGD(pt.parameters(), lr=0.025, momentum=0.65, nesterov=True)
+for step in (1, 2):
+    reference.zero_grad(set_to_none=True)
+    loss = torch.nn.functional.cross_entropy(pt(torch.from_numpy(x)), torch.from_numpy(y))
+    loss.backward()
+    reference.step()
+    expected = tc["predict"](pt, x)
+    for name, (model, optimizer) in models.items():
+        actual_loss = sgd[name]["train_batch"](model, optimizer, x, y)
+        np.testing.assert_allclose(actual_loss, loss.item(), atol=2e-6, rtol=1e-5)
+        actual = sgd[name]["predict"](model, x)
+        np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-5)
+        print(name, "Nesterov SGD", step, "maximum output error", np.max(np.abs(actual - expected)))
 assert device.is_active()

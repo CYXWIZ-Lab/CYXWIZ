@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -1260,10 +1261,61 @@ void CheckWords() {
     Check(one.rows.size() == 1 && one.rows[0][0] == "All values" && one.rows[0][1] == "0.5000", "one value");
 }
 
+// The exported CSV scripts compare against the same measured, named columns
+// and raw source rows as the Arrow trainer, including a constant column.
+void DumpExportFit() {
+    arrow::DoubleBuilder feature, target, constant;
+    for (int i = 0; i < 31; ++i) {
+        Check(feature.Append(i).ok() && target.Append((i % 9 - 4) * 0.25).ok() && constant.Append(7).ok(),
+              "export fixture row");
+    }
+    auto schema = arrow::schema({arrow::field("feature", arrow::float64()), arrow::field("class", arrow::float64()),
+                                 arrow::field("constant", arrow::float64())});
+    auto table = arrow::Table::Make(schema, {feature.Finish().ValueOrDie(), target.Finish().ValueOrDie(),
+                                             constant.Finish().ValueOrDie()});
+    auto config = TableConfig();
+    config.loss_type = gui::NodeType::MSELoss;
+    config.output_size = 1;
+    config.stratified = true;
+    config.split_seed = 37;
+    config.dataset_roles.policy.shuffle = true;
+    config.dataloader_seed = 11;
+    config.shuffle = true;
+    auto data = std::make_shared<ArrowDataset>(table, "export_fit");
+    for (const bool columns : {true, false}) {
+        auto pre = config.preprocessing;
+        pre.norm_per_column = columns;
+        auto set = BuildArrowTrainingBatchers(config, data, "class", 3);
+        std::string error;
+        Check(MeasureNormalizationOnTrain(*set.train, pre, error), "measure exported fit: " + error);
+        if (columns) {
+            Check(pre.norm_channel_names == std::vector<std::string>({"feature", "constant"}), "CSV feature order");
+        }
+        const auto items = set.train->TrainSourceItems();
+        Check(items && !items->empty(), "training partition");
+        std::cout << "TRAIN_ROWS";
+        for (auto i : *items) std::cout << ' ' << i;
+        std::cout << '\n';
+        ApplyNormalization(pre, *set.test);
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < 31; ++i) indices.push_back(i);
+        const auto batch = set.test->GetSourceSamples(indices);
+        Check(batch && batch->data.NumElements() == 62, "normalized Arrow rows");
+        const float* values = batch->data.ReadData<float>();
+        std::cout << (columns ? "BY_COLUMN" : "POOLED") << std::setprecision(9);
+        for (size_t i = 0; i < 62; ++i) std::cout << ' ' << values[i];
+        std::cout << '\n';
+    }
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string(argv[1]) == "--dump-export-fit") {
+            DumpExportFit();
+            return 0;
+        }
         CheckTables();
         CheckEachColumn();
         CheckColumnsOfOneKind();
