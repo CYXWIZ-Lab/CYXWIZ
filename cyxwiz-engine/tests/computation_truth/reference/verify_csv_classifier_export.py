@@ -35,6 +35,38 @@ result = device.activate_exact(True)
 if not (result.success and result.execution_validated and device.is_active()):
     raise RuntimeError(result.message)
 print("Validated device", device.get_type(), device.get_info().name)
+
+
+def check_sdk_regression():
+    # Include zero, exact knees, both signs, and a nonsquare layout.
+    values = np.array([[-2, -0.375, -0.125, 0], [0.125, 0.375, 1, 4]], dtype=np.float32)
+    zeros = np.zeros_like(values)
+    pred, target = cx.Tensor.from_numpy(values), cx.Tensor.from_numpy(zeros)
+    cases = [(cx.MSELoss, torch.nn.MSELoss, {}), (cx.L1Loss, torch.nn.L1Loss, {}),
+             (cx.SmoothL1Loss, torch.nn.SmoothL1Loss, {"beta": 0.375}),
+             (cx.SmoothL1Loss, torch.nn.SmoothL1Loss, {"beta": 0.0}),
+             (cx.HuberLoss, torch.nn.HuberLoss, {"delta": 0.375})]
+    for make, reference, options in cases:
+        for reduction in ("mean", "sum", "none"):
+            loss = make(reduction=getattr(cx.Reduction, reduction.title()), **options)
+            t = torch.tensor(values, requires_grad=True)
+            expected = reference(reduction=reduction, **options)(t, torch.from_numpy(zeros))
+            expected.sum().backward()
+            result = loss.forward(pred, target).to_numpy()
+            np.testing.assert_allclose(result, expected.detach().numpy(), atol=1e-6, rtol=1e-6)
+            np.testing.assert_allclose(loss.backward(pred, target).to_numpy(), t.grad.numpy(), atol=1e-6, rtol=1e-6)
+    for invalid in (-1, float("inf"), float("nan")):
+        for make in (cx.SmoothL1Loss, cx.HuberLoss):
+            with np.testing.assert_raises(ValueError):
+                make(invalid)
+    with np.testing.assert_raises(ValueError):
+        cx.HuberLoss(0)
+    print("SDK regression losses: 15 PyTorch forward and backward comparisons passed", args.backend)
+
+
+check_sdk_regression()
+
+
 def compile_models(dump):
     scripts = {}
     for name in ("torch", "cx", "tf", "keras"):
@@ -216,6 +248,14 @@ model = api["load_inference"]("model.fit")
 import numpy as np
 np.testing.assert_allclose(model.predict([[1, 7], [2, 7]], ["feature", "constant"]),
                            np.load("reference.npy"), rtol=1e-6, atol=1e-6)
+""", """
+# Model the Script Editor's shared __main__ after another script used argv.
+sys.cyxwiz_engine = True
+sys.argv = ["previous.py", "missing.csv", "--save-inference", "unrelated.fit"]
+trained = runpy.run_path("generated.py", run_name="__main__")["trained_model"]
+assert trained.columns == ("feature", "constant")
+assert not os.path.exists("unrelated.fit")
+print("cx ignored stale argv in the Studio namespace")
 """):
         subprocess.run([sys.executable, "-X", "faulthandler", "-c", bootstrap + program, *dirs],
                        cwd=path.parent, env=env, check=True, timeout=180)
@@ -223,7 +263,11 @@ np.testing.assert_allclose(model.predict([[1, 7], [2, 7]], ["feature", "constant
 
 
 def exercise_regression(api, path):
-    x, y, parts = api["load_csv"](path)
+    x, y, parts, names = api["load_csv"](path, include_names=True)
+    assert names == ("feature", "constant")
+    np.testing.assert_array_equal(x[:, 0], np.arange(31))
+    np.testing.assert_array_equal(x[:, 1], 7)
+    assert dict(api["CONFIG"]["excluded"]) == {"batch": "group", "id": "id", "notes": "ignore", "w": "weight"}
     np.testing.assert_array_equal(parts, native_rows("PARTITIONS"))
     assert y.dtype == np.float32 and y.shape == (31, 1)
     np.testing.assert_array_equal(y[:, 0], (np.arange(31) % 9 - 4) * 0.25)
@@ -276,11 +320,43 @@ dump = subprocess.check_output([runtime / exe, "--dump-regression"], text=True, 
 regressors = compile_models(dump)
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "regression.csv"
-    path.write_text("feature,class,constant\n" + "".join(f"{i},{(i%9-4)*0.25},7\n" for i in range(31)))
+    # Quoted ignored text and text IDs need no numeric conversion. The Weight
+    # must not become a feature or affect the fitted statistics.
+    path.write_text("id,feature,class,batch,constant,w,notes\n" +
+                    "".join(f'S{i},{i},{(i%9-4)*0.25},G{i%3},7,{i*1e6},"detail, {i}"\n' for i in range(31)))
+    empty = path.with_name("no_features.csv")
+    empty.write_text("id,class,notes\nabc,1,xyz\n")
+    with np.testing.assert_raises_regex(ValueError, "No CSV features"):
+        regressors["torch"]["load_csv"](empty)
     check_fresh_cx(dump, path)
     for name, api in regressors.items():
         x, y = exercise_regression(api, path)
         print(name, "passed MSE, Arrow fit, constant column, leakage and raw inference reload checks")
+
+# Compare each generated regression loss, independent of random masking. With
+# zero initial weights only the output bias receives a gradient on the first
+# step. The expected loss and bias update come from a separate PyTorch oracle.
+for objective, criterion in (("l1", torch.nn.L1Loss()), ("smooth_l1", torch.nn.SmoothL1Loss(beta=0.375)),
+                             ("huber", torch.nn.HuberLoss(delta=0.375))):
+    case = subprocess.check_output([runtime / exe, "--dump-" + objective], text=True, stderr=subprocess.STDOUT)
+    inputs = np.zeros((5, 2), np.float32)
+    targets = np.asarray([[-0.5], [-0.375], [0], [0.125], [1.75]], np.float32)
+    bias = torch.zeros(1, requires_grad=True)
+    optimizer = torch.optim.Adam([bias], lr=0.01)
+    expected_loss = criterion(bias.expand(5, 1), torch.from_numpy(targets))
+    expected_loss.backward()
+    optimizer.step()
+    for name, api in compile_models(case).items():
+        assert api["OBJECTIVE"] == objective
+        if objective != "l1":
+            assert api["BETA"] == 0.375
+        network, opt = api["make_model"](2)
+        api["predict"](network, inputs)
+        api["_restore"](network, {k: np.zeros_like(w) for k, w in api["_weights"](network).items()})
+        actual_loss = api["train_batch"](network, opt, inputs, targets)
+        np.testing.assert_allclose(actual_loss, expected_loss.item(), atol=2e-6)
+        np.testing.assert_allclose(api["predict"](network, inputs), bias.item(), atol=2e-6)
+        print(name, objective, "loss and first Adam update match PyTorch")
 
 # An explicit same-weight, no-dropout reference makes a [B] vs [B,1] error visible.
 tc, pc = regressors["torch"], regressors["cx"]

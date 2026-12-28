@@ -1,7 +1,10 @@
 #pragma once
 
 #include "code_export.h"
+#include "column_role_exclusions.h"
 #include "loss_node_types.h"
+#include "pycyxwiz_device_export.h"
+#include "python_partition_export.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -47,12 +50,20 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     if (end < 6 || order[0]->type != NodeType::DataInput || order[1]->type != NodeType::DataSplit ||
         order[2]->type != NodeType::DataLoader || order[end - 3]->type != NodeType::Dense ||
         (order[end - 1]->type != NodeType::Adam && order[end - 1]->type != NodeType::SGD)) return {};
-    const bool regression = order[end - 2]->type == NodeType::MSELoss;
-    if (!regression && order[end - 2]->type != NodeType::CrossEntropyLoss) return {};
+    const auto& loss = *order[end - 2];
+    const char* objective = nullptr;
+    switch (loss.type) {
+        case NodeType::CrossEntropyLoss: objective = "cross_entropy"; break;
+        case NodeType::MSELoss: objective = "mse"; break;
+        case NodeType::L1Loss: objective = "l1"; break;
+        case NodeType::SmoothL1Loss: objective = "smooth_l1"; break;
+        case NodeType::HuberLoss: objective = "huber"; break;
+        default: return {};
+    }
+    const bool regression = loss.type != NodeType::CrossEntropyLoss;
     const auto& input = *order[0];
     const auto& split = *order[1];
     const auto& loader = *order[2];
-    const auto& loss = *order[end - 2];
     const auto& optimizer = *order[end - 1];
     const bool sgd = optimizer.type == NodeType::SGD;
     if (param(input, "file_type", "") != "csv" || param(input, "source_type", "file") != "file") return {};
@@ -105,7 +116,18 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     };
     if (label.empty()) return {{}, "CSV training requires a named label column."};
     if (regression && (param(*order[end - 3], "units", "64") != "1" || LossTargetsLog1p(loss.parameters)))
-        return {{}, "CSV regression requires a single Dense output and untransformed MSE targets."};
+        return {{}, "CSV regression requires a single Dense output and untransformed numeric targets."};
+    bool readable = true;
+    const auto excluded = RoleKeptOutColumns(input, label, &readable);
+    if (!readable) return {{}, "Cannot export CSV training with unreadable Data Input column_roles. Check column roles."};
+    float beta = 1.0f;
+    if (loss.type == NodeType::SmoothL1Loss || loss.type == NodeType::HuberLoss) {
+        const auto value = param(loss, "beta", "1.0");
+        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), beta);
+        if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !std::isfinite(beta) ||
+            beta < 0 || (loss.type == NodeType::HuberLoss && beta == 0))
+            return {{}, "Smooth L1 requires finite beta >= 0. Huber requires finite beta > 0."};
+    }
     if (sgd) {
         const auto momentum = param(optimizer, "momentum", "0.9");
         const auto nesterov = param(optimizer, "nesterov", "false");
@@ -139,13 +161,14 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         !zero(loss, "label_smoothing") || LossWeightOf(loss.parameters).value_or(0.0f) != 1.0f ||
         !zero(optimizer, "grad_clip_norm") || !zero(optimizer, "weight_decay"))
         return {{}, "CSV training requires a comma-separated header, row split, one batch per optimizer update, "
-                    "constant learning rate, zero weight decay, no gradient clipping and unweighted mean cross entropy or MSE."};
+                    "constant learning rate, zero weight decay, no gradient clipping and an unweighted mean loss."};
 
-    // These are strings (also for numeric fields). JSON quoting keeps paths
+    // Most graph fields are strings, even numeric fields. JSON quoting keeps paths
     // and column names data, even with quotes, backslashes or newlines.
     nlohmann::json settings = {
         {"path", param(input, "file_path", "")}, {"label", label}, {"layers", layers},
         {"task", regression ? "regression" : "classification"}, {"scale", scale},
+        {"excluded", excluded}, {"objective", objective}, {"beta", beta},
         {"mean", normalize ? param(*normalize, "mean", "0") : "0"},
         {"std", normalize ? param(*normalize, "std", "1") : "1"},
         {"ratios", {param(split, "train_ratio", "0.8"), param(split, "val_ratio", "0.1"),
@@ -165,100 +188,8 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
 
 inline constexpr char kLoader[] = R"PY(
 
-REGRESSION = CONFIG["task"] == "regression"
-_MASK = (1 << 64) - 1
-_GOLDEN = 0x9E3779B97F4A7C15
-
-
-def _mix(x):
-    x &= _MASK
-    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _MASK
-    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & _MASK
-    return x ^ (x >> 31)
-
-
-def _split_words(seed):
-    # std::mt19937_64 as used by SplitAssigner. NumPy's MT19937 is 32-bit.
-    state = [seed]
-    for i in range(1, 312):
-        last = state[-1]
-        state.append((6364136223846793005 * (last ^ (last >> 62)) + i) & _MASK)
-    while True:
-        for i in range(312):
-            z = (state[i] & 0xFFFFFFFF80000000) | (state[(i+1) % 312] & 0x7FFFFFFF)
-            x = state[(i+156) % 312] ^ (z >> 1) ^ (0xB5026F5AA96619E9 if z & 1 else 0)
-            state[i] = x
-            x ^= (x >> 29) & 0x5555555555555555
-            x ^= (x << 17) & 0x71D67FFFEDA60000
-            x ^= (x << 37) & 0xFFF7EEE000000000
-            yield x ^ (x >> 43)
-
-
-def partitions(y):
-    # Match split_partitioning.h, including largest-remainder ties and
-    # class numbering by first appearance, independent of epoch shuffling.
-    seed = int(CONFIG["split_seed"])
-    ratios = np.asarray(CONFIG["ratios"], dtype=np.float32)
-    if not np.isfinite(ratios).all() or min(ratios) < 0 or max(ratios) > 1 or ratios[0] <= 0:
-        raise ValueError("Invalid Data Split ratios")
-    ratios = (ratios / ratios.sum()).astype(np.float64)
-    groups = {}
-    stratified = CONFIG["stratified"] == "true"
-    if REGRESSION and stratified:
-        # QuantileBins uses sorted samples, and equal values go in the higher bin.
-        sample = np.sort(y[::(len(y) + 999999) // 1000000])
-        bins = max(1, min(10, len(y) // 10))
-        edges = sample[np.arange(1, bins) * len(sample) // bins]
-        ids = np.searchsorted(edges, y, side="right")
-    else:
-        ids = [groups.setdefault(int(v) if stratified else 0, len(groups)) for v in y]
-    sizes = np.bincount(ids)
-    exact = len(y) * ratios
-    need = exact.astype(np.int64)
-    for p in np.argsort(need - exact, kind="stable")[:len(y) - need.sum()]:
-        need[p] += 1
-    if not need[0]:
-        need[1 + np.argmax(need[1:])] -= 1
-        need[0] = 1
-    exact = sizes[:, None] * ratios
-    counts = exact.astype(np.int64)
-    need -= counts.sum(axis=0)
-    left = sizes - counts.sum(axis=1)
-    order = sorted((counts[c, p] - exact[c, p], _mix((seed << 32) + c + _GOLDEN), c, p)
-                   for c in range(len(sizes)) for p in range(3))
-    for _, _, c, p in order:
-        if left[c] and need[p] > 0:
-            counts[c, p] += 1
-            left[c] -= 1
-            need[p] -= 1
-    for c, n in enumerate(left):
-        for _ in range(n):
-            p = need.argmax()
-            counts[c, p] += 1
-            need[p] -= 1
-    if not counts[:, 0].sum():
-        c, p = divmod(int(counts[:, 1:].argmax()), 2)
-        counts[c, p+1] -= 1
-        counts[c, 0] += 1
-
-    words = _split_words(seed)
-    result = np.empty(len(y), dtype=np.int8)
-    for i, c in enumerate(ids):
-        train, val, test = map(int, counts[c])
-        total = train + val + test
-        draw = 0
-        if CONFIG["split_shuffle"] == "true":
-            limit = _MASK - _MASK % total
-            word = next(words)
-            while word >= limit:
-                word = next(words)
-            draw = word % total
-        p = 0 if draw < train else 1 if draw < train + val else 2
-        result[i] = p
-        counts[c, p] -= 1
-    return result
-
-
+OBJECTIVE = CONFIG["objective"]
+BETA = CONFIG["beta"]
 def load_csv(path, *, include_names=False):
     from array import array
     features, labels = array("f"), array("d" if REGRESSION else "q")
@@ -269,14 +200,25 @@ def load_csv(path, *, include_names=False):
         if len(header) < 2 or len(set(header)) != len(header) or CONFIG["label"] not in header:
             raise ValueError(f"Expected distinct feature columns and label {CONFIG['label']!r}")
         label = header.index(CONFIG["label"])
+        excluded = dict(CONFIG["excluded"])
+        indices = [i for i, name in enumerate(header) if i != label and name not in excluded]
+        if not indices:
+            raise ValueError("No CSV features remain after applying Data Input column roles")
+        if any(excluded.get(name) == "weight" for name in header):
+            import warnings
+            warnings.warn("Weight columns are excluded. Each row has equal weight, as in Studio.")
         for row in rows:
             if not row:
                 continue
             if len(row) != len(header):
                 raise ValueError(f"CSV line {rows.line_num}: wrong column count")
             try:
-                target = (float if REGRESSION else int)(row.pop(label))
-                features.extend(map(float, row))
+                target = (float if REGRESSION else int)(row[label])
+                if excluded:
+                    features.extend(float(row[i]) for i in indices)
+                else:
+                    row.pop(label)
+                    features.extend(map(float, row))
             except (ValueError, OverflowError) as exc:
                 kind = "numeric target" if REGRESSION else "integer class ID"
                 raise ValueError(f"CSV line {rows.line_num}: expected numeric features and {kind}") from exc
@@ -285,7 +227,7 @@ def load_csv(path, *, include_names=False):
             if not REGRESSION and not 0 <= target < classes:
                 raise ValueError(f"CSV line {rows.line_num}: class ID outside [0, {classes})")
             labels.append(target)
-    x = np.frombuffer(features, dtype=np.float32).reshape(-1, len(header)-1)
+    x = np.frombuffer(features, dtype=np.float32).reshape(-1, len(indices))
     y = np.frombuffer(labels, dtype=np.float64 if REGRESSION else np.int64)
     if not len(y) or not np.isfinite(x).all():
         raise ValueError("Expected nonempty, finite float32 features")
@@ -295,8 +237,7 @@ def load_csv(path, *, include_names=False):
             raise ValueError("Regression target outside float32 range")
         # Match [B, 1] logits exactly. [B] would broadcast MSE across rows.
         y = y.astype(np.float32).reshape(-1, 1)
-    header.pop(label)
-    return (x, y, parts, tuple(header)) if include_names else (x, y, parts)
+    return (x, y, parts, tuple(header[i] for i in indices)) if include_names else (x, y, parts)
 
 
 def fit_normalize(x, parts):
@@ -365,8 +306,10 @@ class FittedModel:
 
 def _contract():
     import json
-    return json.dumps(["csv-v1", _FRAMEWORK, CONFIG["task"], CONFIG["label"],
-                       CONFIG["scale"], CONFIG["layers"]])
+    contract = ["csv-v1", _FRAMEWORK, CONFIG["task"], CONFIG["label"], CONFIG["scale"], CONFIG["layers"]]
+    if CONFIG["excluded"]:
+        contract.append(CONFIG["excluded"])
+    return json.dumps(contract)
 
 
 def load_inference(path):
@@ -404,28 +347,6 @@ def predict(model, x):
     return model.predict(x) if isinstance(model, FittedModel) else _predict(model, x)
 
 
-def train_batches(parts, epoch):
-    rows = np.flatnonzero(parts == 0)
-    size = int(CONFIG["batch_size"])
-    if size <= 0:
-        raise ValueError("Data Loader batch_size must be positive")
-    if CONFIG["shuffle"] == "true":
-        # TrainingEpochSeed and portable::Shuffle for in-memory Arrow rows.
-        seed = _mix(int(CONFIG["seed"]) + _GOLDEN * (epoch + 1))
-        words = np.random.RandomState(seed & 0xFFFFFFFF)
-        for i in range(len(rows), 1, -1):
-            product = int(words.randint(1 << 32, dtype=np.uint32)) * i
-            while (product & 0xFFFFFFFF) < (1 << 32) % i:
-                product = int(words.randint(1 << 32, dtype=np.uint32)) * i
-            j = product >> 32
-            rows[i-1], rows[j] = rows[j], rows[i-1]
-    stop = len(rows)
-    if CONFIG["drop_last"] == "true":
-        stop -= stop % size
-    if not stop:
-        raise ValueError("Data Loader produces no training batches. Check drop_last and batch_size.")
-    for start in range(0, stop, size):
-        yield rows[start:start+size]
 )PY";
 
 inline constexpr char kPyTorch[] = R"PY(
@@ -446,7 +367,14 @@ def train_batch(model, optimizer, x, y):
     optimizer.zero_grad(set_to_none=True)
     output = model(torch.from_numpy(x))
     target = torch.from_numpy(y)
-    loss = F.mse_loss(output, target) if REGRESSION else F.cross_entropy(output, target)
+    if OBJECTIVE == "smooth_l1":
+        loss = F.smooth_l1_loss(output, target, beta=BETA)
+    elif OBJECTIVE == "huber":
+        loss = F.huber_loss(output, target, delta=BETA)
+    elif OBJECTIVE == "l1":
+        loss = F.l1_loss(output, target)
+    else:
+        loss = F.mse_loss(output, target) if REGRESSION else F.cross_entropy(output, target)
     loss.backward()
     optimizer.step()
     return loss.detach().item()
@@ -474,24 +402,6 @@ def _restore(model, weights):
 )PY";
 
 inline constexpr char kPyCyxWiz[] = R"PY(
-
-def _prepare_device():
-    # A fresh interpreter has no Studio device. ArrayFire allocates weights
-    # during add_linear, before the first forward or training step.
-    import os
-    backend = os.environ.get("AF_BACKEND", "").strip().upper()
-    if not backend:
-        if not cx.initialize():
-            raise RuntimeError("PyCyxWiz could not initialize a compute device")
-        return
-    if backend not in ("CPU", "CUDA", "OPENCL", "ONEAPI"):
-        raise ValueError(f"Unsupported AF_BACKEND {backend!r}")
-    device = cx.Device(getattr(cx.DeviceType, backend), 0)
-    result = device.activate_exact(True)
-    if not (result.success and result.execution_validated and device.is_active()):
-        raise RuntimeError(f"Could not activate {backend} for PyCyxWiz: {result.message}")
-
-
 def make_model(width):
     _prepare_device()
     model = cx.Sequential()
@@ -517,7 +427,14 @@ def make_model(width):
 
 
 def train_batch(model, optimizer, x, y):
-    criterion = cx.MSELoss() if REGRESSION else cx.CrossEntropyLoss()
+    if OBJECTIVE == "smooth_l1":
+        criterion = cx.SmoothL1Loss(beta=BETA)
+    elif OBJECTIVE == "huber":
+        criterion = cx.HuberLoss(delta=BETA)
+    elif OBJECTIVE == "l1":
+        criterion = cx.L1Loss()
+    else:
+        criterion = cx.MSELoss() if REGRESSION else cx.CrossEntropyLoss()
     loss = model.train_batch(cx.Tensor.from_numpy(x), cx.Tensor.from_numpy(y), criterion, optimizer)
     return float(loss.to_numpy().item())
 
@@ -554,8 +471,18 @@ inline constexpr char kTensorFlow[] = R"PY(
 def train_batch(model, optimizer, x, y):
     with tf.GradientTape() as tape:
         logits = model(x, training=True)
-        loss = (tf.reduce_mean(tf.math.squared_difference(logits, y)) if REGRESSION else
-                tf.reduce_mean(tf.nn.sparse_softmax_cross_entropy_with_logits(labels=y, logits=logits)))
+        if OBJECTIVE == "l1" or (OBJECTIVE == "smooth_l1" and BETA == 0):
+            loss = tf.reduce_mean(tf.abs(logits - y))
+        elif OBJECTIVE in ("huber", "smooth_l1"):
+            distance = tf.abs(logits - y)
+            quadratic = tf.minimum(distance, BETA)
+            loss = tf.reduce_mean(0.5 * tf.square(quadratic) + BETA * (distance - quadratic))
+            if OBJECTIVE == "smooth_l1":
+                loss = loss / BETA
+        elif REGRESSION:
+            loss = tf.reduce_mean(tf.math.squared_difference(logits, y))
+        else:
+            loss = tf.reduce_mean(tf.nn.sparse_softmax_cross_entropy_with_logits(labels=y, logits=logits))
     grads = tape.gradient(loss, model.trainable_variables)
     optimizer.apply_gradients(zip(grads, model.trainable_variables))
     return float(loss.numpy())
@@ -588,7 +515,8 @@ def evaluate(model, x, y, rows):
         ix = rows[start:start+size]
         output = predict(model, x[ix])
         if REGRESSION:
-            total += np.square(output.astype(np.float64) - y[ix]).sum()
+            errors = output.astype(np.float64) - y[ix]
+            total += (np.abs(errors) if OBJECTIVE == "l1" else np.square(errors)).sum()
         else:
             total += int((output.argmax(axis=1) == y[ix]).sum())
     return total / len(rows)
@@ -602,7 +530,7 @@ def train_csv(path, *, save_to=None):
         x /= stats[1]
         if not np.isfinite(x).all():
             raise ValueError("Normalize produced non-finite features")
-    metric = "mse" if REGRESSION else "accuracy"
+    metric = ("mae" if OBJECTIVE == "l1" else "mse") if REGRESSION else "accuracy"
     model, optimizer = make_model(x.shape[1])
     val = np.flatnonzero(parts == 1)
     epochs = int(CONFIG["epochs"])
@@ -631,21 +559,29 @@ def train_csv(path, *, save_to=None):
 
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description="Train the exported CSV model")
-    parser.add_argument("csv", nargs="?", default=CONFIG["path"], help="CSV path (overrides the graph source)")
-    parser.add_argument("--save-inference", help="New file for load_inference(path).predict(rows, columns)")
-    args = parser.parse_args()
-    if not args.csv:
-        parser.error("Supply a CSV path")
-    trained_model = train_csv(args.csv, save_to=args.save_inference)
+    import sys
+    if getattr(sys, "cyxwiz_engine", False):
+        # Studio runs scripts in a shared interpreter. Its argv can belong
+        # to a previous script, including an unrelated CSV or output path.
+        if not CONFIG["path"]:
+            raise ValueError("Choose a CSV file on Data Input before running in Studio")
+        trained_model = train_csv(CONFIG["path"])
+    else:
+        import argparse
+        parser = argparse.ArgumentParser(description="Train the exported CSV model")
+        parser.add_argument("csv", nargs="?", default=CONFIG["path"], help="CSV path (overrides the graph source)")
+        parser.add_argument("--save-inference", help="New file for load_inference(path).predict(rows, columns)")
+        args = parser.parse_args()
+        if not args.csv:
+            parser.error("Supply a CSV path")
+        trained_model = train_csv(args.csv, save_to=args.save_inference)
 )PY";
 
 inline std::string Script(const Recipe& recipe, CodeFramework framework) {
-    std::string code = recipe.settings + kLoader;
+    std::string code = recipe.settings + code_export::kPythonPartition + kLoader;
     switch (framework) {
         case CodeFramework::PyTorch: code += kPyTorch; break;
-        case CodeFramework::PyCyxWiz: code += kPyCyxWiz; break;
+        case CodeFramework::PyCyxWiz: code += code_export::kPrepareDevice; code += kPyCyxWiz; break;
         case CodeFramework::TensorFlow:
         case CodeFramework::Keras:
             code += "\n\ndef make_model(width):\n    network = ";

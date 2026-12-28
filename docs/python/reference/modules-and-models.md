@@ -196,24 +196,30 @@ Sequential model container for building neural networks
 | `Sequential(self: Sequential) -> None` | Create an empty Sequential model |
 | `__len__(self: Sequential) -> int` | `len(a)`. |
 | `add(self: Sequential, module: object) -> None` | Append a module: a built-in one or a subclass of pycyxwiz.Module. The model keeps the Python object alive |
+| `add_attentive_pool(self: Sequential, channels: int, attention_size: int = 128, context: bool = True) -> None` | Pool [batch, steps, channels] into weighted means and standard deviations |
+| `add_cosine_dense(self: Sequential, in_features: int, classes: int, scale: float = 30.0) -> None` | Add a classifier returning scaled cosine scores |
 | `add_dropout(self: Sequential, p: float = 0.5) -> None` | Add a Dropout layer |
 | `add_elu(self: Sequential, alpha: float = 1.0) -> None` | Add an ELU activation |
 | `add_flatten(self: Sequential, start_dim: int = 1) -> None` | Add a Flatten layer |
 | `add_gelu(self: Sequential) -> None` | Add a GELU activation |
+| `add_gru(self: Sequential, input_size: int, hidden_size: int, num_layers: int = 1, bidirectional: bool = False, return_sequences: bool = False, dropout: float = 0.0) -> None` | Add a batch-first GRU |
 | `add_hardsigmoid(self: Sequential) -> None` | Add a Hardsigmoid activation |
 | `add_hardswish(self: Sequential) -> None` | Add a Hardswish activation |
 | `add_leaky_relu(self: Sequential, negative_slope: float = 0.009999999776482582) -> None` | Add a LeakyReLU activation |
 | `add_linear(self: Sequential, in_features: int, out_features: int, use_bias: bool = True) -> None` | Add a Linear layer |
+| `add_lstm(self: Sequential, input_size: int, hidden_size: int, num_layers: int = 1, bidirectional: bool = False, return_sequences: bool = False, dropout: float = 0.0) -> None` | Add a batch-first LSTM |
 | `add_mish(self: Sequential) -> None` | Add a Mish activation |
 | `add_relu(self: Sequential) -> None` | Add a ReLU activation |
 | `add_relu6(self: Sequential) -> None` | Add a ReLU6 activation |
+| `add_rnn(self: Sequential, input_size: int, hidden_size: int, num_layers: int = 1, bidirectional: bool = False, return_sequences: bool = False, dropout: float = 0.0, nonlinearity: str = 'tanh') -> None` | Add a batch-first RNN with tanh or relu |
 | `add_sigmoid(self: Sequential) -> None` | Add a Sigmoid activation |
 | `add_softmax(self: Sequential, dim: int = -1) -> None` | Add a Softmax activation |
 | `add_swish(self: Sequential) -> None` | Add a Swish activation |
 | `add_tanh(self: Sequential) -> None` | Add a Tanh activation |
+| `add_time_distributed(self: Sequential, in_features: int, out_features: int, use_bias: bool = True) -> None` | Apply the same Dense layer to every step of [batch, steps, features] |
 | `backward(self: Sequential, grad_output: Tensor) -> Tensor` | Backward pass through all layers (reverse order) |
 | `eval(self: Sequential) -> None` | Set model to evaluation mode |
-| `forward(self: Sequential, input: Tensor) -> Tensor` | Forward pass through all layers |
+| `forward(self: Sequential, input: Tensor, lengths: Sequence[int] \| None = None) -> Tensor` | Forward pass. For padded [batch, steps, features], supply real step counts for the sequence modules. |
 | `freeze_except_last(self: Sequential, n: int) -> None` | Freeze all layers except the last N layers |
 | `freeze_layer(self: Sequential, layer_idx: int) -> None` | Freeze a specific layer by index |
 | `freeze_up_to(self: Sequential, layer_idx: int) -> None` | Freeze all layers up to (not including) the given index |
@@ -225,7 +231,7 @@ Sequential model container for building neural networks
 | `get_trainable_parameters(self: Sequential) -> dict[str, Tensor]` | Get the parameters of the layers that are not frozen, without running statistics |
 | `is_layer_trainable(self: Sequential, layer_idx: int) -> bool` | Check if a layer is trainable |
 | `load(self: Sequential, path: str) -> bool` | Load model weights from file |
-| `predict(self: Sequential, input: Tensor) -> Tensor` | Enter evaluation mode and return the model output. Leaves the model in eval mode. |
+| `predict(self: Sequential, input: Tensor, lengths: Sequence[int] \| None = None) -> Tensor` | Run in evaluation mode with optional input lengths. Leaves the model in eval mode. |
 | `save(self: Sequential, path: str) -> bool` | Save model to file |
 | `set_description(self: Sequential, description: str) -> None` | Set model description |
 | `set_name(self: Sequential, name: str) -> None` | Set model name |
@@ -234,7 +240,7 @@ Sequential model container for building neural networks
 | `size(self: Sequential) -> int` | Get number of modules |
 | `summary(self: Sequential) -> None` | Print model summary |
 | `train(self: Sequential) -> None` | Set model to training mode |
-| `train_batch(self: Sequential, input: Tensor, targets: Tensor, loss: Loss, optimizer: Optimizer) -> Tensor` | Enter training mode, run one forward/backward/update and return the pre-update loss tensor. |
+| `train_batch(self: Sequential, input: Tensor, targets: Tensor, loss: Loss, optimizer: Optimizer, lengths: Sequence[int] \| None = None) -> Tensor` | Run a training update and return the pre-update loss. Optional lengths apply to sequence inputs. |
 | `unfreeze_all(self: Sequential) -> None` | Unfreeze all layers |
 | `update_parameters(self: Sequential, optimizer: Optimizer) -> None` | Apply optimizer to all parameters |
 

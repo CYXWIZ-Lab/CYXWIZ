@@ -522,6 +522,49 @@ The PyTorch export writes these layers and the loss as classes of its own.
 text from `core/code_export.cpp` and runs it on the same cases: run it after a change
 to either.
 
+For the PyCyxWiz sequence export, build `test_code_export` and `pycyxwiz`
+and place the current extension and its runtime libraries in the test binary
+directory. From this folder run
+`python reference/verify_sequence_export.py --runtime <build>/bin/Release --backend cpu`.
+On Windows, add `--dll-dir <path>` for each extra runtime DLL folder. Repeat
+with `--backend cuda` on a CUDA device. Use a trusted local build because the
+test executes the generated source.
+
+The test exports bidirectional RNN, GRU and LSTM graphs with last-state
+regression or attentive pooling and a cosine classifier. It compares scores,
+loss, input and parameter gradients with packed PyTorch using identical
+weights. It changes padding, checks margin growth and reloads saved weights
+into a fresh instance. The speaker path uses the PyTorch classes checked by
+`verify_speaker_code_export.py`, so run that fixture check too.
+
+The same test verifies an untied TimeDistributed GRU tagger with an explicit
+ignore index and invalid IDs in padding. It generates PCM WAV files with mixed
+rates and channel counts and runs four speaker exports through training and
+prediction. It compares waveform, power spectrum, HTK Mel and MFCC values
+with NumPy, including 2:1 resampling, and verifies mixed-batch outputs against
+individual reads. A pipeline fixture also compares stratified and
+grouped partitions, shuffle order and crop draws with native C++ results.
+It checks gain and noise level, real-frame normalization against NumPy,
+train-only fitting with unavailable held-out files, mask replay, clean
+prediction and restoration of weights with fitted statistics. A second
+audio fixture checks recorded and generated rooms, cyclic noise, preemphasis,
+PCEN, first and second differences and five frame measurements. It compares
+the waveform and feature values to NumPy and checks clean prediction after
+reloading without the auxiliary files.
+
+The build needs libsndfile. On Windows compare the hash
+of the staged `pycyxwiz.pyd` with the newly built ABI-tagged file under
+`lib/Release` before starting Python.
+
+For a synchronized audio measurement, run
+`python reference/benchmark_audio_batch.py --runtime <build>/bin/Release --backend cpu`
+with the same DLL folders, then repeat on CUDA. Each batch reads six five-second
+WAVs and returns three-second log Mel windows to NumPy. The script separates
+first-call latency from the median after two warm-ups. Device memory is a
+snapshot after the timed batches, so it cannot establish a peak. For a
+numerical comparison, add `--save-dir <folder>` on the baseline and
+`--compare-dir <folder>` on the candidate with the same backend.
+
 `test_oracle_pair_verification` (ctest
 `oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`
 (`core/metric_learning_metrics.h`): every pair of rows compared, the equal error

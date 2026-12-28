@@ -1,6 +1,7 @@
 #include "audio_clip_policy.h"
 
 #include "audio_features.h"
+#include <cyxwiz/audio_training_draws.h>
 
 #include <algorithm>
 
@@ -11,22 +12,8 @@ AudioClipWindow AudioClipWindowOf(AudioClipMode mode, int64_t total, int64_t cap
     total = std::max<int64_t>(0, total);
     if (mode == AudioClipMode::Whole || total <= cap) return {0, total};
     const int64_t spare = total - cap;  // samples left out
-    switch (mode) {
-        case AudioClipMode::Head:
-            return {0, cap};
-        case AudioClipMode::Random:
-            if (train) {
-                // SplitMix64 (audio_dsp.h): one well-mixed number per (seed,
-                // row), the same on every platform and compiler.
-                const uint64_t draw = audio::CounterHash(seed ^ audio::CounterHash(static_cast<uint64_t>(row)));
-                return {static_cast<int64_t>(draw % static_cast<uint64_t>(spare + 1)), cap};
-            }
-            [[fallthrough]];
-        case AudioClipMode::Centre:
-        case AudioClipMode::Whole:
-            break;
-    }
-    return {spare / 2, cap};
+    if (mode == AudioClipMode::Head) return {0, cap};
+    return {audio::training::CropStart(spare, mode == AudioClipMode::Random && train, seed, row), cap};
 }
 
 int64_t RecordingSamples(const AudioManifestRow& row, int rate) {

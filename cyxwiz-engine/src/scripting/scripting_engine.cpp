@@ -2331,8 +2331,19 @@ except Exception as e:
         py::exec((start.import_numpy ? numpy_setup : std::string()) +
                  (start.import_pycyxwiz ? pycyxwiz_setup : std::string()) + data_tools_setup);
         session_prepared_ = true;
-        spdlog::info("Python session ready (numpy as np: {}, pycyxwiz: {})", start.import_numpy ? "yes" : "no",
-                     start.import_pycyxwiz ? "yes" : "no");
+        // Optional imports above can fail in a fresh project. Report the
+        // resulting bindings, even when a previous session left an alias.
+        const auto globals = py::globals();
+        const py::dict modules = py::module_::import("sys").attr("modules");
+        const auto import_status = [&](bool enabled, const char* name, const char* alias) {
+            if (!enabled) return "disabled";
+            if (!globals.contains(alias) || !modules.contains(name)) return "unavailable";
+            const py::object module = modules[name];
+            return !module.is_none() && module.is(globals[alias]) ? "loaded" : "unavailable";
+        };
+        spdlog::info("Python session ready (numpy as np: {}, pycyxwiz: {})",
+                     import_status(start.import_numpy, "numpy", "np"),
+                     import_status(start.import_pycyxwiz, "pycyxwiz", "pycyxwiz"));
 
         // RL metrics reach the dashboard (TOFIX134 P0 item 7): scripts call
         // pycyxwiz.rl_update_metric, which dropped every value because no
