@@ -3,6 +3,7 @@
 #include "code_export.h"
 
 #include "activation_codegen_contract.h"
+#include "prelu_configuration.h"
 #include "audio_features.h"
 #include "backend_placement_capabilities.h"
 #include "extension_node_metadata.h"
@@ -949,9 +950,8 @@ void GraphCodeExporter::ReadSequenceLayers(const std::function<const TrainingCon
             reads.batch_norm = BuildsSequenceBatchNorm(config, i);
             reads.flatten = BuildsSequenceStepsFlatten(config, i);
             reads.pool = PoolsSequenceSteps(config, i);
-            const auto slopes = layer.parameters.find("num_parameters");
-            if (layer.type == NodeType::PReLU && reads.path.steps && slopes != layer.parameters.end() &&
-                std::atoi(slopes->second.c_str()) > 1)
+            if (layer.type == NodeType::PReLU && reads.path.steps &&
+                cyxwiz::ReadPReLUConfiguration(layer.parameters).slopes > 1)
                 sequence_section_refusal_ = layer.name + ": code export writes a PReLU on a sequence's steps with one "
                                                          "slope only; set its slopes to 1 or train it in Studio";
             steps_layers_[layer.node_id] = std::move(reads);
@@ -1463,6 +1463,10 @@ GraphCodeExporter::FindDenseActivationConfigurationError(
     for (const int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (!node) continue;
+        if (node->type == NodeType::PReLU) {
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node->parameters);
+            if (!prelu.error.empty()) return EffectiveNodeName(*node) + ": " + prelu.error;
+        }
         if (const auto error =
                 cyxwiz::ResolveInvalidDenseActivationConfigurationReason(
                     node->type, node->parameters)) {
@@ -4746,10 +4750,12 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
                    ", dropout=" + GetParamOrDefault(node, "dropout", "0.0") + ")";
             break;
 
-        case NodeType::PReLU:
-            code = "nn.PReLU(num_parameters=" + GetParamOrDefault(node, "num_parameters", "1") +
-                   ", init=" + GetParamOrDefault(node, "init", "0.25") + ")";
+        case NodeType::PReLU: {
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node.parameters);
+            code = "nn.PReLU(num_parameters=" + std::to_string(prelu.slopes) +
+                   ", init=" + gui::ActivationCodegenFloat(prelu.initial) + ")";
             break;
+        }
 
         // The helper modules written before the model (TOFIX251 251.16 /
         // 251.16a / 251.20b); the forward gives them their inputs and lengths.
@@ -4894,8 +4900,9 @@ std::string GraphCodeExporter::NodeTypeToTensorFlowLayer(const MLNode& node, int
 
         case NodeType::PReLU: {
             // One shared slope shares the alpha over every non-batch axis.
-            const std::string init = GetParamOrDefault(node, "init", "0.25");
-            code = GetParamOrDefault(node, "num_parameters", "1") == "1"
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node.parameters);
+            const std::string init = gui::ActivationCodegenFloat(prelu.initial);
+            code = prelu.slopes == 1
                 ? "layers.PReLU(alpha_initializer=tf.keras.initializers.Constant(" + init + "), shared_axes=[1])"
                 : "layers.PReLU(alpha_initializer=tf.keras.initializers.Constant(" + init + "))";
             break;
@@ -4993,8 +5000,9 @@ std::string GraphCodeExporter::NodeTypeToKerasLayer(const MLNode& node) {
 
         case NodeType::PReLU: {
             // One shared slope shares the alpha over every non-batch axis.
-            const std::string init = GetParamOrDefault(node, "init", "0.25");
-            code = GetParamOrDefault(node, "num_parameters", "1") == "1"
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node.parameters);
+            const std::string init = gui::ActivationCodegenFloat(prelu.initial);
+            code = prelu.slopes == 1
                 ? "layers.PReLU(alpha_initializer=keras.initializers.Constant(" + init + "), shared_axes=[1])"
                 : "layers.PReLU(alpha_initializer=keras.initializers.Constant(" + init + "))";
             break;
@@ -5271,10 +5279,12 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
             code = "";
             break;
 
-        case NodeType::PReLU:
-            code = "cx.PReLU(num_parameters=" + GetParamOrDefault(node, "num_parameters", "1") +
-                   ", init=" + GetParamOrDefault(node, "init", "0.25") + ")";
+        case NodeType::PReLU: {
+            const auto prelu = cyxwiz::ReadPReLUConfiguration(node.parameters);
+            code = "cx.PReLU(num_parameters=" + std::to_string(prelu.slopes) +
+                   ", init=" + gui::ActivationCodegenFloat(prelu.initial) + ")";
             break;
+        }
 
         default:
             // Other node types handled in forward pass or not yet implemented

@@ -81,6 +81,42 @@ Graph Mlp() {
     return g;
 }
 
+void CheckPReLUProperties() {
+    using cyxwiz::CodeFramework;
+    auto graph = Mlp();
+    auto& node = graph.nodes.at(2);
+    node.type = gui::NodeType::PReLU;
+    node.name = "Slopes";
+    cyxwiz::CodeExportOptions plain;
+    plain.timestamp = false;
+    for (auto target : {CodeFramework::PyTorch, CodeFramework::TensorFlow,
+                        CodeFramework::Keras, CodeFramework::PyCyxWiz}) {
+        const auto emit = [&] { return cyxwiz::ExportGraphCode(graph.nodes, graph.links, target, plain).code; };
+        node.parameters = {{"num_parameters", "001"}, {"init", "-0.1250"}};
+        const auto code = emit();
+        const bool keras = target == CodeFramework::TensorFlow || target == CodeFramework::Keras;
+        Check(Contains(code, keras ? "Constant(-0.125), shared_axes=[1]" : "PReLU(num_parameters=1, init=-0.125)"),
+              "PReLU canonical shared count and negative initial slope");
+        node.parameters["num_parameters"] = "16";
+        const auto per_feature = emit();
+        Check(Contains(per_feature, keras ? "Constant(-0.125))" : "PReLU(num_parameters=16, init=-0.125)") &&
+                  !Contains(per_feature, "shared_axes=[1]"), "PReLU per-feature slopes");
+        for (auto count : {"0", "2x", "-1", "2147483648"}) {
+            node.parameters["num_parameters"] = count;
+            const auto invalid = emit();
+            Check(Contains(invalid, "raise ValueError") && Contains(invalid, "PReLU num_parameters"),
+                  "PReLU rejects malformed or out-of-range slope count");
+        }
+        node.parameters["num_parameters"] = "1";
+        for (auto initial : {"1e-50", "nan", "0.25x"}) {
+            node.parameters["init"] = initial;
+            const auto invalid = emit();
+            Check(Contains(invalid, "raise ValueError") && Contains(invalid, "PReLU init"),
+                  "PReLU rejects invalid Float32 initial slope");
+        }
+    }
+}
+
 void CheckPyTorch() {
     const Graph g = Mlp();
     cyxwiz::CodeExportOptions plain;
@@ -2394,6 +2430,7 @@ void CheckSpeakerExport() {
 int main() {
     std::cout << "test_code_export\n";
     try {
+        CheckPReLUProperties();
         CheckPyTorch();
         CheckOtherFrameworks();
         CheckRefusals();

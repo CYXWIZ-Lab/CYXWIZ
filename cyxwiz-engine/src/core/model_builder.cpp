@@ -5,6 +5,7 @@
 #include "noise_removal.h"
 #include "frozen_layers.h"
 #include "dense_activation_configuration_policy.h"
+#include "prelu_configuration.h"
 #include "error_codes.h"
 #include "graph_executable_model.h"
 #include "normalization_regularization_configuration_policy.h"
@@ -1247,12 +1248,12 @@ bool BuildSequential(
             }
 
             case gui::NodeType::PReLU: {
-                const int slopes = static_cast<int>(ParseSizeParam(layer_cfg, "num_parameters", 1));
-                const float init = ParseFloatParam(layer_cfg, "init", 0.25f);
-                if (slopes < 1) {
+                const auto prelu = ReadPReLUConfiguration(layer_cfg.parameters);
+                if (!prelu.error.empty())
                     throw std::runtime_error("invalid layer configuration at index " + std::to_string(i) +
-                                             ": PReLU needs at least one slope");
-                }
+                                             ": " + prelu.error);
+                const int slopes = prelu.slopes;
+                const float init = prelu.initial;
                 if (slopes > 1 && current_input_size != 0 && static_cast<size_t>(slopes) != current_input_size &&
                     !(spatial_head && i < spatial_head->input_shapes.size())) {
                     throw std::runtime_error("invalid layer configuration at index " + std::to_string(i) +
