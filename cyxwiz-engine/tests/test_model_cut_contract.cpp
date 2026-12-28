@@ -207,6 +207,14 @@ void CheckExamples() {
             const auto config = Compile(example.nodes, example.links);
             ModelCutContract contract;
             if (!DescribeModelCuts(config, contract, error)) {
+                // Standalone Cox fits (including blends) run in the pipeline without a neural loss.
+                if (config.HasErrors() && error.find("Graph must have a loss function") != std::string::npos &&
+                    std::any_of(example.nodes.begin(), example.nodes.end(), [](const auto& node) {
+                        return node.type == T::CoxModel;
+                    })) {
+                    outcome["Cox pipeline"].push_back(name);
+                    continue;
+                }
                 outcome[config.rl ? "reinforcement learning" : config.HasErrors() ? "does not compile" : "refused"]
                     .push_back(name + ": " + error);
                 continue;
@@ -241,9 +249,10 @@ void CheckExamples() {
           "every example loads, and one that compiles has a contract");
     // Three need the length of a loaded clip, one the word vectors file.
     Check(outcome["not built"].size() <= 4, "at most 4 examples compile and cannot be built without their data");
+    Check(outcome["Cox pipeline"].size() == 2, "both Cox pipeline examples have no neural loss");
     // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed,
     // four audio graphs whose clips are not loaded.
-    Check(outcome["does not compile"].size() <= 17, "at most 17 examples do not compile without their data");
+    Check(outcome["does not compile"].size() <= 16, "at most 16 examples do not compile without their data");
     std::cout << files.size() << " examples, " << tally.tensors << " tensors compared, " << tally.unknown_shapes
               << " of unknown shape\n";
 }
