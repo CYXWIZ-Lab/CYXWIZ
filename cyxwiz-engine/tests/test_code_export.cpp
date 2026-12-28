@@ -268,17 +268,33 @@ void CheckCsvClassifier(bool dump, bool regression = false) {
             auto& params = g.nodes[3].parameters;
             std::string reason;
             params["statistics"] = "same";
-            params["std"] = "0";
-            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty() &&
-                      Contains(reason, "Normalize"), "invalid typed standard deviation blocks export");
+            params["std"] = "2.5e-1";
+            params["mean"] = "-1.5";
+            Check(!cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty(),
+                  "finite signed and scientific notation accepted");
+            for (const char* invalid : {"0", "-1", "inf", "nan", "1e50", "1e-60", "1e", "1x", " 2", "+2", "2 "}) {
+                params["std"] = invalid;
+                Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty() &&
+                          Contains(reason, "Normalize"), std::string("invalid typed standard deviation blocks export: ") + invalid);
+            }
             params["statistics"] = "training";
             params["per"] = "channel";
             Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyCyxWiz, reason, opts).empty() &&
                       Contains(reason, "Normalize"), "image statistics on a numeric table block export");
             return;
         }
-        g.nodes[2].parameters["grad_accum_steps"] = "3";
         std::string error;
+        auto& adam = g.nodes.back().parameters;
+        adam["weight_decay"] = "-0.00e+12";
+        Check(!cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty(),
+              "an exact zero with exponent keeps CSV training available");
+        for (const char* invalid : {"1e-999", "0x0", "0.1", "0.e", "0,0"}) {
+            adam["weight_decay"] = invalid;
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty() &&
+                      Contains(error, "Adam update"), std::string("invalid or nonzero weight decay blocks CSV training: ") + invalid);
+        }
+        adam.erase("weight_decay");
+        g.nodes[2].parameters["grad_accum_steps"] = "3";
         Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty() &&
                   Contains(error, "Adam update"), "unsupported accumulation cannot silently change the recipe");
         return;

@@ -5,13 +5,27 @@
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <charconv>
 #include <cmath>
+#include <locale>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace cyxwiz::csv_export {
+
+// Floating-point from_chars needs macOS 26 in Apple's libc++. Keep the CSV
+// settings locale-independent and reject partial numbers on every platform.
+template <typename T>
+inline bool ReadNumber(const std::string& text, T& value) {
+    if (text.empty() || text.front() == '+' || text.find_first_not_of("0123456789eE.+-") != std::string::npos)
+        return false;
+    std::istringstream stream(text);
+    stream.imbue(std::locale::classic());
+    if (!(stream >> std::noskipws >> value) || !stream.eof() || !std::isfinite(value)) return false;
+    // Some standard libraries round an underflow to zero without setting failbit.
+    return value != 0 || text.find_first_of("123456789") >= text.find_first_of("eE");
+}
 
 // Numeric CSV -> Split -> Loader -> optional Normalize -> dense classification or regression.
 // Keep graph topology and property selection here. The emitted script depends
@@ -86,8 +100,7 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     const auto zero = [&](const Node& node, const char* key) {
         const auto value = param(node, key, "0");
         double parsed = 0;
-        const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
-        return result.ec == std::errc{} && result.ptr == value.data() + value.size() && parsed == 0;
+        return ReadNumber(value, parsed) && parsed == 0;
     };
     if (label.empty()) return {{}, "CSV training requires a named label column."};
     if (regression && (param(*order[end - 3], "units", "64") != "1" || LossTargetsLog1p(loss.parameters)))
@@ -104,9 +117,7 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
             for (const auto* key : {"mean", "std"}) {
                 const auto value = param(*normalize, key, key[0] == 'm' ? "0" : "1");
                 float parsed = 0;
-                const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
-                if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || !std::isfinite(parsed) ||
-                    (key[0] == 's' && parsed <= 0))
+                if (!ReadNumber(value, parsed) || (key[0] == 's' && parsed <= 0))
                     return {{}, "Normalize requires a finite mean and a positive finite standard deviation."};
             }
         }
