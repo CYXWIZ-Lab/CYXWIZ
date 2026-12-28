@@ -1,6 +1,7 @@
 #include "replay_buffer.h"
 
 #include "../device_data_budget.h"
+#include "algorithms/arrayfire_host_materialization.h"
 #include "algorithms/device_random.h"
 
 #include <arrayfire.h>
@@ -20,7 +21,10 @@ struct ReplayBuffer::Table {
 
 namespace {
 
-size_t Width(size_t obs, size_t act) { return 2 * obs + act + 2; }
+size_t RowWidth(size_t obs, size_t act) { return 2 * obs + act + 2; }
+
+// Rows read or written at once: what they need besides the table stays small
+constexpr int64_t kRowsAtOnce = 65536;
 
 std::string Megabytes(uint64_t bytes) {
     char text[32];
@@ -47,12 +51,12 @@ ReplayBuffer::ReplayBuffer(int64_t capacity, size_t observation_size, size_t act
     // evaluation on the thread then fails or crashes
     // (scripts/arrayfire_probes/opencl_failed_eval_state)
     const uint64_t device_bytes = ActiveDeviceMemoryBytes();
-    const uint64_t row_bytes = Width(observation_size, action_size) * sizeof(float);
+    const uint64_t row_bytes = RowWidth(observation_size, action_size) * sizeof(float);
     if (device_bytes > 0 && static_cast<uint64_t>(capacity) > device_bytes / row_bytes)
         throw refuse("the device has " + Megabytes(device_bytes));
     try {
         table_->rows = af::constant(0.0f, static_cast<dim_t>(capacity),
-                                    static_cast<dim_t>(Width(observation_size, action_size)), f32);
+                                    static_cast<dim_t>(RowWidth(observation_size, action_size)), f32);
         table_->rows.eval();
         af::sync();
     } catch (const std::exception& e) {  // af::exception, or the host's bad_alloc on the CPU device
@@ -66,13 +70,13 @@ uint64_t ReplayBuffer::Bytes() const { return BytesFor(capacity_, observation_si
 
 uint64_t ReplayBuffer::BytesFor(int64_t capacity, size_t observation_size, size_t action_size) {
     if (capacity <= 0) return 0;
-    return static_cast<uint64_t>(capacity) * Width(observation_size, action_size) * sizeof(float);
+    return static_cast<uint64_t>(capacity) * RowWidth(observation_size, action_size) * sizeof(float);
 }
 
 void ReplayBuffer::Add(const float* observations, const float* actions, const float* rewards,
                        const float* next_observations, const uint8_t* terminated, size_t rows) {
     if (rows == 0) return;
-    const size_t obs = observation_size_, act = action_size_, width = Width(obs, act);
+    const size_t obs = observation_size_, act = action_size_, width = RowWidth(obs, act);
     // Only the last `capacity` of a batch larger than the buffer survive
     const size_t skip = rows > static_cast<size_t>(capacity_) ? rows - static_cast<size_t>(capacity_) : 0;
     const size_t count = rows - skip;
@@ -90,15 +94,54 @@ void ReplayBuffer::Add(const float* observations, const float* actions, const fl
     }
     const af::array device(static_cast<dim_t>(count), static_cast<dim_t>(width), block.data());
     // Up to the end of the table, then from its start
-    const size_t first = std::min(count, static_cast<size_t>(capacity_ - next_));
-    table_->rows(af::seq(static_cast<double>(next_), static_cast<double>(next_ + first) - 1.0), af::span) =
+    const size_t next = static_cast<size_t>(added_ % capacity_);
+    const size_t first = std::min(count, static_cast<size_t>(capacity_) - next);
+    table_->rows(af::seq(static_cast<double>(next), static_cast<double>(next + first) - 1.0), af::span) =
         device(af::seq(0.0, static_cast<double>(first) - 1.0), af::span);
     if (first < count)
         table_->rows(af::seq(0.0, static_cast<double>(count - first) - 1.0), af::span) =
             device(af::seq(static_cast<double>(first), static_cast<double>(count) - 1.0), af::span);
     table_->rows.eval();
-    next_ = static_cast<int64_t>((static_cast<size_t>(next_) + count) % static_cast<size_t>(capacity_));
+    added_ += static_cast<int64_t>(count);
     size_ = std::min<int64_t>(capacity_, size_ + static_cast<int64_t>(count));
+}
+
+size_t ReplayBuffer::Width() const { return RowWidth(observation_size_, action_size_); }
+
+std::vector<float> ReplayBuffer::Read(int64_t from, int64_t count) const {
+    if (from < added_ - size_ || count < 0 || from + count > added_)
+        throw std::out_of_range("The replay buffer no longer holds those steps.");
+    const size_t width = Width();
+    std::vector<float> out(static_cast<size_t>(count) * width);
+    for (int64_t done = 0; done < count;) {
+        const int64_t row = (from + done) % capacity_;
+        const int64_t part = std::min({count - done, capacity_ - row, kRowsAtOnce});
+        // [width, part] column-major: a transition after the other
+        const af::array rows =
+            table_->rows(af::seq(static_cast<double>(row), static_cast<double>(row + part) - 1.0), af::span).T();
+        MaterializeArrayFireToHost(rows, out.data() + static_cast<size_t>(done) * width,
+                                   ArrayFireHostSyncCategory::CheckpointOutput, "ReplayBuffer::Read",
+                                   "arrayfire_column_major");
+        done += part;
+    }
+    return out;
+}
+
+void ReplayBuffer::Write(int64_t from, const float* rows, int64_t count) {
+    if (from < 0 || count < 0 || size_ + count > capacity_ || (size_ > 0 && from != added_))
+        throw std::invalid_argument("The saved steps do not fit the replay buffer.");
+    const size_t width = Width();
+    for (int64_t done = 0; done < count;) {
+        const int64_t row = (from + done) % capacity_;
+        const int64_t part = std::min({count - done, capacity_ - row, kRowsAtOnce});
+        const af::array block(static_cast<dim_t>(width), static_cast<dim_t>(part),
+                              rows + static_cast<size_t>(done) * width);
+        table_->rows(af::seq(static_cast<double>(row), static_cast<double>(row + part) - 1.0), af::span) = block.T();
+        table_->rows.eval();
+        done += part;
+    }
+    size_ += count;
+    added_ = from + count;
 }
 
 ReplayBuffer::Batch ReplayBuffer::Sample(size_t batch, uint64_t seed) const {

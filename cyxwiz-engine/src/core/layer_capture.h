@@ -42,7 +42,7 @@ struct LayerCaptureOptions {
     // What the model input's channels are (image models; empty otherwise):
     // the debugger draws an input that is neither grey nor RGB as a sheet.
     ImageChannelLayout input_channels{};
-    layer_capture::Selection selection;
+    layer_capture::Selection selection{};
     size_t samples = 1;
 };
 

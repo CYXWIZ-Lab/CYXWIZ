@@ -156,7 +156,7 @@ void RememberFileDigest(const std::string& stamp, const std::filesystem::path& s
 bool Sha256File(const std::filesystem::path& path, std::string& digest, std::string& error) {
     std::ifstream input(path, std::ios::binary);
     if (!input.is_open()) {
-        error = "file is unreadable: " + path.string();
+        error = "file is unreadable: " + PathText(path);
         return false;
     }
     Sha256Hasher hasher;
@@ -169,7 +169,7 @@ bool Sha256File(const std::filesystem::path& path, std::string& digest, std::str
         }
     }
     if (!input.eof()) {
-        error = "could not read file for SHA-256: " + path.string();
+        error = "could not read file for SHA-256: " + PathText(path);
         return false;
     }
     return hasher.Finish(digest, error);

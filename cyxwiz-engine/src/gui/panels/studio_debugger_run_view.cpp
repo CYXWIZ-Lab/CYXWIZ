@@ -372,7 +372,9 @@ void StudioDebuggerPanel::RenderTrainingSubset(bool recorded) {
                 if (i > 1) SameLineIfFits(ui::ButtonWidth(label.c_str(), ui::ButtonSize::Small));
                 if (ui::GhostButton(label.c_str(), true, nullptr, view.selection == RunView::Selection::Batch && smoke_batch_ == i))
                     showBatch(i);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect %d Train samples, shapes, loss, gradients and timing", batches[i-1]);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Inspect %llu Train samples, shapes, loss, gradients and timing",
+                                      static_cast<unsigned long long>(batches[i - 1]));
             }
             SameLineIfFits(136);
             if (ui::LinkButton("Open in Data")) SelectSection(StudioDebuggerSection::Data);

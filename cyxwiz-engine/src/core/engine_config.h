@@ -4,6 +4,7 @@
 #include "user_folders.h"  // ExecutableDirectory()
 #include "appearance_options.h"
 #include "studio_canvas_detail.h"
+#include "rl/run_keeping.h"
 
 #include <string>
 #include <mutex>
@@ -193,6 +194,14 @@ struct TrainingDefaultsConfig {
     static constexpr double kMaxAudioLengthSeconds = 600.0;
     std::string audio_clip_mode = "head";
     double audio_length_seconds = 5.0;
+    // What a new PPO, SAC, TD3 or DQN node's Checkpoints settings start as
+    // (rl/run_keeping.h has their limits): minutes between two checkpoints,
+    // how many stay, and whether the run's best policy and its last one are
+    // compared at its end, on how many starts.
+    int rl_save_every_minutes = rl_keeping::kDefaultSaveEveryMinutes;
+    int rl_keep_resume_checkpoints = rl_keeping::kDefaultKeep;
+    bool rl_compare_best_last = rl_keeping::kDefaultCompare;
+    int rl_compare_starts = rl_keeping::kDefaultCompareStarts;
     bool operator==(const TrainingDefaultsConfig&) const = default;
 };
 

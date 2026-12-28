@@ -136,17 +136,7 @@ double TrainingSeconds(std::span<const Update> updates) {
     return seconds;
 }
 
-std::string Duration(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0) return kDash;
-    if (seconds < 59.95) {
-        std::string s = Fixed(seconds, 1);
-        if (s.size() > 2 && s.compare(s.size() - 2, 2, ".0") == 0) s.resize(s.size() - 2);
-        return s + " s";
-    }
-    const long long total = std::llround(seconds);
-    if (total < 3600) return std::to_string(total / 60) + " m " + std::to_string(total % 60) + " s";
-    return std::to_string(total / 3600) + " h " + std::to_string((total % 3600) / 60) + " m";
-}
+std::string Duration(double seconds) { return rl_playback::Duration(seconds); }
 
 Header BuildHeader(const RunFacts& f) {
     Header h;
@@ -400,6 +390,11 @@ std::vector<Card> BuildCards(const RunFacts& f) {
     if (last) {
         const double seconds = TrainingSeconds(f.updates);
         time.value = Duration(seconds);
+        if (f.resumed) {  // the updates before the checkpoint it went on from count too
+            time.change = "both parts together";
+            time.change_tone = Tone::Faint;
+            time.tooltip += " This run was resumed: the time before its checkpoint and the time since, together.";
+        }
         const double average = seconds > 0 ? last->steps / seconds : 0.0;
         if (ended) {
             time.line2 = Thousands(average) + " steps/s on average";
@@ -595,6 +590,15 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::sp
         out += '\n';
     }
     return out;
+}
+
+std::string StopHelp(bool off_policy, bool keeps_checkpoints) {
+    std::string text = off_policy ? "Stops after the step in progress" : "Stops after the update in progress";
+    text += keeps_checkpoints ? " and saves a resume checkpoint. The policy so far stays to play or save, and Train > "
+                                "Resume a run... goes on with the run."
+                              : "; the policy so far stays to play or save. The run writes no resume checkpoints "
+                                "(Keep resume checkpoints is 0 on its learner node), so it cannot go on later.";
+    return text;
 }
 
 }  // namespace cyxwiz::rl_dashboard

@@ -100,7 +100,8 @@ TaskCheckResult RunTaskCheck(const TaskCheckSpec& spec, std::stop_token stop = {
 
 // The same action for every copy, [copies x action_size]: `which` 0 is the
 // middle, 1 the low and 2 the high bound of each action, with finite values in
-// place of the bounds an action does not have; for discrete actions, the choice.
+// place of the bounds an action does not have; for a choice, that one. An action
+// with fewer to try starts again.
 std::vector<float> TaskCheckActions(const plugin::PluginEnvironmentInfo& info, int copies, int which);
 
 // An action's bounds as finite numbers. The largest float is how some

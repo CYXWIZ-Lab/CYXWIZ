@@ -1,5 +1,7 @@
 #include "checkpoint_manifest.h"
 
+#include "path_text.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -143,6 +145,9 @@ std::string ToString(CheckpointPayloadKind kind) {
         case CheckpointPayloadKind::DatasetManifest: return "dataset_manifest";
         case CheckpointPayloadKind::PreparationManifest: return "preparation_manifest";
         case CheckpointPayloadKind::Tokenizer: return "tokenizer";
+        case CheckpointPayloadKind::RLRunState: return "rl_run_state";
+        case CheckpointPayloadKind::ReplayBuffer: return "replay_buffer";
+        case CheckpointPayloadKind::EnvironmentState: return "environment_state";
     }
     return "unknown";
 }
@@ -158,6 +163,9 @@ std::optional<CheckpointPayloadKind> CheckpointPayloadKindFromString(
     if (value == "dataset_manifest") return CheckpointPayloadKind::DatasetManifest;
     if (value == "preparation_manifest") return CheckpointPayloadKind::PreparationManifest;
     if (value == "tokenizer") return CheckpointPayloadKind::Tokenizer;
+    if (value == "rl_run_state") return CheckpointPayloadKind::RLRunState;
+    if (value == "replay_buffer") return CheckpointPayloadKind::ReplayBuffer;
+    if (value == "environment_state") return CheckpointPayloadKind::EnvironmentState;
     return std::nullopt;
 }
 
@@ -281,8 +289,7 @@ bool SaveCheckpointManifestV2Atomic(
 
     const fs::path manifest_path = checkpoint_directory / "manifest.json";
     if (fs::exists(manifest_path)) {
-        error = "checkpoint v2 manifest already exists and is immutable: " +
-                manifest_path.string();
+        error = "checkpoint v2 manifest already exists and is immutable: " + PathText(manifest_path);
         return false;
     }
 
@@ -328,8 +335,7 @@ std::optional<CheckpointManifestV2> LoadCheckpointManifestV2(
     try {
         std::ifstream input(manifest_path, std::ios::binary);
         if (!input.is_open()) {
-            error = "checkpoint v2 manifest is unreadable: " +
-                    manifest_path.string();
+            error = "checkpoint v2 manifest is unreadable: " + PathText(manifest_path);
             return std::nullopt;
         }
         json value;

@@ -48,7 +48,9 @@ constexpr const char* kTokenizerPaths[] = {"tokenizer/config.json", "tokenizer/v
 // How the run's random draws follow from its seeds (training_executor.cpp).
 constexpr const char* kRandomScheme = "splitmix64(seed,epoch[,batch]) -> philox4x32_10";
 
-std::string UtcNow() {
+}  // namespace
+
+std::string CheckpointUtcNow() {
     const std::time_t now = std::time(nullptr);
     std::tm utc{};
 #ifdef _WIN32
@@ -61,9 +63,7 @@ std::string UtcNow() {
     return out.str();
 }
 
-// The ArrayFire build the weights were computed with: a resume is bitwise
-// only on the same one.
-std::string BackendVersion() {
+std::string CheckpointBackendVersion() {
 #ifdef CYXWIZ_HAS_ARRAYFIRE
     int major = 0, minor = 0, patch = 0;
     if (af_get_version(&major, &minor, &patch) == AF_SUCCESS)
@@ -71,6 +71,8 @@ std::string BackendVersion() {
 #endif
     return "none";
 }
+
+namespace {
 
 bool IsCheckpointFolder(const fs::path& path) {
     std::error_code ec;
@@ -1003,9 +1005,9 @@ bool SaveTrainingCheckpoint(const fs::path& directory, CheckpointKind kind, IExe
     manifest.kind = CheckpointKindName(kind);
     manifest.checkpoint_id = identity.run_id + "-" + directory.filename().string();
     manifest.run_id = identity.run_id;
-    manifest.created_at = UtcNow();
+    manifest.created_at = CheckpointUtcNow();
     manifest.engine_version = GetVersionString();
-    manifest.backend_version = BackendVersion();
+    manifest.backend_version = CheckpointBackendVersion();
     const auto recorded = [](const std::string& value) { return value.empty() ? std::string("unrecorded") : value; };
     manifest.graph_fingerprint = recorded(identity.graph_fingerprint);
     manifest.dataset_fingerprint = recorded(identity.dataset_fingerprint);
@@ -1289,7 +1291,7 @@ bool CheckpointView::MatchesReplayEnvironment(const CheckpointView& target, std:
     const auto b = LoadCheckpointManifestV2(target.Path(), reason);
     if (!a || !b) return false;
     if (a->engine_version != GetVersionString() || b->engine_version != a->engine_version ||
-        a->backend_version != BackendVersion() || b->backend_version != a->backend_version ||
+        a->backend_version != CheckpointBackendVersion() || b->backend_version != a->backend_version ||
         Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion ||
         target.Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion) {
         reason = "The engine, backend or runtime version differs.";
@@ -1715,13 +1717,16 @@ void PruneRunCheckpoints(const fs::path& run_folder, int keep_resume) {
 }
 
 bool SetCheckpointAside(const fs::path& checkpoint, fs::path& aside, std::string& error) {
-    const std::string name = checkpoint.filename().string();
+    // The name stays a path, and the message takes UTF-8: a name's text in the code page may not exist
+    const auto named = [&checkpoint](const std::string& before) {
+        return checkpoint.parent_path() / (fs::path(before) += checkpoint.filename());
+    };
     std::error_code ec;
-    aside = checkpoint.parent_path() / ("older-" + name);
-    for (int n = 2; fs::exists(aside, ec); ++n) aside = checkpoint.parent_path() / ("older-" + std::to_string(n) + "-" + name);
+    aside = named("older-");
+    for (int n = 2; fs::exists(aside, ec); ++n) aside = named("older-" + std::to_string(n) + "-");
     fs::rename(checkpoint, aside, ec);
     if (ec) {
-        error = "cannot set " + checkpoint.string() + " aside as " + aside.filename().string() + ": " + ec.message();
+        error = "cannot set " + PathText(checkpoint) + " aside as " + PathText(aside.filename()) + ": " + ec.message();
         return false;
     }
     return true;

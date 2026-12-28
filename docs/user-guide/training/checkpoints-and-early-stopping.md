@@ -146,7 +146,10 @@ whole epoch.
    a row for each): **Run**, **Continues at** ("start of epoch 4", or
    "epoch 3, after batch 412" for a run stopped with a checkpoint),
    **Saved (UTC)** and **Exact**. The menu item and **Resume** are greyed
-   out, with the reason on hover, while a training or a PPO run is running.
+   out, with the reason on hover, while a training or a reinforcement
+   learning run is running. For a reinforcement learning graph the window
+   lists that graph's runs instead: see
+   [Checkpoints](../../usage/rl_training.md#checkpoints-go-on-with-a-run-and-keep-its-best-policy).
 3. Select a row, then select **Resume**. The run continues in its own folder
    up to the Data Loader's **Epochs**, and the Training Dashboard's curves
    go on from the epoch it stopped in. The Dashboard's header says the run

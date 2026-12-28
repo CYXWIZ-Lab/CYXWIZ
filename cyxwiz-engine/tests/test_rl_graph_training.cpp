@@ -103,7 +103,7 @@ std::vector<double> Play(cyxwiz::rl::TrainedPolicy& policy, int episodes) {
     std::vector<double> returns;
     if (!batch) return returns;
     const auto& info = batch->Info();
-    std::vector<float> obs(info.observation_size), final_obs(info.observation_size);
+    std::vector<float> obs(info.ObservationSize()), final_obs(info.ObservationSize());
     float reward = 0.0f;
     uint8_t terminated = 0, truncated = 0;
     const cyxwiz::plugin::PluginEnvironmentStepBuffers out{obs.data(), &reward, &terminated, &truncated,
@@ -653,7 +653,7 @@ void CheckContinuous(const std::filesystem::path& plugin) {
             const auto& info = trained->config.environment;
             const auto actions = cyxwiz::rl::PolicyActions(*trained, SampleObservations(16, 4), 16, false, 3);
             bool bounded = actions.size() == 16;
-            for (const float a : actions) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+            for (const float a : actions) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
             Check(bounded, "sampled actions stay within the bounds");
             CheckSaveAndLoad(*trained, "cyxwiz_rl_pendulum_policy_test.cyxmodel");
             CheckStressRun(trained);
@@ -753,8 +753,8 @@ void CheckSac(const rl_graph_test::Graph& ppo_graph) {
     const auto sampled = cyxwiz::rl::PolicyActions(*trained, obs, 16, false, 3);
     const auto best = cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 0);
     bool bounded = sampled.size() == 16 && best.size() == 16;
-    for (const float a : sampled) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
-    for (const float a : best) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+    for (const float a : sampled) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
+    for (const float a : best) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
     Check(bounded, "SAC's actions are scaled into the bounds");
     Check(best == cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 99) && sampled != best,
           "its best actions are deterministic, its sampled ones are not");
@@ -863,8 +863,8 @@ void CheckTd3(const rl_graph_test::Graph& ppo_graph) {
     const auto sampled = cyxwiz::rl::PolicyActions(*trained, obs, 16, false, 3);
     const auto best = cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 0);
     bool bounded = sampled.size() == 16 && best.size() == 16;
-    for (const float a : sampled) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
-    for (const float a : best) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+    for (const float a : sampled) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
+    for (const float a : best) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
     Check(bounded, "TD3's actions are scaled into the bounds");
     Check(best == cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 99) && sampled != best,
           "its own actions are deterministic, with its exploration noise they are not");

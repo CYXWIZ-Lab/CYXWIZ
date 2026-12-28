@@ -4,6 +4,7 @@
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
+#include "../../core/path_text.h"
 #include "../../core/user_folders.h"
 
 #include <imgui.h>
@@ -33,19 +34,21 @@ std::filesystem::path GraphRunsFolder(const std::vector<gui::MLNode>& nodes, con
 }
 
 void ResumeRunDialog::Open(const std::filesystem::path& folder, const ResumeRunRequest& now) {
-    folder_ = folder;
-    now_ = now;
-    list_ = BuildResumeRunList(folder, now);
+    Open(BuildResumeRunList(folder, now));
+}
+
+void ResumeRunDialog::Open(ResumeRunList list) {
+    list_ = std::move(list);
     selected_.clear();
     for (const auto& row : list_.rows) {
         if (row.can_resume) {
-            selected_ = row.path.string();
+            selected_ = PathText(row.path);
             break;
         }
     }
-    if (selected_.empty() && !list_.rows.empty()) selected_ = list_.rows.front().path.string();
+    if (selected_.empty() && !list_.rows.empty()) selected_ = PathText(list_.rows.front().path);
     open_request_ = true;
-    spdlog::info("Resume a run: {} resume checkpoint(s) in {}", list_.rows.size(), folder.string());
+    spdlog::info("Resume a run: {} listed in {}", list_.rows.size(), PathText(list_.folder));
 }
 
 void ResumeRunDialog::Render() {
@@ -84,14 +87,14 @@ void ResumeRunDialog::Render() {
         ImGui::TableSetupColumn("Exact", ImGuiTableColumnFlags_WidthStretch, 0.9f);
         ImGui::TableHeadersRow();
         for (const auto& row : list_.rows) {
-            ImGui::PushID(row.path.string().c_str());
+            const std::string key = PathText(row.path);
+            ImGui::PushID(key.c_str());
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            const bool selected = selected_ == row.path.string();
+            const bool selected = selected_ == key;
             const ImVec4 text = row.can_resume ? t.text : t.text_dim;
             ImGui::PushStyleColor(ImGuiCol_Text, text);
-            if (ImGui::Selectable(row.run.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns))
-                selected_ = row.path.string();
+            if (ImGui::Selectable(row.run.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns)) selected_ = key;
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
                 ResumeRunBlockedReason(list_, &row, busy).empty() && on_resume_) {
@@ -103,7 +106,8 @@ void ResumeRunDialog::Render() {
             ImGui::TableNextColumn();
             ImGui::TextColored(text, "%s", row.saved.c_str());
             ImGui::TableNextColumn();
-            const ImVec4 tone = !row.can_resume ? t.error : row.exact ? t.success : t.warning;
+            // A caution: it cannot go on now, and a setting of the graph (or a run to stop) is all that is in the way
+            const ImVec4 tone = row.caution ? t.warning : !row.can_resume ? t.error : row.exact ? t.success : t.warning;
             ImGui::TextColored(tone, ICON_FA_CIRCLE " ");
             ImGui::SameLine(0.0f, 0.0f);
             ImGui::TextColored(text, "%s", row.status.c_str());
@@ -114,21 +118,40 @@ void ResumeRunDialog::Render() {
         ImGui::EndTable();
     }
 
+    std::filesystem::path open_graph;  // the run's graph, asked for: opened once this window has closed
     if (chosen) {
         ImGui::Spacing();
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(chosen->can_resume ? t.text : t.error, "%s", chosen->line.c_str());
+        ImGui::TextColored(chosen->can_resume || chosen->caution ? t.text : t.error, "%s", chosen->line.c_str());
         ImGui::PopTextWrapPos();
         if (ui::LinkButton(details_open_ ? "Hide details##resume" : "Details##resume")) details_open_ = !details_open_;
-        if (details_open_ && ImGui::BeginTable("##resume_details", 4, ImGuiTableFlags_SizingStretchProp)) {
-            for (size_t i = 0; i < chosen->details.size(); ++i) {
-                if (i % 2 == 0) ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextColored(t.text_dim, "%s", chosen->details[i].first.c_str());
-                ImGui::TableNextColumn();
-                ImGui::TextWrapped("%s", chosen->details[i].second.c_str());
+        // The run's own graph, where the graph on the canvas is what stands in the way
+        if (!chosen->can_resume && !chosen->caution && !chosen->graph_file.empty() && on_open_graph_) {
+            ImGui::SameLine(0.0f, t.space_lg);
+            if (ui::LinkButton((std::string(kOpenRunGraph) + "##resume").c_str())) {
+                open_graph = chosen->graph_file;
+                ImGui::CloseCurrentPopup();
             }
-            ImGui::EndTable();
+            ui::Tooltip(kOpenRunGraphHelp);
+        }
+        if (details_open_ && !chosen->details.empty()) {
+            // As tall as its lines, up to the six the list leaves room for (`footer`), with a scroll bar of
+            // its own beyond: a run with long details never pushes Cancel and Resume out of the window
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                                ImVec2(FLT_MAX, ImGui::GetTextLineHeightWithSpacing() * 6.0f));
+            if (ImGui::BeginChild("##resume_details_area", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY)) {
+                if (ImGui::BeginTable("##resume_details", 4, ImGuiTableFlags_SizingStretchProp)) {
+                    for (size_t i = 0; i < chosen->details.size(); ++i) {
+                        if (i % 2 == 0) ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        ImGui::TextColored(t.text_dim, "%s", chosen->details[i].first.c_str());
+                        ImGui::TableNextColumn();
+                        ImGui::TextWrapped("%s", chosen->details[i].second.c_str());
+                    }
+                    ImGui::EndTable();
+                }
+            }
+            ImGui::EndChild();
         }
     }
 
@@ -146,6 +169,7 @@ void ResumeRunDialog::Render() {
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
+    if (!open_graph.empty()) on_open_graph_(open_graph);
 }
 
 }  // namespace cyxwiz

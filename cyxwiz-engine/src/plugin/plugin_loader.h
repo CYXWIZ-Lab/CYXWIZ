@@ -112,6 +112,11 @@ private:
     // False with the reason when it is missing or differs.
     static bool CheckBuildFingerprint(void* handle, std::string& error_out);
 
+    // The plugin's object, from its loaded library: checks its build first,
+    // unless it is only environments (environment_only_plugin.h), which share
+    // no C++ with the Engine. False with the reason.
+    static bool CreateInstance(LoadedPlugin& loaded, std::string& error_out);
+
     // Validate API version compatibility
     static bool ValidateApiVersion(
         const PluginVersion& plugin_api,

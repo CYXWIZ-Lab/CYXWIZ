@@ -248,6 +248,11 @@ bool Td3Learner::ExportOptimizers(std::map<std::string, OptimizerState>& out, st
     return true;
 }
 
+bool Td3Learner::ImportOptimizers(const std::map<std::string, OptimizerState>& states, std::string& error) {
+    return ImportOptimizerStates(
+        {{"actor", actor_optimizer_.get()}, {"q1", q1_optimizer_.get()}, {"q2", q2_optimizer_.get()}}, states, error);
+}
+
 // ---------------------------------------------------------------- Td3Trainer
 
 Td3Trainer::Td3Trainer(TrainingEnvironment environment, Td3Networks networks, Td3Config config)
@@ -272,8 +277,8 @@ bool Td3Trainer::CheckSetup(std::string& error) const {
 
 std::unique_ptr<Td3Learner> Td3Trainer::MakeLearner(Td3Networks networks) {
     const auto& info = loop_.Environment().info;
-    return std::make_unique<Td3Learner>(std::move(networks), static_cast<size_t>(info.observation_size),
-                                        static_cast<size_t>(info.action_size), config_, loop_.Environment().count);
+    return std::make_unique<Td3Learner>(std::move(networks), static_cast<size_t>(info.ObservationSize()),
+                                        static_cast<size_t>(info.ActionSize()), config_, loop_.Environment().count);
 }
 
 }  // namespace cyxwiz::rl

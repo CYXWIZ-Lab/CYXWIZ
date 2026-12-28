@@ -156,7 +156,8 @@ bool RobotFlipped(const mjModel* m, const mjData* d, const MjRobotSize& robot);
 
 // A sudden velocity change `dv` (world, m/s) of the robot's root: a free
 // joint takes all of it, a slide joint the part along its axis; hinge joints
-// of the root are left.
+// of the root are left. It reads the state alone: where the joints lie is
+// computed from it here, not taken as the last step left it.
 void KickRobot(const mjModel* m, mjData* d, const MjRobotSize& robot, const std::array<double, 3>& dv);
 // The robot's mass (its root's subtree), for a kick spread over time as a force
 double RobotMass(const mjModel* m, const MjRobotSize& robot);
@@ -164,7 +165,8 @@ double RobotMass(const mjModel* m, const MjRobotSize& robot);
 // Puts object slot `slot` where `how` says, turned and spinning as it says,
 // and sends it at its speed to where the robot will be when it arrives (the
 // robot's velocity times the flight time, gravity allowed for). False: no
-// such slot.
+// such slot. It reads the state alone, as KickRobot does: the robot's
+// centre of mass is computed from it here.
 bool ThrowObject(const mjModel* m, mjData* d, const MjRobotSize& robot, int slot, const MjThrow& how);
 
 // The slot a throw of `object` uses in `scene`: a slot holding the same

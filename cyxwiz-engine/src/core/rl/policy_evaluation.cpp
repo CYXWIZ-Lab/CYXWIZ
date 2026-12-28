@@ -61,7 +61,7 @@ public:
     }
 
     std::vector<float> Actions() {
-        const auto size = static_cast<size_t>(info_.action_size);
+        const auto size = static_cast<size_t>(info_.ActionSize());
         std::vector<float> actions(draws_.size() * size, 0.0f);
         for (size_t copy = 0; copy < draws_.size(); ++copy)
             for (size_t k = 0; k < size; ++k) actions[copy * size + k] = Action(copy, k);
@@ -70,12 +70,12 @@ public:
 
 private:
     float Action(size_t copy, size_t k) {
-        if (info_.discrete_actions)
-            return static_cast<float>(std::min(info_.action_count - 1,
-                                               static_cast<int>(UniformFromBits(draws_[copy].Next()) * info_.action_count)));
-        const float low = info_.action_low[k], high = info_.action_high[k];
-        if (kind_ == EvaluationPlayer::Kind::NoAction) return std::min(std::max(0.0f, low), high);
-        const ActionRange range = FiniteActionRange(low, high);
+        const auto& action = info_.actions[k];
+        if (action.choices > 0)
+            return static_cast<float>(
+                std::min(action.choices - 1, static_cast<int>(UniformFromBits(draws_[copy].Next()) * action.choices)));
+        if (kind_ == EvaluationPlayer::Kind::NoAction) return std::min(std::max(0.0f, action.low), action.high);
+        const ActionRange range = FiniteActionRange(action.low, action.high);
         return static_cast<float>(range.low + (range.high - range.low) * UniformFromBits(draws_[copy].Next()));
     }
 
@@ -86,7 +86,8 @@ private:
 
 // One player on one condition. False with the reason; a stop leaves false without one.
 bool Play(const EvaluationSpec& spec, const EvaluationPlayer& player, const EvaluationCondition& condition,
-          const std::stop_token& stop, EvaluatedCondition& result, std::string& error) {
+          const std::stop_token& stop, const std::function<void(int episodes)>& told_ended, EvaluatedCondition& result,
+          std::string& error) {
     TrainedPolicy* policy = player.policy.get();
     const int n = spec.episodes;
     auto batch = plugin::PluginEnvironmentRegistry::Instance().Create(
@@ -101,7 +102,7 @@ bool Play(const EvaluationSpec& spec, const EvaluationPlayer& player, const Eval
     const auto obs_size = static_cast<size_t>(batch->ObservationSize());
     const auto act_size = static_cast<size_t>(batch->ActionSize());
     if (policy && (obs_size != policy->config.observation_size ||
-                   act_size != static_cast<size_t>(policy->config.environment.action_size))) {
+                   act_size != static_cast<size_t>(policy->config.environment.ActionSize()))) {
         error = player.name + " was trained on " + std::to_string(policy->config.observation_size) +
                 " observed values; the environment now gives " + std::to_string(obs_size) +
                 ": its plugin or settings changed since.";
@@ -132,6 +133,7 @@ bool Play(const EvaluationSpec& spec, const EvaluationPlayer& player, const Eval
         std::vector<float> actions = policy ? PolicyActions(*policy, obs, copies, true, 0) : baseline->Actions();
         actions.resize(copies * act_size);
         if (!batch->Step(actions.data(), out, error)) return false;
+        const size_t left_before = left;
         for (size_t i = 0; i < copies; ++i) {
             if (ended[i]) continue;
             auto& episode = result.episodes[i];
@@ -148,6 +150,7 @@ bool Play(const EvaluationSpec& spec, const EvaluationPlayer& player, const Eval
             if (episode.terminated && out.ended_by && ended_by[i] >= 0 && ended_by[i] < static_cast<int32_t>(info.endings.size()))
                 episode.ending = ended_by[i];
         }
+        if (told_ended && left != left_before) told_ended(static_cast<int>(copies - left));
     }
     result.stats = batch->Stats();
     return true;
@@ -179,7 +182,8 @@ std::string EvaluationProblem(const EvaluationSpec& spec) {
                 return player.name + " plays " + player.policy->config.environment_key + ", not " + spec.environment_key + ".";
         } else if (player.policy) {
             return player.name + " is a baseline and takes no policy.";
-        } else if (player.kind == EvaluationPlayer::Kind::NoAction && env.info.discrete_actions) {
+        } else if (player.kind == EvaluationPlayer::Kind::NoAction &&
+                   std::any_of(env.info.actions.begin(), env.info.actions.end(), [](const auto& a) { return a.choices > 0; })) {
             return env.info.name + " always takes one of its actions, so there is no baseline without one. Use random actions.";
         }
     }
@@ -237,7 +241,8 @@ EvaluationUse SuggestedUse(const std::string& environment_key, const Settings& t
 
 EvaluationOutcome RunPolicyEvaluation(
     const EvaluationSpec& spec, std::stop_token stop,
-    const std::function<void(size_t player, size_t condition, const EvaluatedCondition& result)>& done) {
+    const std::function<void(size_t player, size_t condition, const EvaluatedCondition& result)>& done,
+    const std::function<void(size_t player, size_t condition, int episodes)>& ended) {
     using State = EvaluationOutcome::State;
     EvaluationOutcome outcome;
     const auto fail = [&outcome](std::string why) {
@@ -275,7 +280,9 @@ EvaluationOutcome RunPolicyEvaluation(
             for (size_t c = 0; c < spec.conditions.size(); ++c) {
                 EvaluatedCondition result;
                 std::string error;
-                if (stop.stop_requested() || !Play(spec, player, spec.conditions[c], stop, result, error)) {
+                std::function<void(int)> told_ended;
+                if (ended) told_ended = [&ended, p, c](int episodes) { ended(p, c, episodes); };
+                if (stop.stop_requested() || !Play(spec, player, spec.conditions[c], stop, told_ended, result, error)) {
                     if (error.empty() && stop.stop_requested()) outcome.state = State::Stopped;
                     else fail(error.empty() ? player.name + ": the environment failed without a reason." : std::move(error));
                     return outcome;

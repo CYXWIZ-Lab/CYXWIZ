@@ -32,7 +32,7 @@ struct RowLoss {
     bool mean = false;
     float denominator = 1.f, reduced = 0.f, smoothing = 0.f;
     std::vector<float> terms, mass, valid;
-    std::vector<float> class_weights;
+    std::vector<float> class_weights{};
     size_t class_weight_count = 0;
     std::string kind = "Cross-entropy";
     float parameter = 0;

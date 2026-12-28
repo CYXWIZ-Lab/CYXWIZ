@@ -512,7 +512,7 @@ def header_summary(text):
     lines = []
     for line in text.splitlines():
         s = line.strip()
-        if s.startswith("#pragma") or s.startswith("// SPDX") or "Part of the CyxWiz plugin SDK" in s:
+        if s.startswith("#pragma") or s.startswith(("// SPDX", "/* SPDX")) or "Part of the CyxWiz plugin SDK" in s:
             continue
         if s.startswith("//"):
             lines.append(s.lstrip("/").strip())
@@ -529,7 +529,7 @@ def header_summary(text):
 
 def declared_types(text):
     code = strip_comments(text)
-    names = re.findall(r"^\s*(?:class|struct)\s+(?:CYXWIZ_\w+\s+)?(\w+)\s*(?:final\s*)?[:{]", code, flags=re.M)
+    names = re.findall(r"^\s*(?:typedef\s+)?(?:class|struct)\s+(?:CYXWIZ_\w+\s+)?(\w+)\s*(?:final\s*)?[:{]", code, flags=re.M)
     names += re.findall(r"^\s*enum\s+class\s+(\w+)", code, flags=re.M)
     seen = []
     for n in names:
@@ -542,7 +542,7 @@ def sdk_contents(api_version):
     out = [NOTICE,
            "Every header the plugin SDK installs under `<sdk>/include`, with the summary at the top of the "
            "header and the types it declares. Plugin API {}. The SDK also installs `cyxwiz-backend`'s import "
-           "library, the CMake package `CyxWizSDK`, the template plugin, the data plugin example (source and built) and the Python example nodes; see "
+           "library, the CMake package `CyxWizSDK`, the template plugin, the data and environment plugin examples (source and built) and the Python example nodes; see "
            "[Your first C++ plugin](get-started/first-cpp-plugin.md). It also installs the Engine's own Dear ImGui "
            "(`include/imgui`, the static library in `lib`) as the CMake target `CyxWiz::PluginImGui`, for "
            "plugins with panels ([Plugin API reference](plugin-api-reference.md), `IPanelProvider`). "

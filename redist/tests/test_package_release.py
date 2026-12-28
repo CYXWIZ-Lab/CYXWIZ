@@ -24,8 +24,12 @@ SPEC.loader.exec_module(package_release)
 # setUp stands in a fake for it; the tests of the real one call this.
 REAL_INSTALL_PLUGIN_SDK = package_release.install_plugin_sdk
 # The built data plugin example the SDK carries (TOFIX181).
-EXAMPLE_LIBRARY = "examples/plugins/data-formats/built/bin/" + {
-    "win32": "data_formats.dll", "darwin": "libdata_formats.dylib"}.get(sys.platform, "libdata_formats.so")
+EXAMPLE_FILES = [
+    f"examples/plugins/{folder}/{file}"
+    for folder, source, name in (("data-formats", "data_formats_plugin.cpp", "data_formats"),
+                                 ("motor-environment", "motor_environment.cpp", "motor_environment"))
+    for file in (source, "built/plugin.json", "built/bin/" + {"win32": f"{name}.dll", "darwin": f"lib{name}.dylib"}.get(
+        sys.platform, f"lib{name}.so"))]
 
 # A plugin manifest Python packaged and signed, with a name that is not ASCII:
 # the bootstrapper's verifier test accepts it (the cross-language round trip).
@@ -125,10 +129,8 @@ class PackageReleaseTests(unittest.TestCase):
         # The plugin SDK comes from `cmake --install --component plugin_sdk`
         # of a real build; here a minimal SDK stands in for it.
         def fake_sdk(_paths, destination: Path) -> None:
-            for relative in ("LICENSE", "NOTICE", "include/plugin/plugin_types.h",
-                             "lib/cmake/CyxWizSDK/CyxWizSDKConfig.cmake", "template/plugin.json",
-                             "examples/plugins/data-formats/data_formats_plugin.cpp",
-                             "examples/plugins/data-formats/built/plugin.json", EXAMPLE_LIBRARY):
+            for relative in ("LICENSE", "NOTICE", "include/plugin/plugin_types.h", "include/plugin/environment_api.h",
+                             "lib/cmake/CyxWizSDK/CyxWizSDKConfig.cmake", "template/plugin.json", *EXAMPLE_FILES):
                 (destination / relative).parent.mkdir(parents=True, exist_ok=True)
                 (destination / relative).write_text(relative, encoding="ascii")
         patcher = mock.patch.object(package_release, "install_plugin_sdk", fake_sdk)
@@ -657,10 +659,8 @@ class PackageReleaseTests(unittest.TestCase):
         def fake_install(with_library):
             def fake_run(command, **_kwargs):
                 calls.append(command)
-                files = ["LICENSE", "NOTICE", "include/plugin/plugin_types.h",
-                         "lib/cmake/CyxWizSDK/CyxWizSDKConfig.cmake", "template/plugin.json",
-                         "examples/plugins/data-formats/data_formats_plugin.cpp",
-                         "examples/plugins/data-formats/built/plugin.json", EXAMPLE_LIBRARY]
+                files = ["LICENSE", "NOTICE", "include/plugin/plugin_types.h", "include/plugin/environment_api.h",
+                         "lib/cmake/CyxWizSDK/CyxWizSDKConfig.cmake", "template/plugin.json", *EXAMPLE_FILES]
                 if with_library:
                     files.append("lib/" + backend_library)
                 for relative in files:

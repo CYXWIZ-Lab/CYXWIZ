@@ -15,6 +15,7 @@
 #include "node_import_guardrails.h"
 #include "patterns/pattern_library.h"
 #include "../core/file_dialogs.h"
+#include "../core/path_text.h"
 #include "../core/project_manager.h"
 #include "../core/project_data_path.h"
 #include <nlohmann/json.hpp>
@@ -664,7 +665,14 @@ bool NodeEditor::LoadGraphFile(const std::string& filepath) {
 
     spdlog::info("Loading graph from: {}", filepath);
     try {
+        // The Engine's own save names the file by this text in the platform's narrow encoding, so that
+        // reading comes first. A path given as UTF-8 (a run's own copy of its graph, a folder made
+        // outside the Engine) is read as that when the first reading names no file.
         std::ifstream file(filepath);
+        if (!file.is_open()) {
+            file.clear();
+            file.open(cyxwiz::PathFromText(filepath));
+        }
         if (!file.is_open()) {
             spdlog::error("Failed to open file for reading: {}", filepath);
             load_error_ = "the file cannot be read";

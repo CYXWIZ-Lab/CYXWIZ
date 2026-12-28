@@ -34,8 +34,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -271,10 +273,8 @@ rl::TrainingEnvironment Pick(int copies) {
     rl::TrainingEnvironment env;
     env.info.id = "Pick";
     env.info.name = "Pick";
-    env.info.observation_size = 1;
-    env.info.discrete_actions = true;
-    env.info.action_size = 1;
-    env.info.action_count = 2;
+    env.info.observation = {{"State", 1}};
+    env.info.actions = {{.choices = 2}};
     env.info.max_episode_steps = 10;
     env.info.reward_terms = {{"right", ""}};  // the whole reward, by name
     env.info.endings = {"never"};       // an episode only ends at its step limit
@@ -326,6 +326,7 @@ void CheckReplayNormalization() {
             return Tensor({1, 1}, &zero);
         }
         void Report(rl::OffPolicyUpdateMetrics&) override {}
+        std::vector<Tensor> Weights() const override { return {}; }
         void Learn(const rl::ReplayBuffer::Batch& batch, int gradient, const NextSeed&) override {
             Check(gradient == updates % 3, "each environment step has three replay updates");
             const auto match = [&](const Tensor& tensor, int t) {
@@ -345,7 +346,7 @@ void CheckReplayNormalization() {
     for (bool enabled : {false, true}) {
         Probe probe;
         auto env = Pick(1);
-        env.info.observation_size = 2;
+        env.info.observation = {{"State", 2}};
         env.reset = [](uint64_t, float* obs, std::string&) {
             obs[0] = 0;
             obs[1] = 2;
@@ -525,9 +526,7 @@ void CheckRefusals() {
         Check(!ok && error.find(says) != std::string::npos, "refused (" + says + "): " + error);
     };
     rl::TrainingEnvironment continuous = Pick(1);
-    continuous.info.discrete_actions = false;
-    continuous.info.action_low = {-1.0f};
-    continuous.info.action_high = {1.0f};
+    continuous.info.actions = {{.low = -1.0f, .high = 1.0f}};
     refused(continuous, PickConfig(), "DQN chooses among actions");
     rl::DqnConfig no_target = PickConfig();
     no_target.target_update_interval = 0;
@@ -541,6 +540,331 @@ void CheckRefusals() {
     rl::DqnConfig huge = PickConfig();
     huge.buffer_size = 2'000'000'000'000;  // 40 TB
     refused(Pick(1), huge, "does not fit on the training device");
+}
+
+// ------------------------------------------------------- numbers that are not finite
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// A learner that only counts. What it tells every copy to choose and what
+// its one weight holds are the case's.
+struct CountingLearner : rl::OffPolicyLearner {
+    rl::NetworkRoute route;
+    AdamRoute adam;
+    float choice = 0.0f;
+    float weight = 0.5f;
+    int learned = 0;
+    mutable int weights_read = 0;
+    std::function<void(CountingLearner&)> after_learn;
+    rl::OffPolicyLoop* loop = nullptr;  // the loop that runs it (RunShort)
+    const rl::NetworkRoute& Route() const override { return route; }
+    const AdamRoute& Adam() const override { return adam; }
+    Tensor Explore(const Tensor& observations, const NextSeed&) override {
+        const std::vector<float> choices(observations.Shape()[0], choice);
+        return Tensor({choices.size()}, choices.data());
+    }
+    void Learn(const rl::ReplayBuffer::Batch&, int, const NextSeed&) override {
+        ++learned;
+        if (after_learn) after_learn(*this);
+    }
+    void Report(rl::OffPolicyUpdateMetrics&) override {}
+    std::vector<Tensor> Weights() const override {
+        ++weights_read;
+        return {Tensor({1}, &weight)};
+    }
+};
+
+// What a case does to the numbers Pick gives at one step of its copies (from 1; 0: at none)
+struct Spoil {
+    int at = 0;
+    std::function<void(const plugin::PluginEnvironmentStepBuffers&)> how;
+    int steps = 0;  // the steps Pick was asked for
+};
+
+std::shared_ptr<Spoil> SpoilAt(int at, std::function<void(const plugin::PluginEnvironmentStepBuffers&)> how) {
+    auto spoil = std::make_shared<Spoil>();
+    spoil->at = at;
+    spoil->how = std::move(how);
+    return spoil;
+}
+
+// Pick, whose copies can be saved (so a report notes them), spoiled as the case says
+rl::TrainingEnvironment SpoiledPick(int copies, const std::shared_ptr<Spoil>& spoil) {
+    rl::TrainingEnvironment env = Pick(copies);
+    env.step = [step = env.step, spoil](const float* actions, const plugin::PluginEnvironmentStepBuffers& out,
+                                        std::string& error) {
+        ++spoil->steps;
+        if (!step(actions, out, error)) return false;
+        if (spoil->steps == spoil->at) spoil->how(out);
+        return true;
+    };
+    env.save = [](std::vector<uint8_t>& state, std::string&) {
+        state = {1};
+        return true;
+    };
+    env.restore = [](const std::vector<uint8_t>&, std::string&) { return true; };
+    return env;
+}
+
+// 60 steps of 2 copies, so 30 steps of the copies: the learner chooses from
+// the third on and learns after each from the third on; a report every 10
+// steps, which is every fifth step of the copies
+rl::OffPolicySettings ShortRun() {
+    rl::OffPolicySettings s;
+    s.total_timesteps = 60;
+    s.learning_starts = 4;
+    s.batch_size = 4;
+    s.buffer_size = 100;
+    s.report_every = 10;
+    return s;
+}
+
+struct Ended {
+    bool ok = false;
+    std::string error;
+    std::vector<int64_t> reports;   // the steps of each report
+    std::vector<bool> with_copies;  // whether what the run noted with it holds the copies
+    bool on_environment_number = false;
+    int64_t buffered = -1;          // the steps the replay buffer was given
+    int64_t noted = -1;             // the steps of what the run noted last (-1: nothing)
+    bool noted_copies = false;      // whether that holds the copies
+    bool finite_statistics = false;
+};
+
+Ended RunShort(rl::TrainingEnvironment env, CountingLearner& learner, const rl::OffPolicySettings& settings = ShortRun()) {
+    rl::OffPolicyLoop loop(std::move(env), settings, "DQN");
+    loop.KeepProgress();
+    learner.loop = &loop;
+    Ended e;
+    e.ok = loop.Run(
+        learner,
+        [&](const rl::OffPolicyUpdateMetrics& m) {
+            e.reports.push_back(m.timesteps);
+            e.with_copies.push_back(loop.Progress() && loop.Progress()->copies.has_value());
+        },
+        e.error);
+    e.on_environment_number = loop.EndedOnEnvironmentNumber();
+    if (loop.Buffer()) e.buffered = loop.Buffer()->Added();
+    if (const rl::RunProgress* noted = loop.Progress()) {
+        e.noted = noted->timesteps;
+        e.noted_copies = noted->copies.has_value();
+    }
+    if (const rl::VecNormalize* normalizer = loop.Normalizer()) {
+        const auto finite = [](double v) { return std::isfinite(v); };
+        const auto& stats = normalizer->ObservationStats();
+        e.finite_statistics = std::all_of(stats.mean.begin(), stats.mean.end(), finite) &&
+                              std::all_of(stats.var.begin(), stats.var.end(), finite);
+    }
+    return e;
+}
+
+// A learner's Weights hold every one of its networks: a NaN put into a
+// parameter of each, in turn, is counted among them
+template <class Learner>
+void CheckWeightsHoldEveryNetwork(Learner& learner, const std::string& name) {
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s new weights are finite");
+    for (const auto& [network_name, network] : learner.Networks().Named()) {
+        const auto parameters = network->GetParameters();
+        auto spoiled = parameters;
+        Tensor& first = spoiled.begin()->second;
+        std::vector<float> values = Host(first);
+        values[0] = std::numeric_limits<float>::quiet_NaN();
+        first = Tensor(first.Shape(), values.data());
+        network->SetParameters(spoiled);
+        Check(rl::NonFiniteCount(learner.Weights()) == 1.0f, name + "'s weights hold its " + network_name + " network");
+        network->SetParameters(parameters);
+    }
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s weights are finite again");
+}
+
+// A NaN or an infinity ends a run: the environment's before it counts, the
+// learner's before the environment or a report gets it
+void CheckNumbersThatAreNotFinite() {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    using Steps = std::vector<int64_t>;
+    using Copies = std::vector<bool>;
+    using Buffers = plugin::PluginEnvironmentStepBuffers;
+
+    // ---- Finite numbers: the weights are read once per report, and not when no gradient step changed them
+    {
+        CountingLearner learner;
+        const Ended e = RunShort(SpoiledPick(2, SpoilAt(0, {})), learner);
+        Check(e.ok && !e.on_environment_number && e.reports == Steps{10, 20, 30, 40, 50, 60} && e.with_copies == Copies(6, true) &&
+                  learner.weights_read == 6,
+              "a run of finite numbers reads its weights once per report (" + std::to_string(learner.weights_read) + "): " +
+                  e.error);
+        CountingLearner idle;
+        rl::OffPolicySettings never_learns = ShortRun();
+        never_learns.learning_starts = 1000;
+        const Ended n = RunShort(SpoiledPick(2, SpoilAt(0, {})), idle, never_learns);
+        Check(n.ok && n.reports.size() == 6 && idle.learned == 0 && idle.weights_read == 0,
+              "weights that no gradient step changed are not read (" + std::to_string(idle.weights_read) + "): " + n.error);
+    }
+    // ---- A reward that is not a number, at the 13th step of the copies: after 24 steps
+    {
+        CountingLearner learner;
+        const auto spoil = SpoilAt(13, [nan](const Buffers& out) { out.rewards[1] = nan; });
+        const Ended e = RunShort(SpoiledPick(2, spoil), learner);
+        Check(!e.ok && e.on_environment_number &&
+                  Has(e.error, "Pick: copy 1's reward is not a number after 24 steps. The run ends there, with the networks as "
+                               "they were before that step"),
+              "a reward that is not a number ends the run, in words that say whose it is and when: " + e.error);
+        Check(e.reports == Steps{10, 20, 24} && e.buffered == 24 && learner.learned == 10 && spoil->steps == 13,
+              "that step is not counted, and the run reports where it is (" + std::to_string(e.buffered) + " steps kept, " +
+                  std::to_string(learner.learned) + " gradient steps)");
+        Check(e.with_copies == Copies{true, true, false} && e.noted == 24 && !e.noted_copies,
+              "what it notes there is without the copies, one of which holds that number");
+    }
+    // ---- An observation that is infinite, with the observation statistics on: they do not learn it
+    {
+        CountingLearner learner;
+        rl::OffPolicySettings normalized = ShortRun();
+        normalized.normalize_observations = true;
+        const auto spoil = SpoilAt(15, [inf](const Buffers& out) { out.observations[0] = -inf; });
+        const Ended e = RunShort(SpoiledPick(2, spoil), learner, normalized);
+        Check(!e.ok && e.on_environment_number && Has(e.error, "Pick: copy 0's observation is infinite after 28 steps") &&
+                  e.reports == Steps{10, 20, 28} && e.buffered == 28 && e.finite_statistics,
+              "an observation that is infinite ends the run before the statistics or the replay buffer get it: " + e.error);
+    }
+    // ---- What a copy ended on: both copies' episodes end at their tenth step
+    {
+        CountingLearner learner;
+        const auto spoil = SpoilAt(10, [nan](const Buffers& out) { out.final_observations[1] = nan; });
+        const Ended e = RunShort(SpoiledPick(2, spoil), learner);
+        Check(!e.ok && e.on_environment_number &&
+                  Has(e.error, "Pick: copy 1's final observation is not a number after 18 steps") && e.reports == Steps{10, 18},
+              "what a copy ended on ends the run when it is not a number: " + e.error);
+        // At the 13th step no copy ended: that row is not the environment's
+        CountingLearner other;
+        const Ended goes_on = RunShort(SpoiledPick(2, SpoilAt(13, [nan](const Buffers& out) { out.final_observations[1] = nan; })),
+                                       other);
+        Check(goes_on.ok && goes_on.reports.size() == 6,
+              "the final observation of a copy that did not end is not looked at: " + goes_on.error);
+    }
+    // ---- Which value of a wider observation
+    {
+        CountingLearner learner;
+        rl::TrainingEnvironment wide = Pick(1);
+        wide.info.observation = {{"State", 2}};
+        wide.reset = [](uint64_t, float* obs, std::string&) {
+            obs[0] = obs[1] = 0.0f;
+            return true;
+        };
+        auto steps = std::make_shared<int>(0);
+        wide.step = [steps, nan](const float*, const Buffers& out, std::string&) {
+            out.observations[0] = 0.25f;
+            out.observations[1] = ++*steps == 3 ? nan : 0.5f;
+            out.rewards[0] = 0.0f;
+            out.terminated[0] = out.truncated[0] = 0;
+            if (out.reward_terms) out.reward_terms[0] = 0.0f;
+            if (out.ended_by) out.ended_by[0] = -1;
+            return true;
+        };
+        const Ended e = RunShort(std::move(wide), learner);
+        Check(!e.ok && Has(e.error, "Pick: copy 0's observation[1] is not a number after 2 steps") && e.reports == Steps{2},
+              "the words say which value of a wider observation it is: " + e.error);
+    }
+    // ---- At the start
+    {
+        CountingLearner learner;
+        rl::TrainingEnvironment env = SpoiledPick(2, SpoilAt(0, {}));
+        env.reset = [reset = env.reset, nan](uint64_t seed, float* obs, std::string& error) {
+            if (!reset(seed, obs, error)) return false;
+            obs[1] = nan;
+            return true;
+        };
+        const Ended e = RunShort(std::move(env), learner);
+        Check(!e.ok && !e.on_environment_number && e.reports.empty() &&
+                  Has(e.error, "Pick: copy 1's observation is not a number at the start of the run"),
+              "an observation that is not a number at the start ends the run there: " + e.error);
+    }
+    // ---- Right after a report, with nothing since: no second report of the same step, and the copies noted with it are dropped
+    {
+        CountingLearner learner;
+        const Ended e = RunShort(SpoiledPick(2, SpoilAt(6, [inf](const Buffers& out) { out.rewards[0] = inf; })), learner);
+        Check(!e.ok && e.on_environment_number && Has(e.error, "Pick: copy 0's reward is infinite after 10 steps") &&
+                  e.reports == Steps{10} && e.with_copies == Copies{true} && e.noted == 10 && !e.noted_copies,
+              "right after a report the run does not report the same step again, and drops the copies it noted: " + e.error);
+    }
+    // ---- The learner's weights: a NaN from its fifth gradient step on shows at the next report, which is not given
+    {
+        CountingLearner learner;
+        learner.after_learn = [nan](CountingLearner& l) {
+            if (l.learned == 5) l.weight = nan;
+        };
+        const Ended e = RunShort(SpoiledPick(2, SpoilAt(0, {})), learner);
+        Check(!e.ok && !e.on_environment_number &&
+                  Has(e.error, "The networks became NaN/inf after report 1 (seen in the weights at gradient step 8): the run "
+                               "ends without another report"),
+              "weights that are not finite end the run at the next report: " + e.error);
+        Check(e.reports == Steps{10} && e.noted == 10 && e.noted_copies, "nothing after its last report is given or noted");
+    }
+    // ---- An infinity, before the first report
+    {
+        CountingLearner learner;
+        learner.after_learn = [inf](CountingLearner& l) { l.weight = inf; };
+        const Ended e = RunShort(SpoiledPick(2, SpoilAt(0, {})), learner);
+        Check(!e.ok && e.reports.empty() && e.noted == -1 &&
+                  Has(e.error, "The networks became NaN/inf before the first report (seen in the weights at gradient step 3): "
+                               "the run ends without a report"),
+              "an infinite weight before the first report ends the run without one: " + e.error);
+    }
+    // ---- A Stop reports where the run stopped, but not weights that are not finite
+    {
+        CountingLearner learner;
+        learner.after_learn = [nan](CountingLearner& l) {
+            if (l.learned != 5) return;
+            l.weight = nan;
+            l.loop->Stop();
+        };
+        const Ended e = RunShort(SpoiledPick(2, SpoilAt(0, {})), learner);
+        Check(!e.ok && e.reports == Steps{10} &&
+                  Has(e.error, "The networks became NaN/inf after report 1 (seen in the weights at gradient step 5)"),
+              "a stopped run does not report weights that are not finite: " + e.error);
+    }
+    // ---- The learner's choices: the environment is not asked for a step with one that is not a number
+    {
+        CountingLearner learner;
+        learner.after_learn = [nan](CountingLearner& l) {
+            if (l.learned == 5) l.choice = nan;
+        };
+        const auto spoil = SpoilAt(0, {});
+        const Ended e = RunShort(SpoiledPick(2, spoil), learner);
+        Check(!e.ok && !e.on_environment_number &&
+                  Has(e.error, "The networks became NaN/inf after report 1 (copy 0's action is not a number after 14 steps): the "
+                               "run ends without another report"),
+              "an action that is not a number ends the run: " + e.error);
+        Check(spoil->steps == 7 && e.buffered == 14 && e.reports == Steps{10},
+              "the environment is not asked for a step with it (" + std::to_string(spoil->steps) + " steps asked)");
+    }
+    // ---- Both: a number of the environment's does not make networks sound that are not
+    {
+        CountingLearner learner;
+        learner.after_learn = [nan](CountingLearner& l) {
+            if (l.learned == 9) l.weight = nan;
+        };
+        const Ended e = RunShort(SpoiledPick(2, SpoilAt(13, [nan](const Buffers& out) { out.rewards[0] = nan; })), learner);
+        Check(!e.ok && !e.on_environment_number && Has(e.error, "The networks became NaN/inf after report 2 (seen in the weights") &&
+                  e.reports == Steps{10, 20},
+              "weights that are not finite are what the run ends on, whatever the environment gave: " + e.error);
+    }
+    // ---- DQN's own weights: both its networks
+    {
+        rl::DqnLearner learner(Networks(1, 2, 8, 1), 2, PickConfig(), 1);
+        CheckWeightsHoldEveryNetwork(learner, "DQN");
+    }
+    // ---- DQN with a learning rate that blows its weights up. Its choices stay choices, so only its
+    // weights say it: at its second report, after the 500 gradient steps since the first
+    {
+        rl::DqnConfig wild = PickConfig();
+        wild.learning_rate = 1e30f;
+        const Run run = TrainPick(wild, 1);
+        Check(!run.ok && run.reports.size() == 1 &&
+                  Has(run.error, "The networks became NaN/inf after report 1 (seen in the weights at gradient step 500)"),
+              "a DQN run whose weights blow up ends at its next report (" + std::to_string(run.reports.size()) +
+                  " reports): " + run.error);
+    }
 }
 
 // ------------------------------------------------------- CartPole
@@ -603,6 +927,7 @@ int main(int argc, char** argv) {
         CheckSb3Steps(argv[0]);
         CheckPick();
         CheckRefusals();
+        CheckNumbersThatAreNotFinite();
         CheckProviderPolicy();
         if (argc > 1 && std::strcmp(argv[1], "--cartpole") == 0) CheckCartPole();
     } catch (const std::exception& e) {

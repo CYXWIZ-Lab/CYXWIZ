@@ -27,10 +27,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -217,10 +219,8 @@ rl::TrainingEnvironment Reach(int copies) {
     rl::TrainingEnvironment env;
     env.info.id = "Reach";
     env.info.name = "Reach";
-    env.info.observation_size = 2;
-    env.info.action_size = 1;
-    env.info.action_low = {-1.0f};
-    env.info.action_high = {1.0f};
+    env.info.observation = {{"State", 2}};
+    env.info.actions = {{.low = -1.0f, .high = 1.0f}};
     env.info.max_episode_steps = 20;
     env.count = copies;
     env.reset = [s](uint64_t seed, float* obs, std::string&) {
@@ -346,10 +346,10 @@ void CheckRefusals() {
         Check(!ok && error.find(says) != std::string::npos, "refused (" + says + "): " + error);
     };
     rl::TrainingEnvironment discrete = Reach(1);
-    discrete.info.discrete_actions = true;
+    discrete.info.actions = {{.choices = 2}};
     refused(discrete, ReachConfig(), "TD3 learns continuous actions");
     rl::TrainingEnvironment unbounded = Reach(1);
-    unbounded.info.action_high = {std::numeric_limits<float>::infinity()};
+    unbounded.info.actions[0].high = std::numeric_limits<float>::infinity();
     refused(unbounded, ReachConfig(), "bounded actions");
     rl::Td3Config no_delay = ReachConfig();
     no_delay.policy_delay = 0;
@@ -360,6 +360,61 @@ void CheckRefusals() {
     rl::Td3Config huge = ReachConfig();
     huge.buffer_size = 2'000'000'000'000;  // 64 TB
     refused(Reach(1), huge, "does not fit on the training device");
+}
+
+// ------------------------------------------------------- numbers that are not finite
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// A learner's Weights hold every one of its networks: a NaN put into a
+// parameter of each, in turn, is counted among them
+template <class Learner>
+void CheckWeightsHoldEveryNetwork(Learner& learner, const std::string& name) {
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s new weights are finite");
+    for (const auto& [network_name, network] : learner.Networks().Named()) {
+        const auto parameters = network->GetParameters();
+        auto spoiled = parameters;
+        Tensor& first = spoiled.begin()->second;
+        std::vector<float> values = Host(first);
+        values[0] = std::numeric_limits<float>::quiet_NaN();
+        first = Tensor(first.Shape(), values.data());
+        network->SetParameters(spoiled);
+        Check(rl::NonFiniteCount(learner.Weights()) == 1.0f, name + "'s weights hold its " + network_name + " network");
+        network->SetParameters(parameters);
+    }
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s weights are finite again");
+}
+
+// A learner's weights that are not finite end its run before the environment gets an action of them
+void CheckNumbersThatAreNotFinite() {
+    // ---- TD3's own weights: its six networks
+    {
+        rl::Td3Learner learner(Networks(2, 1, 8, 1), 2, 1, ReachConfig(), 1);
+        CheckWeightsHoldEveryNetwork(learner, "TD3");
+    }
+    // ---- A learning rate that blows the weights up, once the run learns (after its first report): it
+    // ends without a second one, and Reach is never asked for a step with an action that is not a number
+    {
+        auto not_finite = std::make_shared<int>(0);
+        rl::TrainingEnvironment env = Reach(1);
+        env.step = [step = env.step, not_finite](const float* actions, const plugin::PluginEnvironmentStepBuffers& out,
+                                                 std::string& error) {
+            if (!std::isfinite(actions[0])) ++*not_finite;
+            return step(actions, out, error);
+        };
+        rl::Td3Config wild = ReachConfig();
+        wild.learning_rate = 1e30f;
+        SeedCurrentArrayFireRandomEngine(5);
+        rl::Td3Trainer trainer(std::move(env), Networks(2, 1, 32, 2), wild);
+        std::vector<int64_t> reports;
+        std::string error;
+        const bool ok = trainer.Train([&](const rl::OffPolicyUpdateMetrics& m) { reports.push_back(m.timesteps); }, error);
+        Check(!ok && !trainer.Loop().EndedOnEnvironmentNumber() && Has(error, "The networks became NaN/inf after report 1 (") &&
+                  reports == std::vector<int64_t>{500} && *not_finite == 0,
+              "a TD3 run whose weights blow up ends without another report, and its environment gets no action that is "
+              "not a number (" + std::to_string(reports.size()) + " reports, " + std::to_string(*not_finite) + " such actions): " +
+                  error);
+    }
 }
 
 // ------------------------------------------------------- InvertedPendulum
@@ -418,7 +473,7 @@ void CheckPendulum(const std::filesystem::path& plugin) {
             double total = 0.0;
             for (int step = 0; step < 1000; ++step) {
                 const float a = Host(trained.networks.actor->Forward(Tensor({1, 4}, obs.data())))[0];
-                action[0] = info.action_low[0] + 0.5f * (a + 1.0f) * (info.action_high[0] - info.action_low[0]);
+                action[0] = info.actions[0].low + 0.5f * (a + 1.0f) * (info.actions[0].high - info.actions[0].low);
                 if (!batch->Step(action.data(), out, error)) break;
                 total += reward[0];
                 if (terminated[0] || truncated[0]) break;
@@ -437,6 +492,7 @@ int main(int argc, char** argv) {
     try {
         CheckSb3Steps(argv[0]);
         CheckRefusals();
+        CheckNumbersThatAreNotFinite();
         CheckReach();
         if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
     } catch (const std::exception& e) {

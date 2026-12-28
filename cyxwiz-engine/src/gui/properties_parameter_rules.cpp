@@ -5,6 +5,7 @@
 #include "properties_parameter_rules.h"
 #include "../core/normalize_statistics.h"
 #include "../core/parameter_visibility.h"
+#include "../core/rl/run_keeping.h"
 #include "../core/speaker_layers.h"
 #include <algorithm>
 #include <cmath>
@@ -175,6 +176,13 @@ bool ShouldHideGenericParameter(
         // The typed target entropy: only when the mode asks for one (auto is shown as a fact)
         const auto it = node.parameters.find("target_entropy_mode");
         return it == node.parameters.end() || it->second != "typed";
+    }
+
+    if ((type == NodeType::PPO || type == NodeType::SAC || type == NodeType::TD3 || type == NodeType::DQN) &&
+        param.name == cyxwiz::rl_keeping::kCompareStarts) {
+        // The starts best and last are compared on: only when they are compared (as Compile reads it)
+        const auto it = node.parameters.find(cyxwiz::rl_keeping::kCompare);
+        return it != node.parameters.end() && !it->second.empty() && it->second != "true";
     }
 
     if (type == NodeType::SqueezeExcitation) {

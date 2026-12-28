@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 557 | 415 |
+| Engine tests | 562 | 420 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -117,8 +117,10 @@ its own program and exits with a non-zero code when a check fails.
 | `test_graph_executor_simulation` | Checks `core/graph_executor.h` *(no description in the source yet)* | no |
 | `test_graph_replacement_policy` | Checks `gui/graph_replacement_policy.h` *(no description in the source yet)* | no |
 | `test_graph_simulation_session` | GraphSimulationSession: Scope history without any UI, bounded windows, failure state and the worker's run / pause / step / stop. | no |
+| `test_plugin_environment_api` | How a plugin's environments cross to the Engine (plugin/environment_api.h). | yes |
 | `test_ppo_trainer` | The Engine's PPO trainer (core/rl/ppo_trainer) learns, headless. | yes |
 | `test_python_environment_switch` | A running interpreter moves to another project's environment: two venvs on the Python the build uses, each with its own site-packages. | yes |
+| `test_rl_checkpoint` | A training run's checkpoints (core/rl/rl_checkpoint.h) written, read back and pruned; a broken or half-written one is refused by name. | yes |
 | `test_rl_dashboard_presentation` | What the RL Training Dashboard says: the header in plain words, the figure cards, the updates CSV. | yes |
 | `test_rl_device_presentation` | What the RL surfaces say about a PPO run's device. | yes |
 | `test_rl_engine_terms` | A task's Python terms without Python. | yes |
@@ -126,10 +128,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_rl_evaluate_presentation` | What the Evaluate tab says (core/rl_evaluate_presentation), and its report (core/rl/evaluation_report). | yes |
 | `test_rl_graph_compile` | A reinforcement learning graph compiles. | yes |
 | `test_rl_graph_training` | Train on an RL graph, as the Engine's Train does it. | yes |
+| `test_rl_keeping_presentation` | What the screens say about what an RL run keeps of itself (core/rl_keeping_presentation). | yes |
 | `test_rl_playback_presentation` | The Policy Playback panel's words: status, buttons, facts, where the copy is seen, the action in words, the policy's line. | yes |
 | `test_rl_policy_evaluation` | Policy evaluation (core/rl/policy_evaluation.h) on a scripted environment, played by the baselines. | yes |
 | `test_rl_provider_dispatch` | The RL provider calls go through the one provider dispatch. | yes |
 | `test_rl_python_presentation` | The Python SDK tab's scripts and words (core/rl_python_presentation). | yes |
+| `test_rl_run_keeping` | A training run's checkpoints, its resume from them and its best policy against its last one (core/rl/rl_training_run.h). | yes |
+| `test_rl_run_progress` | A run that stopped goes on where it was (core/rl/run_progress). | yes |
 | `test_rl_task_check` | Check task: an environment stepped with a short fixed trace of actions and held against its contract (core/rl/task_check.h). | yes |
 | `test_rl_task_document` | The task document: the terms of the five task nodes, the task's settings and its own numbers, composed into the text a plugin's ITaskProvider reads and read back. | yes |
 | `test_rl_task_presentation` | What the task nodes show (core/rl_task_presentation.h). | yes |
