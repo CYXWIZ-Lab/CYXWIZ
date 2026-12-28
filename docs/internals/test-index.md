@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 555 | 414 |
+| Engine tests | 557 | 415 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -507,6 +507,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_query_result_cache` | Saved query results: the key, saving and reading back (with the row-limit flag), the size limits, pruning, and one run for the same key asked twice at once. | yes |
 | `test_recurrent_af_profile_smoke` | Checks `cyxwiz/layers/recurrent.h` *(no description in the source yet)* | no |
 | `test_runtime_log_filter` | Checks `core/runtime_log_filter.h` *(no description in the source yet)* | no |
+| `test_sample_trace_presentation` | Checks `core/sample_trace_presentation.h` *(no description in the source yet)* | yes |
 | `test_series_explore` | Data Studio's Explore tabs Series and Forecast. | yes |
 | `test_session_query_engine` | Session query engine: restricted DuckDB, read-only SQL, bound parameters, Arrow and Parquet attachment, row limit, cancellation. | yes |
 | `test_signal_explore` | Data Studio's Explore tab Signal. | yes |
@@ -609,6 +610,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sound_presentation` | What the Speak window and a recording's preview say and draw. | yes |
 | `test_speaker_presentation` | The words of a graph that tells people apart. | yes |
 | `test_start_page_presentation` | Start page and Create Project model: recent project grouping and search, time labels, templates, and Create validation. | yes |
+| `test_studio_compare_presentation` | Checks `core/studio_compare_presentation.h` *(no description in the source yet)* | no |
 | `test_studio_toolbar_presentation` | The Studio window's words, rules and folding (core/studio_toolbar_presentation). | yes |
 | `test_task_list_presentation` | What the Background Tasks window says. | yes |
 | `test_test_results_presentation` | Test Results wording and exports. | yes |
