@@ -611,6 +611,7 @@ void RenderNodeProperties(MLNode& node, RenderNodePropertiesContext context) {
             break;
         case NodeType::Softmax:
             Formula("Softmax activation", "f(x_i) = exp(x_i) / sum(exp(x))");
+            properties_rows::Note("Softmax normalizes the last dimension. Each sequence step sums to 1 independently.");
             break;
         case NodeType::Flatten:
             Formula("Flattens the input to one vector", "[H, W, C] -> [H * W * C]");

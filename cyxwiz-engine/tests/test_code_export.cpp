@@ -81,6 +81,40 @@ Graph Mlp() {
     return g;
 }
 
+// An unweighted graph keeps Softmax in the model, with no loss to absorb it.
+// The optional dump is consumed by the live Python parity check.
+void CheckSequenceSoftmax(bool dump) {
+    Graph graph;
+    const int data = graph.Add(gui::NodeType::DataInput, "Sequence", {{"shape", "[3,4]"}});
+    const int softmax = graph.Add(gui::NodeType::Softmax, "Probabilities");
+    graph.Connect(data, softmax);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    using cyxwiz::CodeFramework;
+    for (const auto& [target, name, expression] :
+         std::vector<std::tuple<CodeFramework, std::string, std::string>>{
+             {CodeFramework::PyTorch, "torch", "F.softmax(x, dim=-1)"},
+             {CodeFramework::TensorFlow, "tf", "tf.nn.softmax(x, axis=-1)"},
+             {CodeFramework::Keras, "keras", "layers.Softmax(axis=-1)"},
+             {CodeFramework::PyCyxWiz, "cx", "cx.softmax(x, dim=-1)"}}) {
+        const auto script = cyxwiz::ExportGraphCode(graph.nodes, graph.links, target, options).code;
+        if (dump) std::cout << "BEGIN " << name << '\n' << script << "\nEND " << name << '\n';
+        Check(Contains(script, expression), name + " normalizes the final feature dimension");
+        Check(!Contains(script, "model.build(") && !Contains(script, "model.compile(") &&
+                  !Contains(script, "# Training setup"),
+              name + " avoids an invented input width and training loss for activation-only graphs");
+        Check(!Contains(script, "def __init__(self):\n\n") &&
+                  !Contains(script, "def __init__(self):\n    def"),
+              name + " keeps an executable constructor for a functional model");
+    }
+    const auto mlp = Mlp();
+    const auto cx = cyxwiz::ExportGraphCode(mlp.nodes, mlp.links, CodeFramework::PyCyxWiz, options).code;
+    Check(Contains(cx, "def forward(self, x, training=False)") &&
+              Contains(cx, "p=0.25, training=training)") && Contains(cx, "self.forward(x_train, training=True)"),
+          "PyCyxWiz enables dropout only for training");
+}
+
 void CheckPReLUProperties() {
     using cyxwiz::CodeFramework;
     auto graph = Mlp();
@@ -2427,9 +2461,14 @@ void CheckSpeakerExport() {
           "Squeeze-Excitation on a feature map: its places are the steps, and a feature map comes out");
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dump-softmax") {
+        CheckSequenceSoftmax(true);
+        return g_failures == 0 ? 0 : 1;
+    }
     std::cout << "test_code_export\n";
     try {
+        CheckSequenceSoftmax(false);
         CheckPReLUProperties();
         CheckPyTorch();
         CheckOtherFrameworks();

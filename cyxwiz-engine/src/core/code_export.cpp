@@ -38,6 +38,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -670,7 +671,11 @@ class GraphCodeExporter {
 public:
     GraphCodeExporter(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
                       const CodeExportOptions& options)
-        : nodes_(nodes), links_(links), options_(options) {}
+        : nodes_(nodes), links_(links), options_(options) {
+        nodes_by_id_.reserve(nodes.size());
+        for (const auto& node : nodes) nodes_by_id_.emplace(node.id, &node);
+        for (const auto& link : links) input_links_.emplace(std::make_pair(link.to_node, link.to_pin), &link);
+    }
 
     GraphCodeExport Export(CodeFramework framework);
 
@@ -822,9 +827,8 @@ private:
     // left-out activation (a reader of it reads what feeds it).
     const NodeLink* FeedingLink(int node_id, int to_pin) const;
     const MLNode* FindNodeById(int node_id) const {
-        for (const auto& node : nodes_)
-            if (node.id == node_id) return &node;
-        return nullptr;
+        const auto it = nodes_by_id_.find(node_id);
+        return it == nodes_by_id_.end() ? nullptr : it->second;
     }
 
     // A Cyx Transformer Decoder that repeats its block (TOFIX124): the export
@@ -839,6 +843,22 @@ private:
     const std::vector<MLNode>& nodes_;
     const std::vector<NodeLink>& links_;
     const CodeExportOptions& options_;
+    std::unordered_map<int, const MLNode*> nodes_by_id_;
+    std::multimap<std::pair<int, int>, const NodeLink*> input_links_;
+
+    // No trainable parameters, input width or loss can be inferred for a
+    // stand-alone activation. Keep unrelated pipelines out of this exception.
+    bool IsActivationOnlyGraph() const {
+        bool found = false;
+        for (const auto& node : nodes_) {
+            if (node.type == NodeType::DataInput || node.type == NodeType::Output ||
+                node.type == NodeType::SequenceTagOutput || node.id == left_out_node_id_) continue;
+            if (!cyxwiz::IsExecutableActivationNode(node.type)) return false;
+            found = true;
+        }
+        return found;
+    }
+
     std::vector<ExportedModule> modules_;
     // The last activation the loss applies itself (TOFIX242 2.7b, G1): the
     // graph compiler leaves it out of the trained model, so every export
@@ -1712,12 +1732,8 @@ const MLNode* GraphCodeExporter::MadeTargetOf(const MLNode& loss) const {
 }
 
 const NodeLink* GraphCodeExporter::FeedingLink(int node_id, int to_pin) const {
-    const NodeLink* found = nullptr;
-    for (const auto& link : links_)
-        if (link.to_node == node_id && link.to_pin == to_pin) {
-            found = &link;
-            break;
-        }
+    const auto it = input_links_.find({node_id, to_pin});
+    const NodeLink* found = it == input_links_.end() ? nullptr : it->second;
     // A reader of the left-out activation reads what feeds it.
     if (found && found->from_node == left_out_node_id_ && left_out_node_id_ >= 0) {
         const MLNode* left_out = FindNodeById(left_out_node_id_);
@@ -2304,7 +2320,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     }
     // A data or analysis pipeline (PCA, K-Means, a solver...) has no layers;
     // an extension node's own code is still written.
-    if (layer_idx == 0 && !plugin_code) {
+    const bool functional_model = layer_idx == 0 && !plugin_code && IsActivationOnlyGraph();
+    if (layer_idx == 0 && !plugin_code && !functional_model) {
         return BlockedCodegenConfiguration(
             "PyTorch", "the graph has no model layers (it is a data or analysis pipeline): there is no PyTorch "
                        "model to write; run it in Studio");
@@ -3088,6 +3105,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "        return x\n\n";
     }
 
+    // Functional activations have no parameters for an optimizer.
+    if (functional_model) return code;
+
     // Training code
     code += "# Training setup\n";
     code += "if __name__ == '__main__':\n";
@@ -3644,6 +3664,7 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
         }
     }
     code += "        return x\n\n";
+    if (IsActivationOnlyGraph()) return code;
 
     // Training code
     code += "# Training setup\n";
@@ -3756,6 +3777,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
 
     code += "\n])\n\n";
     if (!simulation_comments.empty()) code += simulation_comments + "\n";
+    if (IsActivationOnlyGraph()) return code;
 
     // Model summary and compilation
     code += "# Model configuration\n";
@@ -3858,10 +3880,12 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         }
     }
 
+    if (layer_idx == 0) code += "        pass\n";
+    const bool functional_model = layer_idx == 0 && IsActivationOnlyGraph();
     code += "\n";
 
     // Forward method
-    code += "    def forward(self, x):\n";
+    code += "    def forward(self, x, training=False):\n";
     layer_idx = 0;
     std::map<int, std::string> node_outputs;
     std::map<int, std::string> pin_outputs;
@@ -3876,19 +3900,11 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             return last_expr;
         }
 
-        const int target_pin = node.inputs[input_index].id;
-        for (const auto& link : links_) {
-            if (link.to_node == node.id && link.to_pin == target_pin) {
-                auto pin_it = pin_outputs.find(link.from_pin);
-                if (pin_it != pin_outputs.end()) {
-                    return pin_it->second;
-                }
-                auto it = node_outputs.find(link.from_node);
-                if (it != node_outputs.end()) {
-                    return it->second;
-                }
-                return std::string("x");
-            }
+        if (const auto* link = FeedingLink(node.id, node.inputs[input_index].id)) {
+            auto pin_it = pin_outputs.find(link->from_pin);
+            if (pin_it != pin_outputs.end()) return pin_it->second;
+            auto it = node_outputs.find(link->from_node);
+            return it != node_outputs.end() ? it->second : std::string("x");
         }
 
         return last_expr;
@@ -3897,17 +3913,16 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     auto all_input_exprs = [&](const MLNode& node) {
         std::vector<std::string> inputs;
         for (size_t i = 0; i < node.inputs.size(); ++i) {
-            const int target_pin = node.inputs[i].id;
-            for (const auto& link : links_) {
-                if (link.to_node == node.id && link.to_pin == target_pin) {
-                    auto pin_it = pin_outputs.find(link.from_pin);
-                    if (pin_it != pin_outputs.end()) {
-                        inputs.push_back(pin_it->second);
-                        continue;
-                    }
-                    auto it = node_outputs.find(link.from_node);
-                    inputs.push_back(it != node_outputs.end() ? it->second : "x");
+            const auto range = input_links_.equal_range({node.id, node.inputs[i].id});
+            for (auto it = range.first; it != range.second; ++it) {
+                const auto& link = *it->second;
+                auto pin_it = pin_outputs.find(link.from_pin);
+                if (pin_it != pin_outputs.end()) {
+                    inputs.push_back(pin_it->second);
+                    continue;
                 }
+                const auto source = node_outputs.find(link.from_node);
+                inputs.push_back(source != node_outputs.end() ? source->second : "x");
             }
         }
         if (inputs.empty()) {
@@ -3961,7 +3976,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             case NodeType::Dropout:
                 code += "        " + out + " = cx.dropout(" +
                         input_expr(*node, 0) + ", p=" +
-                        GetParamOrDefault(*node, "rate", "0.5") + ")\n";
+                        GetParamOrDefault(*node, "rate", "0.5") + ", training=training)\n";
                 record_output(out);
                 break;
 
@@ -4227,6 +4242,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         }
     }
     code += "        return " + last_expr + "\n\n";
+    if (functional_model) return code;
 
     code += "    def train(self, x_train, y_train, epochs=10, learning_rate=0.001):\n";
     code += "        \"\"\"Training loop using CyxWiz backend\"\"\"\n";
@@ -4235,7 +4251,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "        loss_fn = cx.CrossEntropyLoss()\n\n";
     code += "        for epoch in range(epochs):\n";
     code += "            # Forward pass\n";
-    code += "            predictions = self.forward(x_train)\n";
+    code += "            predictions = self.forward(x_train, training=True)\n";
     const std::string weight = OneLossWeight();
     code += "            loss = " + (weight.empty() ? std::string() : weight + " * ") + "loss_fn(predictions, y_train)\n\n";
     code += "            # Backward pass\n";
@@ -5313,24 +5329,22 @@ std::vector<int> GraphCodeExporter::TopologicalSort() {
     }
 
     // Find all nodes with in-degree 0 (starting nodes)
-    std::vector<int> queue;
+    result.reserve(nodes_.size());
     for (const auto& [node_id, degree] : in_degree) {
         if (degree == 0) {
-            queue.push_back(node_id);
+            result.push_back(node_id);
         }
     }
 
-    // Process nodes
-    while (!queue.empty()) {
-        int current = queue.front();
-        queue.erase(queue.begin());
-        result.push_back(current);
+    // The result doubles as a FIFO without repeatedly shifting its remaining IDs.
+    for (size_t next = 0; next < result.size(); ++next) {
+        const int current = result[next];
 
         // Reduce in-degree for neighbors
         for (int neighbor : adj_list[current]) {
             in_degree[neighbor]--;
             if (in_degree[neighbor] == 0) {
-                queue.push_back(neighbor);
+                result.push_back(neighbor);
             }
         }
     }
@@ -5350,21 +5364,27 @@ GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vec
     // recordings are no input of the model: the code is that of the graph
     // without them, and says so.
     const std::unordered_set<int> recordings = RecordingsInputIds(nodes, links);
-    std::vector<MLNode> written;
     std::string left_out;
     for (const auto& node : nodes) {
         if (node.type == NodeType::MelToAudio)
             left_out += "# Mel to Audio '" + OnOneLine(node.name) + "' is left out: it turns the Mel into sound in Speak "
                         "only and takes no part in training.\n";
-        else if (!recordings.count(node.id))
-            written.push_back(node);
     }
     left_out += AudioStepsNote(nodes, links);
     if (left_out.empty()) return GraphCodeExporter(nodes, links, options).Export(framework);
+
+    // Only an export that omits audio steps needs a filtered copy.
+    std::vector<MLNode> written;
+    std::unordered_set<int> kept;
+    written.reserve(nodes.size());
+    for (const auto& node : nodes) {
+        if (node.type == NodeType::MelToAudio || recordings.count(node.id)) continue;
+        written.push_back(node);
+        kept.insert(node.id);
+    }
     std::vector<NodeLink> written_links;
     for (const auto& link : LinksOfRows(nodes, links))
-        if (std::any_of(written.begin(), written.end(), [&](const MLNode& n) { return n.id == link.to_node; }))
-            written_links.push_back(link);
+        if (kept.count(link.to_node)) written_links.push_back(link);
     GraphCodeExport out = GraphCodeExporter(written, written_links, options).Export(framework);
     if (!out.code.empty()) out.code = left_out + out.code;
     return out;
