@@ -189,8 +189,8 @@ def _audio_round(seed, epoch):
 )PY";
 
 inline constexpr char kAudio[] = R"PY(
-    def set_recordings(self, *, noise_paths=None, room_paths=None):
-        """Attach separate recording lists in manifest order on the model's current device."""
+    def set_recordings(self, *, noise_paths=None, room_paths=None, storage="device"):
+        """Keep recordings on device or use storage="stream" for on-demand reads in manifest order."""
         import os
         a = CONFIG["augmentation"]
         rate = CONFIG["audio"]["sample_rate"]
@@ -205,7 +205,7 @@ inline constexpr char kAudio[] = R"PY(
                 raise ValueError(f"Check {name}_paths against the active Audio Augmentation pins")
             if required:
                 paths = list(paths)
-                banks[name + "_bank"] = cx.AudioRecordings(paths, rate, rooms=name == "room")
+                banks[name + "_bank"] = cx.AudioRecordings(paths, rate, rooms=name == "room", storage=storage)
                 names.update(os.path.normcase(os.path.realpath(p)) for p in paths)
         self._recordings, self._recording_paths = banks, names
 

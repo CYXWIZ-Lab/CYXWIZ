@@ -210,9 +210,36 @@ AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int6
                                        : dsp::ResampleInputLength(samples, info.samplerate,
                                                                   sample_rate > 0 ? sample_rate : info.samplerate);
 
-    // The samples kept grow with the frames the file gives.
-    if (samples > 0) result.samples.reserve(static_cast<size_t>(std::clamp<int64_t>(info.frames, 0, wanted)));
-    DecodeMono(file.get(), info, wanted, [&](float v) { result.samples.push_back(v); });
+    // Mono already has the requested layout. Decode straight into its final
+    // buffer, in bounded blocks even for unknown or overstated file lengths.
+    constexpr int64_t kInitialFrames = 1 << 20;
+    const int64_t estimate = info.frames >= first_frame ? info.frames - first_frame : 0;
+    if (samples > 0) {
+        // Include the mono EOF probe in the reservation. A one-sample
+        // resize at the end would otherwise copy the entire decoded clip.
+        const int64_t probe = info.channels == 1 ? 1 : 0;
+        const int64_t hint = std::min(estimate, kInitialFrames - probe) + probe;
+        result.samples.reserve(static_cast<size_t>(std::min(hint, wanted)));
+    }
+    if (info.channels == 1) {
+        int64_t decoded = 0;
+        while (decoded < wanted) {
+            auto block = std::min<int64_t>(65536, wanted - decoded);
+            // Probe one frame beyond the estimate. Short clips do not need
+            // a whole 64K buffer, and underreported headers cannot truncate them.
+            if (decoded <= estimate && estimate - decoded < block) block = estimate - decoded + 1;
+            const size_t start = result.samples.size();
+            result.samples.resize(start + static_cast<size_t>(block));
+            const auto got = sf_readf_float(file.get(), result.samples.data() + start, block);
+            if (got < block) {
+                result.samples.resize(start + static_cast<size_t>(std::max<sf_count_t>(0, got)));
+                break;
+            }
+            decoded += got;
+        }
+    } else {
+        DecodeMono(file.get(), info, wanted, [&](float v) { result.samples.push_back(v); });
+    }
     if (sf_error(file.get()) != SF_ERR_NO_ERROR) {
         result.error_message = "Decoding " + result.filepath + " stopped after " +
                                std::to_string(result.samples.size()) + " frames (" + SndfileError(file.get()) + ")";

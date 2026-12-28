@@ -2274,9 +2274,11 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     using AudioRecordings = pycyxwiz_bindings::audio_batch::AudioRecordings;
     py::class_<AudioRecordings, std::shared_ptr<AudioRecordings>>(m, "AudioRecordings",
-        "An ordered collection of noise clips or room responses, decoded once and kept on the active device.")
-        .def(py::init<const std::vector<std::filesystem::path>&, int, bool>(), py::arg("paths"),
-             py::arg("sample_rate"), py::arg("rooms") = false, py::call_guard<py::gil_scoped_release>());
+        "An ordered collection of noise clips or room responses. Use storage='device' to decode once "
+        "or storage='stream' to read selected windows from unchanged files on demand.")
+        .def(py::init<const std::vector<std::filesystem::path>&, int, bool, const std::string&>(),
+             py::arg("paths"), py::arg("sample_rate"), py::arg("rooms") = false,
+             py::kw_only(), py::arg("storage") = "device", py::call_guard<py::gil_scoped_release>());
 
     py::class_<cyxwiz::AudioProcessing>(m, "AudioProcessing")
         .def_static("load_batch", &pycyxwiz_bindings::audio_batch::Load,

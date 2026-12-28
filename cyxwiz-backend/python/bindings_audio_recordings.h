@@ -12,6 +12,7 @@
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -29,15 +30,19 @@ inline constexpr int64_t kRoomLimit = int64_t{1} << 20;
 inline constexpr int64_t kRecordingLimit = int64_t{1} << 30;
 
 // Immutable, scoped to one device and rate. The caller supplies usable files
-// in manifest order. Keep a single packed vector so pieces wrap on device.
+// in manifest order. Store one device vector or index files for on-demand reads.
 class AudioRecordings {
 public:
-    AudioRecordings(const std::vector<std::filesystem::path>& paths, int rate, bool rooms)
+    AudioRecordings(const std::vector<std::filesystem::path>& paths, int rate, bool rooms,
+                    const std::string& storage)
         : rate_(rate), rooms_(rooms), backend_(af::getActiveBackend()), device_(af::getDevice()) {
         if (rate <= 0 || paths.empty() || paths.size() > kRecordingLimit)
             throw std::invalid_argument("Supply recordings and a positive destination rate");
-        // Size the packed bank first. Reject oversized recordings before a
-        // full decode or upload. Only one file needs temporary device space.
+        if (storage != "device" && storage != "stream")
+            throw std::invalid_argument("Recording storage must be 'device' or 'stream'");
+        const bool stream = storage == "stream";
+        // Validate lengths before allocating. A streamed bank has no
+        // contiguous device allocation, so its limit applies per file.
         int64_t total = 0;
         for (size_t i = 0; i < paths.size(); ++i) {
             auto header = cyxwiz::AudioProcessing::ReadAudioHeader(paths[i]);
@@ -57,8 +62,15 @@ public:
             if (n < 1 || n > kRecordingLimit - total || (rooms && n > kRoomLimit))
                 throw std::invalid_argument("Recording " + std::to_string(i) + " exceeds the room or bank sample limit");
             items_.push_back({total, n, 0});
-            total += n;
+            if (stream) {
+                const auto path = std::filesystem::absolute(paths[i]);
+                files_.push_back({path, header.sample_rate, header.frames, std::filesystem::file_size(path),
+                                  std::filesystem::last_write_time(path)});
+            } else {
+                total += n;
+            }
         }
+        if (stream) return;
         if (paths.size() > 1) samples_ = af::array(static_cast<dim_t>(total), f32);
         for (size_t i = 0; i < paths.size(); ++i) {
             auto x = cyxwiz::AudioProcessing::ReadAudio(paths[i], 0, items_[i].length + 1, rate);
@@ -83,31 +95,114 @@ public:
             throw std::invalid_argument("Reload the recordings for this pin, sample rate and active device");
     }
 
-    dsp::RecordingPiece Pick(float choice, float start) const {
-        auto piece = items_[dsp::training::PositionOf(choice, static_cast<int64_t>(items_.size()))];
-        piece.start = dsp::training::PositionOf(start, piece.length);
-        return piece;
+    // In stream mode a selection identifies its file by index. Convert to
+    // device offsets only at the boundary with RecordingPieces.
+    struct Selection {
+        size_t index = 0;
+        int64_t start = 0;
+        bool active = false;
+    };
+
+    Selection Pick(float choice, float start) const {
+        const auto index = static_cast<size_t>(dsp::training::PositionOf(choice, static_cast<int64_t>(items_.size())));
+        return {index, dsp::training::PositionOf(start, items_[index].length), true};
     }
 
-    af::array Pieces(const std::vector<dsp::RecordingPiece>& pieces, dim_t samples) const {
-        return dsp::RecordingPieces(samples_, pieces, samples);
+    af::array Pieces(const std::vector<Selection>& picks, dim_t samples) const {
+        if (samples < 1 || samples > kRecordingLimit)
+            throw std::invalid_argument("Recorded noise length exceeds the device index limit");
+        if (files_.empty()) {
+            std::vector<dsp::RecordingPiece> pieces;
+            pieces.reserve(picks.size());
+            for (const auto& pick : picks)
+                pieces.push_back({items_[pick.index].first, items_[pick.index].length, pick.start});
+            return dsp::RecordingPieces(samples_, pieces, samples);
+        }
+        std::map<size_t, af::array> short_clips;
+        af::array out = af::constant(0, samples, picks.size(), f32);
+        for (size_t i = 0; i < picks.size(); ++i) {
+            const auto& pick = picks[i];
+            if (!pick.active) continue;
+            const auto length = items_[pick.index].length;
+            af::array clip;
+            if (length <= samples) {
+                // A draw can wrap through a short clip thousands of times.
+                const auto& whole = Whole(pick.index, short_clips);
+                clip = dsp::RecordingPieces(whole, {{0, length, pick.start}}, samples);
+            } else {
+                const auto tail = std::min<int64_t>(samples, length - pick.start);
+                clip = Window(pick.index, pick.start, tail);
+                if (tail < samples) clip = af::join(0, clip, Window(pick.index, 0, samples - tail));
+            }
+            out(af::span, static_cast<int>(i)) = clip;
+        }
+        return out;
     }
 
-    af::array Responses(const std::vector<dsp::RecordingPiece>& pieces) const {
+    af::array Responses(const std::vector<Selection>& picks) const {
         int64_t taps = 1;
-        for (const auto& p : pieces) taps = std::max(taps, p.length);
-        if (taps > std::numeric_limits<int32_t>::max() / static_cast<int64_t>(pieces.size()))
+        for (const auto& p : picks)
+            if (p.active) taps = std::max(taps, items_[p.index].length);
+        if (taps > std::numeric_limits<int32_t>::max() / static_cast<int64_t>(picks.size()))
             throw std::overflow_error("Room batch exceeds the device index limit");
-        if (pieces.size() == 1) return samples_(Range(pieces.front()));
-        auto responses = af::constant(0, taps, pieces.size(), f32);
-        for (size_t i = 0; i < pieces.size(); ++i) {
-            const auto& p = pieces[i];
-            if (p.length) responses(af::seq(0, static_cast<double>(p.length - 1)), static_cast<int>(i)) = samples_(Range(p));
+        std::map<size_t, af::array> rooms;
+        if (picks.size() == 1) return Whole(picks.front().index, rooms);
+        auto responses = af::constant(0, taps, picks.size(), f32);
+        for (size_t i = 0; i < picks.size(); ++i) {
+            if (!picks[i].active) continue;
+            const auto index = picks[i].index;
+            responses(af::seq(0, static_cast<double>(items_[index].length - 1)), static_cast<int>(i)) =
+                Whole(index, rooms);
         }
         return responses;
     }
 
 private:
+    struct File {
+        std::filesystem::path path;
+        int rate;
+        int64_t frames;
+        uintmax_t bytes;
+        std::filesystem::file_time_type modified;
+
+        void Check() const {
+            std::error_code ec;
+            if (std::filesystem::file_size(path, ec) != bytes || ec ||
+                std::filesystem::last_write_time(path, ec) != modified || ec)
+                throw std::invalid_argument("Recording unavailable or changed. Reload the bank: " + path.string());
+        }
+    };
+
+    // Keep the global resampling phase and the filter's context on both
+    // sides. No sample outside the selected interval enters the mix.
+    af::array Window(size_t index, int64_t first, int64_t count) const {
+        const auto& file = files_[index];
+        file.Check();
+        const auto window = dsp::ResampleWindowOf(first, file.rate, rate_);
+        const auto wanted = window.skip + count;
+        const auto frames = std::min(file.frames - window.input_first,
+                                     dsp::ResampleInputLength(wanted, file.rate, rate_));
+        auto x = cyxwiz::AudioProcessing::ReadAudio(file.path, window.input_first, wanted, rate_);
+        if (!x.valid || x.sample_rate != file.rate || static_cast<int64_t>(x.samples.size()) != frames ||
+            dsp::ResampledLength(frames, file.rate, rate_) < wanted)
+            throw std::invalid_argument("Cannot read recording window: " + x.filepath + " " + x.error_message);
+        file.Check();
+        if (!std::all_of(x.samples.begin(), x.samples.end(), [](float v) { return std::isfinite(v); }))
+            throw std::invalid_argument("Nonfinite recording: " + x.filepath);
+        af::array sound(x.samples.size(), x.samples.data());
+        if (file.rate != rate_) sound = dsp::Resample(sound, file.rate, rate_);
+        if (window.skip == 0 && sound.dims(0) == count) return sound;
+        return sound(af::seq(static_cast<double>(window.skip), static_cast<double>(wanted - 1)));
+    }
+
+    af::array Whole(size_t index, std::map<size_t, af::array>& cache) const {
+        if (files_.empty()) return samples_(Range(items_[index]));
+        auto [it, inserted] = cache.try_emplace(index);
+        if (inserted) it->second = Window(index, 0, items_[index].length);
+        return it->second;
+    }
+
+    std::vector<File> files_;
     static af::seq Range(const dsp::RecordingPiece& p) {
         return af::seq(static_cast<double>(p.first), static_cast<double>(p.first + p.length - 1));
     }
@@ -191,19 +286,20 @@ af::array ApplySources(af::array out, const Options& o, const std::vector<size_t
                                        : dsp::MadeRoom{o.echo_max_s, std::numeric_limits<float>::infinity(), 0});
             responses = dsp::MakeRoomResponses(o.taps, o.rate, rooms);
         } else {
-            std::vector<dsp::RecordingPiece> pieces;
+            std::vector<AudioRecordings::Selection> pieces;
             for (const auto& d : draws)
-                pieces.push_back(d.echo ? o.room_bank->Pick(d.room, 0) : dsp::RecordingPiece{});
+                pieces.push_back(d.echo ? o.room_bank->Pick(d.room, 0) : AudioRecordings::Selection{});
             responses = o.room_bank->Responses(pieces);
         }
         out = dsp::AddRoomEcho(out, responses, lengths);
     }
     if (noise) {
         std::vector<float> snr;
-        std::vector<dsp::RecordingPiece> pieces;
+        std::vector<AudioRecordings::Selection> pieces;
         for (const auto& d : draws) {
             snr.push_back(d.recorded_snr_db);
-            pieces.push_back(o.noise_bank->Pick(d.recording, d.start));
+            pieces.push_back(std::isfinite(d.recorded_snr_db) ? o.noise_bank->Pick(d.recording, d.start)
+                                                              : AudioRecordings::Selection{});
         }
         out = dsp::AddNoise(out, o.noise_bank->Pieces(pieces, out.dims(0)), af::array(count, snr.data()), lengths);
     }

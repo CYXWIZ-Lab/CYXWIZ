@@ -3,6 +3,8 @@
 Use --runtime <build>/bin/Release and --backend cpu or cuda. Add --dll-dir
 for each DLL search folder. To compare compatible extension builds, run
 once with --save-dir and then again with --compare-dir in a fresh process.
+Compare --bank-storage device and stream separately from unaugmented runs.
+Use --sample-memory for additional untimed runs with a polling thread.
 """
 import argparse
 import json
@@ -17,6 +19,31 @@ import wave
 import numpy as np
 
 
+def sample_memory(cx, run):
+    """Separate instrumented runs. A sample can miss a short-lived allocation."""
+    import threading
+
+    stop = threading.Event()
+    samples = []
+
+    def poll():
+        while not stop.is_set():
+            held = cx.system.device_memory_held()
+            if held["known"]:
+                samples.append(held["in_use_bytes"])
+            time.sleep(0.0005)
+
+    thread = threading.Thread(target=poll)
+    thread.start()
+    try:
+        for _ in range(20):
+            run()
+    finally:
+        stop.set()
+        thread.join()
+    return dict(count=len(samples), largest_live_bytes=max(samples, default=None))
+
+
 def measure(cx, device, args, folder, rate):
     rng = np.random.default_rng(63)
     paths = []
@@ -28,12 +55,33 @@ def measure(cx, device, args, folder, rate):
             wav.writeframes(pcm.astype("<i2").tobytes())
         paths.append(path)
 
+    options = {}
+    bank = {}
+    if args.bank_storage:
+        # Eight independent two-minute recordings, ~59 MiB as float32.
+        # Use the same corpus for both rates and both storage modes.
+        sources = []
+        data = np.random.default_rng(64)
+        for i in range(8):
+            path = folder / f"noise_{i}.wav"
+            with wave.open(str(path), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                pcm = data.integers(-4000, 4000, 120 * 16000, dtype=np.int16)
+                wav.writeframes(pcm.astype("<i2").tobytes())
+            sources.append(path)
+        before = cx.system.device_memory_held()
+        start = time.perf_counter()
+        options["noise_bank"] = cx.AudioRecordings(sources, 16000, storage=args.bank_storage)
+        options["recorded_noise_probability"] = 1.0
+        bank = dict(storage=args.bank_storage, setup_ms=(time.perf_counter() - start) * 1000,
+                    memory_before_bank=before, memory_after_bank=cx.system.device_memory_held())
+
     def run():
         start = time.perf_counter()
         x, lengths = cx.AudioProcessing.load_batch(
             paths, 16000, max_samples=48000, clip_mode="random", training=True,
             draw_round=98143, row_ids=list(range(6)), feature="mel", scale="log",
-            n_mels=64, n_fft=512, hop_length=160)
+            n_mels=64, n_fft=512, hop_length=160, **options)
         values = x.to_numpy()  # Wait for the device, including the output transfer.
         elapsed = (time.perf_counter() - start) * 1000
         assert lengths == [301] * 6 and values.shape == (6, 301, 64) and np.isfinite(values).all()
@@ -51,7 +99,11 @@ def measure(cx, device, args, folder, rate):
     median = statistics.median(times)
     result = dict(rate=rate, first_ms=first, median_ms=median, clips_per_second=6000/median,
                   samples_ms=times, memory_after_batch=cx.system.device_memory_held())
-    name = f"mel-{args.backend}-{rate}.npy"
+    result.update(bank)
+    if args.sample_memory:
+        result["live_samples"] = sample_memory(cx, run)
+    prefix = "noise" if args.bank_storage else "mel"
+    name = f"{prefix}-{args.backend}-{rate}.npy"
     if args.save_dir:
         args.save_dir.mkdir(exist_ok=True, parents=True)
         np.save(args.save_dir / name, expected)
@@ -69,6 +121,8 @@ def main():
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dll-dir", action="append", type=Path, default=[])
     parser.add_argument("--repetitions", type=int, default=9)
+    parser.add_argument("--bank-storage", choices=("device", "stream"))
+    parser.add_argument("--sample-memory", action="store_true")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--save-dir", type=Path)
     output.add_argument("--compare-dir", type=Path)

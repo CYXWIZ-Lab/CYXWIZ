@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -47,9 +48,17 @@ Ratio Reduced(int orig_rate, int new_rate) {
     return {orig_rate / g, new_rate / g};
 }
 
-int KernelWidth(const Ratio& r) {
+// A rate pair can be invalid even before the filter size is checked.
+// Keep the width wide until ValidateResample has bounded the product.
+int64_t KernelWidth(const Ratio& r) {
     const double base = std::min(r.orig, r.next) * kRolloff;
-    return static_cast<int>(std::ceil(kZeroCrossings * r.orig / base));
+    return static_cast<int64_t>(std::ceil(static_cast<double>(kZeroCrossings) * r.orig / base));
+}
+
+int64_t CheckedLength(int64_t blocks, int stride, int64_t tail) {
+    if (blocks > (std::numeric_limits<int64_t>::max() - tail) / stride)
+        Refuse("resampling exceeds the sample index range");
+    return blocks * stride + tail;
 }
 
 // torchaudio's _get_sinc_resample_kernel in float32: (new, 2 width + orig),
@@ -66,7 +75,7 @@ af::array Kernel(const Ratio& r) {
         const auto found = kernels->find(key);
         if (found != kernels->end()) return found->second;
     }
-    const int width = KernelWidth(r);
+    const int width = static_cast<int>(KernelWidth(r));
     const int taps = 2 * width + r.orig;
     const float base = static_cast<float>(std::min(r.orig, r.next) * kRolloff);
     const float scale = static_cast<float>(std::min(r.orig, r.next) * kRolloff / r.orig);
@@ -93,7 +102,8 @@ int64_t ResampledLength(int64_t samples, int orig_rate, int new_rate) {
     if (samples < 0 || orig_rate < 1 || new_rate < 1) return 0;
     if (orig_rate == new_rate) return samples;
     const Ratio r = Reduced(orig_rate, new_rate);
-    return (static_cast<int64_t>(r.next) * samples + r.orig - 1) / r.orig;
+    const int64_t tail = (samples % r.orig * r.next + r.orig - 1) / r.orig;
+    return CheckedLength(samples / r.orig, r.next, tail);
 }
 
 int64_t ResampleInputLength(int64_t out_samples, int orig_rate, int new_rate) {
@@ -101,7 +111,8 @@ int64_t ResampleInputLength(int64_t out_samples, int orig_rate, int new_rate) {
     if (orig_rate == new_rate) return out_samples;
     const Ratio r = Reduced(orig_rate, new_rate);
     // Output block b (new samples) reads the inputs b orig - width .. (b + 1) orig + width - 1.
-    return (out_samples + r.next - 1) / r.next * r.orig + KernelWidth(r);
+    const int64_t blocks = out_samples / r.next + (out_samples % r.next != 0);
+    return CheckedLength(blocks, r.orig, KernelWidth(r));
 }
 
 ResampleWindow ResampleWindowOf(int64_t first, int orig_rate, int new_rate) {
@@ -114,7 +125,7 @@ ResampleWindow ResampleWindowOf(int64_t first, int orig_rate, int new_rate) {
     const int64_t block = first / r.next;
     const int64_t reach = (static_cast<int64_t>(KernelWidth(r)) + r.orig - 1) / r.orig;
     const int64_t from = std::max<int64_t>(0, block - reach);
-    return {from * r.orig, first - from * r.next};
+    return {CheckedLength(from, r.orig, 0), first - from * r.next};
 }
 
 std::string ValidateResample(int orig_rate, int new_rate) {
@@ -158,8 +169,8 @@ af::array Resample(const af::array& waveforms, int orig_rate, int new_rate) {
         if (from > 0 || to < samples)
             input = clips(af::seq(static_cast<double>(std::max<int64_t>(0, from)),
                                   static_cast<double>(std::min(samples, to) - 1)), af::span).copy();
-        if (left > 0) input = af::join(0, af::constant(0.0f, left, count, f32), input);
-        if (right > 0) input = af::join(0, input, af::constant(0.0f, right, count, f32));
+        if (left || right)
+            input = af::pad(input, af::dim4(left, 0, 0, 0), af::dim4(right, 0, 0, 0), AF_PAD_ZERO);
         const af::array frames = af::unwrap(af::moddims(input, to - from, 1, count), taps, 1, r.orig, 1, 0, 0, true);
         const af::array phases = DeviceMatMul(kernel, af::moddims(frames, taps, (last - first) * count));
         const int64_t made = std::min(length, last * r.next) - first * r.next;

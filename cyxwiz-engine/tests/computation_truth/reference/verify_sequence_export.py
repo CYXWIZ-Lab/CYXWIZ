@@ -533,6 +533,57 @@ def check_acoustics(folder):
         cx.AudioRecordings([], 8000)
     print("Recorded echo + noise, maximum waveform error", error, flush=True)
 
+    # A bank larger than the device can be read in windows. Identical draws
+    # must include the same resampler phase, wrap and dry (skipped) rows.
+    with np.testing.assert_raises(ValueError):
+        cx.AudioRecordings(noise_paths, 8000, storage="other")
+    streams = dict(options, noise_bank=cx.AudioRecordings(noise_paths, 8000, storage="stream"),
+                   room_bank=cx.AudioRecordings(room_paths, 8000, rooms=True, storage="stream"))
+    streamed, steps = load(paths, 8000, **streams)
+    assert steps == real
+    np.testing.assert_allclose(streamed.to_numpy(), batch, atol=5e-6)
+    mixed = dict(recorded_noise_probability=0.5, room_probability=0.5)
+    for opts, expected in [(streams, options), (dict(streams, **mixed), dict(options, **mixed))]:
+        actual = load(paths[:1] * 8, 8000, **opts)[0].to_numpy()
+        reference = load(paths[:1] * 8, 8000, **expected)[0].to_numpy()
+        np.testing.assert_allclose(actual, reference, atol=5e-6)
+
+    # Force both a single wrap and an interior window at several source
+    # rates. The second row must match the same draw loaded on its own.
+    worst = 0.0
+    for rate in (44100, 8000, 4000):
+        src = [write("long.wav", rng.integers(-14000, 14000, 7893, dtype=np.int16), rate)]
+        n = (7893 * 8000 + rate - 1) // rate
+        ids = [next(i for i in range(10000) if (pick(i, 9, n) + len(clips[0]) > n) == wrap)
+               for wrap in (True, False)]
+        def from_bank(storage):
+            return load(paths[:2], 8000, row_ids=ids, draw_round=314, recorded_noise_probability=1,
+                        noise_bank=cx.AudioRecordings(src, 8000, storage=storage))[0].to_numpy()
+        a, b = from_bank("device"), from_bank("stream")
+        np.testing.assert_allclose(a, b, atol=5e-6, rtol=2e-5)
+        worst = max(worst, float(np.max(abs(a - b))))
+        row = load(paths[1:2], 8000, row_ids=ids[1:], draw_round=314, recorded_noise_probability=1,
+                   noise_bank=cx.AudioRecordings(src, 8000, storage="stream"))[0].to_numpy()
+        np.testing.assert_allclose(row[0], b[1], atol=5e-6)
+
+    # Rows that skip noise must not touch a stale file, even when a
+    # neighbouring row does use noise from another recording.
+    missing = write("removed.wav", noise[0])
+    on_demand = cx.AudioRecordings([missing, noise_paths[1]], 8000, storage="stream")
+    missing.unlink()
+    apply_second = next(i for i in range(1000) if pick(i, 6, 2) == 0 and pick(i, 8, 2) == 1)
+    skip = next(i for i in range(1000) if pick(i, 6, 2) == 1)
+    use_first = next(i for i in range(1000) if pick(i, 6, 2) == 0 and pick(i, 8, 2) == 0)
+    params = dict(draw_round=314, recorded_noise_probability=0.5, noise_bank=on_demand)
+    mixed_rows = load(paths[:2], 8000, row_ids=[skip, apply_second], **params)[0].to_numpy()
+    np.testing.assert_array_equal(mixed_rows[0, :, 0], clips[0] / 32768)
+    with np.testing.assert_raises(ValueError):
+        load(paths[:1], 8000, row_ids=[use_first], **params)
+    write("removed.wav", [7, 1])
+    with np.testing.assert_raises(ValueError):
+        load(paths[:1], 8000, row_ids=[use_first], **params)
+    print("Streamed banks, wraps, skipped draws and stale files passed, maximum window error", worst, flush=True)
+
     # Full random crops can start on different resampler phases. Their
     # packed CUDA path must also match each independent read at that phase.
     resampled = [write(f"phase{i}.wav", rng.integers(-10000, 10000, n, dtype=np.int16), 44100)
@@ -625,8 +676,13 @@ def check_acoustics(folder):
     model.set_recordings(noise_paths=paths[:1], room_paths=room_paths)
     with np.testing.assert_raises(ValueError):
         model.train_audio(paths, labels)
-    model.set_recordings(noise_paths=noise_paths, room_paths=room_paths)
+    model.set_recordings(noise_paths=noise_paths, room_paths=room_paths, storage="stream")
     parts = model.train_audio(paths, labels)
+    streamed, streamed_steps = model.load_audio(paths, phase="train", row_ids=range(len(paths)))
+    model.set_recordings(noise_paths=noise_paths, room_paths=room_paths)
+    resident, steps = model.load_audio(paths, phase="train", row_ids=range(len(paths)))
+    assert streamed_steps == steps
+    np.testing.assert_allclose(streamed.to_numpy(), resident.to_numpy(), atol=5e-6)
     assert list(np.bincount(parts)) == [4, 1, 1]
     scores = model.predict_audio(paths).to_numpy()
     assert np.isfinite(scores).all()

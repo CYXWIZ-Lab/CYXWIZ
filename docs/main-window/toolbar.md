@@ -272,15 +272,27 @@ parts = model.train_audio(paths, class_ids)
 Omit the argument for any unused pin. **Made** rooms need no impulse
 recordings. Keep the files available when preparing a new training run.
 Prediction and loading a trained model for inference need only the saved
-weights and preprocessing settings. The recording banks stay on the selected
-device for reuse. Call `set_recordings` again after changing devices.
+weights and preprocessing settings. Call `set_recordings` again after
+changing devices.
+
+By default, `storage="device"` decodes each bank once and keeps it on the
+selected device. For a larger collection, use
+`model.set_recordings(noise_paths=noise_files, storage="stream")` and
+include `room_paths` if that pin is active. Streaming reads only the chosen
+noise windows and room responses during training. It trades extra file reads
+and transfers for lower device memory use. Keep the original files unchanged
+and accessible throughout the run. Some compressed files need a full scan
+to determine their length when you attach the bank.
 
 For direct SDK use, pass a `cx.AudioRecordings(paths, sample_rate)` object as
 `noise_bank` to `load_batch` and set `recorded_noise_probability`. Use
 `rooms=True` when constructing a `room_bank` and set `room_probability`.
 Choose `rooms="made"` with `room_probability` to synthesize responses.
 A room impulse may have at most 1,048,576 samples after resampling.
-The packed bank and temporary working arrays must fit on the device.
+Both SDK banks accept `storage="stream"` independently. The limit of
+1,073,741,824 resampled samples applies to a whole device bank or to each
+streamed file. Batch data, temporary arrays and selected windows still need
+to fit on the active device.
 
 #### Extend the feature vector
 

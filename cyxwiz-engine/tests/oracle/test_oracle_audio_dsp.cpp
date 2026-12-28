@@ -37,6 +37,8 @@
 
 #include "oracle_test.h"
 
+#include <limits>
+
 #include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/audio_processing.h>
 #include <cyxwiz/signal_processing.h>
@@ -879,6 +881,14 @@ int Run() {
         refused("another DSP version", [&] { audio::MelFilterbank(with([](auto& s) { s.dsp_version = 0; })); });
         refused("integer samples", [&] { audio::Stft(batch.as(s32), base); });
         refused("resampling from 0 Hz", [&] { audio::Resample(batch, 0, 16000); });
+        const auto last = std::numeric_limits<int64_t>::max();
+        Expect(!audio::ValidateResample(std::numeric_limits<int>::max(), 1).empty(),
+               "oversized filter width is rejected before narrowing");
+        Expect(audio::ResampledLength(last, 3, 2) == (last / 3) * 2 + 1,
+               "a representable output length survives a large intermediate product");
+        refused("resampled length overflow", [&] { audio::ResampledLength(last, 1, 2); });
+        refused("resampler context overflow", [&] { audio::ResampleInputLength(last, 2, 1); });
+        refused("resampler seek overflow", [&] { audio::ResampleWindowOf(last, 2, 1); });
         refused("resampling 44100 to 16001 Hz (filter too large)", [&] { audio::Resample(batch, 44100, 16001); });
         refused("a gain for one of two clips", [&] { audio::Gain(batch, af::constant(1.0f, 1)); });
         refused("noise of another shape", [&] {

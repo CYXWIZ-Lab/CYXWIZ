@@ -159,6 +159,15 @@ void TestDecodeAgainstScipy(const fs::path& root) {
         Check(part.valid && part.samples == std::vector<float>(read.samples.begin() + 120, read.samples.begin() + 170),
               name + ": 50 frames from frame 120 are those of the whole file");
     }
+    const auto boundary = root / "boundary.wav";
+    WriteAudio(boundary, kWav, 16000, Tone(65539, 440.0, 16000));
+    const auto whole = AudioProcessing::ReadAudio(boundary);
+    const auto prefix = AudioProcessing::ReadAudio(boundary, 0, 65536);
+    const auto tail = AudioProcessing::ReadAudio(boundary, 65534, 48000);
+    Check(whole.valid && whole.samples.size() == 65539 && prefix.valid && prefix.samples.size() == 65536 &&
+              std::equal(prefix.samples.begin(), prefix.samples.end(), whole.samples.begin()) &&
+              tail.valid && tail.samples == std::vector<float>(whole.samples.end() - 5, whole.samples.end()),
+          "mono reads across 65536 frames and a short tail match the complete clip");
     const AudioData past = AudioProcessing::ReadAudio(root / "pcm16_mono.wav", 5000, 10);
     Check(!past.valid && Has(past.error_message, "5000"), "a start past the end is refused (" + past.error_message + ")");
     const AudioData gone = AudioProcessing::ReadAudio(root / "gone.wav");

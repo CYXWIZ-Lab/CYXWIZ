@@ -72,11 +72,11 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 
 ### `AudioRecordings`
 
-An ordered collection of noise clips or room responses, decoded once and kept on the active device.
+An ordered collection of noise clips or room responses. Use storage='device' to decode once or storage='stream' to read selected windows from unchanged files on demand.
 
 | Member | What it does |
 |---|---|
-| `AudioRecordings(self: AudioRecordings, paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, rooms: bool = False) -> None` |  |
+| `AudioRecordings(self: AudioRecordings, paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, rooms: bool = False, *, storage: str = 'device') -> None` |  |
 
 ### `MFCCConfig`
 
