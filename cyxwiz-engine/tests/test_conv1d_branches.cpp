@@ -572,6 +572,12 @@ cyxwiz::TrainingConfiguration CompileCase(bool audio, const std::vector<Op>& ops
 
 // What Compile refuses in a graph that branches, by its words and its node.
 void CheckRefusals() {
+    const auto defaults = CompileCase(false, {{"Tokens", T::Embedding, {{"num_embeddings", "15"}}, {"input"}},
+                                              {"Pool", T::GlobalAvgPool, {}, {"Tokens"}},
+                                              {"Scores", T::Dense, kScoresParams, {"Pool"}}}, "[7]");
+    Check(defaults.is_valid && !defaults.layers.empty() &&
+              defaults.layers.front().output_shape == std::vector<size_t>{7, 256},
+          "an absent embedding width uses the editor and builder default" + ErrorsOf(defaults));
     const Op pool{"Pool", T::GlobalAvgPool, {}, {"Sum"}}, scores{"Scores", T::Dense, kScoresParams, {"Pool"}};
     const Op sum{"Sum", T::Add, {}, {"Conv a", "Half b"}};
     const Op half{"Half b", T::MaxPool1D, kHalf, {"input"}};
@@ -1015,7 +1021,19 @@ void CheckRecurrentOnWindows() {
                            {values, others}),
         "branch_series");
     const Params hidden = {{"hidden_size", "4"}}, one = {{"units", "1"}}, three = {{"units", "3"}};
+    auto oversized = WindowsGraphOf({{"Out", T::Dense, one, {"input"}}}, 2);
+    for (auto& node : oversized.nodes)
+        if (node.type == T::TimeSeriesWindow) node.parameters["input_width"] = "1073741824";
+    const auto rejected = cyxwiz::GraphCompiler{}.Compile(oversized.nodes, oversized.links, true);
+    Check(!rejected.is_valid && ErrorsOf(rejected).find("column count") != std::string::npos,
+          "a two-channel window that overflows the column count is refused");
     for (const T type : {T::LSTM, T::GRU, T::RNN}) {
+        for (const auto& [key, value] : Params{{"hidden_size", "-2"}, {"num_layers", "2x"}}) {
+            const auto invalid = CompileWindows({{"Reader", type, {{key, value}}, {"input"}},
+                                                 {"Out", T::Dense, one, {"Reader"}}});
+            Check(!invalid.is_valid && ErrorsOf(invalid).find(key) != std::string::npos,
+                  "reject invalid " + key + " before unsigned conversion");
+        }
         const auto chain = CompileWindows({{"Reader", type, hidden, {"input"}}, {"Out", T::Dense, one, {"Reader"}}});
         Check(chain.is_valid, "a recurrent layer on windows in one chain compiles" + ErrorsOf(chain));
         const auto built = chain.is_valid ? cyxwiz::BuildExecutableFromConfig(chain) : cyxwiz::BuiltExecutableModel{};

@@ -31,7 +31,7 @@ struct SequenceLengthRule {
     int64_t shortest = 1;  // the shortest row that keeps a step
 
     // This rule with one more window after it. Throws std::invalid_argument
-    // for a kernel, stride or dilation of 0.
+    // for invalid window dimensions or a composed rule outside int64.
     SequenceLengthRule After(const SequenceWindow& window) const;
     size_t StepsOf(size_t length) const;
     bool KeepsEveryLength() const { return *this == SequenceLengthRule{}; }
@@ -82,6 +82,7 @@ struct SequencePaths {
     std::vector<SequencePath> inputs;       // what reaches each layer (its first input)
     std::map<int, SequencePath> outputs;    // what leaves each plan node, by its id
     std::vector<SequenceMergeDifference> differences;
+    std::optional<size_t> invalid_window;  // first layer whose length rule cannot be represented
 };
 
 // Follows the compiled plan's edges in its run order, or a chain's layers.

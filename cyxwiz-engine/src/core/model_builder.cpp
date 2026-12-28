@@ -9,6 +9,7 @@
 #include "graph_executable_model.h"
 #include "normalization_regularization_configuration_policy.h"
 #include "recurrent_configuration_policy.h"
+#include "sequence_layer_dimensions.h"
 #include "sequence_projection_configuration_policy.h"
 #include "transformer_configuration_policy.h"
 #include "upsampling_configuration_policy.h"
@@ -520,6 +521,9 @@ bool BuildSequential(
                 std::to_string(i) + ": " + *reason);
         }
 
+        if (const auto reason = InvalidRecurrentDimensions(layer_cfg.type, layer_cfg.parameters)) {
+            throw std::runtime_error("invalid layer configuration at index " + std::to_string(i) + ": " + *reason);
+        }
         if (const auto reason =
                 ResolvePipelineUnsupportedSequentialModelConfigurationReason(
                     layer_cfg.type, layer_cfg.parameters)) {
@@ -656,7 +660,7 @@ bool BuildSequential(
                 // defaults (10000 / 256). Both params come from the
                 // node editor's Properties panel.
                 size_t num_embeddings = 10000;
-                size_t embedding_dim = 256;
+                size_t embedding_dim = kDefaultEmbeddingWidth;
                 auto ne_it = layer_cfg.parameters.find("num_embeddings");
                 if (ne_it != layer_cfg.parameters.end()) {
                     try { num_embeddings = static_cast<size_t>(std::stoi(ne_it->second)); }
@@ -768,33 +772,10 @@ bool BuildSequential(
             }
 
             case gui::NodeType::LSTM: {
-                size_t hidden_size = 128;
-                size_t num_layers  = 1;
-                bool bidirectional = false;
-                bool return_sequences = false;
-
-                auto hs_it = layer_cfg.parameters.find("hidden_size");
-                if (hs_it != layer_cfg.parameters.end()) {
-                    try { hidden_size = static_cast<size_t>(std::stoi(hs_it->second)); }
-                    catch (...) {}
-                }
-                auto nl_it = layer_cfg.parameters.find("num_layers");
-                if (nl_it != layer_cfg.parameters.end()) {
-                    try { num_layers = static_cast<size_t>(std::stoi(nl_it->second)); }
-                    catch (...) {}
-                }
-                auto bi_it = layer_cfg.parameters.find("bidirectional");
-                if (bi_it != layer_cfg.parameters.end()) {
-                    bidirectional = (bi_it->second == "true" ||
-                                     bi_it->second == "1");
-                }
-                auto rs_it = layer_cfg.parameters.find("return_sequences");
-                if (rs_it != layer_cfg.parameters.end()) {
-                    return_sequences = (rs_it->second == "true" ||
-                                        rs_it->second == "1");
-                }
-                if (hidden_size < 1) hidden_size = 1;
-                if (num_layers < 1) num_layers = 1;
+                const auto hidden_size = ParseSizeParam(layer_cfg, "hidden_size", kDefaultRecurrentWidth);
+                const auto num_layers = ParseSizeParam(layer_cfg, "num_layers", 1);
+                const bool bidirectional = ParseBoolParam(layer_cfg, "bidirectional", false);
+                const bool return_sequences = ParseBoolParam(layer_cfg, "return_sequences", false);
 
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 add_length_reader(i, std::make_unique<LSTMModule>(current_input_size, hidden_size, num_layers,
@@ -814,33 +795,10 @@ bool BuildSequential(
             }
 
             case gui::NodeType::GRU: {
-                size_t hidden_size = 128;
-                size_t num_layers  = 1;
-                bool bidirectional = false;
-                bool return_sequences = false;
-
-                auto hs_it = layer_cfg.parameters.find("hidden_size");
-                if (hs_it != layer_cfg.parameters.end()) {
-                    try { hidden_size = static_cast<size_t>(std::stoi(hs_it->second)); }
-                    catch (...) {}
-                }
-                auto nl_it = layer_cfg.parameters.find("num_layers");
-                if (nl_it != layer_cfg.parameters.end()) {
-                    try { num_layers = static_cast<size_t>(std::stoi(nl_it->second)); }
-                    catch (...) {}
-                }
-                auto bi_it = layer_cfg.parameters.find("bidirectional");
-                if (bi_it != layer_cfg.parameters.end()) {
-                    bidirectional = (bi_it->second == "true" ||
-                                     bi_it->second == "1");
-                }
-                auto rs_it = layer_cfg.parameters.find("return_sequences");
-                if (rs_it != layer_cfg.parameters.end()) {
-                    return_sequences = (rs_it->second == "true" ||
-                                        rs_it->second == "1");
-                }
-                if (hidden_size < 1) hidden_size = 1;
-                if (num_layers < 1) num_layers = 1;
+                const auto hidden_size = ParseSizeParam(layer_cfg, "hidden_size", kDefaultRecurrentWidth);
+                const auto num_layers = ParseSizeParam(layer_cfg, "num_layers", 1);
+                const bool bidirectional = ParseBoolParam(layer_cfg, "bidirectional", false);
+                const bool return_sequences = ParseBoolParam(layer_cfg, "return_sequences", false);
 
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 add_length_reader(i, std::make_unique<GRUModule>(current_input_size, hidden_size, num_layers,
@@ -862,35 +820,11 @@ bool BuildSequential(
             case gui::NodeType::RNN: {
                 // tofix68 Studio RNN wiring; bidirectional uses RNNModule's
                 // split path, dropout as LSTM / GRU (PyTorch's rules).
-                size_t hidden_size = 128;
-                size_t num_layers = 1;
-                bool return_sequences = false;
-                bool bidirectional = false;
-                std::string nonlinearity = "tanh";
-                auto bi_it = layer_cfg.parameters.find("bidirectional");
-                if (bi_it != layer_cfg.parameters.end()) {
-                    bidirectional = (bi_it->second == "true" ||
-                                     bi_it->second == "1");
-                }
-
-                auto hs_it = layer_cfg.parameters.find("hidden_size");
-                if (hs_it != layer_cfg.parameters.end()) {
-                    try { hidden_size = static_cast<size_t>(std::stoi(hs_it->second)); }
-                    catch (...) {}
-                }
-                auto nl_it = layer_cfg.parameters.find("num_layers");
-                if (nl_it != layer_cfg.parameters.end()) {
-                    try { num_layers = static_cast<size_t>(std::stoi(nl_it->second)); }
-                    catch (...) {}
-                }
-                auto rs_it = layer_cfg.parameters.find("return_sequences");
-                if (rs_it != layer_cfg.parameters.end()) {
-                    return_sequences = (rs_it->second == "true" ||
-                                        rs_it->second == "1");
-                }
-                nonlinearity = RnnNonlinearity(layer_cfg.parameters);
-                if (hidden_size < 1) hidden_size = 1;
-                if (num_layers < 1) num_layers = 1;
+                const auto hidden_size = ParseSizeParam(layer_cfg, "hidden_size", kDefaultRecurrentWidth);
+                const auto num_layers = ParseSizeParam(layer_cfg, "num_layers", 1);
+                const bool bidirectional = ParseBoolParam(layer_cfg, "bidirectional", false);
+                const bool return_sequences = ParseBoolParam(layer_cfg, "return_sequences", false);
+                const auto nonlinearity = RnnNonlinearity(layer_cfg.parameters);
 
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 add_length_reader(i, std::make_unique<RNNModule>(current_input_size, hidden_size, num_layers,
