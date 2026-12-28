@@ -1,4 +1,5 @@
 ﻿#include <cyxwiz/sequential.h>
+#include "../softmax_arrayfire.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,8 @@ int NormalizeSoftmaxDimension(int dimension, int rank) {
 SoftmaxModule::SoftmaxModule(int dim) : dim_(dim) {}
 
 Tensor SoftmaxModule::Forward(const Tensor& input) {
+    // A failed attempt must not expose a previous batch to Backward.
+    output_cache_ = Tensor();
     if (input.GetDataType() != DataType::Float32) {
         throw std::runtime_error("SoftmaxModule only supports Float32 tensors");
     }
@@ -40,21 +43,9 @@ Tensor SoftmaxModule::Forward(const Tensor& input) {
         return output_cache_;
     }
 
-    // ArrayFire implementation
-    af::array x = input.GetSemanticArray();
-
-    // Softmax: exp(x - max) / sum(exp(x - max))
-    af::array max_vals = (af::max)(x, actual_dim);
-    af::dim4 tile_dims(1, 1, 1, 1);
-    tile_dims[actual_dim] = x.dims(actual_dim);
-    af::array x_shifted = x - af::tile(max_vals, tile_dims);
-    af::array exp_x = af::exp(x_shifted);
-    af::array sum_exp = af::sum(exp_x, actual_dim);
-    af::array softmax = exp_x / af::tile(sum_exp, tile_dims);
-
-    Tensor output = Tensor::FromSemanticArray(softmax, input.Shape());
-    output_cache_ = output.Clone();
-    return output;
+    const auto probabilities = softmax_detail::Probabilities(input.GetSemanticArray(), actual_dim);
+    output_cache_ = Tensor::FromSemanticArray(probabilities, input.Shape());
+    return output_cache_;
 }
 
 Tensor SoftmaxModule::Backward(const Tensor& grad_output) {
@@ -68,19 +59,9 @@ Tensor SoftmaxModule::Backward(const Tensor& grad_output) {
     if (grad_output.NumElements() == 0) {
         return grad_output.Clone();
     }
-    // ArrayFire implementation
-    // Softmax backward: grad_input = softmax * (grad_output - sum(grad_output * softmax))
-    af::array grad = grad_output.GetSemanticArray();
-    af::array soft = output_cache_.GetSemanticArray();
-
-    af::array dot = af::sum(grad * soft, actual_dim);
-    af::dim4 tile_dims(1, 1, 1, 1);
-    tile_dims[actual_dim] = grad.dims(actual_dim);
-
-    // grad_input = softmax * (grad - dot)
-    af::array grad_input = soft * (grad - af::tile(dot, tile_dims));
-
-    return Tensor::FromSemanticArray(grad_input, grad_output.Shape());
+    const auto dx = softmax_detail::Gradient(grad_output.GetSemanticArray(),
+                                              output_cache_.GetSemanticArray(), actual_dim);
+    return Tensor::FromSemanticArray(dx, grad_output.Shape());
 }
 
 // ============================================================================
