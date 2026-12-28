@@ -2675,6 +2675,22 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("update_parameters", &cyxwiz::SequentialModel::UpdateParameters,
              py::arg("optimizer"),
              "Apply optimizer to all parameters")
+        .def("train_batch", [](cyxwiz::SequentialModel& self, const cyxwiz::Tensor& input,
+                               const cyxwiz::Tensor& targets, cyxwiz::Loss& loss, cyxwiz::Optimizer& optimizer) {
+            // Keep activation caches and the gradient on the active device.
+            // Leave the GIL held: both loss and modules can be Python overrides.
+            self.SetTraining(true);
+            const auto output = self.Forward(input);
+            auto value = loss.Forward(output, targets);
+            self.Backward(loss.Backward(output, targets));
+            self.UpdateParameters(&optimizer);
+            return value;
+        }, py::arg("input"), py::arg("targets"), py::arg("loss"), py::arg("optimizer"),
+           "Enter training mode, run one forward/backward/update and return the pre-update loss tensor.")
+        .def("predict", [](cyxwiz::SequentialModel& self, const cyxwiz::Tensor& input) {
+            self.SetTraining(false);
+            return self.Forward(input);
+        }, py::arg("input"), "Enter evaluation mode and return the model output. Leaves the model in eval mode.")
 
         // Training control
         .def("set_training", &cyxwiz::SequentialModel::SetTraining,
