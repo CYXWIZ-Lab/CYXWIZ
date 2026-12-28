@@ -1,4 +1,5 @@
 #include "../oracle/oracle_test.h"
+#include "../benchmarks/cyxloop_benchmark.h"
 #include <cyxwiz/layers/attention.h>
 #include <cyxwiz/attention_dimensions.h>
 #include <cyxwiz/layers/transformer.h>
@@ -157,6 +158,25 @@ void CheckLoopAttention() {
     attention.EndIncremental();
     Check(attention.CachedPositions() == 3, "unbounded attention after KV reset");
     std::cout << "ok Cyx loop chunked RoPE/ALiBi + input injection, KV eviction and reset\n";
+    // An invalid update must leave the entire tied block untouched. A
+    // successful one must invalidate any cache projected with older weights.
+    const auto original = block.GetParameters();
+    const auto& q = original.at("self_attn.W_q");
+    const auto changed = Tensor::Zeros(q.Shape());
+    check_rejected([&] { block.SetParameters({{"self_attn.W_q", changed},
+                                              {"step_embedding", Tensor::Zeros({2, 4})}}); },
+                   "accepted malformed loop embedding");
+    Equal(block.GetParameters().at("self_attn.W_q"), q, "invalid embedding partially changed weights");
+    check_rejected([&] { block.SetParameters({{"self_attn.W_k", Tensor::Zeros({4, 4})}}); },
+                   "accepted incorrect MQA key projection");
+    check_rejected([&] { block.SetParameters({{"norm1.gamma", Tensor({4}, DataType::Int32)}}); },
+                   "accepted integer norm scale");
+    block.ForwardIncremental(input, 0);
+    block.SetParameters({{"self_attn.W_q", changed}});
+    check_rejected([&] { block.ForwardIncremental(input, 3); }, "reused stale KV after weight change");
+    block.SetParameters(original);
+    Equal(block.Forward(input), full, "restored tied weights");
+    std::cout << "ok CyxLoop parameter validation, restore and KV invalidation\n";
 }
 
 class ReluProbe : public cyxwiz::ReLUModule {
@@ -200,7 +220,20 @@ void CheckForwardLifetime() {
     encoder.Forward(x);
     verify(rejects([&] { encoder.Forward(bad); }) && rejects([&] { encoder.Backward(x); }),
            "encoder cannot reuse a previous batch after failure");
+    const auto encoder_params = encoder.GetParameters();
+    verify(rejects([&] { encoder.SetParameters({{"self_attn.W_q", Tensor::Zeros({4, 4})},
+                                                 {"linear2.weights", Tensor::Zeros({7, 4})}}); }),
+           "encoder rejects malformed FFN update");
+    Equal(encoder.GetParameters().at("self_attn.W_q"), encoder_params.at("self_attn.W_q"),
+          "rejected encoder update is atomic");
+    MultiHeadAttentionLayer scalar(1, 1);
+    const auto scalar_input = Tensor::Ones({1, 3, 1});
+    verify(scalar.Forward(scalar_input).Shape() == scalar_input.Shape() &&
+               scalar.Backward(scalar_input).Shape() == scalar_input.Shape(),
+           "attention retains width-one projection matrices");
     TransformerDecoderLayer decoder(4, 2, 7, 0, true);
+    verify(rejects([&] { decoder.SetParameters({{"self_attn.W_q", Tensor::Zeros({3, 4})}}); }),
+           "decoder refuses malformed query projection");
     const auto memory = Sample();
     decoder.Forward(x, memory, nullptr, nullptr);
     decoder.Backward(x);
@@ -232,16 +265,25 @@ void CheckForwardLifetime() {
 int main(int argc,char**argv) {
     try {
         cyxwiz::test::PrintOracleHeader("test_transformer_constructor");
-        Check(argc<=2,"Usage: test_transformer_constructor [cpu|cuda|opencl] (default: CYXWIZ_TEST_ARRAYFIRE_BACKEND, else cpu)");
+        const bool benchmark = argc == 4 && std::string(argv[2]) == "--benchmark";
+        Check(argc <= 2 || benchmark, "Usage: test_transformer_constructor [cpu|cuda|opencl [--benchmark encoder|1|2|4|8]]");
         std::optional<cyxwiz::test::RequestedTestDevice> requested;
         Check(cyxwiz::test::ReadRequestedTestDevice(requested),"CYXWIZ_TEST_ARRAYFIRE_BACKEND");
-        const std::string backend=argc==2?std::string(argv[1]):requested?requested->name:std::string("cpu");
+        const std::string backend=argc>=2?std::string(argv[1]):requested?requested->name:std::string("cpu");
         const int device_id=argc==1&&requested?requested->id:0;
         Check(backend=="cpu"||backend=="cuda"||backend=="opencl","backend name");
         auto activation=cyxwiz::Device(backend=="cpu"?cyxwiz::DeviceType::CPU:
             backend=="cuda"?cyxwiz::DeviceType::CUDA:cyxwiz::DeviceType::OPENCL,device_id).ActivateExact(true);
         Check(activation.success && activation.execution_validated,activation.message);
         std::printf("device: %s %d\n",backend.c_str(),activation.effective_device_id);
+        if (benchmark) {
+            const std::string count = argv[3];
+            Check(count == "encoder" || count == "1" || count == "2" || count == "4" || count == "8",
+                  "invalid benchmark repeat");
+            Reseed(54);
+            cyxwiz::test::BenchmarkCyxLoop(count == "encoder" ? 0 : std::stoi(count));
+            return 0;
+        }
         CheckForwardLifetime();
         CheckLoopAttention();
         Reject([] {

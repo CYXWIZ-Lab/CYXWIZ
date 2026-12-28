@@ -71,10 +71,13 @@ void MultiHeadAttentionLayer::InitializeWeights() {
         w_v.eval();
         w_o.eval();
 
-        W_q_ = AfToTensor(w_q);
-        W_k_ = AfToTensor(w_k);
-        W_v_ = AfToTensor(w_v);
-        W_o_ = AfToTensor(w_o);
+        // ArrayFire omits trailing singleton dimensions. A width-one
+        // projection is still a matrix for forward, backward and checkpoints.
+        const std::vector<size_t> weight_shape{static_cast<size_t>(embed_dim_), static_cast<size_t>(embed_dim_)};
+        W_q_ = Tensor::FromSemanticArray(w_q, weight_shape);
+        W_k_ = Tensor::FromSemanticArray(w_k, kv_weight_shape);
+        W_v_ = Tensor::FromSemanticArray(w_v, kv_weight_shape);
+        W_o_ = Tensor::FromSemanticArray(w_o, weight_shape);
 
         if (use_bias_) {
             const std::vector<size_t> bias_shape{
