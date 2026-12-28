@@ -480,7 +480,9 @@ void GenerationPreviewView::RenderHistory() {
         ImGui::PushID(id++);
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.text_bright, "%s", GenerationPreviewPointLabel(report).c_str());
+        ImGui::PopTextWrapPos();
         if (report.validation_loss)
             ImGui::TextColored(t.text_dim, "val loss %s", FourDecimals(*report.validation_loss).c_str());
         ImGui::TableSetColumnIndex(1);
