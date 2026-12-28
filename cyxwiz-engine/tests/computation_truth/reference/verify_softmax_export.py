@@ -4,6 +4,7 @@ Run with --runtime <build>/bin/Release --backend cpu (or cuda). Add --dll-dir
 for each dependency directory on Windows. Only run a trusted local build.
 """
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -44,7 +45,7 @@ print("Validated device", device.get_type(), device.get_device_id(), device.get_
 def model(target):
     scope = {"__name__": "generated"}
     exec(programs[target], scope)
-    return scope["GeneratedModel"]()
+    return scope["model"] if target == "keras" else scope["GeneratedModel"]()
 
 
 # The C++ export test checks the mode passed by the MLP. Also exercise
@@ -53,6 +54,13 @@ ones = np.ones((2, 32), dtype=np.float32)
 inference = cx.dropout(cx.Tensor.from_numpy(ones), p=0.25, training=False)
 np.testing.assert_array_equal(inference.to_numpy(), ones)
 print("PyCyxWiz dropout inference preserved the input")
+
+tf_targets = ()
+if importlib.util.find_spec("tensorflow") is not None:
+    import tensorflow as tf
+    tf_targets = ("tf", "keras")
+else:
+    print("TensorFlow and Keras syntax only (TensorFlow unavailable)")
 
 native = model("cx")
 exported = model("torch").eval()
@@ -66,7 +74,19 @@ for shape in [(2, 4), (2, 3, 4), (1, 2, 3, 5), (2, 3, 1)]:
     actual = exported(x)
     torch.testing.assert_close(actual, ref)
     dy = torch.tensor(rng.normal(size=shape), dtype=x.dtype)
-    torch.testing.assert_close(torch.autograd.grad(actual, x, dy)[0], torch.autograd.grad(ref, x, dy)[0])
+    gradient = torch.autograd.grad(ref, x, dy)[0]
+    torch.testing.assert_close(torch.autograd.grad(actual, x, dy)[0], gradient)
+    for target in tf_targets:
+        # A Keras Sequential model infers its input rank on first call.
+        network = model(target)
+        tensor = tf.convert_to_tensor(values)
+        with tf.GradientTape() as tape:
+            tape.watch(tensor)
+            result = network(tensor, training=False)
+        grad = tape.gradient(result, tensor, output_gradients=tf.convert_to_tensor(dy.numpy()))
+        np.testing.assert_allclose(result.numpy(), ref.detach().numpy(), atol=1e-6, rtol=1e-5)
+        np.testing.assert_allclose(grad.numpy(), gradient.numpy(), atol=1e-6, rtol=1e-5)
+        print(target, shape, "forward and input gradient match PyTorch")
     output = native.forward(cx.Tensor.from_numpy(values)).to_numpy()
     if not device.is_active():
         raise RuntimeError("Device changed during generated forward")

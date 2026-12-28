@@ -127,10 +127,26 @@ For a CSV with a header and a named label, connect **Data Input → Data Split
 → Data Loader → Dense**. Connect the loader's labels to the loss separately.
 The runnable export supports a row split, optional **Normalize** after the
 loader, ReLU, Tanh, Sigmoid and Dropout between dense layers, and either
-integer class IDs with cross entropy or one numeric target with MSE. Use
-mean reduction and one Adam or SGD update per batch, a constant learning
-rate, zero weight decay and no gradient clipping. SGD supports momentum and
-Nesterov.
+integer class IDs with cross entropy or one numeric target with MSE, L1,
+Smooth L1 or Huber loss. Use mean reduction and one Adam or SGD update per
+batch, a constant learning rate, zero weight decay and no gradient clipping.
+SGD supports momentum and Nesterov.
+
+The reader leaves out **ID**, **Group**, **Weight** and **Ignore** columns
+before converting feature values to numbers. Rows have equal weight, even
+when a Weight column is present. The named label stays the target regardless
+of its assigned role. For prediction, supply only the remaining feature
+columns in their original order. Validation and test output report MAE for
+L1, MSE for the other regression losses and accuracy for classification.
+
+The script needs NumPy and the selected framework in the
+[project environment](../user-guide/scripting/python-environment.md#install-packages).
+If NumPy is missing, open **Console → + → Commands**, run `pip install numpy`
+and wait for it to finish.
+
+In the Script Editor, **Run** reads the CSV path from the generated settings.
+Choose a file on **Data Input** before generating the script. Studio ignores
+command-line arguments left by earlier scripts.
 
 The generated program trains new weights. To keep them for inference, pass
 a new filename when you run the saved script. For example, with a PyTorch

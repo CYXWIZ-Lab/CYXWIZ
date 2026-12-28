@@ -201,7 +201,7 @@ void CheckOtherFrameworks() {
 }
 
 // A small tabular classifier with the canvas's separate target link.
-Graph CsvClassifier(bool regression, bool sgd) {
+Graph CsvClassifier(bool regression, bool sgd, gui::NodeType objective) {
     using gui::NodeType;
     Graph g;
     const int data = g.Add(NodeType::DataInput, "Features", {{"source_type", "file"}, {"file_category", "tabular"},
@@ -216,7 +216,14 @@ Graph CsvClassifier(bool regression, bool sgd) {
     const int relu = g.Add(regression ? NodeType::Tanh : NodeType::ReLU, "Activation");
     const int drop = g.Add(NodeType::Dropout, "Dropout", {{"rate", "0.25"}});
     const int head = g.Add(NodeType::Dense, "Head", {{"units", regression ? "1" : "2"}});
-    const int loss = g.Add(regression ? NodeType::MSELoss : NodeType::CrossEntropyLoss, "Loss");
+    const int loss = g.Add(regression ? objective : NodeType::CrossEntropyLoss, "Loss");
+    if (regression) {
+        g.nodes.front().parameters["file_path"] = "regression.csv";
+        g.nodes.front().parameters["column_roles"] =
+            R"({"id":"id","batch":"group","w":"weight","notes":"ignore","class":"ignore","feature":"numeric"})";
+        if (objective == NodeType::SmoothL1Loss || objective == NodeType::HuberLoss)
+            g.nodes.back().parameters["beta"] = "0.375";
+    }
     const int opt = sgd ? g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.025"}, {"momentum", "0.65"},
                                                       {"nesterov", "true"}})
                         : g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
@@ -233,9 +240,10 @@ Graph CsvClassifier(bool regression, bool sgd) {
     return g;
 }
 
-void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false) {
+void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false,
+                        gui::NodeType objective = gui::NodeType::MSELoss) {
     using cyxwiz::CodeFramework;
-    auto g = CsvClassifier(regression, sgd);
+    auto g = CsvClassifier(regression, sgd, objective);
     cyxwiz::CodeExportOptions opts;
     opts.timestamp = false;
     // This fixture has no terminal activation. Prevent diagnostic output
@@ -247,6 +255,9 @@ void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false) {
         std::string error;
         const auto source = cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, opts);
         Check(error.empty() && !source.empty(), name + " CSV: " + error);
+        Check(Contains(source, "getattr(sys, \"cyxwiz_engine\", False)") &&
+                  Contains(source, "trained_model = train_csv(CONFIG[\"path\"])"),
+              name + " uses the graph's path in the embedded script editor");
         Check(Contains(source, "def load_inference(path):") && Contains(source, "allow_pickle=False") &&
                   Contains(source, "--save-inference"), name + " saves and restores CSV inference");
         if (sgd) {
@@ -276,6 +287,9 @@ void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false) {
             Check(Contains(source, "\"scale\": \"column\"") && Contains(source, "\"task\": \"regression\"") &&
                       Contains(source, "fit_normalize(x, parts)") && Contains(source, "FittedModel(model, stats, columns)"),
                   name + " scales raw regression inputs with saved training statistics");
+            Check(Contains(source, "\"excluded\"") && Contains(source, "\"group\"") &&
+                      Contains(source, "\"weight\"") && Contains(source, "\"ignore\""),
+                  name + " carries column exclusions into the CSV reader");
         }
         if (dump) std::cout << "BEGIN " << name << '\n' << source << "\nEND " << name << '\n' << std::flush;
     }
@@ -288,8 +302,22 @@ void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false) {
             return;
         }
         if (regression) {
-            auto& params = g.nodes[3].parameters;
             std::string reason;
+            if (objective == gui::NodeType::SmoothL1Loss || objective == gui::NodeType::HuberLoss) {
+                auto& loss = g.nodes[g.nodes.size() - 2];
+                loss.parameters["beta"] = "0";
+                const bool ok = !cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty();
+                Check(ok == (objective == gui::NodeType::SmoothL1Loss), "zero beta allowed only for Smooth L1");
+                loss.parameters["beta"] = "1.0bad";
+                Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::Keras, reason, opts).empty() &&
+                          Contains(reason, "beta"), "malformed beta blocks export");
+                return;
+            }
+            g.nodes.front().parameters["column_roles"] = "[]";
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty() &&
+                      Contains(reason, "column_roles"), "invalid column roles cannot silently include excluded features");
+            g.nodes.front().parameters.erase("column_roles");
+            auto& params = g.nodes[3].parameters;
             params["statistics"] = "same";
             params["std"] = "0";
             Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty() &&
@@ -2624,6 +2652,16 @@ int main(int argc, char** argv) {
         CheckCsvClassifier(true, std::string(argv[1]) == "--dump-regression", std::string(argv[1]) == "--dump-sgd");
         return g_failures == 0 ? 0 : 1;
     }
+    if (argc == 2) {
+        for (const auto& [arg, loss] : std::vector<std::pair<std::string, gui::NodeType>>{
+                 {"--dump-l1", gui::NodeType::L1Loss}, {"--dump-smooth_l1", gui::NodeType::SmoothL1Loss},
+                 {"--dump-huber", gui::NodeType::HuberLoss}}) {
+            if (arg == argv[1]) {
+                CheckCsvClassifier(true, true, false, loss);
+                return g_failures == 0 ? 0 : 1;
+            }
+        }
+    }
     if (argc == 2 && std::string(argv[1]) == "--dump-softmax") {
         CheckSequenceSoftmax(true);
         return g_failures == 0 ? 0 : 1;
@@ -2633,6 +2671,8 @@ int main(int argc, char** argv) {
         CheckCsvClassifier(false);
         CheckCsvClassifier(false, true);
         CheckCsvClassifier(false, false, true);
+        for (const auto type : {gui::NodeType::L1Loss, gui::NodeType::SmoothL1Loss, gui::NodeType::HuberLoss})
+            CheckCsvClassifier(false, true, false, type);
         CheckSequenceSoftmax(false);
         CheckPReLUProperties();
         CheckPyTorch();
