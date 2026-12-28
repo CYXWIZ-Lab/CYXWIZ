@@ -50,6 +50,7 @@ struct Pass {
     size_t columns = 0;
     std::vector<RowLoss> losses;
     std::vector<TransformStep> transforms;
+    BatchOrigin origin;
 };
 
 // Validation is forward only. It never fills backward events or fixed-evaluation samples.
@@ -71,6 +72,7 @@ struct ValidationBatch {
         std::vector<float> targets, predictions, probabilities;
     };
     std::vector<Input> inputs;
+    BatchOrigin origin;
 };
 struct Validation {
     std::string run;

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-28
 related:
   - studio-debugger.md
   - studio-debugger-backward.md
@@ -44,7 +44,7 @@ epoch. It cannot tell you which row caused a change in loss.
 
 1. On **Loss**, select a training point in the first eight epochs.
    If points are close, choose **Training** in the series menu.
-2. In **Training batch**, select a row. Each cell shows a zero-based
+2. In **Sample origin > Training batch**, select a row. Each cell shows a zero-based
    row ID in batch order. The slot identifies this occurrence even if a
    sampler repeated the row. In a narrow view, scroll down to **Sample
    inspector**. If the inspector fills the panel, select **Workspace**
@@ -52,9 +52,16 @@ epoch. It cannot tell you which row caused a change in loss.
 3. Read the target and predicted class when available. **Derived cross-entropy**
    is the negative log probability of the target. It can differ from the
    training objective because of weighting, regularization or reduction.
-4. Under **Loss input gradient**, compare adjacent slots with **Next**.
+4. Expand **Loss input gradient** and **Loss contribution** in the inspector.
+   Compare adjacent slots with **Next** above the row grid.
    The bars share the largest recorded magnitude for this batch and loss
    head. The numbers keep their signs. A different batch can change the scale.
+
+For a repeated row, use the slot buttons above the grid to compare its
+draws. **Draw in pass** counts from one across the pass. Selecting the
+current epoch again keeps your choice. Switching epochs loads a different
+batch. Start with the [recorded decisions](studio-debugger-sample-detail.md#follow-other-inputs)
+before comparing two occurrences.
 
 Backward history keeps batch 1 of epochs 1 through 8, with at most 128
 gradient values per pin. For ten scores per row, that covers twelve whole

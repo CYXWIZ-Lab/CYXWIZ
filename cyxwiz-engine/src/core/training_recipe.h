@@ -91,9 +91,14 @@ struct TrainingRecipe {
     TestRoleBuilder make_test;  // the run's test role (Run Test)
     std::string error;  // why there is no recipe (make is empty)
 
-    // Present only for a single in-memory table. Used to identify the exact
-    // prepared input the recipe captured, independently of the file stamp.
-    std::shared_ptr<ArrowDataset> replay_table;
+    // These are the actual handles captured by make(), never another registry
+    // lookup. Empty for a lazy search, an ambiguous binding or an unsupported reader.
+    struct ReplayInput {
+        std::string name, role, label;
+        std::shared_ptr<ArrowDataset> table;
+        std::shared_ptr<ParquetBackedDataset> stream;
+    };
+    std::vector<ReplayInput> replay_inputs;
     explicit operator bool() const { return static_cast<bool>(make); }
 };
 

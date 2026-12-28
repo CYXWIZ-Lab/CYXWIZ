@@ -473,7 +473,7 @@ private:
     void RenderBreakpoints();
     void RenderLiveStatus();
     std::shared_ptr<StudioOptimizerView> optimizer_;
-    void RenderOptimizer();
+    void RenderOptimizer(const std::string& sample_scope = {});
     // Live view of the running run, copied from the worker each frame.
     StudioDebuggerRunMode running_mode_ = StudioDebuggerRunMode::FullWorkflow;
     std::vector<StudioDebuggerStep> running_steps_;

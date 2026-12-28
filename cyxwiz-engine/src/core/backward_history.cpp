@@ -29,6 +29,30 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Pass, version, epoch, batch, update, accumula
                                   run, dataset, partition, device, rows, weights, events)
 namespace {
 constexpr size_t kFileLimit = 4 * 1024 * 1024;
+// Optional and independently versioned. Old readers can ignore this field.
+template<class Batch>
+void WriteOrigin(nlohmann::json& record, const Batch& batch) {
+    const auto& o = batch.origin;
+    if (o.reader != ReaderKind::Unknown)
+        record["origin"] = {{"version",1}, {"reader",static_cast<int>(o.reader)},
+                            {"first_draw",o.first_draw}, {"stages",o.stages}};
+}
+
+template<class Batch>
+void ReadOrigin(const nlohmann::json& record, Batch& batch, size_t expected) {
+    const auto it = record.find("origin");
+    if (it == record.end() || !it->is_object() || it->find("version")==it->end() ||
+        it->at("version") != 1) return;
+    // Discard inconsistent optional metadata without discarding an older pin or loss.
+    for (const auto* key : {"reader","first_draw","stages"})
+        if (!it->contains(key) || !it->at(key).is_number_unsigned()) return;
+    const auto kind = it->at("reader").get<uint64_t>();
+    const auto count = it->at("stages").get<uint64_t>();
+    if (!kind || kind > static_cast<unsigned>(ReaderKind::Sparse) || batch.rows.empty() ||
+        it->at("first_draw") != expected || count > UINT32_MAX ||
+        std::min<uint64_t>(count,32) != batch.transforms.size()) return;
+    batch.origin = {static_cast<ReaderKind>(kind),expected,static_cast<uint32_t>(count)};
+}
 fs::path File(const std::string& run, int epoch) {
     if (run.empty() || run == "." || run == ".." || run.find_first_not_of(
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != std::string::npos ||
@@ -136,6 +160,7 @@ void Validation::Append(const RunObjective& objective,const TrainingStepInput& s
     batch.rows.assign(observed.rows.begin(),observed.rows.begin()+n);
     if (const auto& receipt=step.batch->trace; receipt && receipt->rows==observed.rows) {
         batch.transforms=receipt->steps;
+        if (receipt->origin.first_draw==processed) batch.origin=receipt->origin;
         for (auto& stage:batch.transforms) stage.decisions.resize(n);
     }
     for (size_t i=0;i<objective.Count();++i) {
@@ -182,6 +207,7 @@ void Validation::Finish(const RunObjective& objective,ObjectivePass& pass) noexc
     const auto file=ValidationFile(run,epoch);
     nlohmann::json record=*this;
     record["version"]=1;
+    for (size_t i=0;i<prefix.size();++i) WriteOrigin(record["prefix"][i],prefix[i]);
     const auto bytes=nlohmann::json::to_cbor(record);
     if (bytes.size()>kFileLimit) throw std::runtime_error("Validation detail exceeded byte limit");
     fs::create_directories(file.parent_path());
@@ -212,9 +238,12 @@ std::optional<Validation> LoadValidation(const std::string& run,int epoch) {
     if (v.run!=run || v.epoch!=epoch || !n || n>kValidationRows || n>v.processed || v.prefix.size()>v.batches ||
         v.heads.empty() || v.heads.size()>16 || !std::isfinite(v.total)) return {};
     int number=0;
-    for (const auto& b:v.prefix) {
+    size_t first_draw=0;
+    for (auto& b:v.prefix) {
         const size_t m=b.rows.size();
         if (b.batch!=++number || !m || b.inputs.size()!=v.heads.size() || b.transforms.size()>32) return {};
+        ReadOrigin(record.at("prefix").at(static_cast<size_t>(number-1)),b,first_draw);
+        first_draw+=m;
         for (const auto& step:b.transforms)
             if (step.decisions.size()!=m || step.name.size()>96 || step.before.size()>96 || step.after.size()>96 ||
                 std::any_of(step.decisions.begin(),step.decisions.end(),[](const auto& s){return s.size()>512;})) return {};
@@ -245,9 +274,11 @@ void Save(const Pass& pass) {
     if (!pass.losses.empty() || !pass.transforms.empty()) record["detail_version"] = 1;
     if (!pass.losses.empty()) record["row_losses"] = pass.losses;
     if (!pass.transforms.empty()) record["transforms"] = pass.transforms;
+    WriteOrigin(record,pass);
     auto bytes = nlohmann::json::to_cbor(record);
     if (bytes.size() > kFileLimit && (!pass.transforms.empty() || !pass.losses.empty())) {
         record.erase("detail_version");
+        record.erase("origin");
         record.erase("transforms");
         record.erase("row_losses");
         bytes = nlohmann::json::to_cbor(record);
@@ -334,6 +365,7 @@ std::optional<Pass> Load(const std::string& run, int epoch) {
             pass.transforms.push_back(std::move(step));
         }
     }
+    ReadOrigin(record,pass,0);
     return pass;
 }
 

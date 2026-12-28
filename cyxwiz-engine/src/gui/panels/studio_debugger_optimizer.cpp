@@ -100,7 +100,7 @@ void OptimizerSummary(const CheckpointPreview& data, int epoch, size_t files) {
 
 struct StudioOptimizerView {
     bool loading = true, reading = false, busy = false, reveal = false;
-    std::string error, parameter, result;
+    std::string error, parameter, result, sample_scope;
     std::vector<RetainedPoint> points;
     std::shared_ptr<VerifiedPoint> verified;
     std::map<std::pair<std::string,std::vector<size_t>>, int> offsets;
@@ -114,7 +114,7 @@ struct StudioOptimizerView {
     uint64_t task = 0;
 };
 
-void StudioDebuggerPanel::RenderOptimizer() {
+void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
     const auto& record = *shown_training_record_;
     if (!optimizer_) {
         optimizer_ = std::make_shared<StudioOptimizerView>();
@@ -139,6 +139,17 @@ void StudioDebuggerPanel::RenderOptimizer() {
             });
     }
     auto& state = *optimizer_;
+    // A different draw or head must never inherit the result of a previous check.
+    // Allow an in-flight private verification to finish before clearing its result.
+    if (!state.busy && state.sample_scope != sample_scope) {
+        state.sample_scope = sample_scope;
+        state.previous = -1;
+        state.result.clear();
+        state.restart.reset();
+        state.difference.reset();
+        state.checked = false;
+        state.reveal = false;
+    }
     ImGui::TextColored(DebuggerBright(), "Optimizer state");
     if (state.loading) { ImGui::TextDisabled("Looking for retained checkpoints..."); return; }
     if (state.points.empty()) {
@@ -356,7 +367,7 @@ void StudioDebuggerPanel::RenderOptimizer() {
     if (step != data.state.end() && step->second.step) ImGui::TextDisabled("Parameter step %d", *step->second.step);
     auto& manager = TrainingManager::Instance();
     const bool cold = !manager.CanReplay(record.run_id);
-    if (cold)
+    if (cold && state.result.empty())
         ImGui::TextWrapped("%s",loaded->has_digest ? "Verify local inputs before replaying this saved run." :
                            "Read only. This run has no saved input digest.");
     if (cold && loaded->has_digest && load_replay_data && current_graph) {
@@ -366,6 +377,7 @@ void StudioDebuggerPanel::RenderOptimizer() {
             state.previous = -1;
             state.checked = false;
             state.restart.reset();
+            state.difference.reset();
             const auto loading = load_replay_data();
             state.result = loading.empty() ? "No pending Data Input. Check local inputs." :
                            "Loading " + loading + ". Check local inputs when ready.";
@@ -407,7 +419,7 @@ void StudioDebuggerPanel::RenderOptimizer() {
                     keep->checked = ok && message->empty();
                     if (!keep->checked) keep->previous = -1;
                     keep->result = !ok ? (why.empty() ? "Cancelled" : why) : !message->empty() ?
-                        "Read only. " + *message : "Local inputs, partition, seeds, device and retained checkpoints match.";
+                        "Read only. " + *message : "Local inputs, seeds, device and checkpoints match. Rebuild the saved recipe to enable verification.";
                     keep->reveal = true;
                 });
         } else state.result = "Replay from a private copy of step " + std::to_string(state.points[state.previous].step) +
@@ -417,7 +429,17 @@ void StudioDebuggerPanel::RenderOptimizer() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Check for an earlier exact Resume point and verify the local data before reconstruction");
     if (!state.busy && state.previous >= 0) {
         SameLineIfFits(170.f);
-        const bool same = current_graph && MatchStudioGraph(Recording(),current_graph(),owner).allowed && !manager.IsTrainingActive();
+        const bool matched = current_graph && MatchStudioGraph(Recording(),current_graph(),owner).allowed;
+        const bool same = matched && !manager.IsTrainingActive();
+        if (!matched) {
+            state.previous=-1;
+            state.checked=false;
+            state.restart.reset();
+            state.difference.reset();
+            state.result.clear();
+            ImGui::TextWrapped("The open graph changed. Return to the saved graph and check again.");
+            return;
+        }
         if (cold && state.checked && !state.restart && restart_recipe) {
             if (ui::PrimaryButton("Rebuild recipe",same,"Return to the matching project and graph")) {
                 auto rebuilt = restart_recipe(loaded->graph,true);

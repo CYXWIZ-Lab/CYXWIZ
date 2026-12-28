@@ -1,4 +1,5 @@
 #include "../src/core/node_executors/text_tokenizer_operator.h"
+#include "../src/core/token_origin_buffer.h"
 #include "../src/core/node_executors/text_column_utils.h"
 
 #include <arrow/api.h>
@@ -240,6 +241,19 @@ int main() {
     Check(output != nullptr, "output table is null");
     Check(output->num_rows() == 3, "expected 3 output rows");
     Check(output->num_columns() == 5, "expected 4 token columns plus y");
+    {
+        const auto first=output->GetColumnByName("tok_0");
+        using cyxwiz::TokenOriginBuffer;
+        Check(TokenOriginBuffer::Original(*first,0,4)==3 &&
+              TokenOriginBuffer::Original(*first->Slice(2),0,4)==4 &&
+              !TokenOriginBuffer::Original(*first,0,8), "unpadded lengths follow slices and width");
+        auto long_rows=arrow::Table::Make(schema,{FinishStringArray({"a b c d e f","","a b c d"}),label},3);
+        auto wide=op.Apply(long_rows).ValueOrDie();
+        const auto ids=wide->GetColumnByName("tok_0");
+        Check(TokenOriginBuffer::Original(*ids,0,4)==6 && TokenOriginBuffer::Original(*ids,1,4)==0 &&
+              TokenOriginBuffer::Original(*ids,2,4)==4 && wide->num_columns()==5,
+              "truncated, empty and full rows have distinct origin counts without adding a model input");
+    }
 
     for (int i = 0; i < 4; ++i) {
         const std::string name = "tok_" + std::to_string(i);

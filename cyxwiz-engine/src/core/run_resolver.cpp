@@ -163,7 +163,7 @@ TrainingRecipe SparseRecipe(const RunDatasets& data, const std::string& name) {
 
 }  // namespace
 
-TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets& data) {
+TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets& data, bool bind_sources) {
     const std::string& name = config.dataset_name;
     const std::string& label = config.dataset_roles.train.label_column;
     if (name.empty()) return FailedTrainingRecipe("the run names no training dataset");
@@ -188,7 +188,36 @@ TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets
     if (!sparse && !memory && !file) return NotLoaded("dataset", name);
 
     if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied()) {
-        return SuppliedRolesRecipe(data, name, label);
+        const auto& roles=config.dataset_roles;
+        if (!bind_sources || sparse || roles.dev.joined_to_training || roles.test.joined_to_training)
+            return SuppliedRolesRecipe(data, name, label);
+        // Freeze the exact role handles for this run and its private replay.
+        std::vector<TrainingRecipe::ReplayInput> inputs;
+        const auto bind=[&](const std::string& key,const char* role,const std::string& column) {
+            if (key.empty()) return true;
+            if (Find(data.sparse,key)) return false;
+            auto table=Find(data.arrow,key);
+            auto stream=table?nullptr:Find(data.parquet,key);
+            if (!table && !stream) return false;
+            inputs.push_back({key,role,column,std::move(table),std::move(stream)});
+            return true;
+        };
+        if (!bind(roles.train.IsSupplied()?roles.train.dataset_name:name,"train",label) ||
+            !bind(roles.dev.dataset_name,"validation",roles.dev.label_column) ||
+            !bind(roles.test.dataset_name,"test",roles.test.label_column))
+            return SuppliedRolesRecipe(data,name,label);
+        RunDatasets fixed;
+        fixed.arrow=[inputs](const std::string& key) -> std::shared_ptr<ArrowDataset> {
+            for (const auto& input:inputs) if (input.name==key) return input.table;
+            return {};
+        };
+        fixed.parquet=[inputs](const std::string& key) -> std::shared_ptr<ParquetBackedDataset> {
+            for (const auto& input:inputs) if (input.name==key) return input.stream;
+            return {};
+        };
+        auto recipe=SuppliedRolesRecipe(fixed,name,label);
+        recipe.replay_inputs=std::move(inputs);
+        return recipe;
     }
     if (sparse) return SparseRecipe(data, name);
     // In memory first: a table that fits is loaded there.

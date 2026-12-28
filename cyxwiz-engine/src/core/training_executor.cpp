@@ -4077,8 +4077,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             // Install before forward so a fused dense chain cannot hide a backward call.
             StudioRecording history_graph;
             std::optional<backward_history::Recorder> history;
-            if (trace_batch && step.batch && !step.batch->HasSparseFeatures()) {
-                history_graph = StudioRecording::Decode(studio_graph_);
+            std::optional<backward_history::Pass> sparse_sample;
+            if (trace_batch && step.batch) {
                 backward_history::Pass record;
                 record.run = snapshot_run_record_.run_id;
                 record.epoch = epoch;
@@ -4092,9 +4092,18 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 record.device = GetLiveMetrics().randomness.execution_device;
                 if (step.batch->row_ids.size() <= 65536) record.rows = step.batch->row_ids;
                 const auto& receipt=step.batch->trace;
-                if (receipt && !record.rows.empty() && receipt->rows==record.rows)
+                if (receipt && !record.rows.empty() && receipt->rows==record.rows) {
+                    if (receipt->origin.first_draw==0) record.origin=receipt->origin;
                     record.transforms=std::move(receipt->steps);
-                history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
+                }
+                if (step.batch->HasSparseFeatures()) {
+                    // Keep the row receipt without installing unsupported sparse pin hooks.
+                    if (record.origin.reader==backward_history::ReaderKind::Sparse)
+                        sparse_sample.emplace(std::move(record));
+                } else {
+                    history_graph = StudioRecording::Decode(studio_graph_);
+                    history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
+                }
             }
             // Install after the recorder and before breakpoints so all observers chain.
             auto health_scope = studio_live_ && studio_live_->health_session
@@ -4249,6 +4258,11 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
             if (!reverse.model) backward();
             if (history && !ShouldStop()) history->Finish();
+            if (sparse_sample && !ShouldStop()) try {
+                backward_history::Save(*sparse_sample);
+            } catch (const std::exception& ex) {
+                spdlog::warn("Could not save sparse sample history: {}",ex.what());
+            }
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(batch_num) + " of epoch " + std::to_string(epoch), *step.batch);
         }

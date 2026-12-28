@@ -1,4 +1,5 @@
 #include "core/sample_trace_presentation.h"
+#include "core/sample_origin_presentation.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -8,6 +9,24 @@ static void Check(bool ok, const char* name) {
     if (!ok) { std::fprintf(stderr, "Failed: %s\n", name); std::exit(1); }
 }
 int main() {
+    using namespace cyxwiz::backward_history;
+    BatchReceipt receipt;
+    receipt.origin={ReaderKind::Image,64};
+    receipt.rows={15,22,15};
+    for (int i=0;i<35;++i)
+        receipt.Add("Crop","Image","Image",[](size_t j) {return std::to_string(j);});
+    const auto o=DescribeOrigin(receipt.origin,receipt.rows,2,receipt.steps.size(),true);
+    Check(receipt.steps.size()==32 && receipt.origin.stages==35 && o.omitted &&
+          o.coverage.find("33 to 35")!=std::string::npos, "bounded receipts count omitted stages");
+    Check(o.draw=="67" && o.occurrence==2 && o.repeats==2 && o.local_index=="15","repeated draw identity");
+    Check(!DescribeOrigin({},receipt.rows,3,0,false).available,"missing slot");
+    Check(DescribeOrigin({},receipt.rows,0,32,true).coverage=="32 saved, total unknown","legacy coverage");
+    Check(DescribeOrigin({ReaderKind::Table,0,1},receipt.rows,0,1,true).coverage=="1 of 1 stage","singular stage");
+    Check(DescribeOrigin(receipt.origin,receipt.rows,1,32,false).coverage.starts_with("No decisions"),"absent receipt");
+    receipt.rows.resize(256);
+    receipt.steps.clear();
+    receipt.Add("Token padding","Input","Output",[](size_t) {return std::string(600,'x');});
+    Check(receipt.steps.front().decisions.size()==128 && receipt.steps.front().decisions[0].size()==512,"decision caps");
     std::vector<float> g(128, 0.01309f);
     g[0] = -.06231f;
     g[10] = 2.533e-7f;

@@ -1,4 +1,5 @@
 #include "text_tokenizer_operator.h"
+#include "../token_origin_buffer.h"
 #include "../text_token_metadata.h"
 #include "../materialization_memory_guard.h"
 #include "../profiler_trace.h"
@@ -549,19 +550,31 @@ arrow::Status TextTokenizerOperator::SaveBuiltVocabulary(const Tokenizer& tokeni
 }
 
 arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTable(
-    const std::vector<std::string>& texts, const Tokenizer& tokenizer, const std::vector<int>& labels,
+    const std::vector<std::string>& texts, Tokenizer& tokenizer, const std::vector<int>& labels,
     const std::vector<std::string>& class_names, const WideProgress& report_progress) {
     const auto report = [&](const std::string& stage, const std::string& message, double progress,
                             uint64_t processed, uint64_t total) {
         if (report_progress) report_progress(stage, message, progress, processed, total);
     };
     const uint64_t total_rows = static_cast<uint64_t>(texts.size());
-    // Encode + pad. EncodeBatch then PadBatch produces the final
-    // [num_samples, max_length] int matrix.
+    // Count encoded IDs before clipping. Keep at most one unbounded row
+    // alive at once and leave padding to PadBatch below.
     report("Tokenizing rows", "Encoding and padding text rows", 0.40, 0, total_rows);
     std::vector<std::vector<int>> encoded;
+    std::vector<uint32_t> lengths;
     try {
-        encoded = tokenizer.EncodeBatch(texts);
+        const bool retain=texts.size()<=4000000;
+        if (retain) lengths.reserve(texts.size());
+        encoded.reserve(texts.size());
+        tokenizer.SetPadding(false);
+        tokenizer.SetTruncation(false);
+        for (const auto& text:texts) {
+            auto ids=tokenizer.Encode(text);
+            if (retain) lengths.push_back(static_cast<uint32_t>(std::min<size_t>(ids.size(),UINT32_MAX)));
+            const auto used=std::min<size_t>(ids.size(),max_length_);
+            if (used<ids.size()) encoded.emplace_back(ids.begin(),ids.begin()+used);
+            else encoded.push_back(std::move(ids));
+        }
     } catch (const std::exception& e) {
         ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
         return arrow::Status::Invalid("TextTokenizer: ", e.what());
@@ -643,6 +656,11 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTab
     for (int i = 0; i < max_length_; ++i) {
         std::shared_ptr<arrow::Array> arr;
         ARROW_RETURN_NOT_OK(tok_builders[i]->Finish(&arr));
+        if (!i && !lengths.empty()) {
+            auto data=arr->data()->Copy();
+            data->buffers[1]=std::make_shared<TokenOriginBuffer>(data->buffers[1],std::move(lengths),max_length_);
+            arr=arrow::MakeArray(std::move(data));
+        }
         arrays.push_back(std::move(arr));
         fields.push_back(arrow::field("tok_" + std::to_string(i), arrow::float32()));
     }

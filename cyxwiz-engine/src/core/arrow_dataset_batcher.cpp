@@ -1,4 +1,5 @@
 #include "dataset_batcher.h"
+#include "token_origin_buffer.h"
 #include "sample_transform_history.h"
 #include "sample_trace_presentation.h"
 #include "sample_trace_partition.h"
@@ -486,6 +487,7 @@ Batch ArrowDatasetBatcher::GetNextBatch() {
     const size_t batch_start = current_index_;
     const size_t batch_end = std::min(current_index_ + batch_size_, indices_.size());
     Batch batch = AssembleBatch(indices_.data() + batch_start, batch_end - batch_start);
+    if (batch.trace) batch.trace->origin={backward_history::ReaderKind::Table,batch_start,batch.trace->origin.stages};
     current_index_ = batch_end;
     batch.last = IsEpochComplete();
     if (batch.last) token_lengths_.EndPass();
@@ -743,7 +745,17 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
             }
             trace->Table(num_features_,resident?"Resident lookup":"Gathered for this batch",
                          normalize_.active,float_targets && !target_scales_.empty());
-            if (!counts.empty()) trace->Tokens(counts,num_features_);
+            if (!counts.empty()) {
+                const auto tokens=table->GetColumnByName("tok_0");
+                trace->Add("Tokenization","Encoded IDs",std::to_string(num_features_)+" positions",[&](size_t i) {
+                    auto n=tokens?TokenOriginBuffer::Original(*tokens,batch_rows[i],num_features_):std::nullopt;
+                    if (!n || *n==UINT32_MAX || std::min<size_t>(*n,num_features_)!=static_cast<size_t>(counts.at(i)))
+                        return std::string("Original token count unavailable. Truncation unknown.");
+                    return std::to_string(*n)+" encoded   "+std::to_string(counts[i])+" kept   "+
+                        std::to_string(*n-counts[i])+" truncated";
+                });
+                trace->Tokens(counts,num_features_);
+            }
             batch.trace=std::move(trace);
         } catch (...) { /* Optional metadata cannot change the batch. */ }
         if (!counts.empty()) {

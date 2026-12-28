@@ -371,7 +371,7 @@ void StudioDebuggerPanel::RenderCaptureControl() {
         if (RenderLayerCaptureControls(settings)) capture_session_ = settings;
         ImGui::Spacing();
         ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
-        ImGui::SetItemTooltip("Session only. Independent of evaluation. Excludes sparse CSR and preference training.");
+        ImGui::SetItemTooltip("Record training samples in this session. Sparse CSR saves row details only. Preference training is excluded.");
         if (ImGui::TreeNode("History limits")) {
             WrappedNote(
                 "Epochs 1-8. Training batch 1 stores up to 512 observations and 128 values per pin. Sample Trace saves "

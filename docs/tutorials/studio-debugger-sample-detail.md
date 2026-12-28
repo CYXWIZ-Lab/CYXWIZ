@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-28
 related:
   - studio-debugger.md
   - studio-debugger-sample-trace.md
@@ -31,7 +31,7 @@ It does not rerun the model or draw another random crop.
    its position in this particular batch, starting at 1. If the sampler
    picked the same row twice, inspect each slot separately.
 
-The inspector follows the selected slot across the three views. In a
+The inspector follows the selected slot across the detail views. In a
 narrow dock, scroll down to **Sample inspector**. Changing epochs loads
 another batch. Check the row ID again before comparing values.
 
@@ -130,15 +130,63 @@ slots before concluding that the model saw identical inputs.
 
 | Input | What to look for |
 | --- | --- |
-| Table | A resident lookup, a gather for this batch or streamed Parquet. Check whether feature normalization or target scaling ran. |
-| Text | Compare real token count, pad count and runtime length. A table row containing only padding can have runtime length 1. |
-| Audio | Compare newly computed features with reused features. Check valid and padded frames and the normalization mode. |
+| Table | Check for a resident lookup, a gather or a streamed Parquet row group and offset. Check feature normalization and target scaling. |
+| Text | Compare encoded and kept IDs when the tokenizer retained both counts. A row containing only padding can have runtime length 1. |
+| Audio | Check valid frames, padding and reuse. Look for gain, noise, echo and masked frame or frequency ranges where recorded. |
+| Sparse | Compare the saved row and nonzero count. Reader history alone supplies no pin gradient. |
 | Forecast | Read the target span and, when available, the source window and segment. A prepared row number can differ from its first input index. |
 
-A prepared token table does not establish how many tokens the tokenizer
-removed. An audio augmentation stage can run without a saved draw for
-each clip. Use the reported stages only. The debugger stores no raw text,
-audio or images in this history.
+An exact fit and a truncated sequence can fill the same number of positions.
+For example, if a tokenizer encoded 83 IDs and kept 64, it dropped 19.
+If the original count is missing, truncation stays unknown. Copying the
+prepared table or reading it back from disk can lose that count.
+
+The stage count shows how far the recording goes. A run with 35 stages
+can retain the first 32. Check the omitted range before drawing a
+conclusion about the final input. Earlier recordings can have an unknown
+total. No raw text, audio or images are added to this history.
+
+## Check what you can replay
+
+1. In **Sample origin**, choose a training slot, validation occurrence or
+   fixed item. Read the source node and reader index together. Row 7 in a
+   validation file can refer to a different example from row 7 in training.
+2. Use **Open row history** when available to inspect the matching source
+   and split in **Runtime > Data preparation**. Otherwise keep the index
+   local to the reader.
+3. Open **Replay checks**. Saved evidence is available without loading
+   training data. Re-evaluating a model needs a matching graph and inputs.
+4. To check an optimizer update, follow the
+   [checkpoint verification steps](studio-debugger-watches.md#5-check-what-an-optimizer-checkpoint-can-prove).
+   Checkpoints cover training steps. A successful comparison cannot supply
+   a missing crop or recover a discarded token. Switching slots or heads
+   clears the previous check.
+
+For a local table, verification checks the file, prepared rows and schema.
+A stream also needs matching Parquet bytes, row groups and reader budget.
+With separate files, every supplied role needs its own unambiguous binding.
+Keep browsing the saved evidence if a reader has no restart recipe.
+
+### Reopen a run that uses separate files
+
+1. Before training, connect each **Data Input** to its role on **Data Split**.
+   Keep at least two **Resume** checkpoints. A **Best** checkpoint alone
+   cannot verify the next update.
+2. After restarting, open the same project and graph on the recorded
+   device. Choose the recording in **Saved runs**, then select a later
+   **Resume** point in **Replay**.
+3. Choose **Load local data** if offered. Wait for all the connected
+   sources, then choose **Check local inputs**. A supplied validation or
+   test input with no label of its own inherits the training label.
+4. Choose **Rebuild recipe**, then **Verify replay**. For example, with
+   11 updates per epoch, the engine can start from step 22 and compare
+   its private result with step 33. A match covers model parameters,
+   optimizer state, scheduler and training cursor.
+
+If the check reports a changed input, compare each file with the version
+used for training. Matching row counts and file sizes are insufficient.
+For streamed Parquet, also check whether the file was rewritten with a
+different row-group layout or the data budget changed.
 
 ## Compare validation heads
 

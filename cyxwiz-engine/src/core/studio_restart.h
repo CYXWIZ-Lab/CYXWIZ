@@ -20,6 +20,8 @@ struct ReplayDifference {
     int step = 0;
 };
 
+// Only call with an identity freshly constructed from the open local graph.
+std::string IdentifyReplayInputs(RunIdentity& identity, const TrainingRecipe& recipe);
 std::string CheckStudioRestart(const std::string& run, const std::filesystem::path& from,
                                const std::filesystem::path& target, const StudioRestart& inputs);
 } // namespace cyxwiz

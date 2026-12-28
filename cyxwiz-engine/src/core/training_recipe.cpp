@@ -273,13 +273,13 @@ TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::s
             return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Table(dataset, label_column));
         },
         ArrowTestRole(dataset, label_column));
-    recipe.replay_table = dataset;
+    recipe.replay_inputs.push_back({{}, "train", label_column, dataset, {}});
     return recipe;
 }
 
 TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column) {
     if (!dataset) return FailedTrainingRecipe("the Parquet dataset is missing");
-    return MakeTrainingRecipe(
+    auto recipe = MakeTrainingRecipe(
         "Training Model (Parquet)", "Training from Parquet-backed Dataset",
         [dataset, label_column](TrainingConfiguration config, int,
                                 std::string& error) -> std::unique_ptr<TrainingExecutor> {
@@ -290,6 +290,8 @@ TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> datas
             return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Table(dataset, label_column));
         },
         ParquetTestRole(dataset, label_column));
+    recipe.replay_inputs.push_back({{}, "train", label_column, {}, dataset});
+    return recipe;
 }
 
 TrainingRecipe ResolvedBatchersTrainingRecipe(ResolvedBatchersBuilder build, std::string task_name,

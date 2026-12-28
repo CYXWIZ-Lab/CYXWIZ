@@ -14,7 +14,7 @@
 namespace gui {
 
 cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
-                                           const cyxwiz::TrainingConfiguration& config) {
+                                           const cyxwiz::TrainingConfiguration& config, bool bind_sources) {
     cyxwiz::RunDatasets data;
     data.arrow = [&registry](const std::string& name) { return registry.GetArrowDataset(name); };
     data.parquet = [&registry](const std::string& name) { return registry.GetParquetBackedDataset(name); };
@@ -43,7 +43,7 @@ cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
         }
         return std::nullopt;
     };
-    auto recipe = cyxwiz::ResolveRun(config, data);
+    auto recipe = cyxwiz::ResolveRun(config, data, bind_sources);
 
     // A name in none of those stores may still be an older registered dataset
     // (the pre-Arrow DatasetHandle map). Training no longer reads those
@@ -68,7 +68,7 @@ GraphTrainingDispatch MakeEngineGraphTrainingDispatch(cyxwiz::DataRegistry& regi
         std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,
         std::function<void(bool)> callback) {
         // The launcher wrote the dataset name and label into the configuration.
-        const auto recipe = GraphTrainingRecipe(registry, dispatch_config);
+        const auto recipe = GraphTrainingRecipe(registry, dispatch_config, true);
         // A refusal says why (an older registered dataset, data not loaded):
         // the launcher shows a dispatch's error on the Dashboard instead of
         // its generic "could not start" (TOFIX242 2.3d).

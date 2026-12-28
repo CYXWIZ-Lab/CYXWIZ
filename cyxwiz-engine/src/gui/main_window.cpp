@@ -1317,7 +1317,9 @@ MainWindow::MainWindow()
                     return input;
                 }
                 cyxwiz::ResolveProjectRelativePaths(config,project.GetProjectRoot());
-                input->recipe = GraphTrainingRecipe(cyxwiz::DataRegistry::Instance(),config);
+                if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied())
+                    cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
+                input->recipe = GraphTrainingRecipe(cyxwiz::DataRegistry::Instance(),config,true);
                 if (!input->recipe) input->error = input->recipe.error;
             } catch (const std::exception& e) { input->error = e.what(); }
             return input;
@@ -6978,10 +6980,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // As Train's preflight: supplied Test rows the pipeline run joined to the
     // training rows are its Test partition (TOFIX178 S0-g4), and a supplied
     // input without its own Label column reads the training label.
-    cyxwiz::MarkJoinedSuppliedRoles(config.dataset_roles);
-    for (auto* role : {&config.dataset_roles.dev, &config.dataset_roles.test}) {
-        if (role->IsSupplied() && role->label_column.empty()) role->label_column = label_column;
-    }
+    cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
     spdlog::info("StartTestingFromGraph: dataset '{}', test part: {}", dataset_name,
                  config.dataset_roles.test.IsSupplied() && !config.dataset_roles.test.joined_to_training
                      ? "the supplied Test dataset '" + config.dataset_roles.test.dataset_name + "'"

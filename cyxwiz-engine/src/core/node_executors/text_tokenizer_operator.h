@@ -103,7 +103,7 @@ private:
     using WideProgress = std::function<void(const std::string& stage, const std::string& message, double progress,
                                             uint64_t processed, uint64_t total)>;
     arrow::Result<std::shared_ptr<arrow::Table>> BuildWideTable(
-        const std::vector<std::string>& texts, const Tokenizer& tokenizer, const std::vector<int>& labels,
+        const std::vector<std::string>& texts, Tokenizer& tokenizer, const std::vector<int>& labels,
         const std::vector<std::string>& class_names, const WideProgress& report);
     // A row group's class ids: string labels by the fit pass's classes.
     arrow::Status StreamLabels(const std::shared_ptr<arrow::Table>& batch, std::vector<int>& labels);

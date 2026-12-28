@@ -1,6 +1,8 @@
 #include "studio_debugger_panel.h"
 #include "studio_debugger_widgets.h"
 #include "../../core/backward_history.h"
+#include "../../core/sample_origin_presentation.h"
+#include "../../core/debug_preparation.h"
 #include "../../core/validation_trace_presentation.h"
 #include "../../core/layer_tensor_reader.h"
 #include "../../core/project_manager.h"
@@ -25,7 +27,8 @@ using ValidationTrend=std::vector<std::vector<bh::ValidationHead>>;
 
 struct StudioDebuggerPanel::SampleTraceView {
     ValidationTrend trend;
-    PinCursor pin, validation_pin;
+    PinCursor pin{3}, validation_pin;
+    int last_pass = 0;
     vt::Cursor selection;
     std::optional<bh::Validation> validation, prior;
     std::string validation_error;
@@ -389,7 +392,6 @@ void AllHeads(const bh::Pass& pass,size_t slot) {
 }
 
 void LossDetail(const bh::Pass& pass,const bh::Event& ev,size_t& slot) {
-    CardHeading("Loss contribution");
     Note(ev.name+" #"+std::to_string(ev.node),DebuggerBright());
     const auto h=static_cast<size_t>(-2LL-ev.module);
     const auto* loss=RowTerms(pass,ev);
@@ -450,22 +452,37 @@ void TransformDetail(const std::vector<bh::TransformStep>& transforms,size_t slo
         Note("No per-draw history for this slot. Saved connections show only the graph route.");
         return;
     }
-    if (transforms.size()==32) Note("History is limited to the first 32 stages.");
     if (pin.stage>=transforms.size()) pin.stage=0;
     ImGui::PushID("stages");
-    Pager(pin.stage,transforms.size());
+    if (transforms.size()>1) {
+        if (ui::SecondaryButton("Previous stage",pin.stage>0)) --pin.stage;
+        Tip("Read the preceding transformation for this same slot.");
+        SameLineIfFits(110.f);
+        if (ui::SecondaryButton("Next stage",pin.stage+1<transforms.size())) ++pin.stage;
+        Tip("Read the next transformation saved for this slot.");
+    }
     ImGui::PopID();
-    for (size_t i=0;i<transforms.size();++i) {
+    constexpr size_t page=6;
+    if (transforms.size()>page) {
+        if (ui::SecondaryButton("First",pin.stage>0)) pin.stage=0;
+        Tip("Jump to the first recorded stage.");
+        SameLineIfFits(65.f);
+        if (ui::SecondaryButton("Last",pin.stage+1<transforms.size())) pin.stage=transforms.size()-1;
+        Tip("Jump to the last recorded stage. Further stages may have been omitted.");
+        ImGui::TextWrapped("Stage %zu of %zu saved",pin.stage+1,transforms.size());
+    }
+    const auto first=pin.stage/page*page;
+    for (size_t i=first;i<std::min(first+page,transforms.size());++i) {
         const auto& step=transforms[i];
         ImGui::PushID(static_cast<int>(i));
         if (ImGui::Selectable((std::to_string(i+1)+"   "+step.name).c_str(),i==pin.stage)) pin.stage=i;
-        if (i==pin.stage) {
-            Fact("Before",step.before);
-            Fact("After",step.after);
-            Note(step.decisions[slot],DebuggerBright());
-        }
+        Tip(step.name.c_str());
         ImGui::PopID();
     }
+    const auto& selected=transforms[pin.stage];
+    Fact("Before",selected.before);
+    Fact("After",selected.after);
+    Note(selected.decisions[slot],DebuggerBright());
     Note("Recorded during batch assembly. Earlier dataset preparation may be outside this history.");
 }
 
@@ -547,6 +564,7 @@ void GridCell(const std::string& label, int key, size_t& index, float intensity,
     if (clicked) index=static_cast<size_t>(key);
     ImGui::PopID();
 }
+#include "studio_sample_origin.inl"
 void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, size_t& head,
               const StudioRecording& graph, PinCursor& pin, bool inspector) {
     const auto rows=pass.rows.size();
@@ -554,7 +572,14 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
     if (slot>=rows) slot=0;
     std::vector<const bh::Event*> losses;
     for (const auto& ev : pass.events) if (ev.input && ev.op=="Loss") losses.push_back(&ev);
-    if (losses.empty()) { Note("No loss return was retained for this batch."); return; }
+    if (losses.empty()) {
+        if (!inspector) {
+            DrawChooser(pass.rows,slot);
+            DrawOrigin(pass,slot);
+            TransformDetail(pass.transforms,slot,pin);
+        } else Note("Reader history only. No loss or pin gradient was retained for this batch.");
+        return;
+    }
     if (head>=losses.size()) head=0;
     if (!inspector && losses.size()>1) {
         ImGui::SetNextItemWidth(-1.f);
@@ -574,8 +599,8 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
     }
     if (pin.event>=pass.events.size()) pin.event=static_cast<size_t>(losses[head]-pass.events.data());
     if (!inspector) {
-        const char* const sections[]={"Selected pin","Transform history","Loss contribution"};
-        SubViewSelector("##batchDetails",sections,3,&pin.section);
+        const char* const sections[]={"Selected pin","Transform history","Loss contribution","Origin"};
+        SubViewSelector("##batchDetails",sections,4,&pin.section);
         if (pin.section==0) {
             ImGui::SetNextItemWidth(-1.f);
             if (ImGui::BeginCombo("##backwardEvent",PinLabel(pass.events[pin.event],pin.event).c_str())) {
@@ -606,6 +631,7 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
     const float scale=st::Scale(ev.values);
     if (!inspector) {
         ImGui::TextWrapped("Batch %d    %zu rows    Update %d",pass.batch,rows,pass.update);
+        if (pin.section==3) DrawChooser(pass.rows,slot);
         Note("First recorded batch only. Each cell shows a zero-based row ID in batch order.");
         const int columns=std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x/85.f),1,8);
         const size_t start=(slot/64)*64;
@@ -630,6 +656,10 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
             ImGui::EndTable();
         }
         if (gradient && scale>0) Note("Peak gradient magnitude   0 to "+Number(scale));
+        if (pin.section==3) {
+            DrawOrigin(pass,slot);
+            TransformDetail(pass.transforms,slot,pin);
+        }
         if (gradient && ev.count>ev.values.size()) Note("~ partial gradient     x no values recorded",DebuggerWarning());
         if (ImGui::TreeNode("Recording identity")) {
             Note("Dataset"); Note(pass.dataset.empty()?"Unknown":pass.dataset);
@@ -639,7 +669,7 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
         }
         return;
     }
-    Pager(slot,rows);
+    if (pin.section!=3) Pager(slot,rows);
     const auto s=st::Gradient(ev.values,ev.shape,rows,slot);
     ImGui::TextWrapped("Row %lld    Slot %zu of %zu",static_cast<long long>(pass.rows[slot]),slot+1,rows);
     const auto repeats=std::count(pass.rows.begin(),pass.rows.end(),pass.rows[slot]);
@@ -653,12 +683,16 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
         Fact("Slots in this batch",order+(repeats>16?" ...":""));
     }
     if (pin.section==1) {
+        DrawOrigin(pass,slot);
         TransformDetail(pass.transforms,slot,pin);
         AuditPath(graph,run.trace,&pass,head,&pin,slot);
         return;
     }
-    if (pin.section==2) LossDetail(pass,ev,slot);
-    else {
+    if (pin.section==2) {
+        CardHeading("Loss contribution");
+        LossDetail(pass,ev,slot);
+    }
+    else if (pin.section==0) {
         Note(PinLabel(ev,pin.event),DebuggerBright());
         if (const auto* n=graph.Find(ev.node);n && n->name!=ev.name)
             Fact("Saved graph",n->name+" #"+std::to_string(ev.node));
@@ -690,8 +724,18 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
         Result(run,st::Predict({first,first+pass.columns},"softmax",st::Target(pass.targets,rows,slot,pass.columns)),false);
     } else Note("Separate prediction scores unavailable.");
     if (pin.section==2) return;
+    if (pin.section==3) {
+        if (ImGui::CollapsingHeader("Loss contribution")) {
+            const size_t original=slot;
+            ImGui::PushID("originLoss");
+            LossDetail(pass,ev,slot);
+            ImGui::PopID();
+            if (slot!=original) return;
+        }
+        if (!ImGui::CollapsingHeader("Loss input gradient")) return;
+    }
     ImGui::Separator();
-    CardHeading(ev.op=="Loss"?"Loss input gradient":"Pin gradient");
+    if (pin.section!=3) CardHeading(ev.op=="Loss"?"Loss input gradient":"Pin gradient");
     ImGui::TextWrapped("Node %d   Pin %d   %zu / %zu",ev.node,ev.pin,s.values.size(),s.width);
     if (!s.width) { Note("The gradient shape cannot be mapped to batch rows."); return; }
     if (s.values.empty()) { Note("Capture ended before this slot. Missing entries are unknown."); return; }
@@ -721,6 +765,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             view->audit_source=cursor.trace->audit_source;
             view->section=cursor.trace->section;
             view->pin.section=cursor.trace->pin.section;
+            view->last_pass=cursor.trace->last_pass;
             view->head=cursor.trace->head;
             view->selection=cursor.trace->selection;
             view->trend=cursor.trace->trend;
@@ -770,12 +815,71 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
     }
     auto& view=*cursor.trace;
     int& tab=cursor.trace_tab;
+    if (tab>=0 && tab<3) view.last_pass=tab;
     if (!inspector) {
-        const char* const tabs[]={"Training batch","Fixed evaluation","Validation","Split audit"};
-        SubViewSelector("##sampleTabs",tabs,4,&tab);
+        const char* const modes[]={"Sample origin","Split audit","Replay checks"};
+        int mode=tab>=3?tab-2:0;
+        SubViewSelector("##sampleMode",modes,3,&mode);
+        tab=mode?mode+2:view.last_pass;
+        if (!mode) {
+            const char* const tabs[]={"Training batch","Fixed evaluation","Validation"};
+            SubViewSelector("##sampleTabs",tabs,3,&tab);
+            view.last_pass=tab;
+        }
     } else {
-        ImGui::TextWrapped("Epoch %d    %s",view.epoch,tab==0?"Training":tab==1?"Fixed evaluation":tab==2?"Validation":"Split audit");
+        ImGui::TextWrapped("Epoch %d    %s",view.epoch,tab==0?"Training":tab==1?"Fixed evaluation":tab==2?"Validation":tab==3?"Split audit":"Replay checks");
         ImGui::Spacing();
+    }
+    auto rowLink=[&](const SelectedDraw& draw) {
+        if (draw.source>=0) Fact("Source node","#"+std::to_string(draw.source));
+        if (draw.row<0 || draw.source<0 || draw.part<0 || !training_preparation_ ||
+            !training_preparation_->mapped || training_preparation_->source!=draw.source) return;
+        const auto* row=training_preparation_->At(static_cast<size_t>(draw.row));
+        if (!row || row->part!=draw.part) return;
+        if (ui::LinkButton("Open row history")) {
+            SelectSection(StudioDebuggerSection::Runtime);
+            section_view_[int(StudioDebuggerSection::Runtime)]=2;
+            preparation_run_=view.run+"/ready";
+            preparation_filter_=-1;
+            preparation_row_=static_cast<size_t>(draw.row);
+            preparation_step_=preparation_column_=0;
+        }
+        Tip("Open the matching source row in Runtime, Data preparation.");
+    };
+    if (tab==4) {
+        if (view.loading) { Note("Reading saved sample evidence..."); return; }
+        const auto draw=CurrentDraw(view,r.trace,cursor.trace_item);
+        if (draw.row<0) { Note("Select a retained sample in Sample origin to review its evidence."); return; }
+        auto verify=[&]() {
+            if (inspector || !shown_training_record_ || shown_training_record_->run_id!=view.run) return;
+            ImGui::Separator();
+            ImGui::PushID("sampleOptimizer");
+            RenderOptimizer(view.run+"/"+std::to_string(view.epoch)+"/"+draw.key);
+            ImGui::PopID();
+        };
+        if (!inspector && inspector_beside_workspace_) {
+            CardHeading("Verify a checkpoint");
+            Note("Check the recorded sample in the inspector. Choose a retained checkpoint to verify the whole training step.");
+            verify();
+            return;
+        }
+        CardHeading("Recorded sample");
+        Note(draw.title,DebuggerBright());
+        Fact(draw.detail.available?draw.detail.reader.c_str():"Source index",std::to_string(draw.row));
+        rowLink(draw);
+        if (draw.detail.available) {
+            Fact("Draw in pass",draw.detail.draw);
+            Note(draw.detail.coverage,draw.detail.omitted?DebuggerWarning():DebuggerInfo());
+            Note(draw.detail.restart);
+        } else Note("Fixed evaluation is independent of training draws.");
+        CardHeading("Replay coverage");
+        Fact("Saved evidence","Read only");
+        Fact("Split membership",draw.part>=0 && draw.part<3?roles[draw.part]:"Unknown");
+        Note("A split match alone cannot verify sample order or transformations.");
+        Fact("Model re-evaluation","Requires a matching graph and loaded inputs.");
+        Note("Optimizer verification compares checkpoints using a private copy. It does not reconstruct an individual draw.");
+        verify();
+        return;
     }
     auto compare=[&]() {
         CardHeading("Compare splits");
@@ -871,6 +975,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             if (view.validation) {
                 int seek=0;
                 ValidationSamples(*view.validation,view.prior,view.selection,view.validation_pin,inspector,view.trend,seek);
+                if (inspector && !seek) rowLink(CurrentDraw(view,r.trace,cursor.trace_item));
                 if (seek) {
                     cursor.playing=false;
                     SeekReplayEpoch(seek);
@@ -901,6 +1006,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             if (view.batch) {
                 if (tab==3) Training(r,*view.batch,view.slot,view.head,Recording(),view.pin,false);
                 Training(r,*view.batch,view.slot,view.head,Recording(),view.pin,inspector);
+                if (tab==0 && inspector) rowLink(CurrentDraw(view,r.trace,cursor.trace_item));
             }
             else {
                 Note(view.epoch>bh::kEpochs ? "Backward history covers only the first eight epochs." :
@@ -1004,6 +1110,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             if (tab!=3 && item<facts.evaluation_rows.size()) {
                 Fact("Source index",std::to_string(facts.evaluation_rows[item]));
                 Fact("Split",item_role(item));
+                rowLink(CurrentDraw(view,r.trace,item));
             } else if (facts.evaluation_rows.empty() || item>=facts.evaluation_rows.size()) Note("Source row and split unknown.");
             if (ImGui::TreeNode("Saved output")) {
                 for (size_t j=0; j<view.columns; ++j)

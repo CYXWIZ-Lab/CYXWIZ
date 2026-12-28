@@ -201,6 +201,8 @@ int main() {
             const auto recipe = cyxwiz::ResolveRun(config, engine);
             Check(static_cast<bool>(recipe), "resolved " + recipe.error);
             Check(recipe.task_name == "Training Model (Parquet)", "it is the Parquet recipe: " + recipe.task_name);
+            Check(recipe.replay_inputs.size()==1 && recipe.replay_inputs[0].stream==registry.disk.at("on_disk"),
+                  "the streamed replay input is the actual recipe handle");
             size_t inputs = 0;
             Check(Makes(recipe, config, error, &inputs), "the recipe builds a run " + error);
             Check(inputs == 2, "the label column is kept out of the inputs: " + std::to_string(inputs));
@@ -238,6 +240,12 @@ int main() {
         {
             auto config = MakeConfig("train");
             config.dataset_roles.dev = {"validation", "label", 2, true};
+            const auto bound=cyxwiz::ResolveRun(config,engine,true);
+            Check(bound.replay_inputs.size()==2 && bound.replay_inputs[1].table==registry.memory.at("validation"),
+                  "supplied validation source is bound");
+            auto validation=registry.memory.extract("validation");
+            Check(Makes(bound,config,error),"the bound recipe survives registry changes: "+error);
+            registry.memory.insert(std::move(validation));
             const auto recipe = cyxwiz::ResolveRun(config, engine);
             Check(static_cast<bool>(recipe), "resolved " + recipe.error);
             Check(recipe.task_name == "Training Model (Resolved Roles)",

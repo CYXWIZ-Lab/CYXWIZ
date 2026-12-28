@@ -195,7 +195,9 @@ class TraceImages final : public ImageTrace {
     }
     template<class Describe>
     void Append(const std::string& name, image::ImageShape before, image::ImageShape after, Describe describe) {
-        if (failed_ || receipt_.steps.size()>=32) return;
+        if (failed_) return;
+        ++receipt_.origin.stages;
+        if (receipt_.steps.size()>=32) return;
         backward_history::TransformStep step;
         step.name=name.size()<=96 ? name : "Image operation (long description omitted)";
         step.before=Dimensions(before);
@@ -207,7 +209,7 @@ class TraceImages final : public ImageTrace {
         }
         receipt_.steps.push_back(std::move(step));
     }
-    void Fail() noexcept { failed_=true; receipt_.steps.clear(); }
+    void Fail() noexcept { failed_=true; receipt_.steps.clear(); receipt_.origin={}; }
 public:
     TraceImages(backward_history::BatchReceipt& receipt, const image::ImageAugmentation& plan,
                 const size_t* rows, size_t total, image::ImageShape shape, bool training, std::optional<uint32_t> seed) noexcept
@@ -288,6 +290,7 @@ Batch ImageDatasetBatcher::GetNextBatch() {
     std::optional<TraceImages> trace;
     if (TakeTrace(actual_size)) {
         receipt=std::make_shared<backward_history::BatchReceipt>();
+        receipt->origin={backward_history::ReaderKind::Image,current_idx_};
         trace.emplace(*receipt,augmentation_,epoch_order_.data()+current_idx_,actual_size,decoded_shape_,
                       current_phase_==BatcherPhase::Train,augmentation_seed_);
     }

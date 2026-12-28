@@ -691,7 +691,7 @@ bool ValidateSequenceLaunchColumns(
     const std::string& dataset_name,
     const cyxwiz::TrainingConfiguration& config, std::string& error_message);
 
-void MarkJoinedSuppliedRoles(cyxwiz::ResolvedDatasetRoles& roles) {
+void ResolveSuppliedRoleInputs(cyxwiz::ResolvedDatasetRoles& roles) {
     std::vector<int8_t> parts;
     if (auto arrow_ds = GraphArrowDataset(roles.train.dataset_name)) {
         parts = cyxwiz::PartitionValues(arrow_ds->GetArrowTable());
@@ -701,7 +701,8 @@ void MarkJoinedSuppliedRoles(cyxwiz::ResolvedDatasetRoles& roles) {
     const auto has = [&parts](int8_t part) { return std::find(parts.begin(), parts.end(), part) != parts.end(); };
     roles.dev.joined_to_training = roles.dev.IsSupplied() && has(1);
     roles.test.joined_to_training = roles.test.IsSupplied() && has(2);
-    for (const auto* role : {&roles.dev, &roles.test}) {
+    for (auto* role : {&roles.dev, &roles.test}) {
+        if (role->IsSupplied() && role->label_column.empty()) role->label_column = roles.train.label_column;
         if (role->joined_to_training) {
             spdlog::info("Training reads the supplied {} rows from '{}': the steps before the Data Split "
                          "transformed them",
@@ -714,13 +715,7 @@ bool ValidateSuppliedRolePreflight(
     cyxwiz::ResolvedDatasetRoles& roles,
     const cyxwiz::TrainingConfiguration& config,
     LaunchBlock& launch_result) {
-    MarkJoinedSuppliedRoles(roles);
-    // A supplied Validation / Test input with no Label column of its own is
-    // read by the training input's label column: its rows must hold the
-    // training input's columns (checked below).
-    for (auto* role : {&roles.dev, &roles.test}) {
-        if (role->IsSupplied() && role->label_column.empty()) role->label_column = roles.train.label_column;
-    }
+    ResolveSuppliedRoleInputs(roles);
     auto& manifest = roles.manifest;
     if (config.sequence_batch.enabled) {
         // Sequence inputs own token/tag/POS contracts, not numeric feature/label
