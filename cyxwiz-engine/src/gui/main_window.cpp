@@ -1039,7 +1039,6 @@ MainWindow::MainWindow()
         if (live_compile_) live_compile_->Invalidate();
     });
     properties_->SetLiveCompile(live_compile_.get());
-    studio_debugger_panel_->SetLiveCompile(live_compile_.get());
     studio_debugger_panel_->SetFullSizeCallback([this](bool on) {
         if (!on) {
             for (bool* visible : debugger_hidden_panels_) *visible = true;
@@ -1115,6 +1114,7 @@ MainWindow::MainWindow()
             inputs.rebuild_prepared_data =
                 studio_debugger_panel_->ConsumeRebuildPreparedDataRequest();
             inputs.capture_settings = studio_debugger_panel_->CaptureSettings();
+            inputs.capture_selection = studio_debugger_panel_->CaptureSelection();
             if (node_editor_) {
                 for (const auto& group : node_editor_->GetGroups())
                     inputs.node_groups.push_back({group.name, group.node_ids});
@@ -3360,14 +3360,19 @@ void MainWindow::UpdateLocalDebugStatus() {
 
 void MainWindow::UpdateLiveCompile() {
     if (!live_compile_ || !node_editor_) return;
-    // A Data Pipeline graph has no model: no training compile (it runs with
-    // Execute Pipeline or a Plot node).
-    if (node_editor_->GetExecutionMode() == gui::ExecutionMode::DuckDBPipeline) return;
+    // A Data Pipeline can also carry a trainable model. Use the editor's
+    // extension-aware check and keep training colours off pipeline pins.
+    const bool pipeline = node_editor_->GetExecutionMode() == gui::ExecutionMode::DuckDBPipeline;
+    const bool inspect = !pipeline || (studio_debugger_panel_ && studio_debugger_panel_->IsVisible() &&
+                                       node_editor_->IsGraphValid());
+    if (studio_debugger_panel_) studio_debugger_panel_->SetLiveCompile(inspect ? live_compile_.get() : nullptr);
+    if (!inspect) return;
     // Counting parameters builds the model once; not while training uses
     // the device.
     const bool training = cyxwiz::TrainingManager::Instance().IsTrainingActive();
     live_compile_->project_root = cyxwiz::ProjectManager::Instance().GetProjectRoot();
     live_compile_->Update(node_editor_->GetNodes(), node_editor_->GetLinks(), !training);
+    if (pipeline) return;
     // A new compile colours the pins; so does the last one when the canvas
     // cleared its colours (an undo that only moved nodes) and that compile is
     // of the graph as it is now.
@@ -3705,11 +3710,14 @@ std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, co
     for (const int id : ids) {
         MLNode* node = node_editor_->GetNodeForConfiguration(id);
         if (!node) continue;
-        const bool armed = studio_debugger_panel_ && studio_debugger_panel_->MarkerMatchesCanvas();
-        auto dialog = std::make_unique<DataInputDialog>(node);
-        dialog->SetNodeEditor(node_editor_.get());
-        dialog->Apply();
-        if (armed) studio_debugger_panel_->RefreshMarkerAfterInputLoad();
+        std::unique_ptr<DataInputDialog> dialog;
+        const auto apply = [&] {
+            dialog = std::make_unique<DataInputDialog>(node);
+            dialog->SetNodeEditor(node_editor_.get());
+            dialog->Apply();
+        };
+        if (studio_debugger_panel_) studio_debugger_panel_->TrackInputLoad(apply);
+        else apply();
         spdlog::info("Loading '{}' first (its data is not loaded in this session)", node->name);
         names += (names.empty() ? "" : ", ") + node->name;
         data_input_loads_.push_back({id, node->name, std::move(dialog)});
@@ -3805,9 +3813,8 @@ void MainWindow::PollDataInputLoads() {
     bool busy = false;
     for (auto& load : data_input_loads_) {
         load.dialog->RebindNode(node_editor_ ? node_editor_->GetNodeForConfiguration(load.node_id) : nullptr);
-        const bool armed = studio_debugger_panel_ && studio_debugger_panel_->MarkerMatchesCanvas();
-        load.dialog->PollLoad();
-        if (armed) studio_debugger_panel_->RefreshMarkerAfterInputLoad();
+        if (studio_debugger_panel_) studio_debugger_panel_->TrackInputLoad([&] { load.dialog->PollLoad(); });
+        else load.dialog->PollLoad();
         busy = busy || load.dialog->IsBusy();
     }
     if (busy) return;
@@ -4131,6 +4138,9 @@ std::optional<cyxwiz::LayerCaptureOptions> LayerCaptureFor(const cyxwiz::core::S
                                                            bool for_training) {
     if (!cyxwiz::layer_capture::CapturesAnything(settings, for_training)) return std::nullopt;
     cyxwiz::LayerCaptureOptions options;
+    options.byte_budget = static_cast<size_t>(std::clamp(settings.capture_limit_kib, 1,
+                                            cyxwiz::layer_capture::kMaxKiB)) * 1024;
+    options.samples = cyxwiz::layer_capture::CaptureSamples(settings);
     options.activations = settings.capture_activations;
     options.parameters = settings.capture_parameters;
     options.gradients = settings.capture_gradients;
@@ -4329,6 +4339,12 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             if (capture) {
                 snapshots.emplace();
                 snapshots->options = *capture;
+                auto& selection = snapshots->options.selection;
+                if (studio_debugger_panel_) selection = studio_debugger_panel_->CaptureSelection();
+                const auto owner = cyxwiz::StudioProjectKey(cyxwiz::ProjectManager::Instance().GetProjectRoot());
+                if (selection.revision != current_graph_hash || selection.project != owner) selection.stars.clear();
+                selection.project = owner;
+                selection.revision = current_graph_hash;
                 snapshots->every_epochs = studio_debugger.capture_every_epochs;
                 snapshots->source_index = studio_debugger_panel_
                     ? static_cast<size_t>(std::max(0, studio_debugger_panel_->SelectedSampleIndex()))
@@ -5431,7 +5447,15 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         const auto studio_debugger = inputs && inputs->capture_settings
                                          ? *inputs->capture_settings
                                          : cyxwiz::core::EngineConfig::Instance().GetStudioDebugger();
-        const auto capture = LayerCaptureFor(studio_debugger, false);
+        auto capture = LayerCaptureFor(studio_debugger, false);
+        if (capture && inputs) {
+            auto& selection = capture->selection;
+            selection = inputs->capture_selection;
+            const auto owner = cyxwiz::StudioProjectKey(inputs->project_root);
+            if (selection.revision != session.graph_hash || selection.project != owner) selection.stars.clear();
+            selection.project = owner;
+            selection.revision = session.graph_hash;
+        }
         cyxwiz::DebugSampleRequest sample_request;
         sample_request.index = selected_sample_index;
         if (capture) sample_request.count = cyxwiz::layer_capture::CaptureSamples(studio_debugger);
@@ -5477,15 +5501,20 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 }
             }
         }
-        if (capture) exe.SetLayerCapture(*capture);
+        if (capture) {
+            if (sample.ok() && !sample.item_names.empty()) capture->samples = sample.item_names.size();
+            exe.SetLayerCapture(*capture);
+        }
         session.debug_result = exe.Run();
         if (const auto& layers = session.debug_result.layer_capture) {
             std::string error;
             if (cyxwiz::SaveLayerCapture(*layers, run_id, cyxwiz::kLocalDebugCaptureLabel, &error)) {
+                cyxwiz::ProtectOpenCapture(run_id, layers);
                 spdlog::debug("Local Debug: layer capture saved ({} layers, {:.1f} MB{})", layers->Layers().size(),
                               layers->BytesHeld() / 1048576.0,
                               layers->Truncated() ? ", over the budget: some tensors left out" : "");
-                cyxwiz::PruneLayerCaptures(static_cast<size_t>(studio_debugger.keep_capture_runs));
+                cyxwiz::PruneLayerCaptures(static_cast<size_t>(studio_debugger.keep_capture_runs),
+                                           layers->Options().selection.project, run_id);
             } else {
                 spdlog::warn("Local Debug: the layer capture was not saved: {}", error);
             }

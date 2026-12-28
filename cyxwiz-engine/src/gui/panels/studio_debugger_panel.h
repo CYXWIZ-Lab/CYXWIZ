@@ -127,7 +127,7 @@ public:
     // Start or join the open graph's missing file loads. Returns pending input names.
     std::function<std::string()> load_replay_data;
     bool MarkerMatchesCanvas() const;
-    void RefreshMarkerAfterInputLoad();
+    void TrackInputLoad(const std::function<void()>& load);
     std::shared_ptr<StudioLiveDebug> PrepareLiveDebug(const StudioRecording& graph);
     void SetFocusNodeCallback(FocusNodeCallback callback) { focus_node_callback_ = std::move(callback); }
     // The way back to the canvas and on to training (TOFIX178 UI-1): the
@@ -154,6 +154,7 @@ public:
     // views colour maps: the user's defaults (Preferences > Studio Debugger)
     // until this session's capture control changes them.
     core::StudioDebuggerConfig CaptureSettings() const;
+    layer_capture::Selection CaptureSelection() const;
     // A view's choice, for this session only.
     void ChangeSessionSettings(const std::function<void(core::StudioDebuggerConfig&)>& change);
     // "Save as my default" for one view's choices: `copy` moves them from
@@ -551,6 +552,11 @@ private:
     // This session's capture settings once changed here; empty = the user's
     // defaults. Save as my default writes them and empties it.
     std::optional<core::StudioDebuggerConfig> capture_session_;
+    struct CapturePanel;
+    std::shared_ptr<CapturePanel> capture_panel_;
+    std::string layer_view_identity_, layer_view_tensor_, layer_view_notice_;
+    uint64_t view_capture_id_ = 0;
+    size_t view_layer_ = static_cast<size_t>(-1);
     const LiveGraphCompile* live_compile_ = nullptr;
     bool full_size_ = false;
     std::function<void(bool)> full_size_callback_;

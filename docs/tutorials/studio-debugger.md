@@ -48,9 +48,15 @@ the screenshots show epoch 60. Your values can differ.
 
 1. Choose **Full Workflow** and set **Sample** to `0`.
    Open **Layer capture** and choose
-   **Training, every N epochs**. Set the interval to `1`.
-2. Select **A batch of 8**. Keep activations, parameters and gradients
+   **Training**. Set **Every N epochs** to `1`.
+2. Select **Batch of 8**. Keep activations, parameters and gradients
    enabled. These settings also enable capture for Local Debug.
+   In **Plan**, select the final **Dense** layer. Star its output and
+   find the ten class scores in **Inspector**. Eight samples with ten
+   32-bit scores each need 320 bytes for that output. The input,
+   parameters and gradients have separate entries. Leave the limit high
+   enough for the other layers in this exercise. Review **Storage &
+   retention** before starting. [Read the capture plan](../user-guide/training/layer-capture.md#read-the-plan).
 3. In **Training subset**, leave **Sample target** at `100` and select **Run**.
    The debugger checks the graph, tries real Train batches on a temporary
    model, checks the selected digit with **Local Debug** and looks for
@@ -263,6 +269,18 @@ Return to the digit graph before continuing.
    The shape changes without any learned weights. **Dense** then gives
    ten class scores. Check the predicted digit against the label in the
    inspector.
+
+Open **Layer capture > Performance** for the selected recording. Compare
+the recorded payload with **Plan** and check for omissions. The two
+timers show where the snapshot spent time. Measuring the whole slowdown
+requires a matching run with capture off.
+
+For a lighter recording, choose **Every N epochs** and set it to **2**.
+A three-epoch run then keeps snapshots at epochs 2 and 3. The curve
+still contains all three points. To protect an output when the limit
+is tight, star it in **Plan** before training. After the first data load,
+check **Starred tensors retained** in **Performance** for the saved epoch.
+If a whole tensor exceeds the limit, the star cannot make it fit.
 
 The batch dimensions in this example are `8 × 4 × 16` at attention.
 Each digit contributes 64 numbers to the histogram. Compare **Item** 1

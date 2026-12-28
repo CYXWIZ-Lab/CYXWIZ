@@ -68,6 +68,8 @@ public:
     size_t LayerCount() const override { return layer_node_ids_.size(); }
     Module* LayerModule(size_t module_index) override { return model_->GetModule(module_index); }
 
+    const auto& CaptureInputs(size_t pos) const { return node_edges_.at(pos).incoming; }
+    int CaptureOutput(size_t pos) const { return node_edges_.at(pos).output_pin; }
     const CompiledGraphPlan& Plan() const { return plan_; }
     const std::vector<int>& LayerNodeIds() const { return layer_node_ids_; }
     const std::vector<int>& GraphOpNodeIds() const { return graph_op_node_ids_; }

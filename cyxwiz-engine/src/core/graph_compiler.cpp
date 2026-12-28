@@ -6299,7 +6299,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // A branched graph (TOFIX140 A2): every node takes the sample shape of the
     // pin that feeds it, not of the node before it in sort order.
     const bool branched = config.RunsOnGraphRuntime();
-    std::unordered_map<int, std::vector<size_t>> pin_shapes;
+    auto& pin_shapes = config.output_pin_shapes;
     // A Conv1D in a graph that branches (TOFIX251 251.10d audit; the feature
     // is TOFIX255 item 11): the Conv1D section is one chain of config.layers,
     // and the model builder adds a layout module before its first Conv1D that

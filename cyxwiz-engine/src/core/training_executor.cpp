@@ -1410,6 +1410,7 @@ void TrainingExecutor::Train(
                     schedule.features = std::move(items->data);
                     schedule.labels = std::move(items->labels);
                 }
+                schedule.options.samples = taken;
                 // Use only the rows returned, and the source that actually supplied them.
                 auto& names = snapshot_run_record_.item_names;
                 for (size_t i = 0; i < taken; ++i)
@@ -1703,6 +1704,8 @@ void TrainingExecutor::Train(
     }
     resume_identity_.run_id = checkpoint_run_id;
     snapshot_run_record_.studio_graph = studio_graph_;
+    if (layer_snapshot_schedule_) snapshot_run_record_.graph_name = layer_snapshot_schedule_->graph_name;
+    snapshot_run_record_.total_epochs = epochs;
     snapshot_run_record_.checkpoint_id = checkpoint_run_id;
     snapshot_run_record_.module_nodes.resize(module_provenance_.size(), -1);
     for (const auto& p : module_provenance_)
@@ -2029,6 +2032,7 @@ void TrainingExecutor::Train(
 
     // Training loop
     const bool regression_metrics = UsesRegressionMetrics(config_);
+    snapshot_run_record_.regression = regression_metrics;
     const auto metric_kind = best_by_c_index ? RunMetric::Concordance
                              : regression_metrics ? RunMetric::Regression
                              : active_sequence_batcher ? RunMetric::TokenAccuracy : RunMetric::Accuracy;
@@ -2458,17 +2462,15 @@ void TrainingExecutor::Train(
                 record.val_no_pairs = validation_score.no_pairs;
                 record.val_detail = validation_score.detail;
             }
-            snapshot_run_record_.scores = training_trace.Scores();
-            snapshot_run_record_.run_id = training_run_id;
-            if (layer_snapshot_schedule_) snapshot_run_record_.graph_name = layer_snapshot_schedule_->graph_name;
-            snapshot_run_record_.total_epochs = epochs;
-            snapshot_run_record_.regression = regression_metrics;
-            snapshot_run_record_.epochs.push_back(record);
-            if (layer_snapshot_schedule_ &&
-                (epoch % std::max(1, layer_snapshot_schedule_->every_epochs) == 0 || epoch == epochs || stop_after_epoch))
-                TakeLayerSnapshot(epoch, training_run_id);
-            if ((!layer_snapshot_schedule_ || layer_snapshot_schedule_->save) &&
-                (epoch == epochs || stop_after_epoch || layer_snapshot_schedule_)) {
+            snapshot_run_record_.epochs.push_back(std::move(record));
+            const bool final_epoch = epoch == epochs || stop_after_epoch;
+            const bool snapshot_due = layer_snapshot_schedule_ &&
+                (final_epoch || epoch % std::max(1, layer_snapshot_schedule_->every_epochs) == 0);
+            if (snapshot_due) TakeLayerSnapshot(epoch, training_run_id);
+            // Publish a complete curve beside each snapshot. Between snapshots
+            // keep the points in memory. The final flush also covers cancellation.
+            if ((snapshot_due || final_epoch) && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save)) {
+                snapshot_run_record_.scores = training_trace.Scores();
                 std::string error;
                 if (!SaveTrainingRunRecord(snapshot_run_record_, &error))
                     spdlog::warn("TrainingExecutor: could not save the recorded curve: {}", error);
@@ -3169,13 +3171,18 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
         if (!schedule.named_sample && UsesSpatialSequentialInput(config_))
             spatial = SpatialBatchFromRows(schedule.features, config_.input_shape);
         const Tensor& input = spatial ? *spatial : schedule.features;
+        const auto capture_start = std::chrono::steady_clock::now();
         LayerCaptureOptions options = schedule.options;
         options.images_batch_first = !spatial;  // TOFIX207
         options.input_channels = config_.image_channels;
         options.loss_weight = objective_->At(0).weight;
         // One backward here is one loss's: with several the step's gradients
         // are not these, so none are kept.
-        if (objective_->Count() > 1) options.gradients = false;
+        if (objective_->Count() > 1) {
+            options.gradients = false;
+            std::erase_if(options.selection.stars, [](const auto& p) { return p.key.role == "gradient"; });
+            if (!options.activations && !options.parameters) return;
+        }
         std::shared_ptr<LayerCapture> capture;
         if (schedule.named_sample) {
             Tensor storage;
@@ -3184,6 +3191,8 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
         } else {
             capture = CaptureStep(*model_, *loss_, input, schedule.labels, options, module_provenance_);
         }
+        capture->evaluation_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - capture_start).count();
         spdlog::info("TrainingExecutor: layer snapshot after epoch {} ({} layers, {:.1f} MB{})", epoch,
                      capture->Layers().size(), capture->BytesHeld() / 1048576.0,
                      capture->Truncated() ? ", over the budget: some tensors left out" : "");
@@ -3197,7 +3206,15 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
                 // It is on disk now: holding every epoch's tensors on the device
                 // would grow with the run.
                 snapshot.capture.reset();
-                PruneLayerCaptures(schedule.keep_runs);
+                // Retention counts runs. A later epoch in this run does not
+                // consume another slot or need another scan of the store.
+                bool first_save;
+                {
+                    std::lock_guard lock(layer_snapshots_mutex_);
+                    first_save = std::none_of(layer_snapshots_.begin(), layer_snapshots_.end(),
+                                              [](const auto& s) { return !s.run_id.empty(); });
+                }
+                if (first_save) PruneLayerCaptures(schedule.keep_runs, options.selection.project, run_id);
             } else {
                 spdlog::warn("TrainingExecutor: the layer snapshot after epoch {} was not saved: {}", epoch, error);
             }

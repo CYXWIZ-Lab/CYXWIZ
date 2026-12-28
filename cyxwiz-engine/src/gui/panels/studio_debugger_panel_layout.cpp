@@ -905,7 +905,7 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
             return;
         case StudioDebuggerSection::Model: {
             static const char* const kViews[] = {"Layers", "Construction", "Shape comparison", "Graph path", "Recorded tensor"};
-            selector("StudioDebuggerModelViews", kViews, shown_training_run_.empty() ? 4 : 5);
+            selector("StudioDebuggerModelViews", kViews, shown_training_run_.empty() && !layer_capture_ ? 4 : 5);
             active_lens_ = StudioDebuggerLens::Shapes;
             if (view == studio_optimizer::kRecordedTensorView) {
                 if (ui::SecondaryButton("Back to layers")) view = 0;
@@ -914,7 +914,8 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
                     SelectSection(StudioDebuggerSection::Training);
                     section_view_[static_cast<int>(active_section_)] = 1;
                 }
-                ImGui::TextWrapped("Saved evaluation at epoch %d", replay_.epoch);
+                if (shown_training_run_.empty()) ImGui::TextWrapped("Local Debug capture");
+            else ImGui::TextWrapped("Saved evaluation at epoch %d", replay_.epoch);
                 if (layer_capture_ && layer_capture_labels_.size() > 1) RenderSnapshotComparison();
                 RenderReplay(true);
             } else if (view == 0) {

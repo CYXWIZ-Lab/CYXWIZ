@@ -2,6 +2,9 @@
 
 #include "extension_node_registry.h"
 #include "model_builder.h"
+#include "graph_executable_model.h"
+#include "captured_node_name.h"
+#include "layer_capture.h"
 #include "rl/engine_terms.h"
 #include "weight_start.h"
 
@@ -17,6 +20,97 @@
 namespace cyxwiz {
 
 namespace {
+
+// Use the runtime's ordered edges, including slots for optional inputs. The
+// compiler's shapes exclude the batch axis. Never read a tensor value here.
+std::vector<layer_capture::Request> CaptureRequestsFor(BuiltExecutableModel& built,
+                                                       const TrainingConfiguration& config) {
+    using namespace layer_capture;
+    std::vector<Request> activations, parameters;
+    auto* graph = dynamic_cast<GraphExecutableModel*>(built.model.get());
+    const auto& modules = built.module_provenance;
+    if (graph) {
+        const auto& plan = graph->Plan();
+        const auto& ids = graph->LayerNodeIds();
+        const auto& ops = graph->GraphOpNodeIds();
+        for (size_t i = 0; i < plan.nodes.size(); ++i) {
+            const auto& node = plan.nodes[i];
+            const auto it = std::find(ids.begin(), ids.end(), node.node_id);
+            if (it == ids.end() && std::find(ops.begin(), ops.end(), node.node_id) == ops.end()) continue;
+            const size_t index = it == ids.end() ? CapturedLayer::kGraphOperation : size_t(it - ids.begin());
+            auto add = [&](int pin, int source, const char* role, size_t slot) {
+                std::string name = role;
+                if (slot) name += " " + std::to_string(slot + 1);
+                Request row{{index, node.node_id, 0, pin, role, name}, node.name, {}};
+                auto found = config.output_pin_shapes.find(source);
+                if (found != config.output_pin_shapes.end()) row.shape = found->second;
+                for (const auto& field : config.fields) {
+                    if (field.pin_id < 0 || field.pin_id != source) continue;
+                    switch (field.dtype) {
+                        case DataType::UInt8:
+                            row.width = 1;
+                            break;
+                        case DataType::Float32:
+                        case DataType::Int32:
+                            row.width = 4;
+                            break;
+                        case DataType::Float64:
+                        case DataType::Int64:
+                            row.width = 8;
+                            break;
+                        default:
+                            row.width = 0;
+                            break;
+                    }
+                }
+                activations.push_back(std::move(row));
+            };
+            const auto& edges = graph->CaptureInputs(i);
+            for (size_t j = 0; j < edges.size(); ++j)
+                if (edges[j].from_node_id >= 0) add(edges[j].to_pin_id, edges[j].from_pin_id, "input", j);
+            if (node.type == gui::NodeType::Split) {
+                for (size_t j = 0; j < node.output_pin_ids.size(); ++j)
+                    add(node.output_pin_ids[j], node.output_pin_ids[j], "output", j);
+            } else {
+                int pin = graph->CaptureOutput(i);
+                if (pin < 0 && !node.output_pin_ids.empty()) pin = node.output_pin_ids.front();
+                add(pin, pin, "output", 0);
+            }
+        }
+    }
+    for (size_t i = 0; i < modules.size(); ++i) {
+        const auto& p = modules[i];
+        if (!p.module_index) continue;
+        const auto index = *p.module_index;
+        const auto name = CapturedNodeName(p);
+        if (!graph) {
+            // Layout adapters can share a compiled layer. Only the boundary
+            // shapes are known before their first forward.
+            auto in = p.input_shape, out = p.output_shape;
+            if (i && modules[i - 1].compiled_layer_index == p.compiled_layer_index) in.clear();
+            if (i + 1 < modules.size() && modules[i + 1].compiled_layer_index == p.compiled_layer_index) out.clear();
+            activations.push_back({{index, p.node_id, 0, -1, "input", "input"}, name, in});
+            activations.push_back({{index, p.node_id, 0, -1, "output", "output"}, name, out});
+        }
+        auto* module = built.model->LayerModule(index);
+        if (!module) continue;
+        const auto tensors = module->GetParameters();
+        const auto state = module->GetStateNames();
+        for (bool gradient : {false, true}) {
+            for (const auto& [key, tensor] : tensors) {
+                const bool kept = std::find(state.begin(), state.end(), key) != state.end();
+                if (gradient && kept) continue;
+                const char* role = gradient ? "gradient" : kept ? "state" : "parameter";
+                parameters.push_back({{index, p.node_id, 0, -1, role, key},
+                                      name,
+                                      tensor.Shape(),
+                                      tensor.NumElements() ? tensor.NumBytes() / tensor.NumElements() : 0});
+            }
+        }
+    }
+    activations.insert(activations.end(), parameters.begin(), parameters.end());
+    return activations;
+}
 
 void Mix(uint64_t& h, std::string_view text) {
     for (unsigned char c : text) {
@@ -182,6 +276,7 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                     }
                     result->layer_parameters = CountParametersPerLayer(named, CompiledLayerOfModule(built.module_provenance));
                     result->weight_slots = ::cyxwiz::WeightSlots(*built.model, built.module_provenance);
+                    result->requests = CaptureRequestsFor(built, result->config);
                     result->memory = EstimateTrainingMemory(built, result->config.input_shape,
                                                             result->config.batch_size);
                     if (const auto selected = Device::GetProcessDevice()) {

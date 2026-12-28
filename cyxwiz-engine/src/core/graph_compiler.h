@@ -561,6 +561,7 @@ struct TrainingConfiguration {
     std::vector<int> graph_op_node_ids;
     // Each graph op's output sample shapes by node id (one per output pin),
     // from the compiler's shape walk; the Model window's Summary lists them.
+    std::unordered_map<int, std::vector<size_t>> output_pin_shapes;  // per sample, graph execution
     std::map<int, std::vector<std::vector<size_t>>> graph_op_output_shapes;
     // Layers with several inputs (Cross Attention): the graph runtime runs
     // them, so the model is built as a graph even without graph ops.

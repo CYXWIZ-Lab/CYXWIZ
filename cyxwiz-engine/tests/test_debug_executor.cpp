@@ -4108,6 +4108,7 @@ void TestLayerCaptureStore() {
 
     DebugExecutor exe(MakeTabularConfig());
     LayerCaptureOptions options;
+    options.selection.project = "project-A";
     options.byte_budget = 4096;  // some tensors left out, so the counts travel too
     exe.SetLayerCapture(options);
     const auto res = exe.Run();
@@ -4129,7 +4130,7 @@ void TestLayerCaptureStore() {
                    "stored tensors belong to distinct calls");
     }
     ExpectTrue(SaveLayerCapture(kept, "run-a", kLocalDebugCaptureLabel, &error), "the capture saves: " + error);
-    const auto loaded = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
+    auto loaded = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
     ExpectTrue(loaded != nullptr, "the capture reads back: " + error);
     ExpectEq(loaded->Layers().size(), kept.Layers().size(), "every layer reads back");
     ExpectEq(loaded->BytesHeld(), kept.BytesHeld(), "bytes held read back");
@@ -4197,11 +4198,41 @@ void TestLayerCaptureStore() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));  // distinct folder times
         ExpectTrue(SaveLayerCapture(kept, run, kLocalDebugCaptureLabel, &error), std::string(run) + " saves");
     }
-    ExpectEq(PruneLayerCaptures(2), 1, "one run past the last two is cleared");
+    const auto layers_dir = dir.parent_path();
+    std::ofstream(layers_dir / "preparation.json") << "{}";
+    std::ofstream(layers_dir / "backward-1.cbor") << "history";
+    auto foreign = options;
+    foreign.selection.project = "project-B";
+    LayerCapture other(foreign, std::vector<BuiltModuleProvenance>{});
+    ExpectTrue(SaveLayerCapture(other, "foreign", kLocalDebugCaptureLabel), "other project saves");
+    LayerCapture unowned({}, std::vector<BuiltModuleProvenance>{});
+    ExpectTrue(SaveLayerCapture(unowned, "unowned", kLocalDebugCaptureLabel), "legacy owner saves");
+    ExpectEq(PruneLayerCaptures(2, "", "run-c"), 0, "no cleanup with unknown owner");
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 0, "loaded run stays protected");
+    loaded.reset();
+    const auto unknown = dir / "extra-notes.txt";
+    std::ofstream(unknown) << "user data";
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 0, "unlisted files make this snapshot ineligible");
+    ExpectTrue(fs::exists(unknown) && fs::exists(dir / "capture.json"), "preserve the complete folder");
+    fs::remove(unknown);
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-b"), 0, "an outdated writer cannot prune newer runs");
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 1, "one run past the last two is cleared");
+    ExpectTrue(fs::exists(layers_dir / "preparation.json") && fs::exists(layers_dir / "backward-1.cbor") &&
+                   fs::is_directory(layers_dir / "epoch_0001"),
+               "history and incomplete captures stay");
+    ExpectTrue(ListLayerCaptures("foreign").size() == 1 && ListLayerCaptures("unowned").size() == 1,
+               "other and unknown owners stay");
+    const auto timing = ReadCaptureTiming("run-c", kLocalDebugCaptureLabel);
+    ExpectTrue(timing && timing->payload == kept.BytesHeld() && timing->files > timing->payload &&
+                   timing->evaluation_ms < 0 && timing->write_ms >= 0,
+               "measured writes without invented eval time");
+    // Both fixtures are in the test's isolated temporary directory.
+    fs::remove_all(GetDebugRunStoreRoot() / "foreign");
+    fs::remove_all(GetDebugRunStoreRoot() / "unowned");
     ExpectTrue(ListLayerCaptures("run-a").empty() && fs::exists(GetDebugRunStoreRoot() / "run-a"),
                "the oldest run's captures are gone, its folder stays");
     ExpectEq(ListLayerCaptures("run-b").size() + ListLayerCaptures("run-c").size(), 2, "the last two keep theirs");
-    ExpectEq(PruneLayerCaptures(2), 0, "nothing more to clear");
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 0, "nothing more to clear");
 
     // 6.3d: runs newest first; a capture's epoch and size; a training run's
     // epochs round trip, and a run without them has none.

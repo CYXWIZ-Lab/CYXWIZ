@@ -18,15 +18,6 @@ bool StudioDebuggerPanel::MarkerMatchesCanvas() const {
     return marker_.Anchor() >= 0 && current_graph && MatchStudioGraph(marker_.graph,current_graph(),marker_.Anchor()).allowed;
 }
 
-void StudioDebuggerPanel::RefreshMarkerAfterInputLoad() {
-    // The caller verified the marker immediately before Apply/PollLoad on the
-    // same UI tick. Only allow the loader's parameter writes, never rewiring.
-    auto after = current_graph();
-    const auto revision = after.revision;
-    after.revision = marker_.graph.revision;
-    if (MatchStudioGraph(marker_.graph,after,marker_.Anchor()).allowed) marker_.graph.revision = revision;
-}
-
 std::shared_ptr<StudioLiveDebug> StudioDebuggerPanel::PrepareLiveDebug(const StudioRecording& graph) {
     LiveMarker next;
     next.graph = graph;

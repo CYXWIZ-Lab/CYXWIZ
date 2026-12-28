@@ -38,7 +38,7 @@ const char* PartName(const std::optional<BatcherPhase>& part) {
 // Local Debug keeps the selected row first. Read peers from the split
 // owner, then fetch all of them through the same validation transform.
 std::vector<size_t> ComparisonRows(const IBatcher& owner, BatcherPhase part, const DebugSampleRequest& request) {
-    constexpr size_t limit = 32;
+    constexpr size_t limit = kDebugComparisonRows;
     std::vector<size_t> rows{request.index};
     if (const auto* memory = dynamic_cast<const ArrowDatasetBatcher*>(&owner)) {
         // SourceSamplePart is a linear scan on Arrow. Visit its canonical

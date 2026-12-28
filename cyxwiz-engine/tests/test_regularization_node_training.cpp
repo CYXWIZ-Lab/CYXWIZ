@@ -18,17 +18,22 @@
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/layer_capture_store.h"
+#include "../src/core/model_builder.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_trace_collector.h"
 #include "route_qualification_test_fixture.h"
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/sequential.h>
 
+#include <arrayfire.h>
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <limits>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -219,13 +224,14 @@ void CheckRefused(const Graph& graph, const std::string& text, const std::string
 Parameters TrainAndRead(const cyxwiz::TrainingConfiguration& config, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
                         int epochs, const std::string& what,
                         const std::optional<cyxwiz::TrainingExecutor::LayerSnapshotSchedule>& snapshots = std::nullopt,
-                        std::vector<cyxwiz::TrainingExecutor::LayerSnapshot>* taken = nullptr) {
+                        std::vector<cyxwiz::TrainingExecutor::LayerSnapshot>* taken = nullptr, int* steps = nullptr,
+                        cyxwiz::EpochCallback observe_epoch = nullptr) {
     cyxwiz::test::PinTrainingDevice();
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     if (snapshots) executor.EnableLayerSnapshots(*snapshots);
     cyxwiz::TrainingMetrics final_metrics;
     bool completed = false;
-    executor.Train(epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& metrics) {
+    executor.Train(epochs, config.batch_size, nullptr, std::move(observe_epoch), [&](const cyxwiz::TrainingMetrics& metrics) {
         final_metrics = metrics;
         completed = true;
     });
@@ -234,6 +240,7 @@ Parameters TrainAndRead(const cyxwiz::TrainingConfiguration& config, const std::
           what + " completes (" + final_metrics.terminal_status + ": " + final_metrics.terminal_reason + ")");
     Check(executor.GetModel() != nullptr, what + ": the trained model");
     if (taken) *taken = executor.LayerSnapshots();
+    if (steps) *steps = final_metrics.optimizer_step_count;
     Parameters result;
     for (const auto& [name, tensor] : executor.GetModel()->GetParameters()) {
         const float* values = tensor.ReadData<float>();
@@ -328,9 +335,135 @@ void CheckRefusals() {
 
 }  // namespace
 
-// TOFIX178 6.1b: layer snapshots during training leave the training as it
-// was: the trained parameters are bit for bit the run's without them (and so
-// still torch's), and the last snapshot holds the trained weights.
+void CheckPriorityPlan() {
+    using namespace cyxwiz;
+    using namespace cyxwiz::layer_capture;
+    const Key dense{0, -1, 0, -1, "output", "output"};
+    const Key relu{1, -1, 0, -1, "output", "output"};
+    const Key score{2, -1, 0, -1, "output", "output"};
+    std::vector<Request> rows{{dense, "Dense", {16}}, {relu, "ReLU", {16}}, {score, "Score", {1}}};
+    const auto plan = Preview(rows, 8, 1024, {score, relu, dense});
+    Check(plan.used == 1024 && plan.kept == 2 && plan.missed == 1 && plan.fit[2] == Fit::Omitted,
+          "starred outputs in capture order, not click order");
+    LayerCaptureOptions options;
+    options.samples = 8;
+    options.selection.stars = plan.priorities;
+    options.byte_budget = 1024;
+    const auto values = Tensor::Ones({8, 16});
+    const auto tiny = Tensor::Ones({8, 1});
+    LayerCapture capture(options, std::vector<BuiltModuleProvenance>{});
+    capture.RecordForward(0, tiny, values);
+    capture.RecordForward(1, values, values);
+    capture.RecordForward(2, values, tiny);
+    Check(capture.BytesHeld() == 1024 && capture.priority_kept == 2 &&
+              !capture.Layers()[2].Find(CapturedTensorRole::Output) &&
+              capture.Layers()[0].Find(CapturedTensorRole::Output) &&
+              capture.Layers()[1].Find(CapturedTensorRole::Output),
+          "streamed collection respects the planned capacity");
+    rows[0].shape.clear();
+    const auto mixed = Preview(rows, 8, 1024, {score});
+    Check(mixed.pending == 2 && mixed.used == 32 && mixed.kept == 1, "known priority survives unknown shape");
+    rows[0].shape = {std::numeric_limits<size_t>::max(), 3};
+    Check(!rows[0].Bytes(8), "overflow is unresolved");
+    rows[0].shape = {8, 4};
+    rows[0].width = 1;
+    Check(rows[0].Bytes(8) == 256, "byte tensor width and batch");
+    rows[0].key.role = "state";
+    Check(rows[0].Bytes(8) == 32, "state never scales with the batch");
+    Key again = dense;
+    again.call = 1;
+    options.selection.stars = {{again, 64, true}};
+    options.byte_budget = 512;
+    LayerCapture repeated(options, std::vector<BuiltModuleProvenance>{});
+    repeated.RecordForward(0, values, values);
+    repeated.RecordForward(0, values, values);
+    Check(repeated.Layers()[0].tensors.empty() && repeated.Layers()[1].Find(CapturedTensorRole::Output),
+          "priority belongs to the specific invocation");
+}
+
+// Alternate order after warming both paths. Include model setup and the
+// final readback on both sides, with the same strict device and step count.
+void BenchmarkCapture(const json& fixture, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset, double rate,
+                      int batch_size, int epochs, int every) {
+    const auto config = CompileValid(BuildGraph({}, rate), batch_size, "capture benchmark");
+    cyxwiz::TrainingExecutor::LayerSnapshotSchedule schedule;
+    schedule.source_count = 1;
+    schedule.every_epochs = every;
+    schedule.options.selection.project = "capture-benchmark";
+    schedule.keep_runs = 10;
+    using Clock = std::chrono::steady_clock;
+    std::vector<cyxwiz::TrainingExecutor::LayerSnapshot> taken;
+    // The oracle harness binds ArrayFire directly. Sample its allocator on the
+    // training thread during warm-up only, outside every timed pair.
+    size_t reserved[2]{}, locked[2]{};
+    auto observe = [&](int side) {
+        return [&, side](int, float, float, float, float, float) {
+            size_t allocated, buffers, in_use, active;
+            af::deviceMemInfo(&allocated, &buffers, &in_use, &active);
+            reserved[side] = std::max(reserved[side], allocated);
+            locked[side] = std::max(locked[side], in_use);
+        };
+    };
+    const auto reference = TrainAndRead(config, dataset, epochs, "warm off", std::nullopt, nullptr, nullptr, observe(0));
+    Check(TrainAndRead(config, dataset, epochs, "warm on", schedule, &taken, nullptr, observe(1)) == reference,
+          "warm-up parity");
+    std::cout << "capture_warmup epoch_reserved_off_on=" << reserved[0] << "/" << reserved[1]
+              << " epoch_locked_off_on=" << locked[0] << "/" << locked[1] << "\n";
+    Check(taken.size() == static_cast<size_t>((epochs + every - 1) / every), "warm capture cadence");
+    const auto count = taken.size();
+    std::cout << "capture_fixture seed=" << kModelSeed << " rows=" << fixture.at("x0").size() << " batch=" << batch_size
+              << " epochs=" << epochs << " snapshots=" << count << "\n";
+    for (int pair = 0; pair < 5; ++pair) {
+        double ms[2]{};
+        double evaluation = 0, writes = 0;
+        uintmax_t payload = 0, files = 0, reads = 0;
+        int steps[2]{};
+        uint64_t syncs[2]{}, bytes[2]{}, sampled_rss[2]{};
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool enabled = (pair + pass) % 2 != 0;
+            taken.clear();
+            const auto begin = Clock::now();
+            auto trained = enabled ? TrainAndRead(config, dataset, epochs, "on", schedule, &taken, &steps[1])
+                                   : TrainAndRead(config, dataset, epochs, "off", std::nullopt, nullptr, &steps[0]);
+            ms[enabled] = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+            Check(trained == reference, "benchmark parameter parity");
+            // Read existing counters outside the timed interval. These are
+            // sampled maxima, which may miss short-lived allocations.
+            const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
+            for (const auto& group : trace.arrayfire_host_sync_groups) {
+                if (group.operation != "SaveLayerCapture") continue;
+                syncs[enabled] += group.event_count;
+                bytes[enabled] += group.bytes;
+            }
+            for (const auto& event : trace.recent_events) {
+                sampled_rss[enabled] = std::max(sampled_rss[enabled], event.process_resident_memory_bytes);
+            }
+            if (!enabled) continue;
+            Check(taken.size() == count, "same number of snapshots");
+            const auto curve = cyxwiz::LoadTrainingRunRecord(taken.back().run_id);
+            Check(curve && curve->epochs.size() == static_cast<size_t>(epochs) &&
+                      curve->epochs.back().epoch == epochs, "complete curve even between snapshots");
+            for (const auto& snap : taken) {
+                const auto timer = cyxwiz::ReadCaptureTiming(snap.run_id, snap.label);
+                Check(timer && timer->evaluation_ms >= 0 && timer->write_ms >= 0, "timed capture");
+                payload += timer->payload;
+                reads += timer->tensors;
+                files += timer->files;
+                evaluation += timer->evaluation_ms;
+                writes += timer->write_ms;
+            }
+        }
+        Check(steps[0] > 0 && steps[0] == steps[1], "same optimizer step count");
+        std::cout << "capture_pair " << pair + 1 << " off_ms=" << ms[0] << " on_ms=" << ms[1]
+                  << " delta_pct=" << 100 * (ms[1] / ms[0] - 1) << " evaluation_ms=" << evaluation
+                  << " files_ms=" << writes << " payload=" << payload << " stored=" << files
+                  << " steps=" << steps[1] << " tensor_reads=" << reads << " syncs=" << syncs[1]
+                  << " sync_bytes=" << bytes[1] << " rss_samples_off_on=" << sampled_rss[0] << "/" << sampled_rss[1]
+                  << " weights=identical\n";
+    }
+}
+
+// Snapshots must preserve the trained parameters and expose the last weights.
 void CheckLayerSnapshots(const json& fixture, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
                          double learning_rate, int batch_size, int epochs, double tolerance) {
     const json& plain_case = fixture.at("cases").at(0);
@@ -463,7 +596,7 @@ void CheckLayerSnapshots(const json& fixture, const std::shared_ptr<cyxwiz::Arro
     std::cout << "Layer snapshots: " << taken.size() << " taken and saved, training unchanged\n";
 }
 
-int main(int, char** argv) {
+int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_regularization_node_training")) return 1;
     namespace fs = std::filesystem;
     cyxwiz::GraphCompilerDatasetHooks hooks;
@@ -483,6 +616,7 @@ int main(int, char** argv) {
     const int batch_size = fixture.at("batch_size").get<int>();
     const int epochs = fixture.at("epochs").get<int>();
 
+    CheckPriorityPlan();
     CheckCompiledCoefficients();
     CheckRefusals();
     const auto dataset = MakeDataset(fixture);
@@ -516,6 +650,10 @@ int main(int, char** argv) {
     }
 
     CheckLayerSnapshots(fixture, dataset, learning_rate, batch_size, epochs, tolerance);
+    if (argc == 2 && std::string(argv[1]) == "--capture-benchmark")
+        BenchmarkCapture(fixture, dataset, learning_rate, batch_size, epochs, 2);
+    if (argc == 2 && std::string(argv[1]) == "--capture-benchmark-long")
+        BenchmarkCapture(fixture, dataset, learning_rate, batch_size, 30, 5);
 
     fs::remove_all(work_dir);
     const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();

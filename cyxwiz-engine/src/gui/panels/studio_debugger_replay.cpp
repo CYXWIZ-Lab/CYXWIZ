@@ -684,7 +684,6 @@ void StudioDebuggerPanel::PickLayer(size_t index) {
     if (!layer_capture_ || index >= layer_capture_->Layers().size()) return;
     const auto& layer = layer_capture_->Layers()[index];
     if (selected_layer_ != index) {
-        selected_layer_tab_ = 0;
         selected_channel_rank_ = 0;
         heatmap_row_begin_ = 0;
         heatmap_kernel_position_ = -1;

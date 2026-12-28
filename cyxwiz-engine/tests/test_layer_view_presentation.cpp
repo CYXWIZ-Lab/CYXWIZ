@@ -425,26 +425,28 @@ void TestCaptureSettings() {
     Check(lc::SnapshotEpochs(0, 2) == std::vector<int>{1, 2}, "every 0 reads as 1");
     Check(lc::SnapshotEpochs(5, 0).empty(), "no epochs");
 
-    ModelMemoryEstimate model;
-    Check(!lc::EstimateSize(model, core::StudioDebuggerConfig{}, 1u << 28).available, "no model, no size");
-    model.available = true;
-    model.output_elements_per_sample = 2355713;  // the input and all 41 layers' outputs
-    model.activation_elements_per_sample = 9999999;  // with the caches: not what a capture keeps
-    model.trained_elements = 1228097;
-    model.state_elements = 2880;
-    core::StudioDebuggerConfig all;
-    all.capture_when = LayerCaptureWhen::Training;
-    auto size = lc::EstimateSize(model, all, uint64_t{256} << 20);
-    Check(size.activation_values == 2355713 && size.activation_bytes == 9422852, "one sample's activations");
-    Check(size.parameter_bytes == 4923908 && size.gradient_bytes == 4912388, "parameters with kept state, gradients");
-    Check(size.snapshot_bytes == 19259148 && !size.over_budget, "one snapshot");
-    all.capture_batch = true;
-    size = lc::EstimateSize(model, all, uint64_t{256} << 20);
-    Check(size.activation_values == 2355713ull * 8 && size.snapshot_bytes == 85219112, "a batch of 8");
-    Check(lc::CaptureSamples(all) == 8, "batch samples");
-    all.capture_activations = false;
-    size = lc::EstimateSize(model, all, uint64_t{8} << 20);
-    Check(size.snapshot_bytes == 9836296 && size.over_budget, "unticked activations; over a small budget");
+    const lc::Key input{0, 7, 0, 45, "input", "input"};
+    const lc::Key output{0, 7, 0, 46, "output", "output"};
+    const lc::Key weights{0, 7, 0, -1, "parameter", "weight"};
+    const lc::Key state{0, 7, 0, -1, "state", "mean"};
+    const lc::Key gradient{0, 7, 0, -1, "gradient", "weight"};
+    const std::vector<lc::Request> tensors{{input, "Projection", {4}},
+                                           {output, "Projection", {2}},
+                                           {weights, "Projection", {4, 2}},
+                                           {state, "Projection", {2}},
+                                           {gradient, "Projection", {4, 2}}};
+    auto size = lc::Preview(tensors, 1, 1024, {});
+    Check(size.used == 96 && size.kept == 5, "both ports, parameters with kept state and gradients");
+    s.capture_batch = true;
+    Check(lc::CaptureSamples(s) == 8, "batch samples");
+    size = lc::Preview(tensors, lc::CaptureSamples(s), 1024, {});
+    Check(size.used == 264, "only the two ports scale with batch size");
+    size = lc::Preview(tensors, 8, 100, {gradient, output});
+    Check(size.used == 96 && size.kept == 2 && size.confirmed_stars == 2 && size.fit[1] == lc::Fit::Kept &&
+              size.fit[4] == lc::Fit::Kept,
+          "output and gradient fit first");
+    size = lc::Preview({tensors.back()}, 8, 31, {gradient});
+    Check(size.used == 0 && size.missed == 1, "over-budget gradient cannot be partially captured");
 }
 
 }  // namespace

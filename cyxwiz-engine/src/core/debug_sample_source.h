@@ -62,6 +62,8 @@ struct DebugSample {
     bool ok() const { return unavailable.empty(); }
 };
 
+inline constexpr size_t kDebugComparisonRows = 32;
+
 struct DebugSampleRequest {
     size_t index = 0;
     // Items index .. index + count - 1 as one batch (a layer capture's

@@ -404,6 +404,7 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             loaded.unit_weights_order = sd.value("unit_weights_order", std::string("norm")) == "number"
                                             ? UnitWeightsOrder::Number
                                             : UnitWeightsOrder::Norm;
+            loaded.capture_limit_kib = std::clamp(sd.value("capture_limit_kib", 262144), 1, 262144);
             loaded.keep_capture_runs = std::clamp(sd.value("keep_capture_runs", 10), 1, 1000);
             studio_debugger_ = loaded;
         }
@@ -784,6 +785,7 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                                      : "true_class"},
             {"unit_weights_order",
              studio_debugger_.unit_weights_order == UnitWeightsOrder::Number ? "number" : "norm"},
+            {"capture_limit_kib", studio_debugger_.capture_limit_kib},
             {"keep_capture_runs", studio_debugger_.keep_capture_runs}
         };
 
@@ -1144,6 +1146,7 @@ StudioDebuggerConfig EngineConfig::GetStudioDebugger() const {
 void EngineConfig::SetStudioDebugger(const StudioDebuggerConfig& studio_debugger) {
     StudioDebuggerConfig value = studio_debugger;
     value.capture_every_epochs = std::clamp(value.capture_every_epochs, 1, 1000);
+    value.capture_limit_kib = std::clamp(value.capture_limit_kib, 1, 262144);
     value.keep_capture_runs = std::clamp(value.keep_capture_runs, 1, 1000);
     std::lock_guard<std::mutex> lock(mutex_);
     if (!(studio_debugger_ == value)) {

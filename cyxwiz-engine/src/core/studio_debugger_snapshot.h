@@ -9,6 +9,7 @@
 #include "debug_run_store.h"
 #include "debug_session.h"
 #include "engine_config.h"
+#include "layer_capture_plan.h"
 #include "smoke_run_executor.h"
 #include "training_trace_collector.h"
 
@@ -95,6 +96,7 @@ struct StudioDebuggerRunInputs {
     // The debugger's layer capture settings when the run started (TOFIX178
     // 6.2d); empty = the user's defaults.
     std::optional<core::StudioDebuggerConfig> capture_settings;
+    layer_capture::Selection capture_selection;
     std::vector<StudioDebuggerNodeGroup> node_groups;
 };
 

@@ -715,11 +715,41 @@ void StudioDebuggerPanel::RenderLayersView() {
     ImGui::Spacing();
 
     if (views.tabs.empty()) {
-        WrappedMuted("Nothing was captured for this layer (its tensors were past the capture budget).");
+        if (layer.tensors.empty()) {
+            WrappedMuted(layer_capture_->Truncated()
+                             ? "This call has no recorded values. Some tensors exceeded the snapshot limit."
+                             : "This call has no recorded values for the selected capture types.");
+        } else {
+            WrappedMuted("Open the recorded tensor directly. This call has no matching layer view.");
+            for (size_t i = 0; i < layer.tensors.size(); ++i) {
+                const auto& tensor = layer.tensors[i];
+                ImGui::PushID(static_cast<int>(i));
+                if (ui::SecondaryButton("Recorded tensor")) InspectTensor(selected_layer_, i);
+                SameLineIfFits(140.f);
+                ImGui::TextWrapped("%s  %s", CapturedTensorRoleName(tensor.role), tensor.name.c_str());
+                ImGui::PopID();
+            }
+        }
         ImGui::EndChild();
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor();
         return;
+    }
+    if (view_capture_id_ != layer_capture_id_ || view_layer_ != selected_layer_) {
+        view_capture_id_ = layer_capture_id_;
+        view_layer_ = selected_layer_;
+        layer_view_notice_.clear();
+        selected_layer_tab_ = 0;
+        if (!layer_view_identity_.empty()) {
+            const auto it = std::find_if(views.tabs.begin(), views.tabs.end(), [&](const auto& candidate) {
+                return candidate.label == layer_view_identity_ && candidate.tensor == layer_view_tensor_;
+            });
+            if (it != views.tabs.end())
+                selected_layer_tab_ = static_cast<int>(it - views.tabs.begin());
+            else
+                layer_view_notice_ = "The " + layer_view_identity_ + " view is unavailable for this layer. Opened " +
+                                     views.tabs.front().label + " instead.";
+        }
     }
     if (show_top_images_of_clicked_) {
         bool found = false;
@@ -747,12 +777,16 @@ void StudioDebuggerPanel::RenderLayersView() {
     ImGui::Spacing();
 
     const lv::ViewTab tab = views.tabs[static_cast<size_t>(selected_layer_tab_)];
+    if (tab.label != views.tabs.front().label) layer_view_notice_.clear();
+    if (!layer_view_notice_.empty()) WrappedMuted(layer_view_notice_);
+    layer_view_identity_ = tab.label;
+    layer_view_tensor_ = tab.tensor;
     const bool weight_view = tab.view == lv::View::Weights || tab.view == lv::View::Gradients;
     const bool parameter_view = weight_view || tab.view == lv::View::Filters;
     const auto* focus = parameter_view ? layer.Find(tab.view == lv::View::Gradients ? CapturedTensorRole::Gradient
                                                                                   : CapturedTensorRole::Parameter, tab.tensor)
                                       : layer.Find(CapturedTensorRole::Output);
-    if (!shown_training_run_.empty() && focus) {
+    if (focus) {
         if (ui::SecondaryButton("Recorded tensor")) {
             if (!parameter_view) cache.FocusOutput(replay_, layer, selected_layer_, selected_channel_rank_);
             InspectTensor(selected_layer_, static_cast<size_t>(focus - layer.tensors.data()),

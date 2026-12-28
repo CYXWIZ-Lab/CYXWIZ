@@ -151,6 +151,7 @@ int main() {
     Finish(live, nodes, links, false, now);
     Check(live.Config() != nullptr, "the compile result is kept");
     Check(!live.ParametersCounted(), "no count while training");
+    Check(live.CaptureRequests().empty(), "never reuse a stale plan during a count-free compile");
     const auto serial = live.ResultSerial();
 
     // Still training, graph unchanged: nothing new.
@@ -215,6 +216,7 @@ int main() {
     live.Invalidate();
     live.Update(nodes, links, true, now);
     Check(!live.UpToDate() && !live.CleanConfig(), "a waiting view cannot use the pre-load compile");
+    Check(live.CaptureRequests().empty(), "changing graphs hides the previous capture plan");
     now += live.debounce + std::chrono::milliseconds(1);
     live.Update(nodes, links, true, now);
     Finish(live, nodes, links, true, now);
