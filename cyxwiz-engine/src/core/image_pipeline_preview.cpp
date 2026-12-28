@@ -1,6 +1,8 @@
 #include "image_pipeline_preview.h"
 
 #include <cyxwiz/tensor.h>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -8,6 +10,28 @@
 #include <random>
 
 namespace cyxwiz {
+
+PreviewPicture ReadSourceThumbnail(const std::string& path, int longest) {
+    PreviewPicture d;
+    try {
+        // 8-bit BGR, as the Engine shows colour. EXIF orientation is ignored, as
+        // training, the index and the viewer read the pixels as stored: a phone
+        // photo shows here the way the model gets it.
+        cv::Mat image = cv::imread(path, cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
+        if (image.empty()) return {};
+        const double scale = std::min(1.0, static_cast<double>(longest) / std::max(image.cols, image.rows));
+        d.width = std::max(1, static_cast<int>(image.cols * scale + 0.5));
+        d.height = std::max(1, static_cast<int>(image.rows * scale + 0.5));
+        if (image.cols != d.width || image.rows != d.height)
+            cv::resize(image, image, cv::Size(d.width, d.height), 0, 0, cv::INTER_AREA);
+        d.rgba.resize(static_cast<size_t>(d.width) * d.height * 4);
+        cv::Mat rgba(d.height, d.width, CV_8UC4, d.rgba.data());
+        cv::cvtColor(image, rgba, cv::COLOR_BGR2RGBA);
+    } catch (const cv::Exception&) {
+        return {};
+    }
+    return d;
+}
 
 namespace {
 

@@ -5,6 +5,7 @@
 
 #include "graph_fingerprint.h"
 #include "graph_topology_utils.h"
+#include "loss_node_types.h"
 
 #include <set>
 #include <string>
@@ -70,31 +71,48 @@ inline bool IsSource(const gui::MLNode& node) {
     return node.type == gui::NodeType::DataInput;
 }
 
-// Time series graphs choose their own partitions. Share the split and
-// training-input selection between the executor and the Last run view.
-inline const gui::MLNode* FindTrainingSplit(const std::vector<gui::MLNode>& nodes) {
-    const gui::MLNode* split = nullptr;
+// Prefer the path reaching a loss, then a loader in a partially built
+// graph. An unfinished, unrelated split must not change a training run.
+inline const gui::MLNode* FindTrainingSplit(const std::vector<gui::MLNode>& nodes,
+                                            const std::vector<gui::NodeLink>& links) {
+    std::vector<int> losses, loaders;
     for (const auto& node : nodes) {
-        if (node.type == gui::NodeType::TimeSeriesWindow || node.type == gui::NodeType::TimeSeriesSplit) return nullptr;
-        if (node.type == gui::NodeType::DataSplit && !split) split = &node;
+        if (IsBuiltInLossNodeType(node.type)) losses.push_back(node.id);
+        if (node.type == gui::NodeType::DataLoader) loaders.push_back(node.id);
+    }
+    const auto incoming = BuildIncomingNodeMap(links);
+    const auto to_loss = CollectAncestorsOf(losses, incoming);
+    const auto to_loader = CollectAncestorsOf(loaders, incoming);
+    const gui::MLNode* split = nullptr;
+    int best = -1;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::DataSplit) continue;
+        const int rank = to_loss.count(node.id) ? 2 : to_loader.count(node.id) ? 1 : 0;
+        if (rank > best) {
+            split = &node;
+            best = rank;
+        }
+    }
+    if (!split || (!loaders.empty() && best == 0)) return nullptr;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::TimeSeriesWindow && node.type != gui::NodeType::TimeSeriesSplit) continue;
+        if (CollectAncestorNodeIds(split->id, incoming).count(node.id) ||
+            CollectReachableNodeIds(split->id, links).count(node.id)) return nullptr;
     }
     return split;
 }
 
 inline int FindTrainingFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
-    const auto entry_of = [&](gui::NodeType type) -> int {
-        for (const auto& node : nodes) {
-            if (node.type != type) continue;
-            for (const auto& link : links) {
-                if (link.to_node != node.id || PinIndex(node.inputs, link.to_pin) != 0) continue;
-                const gui::MLNode* source = FindNode(nodes, link.from_node);
-                return source && PinIndex(source->outputs, link.from_pin) == 0 ? link.from_node : -1;
-            }
+    const auto* split = FindTrainingSplit(nodes, links);
+    for (const auto& node : nodes) {
+        if (split ? &node != split : node.type != gui::NodeType::DataLoader) continue;
+        for (const auto& link : links) {
+            if (link.to_node != node.id || PinIndex(node.inputs, link.to_pin) != 0) continue;
+            const auto* source = FindNode(nodes, link.from_node);
+            return source && PinIndex(source->outputs, link.from_pin) == 0 ? link.from_node : -1;
         }
-        return -1;
-    };
-    const int feeder = entry_of(gui::NodeType::DataSplit);
-    return feeder >= 0 ? feeder : entry_of(gui::NodeType::DataLoader);
+    }
+    return -1;
 }
 
 inline std::string DatasetName(const gui::MLNode& node) {

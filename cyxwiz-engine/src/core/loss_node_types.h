@@ -135,4 +135,8 @@ inline bool IsMetricLearningLossType(gui::NodeType type) {
 // trains alone.
 inline bool IsTimeToEventLossType(gui::NodeType type) { return type == gui::NodeType::CoxLoss; }
 
+// A comparison across batch rows needs peers even for a single selected
+// sample. Pairs packed inside one item do not have this requirement.
+inline bool LossComparesRows(gui::NodeType type) { return IsTimeToEventLossType(type); }
+
 }  // namespace cyxwiz

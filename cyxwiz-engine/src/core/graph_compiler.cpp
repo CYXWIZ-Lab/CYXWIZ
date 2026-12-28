@@ -1,8 +1,12 @@
 #include "graph_compiler.h"
+#include "attention_node_configuration.h"
+#include <cyxwiz/attention_dimensions.h>
+#include "graph_label_column.h"
 #include "loss_node_types.h"
 #include "noise_removal.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
+#include "time_series_window_dimensions.h"
 #include "fitted_state_link.h"
 #include <tuple>
 #include "normalize_from_training.h"
@@ -52,6 +56,7 @@
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
 #include "recurrent_configuration_policy.h"
+#include "sequence_layer_dimensions.h"
 #include "cyxwiz/recurrent_cuda_placement.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
@@ -2646,6 +2651,11 @@ void CheckSequencePaths(TrainingConfiguration& config) {
     const auto refuse = [&config](const CompiledLayer& layer, const std::string& message) {
         AddIssue(config, IssueLevel::Error, message, layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
     };
+    if (paths.invalid_window) {
+        const auto& layer = config.layers[*paths.invalid_window];
+        refuse(layer, "'" + layer.name + "' exceeds the sequence length rule range. Reduce the strides or padding");
+        return;
+    }
     if (RunHasSequenceLengths(config))
         for (const SequenceMergeDifference& difference : paths.differences) {
             if (StepsHaveOneLength(config, difference.first)) continue;
@@ -3635,18 +3645,11 @@ std::unordered_set<int> TrainingPathIds(const gui::MLNode* dataset_node,
 // make or rename the label). `reachable`: what the Data Input reaches.
 std::string RequestedLabelColumn(const gui::MLNode& data_input, const std::vector<gui::MLNode>& nodes,
                                  const std::unordered_set<int>& reachable) {
-    const auto param = [&data_input](const char* key) {
-        const auto it = data_input.parameters.find(key);
-        return it == data_input.parameters.end() ? std::string() : it->second;
-    };
-    std::string label = param("label_column");
-    if (TrimAscii(label).empty() && param("file_category") == "text") label = TrimAscii(param("text_label_column"));
-    if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
-        const auto split_label = split->parameters.find("label_column");
-        if (split_label != split->parameters.end() && !TrimAscii(split_label->second).empty())
-            label = TrimAscii(split_label->second);
+    if (const auto* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
+        auto label = DeclaredColumn(*split, "label_column");
+        if (!label.empty()) return label;
     }
-    return label;
+    return DataInputLabelColumn(data_input);
 }
 
 // The Event column (TOFIX269 269.1) beside the label: a time-to-event loss
@@ -5923,6 +5926,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
     const gui::MLNode* optimizer_node = FindOptimizerNode(nodes);
     const std::unordered_set<int> training_path_ids =
         TrainingPathIds(dataset_node, dataset_reachable, loss_nodes, links);
+    // Ignore side branches of the same input when selecting the training
+    // split and loader. Incomplete graphs still need compiler diagnostics.
+    const auto& data_path = training_path_ids.empty() ? dataset_reachable : training_path_ids;
     timing("path_resolution");
     config.target = InferTargetContract(
         nodes, training_path_ids, loss_node);
@@ -6025,7 +6031,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             *dataset_node, /*externally_supplied=*/true);
 
         const gui::MLNode* role_split = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataSplit);
+            nodes, data_path, gui::NodeType::DataSplit);
         if (role_split) {
             bool train_has_connection = false;
             bool train_has_multiple_sources = false;
@@ -6241,7 +6247,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             ? cat_it_lbl->second : std::string();
         const bool labels_from_structure = GraphCategoryLabelsFromStructure(cat_str);
 
-        const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, dataset_reachable);
+        const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, data_path);
 
         std::shared_ptr<arrow::Schema> tabular_schema;
         if (auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
@@ -6266,7 +6272,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
         // loss reads the label as the time and this column as the event
         // (ResolveTimeToEventTarget). The Data Split's wins, as its Label
         // column does.
-        config.target.event_column = RequestedEventColumn(*dataset_node, nodes, dataset_reachable);
+        config.target.event_column = RequestedEventColumn(*dataset_node, nodes, data_path);
 
         // The Data Input's column roles (TOFIX129 D7a G1, written by Explore >
         // Profile as `column_roles`: {"column": "id" | "group" | "weight" |
@@ -6478,7 +6484,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
 
     // Extract split ratios from the DataSplit node on the selected data path.
     if (const gui::MLNode* split_node = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataSplit)) {
+            nodes, data_path, gui::NodeType::DataSplit)) {
         config.has_data_split = true;
         config.data_split_node_id = split_node->id;
         AddIssue(config,
@@ -6525,7 +6531,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // DataLoader owns batch_size / epochs / shuffle / drop_last / num_workers —
     // all the "how do I iterate training" hyperparameters.
     if (const gui::MLNode* loader_node = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataLoader)) {
+            nodes, data_path, gui::NodeType::DataLoader)) {
         config.has_data_loader = true;
         if (const auto seed = loader_node->parameters.find("model_seed");
             seed != loader_node->parameters.end()) {
@@ -6713,7 +6719,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // The binding, the plan, the shape walk and the unread feature node read
     // them there.
     const gui::MLNode* run_loader =
-        dataset_node ? FindFirstReachableNodeOfType(nodes, dataset_reachable, gui::NodeType::DataLoader) : nullptr;
+        dataset_node ? FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader) : nullptr;
     const gui::MLNode* field_node = dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && run_loader &&
                                             gui::IsPairedSpeechDataLoader(*run_loader)
                                         ? run_loader
@@ -6746,50 +6752,23 @@ TrainingConfiguration GraphCompiler::CompileRun(
         if (node.type == gui::NodeType::TimeSeriesWindow &&
             ContainsWhenFiltered(training_path_ids, node.id)) {
             config.is_time_series = true;
-            int input_width = 12;
-            auto iw_it = node.parameters.find("input_width");
-            if (iw_it != node.parameters.end() && !iw_it->second.empty()) {
-                try { input_width = std::stoi(iw_it->second); }
-                catch (...) { /* fall back to default */ }
+            const auto fc = node.parameters.find("feature_cols");
+            const size_t extra = fc == node.parameters.end() ? 0 : ParseColumnList(fc->second).size();
+            TimeSeriesWindowDimensions dims;
+            std::string error;
+            if (!ResolveTimeSeriesWindowDimensions(node.parameters, extra, dims, error)) {
+                AddIssue(config, IssueLevel::Error, error, node.id, node.name, errors::Compiler::InvalidParameter);
+                break;
             }
-            int label_width = 1;
-            auto lw_it = node.parameters.find("label_width");
-            if (lw_it != node.parameters.end() && !lw_it->second.empty()) {
-                try { label_width = std::stoi(lw_it->second); }
-                catch (...) { /* runtime parameter validation reports it */ }
-            }
-            if (label_width > 0) {
-                config.time_series_target_width =
-                    static_cast<size_t>(label_width);
-            }
-            // Multivariate: input_size = input_width * (1 + num_feature_cols).
-            // feature_cols is a column list; count its names.
-            // Single-variate (empty feature_cols) keeps input_size = input_width.
-            int num_features = 1;
-            auto fc_it = node.parameters.find("feature_cols");
-            if (fc_it != node.parameters.end() && !fc_it->second.empty()) {
-                num_features = 1 + static_cast<int>(ParseColumnList(fc_it->second).size());
-            }
-            const int total_input = input_width * num_features;
-            if (total_input > 0) {
-                config.input_size = static_cast<size_t>(total_input);
-                config.input_shape = {static_cast<size_t>(total_input)};
-                // Each row is one block of input_width values per feature
-                // (time_series_window_operator.h): torch [N, C, L].
-                config.sequence_input_shape = {static_cast<size_t>(input_width),
-                                               static_cast<size_t>(num_features)};
-            } else {
-                // The tabular width check is skipped for a windowed series, so
-                // a width that gives no features is reported here.
-                AddIssue(config, IssueLevel::Error,
-                         "Time Series Window '" + node.name + "' gives the model no inputs (input width " +
-                             std::to_string(input_width) + "); set an input width of at least 1",
-                         node.id, node.name, errors::Compiler::InvalidParameter);
-            }
+            config.time_series_target_width = static_cast<size_t>(dims.labels);
+            config.input_size = dims.features;
+            config.input_shape = {dims.features};
+            // TimeSeriesWindow emits one block per feature, torch [N, C, L].
+            config.sequence_input_shape = {static_cast<size_t>(dims.steps), 1 + extra};
             CYXWIZ_BUILDER_INFO("GraphCompiler: TimeSeriesWindow found - regression mode, "
                          "input_size={} (input_width={} x num_features={}), "
                          "target_width={}",
-                         config.input_size, input_width, num_features,
+                         config.input_size, dims.steps, 1 + extra,
                          config.time_series_target_width);
             break;
         }
@@ -6977,7 +6956,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // A branched graph (TOFIX140 A2): every node takes the sample shape of the
     // pin that feeds it, not of the node before it in sort order.
     const bool branched = config.RunsOnGraphRuntime();
-    std::unordered_map<int, std::vector<size_t>> pin_shapes;
+    auto& pin_shapes = config.output_pin_shapes;
     const auto source_shape = [&](const gui::MLNode& n, size_t input_index)
         -> const std::vector<size_t>* {
         if (n.inputs.size() <= input_index) return nullptr;
@@ -7037,8 +7016,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
             const char* names[] = {"Query", "Key", "Value"};
             const std::vector<size_t>* fed[3] = {source_shape(*node, 0), source_shape(*node, 1),
                                                  source_shape(*node, 2)};
-            const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
-            const int heads = spatial::ParseIntParam(node->parameters, "num_heads", 8);
+            int embed_dim = 0;
+            try {
+                embed_dim = ReadAttentionNodeConfiguration(node->type, node->parameters).width;
+            } catch (const std::invalid_argument& e) {
+                AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name, errors::Compiler::InvalidParameter);
+            }
             bool ok = true;
             for (int i = 0; i < 3 && ok; ++i) {
                 if (!fed[i]) {
@@ -7046,7 +7029,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                              std::string("Cross Attention needs its ") + names[i] + " input connected",
                              node->id, node->name, errors::Compiler::InvalidConnectivity);
                     ok = false;
-                } else if (fed[i]->size() != 2 || static_cast<int>(fed[i]->back()) != embed_dim) {
+                } else if (fed[i]->size() != 2 || fed[i]->back() != static_cast<size_t>(embed_dim)) {
                     AddIssue(config, IssueLevel::Error,
                              std::string("Cross Attention ") + names[i] + " must be a [length, " +
                                  std::to_string(embed_dim) + "] sequence (embed_dim), got [" +
@@ -7060,12 +7043,6 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          "Cross Attention Key and Value must have the same length, got " +
                              std::to_string((*fed[1])[0]) + " and " + std::to_string((*fed[2])[0]),
                          node->id, node->name, errors::Compiler::TensorShapeMismatch);
-            }
-            if (heads <= 0 || embed_dim <= 0 || embed_dim % heads != 0) {
-                AddIssue(config, IssueLevel::Error,
-                         "Cross Attention embed_dim " + std::to_string(embed_dim) +
-                             " must divide evenly into num_heads " + std::to_string(heads),
-                         node->id, node->name, errors::Compiler::InvalidParameter);
             }
         }
 
@@ -7351,37 +7328,35 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 layer.output_shape = CompileApplyMask(*node, nodes, links, pin_shapes, config, layer);
             } else if (node->type == gui::NodeType::LinearAttention) {
                 // [length, embed_dim] in and out (TOFIX140 Group C).
-                const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
-                const int heads = spatial::ParseIntParam(node->parameters, "num_heads", 8);
                 const auto feature_map = node->parameters.find("feature_map");
-                const auto eps = node->parameters.find("eps");
                 if (feature_map != node->parameters.end() && feature_map->second != "elu" &&
                     feature_map->second != "relu") {
                     AddIssue(config, IssueLevel::Error,
                              "Linear Attention feature_map must be elu or relu, got '" + feature_map->second + "'",
                              node->id, node->name, errors::Compiler::InvalidParameter);
                 }
-                float eps_value = 1e-6f;
                 try {
-                    if (eps != node->parameters.end()) eps_value = std::stof(eps->second);
-                } catch (const std::exception&) {
-                    eps_value = -1.0f;
+                    const auto settings = ReadAttentionNodeConfiguration(node->type, node->parameters);
+                    if (current_shape.size() != 2 || current_shape.back() != static_cast<size_t>(settings.width)) {
+                        AddIssue(config, IssueLevel::Error,
+                                 "Linear Attention needs a [length, " + std::to_string(settings.width) +
+                                     "] sequence (embed_dim), got [" + ShapeListText(current_shape) + "]",
+                                 node->id, node->name, errors::Compiler::TensorShapeMismatch);
+                    }
+                } catch (const std::invalid_argument& e) {
+                    AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name, errors::Compiler::InvalidParameter);
                 }
-                if (!std::isfinite(eps_value) || eps_value <= 0.0f) {
-                    AddIssue(config, IssueLevel::Error, "Linear Attention eps must be a positive number",
-                             node->id, node->name, errors::Compiler::InvalidParameter);
-                }
-                if (heads <= 0 || embed_dim <= 0 || embed_dim % heads != 0) {
-                    AddIssue(config, IssueLevel::Error,
-                             "Linear Attention embed_dim " + std::to_string(embed_dim) +
-                                 " must divide evenly into num_heads " + std::to_string(heads),
-                             node->id, node->name, errors::Compiler::InvalidParameter);
-                }
-                if (current_shape.size() != 2 || static_cast<int>(current_shape.back()) != embed_dim) {
-                    AddIssue(config, IssueLevel::Error,
-                             "Linear Attention needs a [length, " + std::to_string(embed_dim) +
-                                 "] sequence (embed_dim), got [" + ShapeListText(current_shape) + "]",
-                             node->id, node->name, errors::Compiler::TensorShapeMismatch);
+            }
+            if (layer.input_shape.size() == 2 && layer.input_shape.front() && layer.input_shape.back() &&
+                (node->type == gui::NodeType::TransformerEncoder || gui::IsDecoderBlockNode(node->type) ||
+                 node->type == gui::NodeType::MultiHeadAttention || node->type == gui::NodeType::LinearAttention ||
+                 node->type == gui::NodeType::CrossAttention)) {
+                try {
+                    attention_dimensions::Elements({layer.input_shape.front(), layer.input_shape.back()},
+                                                   "Attention sample");
+                } catch (const std::invalid_argument& e) {
+                    AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name,
+                             errors::Compiler::TensorShapeMismatch);
                 }
             }
             // A transformer layer takes its width from its parameter (default
@@ -7405,7 +7380,10 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          node->id, node->name, errors::Compiler::TensorShapeMismatch);
             }
 
-            if (const auto reason =
+            if (const auto dimensions = InvalidRecurrentDimensions(node->type, layer.parameters)) {
+                AddIssue(config, IssueLevel::Error, *dimensions, node->id, node->name,
+                         errors::Compiler::InvalidParameter);
+            } else if (const auto reason =
                     ResolvePipelineUnsupportedSequentialModelConfigurationReason(
                         node->type, layer.parameters)) {
                 AddIssue(config, IssueLevel::Error, *reason, node->id,
@@ -8069,7 +8047,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          -1,
                          "",
                          errors::Memory::BatchTooLarge);
-            } else if (config.batch_size > train_rows / 2) {
+            } else if (config.batch_size > train_rows / 2 && !LossComparesRows(config.loss_type)) {
                 AddIssue(config, IssueLevel::Warning,
                          "batch_size (" + std::to_string(config.batch_size) +
                          ") is more than half the train split (" +
@@ -8388,7 +8366,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // Import rebuilds weights/architecture; training previews require live data
     // only when compiling a training run. All training callers retain validation.
     if (const gui::MLNode* loader_node = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataLoader);
+            nodes, data_path, gui::NodeType::DataLoader);
         loader_node && purpose == Purpose::Training) {
         try {
             config.generation_preview = ParseTrainingGenerationPreview(loader_node->parameters);
@@ -10483,17 +10461,12 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
             // Input shape is the sequence length (from text dataset
             // max_length). Output adds the embedding_dim channel so a
             // downstream Flatten produces seq_len * embedding_dim.
-            int embed_dim = 64;
-            auto it = layer.parameters.find("embedding_dim");
-            if (it != layer.parameters.end()) {
-                try { embed_dim = std::stoi(it->second); } catch (...) {}
-            }
-            if (!input_shape.empty()) {
-                output_shape = {input_shape[0],
-                                static_cast<size_t>(embed_dim)};
-            } else {
-                output_shape = {static_cast<size_t>(embed_dim)};
-            }
+            // Older graphs can omit the width. Match the editor and the built table.
+            const auto width = ParseSizeParam(layer.parameters, "embedding_dim", kDefaultEmbeddingWidth);
+            if (input_shape.empty())
+                output_shape = {width};
+            else
+                output_shape = {input_shape.front(), width};
             break;
         }
 
@@ -10501,7 +10474,7 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
         case gui::NodeType::GRU:
         case gui::NodeType::RNN: {
             const size_t hidden_size =
-                ParseSizeParam(layer.parameters, "hidden_size", 128);
+                ParseSizeParam(layer.parameters, "hidden_size", kDefaultRecurrentWidth);
             const bool bidirectional =
                 ParseBoolParam(layer.parameters, "bidirectional", false);
             const bool return_sequences =

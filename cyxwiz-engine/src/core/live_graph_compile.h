@@ -15,6 +15,7 @@
 #include "graph_compiler.h"
 #include "model_memory_estimate.h"
 #include "weight_match.h"
+#include "layer_capture_plan.h"
 
 #include <chrono>
 #include <cstdint>
@@ -52,6 +53,10 @@ public:
     const ModelMemoryEstimate& Memory() const;
     bool ParametersCounting() const { return pending_.valid(); }
     // Increments each time a compile finishes (for callers that mirror it).
+    const std::vector<layer_capture::Request>& CaptureRequests() const {
+        static const std::vector<layer_capture::Request> none;
+        return UpToDate() && CleanConfig() && ParametersCounted() ? result_->requests : none;
+    }
     uint64_t ResultSerial() const { return result_serial_; }
     // The hash of the graph seen by the last Update (a cache key for views
     // derived from the canvas, e.g. the Properties panel).
@@ -89,6 +94,7 @@ private:
         std::map<size_t, long long> layer_parameters;
         std::vector<weight_match::LayerSlot> weight_slots;
         ModelMemoryEstimate memory;
+        std::vector<layer_capture::Request> requests;
         bool parameters_counted = false;
         // Counting was asked for (it may still have failed). A compile made
         // while training ran is redone once training ends, so its count

@@ -26,6 +26,7 @@ std::string WhenFromRunId(const std::string& run_id);
 struct RunRow {
     std::string run_id;
     bool training = false;
+    std::string project;
     std::string kind;    // "Training", "Local Debug"
     std::string title;   // run id, and the graph for a training run
     std::string when;

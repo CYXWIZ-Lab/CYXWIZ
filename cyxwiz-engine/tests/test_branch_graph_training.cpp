@@ -1450,7 +1450,7 @@ void CheckTwoLossTraining() {
     const cyxwiz::DebugResult debugged = debug.Run();
     Check(debugged.failure_summary.rfind("Local Debug runs one loss; " + names, 0) == 0,
           "Local Debug refuses a graph with two losses by name (" + debugged.failure_summary + ")");
-    const cyxwiz::SmokeRunResult smoked = cyxwiz::SmokeRunExecutor{}.RunTextSmoke(config, g.nodes, g.links, "two_loss");
+    const cyxwiz::SmokeRunResult smoked = cyxwiz::SmokeRunExecutor{}.Run(config, g.nodes, g.links, "two_loss");
     Check(smoked.summary.rfind("Smoke Run runs one loss; " + names, 0) == 0,
           "Smoke Run refuses a graph with two losses by name (" + smoked.summary + ")");
     // PyTorch writes both losses (no named parts: head1, head2 in the losses'

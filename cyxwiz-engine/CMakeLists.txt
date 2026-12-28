@@ -369,8 +369,11 @@ set(ENGINE_SOURCES
     src/core/layer_embedding.cpp
     src/core/unit_weights.cpp
     src/core/training_snapshots_presentation.cpp
+    src/core/studio_compare_presentation.cpp
     src/core/training_difference.cpp
+    src/core/sample_trace_presentation.cpp
     src/core/debug_sample_source.cpp
+    src/core/debug_preparation.cpp
     src/core/debug_numerics.cpp
     src/core/debug_batch_inspector.cpp
     src/core/debug_node_inspector.cpp
@@ -830,8 +833,11 @@ set(ENGINE_SOURCES
     src/gui/pair_scores_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
+    src/gui/panels/studio_debugger_preparation.cpp
+    src/gui/panels/studio_debugger_run_view.cpp
     src/gui/panels/studio_debugger_runtime.cpp
     src/gui/panels/studio_debugger_replay.cpp
+    src/gui/panels/studio_debugger_sample_trace.cpp
     src/gui/panels/studio_debugger_live.cpp
     src/gui/panels/studio_debugger_optimizer.cpp
     src/gui/panels/studio_debugger_layers.cpp
@@ -6789,6 +6795,11 @@ set_target_properties(test_debugger_contracts PROPERTIES
 )
 
 # ===== Test: Studio Debugger Presentation (TOFIX128) =====
+add_executable(test_studio_compare_presentation
+    tests/test_studio_compare_presentation.cpp
+    src/core/studio_compare_presentation.cpp
+)
+
 add_executable(test_studio_debugger_presentation
     tests/test_studio_debugger_presentation.cpp
 )

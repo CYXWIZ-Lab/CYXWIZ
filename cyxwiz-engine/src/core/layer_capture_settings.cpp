@@ -27,27 +27,8 @@ std::vector<int> SnapshotEpochs(int every, int epochs) {
     std::vector<int> out;
     if (epochs < 1) return out;
     every = std::max(1, every);
-    for (int e = every; e <= epochs; e += every) out.push_back(e);
+    for (int64_t e = every; e <= epochs; e += every) out.push_back(static_cast<int>(e));
     if (out.empty() || out.back() != epochs) out.push_back(epochs);
-    return out;
-}
-
-SizeEstimate EstimateSize(const ModelMemoryEstimate& model, const core::StudioDebuggerConfig& settings,
-                          uint64_t byte_budget) {
-    SizeEstimate out;
-    if (!model.available) return out;
-    constexpr uint64_t kFloat = sizeof(float);
-    out.available = true;
-    out.activation_values = model.output_elements_per_sample * CaptureSamples(settings);
-    out.activation_bytes = out.activation_values * kFloat;
-    out.trained_elements = model.trained_elements;
-    out.state_elements = model.state_elements;
-    out.parameter_bytes = (model.trained_elements + model.state_elements) * kFloat;
-    out.gradient_bytes = model.trained_elements * kFloat;
-    out.snapshot_bytes = (settings.capture_activations ? out.activation_bytes : 0) +
-                         (settings.capture_parameters ? out.parameter_bytes : 0) +
-                         (settings.capture_gradients ? out.gradient_bytes : 0);
-    out.over_budget = out.snapshot_bytes > byte_budget;
     return out;
 }
 

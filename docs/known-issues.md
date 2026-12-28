@@ -25,6 +25,19 @@ the most common of them ships in every release package as `KNOWN_ISSUES.md`, nex
 An entry is removed when its fix ships. Problems that are not bugs but
 limits of a feature are described on the feature's page.
 
+## Training
+
+### Earlier text runs can have shuffled splits
+
+Earlier builds could miss the selected text label before tokenization.
+An affected run requested stratification but assigned rows by shuffling.
+The total sizes can still be correct. Reopening a run preserves its
+original assignments.
+
+In the current build, start a new training run with the source label
+selected. [Check the new split evidence](tutorials/studio-debugger-sample-trace.md#check-split-evidence)
+before comparing it with an older run.
+
 ## GPU runtimes
 
 ### OpenCL on macOS (Intel GPU): the provider's fused small networks give wrong results

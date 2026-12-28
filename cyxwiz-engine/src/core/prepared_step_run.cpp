@@ -117,7 +117,7 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
                              const std::function<bool()>& cancelled,
                              const std::function<void(float, const std::string&)>& progress,
                              PipelineExecutor* keep_owner,
-                             const StepRunOverride* run_override) {
+                             const StepRunOverride* run_override, bool capture_steps) {
     PreparedStepResult out;
     const NodeIndex index(nodes);
     const gui::MLNode* target = index.Find(node);
@@ -196,6 +196,7 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
     });
     const bool ran = executor.ExecutePipeline(pipeline_json.dump());
     out.ran = true;
+    if (capture_steps) out.observations = executor.GetNodeRunFacts();
     if (cancelled && cancelled()) {
         out.cancelled = true;
         executor.ReleaseAll();

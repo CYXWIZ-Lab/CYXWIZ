@@ -233,6 +233,8 @@ int main(int, char** argv) {
     };
     CheckRefused(with_attention("embed_dim", "8"), "embed_dim", "an embed_dim that is not the input width");
     CheckRefused(with_attention("num_heads", "3"), "divide evenly", "heads that do not divide embed_dim");
+    CheckRefused(with_attention("num_heads", "2x"), "num_heads", "partial head count");
+    CheckRefused(with_attention("dropout", "0.999999999"), "dropout", "dropout rounds to one");
     {
         auto graph = BuildGraph(shared);
         std::erase_if(graph.links, [](const gui::NodeLink& link) { return link.to_node == 5 && link.to_pin == 503; });

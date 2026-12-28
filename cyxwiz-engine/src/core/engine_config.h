@@ -122,6 +122,7 @@ struct StudioDebuggerConfig {
     EmbeddingMethod embedding_method = EmbeddingMethod::Pca;
     EmbeddingColour embedding_colour = EmbeddingColour::TrueClass;
     UnitWeightsOrder unit_weights_order = UnitWeightsOrder::Norm;
+    int capture_limit_kib = 262144;  // whole tensors per evaluation, at most 256 MiB
     int keep_capture_runs = 10;  // runs whose captures stay on disk
 
     bool operator==(const StudioDebuggerConfig&) const = default;

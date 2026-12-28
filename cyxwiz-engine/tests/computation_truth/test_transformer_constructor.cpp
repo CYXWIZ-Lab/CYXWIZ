@@ -1,5 +1,6 @@
 #include "../oracle/oracle_test.h"
 #include <cyxwiz/layers/attention.h>
+#include <cyxwiz/attention_dimensions.h>
 #include <cyxwiz/layers/transformer.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/device.h>
@@ -86,6 +87,147 @@ void ValidBlocks() {
         Check(module.GetName().find("heads=2")!=std::string::npos,"valid requested head count");
     }
 }
+void CheckLoopAttention() {
+    using namespace cyxwiz;
+    TransformerBlockOptions options;
+    options.repeat = 3;
+    options.step_signal = TransformerStepSignal::StepEmbedding;
+    options.num_kv_heads = 1;
+    options.sliding_window = 2;
+    TransformerDecoderModule block(4, 2, 7, 0, true, 0, options);
+    block.SetTraining(false);
+    const auto input = Sample();
+    const auto full = block.Forward(input);
+    const auto* expected = full.ReadData<float>();
+    const auto check_rejected = [](auto operation, const char* message) {
+        try { operation(); } catch (const std::exception&) { return; }
+        Check(false, message);
+    };
+    const auto bad = Tensor::Ones({1, 3, 2});
+    check_rejected([&] { block.Forward(bad); }, "Cyx loop accepted bad width");
+    check_rejected([&] { block.Backward(input); }, "Cyx loop reused a failed forward");
+    Equal(block.Forward(input), full, "Cyx loop recovers after failure");
+    Check(block.Backward(input).Shape() == input.Shape(), "Cyx loop backward recovery");
+    for (int run = 0; run < 2; ++run) {
+        block.ResetIncrementalState();
+        for (size_t t = 0; t < 3; ++t) {
+            const Tensor token({1, 1, 4}, input.ReadData<float>() + 4 * t);
+            const auto step = block.ForwardIncremental(token, t);
+            const auto* values = step.ReadData<float>();
+            for (size_t i = 0; i < 4; ++i)
+                Check(std::abs(values[i] - expected[t * 4 + i]) < 3e-5f,
+                      "looped decoder attention disagrees with full sequence");
+        }
+    }
+    check_rejected([&] { block.Backward(input); }, "incremental decoding allowed backward");
+    std::cout << "ok Cyx loop x3, step embedding, MQA, sliding window, KV reset, cache lifetime\n";
+
+    // Cross both prefill and window boundaries. Absolute RoPE positions
+    // keep advancing while causal and ALiBi distances use the retained rows.
+    for (auto encoding : {TransformerPositionEncoding::Rope, TransformerPositionEncoding::Alibi}) {
+        options.position_encoding = encoding;
+        options.step_signal = TransformerStepSignal::InputInjection;
+        options.sliding_window = encoding == TransformerPositionEncoding::Rope ? 3 : 2;
+        TransformerDecoderModule chunked(4, 2, 7, 0, true, 0, options);
+        chunked.SetTraining(false);
+        float samples[32];
+        for (size_t i = 0; i < 32; ++i) samples[i] = std::sin(0.47f * static_cast<float>(i));
+        const auto sequence = chunked.Forward(Tensor({1, 8, 4}, samples));
+        size_t offset = 0;
+        for (size_t count : {4, 1, 3}) {
+            const auto step = chunked.ForwardIncremental(Tensor({1, count, 4}, samples + offset * 4), offset);
+            for (size_t i = 0; i < count * 4; ++i)
+                Check(std::abs(step.ReadData<float>()[i] - sequence.ReadData<float>()[offset * 4 + i]) < 3e-5f,
+                      "Cyx loop chunked decoding changed after window eviction");
+            offset += count;
+        }
+    }
+    MultiHeadAttentionLayer attention(4, 2);
+    attention.SetTraining(false);
+    attention.BeginIncremental(0, 2);
+    attention.Forward(input);
+    attention.EndIncremental();
+    Check(attention.CachedPositions() == 3, "absolute position after KV eviction");
+    attention.BeginIncremental(3, 0);
+    check_rejected([&] { attention.Forward(input); }, "widening the window reused incomplete history");
+    attention.EndIncremental();
+    attention.ResetKvCache();
+    attention.BeginIncremental(0, 0);
+    attention.Forward(input);
+    attention.EndIncremental();
+    Check(attention.CachedPositions() == 3, "unbounded attention after KV reset");
+    std::cout << "ok Cyx loop chunked RoPE/ALiBi + input injection, KV eviction and reset\n";
+}
+
+class ReluProbe : public cyxwiz::ReLUModule {
+public:
+    bool HasInput() const { return !input_cache_.Shape().empty(); }
+};
+
+void CheckForwardLifetime() {
+    using namespace cyxwiz;
+    int failures = 0;
+    const auto verify = [&](bool ok, const char* what) {
+        std::cout << (ok ? "ok " : "FAIL ") << what << '\n';
+        if (!ok) ++failures;
+    };
+    const auto rejects = [](auto operation) {
+        try { operation(); } catch (const std::exception&) { return true; }
+        return false;
+    };
+    constexpr auto max = (std::numeric_limits<size_t>::max)();
+    verify(rejects([&] { attention_dimensions::Elements({max / 4, 2}, "scores"); }) &&
+               rejects([&] { attention_dimensions::Elements({65536, 65536, 65536, 65536}, "scores"); }),
+           "reject Float32 byte and element overflow without allocation");
+    ReluProbe relu;
+    relu.SetTraining(false);
+    const float values[] = {-2, 3, 0, 5};
+    Tensor input({2, 2}, values);
+    relu.Forward(input);
+    input.MutableData<float>()[0] = 42;
+    const auto grad = Tensor::Ones({2, 2});
+    const auto dx = relu.Backward(grad);
+    const auto* data = dx.ReadData<float>();
+    verify(data[0] == 0 && data[1] == 1 && data[2] == 0 && data[3] == 1,
+           "saved activation survives caller mutation");
+    Equal(relu.Backward(grad), dx, "repeated evaluation backward");
+    verify(rejects([&] { relu.Forward(Tensor({2, 2}, DataType::Int32)); }) && !relu.HasInput(),
+           "failed ReLU leaves no cached activation");
+
+    auto x = Sample();
+    const Tensor bad = Tensor::Ones({1, 3, 2});
+    TransformerEncoderModule encoder(4, 2, 7, 0, true);
+    encoder.Forward(x);
+    verify(rejects([&] { encoder.Forward(bad); }) && rejects([&] { encoder.Backward(x); }),
+           "encoder cannot reuse a previous batch after failure");
+    TransformerDecoderLayer decoder(4, 2, 7, 0, true);
+    const auto memory = Sample();
+    decoder.Forward(x, memory, nullptr, nullptr);
+    decoder.Backward(x);
+    verify(decoder.GetLastMemoryGradient().Shape() == x.Shape() &&
+               rejects([&] { decoder.Forward(x, bad, nullptr, nullptr); }) &&
+               rejects([&] { decoder.Backward(x); }) && rejects([&] { decoder.GetLastMemoryGradient(); }),
+           "invalid encoder memory invalidates decoder backward and memory gradient");
+    MultiHeadAttentionLayer three_heads(6, 3);
+    verify(three_heads.AlibiSlopes() == std::vector<float>{0.0625f, 0.00390625f, 0.25f},
+           "three-head ALiBi schedule");
+    MultiHeadAttentionLayer attention(4, 2);
+    attention.Forward(x);
+    verify(rejects([&] { attention.Forward(bad); }) &&
+               attention.GetAttentionWeights().Shape().empty() && rejects([&] { attention.Backward(x); }),
+           "attention cannot reuse a previous batch after failure");
+    attention.Forward(x);
+    verify(attention.Backward(x).Shape() == x.Shape(), "attention recovers after failure");
+    LinearAttentionModule linear(4, 2);
+    linear.Forward(x);
+    verify(rejects([&] { linear.Forward(bad); }) && rejects([&] { linear.Backward(x); }),
+           "linear attention cannot reuse a previous batch after failure");
+    MultiHeadAttentionOptions options;
+    options.num_kv_heads = -1;
+    verify(rejects([&] { MultiHeadAttentionModule invalid(4, 2, 0, true, options); }),
+           "negative KV heads cannot silently become full attention");
+    Check(failures == 0, "activation and attention contracts");
+}
 } // namespace
 int main(int argc,char**argv) {
     try {
@@ -100,6 +242,14 @@ int main(int argc,char**argv) {
             backend=="cuda"?cyxwiz::DeviceType::CUDA:cyxwiz::DeviceType::OPENCL,device_id).ActivateExact(true);
         Check(activation.success && activation.execution_validated,activation.message);
         std::printf("device: %s %d\n",backend.c_str(),activation.effective_device_id);
+        CheckForwardLifetime();
+        CheckLoopAttention();
+        Reject([] {
+            cyxwiz::TransformerBlockOptions o;
+            o.repeat = 3;
+            o.num_kv_heads = -1;
+            cyxwiz::TransformerDecoderModule invalid(4, 2, 7, 0, true, 0, o);
+        }, "looped decoder negative KV heads");
         InvalidModule<cyxwiz::TransformerEncoderModule>("encoder module");
         InvalidModule<cyxwiz::TransformerDecoderModule>("decoder module");
         InvalidLayer<cyxwiz::TransformerEncoderLayer>("encoder layer");

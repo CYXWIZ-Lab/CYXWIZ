@@ -134,6 +134,10 @@ struct LayerAccumulator {
     size_t gradient_count = 0;
     size_t missing_gradient_count = 0;
     size_t zero_gradient_count = 0;
+    size_t score_offsets = 0;
+    size_t zero_offsets = 0;
+    size_t penalty_updates = 0;
+    std::string unavailable;
     size_t update_count = 0;
     bool has_nan = false;
     bool has_inf = false;
@@ -179,10 +183,12 @@ std::string LayerStatus(const LayerAccumulator& layer,
     if (layer.gradient_count == 0) {
         return "unobserved";
     }
-    if (layer.zero_gradient_count == layer.gradient_count) {
+    if (!layer.unavailable.empty() || layer.gradient_count == layer.score_offsets) return "unobserved";
+    const auto tested_zeros = layer.zero_gradient_count - layer.zero_offsets;
+    if (tested_zeros == layer.gradient_count - layer.score_offsets) {
         return "zero_gradient";
     }
-    if (layer.zero_gradient_count > 0) {
+    if (tested_zeros > 0) {
         return "partial_zero_gradient";
     }
     if (!parameter_complete || !gradient_complete || !update_complete) {
@@ -241,6 +247,9 @@ DebugTraceRecord DebugGradientHealthAnalyzer::BuildTrace(
             layer.parameter_norm.Add(*value);
         }
 
+        if (!PayloadBool(source.payload, "gradient_check_available", true))
+            layer.unavailable = PayloadString(source.payload, "gradient_check_reason");
+        if (PayloadBool(source.payload, "penalty_only", false)) ++layer.penalty_updates;
         const bool has_gradient = PayloadBool(
             source.payload, "has_gradient", false);
         if (!has_gradient) {
@@ -251,6 +260,10 @@ DebugTraceRecord DebugGradientHealthAnalyzer::BuildTrace(
                 PayloadString(source.payload, "missing_gradient_reason"));
         } else {
             ++layer.gradient_count;
+            if (PayloadBool(source.payload, "score_shift", false)) {
+                ++layer.score_offsets;
+                if (PayloadBool(source.payload, "is_zero", false)) ++layer.zero_offsets;
+            }
             if (PayloadBool(source.payload, "is_zero", false)) {
                 ++layer.zero_gradient_count;
             }
@@ -330,6 +343,9 @@ DebugTraceRecord DebugGradientHealthAnalyzer::BuildTrace(
             {"gradient_tensor_count", layer.gradient_count},
             {"missing_gradient_count", layer.missing_gradient_count},
             {"zero_gradient_count", layer.zero_gradient_count},
+            {"score_shift_count", layer.score_offsets},
+            {"penalty_update_count", layer.penalty_updates},
+            {"gradient_check_reason", layer.unavailable},
             {"update_observation_count", layer.update_count},
             {"has_nan", layer.has_nan},
             {"has_inf", layer.has_inf},

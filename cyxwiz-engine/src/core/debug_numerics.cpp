@@ -1,4 +1,5 @@
 #include "debug_numerics.h"
+#include "loss_node_types.h"
 
 #include "algorithms/arrayfire_host_values.h"  // DeviceHasDouble, MaterializeArrayFireToHost
 
@@ -77,58 +78,63 @@ DebugTensorNumericSummary ScanDebugTensorNumerics(
         return summary;
     }
 
-    // Reduced where the tensor lives; only the counts and five values come
-    // back (float64 sums where the device has float64).
     const af::array values = af::flat(tensor.GetArray());
-    const af::array finite = !(af::isNaN(values) || af::isInf(values));
-    const af::dtype precision = DeviceHasDouble() ? f64 : f32;
-    const af::array kept = af::select(finite, values, 0.0f).as(precision);
     const float infinity = std::numeric_limits<float>::infinity();
+    const af::array finite = !(af::isNaN(values) || af::isInf(values));
 
-    std::vector<af::array> counts{
-        af::count(af::isNaN(values)),
-        af::count(af::isInf(values)),
-        af::count(finite),
-        af::count(finite && values == 0.0f),
-        af::count(finite && af::abs(values) >= static_cast<float>(kDebugExplodingAbsoluteThreshold)),
+    // Let ArrayFire compile the four masks together on first use. Bound
+    // simultaneous b8 temporaries to 4 MiB for large weights and gradients.
+    af::array masks[] = {
+        af::isNaN(values),
+        af::isInf(values),
+        values == 0.0f,
+        finite && af::abs(values) >= static_cast<float>(kDebugExplodingAbsoluteThreshold),
     };
+    if (summary.element_count <= 1024 * 1024) af::eval(masks[0], masks[1], masks[2], masks[3]);
+    // Release each full mask as soon as its scalar count is available.
+    for (auto& mask : masks) mask = af::count(mask);
+    af::array joined_counts = af::join(0, masks[0], masks[1], masks[2], masks[3]);
     if (element_saturation) {
         const af::array candidate =
             producer_type == gui::NodeType::Sigmoid ? (values <= 0.01f || values >= 0.99f)
             : producer_type == gui::NodeType::Tanh  ? af::abs(values) >= 0.99f
                                                     : values <= 0.0f;
-        counts.push_back(af::count(finite && candidate));
+        joined_counts = af::join(0, joined_counts, af::count(finite && candidate));
     } else if (softmax_rows > 0) {
         // Rows are the row-major leading axes, the classes the last.
         const af::array rows = af::moddims(tensor.GetRowMajorFlatArray(), static_cast<dim_t>(class_count),
                                            static_cast<dim_t>(softmax_rows));
         const af::array row_maximum =
             af::max(af::select(af::isNaN(rows) || af::isInf(rows), -infinity, rows), 0);
-        counts.push_back(af::count(row_maximum >= static_cast<float>(kDebugSoftmaxProbabilityThreshold)));
+        joined_counts = af::join(0, joined_counts,
+                                 af::count(row_maximum >= static_cast<float>(kDebugSoftmaxProbabilityThreshold)));
     }
-    af::array joined_counts = counts.front();
-    for (size_t i = 1; i < counts.size(); ++i) joined_counts = af::join(0, joined_counts, counts[i]);
-    std::vector<unsigned> count_values(counts.size());
+    std::vector<unsigned> count_values(joined_counts.elements());
     MaterializeArrayFireToHost(joined_counts.as(u32), count_values.data(), ArrayFireHostSyncCategory::DebugSampleDump,
                                "ScanDebugTensorNumerics", "arrayfire_aggregate_vector", "bounded_debug_readback",
                                "numeric counts");
     summary.nan_count = count_values[0];
     summary.inf_count = count_values[1];
-    summary.finite_count = count_values[2];
-    summary.zero_count = count_values[3];
-    summary.exploding_count = count_values[4];
-    if (counts.size() > 5) {
-        summary.saturation_candidate_count = count_values[5];
+    summary.finite_count = summary.element_count - summary.nan_count - summary.inf_count;
+    summary.zero_count = count_values[2];
+    summary.exploding_count = count_values[3];
+    if (count_values.size() > 4) {
+        summary.saturation_candidate_count = count_values[4];
         summary.saturation_observation_count = element_saturation ? summary.finite_count : softmax_rows;
     }
 
     if (summary.finite_count > 0) {
-        const af::array aggregates = af::join(
-            0, af::join(0, af::sum(kept), af::sum(kept * kept)),
-            af::join(0, af::min(af::select(finite, values, infinity)).as(precision),
-                     af::max(af::select(finite, values, -infinity)).as(precision), af::max(af::abs(kept))));
-        // f64 on the device only where it has f64 (aggregates are f32 otherwise).
-        std::vector<double> host(5);
+        // The counts are already available. Avoid compiling three masking
+        // operations for the usual all-finite sample. Invalids contribute
+        // zero to sums, but must never introduce a zero into the range.
+        const bool all_finite = summary.finite_count == summary.element_count;
+        const af::dtype precision = DeviceHasDouble() ? f64 : f32;
+        const af::array kept = (all_finite ? values : af::select(finite, values, 0.0f)).as(precision);
+        const af::array low = af::min(all_finite ? values : af::select(finite, values, infinity));
+        const af::array high = af::max(all_finite ? values : af::select(finite, values, -infinity));
+        const af::array aggregates = af::join(0, af::sum(kept), af::sum(kept * kept),
+                                              low.as(precision), high.as(precision));
+        std::vector<double> host(4);
         if (precision == f64) {
             MaterializeArrayFireToHost(aggregates, host.data(), ArrayFireHostSyncCategory::DebugSampleDump,
                                        "ScanDebugTensorNumerics", "arrayfire_aggregate_vector",
@@ -144,7 +150,7 @@ DebugTensorNumericSummary ScanDebugTensorNumerics(
         summary.l2_norm = std::sqrt(host[1]);
         summary.minimum = host[2];
         summary.maximum = host[3];
-        summary.maximum_absolute = host[4];
+        summary.maximum_absolute = std::max(std::abs(summary.minimum), std::abs(summary.maximum));
     }
 
     if (summary.saturation_observation_count > 0) {
@@ -278,6 +284,40 @@ void AttachDebugNumericsPayload(DebugTraceRecord& trace,
     }
 }
 
+void DebugLossBatch::Attach(DebugTraceRecord& record) const {
+    if (!rows) return;
+    record.payload["comparison_rows"] = rows;
+    record.payload["event_count"] = events;
+    record.payload["gradient_check_available"] = unavailable.empty();
+    if (!unavailable.empty()) record.payload["gradient_check_reason"] = unavailable;
+}
+
+DebugLossBatch InspectDebugLossBatch(gui::NodeType loss_type, const Tensor& targets) {
+    DebugLossBatch batch;
+    if (!IsTimeToEventLossType(loss_type)) return batch;
+    const auto& shape = targets.Shape();
+    if (shape.size() != 2 || shape[1] != 2 || !shape[0] || targets.GetDataType() != DataType::Float32)
+        return batch;  // The loss reports the invalid input.
+    batch.rows = shape[0];
+    // The earliest event has the largest risk set. Breslow includes tied
+    // times. Only these two aggregate counts cross the device boundary.
+    const auto pairs = af::moddims(targets.GetRowMajorFlatArray(), 2, static_cast<dim_t>(batch.rows));
+    const auto times = af::flat(pairs.row(0));
+    const auto events = af::flat(pairs.row(1)) == 1.0f;
+    const auto first = af::min(af::select(events, times, std::numeric_limits<float>::infinity()), 0);
+    const auto counts = af::join(0, af::count(events, 0),
+                                 af::count(times >= af::tile(first, static_cast<unsigned>(batch.rows)), 0));
+    unsigned host[2]{};
+    MaterializeArrayFireToHost(counts.as(u32), host, ArrayFireHostSyncCategory::DebugSampleDump,
+                               "InspectDebugLossBatch", "arrayfire_aggregate_vector", "bounded_debug_readback",
+                               "event and risk set counts");
+    batch.events = host[0];
+    if (batch.rows == 1) batch.unavailable = "One row cannot test a loss that compares rows.";
+    else if (!batch.events) batch.unavailable = "This batch has no observed events.";
+    else if (host[1] < 2) batch.unavailable = "No other row was at risk at an observed event.";
+    return batch;
+}
+
 DebugPredictionTargetCompatibility CheckDebugPredictionTargetShapes(
     const std::vector<size_t>& prediction_shape,
     const std::vector<size_t>& target_shape,
@@ -288,6 +328,14 @@ DebugPredictionTargetCompatibility CheckDebugPredictionTargetShapes(
         return result;
     }
     result.available = true;
+    if (IsTimeToEventLossType(loss_type)) {
+        result.compatible = prediction_shape.front() > 0 &&
+            (prediction_shape.size() == 1 || (prediction_shape.size() == 2 && prediction_shape[1] == 1)) &&
+            target_shape.size() == 2 && target_shape[0] == prediction_shape[0] && target_shape[1] == 2;
+        result.reason = result.compatible ? "One log risk and a duration and event for each row."
+                                         : "Expected one score [B] or [B, 1] and targets [B, 2] with the same B.";
+        return result;
+    }
     if (prediction_shape == target_shape) {
         result.compatible = true;
         result.reason = "Prediction and target shapes match exactly.";

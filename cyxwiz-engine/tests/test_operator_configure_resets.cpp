@@ -514,6 +514,11 @@ void TestTimeSeriesWindowClearsOptionalFeatureAndTimeColumns() {
     cyxwiz::TimeSeriesWindowOperator op;
     const auto input = MakeTimeSeriesTable();
     std::string error;
+    Check(!op.Configure({{"value_col", "value"}, {"input_width", "2x"}}, error) &&
+              error.find("input_width") != std::string::npos, "reject a partial integer");
+    Check(!op.Configure({{"value_col", "value"}, {"feature_cols", "extra"}, {"input_width", "1073741824"}}, error) &&
+              error.find("column count") != std::string::npos, "reject too many columns before schema creation");
+    error.clear();
 
     Check(op.Configure({
         {"value_col", "value"},

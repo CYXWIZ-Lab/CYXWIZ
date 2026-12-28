@@ -1,4 +1,5 @@
 #include "cyxwiz/losses/classification.h"
+#include "cyxwiz/training_trace.h"
 #include "../arrayfire_backend_utils.h"
 #include "loss_utils.h"
 
@@ -26,6 +27,40 @@
 namespace cyxwiz {
 
 using namespace loss_detail;
+
+static thread_local LossTrace* loss_trace = nullptr;
+
+LossTrace* ExchangeLossTrace(LossTrace* next) noexcept {
+    auto* prior = loss_trace;
+    loss_trace = next;
+    return prior;
+}
+
+void loss_detail::TraceRows(const Loss* owner, const char* kind, const af::array& terms,
+                            const af::array* mask, const af::array& reduced, Reduction reduction) noexcept try {
+    if (!loss_trace || reduction == Reduction::None || terms.dims(0) > 4096 || !terms.elements()) return;
+    // Semantic dimension 0 is the batch. Reduce features on the producing device.
+    const auto n = terms.dims(0), width = terms.elements() / n;
+    const auto sumRows = [=](const af::array& a) -> af::array {
+        return af::sum(af::moddims(a, n, width), 1);
+    };
+    const auto mass = mask ? sumRows(*mask) : af::constant(static_cast<float>(width), n, f32);
+    const auto valid = (mass > 0).as(f32);
+    af::array divisor;
+    if (reduction == Reduction::Mean)
+        divisor = mask ? af::sum(af::flat(mass)) : af::constant(static_cast<float>(terms.elements()), 1, f32);
+    loss_trace->OnRowReduction(owner, kind, sumRows(terms), mass, valid,
+                               reduction == Reduction::Mean ? &divisor : nullptr, reduced);
+} catch (...) {
+    // No observer failure can replace a loss or select another backend.
+}
+
+af::array loss_detail::ReduceAndTrace(const Loss* owner, const char* kind, const af::array& terms,
+                                     Reduction reduction) {
+    auto reduced = ApplyReduction(terms, reduction);
+    if (loss_trace) TraceRows(owner, kind, terms, nullptr, reduced, reduction);
+    return reduced;
+}
 
 CrossEntropyLoss::CrossEntropyLoss(Reduction reduction, int ignore_index)
     : CrossEntropyLoss(reduction, ignore_index, {}) {}
@@ -263,6 +298,7 @@ ArrayFireLogSoftmax StableLogSoftmaxRows(const af::array& predictions) {
 struct ArrayFireCrossEntropyTargets {
     af::array weighted_targets;
     af::array mean_denominator_rows;
+    af::array valid;
 };
 
 ArrayFireCrossEntropyTargets BuildArrayFireCrossEntropyTargets(
@@ -330,7 +366,7 @@ ArrayFireCrossEntropyTargets BuildArrayFireCrossEntropyTargets(
 
     target_distribution.eval();
     mean_denominator_rows.eval();
-    return {target_distribution, mean_denominator_rows};
+    return {target_distribution, mean_denominator_rows, valid_rows};
 }
 
 // Class-index cross entropy along the class axis, in the tensor's own
@@ -385,9 +421,14 @@ af::array ClassIndexCrossEntropyPerPosition(const af::array& logits, const Class
 }
 
 af::array ClassIndexCrossEntropyLoss(const af::array& logits, const ClassIndexCrossEntropy& prepared,
-                                     bool mean) {
-    const af::array total = af::sum(ClassIndexCrossEntropyPerPosition(logits, prepared));
-    return mean ? total / prepared.denominator : total;
+                                     bool mean, const Loss* traced = nullptr) {
+    const af::array target_logit = af::lookup(af::flat(logits), prepared.linear_target);
+    const af::array per_position = (af::flat(prepared.log_sum_exp) - target_logit) * prepared.valid;
+    const af::array total = af::sum(per_position);
+    af::array result = mean ? total / prepared.denominator : total;
+    if (traced) loss_trace->OnCrossEntropy(traced, per_position, prepared.valid, prepared.valid,
+                                           mean ? &prepared.denominator : nullptr, result, 0.f);
+    return result;
 }
 
 af::array ClassIndexCrossEntropyGradient(const af::array& logits, const ClassIndexCrossEntropy& prepared,
@@ -464,7 +505,8 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
             const af::array target_ids = TensorToAf(targets);
             auto prepared = PrepareClassIndexCrossEntropy(
                 logits, target_ids, predictions.Shape().size(), ignore_index_);
-            af::array loss = ClassIndexCrossEntropyLoss(logits, prepared, reduction_ == Reduction::Mean);
+            af::array loss = ClassIndexCrossEntropyLoss(logits, prepared, reduction_ == Reduction::Mean,
+                loss_trace && predictions.Shape().size()==2 ? this : nullptr);
             // One eval per array: af::eval of several arrays requires equal
             // shapes ("Invalid input size" on every backend).
             loss.eval();
@@ -511,6 +553,9 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
             reduction_,
             reduction_ == Reduction::Mean ? &mean_denominator : nullptr);
         loss.eval();
+        if (loss_trace && predictions.Shape().size()==2 && reduction_!=Reduction::None)
+            loss_trace->OnCrossEntropy(this, per_sample_loss, weighted.mean_denominator_rows,
+                weighted.valid, reduction_==Reduction::Mean ? &mean_denominator : nullptr, loss, label_smoothing_);
         if (reduction_ == Reduction::Mean) {
             cached_mean_denominator_ = Tensor::FromSemanticArray(
                 mean_denominator, {1});
@@ -640,6 +685,8 @@ Tensor NLLLoss::Forward(const Tensor& predictions, const Tensor& targets) {
             loss = loss / af::sum(af::flat(valid_rows));
         }
         loss.eval();
+        if (loss_trace && predictions.Shape().size()==2)
+            TraceRows(this, "NLL", per_sample_loss, &valid_rows, loss, reduction_);
         return Tensor::FromSemanticArray(loss, {1});
     } catch (const af::exception& e) {
         loss_detail::ThrowLossDeviceError("NLLLoss::Forward", e);

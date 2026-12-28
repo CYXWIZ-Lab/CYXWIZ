@@ -7,6 +7,7 @@
 // dead-subgraph warning path.
 
 #include "../src/core/debug_executor.h"
+#include "../src/gui/panels/studio_sample_counts.h"
 #include "../src/core/debug_model_session.h"
 #include "../src/core/occlusion.h"
 #include "../src/core/saliency.h"
@@ -2170,6 +2171,46 @@ void TestBuildSequentialTimeDistributedHead() {
     spdlog::info("  OK: ModelBuilder creates TimeDistributed token head");
 }
 
+void TestLayerSummaryExtremes() {
+    // One Flatten sample from a 64 x 64 RGB input. Verify the scale when
+    // the largest magnitude is negative and when all values are invalid.
+    std::vector<float> values(12288, 0.5f);
+    values.front() = -4.0f;
+    values.back() = 0.0f;
+    const Tensor sample({values.size()}, values.data(), DataType::Float32);
+    for (int pass = 1; pass <= 2; ++pass) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto summary = ScanDebugTensorNumerics(sample, gui::NodeType::Dense);
+        const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+        spdlog::info("Flatten summary pass {} took {:.3f} ms", pass, elapsed.count());
+        ExpectEq(summary.finite_count, values.size(), "finite Flatten sample");
+        ExpectEq(summary.zero_count, 1, "one zero");
+        ExpectTrue(summary.minimum == -4.0 && summary.maximum == 0.5 && summary.maximum_absolute == 4.0,
+                   "negative extreme sets the plot scale");
+        ExpectTrue(std::abs(summary.mean - (0.5 * (values.size() - 2) - 4.0) / values.size()) < 1e-6,
+                   "finite sample mean");
+    }
+    const float inf = std::numeric_limits<float>::infinity();
+    const float invalid[] = {-inf, std::numeric_limits<float>::quiet_NaN(), inf};
+    const auto empty = ScanDebugTensorNumerics(Tensor({3}, invalid, DataType::Float32), gui::NodeType::ReLU);
+    ExpectEq(empty.finite_count, 0, "no finite observations");
+    ExpectEq(empty.nan_count, 1, "invalid sample NaNs");
+    ExpectEq(empty.inf_count, 2, "invalid sample infinities");
+    ExpectTrue(empty.maximum_absolute == 0.0 && !empty.dead_relu_candidate, "no scale or dead ReLU from invalids");
+
+    // Above the grouped mask limit, missing values must not bring an
+    // otherwise positive range down to zero.
+    std::vector<float> large(1024 * 1024 + 1, 0.25f);
+    large.front() = inf;
+    large.back() = -inf;
+    const auto mixed = ScanDebugTensorNumerics(Tensor({large.size()}, large.data(), DataType::Float32),
+                                                gui::NodeType::Dense);
+    ExpectEq(mixed.finite_count, large.size() - 2, "large finite count");
+    ExpectEq(mixed.inf_count, 2, "large infinity count");
+    ExpectTrue(mixed.minimum == 0.25 && mixed.maximum == 0.25 && mixed.mean == 0.25,
+               "invalids do not change a positive range");
+}
+
 void TestDebugNumericsContract() {
     spdlog::info("--- TestDebugNumericsContract ---");
     const float values[] = {
@@ -2564,9 +2605,70 @@ TrainingConfiguration CompileResNetExample() {
     return config;
 }
 
+// A saved activation must own the original values across edits to a host
+// input, preserve singleton axes and support the debugger's repeated VJPs.
+void TestActivationSnapshots() {
+    using namespace cyxwiz;
+    const auto check = [](Module& op) {
+        constexpr float delta = 0.001f;
+        const std::vector<size_t> shape{2, 3, 1};
+        float x[] = {-2.3f, -1.2f, -0.3f, 0.2f, 0.7f, 1.7f};
+        float plus[6], minus[6];
+        for (size_t i = 0; i < 6; ++i) {
+            plus[i] = x[i] + delta;
+            minus[i] = x[i] - delta;
+        }
+        op.SetTraining(false);
+        const Tensor upper = op.Forward(Tensor(shape, plus));
+        const Tensor lower = op.Forward(Tensor(shape, minus));
+        Tensor input(shape, x);
+        const auto output = op.Forward(input);
+        std::fill_n(input.MutableData<float>(), 6, 10.0f);
+        const auto grad = Tensor::Ones(shape);
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto dx = op.Backward(grad);
+            ExpectTrue(output.Shape() == shape && dx.Shape() == shape, op.GetName() + " keeps singleton axes");
+            for (size_t i = 0; i < 6; ++i) {
+                const auto slope = (upper.ReadData<float>()[i] - lower.ReadData<float>()[i]) / (2 * delta);
+                ExpectTrue(std::abs(dx.ReadData<float>()[i] - slope) < 0.003f,
+                           op.GetName() + " snapshot gradient at " + std::to_string(i));
+            }
+        }
+    };
+    ReLUModule relu;
+    PReLUModule prelu;
+    SigmoidModule sigmoid;
+    TanhModule tanh;
+    LeakyReLUModule leaky;
+    ELUModule elu;
+    SELUModule selu;
+    GELUModule gelu;
+    SwishModule swish;
+    MishModule mish;
+    HardswishModule hardswish;
+    HardsigmoidModule hardsigmoid;
+    ReLU6Module relu6;
+    for (auto* op : std::vector<Module*>{&relu, &prelu, &sigmoid, &tanh, &leaky, &elu, &selu, &gelu,
+                                         &swish, &mish, &hardswish, &hardsigmoid, &relu6})
+        check(*op);
+}
+
 // Exercise the serialized node contract and the compiler, then isolate
 // the compiled activation so that unrelated weights cannot hide a mismatch.
 void TestGraphNumericBoundaries() {
+    TestActivationSnapshots();
+    using cyxwiz::studio_counts::Read;
+    using cyxwiz::studio_counts::Add;
+    constexpr std::uint64_t large = 9007199254740993ULL;
+    const nlohmann::json payload{{"train", large}, {"validation", 3000000000ULL},
+                                 {"test", 1.0}, {"negative", -1}, {"fraction", 0.5}};
+    const auto held = Add(Read(payload, "validation"), Read(payload, "test"));
+    ExpectTrue(Add(Read(payload, "train"), held) == large + 3000000001ULL,
+               "Studio split counts preserve integers above double precision");
+    ExpectTrue(Read(payload, "missing", large) == large && !Read(payload, "missing") &&
+                   !Read(payload, "negative") && !Read(payload, "fraction") &&
+                   !Add((std::numeric_limits<std::uint64_t>::max)(), 1),
+               "Studio unavailable counts and totals stay unavailable");
     const auto original_hooks = cyxwiz::GetGraphCompilerDatasetHooks();
     const auto path = std::filesystem::path(CYXWIZ_SOURCE_ROOT) / "examples/cyxgraph/cats_dogs_resnet_scratch.cyxgraph";
     std::ifstream in(path);
@@ -3241,6 +3343,7 @@ void TestTrainingSnapshotsPresentation() {
     const float val[] = {0.6425f, 0.6258f, 0.7501f, 0.8003f, 0.8259f, 0.8259f, 0.8292f, 0.8623f, 0.8828f, 0.8949f,
                          0.8912f, 0.9108f, 0.9083f, 0.9117f, 0.9234f, 0.9217f, 0.928f, 0.9297f, 0.923f, 0.9296f};
     TrainingRunRecord record;
+    record.scores.kind = RunMetric::Accuracy;
     record.run_id = "train-1793417384228";
     record.graph_name = "cats_dogs_resnet_scratch";
     record.total_epochs = 20;
@@ -3267,6 +3370,14 @@ void TestTrainingSnapshotsPresentation() {
                "the epoch 20 row");
     const auto old = ts::SnapshotTableFor("train-1", std::nullopt, captures);
     ExpectTrue(old.rows[0].val_metric == "not recorded" && old.heading == "Snapshots of train-1", "not recorded");
+    TrainingRunRecord risk = record;
+    risk.scores.kind = RunMetric::Concordance;
+    risk.scores.best = ReportScore(RunMetric::Concordance, 18, .09f, 0, 0, 0, val[17], "");
+    risk.scores.restored = risk.scores.best;
+    ExpectTrue(ts::SnapshotTableFor(risk.run_id, risk, captures).metric_header == "Validation C-index" &&
+                   ts::TrainingRunRow(risk.run_id, risk, captures).detail.find("restored epoch 18") != std::string::npos &&
+                   ts::SnapshotTitle("epoch_0020", risk).find("C-index 0.930") != std::string::npos,
+               "snapshot titles use the recorded objective and weight selection");
     TrainingRunRecord mae = record;
     mae.regression = true;
     for (auto& e : mae.epochs) e.val_metric = 1.0f - *e.val_metric;
@@ -4151,6 +4262,7 @@ void TestLayerCaptureStore() {
 
     DebugExecutor exe(MakeTabularConfig());
     LayerCaptureOptions options;
+    options.selection.project = "project-A";
     options.byte_budget = 4096;  // some tensors left out, so the counts travel too
     exe.SetLayerCapture(options);
     const auto res = exe.Run();
@@ -4172,7 +4284,7 @@ void TestLayerCaptureStore() {
                    "stored tensors belong to distinct calls");
     }
     ExpectTrue(SaveLayerCapture(kept, "run-a", kLocalDebugCaptureLabel, &error), "the capture saves: " + error);
-    const auto loaded = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
+    auto loaded = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
     ExpectTrue(loaded != nullptr, "the capture reads back: " + error);
     ExpectEq(loaded->Layers().size(), kept.Layers().size(), "every layer reads back");
     ExpectEq(loaded->BytesHeld(), kept.BytesHeld(), "bytes held read back");
@@ -4240,11 +4352,41 @@ void TestLayerCaptureStore() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));  // distinct folder times
         ExpectTrue(SaveLayerCapture(kept, run, kLocalDebugCaptureLabel, &error), std::string(run) + " saves");
     }
-    ExpectEq(PruneLayerCaptures(2), 1, "one run past the last two is cleared");
+    const auto layers_dir = dir.parent_path();
+    std::ofstream(layers_dir / "preparation.json") << "{}";
+    std::ofstream(layers_dir / "backward-1.cbor") << "history";
+    auto foreign = options;
+    foreign.selection.project = "project-B";
+    LayerCapture other(foreign, std::vector<BuiltModuleProvenance>{});
+    ExpectTrue(SaveLayerCapture(other, "foreign", kLocalDebugCaptureLabel), "other project saves");
+    LayerCapture unowned({}, std::vector<BuiltModuleProvenance>{});
+    ExpectTrue(SaveLayerCapture(unowned, "unowned", kLocalDebugCaptureLabel), "legacy owner saves");
+    ExpectEq(PruneLayerCaptures(2, "", "run-c"), 0, "no cleanup with unknown owner");
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 0, "loaded run stays protected");
+    loaded.reset();
+    const auto unknown = dir / "extra-notes.txt";
+    std::ofstream(unknown) << "user data";
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 0, "unlisted files make this snapshot ineligible");
+    ExpectTrue(fs::exists(unknown) && fs::exists(dir / "capture.json"), "preserve the complete folder");
+    fs::remove(unknown);
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-b"), 0, "an outdated writer cannot prune newer runs");
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 1, "one run past the last two is cleared");
+    ExpectTrue(fs::exists(layers_dir / "preparation.json") && fs::exists(layers_dir / "backward-1.cbor") &&
+                   fs::is_directory(layers_dir / "epoch_0001"),
+               "history and incomplete captures stay");
+    ExpectTrue(ListLayerCaptures("foreign").size() == 1 && ListLayerCaptures("unowned").size() == 1,
+               "other and unknown owners stay");
+    const auto timing = ReadCaptureTiming("run-c", kLocalDebugCaptureLabel);
+    ExpectTrue(timing && timing->payload == kept.BytesHeld() && timing->files > timing->payload &&
+                   timing->evaluation_ms < 0 && timing->write_ms >= 0,
+               "measured writes without invented eval time");
+    // Both fixtures are in the test's isolated temporary directory.
+    fs::remove_all(GetDebugRunStoreRoot() / "foreign");
+    fs::remove_all(GetDebugRunStoreRoot() / "unowned");
     ExpectTrue(ListLayerCaptures("run-a").empty() && fs::exists(GetDebugRunStoreRoot() / "run-a"),
                "the oldest run's captures are gone, its folder stays");
     ExpectEq(ListLayerCaptures("run-b").size() + ListLayerCaptures("run-c").size(), 2, "the last two keep theirs");
-    ExpectEq(PruneLayerCaptures(2), 0, "nothing more to clear");
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 0, "nothing more to clear");
 
     // 6.3d: runs newest first; a capture's epoch and size; a training run's
     // epochs round trip, and a run without them has none.
@@ -4256,6 +4398,7 @@ void TestLayerCaptureStore() {
                    infos[1].label == kLocalDebugCaptureLabel && infos[1].epoch == 0,
                "captures listed with their epoch and size");
     TrainingRunRecord record;
+    record.scores.kind = RunMetric::Accuracy;
     record.run_id = "run-c";
     record.graph_name = "cats_dogs";
     record.total_epochs = 3;
@@ -4738,6 +4881,12 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (argc == 2 && std::string(argv[1]) == "--numerics-only") {
+            TestLayerSummaryExtremes();
+            TestDebugNumericsContract();
+            TestDebugNumericsMatchHostReference();
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--model-session-only") {
             TestDebugModelSession();
             std::cout << "Debug model session passed\n";
@@ -4783,6 +4932,7 @@ int main(int argc, char** argv) {
         TestBCEWithLogitsPosWeightBackend();
         TestTimeDistributedDenseModule();
         TestBuildSequentialTimeDistributedHead();
+        TestLayerSummaryExtremes();
         TestDebugNumericsContract();
         TestDebugNumericsMatchHostReference();
         TestLayerTensorReader();

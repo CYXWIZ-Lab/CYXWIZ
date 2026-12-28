@@ -9,6 +9,7 @@
 // tensors past it are skipped and counted. No capture object, no cost.
 
 #include "image_channel_layout.h"
+#include "layer_capture_plan.h"
 
 #include <cyxwiz/tensor.h>
 
@@ -41,6 +42,8 @@ struct LayerCaptureOptions {
     // What the model input's channels are (image models; empty otherwise):
     // the debugger draws an input that is neither grey nor RGB as a sheet.
     ImageChannelLayout input_channels{};
+    layer_capture::Selection selection;
+    size_t samples = 1;
 };
 
 // The debugger's image layout [H, W, C, N] from a batch-first [N, H, W, C]
@@ -105,6 +108,8 @@ public:
 
     // Bytes held counts every tensor in full, also where two share storage
     // (a layer's output is the next one's input), so it can overstate.
+    double evaluation_ms = -1.0;
+    size_t priority_kept = 0;
     size_t BytesHeld() const { return bytes_held_; }
     size_t SkippedTensors() const { return skipped_tensors_; }
     size_t SkippedBytes() const { return skipped_bytes_; }
@@ -113,7 +118,7 @@ public:
 private:
     CapturedLayer& LayerFor(size_t module_index, bool new_call = false, int node_id = -1);
     void RecordPort(CapturedLayer& layer, bool output, int pin, size_t slot, const Tensor* tensor);
-    void Hold(CapturedLayer& layer, CapturedTensorRole role, std::string name, const Tensor& tensor);
+    void Hold(CapturedLayer& layer, CapturedTensorRole role, std::string name, const Tensor& tensor, int pin = -1);
 
     LayerCaptureOptions options_;
     struct LayerName {
@@ -123,6 +128,7 @@ private:
     };
     std::vector<LayerName> names_;
     std::vector<CapturedLayer> layers_;
+    std::vector<layer_capture::Priority> remaining_;
     size_t bytes_held_ = 0;
     size_t skipped_tensors_ = 0;
     size_t skipped_bytes_ = 0;
