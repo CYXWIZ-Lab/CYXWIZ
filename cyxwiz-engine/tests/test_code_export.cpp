@@ -1,7 +1,7 @@
 // The graph code export (core/code_export, TOFIX228 1.5a): GUI-free, the same
 // text for the same graph, the PyTorch module each node becomes, and the
 // refusals (empty graph, cycle, a layer the export cannot write).
-#include "../src/core/code_export.h"
+#include "../src/core/code_export_checked.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/sequence_length_readers.h"
 #include "noise_removal_graph_test_util.h"
@@ -197,6 +197,50 @@ void CheckOtherFrameworks() {
     }
 }
 
+// A small tabular classifier with the canvas's separate target link.
+Graph CsvClassifier() {
+    using gui::NodeType;
+    Graph g;
+    const int data = g.Add(NodeType::DataInput, "Features", {{"source_type", "file"}, {"file_category", "tabular"},
+                           {"file_type", "csv"}, {"has_header", "true"}, {"label_column", "class"},
+                           {"shape", "[2]"}});
+    const int split = g.Add(NodeType::DataSplit, "Split", {{"train_ratio", "0.6"}, {"val_ratio", "0.2"},
+                            {"test_ratio", "0.2"}, {"seed", "37"}, {"stratified", "true"}});
+    const int loader = g.Add(NodeType::DataLoader, "Loader", {{"batch_size", "3"}, {"epochs", "2"},
+                             {"shuffle", "true"}, {"seed", "11"}});
+    const int dense = g.Add(NodeType::Dense, "Hidden", {{"units", "4"}});
+    const int relu = g.Add(NodeType::ReLU, "ReLU");
+    const int drop = g.Add(NodeType::Dropout, "Dropout", {{"rate", "0.25"}});
+    const int head = g.Add(NodeType::Dense, "Head", {{"units", "2"}});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int opt = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
+    g.Connect(data, split);
+    g.Connect(split, loader);
+    g.Connect(loader, dense);
+    g.Connect(dense, relu);
+    g.Connect(relu, drop);
+    g.Connect(drop, head);
+    g.Connect(head, loss);
+    g.Connect(loader, loss, 1, 1);
+    g.Connect(loss, opt);
+    return g;
+}
+
+void DumpCsvClassifier() {
+    using cyxwiz::CodeFramework;
+    auto g = CsvClassifier();
+    cyxwiz::CodeExportOptions opts;
+    opts.timestamp = false;
+    for (const auto& [framework, name] : std::vector<std::pair<CodeFramework, std::string>>{
+             {CodeFramework::PyTorch, "torch"}, {CodeFramework::TensorFlow, "tf"},
+             {CodeFramework::Keras, "keras"}, {CodeFramework::PyCyxWiz, "cx"}}) {
+        std::string error;
+        const auto source = cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, opts);
+        Check(error.empty() && !source.empty(), name + " CSV: " + error);
+        std::cout << "BEGIN " << name << '\n' << source << "\nEND " << name << '\n';
+    }
+}
+
 void CheckRefusals() {
     Check(cyxwiz::ExportGraphCode({}, {}, cyxwiz::CodeFramework::PyTorch).code.empty(), "an empty graph exports nothing");
 
@@ -214,6 +258,22 @@ void CheckRefusals() {
     const auto out = cyxwiz::ExportGraphCode(blocked.nodes, blocked.links, cyxwiz::CodeFramework::PyTorch);
     Check(Contains(out.code, "raise ValueError(") && Contains(out.code, "Volume") && Contains(out.code, "Conv3D"),
           "a layer the export cannot write: a script that raises with the node and the reason");
+    using cyxwiz::CodeFramework;
+    std::string error;
+    auto checked = [&](const Graph& graph, CodeFramework target) {
+        return cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, target, error);
+    };
+    Check(checked(blocked, CodeFramework::PyTorch).empty() && Contains(error, "Volume") && Contains(error, "Conv3D"),
+          "Editor reports the refused node instead of loading a throwing script");
+    Check(checked(cycle, CodeFramework::PyTorch).empty() && Contains(error, "cycles"), "Editor reports cycles");
+    Check(checked({}, CodeFramework::PyTorch).empty() && !error.empty(), "Editor reports an empty graph");
+    Check(!checked(Mlp(), CodeFramework::PyTorch).empty() && error.empty(), "Success clears a previous error");
+    for (const auto target : {CodeFramework::TensorFlow, CodeFramework::Keras, CodeFramework::PyCyxWiz}) {
+        auto unsupported = Mlp();
+        unsupported.nodes[2].type = target == CodeFramework::PyCyxWiz ? gui::NodeType::BatchNorm
+                                                                      : gui::NodeType::TransformerEncoder;
+        Check(checked(unsupported, target).empty() && !error.empty(), "Editor reports unsupported framework layers");
+    }
 }
 
 // Data [6, 3] -> recurrent -> Dense 1 -> `loss` -> Adam.
@@ -2462,6 +2522,10 @@ void CheckSpeakerExport() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dump-csv") {
+        DumpCsvClassifier();
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--dump-softmax") {
         CheckSequenceSoftmax(true);
         return g_failures == 0 ? 0 : 1;

@@ -1,6 +1,6 @@
 // The Python code a graph exports to (TOFIX228 1.5a, moved out of the Node
 // Editor): see code_export.h.
-#include "code_export.h"
+#include "code_export_checked.h"
 
 #include "activation_codegen_contract.h"
 #include "prelu_configuration.h"
@@ -137,7 +137,7 @@ std::string PythonBoolLiteral(const std::string& value) {
     return (lower == "true" || lower == "1" || lower == "yes") ? "True" : "False";
 }
 
-std::string BlockedCodegenConfiguration(
+std::string BlockedCodegenScript(
     const char* framework,
     const std::string& error) {
     std::string escaped_error;
@@ -670,8 +670,8 @@ bool IsForwardModelNode(const MLNode& n) {
 class GraphCodeExporter {
 public:
     GraphCodeExporter(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
-                      const CodeExportOptions& options)
-        : nodes_(nodes), links_(links), options_(options) {
+                      const CodeExportOptions& options, std::string& error)
+        : nodes_(nodes), links_(links), options_(options), error_(error) {
         nodes_by_id_.reserve(nodes.size());
         for (const auto& node : nodes) nodes_by_id_.emplace(node.id, &node);
         for (const auto& link : links) input_links_.emplace(std::make_pair(link.to_node, link.to_pin), &link);
@@ -843,6 +843,11 @@ private:
     const std::vector<MLNode>& nodes_;
     const std::vector<NodeLink>& links_;
     const CodeExportOptions& options_;
+    std::string& error_;
+    std::string BlockedCodegenConfiguration(const char* framework, const std::string& reason) const {
+        error_ = std::string(framework) + ": " + reason;
+        return BlockedCodegenScript(framework, reason);
+    }
     std::unordered_map<int, const MLNode*> nodes_by_id_;
     std::multimap<std::pair<int, int>, const NodeLink*> input_links_;
 
@@ -1080,10 +1085,14 @@ std::optional<std::string> GraphCodeExporter::FindSequenceSectionRefusal(const s
 
 GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     GraphCodeExport out;
-    if (nodes_.empty()) return out;
+    if (nodes_.empty()) {
+        error_ = "No model nodes to export.";
+        return out;
+    }
     std::vector<int> sorted_ids = TopologicalSort();
     if (sorted_ids.empty()) {
-        spdlog::error("Failed to perform topological sort - graph may have cycles");
+        error_ = "Cannot order the graph. Check for cycles or invalid links.";
+        spdlog::error("{}", error_);
         return out;
     }
     // The model the Engine trains: without the activation the loss applies
@@ -3560,6 +3569,8 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
         if (node && (node->type == NodeType::TransformerEncoder ||
                      IsDecoderBlockNode(node->type) ||
                      node->type == NodeType::PositionalEncoding)) {
+            error_ = "TensorFlow: " + EffectiveNodeName(*node) +
+                     ": Transformer and positional encoding export requires PyTorch or PyCyxWiz.";
             return "# TensorFlow export is blocked for the current CyxWiz "
                    "Transformer/PositionalEncoding runtime contract.\n"
                    "raise NotImplementedError('Use PyTorch or PyCyxWiz export "
@@ -3567,6 +3578,8 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
         }
         if (node && node->type == NodeType::LayerNorm &&
             !GetParamOrDefault(*node, "normalized_shape", "").empty()) {
+            error_ = "TensorFlow: " + EffectiveNodeName(*node) +
+                     ": LayerNorm with an explicit normalized_shape requires PyTorch or PyCyxWiz.";
             return "# TensorFlow export is blocked for explicit Studio "
                    "LayerNorm normalized_shape.\n"
                    "raise NotImplementedError('TensorFlow LayerNormalization "
@@ -3722,6 +3735,8 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
         if (node && (node->type == NodeType::TransformerEncoder ||
                      IsDecoderBlockNode(node->type) ||
                      node->type == NodeType::PositionalEncoding)) {
+            error_ = "Keras: " + EffectiveNodeName(*node) +
+                     ": Transformer and positional encoding export requires PyTorch or PyCyxWiz.";
             return "# Keras export is blocked for the current CyxWiz "
                    "Transformer/PositionalEncoding runtime contract.\n"
                    "raise NotImplementedError('Use PyTorch or PyCyxWiz export "
@@ -3729,6 +3744,8 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
         }
         if (node && node->type == NodeType::LayerNorm &&
             !GetParamOrDefault(*node, "normalized_shape", "").empty()) {
+            error_ = "Keras: " + EffectiveNodeName(*node) +
+                     ": LayerNorm with an explicit normalized_shape requires PyTorch or PyCyxWiz.";
             return "# Keras export is blocked for explicit Studio LayerNorm "
                    "normalized_shape.\n"
                    "raise NotImplementedError('Keras LayerNormalization "
@@ -3830,6 +3847,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     for (int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (node && node->type == NodeType::BatchNorm) {
+            error_ = "PyCyxWiz: " + EffectiveNodeName(*node) +
+                     ": The binding supports spatial BatchNorm2D only. Use PyTorch for BatchNorm1D.";
             return "# PyCyxWiz export is blocked for Studio BatchNorm1D.\n"
                    "raise NotImplementedError('The current cx.BatchNorm binding "
                    "is spatial BatchNorm2D; use Engine, PyTorch, or TensorFlow "
@@ -3837,6 +3856,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         }
         if (node && node->type == NodeType::LayerNorm &&
             GetParamOrDefault(*node, "normalized_shape", "AUTO") == "AUTO" && InferredInputWidth(*node).empty()) {
+            error_ = "PyCyxWiz: " + EffectiveNodeName(*node) +
+                     ": Set normalized_shape explicitly for LayerNorm.";
             return "# PyCyxWiz export is blocked for automatic Studio "
                    "LayerNorm shape.\n"
                    "raise NotImplementedError('Set normalized_shape explicitly "
@@ -5358,8 +5379,8 @@ std::vector<int> GraphCodeExporter::TopologicalSort() {
     return result;
 }
 
-GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
-                                CodeFramework framework, const CodeExportOptions& options) {
+static GraphCodeExport ExportImpl(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                  CodeFramework framework, const CodeExportOptions& options, std::string& error) {
     // A Mel to Audio node only runs in Speak, and an Audio Augmentation's
     // recordings are no input of the model: the code is that of the graph
     // without them, and says so.
@@ -5371,7 +5392,7 @@ GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vec
                         "only and takes no part in training.\n";
     }
     left_out += AudioStepsNote(nodes, links);
-    if (left_out.empty()) return GraphCodeExporter(nodes, links, options).Export(framework);
+    if (left_out.empty()) return GraphCodeExporter(nodes, links, options, error).Export(framework);
 
     // Only an export that omits audio steps needs a filtered copy.
     std::vector<MLNode> written;
@@ -5385,9 +5406,29 @@ GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vec
     std::vector<NodeLink> written_links;
     for (const auto& link : LinksOfRows(nodes, links))
         if (kept.count(link.to_node)) written_links.push_back(link);
-    GraphCodeExport out = GraphCodeExporter(written, written_links, options).Export(framework);
+    GraphCodeExport out = GraphCodeExporter(written, written_links, options, error).Export(framework);
     if (!out.code.empty()) out.code = left_out + out.code;
     return out;
+}
+
+GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                CodeFramework framework, const CodeExportOptions& options) {
+    std::string error;
+    return ExportImpl(nodes, links, framework, options, error);
+}
+
+std::string ExportGraphCodeChecked(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                   CodeFramework framework, std::string& error, const CodeExportOptions& options) {
+    error.clear();
+    try {
+        auto result = ExportImpl(nodes, links, framework, options, error);
+        if (!error.empty()) return {};
+        if (result.code.empty()) error = "No code generated for the selected framework.";
+        return std::move(result.code);
+    } catch (const std::exception& e) {
+        error = e.what();
+        return {};
+    }
 }
 
 }  // namespace cyxwiz
