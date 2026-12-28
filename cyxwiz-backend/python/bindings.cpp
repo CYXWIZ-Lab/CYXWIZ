@@ -2277,8 +2277,11 @@ PYBIND11_MODULE(pycyxwiz, m) {
                     py::arg("paths"), py::arg("sample_rate"), py::arg("max_samples") = 0,
                     py::arg("feature") = "waveform",
                     "Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. "
-                    "Use max_samples=0 for whole clips or a positive head cap. Optional spectrogram, mel or mfcc "
-                    "uses the Studio feature parameters, with center as a boolean.")
+                    "Choose clip_mode whole, head, centre or random. Capped modes require max_samples. "
+                    "For replay use row_ids, training and draw_round. Optional spectrogram, mel or mfcc "
+                    "uses Studio feature parameters. Normalize with statistics, means and deviations.")
+        .def_static("batch_moments", &pycyxwiz_bindings::audio_batch::BatchMoments, py::arg("data"),
+                    py::arg("lengths"), "Per-bin mean and sum of squared deviations [2, bins] over valid frames.")
         .def_static("read_audio", &cyxwiz::AudioProcessing::ReadAudio,
                     py::arg("filepath"), py::arg("first_frame") = 0, py::arg("samples") = 0,
                     py::arg("sample_rate") = 0)

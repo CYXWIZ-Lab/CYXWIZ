@@ -1,6 +1,6 @@
 #pragma once
 
-#include "audio_features.h"
+#include "audio_training_export.h"
 #include "code_export.h"
 #include "loss_node_types.h"
 #include "recurrent_configuration_policy.h"
@@ -23,16 +23,16 @@ inline nlohmann::json AudioSettings(const gui::MLNode& source, const gui::MLNode
     const auto& p = source.parameters;
     const int rate = Whole(p, "sample_rate", "", 1, "Audio sample rate");
     const auto mode = Text(p, "audio_clip_mode", "head");
-    if (mode != "head" && mode != "whole")
-        throw std::invalid_argument("Audio export requires Head or Whole clip mode");
+    AudioClipMode policy;
+    if (!ReadAudioClipMode(mode, policy)) throw std::invalid_argument("Unknown audio clip mode: " + mode);
     int64_t cap = 0;
-    if (mode == "head") {
+    if (policy != AudioClipMode::Whole) {
         const auto seconds = Number(p, "max_duration", "", "Audio duration");
         if (seconds <= 0 || static_cast<double>(rate * seconds) > std::numeric_limits<int>::max())
             throw std::invalid_argument("Audio duration must give a positive, indexable clip");
         cap = AudioClipSamples(rate, seconds);
     }
-    nlohmann::json args = {{"sample_rate", rate}, {"max_samples", cap}, {"feature", "waveform"}};
+    nlohmann::json args = {{"sample_rate", rate}, {"max_samples", cap}, {"clip_mode", mode}, {"feature", "waveform"}};
     width = 1;
     if (!feature) return args;
     if (feature->type != T::Spectrogram && feature->type != T::MelSpectrogram && feature->type != T::MFCC)
@@ -74,8 +74,13 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
     const bool tokens = head.type == T::TimeDistributed && loss.type == T::CrossEntropyLoss;
     if (!tokens && head.type != (angular ? T::CosineDense : T::Dense)) return {};
     size_t i = 1;
-    const auto* feature = IsAudioFeatureNode(nodes[i]->type) ? nodes[i++] : nullptr;
-    const bool audio = feature || Text(nodes.front()->parameters, "file_category", "") == "audio";
+    const bool audio = Text(nodes.front()->parameters, "file_category", "") == "audio" ||
+        std::any_of(nodes.begin(), nodes.end(), [](const auto* n) { return IsAudioFeatureNode(n->type); });
+    AudioPipeline pipeline;
+    if (audio) {
+        while (i < end - 3 && pipeline.Take(*nodes[i])) ++i;
+        if (i >= end - 3) return {};
+    }
     const auto* encoder = nodes[i];
     const auto cell = encoder->type;
     const bool recurrent = cell == T::GRU || cell == T::RNN || cell == T::LSTM;
@@ -87,7 +92,18 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
     if ((!pool && !recurrent) || (tokens && pool) || i != end - 3) return {};
 
     // Topological order alone does not imply that the model is a chain.
-    if (links.size() != nodes.size() - 1) return {};
+    // An optional second edge carries Data Loader labels to the loss.
+    if (links.size() == nodes.size() && pipeline.loader) {
+        const auto& loader = *pipeline.loader;
+        if (loader.outputs.size() < 2 || loss.inputs.size() < 2 ||
+            std::none_of(links.begin(), links.end(), [&](const auto& edge) {
+                return edge.from_node == loader.id && edge.from_pin == loader.outputs[1].id &&
+                       edge.to_node == loss.id && edge.to_pin == loss.inputs[1].id;
+            })) throw std::invalid_argument("Connect Data Loader labels to the loss targets");
+    } else if (links.size() != nodes.size() - 1) {
+        if (audio) throw std::invalid_argument("Audio export requires one input chain and optional loader labels");
+        return {};
+    }
     for (size_t j = 1; j < nodes.size(); ++j) {
         const auto& from = *nodes[j - 1];
         const auto& to = *nodes[j];
@@ -103,7 +119,8 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
     if (audio) {
         if (tokens || loss.type == T::MSELoss)
             throw std::invalid_argument("Audio batches require one class label per recording");
-        config["audio"] = AudioSettings(*nodes.front(), feature, width);
+        config["audio"] = AudioSettings(*nodes.front(), pipeline.feature, width);
+        pipeline.Write(*nodes.front(), config);
     } else {
         const auto shape = nlohmann::json::parse(Text(nodes.front()->parameters, "shape", ""), nullptr, false);
         if (!shape.is_array() || shape.size() != 2 || !shape[1].is_number_unsigned()) return {};
@@ -193,6 +210,9 @@ class GeneratedModel:
     def __init__(self):
         _prepare_device()
         self.network = cx.Sequential()
+        if "audio" in CONFIG:
+            self.audio_statistics = None
+            self.audio_metrics = []
         width = CONFIG["input_size"]
         if CONFIG["cell"]:
             options = CONFIG["options"]
@@ -243,35 +263,6 @@ class GeneratedModel:
                 self.train_batch(x, targets, lengths, epoch=epoch)
 
 
-)PY";
-
-inline constexpr char kAudio[] = R"PY(
-    def load_audio(self, paths):
-        """Read one batch in file order and return [batch, steps, bins] plus valid lengths."""
-        return cx.AudioProcessing.load_batch(paths, **CONFIG["audio"])
-
-    def predict_audio(self, paths):
-        x, lengths = self.load_audio(paths)
-        return self.predict(x, lengths)
-
-    def train_audio(self, paths, labels, *, batch_size=32, epochs=1, shuffle=True, seed=42):
-        """Train on the supplied split. Class IDs follow the caller's fixed speaker/class map."""
-        paths = list(paths)
-        labels = np.asarray(labels)
-        if not paths or labels.shape != (len(paths),) or labels.dtype.kind not in "iu":
-            raise ValueError("Supply one integer class ID per recording")
-        if labels.min() < 0 or labels.max() >= CONFIG["units"]:
-            raise ValueError("Class ID outside the output range")
-        if batch_size < 1 or epochs < 1:
-            raise ValueError("Batch size and epochs must be positive")
-        rng = np.random.default_rng(seed)
-        def batches(epoch):
-            order = rng.permutation(len(paths)) if shuffle else np.arange(len(paths))
-            for start in range(0, len(paths), batch_size):
-                rows = order[start:start + batch_size]
-                x, lengths = self.load_audio([paths[i] for i in rows])
-                yield x, cx.Tensor.from_numpy(labels[rows].astype(np.int32, copy=False)), lengths
-        self.train(batches, epochs)
 )PY";
 
 inline constexpr char kMain[] = R"PY(

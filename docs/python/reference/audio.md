@@ -58,12 +58,13 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 |---|---|
 | `AudioProcessing(/, *args, **kwargs)` |  |
 | `add_noise(audio: AudioData, snr_db: float = 20.0, seed: int = 42) -> AudioData` |  |
+| `batch_moments(data: Tensor, lengths: Sequence[int]) -> Tensor` | Per-bin mean and sum of squared deviations [2, bins] over valid frames. |
 | `check_audio(filepath: os.PathLike \| str \| bytes) -> AudioFileFacts` |  |
 | `compute_mel_spectrogram(audio: AudioData, config: MelConfig = MelConfig()) -> AudioFeatures` |  |
 | `compute_mfcc(audio: AudioData, config: MFCCConfig = MFCCConfig()) -> AudioFeatures` |  |
 | `compute_spectrogram(audio: AudioData, config: SpectrogramConfig = SpectrogramConfig()) -> AudioFeatures` |  |
 | `load_audio(filepath: os.PathLike \| str \| bytes, target_sr: int = 16000) -> AudioData` |  |
-| `load_batch(paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, max_samples: int = 0, feature: str = 'waveform', **kwargs) -> tuple[Tensor, list[int]]` | Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. Use max_samples=0 for whole clips or a positive head cap. Optional spectrogram, mel or mfcc uses the Studio feature parameters, with center as a boolean. |
+| `load_batch(paths: Sequence[os.PathLike \| str \| bytes], sample_rate: int, max_samples: int = 0, feature: str = 'waveform', **kwargs) -> tuple[Tensor, list[int]]` | Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. Choose clip_mode whole, head, centre or random. Capped modes require max_samples. For replay use row_ids, training and draw_round. Optional spectrogram, mel or mfcc uses Studio feature parameters. Normalize with statistics, means and deviations. |
 | `normalize(audio: AudioData) -> AudioData` |  |
 | `read_audio(filepath: os.PathLike \| str \| bytes, first_frame: int = 0, samples: int = 0, sample_rate: int = 0) -> AudioData` |  |
 | `resample(audio: AudioData, target_sr: int) -> AudioData` |  |

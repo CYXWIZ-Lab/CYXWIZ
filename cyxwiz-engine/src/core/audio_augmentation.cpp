@@ -4,6 +4,7 @@
 #include "batch_uploads.h"
 
 #include <cyxwiz/audio_dsp.h>
+#include <cyxwiz/audio_training_draws.h>
 
 #include <arrayfire.h>
 
@@ -19,18 +20,9 @@ namespace cyxwiz {
 
 namespace {
 
-// Each draw is uniform number `index` of the clip's stream (audio_dsp.h's
-// CounterUniform): the stream's key comes from the epoch's round and the row,
-// apart from the Random clip window's draw (audio_clip_policy.cpp), which
-// reads CounterHash(round ^ CounterHash(row)).
-constexpr uint64_t kAugmentationStream = 0x41554731ull;  // "AUG1"
-constexpr uint64_t kNoiseStream = 0x4E4F495345ull;       // "NOISE"
-constexpr uint64_t kRoomStream = 0x524F4F4D31ull;        // "ROOM1"
-constexpr uint64_t kGainApplies = 0, kGainValue = 1, kNoiseApplies = 2, kNoiseValue = 3, kFrequencyApplies = 4,
-                   kTimeApplies = 5, kRecordedApplies = 6, kRecordedValue = 7, kRecording = 8, kRecordingStart = 9,
+constexpr uint64_t kRoomStream = 0x524F4F4D31ull;  // "ROOM1"
+constexpr uint64_t kRecordedApplies = 6, kRecordedValue = 7, kRecording = 8, kRecordingStart = 9,
                    kRoomApplies = 10, kRoomChoice = 11, kRoomRatio = 12;
-constexpr uint64_t kFrequencyMasks = 16;   // mask m: 16 + 2m (width), 17 + 2m (start)
-constexpr uint64_t kTimeMasks = 1024;      // mask m: 1024 + 2m, 1025 + 2m
 
 float Between(float low, float high, float u) { return low + (high - low) * u; }
 
@@ -47,20 +39,6 @@ const AudioAugmentationSource& SourceOf(const std::shared_ptr<AudioAugmentationS
     if (!source || source->Count() == 0)
         throw std::runtime_error(std::string("the Audio Augmentation's ") + what + " recordings were not loaded for this run");
     return *source;
-}
-
-// Up to `count` masks of up to `param` positions in `size`, as
-// mask_along_axis draws them; empty ones are left out.
-void DrawSpans(uint64_t key, uint64_t first_index, int count, int param, int64_t size,
-               std::vector<std::pair<int64_t, int64_t>>& spans) {
-    if (size <= 0) return;
-    const int widest = static_cast<int>(std::min<int64_t>(param, size));  // inside the axis (a clip's own frames)
-    for (int m = 0; m < count; ++m) {
-        const uint64_t at = first_index + 2 * static_cast<uint64_t>(m);
-        const audio::MaskSpan span =
-            audio::MaskSpanOf(audio::CounterUniform(key, at), audio::CounterUniform(key, at + 1), widest, size);
-        if (span.end > span.first) spans.emplace_back(span.first, span.end);
-    }
 }
 
 }  // namespace
@@ -83,18 +61,16 @@ std::string MadeRoomsRefusal(const AudioAugmentationSpec& spec, int sample_rate)
 }
 
 uint64_t AudioAugmentationKey(uint64_t round, int64_t row) {
-    return audio::CounterHash(audio::CounterHash(round ^ kAugmentationStream) ^ static_cast<uint64_t>(row));
+    return audio::training::Key(round, row);
 }
 
 AudioWaveformDraws DrawAudioWaveform(const AudioAugmentationSpec& spec, uint64_t round, int64_t row) {
     const uint64_t key = AudioAugmentationKey(round, row);
     AudioWaveformDraws draws;
-    if (audio::CounterUniform(key, kGainApplies) < spec.gain_probability)
-        draws.gain_db = Between(spec.gain_min_db, spec.gain_max_db, audio::CounterUniform(key, kGainValue));
-    if (audio::CounterUniform(key, kNoiseApplies) < spec.noise_probability) {
-        draws.snr_db = Between(spec.snr_min_db, spec.snr_max_db, audio::CounterUniform(key, kNoiseValue));
-        draws.noise_key = audio::CounterHash(key ^ kNoiseStream);
-    }
+    const auto wave = audio::training::DrawWave(spec, key);
+    draws.gain_db = wave.gain_db;
+    draws.snr_db = wave.snr_db;
+    draws.noise_key = wave.noise_key;
     if (spec.RecordedNoise() && audio::CounterUniform(key, kRecordedApplies) < spec.recorded_noise_probability) {
         draws.recorded_snr_db =
             Between(spec.recorded_snr_min_db, spec.recorded_snr_max_db, audio::CounterUniform(key, kRecordedValue));
@@ -117,10 +93,10 @@ AudioMaskDraws DrawAudioMasks(const AudioAugmentationSpec& spec, uint64_t round,
                               int64_t own_frames) {
     const uint64_t key = AudioAugmentationKey(round, row);
     AudioMaskDraws draws;
-    if (audio::CounterUniform(key, kFrequencyApplies) < spec.freq_mask_probability)
-        DrawSpans(key, kFrequencyMasks, spec.freq_masks, spec.freq_mask_bins, bins, draws.bins);
-    if (audio::CounterUniform(key, kTimeApplies) < spec.time_mask_probability)
-        DrawSpans(key, kTimeMasks, spec.time_masks, spec.time_mask_frames, own_frames, draws.frames);
+    audio::training::DrawMasks(key, false, spec.freq_mask_probability, spec.freq_masks, spec.freq_mask_bins,
+                               bins, draws.bins);
+    audio::training::DrawMasks(key, true, spec.time_mask_probability, spec.time_masks, spec.time_mask_frames,
+                               own_frames, draws.frames);
     return draws;
 }
 

@@ -211,27 +211,53 @@ marked **Forward only** require Studio for training.
 
 ### Train from audio files
 
-For a single audio **Data Input** with **Whole** or **Head** clips, use a
-classification chain above. Feed the waveform directly or place a
-**Spectrogram**, **Mel Spectrogram** or **MFCC** node before the model.
-Select a sample rate and, for Head, a positive maximum duration. The generated
-PyCyxWiz script accepts file paths and integer labels for the split you supply.
-Use the same class map for training and evaluation.
+Use one audio **Data Input** with a sequence classifier. Feed waveforms
+directly or place **Spectrogram**, **Mel Spectrogram** or **MFCC** before the
+model. Choose **Whole** to read each recording in full. Set a positive
+maximum duration for **Head**, **Centre** or **Random**. Random uses a new
+window each training epoch and the centre window for fitting statistics,
+validation, testing and prediction.
+
+Pass paths and integer class IDs in manifest order. If you skip unusable
+rows, supply the remaining original indices as `row_ids` so random windows
+and augmentation still match the manifest. Keep the same class map
+for evaluation. The script returns a partition ID per
+recording (0 train, 1 validation, 2 test). For a group column, also pass
+`groups=group_ids` using the manifest's integer IDs. Each negative ID denotes
+an ungrouped recording. With no **Data Split**, the default shares are
+80% training, 10% validation and 10% test. If you already separated your
+training rows, omit the split node and use `pre_split=True` to train on all
+supplied rows. With no loader the default is ten epochs of 32 clips per batch.
 
 ```python
 model = GeneratedModel()
-model.train_audio(train_paths, train_ids, batch_size=16, epochs=3, seed=42)
-scores = model.predict_audio(test_paths[:16]).to_numpy()
+parts = model.train_audio(paths, class_ids)
+print(model.audio_metrics)
+model.save_audio("speaker.cyxmodel")
+restored = GeneratedModel()
+restored.load_trained_audio("speaker.cyxmodel")
+scores = restored.predict_audio(new_paths[:16]).to_numpy()
 ```
 
-`model.load_audio(paths)` returns the tensor and valid lengths for one batch.
-The loader averages channels on the CPU, resamples and computes features on
-the active ArrayFire device, and pads after each clip's real steps. A clip
-shorter than a single frame is zero-extended to the minimum for that frame.
+Keep the weights and `.audio.json` file together. **Normalize** can use a
+fixed mean and standard deviation, per-clip statistics or per-bin statistics
+fitted on clean training frames alone. The split seed controls membership.
+The **Data Loader** seed controls epoch order, random windows and augmentation.
+Override loader settings with `batch_size`, `epochs`, `shuffle` or `seed`
+in `train_audio`.
+
+`model.load_audio(paths)` returns one clean batch and its valid lengths.
+To reproduce a training batch, pass `phase="train"`, the one-based `epoch`
+and original `row_ids`. Decoding and channel averaging run on the CPU.
+ArrayFire handles resampling, gain and generated noise, feature extraction,
+normalization and feature masks. Short clips get the minimum samples for one
+frame. Right padding stays zero. If augmentation applies to all parts,
+validation and test reuse fixed draws. Prediction always stays clean.
+
 For direct SDK use, call `cx.AudioProcessing.load_batch(paths, 16000,
 feature="mel", n_fft=400, hop_length=160, n_mels=40, scale="log")`.
-Use Studio for random or centre crops, extra frame values, PCEN, deltas,
-preemphasis, augmentation, fitted normalization and automatic dataset splits.
+Use Studio for whole-class splits, additional recording sources, room echo,
+extra frame values, PCEN, deltas and preemphasis.
 
 ### Train a recurrent token classifier
 

@@ -10,6 +10,9 @@
 #include "noise_removal_graph_test_util.h"
 #include "paired_speech_graph_test_util.h"
 
+#include <cyxwiz/audio_training_draws.h>
+#include <nlohmann/json.hpp>
+#include <random>
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -475,7 +478,7 @@ void CheckAudioAndTokenExport(bool dump) {
               !Contains(code, "The code does not do them"), name + " speaker training from paths");
         emit(name, code);
         g.nodes[0].parameters["audio_clip_mode"] = "random";
-        Check(Contains(generate(g), "Head or Whole"), "refuse to replace a random crop with the start");
+        Check(Contains(generate(g), "\"clip_mode\": \"random\""), name + " preserves random clip mode");
         g.nodes[0].parameters["audio_clip_mode"] = "head";
         g.nodes[0].parameters["max_duration"] = "1e10";
         Check(Contains(generate(g), "indexable clip"), "guard before narrowing the clip cap");
@@ -484,6 +487,85 @@ void CheckAudioAndTokenExport(bool dump) {
             g.nodes[1].parameters["deltas"] = "delta";
             Check(Contains(generate(g), "cannot apply deltas"), "refuse to silently drop feature settings");
         }
+    }
+
+    Graph a;
+    prev = a.Add(T::DataInput, "Recordings", {{"file_category", "audio"}, {"sample_rate", "8000"},
+                                              {"audio_clip_mode", "random"}, {"max_duration", "0.008"}});
+    append(a, T::DataSplit, {{"train_ratio", "0.6"}, {"val_ratio", "0.2"}, {"test_ratio", "0.2"},
+                             {"stratified", "true"}, {"shuffle", "true"}, {"seed", "37"}});
+    append(a, T::DataLoader, {{"batch_size", "3"}, {"epochs", "2"}, {"validation_freq", "2"},
+                              {"shuffle", "true"}, {"seed", "11"}});
+    const int loader = prev;
+    append(a, T::AudioAugmentation, {{"gain_probability", "1"}, {"gain_min_db", "6"}, {"gain_max_db", "6"},
+                                    {"noise_probability", "0"}, {"freq_mask_probability", "1"}, {"freq_masks", "1"},
+                                    {"freq_mask_bins", "4"}, {"time_mask_probability", "1"}, {"time_masks", "1"},
+                                    {"time_mask_frames", "5"}});
+    append(a, T::MelSpectrogram, {{"n_fft", "32"}, {"hop_length", "8"}, {"n_mels", "6"}, {"scale", "linear"}});
+    append(a, T::Normalize, {{"statistics", "per_bin"}});
+    append(a, T::GRU, {{"hidden_size", "4"}, {"return_sequences", "true"}});
+    append(a, T::AttentivePool, {{"attention_size", "5"}});
+    append(a, T::CosineDense, {{"classes", "typed"}, {"num_classes", "3"}, {"scale", "7"}});
+    append(a, T::AngularMarginLoss, {{"margin", "0.25"}, {"grow_epochs", "3"}});
+    a.Connect(loader, prev, 1, 1);
+    append(a, T::Adam);
+    const auto script = generate(a);
+    Check(Contains(script, "def train_audio(") && Contains(script, "\"statistics\": \"per_bin\"") &&
+          Contains(script, "\"split_seed\": 37") && Contains(script, "\"seed\": 11"),
+          "export audio split, loader labels, pre-feature gain, normalization and masks");
+    emit("pipeline", script);
+    a.nodes[3].parameters["applies_to"] = "all";
+    emit("all_parts", generate(a));
+    auto invalid = a;
+    invalid.nodes[1].parameters["val_ratio"] = "-0.1";
+    Check(Contains(generate(invalid), "split ratios"), "refuse a negative audio split");
+    invalid = a;
+    invalid.nodes[5].parameters = {{"statistics", "same"}, {"std", "0"}};
+    Check(Contains(generate(invalid), "Normalize std"), "refuse an invalid audio divisor");
+    invalid = a;
+    invalid.nodes[3].parameters["gain_probability"] = "1.1";
+    Check(!Contains(generate(invalid), "def train_audio("), "refuse an invalid augmentation probability");
+    invalid = a;
+    invalid.nodes[3].parameters["gain_max_db"] = "1000";
+    Check(Contains(generate(invalid), "Float32 multiplier"), "block finite gain that overflows the device multiplier");
+    invalid = a;
+    invalid.nodes[3].parameters["snr_min_db"] = "-1000";
+    Check(Contains(generate(invalid), "Float32 multiplier"), "block finite noise ratios that overflow on device");
+    invalid = a;
+    invalid.nodes[2].parameters["weighted_sampler"] = "true";
+    Check(Contains(generate(invalid), "ordinary batches"), "do not silently ignore weighted sampling");
+    invalid = a;
+    invalid.links[invalid.links.size() - 2].from_pin = a.Node(loader).outputs[0].id;
+    Check(!Contains(generate(invalid), "def train_audio("), "require the loader label pin");
+
+    invalid = a;
+    const int noise = invalid.Add(T::DataInput, "Noise", {{"file_category", "audio"}});
+    invalid.Connect(noise, invalid.nodes[3].id, 0, 1);
+    Check(Contains(generate(invalid), "recorded noise"), "do not drop an extra recordings input");
+
+    if (dump) {
+        // Compare Python's partition and draw decisions with the native routines.
+        const std::vector<uint32_t> ids{2, 1, 0, 2, 0, 1, 0, 2, 1, 2, 0, 1};
+        const std::vector<int64_t> groups{4, 1, 4, 8, -1, 2, 8, 3, 3, 2, 7, 1};
+        const auto parts = cyxwiz::AssignSplitPartitions(ids.size(), ids, 0.6f, 0.2f, 0.2f, true, 37);
+        const auto grouped = cyxwiz::AssignGroupedSplitPartitions(groups, 0.6f, 0.2f, 0.2f, true, 37);
+        const auto defaults = cyxwiz::AssignSplitPartitions(ids.size(), {}, 0.8f, 0.1f, 0.1f, true, 42);
+        const auto epoch = cyxwiz::TrainingEpochSeed(11, 1);
+        const uint64_t round = (uint64_t(11 ^ 0x9E3779B9u) << 32) | uint32_t(epoch ^ (epoch >> 32));
+        std::vector<int> order;
+        for (size_t i = 0; i < parts.size(); ++i)
+            if (!parts[i]) order.push_back(static_cast<int>(i));
+        std::mt19937 rng(static_cast<uint32_t>(epoch));
+        cyxwiz::portable::Shuffle(order.begin(), order.end(), rng);
+        cyxwiz::audio::training::Spans bins, frames;
+        const auto key = cyxwiz::audio::training::Key(round, 0);
+        cyxwiz::audio::training::DrawMasks(key, false, 1, 1, 4, 6, bins);
+        cyxwiz::audio::training::DrawMasks(key, true, 1, 1, 5, 9, frames);
+        emit("audio_reference", nlohmann::json{
+            {"defaults", defaults}, {"masked_bins", bins}, {"masked_frames", frames},
+            {"labels", ids}, {"groups", groups}, {"parts", parts}, {"grouped", grouped.partitions},
+            {"epoch_order", order}, {"round", round}, {"start", cyxwiz::audio::training::CropStart(39, true, round, 0)}
+        }.dump());
     }
 }
 

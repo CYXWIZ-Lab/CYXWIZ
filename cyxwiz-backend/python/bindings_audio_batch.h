@@ -1,6 +1,7 @@
 #pragma once
 
-#include "cyxwiz/audio_dsp.h"
+#include "cyxwiz/audio_training_draws.h"
+#include "bindings_audio_transforms.h"
 #include "cyxwiz/audio_processing.h"
 #include "cyxwiz/tensor.h"
 
@@ -15,16 +16,10 @@
 #include <map>
 #include <stdexcept>
 #include <utility>
+#include <tuple>
 
 namespace pycyxwiz_bindings {
 namespace audio_batch {
-namespace py = pybind11;
-namespace dsp = cyxwiz::audio;
-
-template <class T>
-void Read(py::dict& opts, const char* name, T& value) {
-    if (opts.contains(name)) value = opts.attr("pop")(name).cast<T>();
-}
 
 template <class T>
 void Choice(py::dict& opts, const char* name, T& value, std::initializer_list<const char*> words) {
@@ -35,11 +30,10 @@ void Choice(py::dict& opts, const char* name, T& value, std::initializer_list<co
     value = static_cast<T>(it - words.begin());
 }
 
-inline dsp::AudioFeatureSpec Settings(int rate, const std::string& feature, const py::kwargs& kwargs) {
+inline dsp::AudioFeatureSpec Settings(int rate, const std::string& feature, py::dict& opts) {
     dsp::AudioFeatureSpec spec;
     spec.sample_rate = rate;
     spec.scale = dsp::FeatureScale::Decibel;
-    py::dict opts = kwargs.attr("copy")();
     if (feature != "waveform") {
         if (feature != "spectrogram" && feature != "mel" && feature != "mfcc")
             throw std::invalid_argument("feature must be waveform, spectrogram, mel or mfcc");
@@ -77,10 +71,13 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
     constexpr int64_t limit = std::numeric_limits<int32_t>::max();
     if (paths.empty() || paths.size() > limit || rate < 1 || cap < 0)
         throw std::invalid_argument("Supply audio paths, a positive sample_rate and nonnegative max_samples");
-    const auto spec = Settings(rate, feature, kwargs);
+    py::dict opts = kwargs.attr("copy")();
+    const auto options = ReadBatchOptions(opts, cap, paths.size());
+    const auto spec = Settings(rate, feature, opts);
     py::gil_scoped_release unlock;
     const bool raw = feature == "waveform";
     const int bins = raw ? 1 : feature == "spectrogram" ? spec.Bins() : feature == "mel" ? spec.n_mels : spec.n_mfcc;
+    CheckScaling(options, raw, bins);
     const int minimum = raw ? 1 : !spec.center ? spec.n_fft :
                         spec.pad_mode == dsp::PadMode::Reflect ? spec.n_fft / 2 + 1 : 1;
     const auto steps = [&](int64_t samples) { return raw ? samples : dsp::FrameCount(spec, samples); };
@@ -89,9 +86,29 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
     int64_t longest = cap ? steps(cap) : 0;
     std::vector<int32_t> lengths;
     std::vector<cyxwiz::AudioData> audio;
-    std::map<std::pair<int, size_t>, std::vector<size_t>> groups;
+    std::map<std::tuple<int, size_t, int64_t>, std::vector<size_t>> groups;
     for (const auto& path : paths) {
-        auto clip = cyxwiz::AudioProcessing::ReadAudio(path, 0, cap, rate);
+        dsp::ResampleWindow window{};
+        if (options.clip_mode == "centre" || options.clip_mode == "random") {
+            auto header = cyxwiz::AudioProcessing::ReadAudioHeader(path);
+            if (!header.valid) throw std::invalid_argument("Audio row " + std::to_string(audio.size()) +
+                                                           ": " + header.error_message);
+            if (header.frames < 0 || header.sample_format.empty()) {
+                // Compressed streams can have approximate header lengths.
+                const auto facts = cyxwiz::AudioProcessing::CheckAudio(path);
+                if (!facts.valid) throw std::invalid_argument(facts.error_message);
+                header.frames = facts.frames;
+            }
+            if (auto error = dsp::ValidateResample(header.sample_rate, rate); !error.empty())
+                throw std::invalid_argument(error);
+            if (header.frames > limit) throw std::overflow_error("Recording exceeds the window index range");
+            const auto total = dsp::ResampledLength(header.frames, header.sample_rate, rate);
+            const bool random = options.clip_mode == "random" && options.training;
+            const auto first = dsp::training::CropStart(total - cap, random, options.round, options.Row(audio.size()));
+            window = dsp::ResampleWindowOf(first, header.sample_rate, rate);
+        }
+        // Start at a resampler block boundary with enough filter context.
+        auto clip = cyxwiz::AudioProcessing::ReadAudio(path, window.input_first, cap + window.skip, rate);
         if (!clip.valid || clip.samples.empty())
             throw std::invalid_argument("Audio row " + std::to_string(audio.size()) + ": " + clip.error_message);
         if (auto error = dsp::ValidateResample(clip.sample_rate, rate); !error.empty()) throw std::invalid_argument(error);
@@ -100,18 +117,24 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
             throw std::invalid_argument("Nonfinite audio in " + clip.filepath);
         auto samples = dsp::ResampledLength(clip.samples.size(), clip.sample_rate, rate);
         if (samples > limit) throw std::overflow_error("Resampled clip exceeds the device index range");
+        if (samples <= window.skip) throw std::invalid_argument("Audio window is empty: " + clip.filepath);
+        samples -= window.skip;
         if (cap) samples = std::min<int64_t>(samples, cap);
         const auto real = steps(std::max<int64_t>(minimum, samples));
         longest = std::max(longest, real);
         if (real < 1 || longest > limit / count / bins || (!raw && real > limit / spec.n_fft))
             throw std::overflow_error("Audio batch exceeds the device index range");
         lengths.push_back(static_cast<int32_t>(real));
-        groups[{clip.sample_rate, clip.samples.size()}].push_back(audio.size());
+        groups[{clip.sample_rate, clip.samples.size(), window.skip}].push_back(audio.size());
         audio.push_back(std::move(clip));
     }
-    af::array output;
+    af::array output, means, deviations;
+    if (options.statistics == "per_bin") {
+        means = af::array(bins, options.means.data());
+        deviations = af::array(bins, options.deviations.data());
+    }
     for (const auto& [source, rows] : groups) {
-        const auto [hz, size] = source;
+        const auto [hz, size, skip] = source;
         const auto n = static_cast<dim_t>(rows.size());
         const auto frames = lengths[rows.front()];
         const auto samples = dsp::ResampledLength(size, hz, rate);
@@ -126,12 +149,17 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
         }
         af::array waves(size, n, packed.data());
         if (hz != rate) waves = dsp::Resample(waves, hz, rate);
-        if (cap && samples > cap) waves = waves(af::seq(0, cap - 1), af::span);
-        if (samples < minimum) waves = af::join(0, waves, af::constant(0, minimum - samples, n, f32));
+        if (cap && (skip || samples > cap))
+            waves = waves(af::seq(static_cast<double>(skip), static_cast<double>(std::min(samples, skip + cap) - 1)),
+                          af::span);
+        waves = Augment(waves, options, rows);
+        if (waves.dims(0) < minimum)
+            waves = af::join(0, waves, af::constant(0, minimum - waves.dims(0), n, f32));
         af::array part = raw ? af::moddims(waves, 1, frames, n)
                         : feature == "mel" ? dsp::MelSpectrogram(waves, spec)
                         : feature == "mfcc" ? dsp::Mfcc(waves, spec)
                         : dsp::Spectrogram(waves, spec);
+        part = ScaleAndMask(std::move(part), options, rows, means, deviations);
         if (n == count && frames == longest) {
             output = std::move(part);
         } else {

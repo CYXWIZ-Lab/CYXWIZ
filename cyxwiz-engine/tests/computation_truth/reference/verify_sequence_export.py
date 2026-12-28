@@ -280,7 +280,8 @@ def check_audio(folder):
             model.train_audio(paths, [0, 1, 2, 2 ** 32])
         with np.testing.assert_raises(ValueError):
             model.train_audio(paths, [0.0, 1.5, 2.0, 1.0])
-        model.train_audio(paths, labels, batch_size=3, epochs=3)
+        assigned = model.train_audio(paths, labels, batch_size=3, epochs=3, pre_split=True)
+        np.testing.assert_array_equal(assigned, 0)
         assert model.loss.margin == 0.25
         result = model.predict_audio(paths).to_numpy()
         assert result.shape == (4, 3) and np.isfinite(result).all() and not np.array_equal(result, before)
@@ -288,10 +289,191 @@ def check_audio(folder):
         print(name, batch.shape, "max feature error", error, "mixed rates, train and predict passed", flush=True)
 
 
+def check_pipeline(folder):
+    import json
+    import wave
+
+    ref = json.loads(dump.split("BEGIN audio_reference\n")[1].split("\nEND audio_reference")[0])
+    model = generated("pipeline")
+    ns = model.train_audio.__globals__
+    cfg = ns["CONFIG"]
+    labels = np.asarray(ref["labels"])
+    default = generated("raw").train_audio.__globals__
+    assert default["CONFIG"]["epochs"] == 10
+    np.testing.assert_array_equal(default["_audio_parts"](labels, None), ref["defaults"])
+    parts = ns["_audio_parts"](labels, None)
+    np.testing.assert_array_equal(parts, ref["parts"])
+    np.testing.assert_array_equal(ns["_audio_parts"](labels, ref["groups"]), ref["grouped"])
+    np.testing.assert_array_equal(np.concatenate(list(ns["train_batches"](parts, 1))), ref["epoch_order"])
+    assert ns["_audio_round"](cfg["seed"], 1) == ref["round"]
+    with np.testing.assert_raises(ValueError):
+        ns["_audio_parts"](labels, [1] * len(parts))
+    print("Native split, whole groups, epoch order and draw round matched", flush=True)
+
+    paths = []
+    rng = np.random.default_rng(62)
+    for i, size in enumerate([103, 27, 46, 87, 120, 42, 255, 103, 31, 56, 91, 24]):
+        path = folder / f"clip{i}.wav"
+        with wave.open(str(path), "wb") as wav:
+            wav.setparams((1, 2, 16000 if i == 6 else 8000, 0, "NONE", ""))
+            wav.writeframes(rng.integers(-11000, 11000, size=size, dtype=np.int16).astype("<i2").tobytes())
+        paths.append(path)
+
+    load = cx.AudioProcessing.load_batch
+    def raw(rows, **options):
+        return load([paths[i] for i in rows], 8000, **options)[0].to_numpy()[:, :, 0]
+
+    for i in (0, 6):
+        full = raw([i])[0]
+        start = (len(full) - 64) // 2
+        for mode, at in (("head", 0), ("centre", start), ("random", start)):
+            crop = raw([i], max_samples=64, clip_mode=mode)
+            np.testing.assert_allclose(crop[0], full[at:at+64], atol=2e-6, rtol=1e-5)
+    # A non-integer ratio needs both filter history and the right resampling
+    # phase at the start of a window, well past the first input block.
+    source = folder / "offset.wav"
+    with wave.open(str(source), "wb") as wav:
+        wav.setparams((1, 2, 44100, 0, "NONE", ""))
+        wav.writeframes(rng.integers(-10000, 10000, size=6617, dtype=np.int16).astype("<i2").tobytes())
+    full = load([source], 16000)[0].to_numpy()
+    centre = load([source], 16000, clip_mode="centre", max_samples=375)[0].to_numpy()
+    at = (full.shape[1] - 375) // 2
+    np.testing.assert_allclose(centre, full[:, at:at+375], atol=2e-6, rtol=1e-5)
+    opts = dict(max_samples=64, clip_mode="random", draw_round=ref["round"], training=True)
+    crop = raw([0], row_ids=[0], **opts)[0]
+    np.testing.assert_array_equal(crop, raw([0])[0, ref["start"]:ref["start"]+64])
+    gained = raw([0], gain_probability=1, gain_min_db=6, gain_max_db=6, **opts)
+    np.testing.assert_allclose(gained[0], crop * 10**0.3, atol=1e-6)
+    noise = dict(noise_probability=1, snr_min_db=13, snr_max_db=13, **opts)
+    noisy = raw([0, 7], row_ids=[0, 7], **noise)
+    np.testing.assert_allclose(noisy, raw([7, 0], row_ids=[7, 0], **noise)[::-1], atol=1e-6)
+    snr = 10 * np.log10(np.sum(crop**2) / np.sum((noisy[0] - crop)**2))
+    np.testing.assert_allclose(snr, 13, atol=2e-3)
+    fixed = raw([0, 1], statistics="same", means=[0.1], deviations=[0.5])
+    per_clip = raw([0, 1], statistics="per_clip")
+    for i in (0, 1):
+        full = raw([i])[0]
+        np.testing.assert_allclose(fixed[i, :len(full)], (full - 0.1) / 0.5, atol=1e-6)
+        np.testing.assert_allclose(per_clip[i, :len(full)], (full - full.mean()) / full.std(), atol=1e-6)
+        np.testing.assert_array_equal(per_clip[i, len(full):], 0)
+    for bad in (dict(clip_mode="centre"), dict(row_ids=[-1]), dict(row_ids=[]), dict(statistics="per_bin"),
+                dict(gain_max_db=1000), dict(snr_min_db=-1000), dict(gain_min_db=-1000),
+                dict(gain_probability=np.nan), dict(freq_masks=11), dict(clip_mode="bad"),
+                dict(statistics="same", means=[0], deviations=[0])):
+        with np.testing.assert_raises(ValueError):
+            load(paths[:1], 8000, **bad)
+    print("Head/centre/random, resample phase, clean scaling, gain and noise SNR", snr, flush=True)
+
+    with np.testing.assert_raises(ValueError):
+        model.predict_audio(paths)
+    for bad in (dict(row_ids=[]), dict(row_ids=[1]*len(paths)), dict(pre_split=True)):
+        with np.testing.assert_raises(ValueError):
+            model.train_audio(paths, labels, **bad)
+    train = np.flatnonzero(parts == 0)
+    drop = dict(cfg, drop_last="true")
+    kept = np.concatenate(list(ns["train_batches"](parts, 1, drop)))
+    np.testing.assert_array_equal(kept, ref["epoch_order"][:len(train) // 3 * 3])
+    calls, seen = [], []
+    step = model.train_batch
+    read = model.load_audio
+    manifest = np.arange(len(paths)) * 2 + 1
+
+    def track(paths, **kwargs):
+        if kwargs["phase"] == "train":
+            seen.extend(kwargs["row_ids"])
+        return read(paths, **kwargs)
+
+    model.load_audio = track
+
+    def record(x, y, lengths, epoch):
+        calls.append((epoch, y.to_numpy().ravel().tolist()))
+        return step(x, y, lengths, epoch=epoch)
+
+    model.train_batch = record
+    np.testing.assert_array_equal(model.train_audio(paths, labels, row_ids=manifest), parts)
+    model.load_audio = read
+    np.testing.assert_array_equal(seen[:len(train)], manifest[ref["epoch_order"]])
+    assert calls == [(e, labels[rows].tolist()) for e in (1, 2) for rows in ns["train_batches"](parts, e)]
+    assert [(m["epoch"], m["phase"], m["count"]) for m in model.audio_metrics] == [
+        (2, "validation", sum(parts == 1)), (2, "test", sum(parts == 2))]
+    stats = model.audio_statistics
+    other = [path if p == 0 else folder / "missing.wav" for path, p in zip(paths, parts)]
+    model._fit_audio(other, train, cfg["batch_size"])
+    assert stats == model.audio_statistics
+    x, real = load(paths, **cfg["audio"])
+    original = x.to_numpy()
+    frames = np.concatenate([original[i, :real[i]] for i in train]).astype(np.float64)
+    mean, std = frames.mean(0), frames.std(0)
+    np.testing.assert_allclose(stats["means"], mean, atol=2e-6, rtol=2e-5)
+    np.testing.assert_allclose(stats["deviations"], std, atol=2e-6, rtol=2e-5)
+    corrupted = original.copy()
+    for i in range(len(paths)):
+        corrupted[i, real[i]:] = np.nan
+    avg, m2 = cx.AudioProcessing.batch_moments(tensor(corrupted), real).to_numpy()
+    all_frames = np.concatenate([original[i, :real[i]] for i in range(len(real))]).astype(np.float64)
+    np.testing.assert_allclose(avg, all_frames.mean(0), atol=2e-6, rtol=2e-5)
+    np.testing.assert_allclose(m2, all_frames.var(0) * len(all_frames), atol=2e-6, rtol=2e-5)
+    with np.testing.assert_raises(ValueError):
+        cx.AudioProcessing.batch_moments(x, [real[0]+1, *real[1:]])
+
+    def batch(m, phase, epoch=1, ids=range(len(paths))):
+        data, counts = m.load_audio([paths[i] for i in ids], row_ids=ids, phase=phase, epoch=epoch)
+        assert counts == [real[i] for i in ids]
+        return data.to_numpy()
+
+    clean = batch(model, "predict")
+    for i, length in enumerate(real):
+        np.testing.assert_allclose(clean[i, :length], (original[i, :length]-mean)/std, atol=1e-4, rtol=3e-5)
+        np.testing.assert_array_equal(clean[i, length:], 0)
+    np.testing.assert_array_equal(batch(model, "validation"), clean)
+    actual = batch(model, "train")
+    np.testing.assert_allclose(batch(model, "train", ids=range(len(paths)-1, -1, -1))[::-1], actual, atol=1e-5)
+    assert not np.array_equal(batch(model, "train", 2), actual)
+    boosted = load(paths, **cfg["audio"], row_ids=list(range(len(paths))), training=True, draw_round=ref["round"],
+                   gain_probability=1, gain_min_db=6, gain_max_db=6)[0].to_numpy()
+    masked = 0
+    for i, length in enumerate(real):
+        valid = actual[i, :length]
+        expected = (boosted[i, :length] - mean) / std
+        if i == 0:
+            for first, end in ref["masked_bins"]:
+                expected[:, first:end] = 0
+            for first, end in ref["masked_frames"]:
+                expected[first:end] = 0
+            np.testing.assert_allclose(valid, expected, atol=1e-4, rtol=3e-5)
+        np.testing.assert_allclose(valid[valid != 0], expected[valid != 0], atol=1e-4, rtol=3e-5)
+        np.testing.assert_array_equal(actual[i, length:], 0)
+        masked += np.count_nonzero(valid == 0)
+    assert 0 < masked < sum(real) * cfg["input_size"]
+    held = generated("all_parts")
+    held.audio_statistics = stats
+    noisy_val = batch(held, "validation")
+    np.testing.assert_array_equal(noisy_val, batch(held, "test", epoch=5))
+    np.testing.assert_array_equal(clean, batch(held, "predict"))
+    assert not np.array_equal(clean, noisy_val)
+    saved = folder / "pipeline.cyxmodel"
+    scores = model.predict_audio(paths).to_numpy()
+    assert scores.shape == (len(paths), 3) and np.isfinite(scores).all()
+    model.save_audio(saved)
+    restored = generated("pipeline")
+    restored.load_trained_audio(saved)
+    np.testing.assert_allclose(restored.predict_audio(paths).to_numpy(), scores, atol=2e-6)
+    sidecar = Path(str(saved) + ".audio.json")
+    state = json.loads(sidecar.read_text())
+    state["statistics"]["deviations"][0] = 0
+    sidecar.write_text(json.dumps(state))
+    with np.testing.assert_raises(ValueError):
+        restored.load_trained_audio(saved)
+    assert device.is_active()
+    print("Train-only fit, pad exclusion, masks, held-out replay, reload", len(calls), "updates,",
+          masked, "masked values, max mean error", max(abs(mean - stats["means"])), flush=True)
+
+
 check_dtypes()
 check_tokens()
 with tempfile.TemporaryDirectory() as tmp:
     check_audio(Path(tmp))
+    check_pipeline(Path(tmp))
 
 for cell in ("rnn", "gru", "lstm"):
     for speaker_head in (False, True):

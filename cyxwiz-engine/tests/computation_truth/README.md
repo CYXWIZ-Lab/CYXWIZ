@@ -542,7 +542,13 @@ ignore index and invalid IDs in padding. It generates PCM WAV files with mixed
 rates and channel counts and runs four speaker exports through training and
 prediction. It compares waveform, power spectrum, HTK Mel and MFCC values
 with NumPy, including 2:1 resampling, and verifies mixed-batch outputs against
-individual reads. The build needs libsndfile. On Windows compare the hash
+individual reads. A pipeline fixture also compares stratified and
+grouped partitions, shuffle order and crop draws with native C++ results.
+It checks gain and noise level, real-frame normalization against NumPy,
+train-only fitting with unavailable held-out files, mask replay, clean
+prediction and restoration of weights with fitted statistics.
+
+The build needs libsndfile. On Windows compare the hash
 of the staged `pycyxwiz.pyd` with the newly built ABI-tagged file under
 `lib/Release` before starting Python.
 

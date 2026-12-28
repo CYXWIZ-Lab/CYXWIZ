@@ -3922,9 +3922,16 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "import numpy as np\n\n";
 
     if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::PyCyxWiz);
-    if (!sequence.empty())
-        return code + sequence + code_export::kPrepareDevice + sequence_export::kModel +
-               (audio_batch_ ? sequence_export::kAudio : "") + sequence_export::kMain;
+    if (!sequence.empty()) {
+        code += sequence + code_export::kPrepareDevice;
+        if (audio_batch_) {
+            code += code_export::kPythonPartition;
+            code += sequence_export::kAudioPartitions;
+        }
+        code += sequence_export::kModel;
+        if (audio_batch_) code += sequence_export::kAudio;
+        return code + sequence_export::kMain;
+    }
 
     // Model class using pycyxwiz
     code += "class GeneratedModel:\n";
@@ -5465,6 +5472,11 @@ static GraphCodeExport ExportImpl(const std::vector<MLNode>& nodes, const std::v
         if (kept.count(link.to_node)) written_links.push_back(link);
     GraphCodeExporter exporter(written, written_links, options, error);
     GraphCodeExport out = exporter.Export(framework);
+    if (exporter.ExportsAudioBatch() && !recordings.empty()) {
+        error = "PyCyxWiz: Use Studio for recorded noise and rooms inputs";
+        out.code = BlockedCodegenScript("PyCyxWiz", error);
+        return out;
+    }
     if (!exporter.ExportsAudioBatch()) left_out += audio_note;
     if (!out.code.empty()) out.code = left_out + out.code;
     return out;
