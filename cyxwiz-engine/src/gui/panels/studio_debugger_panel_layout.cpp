@@ -567,9 +567,10 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
             ImGui::PopTextWrapPos();
         }
     }
-    ImGui::PopTextWrapPos();
     if (rebuild_prepared_data_next_run_ && !run_in_progress_) {
+        ImGui::PushTextWrapPos(0.f);
         ImGui::TextColored(DebuggerWarning(), ICON_FA_ROTATE " The next run rebuilds the prepared data (no cache).");
+        ImGui::PopTextWrapPos();
     }
     ImGui::PopStyleVar();
 }

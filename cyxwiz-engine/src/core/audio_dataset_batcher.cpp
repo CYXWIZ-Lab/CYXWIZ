@@ -183,9 +183,9 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
         trace->rows=batch.row_ids;
         const bool reuse=reader_.SetKind()==PreparedAudioKind::Features;
         const auto shape=std::to_string(frames)+" frames x "+std::to_string(reader_.FeatureShape().bins)+" bins";
-        if (!reuse && augment && preprocessing.has_augmentation && preprocessing.augmentation.OnWaveforms())
+        if (!reuse && draw.augment && preprocessing.has_augmentation && preprocessing.augmentation.OnWaveforms())
             trace->Add("Waveform augmentation","Waveform","Augmentation stage",[](size_t) {
-                return std::string("Training stage ran. Individual draws unavailable.");
+                return std::string("Waveform stage ran. Individual draws unavailable.");
             });
         trace->Add("Audio features",reuse?"Prepared features":"Waveforms",shape,[&](size_t i) {
             return std::string(reuse?"Reused":"Computed")+"   Clip "+std::to_string(indices[i])+
@@ -195,9 +195,9 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
         if (reader_.Statistics()!="none") trace->Add("Normalize",shape,shape,[&](size_t) {
             return "Statistics   "+reader_.Statistics();
         });
-        if (augment && preprocessing.has_augmentation && preprocessing.augmentation.OnFeatures())
+        if (draw.augment && preprocessing.has_augmentation && preprocessing.augmentation.OnFeatures())
             trace->Add("Feature masking",shape,shape,[](size_t) {
-                return std::string("Training stage ran. Individual masks unavailable.");
+                return std::string("Feature masking ran. Individual masks unavailable.");
             });
         batch.trace=std::move(trace);
     } catch (...) {}

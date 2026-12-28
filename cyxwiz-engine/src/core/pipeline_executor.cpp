@@ -267,11 +267,6 @@ std::string ToUpperAscii(std::string value) {
     return value;
 }
 
-// Appends the names in a column list (quoted names: core/column_list.h).
-void ParseCommaList(const std::string& value, std::vector<std::string>& out) {
-    for (auto& name : cyxwiz::ParseColumnList(value)) out.push_back(std::move(name));
-}
-
 std::string ScalarToColumnName(const std::shared_ptr<arrow::Scalar>& scalar) {
     if (!scalar || !scalar->is_valid) {
         return {};
