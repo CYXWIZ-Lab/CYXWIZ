@@ -55,7 +55,7 @@ int CheckedIntDim(size_t value, const char* name) {
 }
 
 af::array XavierUniform(int fan_in, int fan_out, af::dim4 dims) {
-    float limit = std::sqrt(6.0f / (fan_in + fan_out));
+    const float limit = std::sqrt(6.0f / (static_cast<float>(fan_in) + static_cast<float>(fan_out)));
     return af::randu(dims, af::dtype::f32) * 2.0f * limit - limit;
 }
 

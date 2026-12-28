@@ -1,4 +1,6 @@
 #include "graph_compiler.h"
+#include "attention_node_configuration.h"
+#include <cyxwiz/attention_dimensions.h>
 #include "graph_label_column.h"
 #include "loss_node_types.h"
 #include "noise_removal.h"
@@ -7014,8 +7016,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
             const char* names[] = {"Query", "Key", "Value"};
             const std::vector<size_t>* fed[3] = {source_shape(*node, 0), source_shape(*node, 1),
                                                  source_shape(*node, 2)};
-            const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
-            const int heads = spatial::ParseIntParam(node->parameters, "num_heads", 8);
+            int embed_dim = 0;
+            try {
+                embed_dim = ReadAttentionNodeConfiguration(node->type, node->parameters).width;
+            } catch (const std::invalid_argument& e) {
+                AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name, errors::Compiler::InvalidParameter);
+            }
             bool ok = true;
             for (int i = 0; i < 3 && ok; ++i) {
                 if (!fed[i]) {
@@ -7023,7 +7029,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                              std::string("Cross Attention needs its ") + names[i] + " input connected",
                              node->id, node->name, errors::Compiler::InvalidConnectivity);
                     ok = false;
-                } else if (fed[i]->size() != 2 || static_cast<int>(fed[i]->back()) != embed_dim) {
+                } else if (fed[i]->size() != 2 || fed[i]->back() != static_cast<size_t>(embed_dim)) {
                     AddIssue(config, IssueLevel::Error,
                              std::string("Cross Attention ") + names[i] + " must be a [length, " +
                                  std::to_string(embed_dim) + "] sequence (embed_dim), got [" +
@@ -7037,12 +7043,6 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          "Cross Attention Key and Value must have the same length, got " +
                              std::to_string((*fed[1])[0]) + " and " + std::to_string((*fed[2])[0]),
                          node->id, node->name, errors::Compiler::TensorShapeMismatch);
-            }
-            if (heads <= 0 || embed_dim <= 0 || embed_dim % heads != 0) {
-                AddIssue(config, IssueLevel::Error,
-                         "Cross Attention embed_dim " + std::to_string(embed_dim) +
-                             " must divide evenly into num_heads " + std::to_string(heads),
-                         node->id, node->name, errors::Compiler::InvalidParameter);
             }
         }
 
@@ -7328,37 +7328,35 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 layer.output_shape = CompileApplyMask(*node, nodes, links, pin_shapes, config, layer);
             } else if (node->type == gui::NodeType::LinearAttention) {
                 // [length, embed_dim] in and out (TOFIX140 Group C).
-                const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
-                const int heads = spatial::ParseIntParam(node->parameters, "num_heads", 8);
                 const auto feature_map = node->parameters.find("feature_map");
-                const auto eps = node->parameters.find("eps");
                 if (feature_map != node->parameters.end() && feature_map->second != "elu" &&
                     feature_map->second != "relu") {
                     AddIssue(config, IssueLevel::Error,
                              "Linear Attention feature_map must be elu or relu, got '" + feature_map->second + "'",
                              node->id, node->name, errors::Compiler::InvalidParameter);
                 }
-                float eps_value = 1e-6f;
                 try {
-                    if (eps != node->parameters.end()) eps_value = std::stof(eps->second);
-                } catch (const std::exception&) {
-                    eps_value = -1.0f;
+                    const auto settings = ReadAttentionNodeConfiguration(node->type, node->parameters);
+                    if (current_shape.size() != 2 || current_shape.back() != static_cast<size_t>(settings.width)) {
+                        AddIssue(config, IssueLevel::Error,
+                                 "Linear Attention needs a [length, " + std::to_string(settings.width) +
+                                     "] sequence (embed_dim), got [" + ShapeListText(current_shape) + "]",
+                                 node->id, node->name, errors::Compiler::TensorShapeMismatch);
+                    }
+                } catch (const std::invalid_argument& e) {
+                    AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name, errors::Compiler::InvalidParameter);
                 }
-                if (!std::isfinite(eps_value) || eps_value <= 0.0f) {
-                    AddIssue(config, IssueLevel::Error, "Linear Attention eps must be a positive number",
-                             node->id, node->name, errors::Compiler::InvalidParameter);
-                }
-                if (heads <= 0 || embed_dim <= 0 || embed_dim % heads != 0) {
-                    AddIssue(config, IssueLevel::Error,
-                             "Linear Attention embed_dim " + std::to_string(embed_dim) +
-                                 " must divide evenly into num_heads " + std::to_string(heads),
-                             node->id, node->name, errors::Compiler::InvalidParameter);
-                }
-                if (current_shape.size() != 2 || static_cast<int>(current_shape.back()) != embed_dim) {
-                    AddIssue(config, IssueLevel::Error,
-                             "Linear Attention needs a [length, " + std::to_string(embed_dim) +
-                                 "] sequence (embed_dim), got [" + ShapeListText(current_shape) + "]",
-                             node->id, node->name, errors::Compiler::TensorShapeMismatch);
+            }
+            if (layer.input_shape.size() == 2 && layer.input_shape.front() && layer.input_shape.back() &&
+                (node->type == gui::NodeType::TransformerEncoder || gui::IsDecoderBlockNode(node->type) ||
+                 node->type == gui::NodeType::MultiHeadAttention || node->type == gui::NodeType::LinearAttention ||
+                 node->type == gui::NodeType::CrossAttention)) {
+                try {
+                    attention_dimensions::Elements({layer.input_shape.front(), layer.input_shape.back()},
+                                                   "Attention sample");
+                } catch (const std::invalid_argument& e) {
+                    AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name,
+                             errors::Compiler::TensorShapeMismatch);
                 }
             }
             // A transformer layer takes its width from its parameter (default

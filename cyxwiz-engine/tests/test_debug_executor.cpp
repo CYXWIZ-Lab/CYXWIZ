@@ -7,6 +7,7 @@
 // dead-subgraph warning path.
 
 #include "../src/core/debug_executor.h"
+#include "../src/gui/panels/studio_sample_counts.h"
 #include "../src/core/debug_model_session.h"
 #include "../src/core/occlusion.h"
 #include "../src/core/saliency.h"
@@ -2604,9 +2605,70 @@ TrainingConfiguration CompileResNetExample() {
     return config;
 }
 
+// A saved activation must own the original values across edits to a host
+// input, preserve singleton axes and support the debugger's repeated VJPs.
+void TestActivationSnapshots() {
+    using namespace cyxwiz;
+    const auto check = [](Module& op) {
+        constexpr float delta = 0.001f;
+        const std::vector<size_t> shape{2, 3, 1};
+        float x[] = {-2.3f, -1.2f, -0.3f, 0.2f, 0.7f, 1.7f};
+        float plus[6], minus[6];
+        for (size_t i = 0; i < 6; ++i) {
+            plus[i] = x[i] + delta;
+            minus[i] = x[i] - delta;
+        }
+        op.SetTraining(false);
+        const Tensor upper = op.Forward(Tensor(shape, plus));
+        const Tensor lower = op.Forward(Tensor(shape, minus));
+        Tensor input(shape, x);
+        const auto output = op.Forward(input);
+        std::fill_n(input.MutableData<float>(), 6, 10.0f);
+        const auto grad = Tensor::Ones(shape);
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto dx = op.Backward(grad);
+            ExpectTrue(output.Shape() == shape && dx.Shape() == shape, op.GetName() + " keeps singleton axes");
+            for (size_t i = 0; i < 6; ++i) {
+                const auto slope = (upper.ReadData<float>()[i] - lower.ReadData<float>()[i]) / (2 * delta);
+                ExpectTrue(std::abs(dx.ReadData<float>()[i] - slope) < 0.003f,
+                           op.GetName() + " snapshot gradient at " + std::to_string(i));
+            }
+        }
+    };
+    ReLUModule relu;
+    PReLUModule prelu;
+    SigmoidModule sigmoid;
+    TanhModule tanh;
+    LeakyReLUModule leaky;
+    ELUModule elu;
+    SELUModule selu;
+    GELUModule gelu;
+    SwishModule swish;
+    MishModule mish;
+    HardswishModule hardswish;
+    HardsigmoidModule hardsigmoid;
+    ReLU6Module relu6;
+    for (auto* op : std::vector<Module*>{&relu, &prelu, &sigmoid, &tanh, &leaky, &elu, &selu, &gelu,
+                                         &swish, &mish, &hardswish, &hardsigmoid, &relu6})
+        check(*op);
+}
+
 // Exercise the serialized node contract and the compiler, then isolate
 // the compiled activation so that unrelated weights cannot hide a mismatch.
 void TestGraphNumericBoundaries() {
+    TestActivationSnapshots();
+    using cyxwiz::studio_counts::Read;
+    using cyxwiz::studio_counts::Add;
+    constexpr std::uint64_t large = 9007199254740993ULL;
+    const nlohmann::json payload{{"train", large}, {"validation", 3000000000ULL},
+                                 {"test", 1.0}, {"negative", -1}, {"fraction", 0.5}};
+    const auto held = Add(Read(payload, "validation"), Read(payload, "test"));
+    ExpectTrue(Add(Read(payload, "train"), held) == large + 3000000001ULL,
+               "Studio split counts preserve integers above double precision");
+    ExpectTrue(Read(payload, "missing", large) == large && !Read(payload, "missing") &&
+                   !Read(payload, "negative") && !Read(payload, "fraction") &&
+                   !Add((std::numeric_limits<std::uint64_t>::max)(), 1),
+               "Studio unavailable counts and totals stay unavailable");
     const auto original_hooks = cyxwiz::GetGraphCompilerDatasetHooks();
     const auto path = std::filesystem::path(CYXWIZ_SOURCE_ROOT) / "examples/cyxgraph/cats_dogs_resnet_scratch.cyxgraph";
     std::ifstream in(path);

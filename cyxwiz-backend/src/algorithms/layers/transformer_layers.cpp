@@ -1,4 +1,5 @@
 #include "cyxwiz/layers/transformer.h"
+#include <cyxwiz/attention_dimensions.h>
 #include "cyxwiz/activations/relu.h"
 #include "../arrayfire_backend_utils.h"
 #include "attention_mask.h"
@@ -58,12 +59,14 @@ bool IsGradientKey(const std::string& key) {
     return key.rfind("grad_", 0) == 0 || key.find(".grad_") != std::string::npos;
 }
 
-void ValidateTransformerSequence(const Tensor& input, int width) {
+void ValidateTransformerSequence(const Tensor& input, int width, int feedforward) {
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Float32 || shape.size() != 3 ||
         shape[0] == 0 || shape[1] == 0 || shape[2] != static_cast<size_t>(width)) {
         throw std::invalid_argument("Transformer expects nonempty Float32 [batch, seq_len, d_model]");
     }
+    attention_dimensions::Elements({shape[0], shape[1], shape[2]}, "Transformer input");
+    attention_dimensions::Elements({shape[0], shape[1], static_cast<size_t>(feedforward)}, "Transformer FFN");
 }
 
 Tensor FlattenTransformerSequenceForDense(const Tensor& input) {
@@ -126,8 +129,8 @@ Tensor TransformerEncoderLayer::Forward(const Tensor& input) {
     return Forward(input, nullptr);
 }
 
-Tensor TransformerEncoderLayer::Forward(const Tensor& input, const Tensor* src_mask) {
-    ValidateTransformerSequence(input, d_model_);
+Tensor TransformerEncoderLayer::Forward(const Tensor& input, const Tensor* src_mask) try {
+    ValidateTransformerSequence(input, d_model_, dim_feedforward_);
 
     if (norm_first_) {
         // Pre-LN: x + attn(norm(x))
@@ -186,9 +189,15 @@ Tensor TransformerEncoderLayer::Forward(const Tensor& input, const Tensor* src_m
 
         return norm2_->Forward(result);
     }
+} catch (...) {
+    cached_ffn_mid_ = Tensor();
+    throw;
 }
 
 Tensor TransformerEncoderLayer::Backward(const Tensor& grad_output) {
+    if (cached_ffn_mid_.Shape().empty()) {
+        throw std::logic_error("TransformerEncoderLayer backward requires a successful full forward");
+    }
     Tensor grad = grad_output;
 
     if (!norm_first_) {
@@ -366,6 +375,7 @@ TransformerDecoderLayer::TransformerDecoderLayer(int d_model, int nhead,
     if (options_.repeat == 1 && options_.step_signal != TransformerStepSignal::None) {
         throw std::invalid_argument("Transformer step_signal needs repeat > 1");
     }
+    if (options_.num_kv_heads < 0) throw std::invalid_argument("Transformer num_kv_heads must be nonnegative");
     const int kv_heads = options_.num_kv_heads > 0 ? options_.num_kv_heads : nhead;
     self_attn_ = std::make_unique<MultiHeadAttentionLayer>(d_model, nhead, dropout, options_.attention_bias, kv_heads);
     cross_attn_ = std::make_unique<MultiHeadAttentionLayer>(d_model, nhead, dropout, options_.attention_bias);
@@ -379,7 +389,7 @@ TransformerDecoderLayer::TransformerDecoderLayer(int d_model, int nhead,
         self_attn_->SetQKNorm(true, options_.norm_eps);
     }
     self_attn_->SetLogitSoftcap(options_.attn_logit_softcap);
-    // The decoder-only path always passes GenerateCausalMask(seq, window).
+    // Declare the standard causal window for fused and ArrayFire attention.
     self_attn_->DeclareStandardMask(true, options_.sliding_window);
     norm1_ = MakeNorm();
     norm2_ = MakeNorm();
@@ -482,15 +492,16 @@ Tensor TransformerDecoderLayer::SequenceFeedForwardBackward(const Tensor& grad) 
 //   parallel: y = x + attn(n1(x)) + ffn(n1(x))
 //   sandwich: h = x + pn_a(attn(n1(x))),  y = h + pn_f(ffn(n2(h)))
 Tensor TransformerDecoderLayer::ForwardModernPreNorm(const Tensor& input, const Tensor& mask) {
+    const Tensor* explicit_mask = mask.Shape().empty() ? nullptr : &mask;
     if (options_.block_layout == TransformerBlockLayout::Parallel) {
         Tensor normed = norm1_->Forward(input);
-        Tensor attn = dropout1_->Forward(self_attn_->Forward(normed, normed, normed, &mask));
+        Tensor attn = dropout1_->Forward(self_attn_->Forward(normed, normed, normed, explicit_mask));
         Tensor ffn = SequenceFeedForward(normed);
         Tensor result = AddSameShape(AddSameShape(input, attn), ffn);
         return result;
     }
     Tensor normed = norm1_->Forward(input);
-    Tensor attn = self_attn_->Forward(normed, normed, normed, &mask);
+    Tensor attn = self_attn_->Forward(normed, normed, normed, explicit_mask);
     attn = dropout1_->Forward(post_attn_norm_->Forward(attn));
     Tensor x = AddSameShape(input, attn);
     const auto& shape = x.Shape();
@@ -556,15 +567,28 @@ Tensor TransformerDecoderLayer::FeedForwardBackward(const Tensor& grad_flat) {
     return linear1_->Backward(grad_mid);
 }
 
-Tensor TransformerDecoderLayer::Forward(const Tensor& input) {
+namespace {
+// Every decoder FFN saves its middle activation. An empty middle tensor
+// invalidates backward even if the input was rejected before attention ran.
+void ClearDecoderActivations(Tensor& mid, Tensor& up, Tensor& gate) {
+    mid = Tensor();
+    up = Tensor();
+    gate = Tensor();
+}
+} // namespace
+
+Tensor TransformerDecoderLayer::Forward(const Tensor& input) try {
     if (!IsLooped()) return ForwardBlock(input);
-    ValidateTransformerSequence(input, d_model_);
+    ValidateTransformerSequence(input, d_model_, dim_feedforward_);
     Tensor x = input;
     for (size_t pass = 0; pass < replicas_.size() + 1; ++pass) {
         Tensor pass_input = AddStepSignal(x, input, pass);
         x = pass == 0 ? ForwardBlock(pass_input) : replicas_[pass - 1]->Forward(pass_input);
     }
     return x;
+} catch (...) {
+    ClearDecoderActivations(cached_ffn_mid_, cached_ffn_up_, cached_ffn_gate_act_);
+    throw;
 }
 
 Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
@@ -573,21 +597,18 @@ Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
     if (shape.size() != 3) {
         throw std::invalid_argument("TransformerDecoderLayer expects [batch, seq_len, d_model] input");
     }
-    ValidateTransformerSequence(input, d_model_);
+    ValidateTransformerSequence(input, d_model_, dim_feedforward_);
     cached_has_cross_attention_ = false;
 
     if (shape[1] > static_cast<size_t>(std::numeric_limits<int>::max())) {
         throw std::invalid_argument("TransformerDecoderLayer sequence exceeds causal-mask size limit");
     }
-    Tensor causal_mask;
-    {
-        ScopedProfileSpan span("Decoder.causal_mask");
-        causal_mask = GenerateCausalMask(static_cast<int>(shape[1]), options_.sliding_window);
-    }
+    // Fused and incremental paths apply their own masks. The ArrayFire
+    // fallback constructs exclusions on device from the same declaration.
     self_attn_->DeclareStandardMask(true, options_.sliding_window);
 
     if (UsesModernPreNormPath()) {
-        return ForwardModernPreNorm(input, causal_mask);
+        return ForwardModernPreNorm(input, Tensor{});
     }
 
     if (norm_first_) {
@@ -599,7 +620,7 @@ Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
         Tensor self_attn_out;
         {
             ScopedProfileSpan span("Decoder.attention");
-            self_attn_out = self_attn_->Forward(normed, normed, normed, &causal_mask);
+            self_attn_out = self_attn_->Forward(normed, normed, normed, nullptr);
         }
         self_attn_out = dropout1_->Forward(self_attn_out);
 
@@ -616,7 +637,7 @@ Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
         return result;
     }
 
-    Tensor self_attn_out = self_attn_->Forward(input, input, input, &causal_mask);
+    Tensor self_attn_out = self_attn_->Forward(input, input, input, nullptr);
     self_attn_out = dropout1_->Forward(self_attn_out);
 
     Tensor x = AddSameShape(input, self_attn_out);
@@ -633,9 +654,9 @@ Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
 }
 
 Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
-                                         const Tensor* tgt_mask, const Tensor* memory_mask) {
-    ValidateTransformerSequence(tgt, d_model_);
-    ValidateTransformerSequence(memory, d_model_);
+                                         const Tensor* tgt_mask, const Tensor* memory_mask) try {
+    ValidateTransformerSequence(tgt, d_model_, dim_feedforward_);
+    ValidateTransformerSequence(memory, d_model_, d_model_);
     if (!cross_attn_) {
         throw std::logic_error(
             "TransformerDecoderLayer cross-attention was disabled (decoder-only block)");
@@ -715,9 +736,15 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
 
         return norm3_->Forward(result);
     }
+} catch (...) {
+    ClearDecoderActivations(cached_ffn_mid_, cached_ffn_up_, cached_ffn_gate_act_);
+    throw;
 }
 
 Tensor TransformerDecoderLayer::Backward(const Tensor& grad_output) {
+    if (cached_ffn_mid_.Shape().empty()) {
+        throw std::logic_error("TransformerDecoderLayer backward requires a successful full forward");
+    }
     if (!IsLooped()) return BackwardBlock(grad_output);
     const bool step_embedding = options_.step_signal == TransformerStepSignal::StepEmbedding;
     const bool inject = options_.step_signal == TransformerStepSignal::InputInjection;
@@ -729,6 +756,8 @@ Tensor TransformerDecoderLayer::Backward(const Tensor& grad_output) {
     Tensor grad = grad_output;
     Tensor injected;
     bool has_injected = false;
+    std::map<std::string, Tensor> accumulated;
+    loop_gradients_.clear();
     for (size_t pass = replicas_.size() + 1; pass-- > 0;) {
         // grad becomes the gradient at this pass's input (x + step signal).
         grad = pass == 0 ? BackwardBlock(grad) : replicas_[pass - 1]->Backward(grad);
@@ -746,32 +775,25 @@ Tensor TransformerDecoderLayer::Backward(const Tensor& grad_output) {
             injected = has_injected ? AddSameShape(injected, grad) : grad;
             has_injected = true;
         }
+        // Shared weights receive a sum over passes. Tensor addition evaluates
+        // on device, so each pass can release its gradients before the next.
+        auto& block = pass == 0 ? *this : *replicas_[pass - 1];
+        for (auto& [key, value] : block.GetBlockParameters()) {
+            if (!IsGradientKey(key) || value.Shape().empty()) continue;
+            auto [entry, inserted] = accumulated.try_emplace(key, std::move(value));
+            if (inserted) continue;
+            if (entry->second.Shape() != value.Shape())
+                throw std::runtime_error("TransformerDecoderLayer repeat: gradient shape mismatch for '" + key + "'");
+            entry->second = entry->second + value;
+        }
+        block.ReleaseBlockGradients();
     }
     if (step_embedding) {
         step_grad.eval();
         grad_step_embedding_ = Tensor::FromSemanticArray(
             step_grad, {static_cast<size_t>(options_.repeat), static_cast<size_t>(d_model_)});
     }
-    // One set of weights: each parameter's gradient is the sum over passes.
-    loop_gradients_.clear();
-    for (const auto& [key, value] : GetBlockParameters()) {
-        if (IsGradientKey(key) && !value.Shape().empty()) loop_gradients_[key] = value;
-    }
-    ReleaseBlockGradients();
-    for (auto& replica : replicas_) {
-        for (const auto& [key, value] : replica->GetParameters()) {
-            if (!IsGradientKey(key) || value.Shape().empty()) continue;
-            auto found = loop_gradients_.find(key);
-            if (found == loop_gradients_.end()) {
-                loop_gradients_[key] = value;
-            } else if (found->second.Shape() == value.Shape()) {
-                found->second = found->second + value;
-            } else {
-                throw std::runtime_error("TransformerDecoderLayer repeat: gradient shape mismatch for '" + key + "'");
-            }
-        }
-        replica->ReleaseBlockGradients();
-    }
+    loop_gradients_ = std::move(accumulated);
     return has_injected ? AddSameShape(grad, injected) : grad;
 }
 
@@ -845,7 +867,7 @@ Tensor TransformerDecoderLayer::BackwardBlock(const Tensor& grad_output) {
 }
 
 Tensor TransformerDecoderLayer::GetLastMemoryGradient() const {
-    if (!cached_has_cross_attention_) {
+    if (!cross_attn_ || !cached_has_cross_attention_ || cached_ffn_mid_.Shape().empty()) {
         throw std::runtime_error(
             "TransformerDecoderLayer memory gradient requires a forward pass with encoder memory");
     }
@@ -1009,10 +1031,12 @@ void TransformerDecoderLayer::SetTraining(bool training) {
 }
 
 Tensor TransformerDecoderLayer::ForwardIncremental(const Tensor& input, size_t position_offset) {
+    // Incremental decoding is inference-only, including a rejected step.
+    ClearDecoderActivations(cached_ffn_mid_, cached_ffn_up_, cached_ffn_gate_act_);
     if (!IsLooped()) return ForwardIncrementalBlock(input, position_offset);
     // Each pass keeps its own key/value cache (pass 1 here, the others in the
     // replicas), so a looped block decodes like `repeat` stacked blocks.
-    ValidateTransformerSequence(input, d_model_);
+    ValidateTransformerSequence(input, d_model_, dim_feedforward_);
     Tensor x = input;
     for (size_t pass = 0; pass < replicas_.size() + 1; ++pass) {
         Tensor pass_input = AddStepSignal(x, input, pass);
@@ -1029,9 +1053,11 @@ Tensor TransformerDecoderLayer::ForwardIncrementalBlock(const Tensor& input, siz
     try {
         Tensor out = ForwardBlock(input);
         self_attn_->EndIncremental();
+        ClearDecoderActivations(cached_ffn_mid_, cached_ffn_up_, cached_ffn_gate_act_);
         return out;
     } catch (...) {
         self_attn_->EndIncremental();
+        ClearDecoderActivations(cached_ffn_mid_, cached_ffn_up_, cached_ffn_gate_act_);
         throw;
     }
 }

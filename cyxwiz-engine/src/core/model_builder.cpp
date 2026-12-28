@@ -11,7 +11,8 @@
 #include "recurrent_configuration_policy.h"
 #include "sequence_layer_dimensions.h"
 #include "sequence_projection_configuration_policy.h"
-#include "transformer_configuration_policy.h"
+#include "attention_node_configuration.h"
+#include <cyxwiz/attention_dimensions.h>
 #include "upsampling_configuration_policy.h"
 #include "spatial_head_module.h"
 #include "stacked_metric_loss.h"
@@ -557,6 +558,15 @@ bool BuildSequential(
                 std::to_string(i) + ": " + *reason);
         }
 
+        // A Reshape or another branch can change the step count without
+        // going through an embedding. Use the compiled edge's own length.
+        if (layer_cfg.input_shape.size() == 2 && layer_cfg.input_shape.front() &&
+            (layer_cfg.type == gui::NodeType::TransformerEncoder || gui::IsDecoderBlockNode(layer_cfg.type) ||
+             layer_cfg.type == gui::NodeType::MultiHeadAttention || layer_cfg.type == gui::NodeType::CrossAttention ||
+             layer_cfg.type == gui::NodeType::LinearAttention)) {
+            current_sequence_length = layer_cfg.input_shape.front();
+        }
+
         // A branched graph (TOFIX140 A2): a layer reads the width of the pin
         // that feeds it, not the output of the layer before it in sort order. So
         // does a chain on sequence paths, whose layers keep their steps.
@@ -760,7 +770,7 @@ bool BuildSequential(
                                  embedding_dim);
                     current_input_size = embedding_dim;
                 } else {
-                    const size_t new_size = seq_len * embedding_dim;
+                    const size_t new_size = attention_dimensions::Elements({seq_len, embedding_dim}, "Embedding");
                     CYXWIZ_BUILDER_INFO("  [{}] Embedding({} x {}) — shape "
                                  "[seq_len={}] -> [seq_len={}, embed={}], "
                                  "next Flatten/Dense sees {} features",
@@ -878,7 +888,8 @@ bool BuildSequential(
                         NextConsumerType(config, i) == gui::NodeType::TimeDistributed;
                 }
 
-                const size_t downstream_features = current_sequence_length * d_model;
+                const auto downstream_features =
+                    attention_dimensions::Elements({current_sequence_length, d_model}, "TransformerEncoder");
                 CYXWIZ_BUILDER_INFO("  [{}] TransformerEncoder(d_model={}, heads={}, "
                              "ff={}, dropout={}) - output [batch, {}, {}]",
                              i, d_model, transformer_configuration.num_heads,
@@ -898,9 +909,10 @@ bool BuildSequential(
                     const auto it = layer_cfg.parameters.find(key);
                     return it == layer_cfg.parameters.end() || it->second.empty() ? std::string(fallback) : it->second;
                 };
-                const size_t embed_dim = static_cast<size_t>(std::stoul(param("embed_dim", "512")));
-                const size_t heads = static_cast<size_t>(std::stoul(param("num_heads", "8")));
-                const float dropout = std::stof(param("dropout", "0.0"));
+                const auto attention = ReadAttentionNodeConfiguration(layer_cfg.type, layer_cfg.parameters);
+                const size_t embed_dim = static_cast<size_t>(attention.width);
+                const size_t heads = static_cast<size_t>(attention.heads);
+                const float dropout = attention.dropout;
                 const std::string bias = param("use_bias", "true");
                 if (current_input_size > 0 && current_input_size != embed_dim) {
                     throw std::runtime_error("CrossAttention embed_dim does not match the Query width");
@@ -976,10 +988,11 @@ bool BuildSequential(
                     const auto it = layer_cfg.parameters.find(key);
                     return it == layer_cfg.parameters.end() || it->second.empty() ? std::string(fallback) : it->second;
                 };
-                const size_t embed_dim = static_cast<size_t>(std::stoul(param("embed_dim", "512")));
-                const size_t heads = static_cast<size_t>(std::stoul(param("num_heads", "8")));
+                const auto attention = ReadAttentionNodeConfiguration(layer_cfg.type, layer_cfg.parameters);
+                const size_t embed_dim = static_cast<size_t>(attention.width);
+                const size_t heads = static_cast<size_t>(attention.heads);
                 const std::string feature_map = param("feature_map", "elu");
-                const float eps = std::stof(param("eps", "1e-6"));
+                const float eps = attention.eps;
                 const std::string causal = param("causal", "false");
                 const std::string bias = param("use_bias", "true");
                 // The compiler's [length, width] sample, so a sequence fed
@@ -1013,7 +1026,8 @@ bool BuildSequential(
                 CYXWIZ_BUILDER_INFO("  [{}] LinearAttention(embed_dim={}, heads={}, feature_map={}, causal={}) - "
                                     "output [batch, {}, {}]",
                                     i, embed_dim, heads, feature_map, causal, current_sequence_length, embed_dim);
-                current_input_size = next_is_sequence_layer ? embed_dim : current_sequence_length * embed_dim;
+                current_input_size = next_is_sequence_layer ? embed_dim :
+                    attention_dimensions::Elements({current_sequence_length, embed_dim}, "LinearAttention");
                 break;
             }
 
@@ -1051,8 +1065,8 @@ bool BuildSequential(
                         NextConsumerType(config, i) == gui::NodeType::TimeDistributed;
                 }
 
-                const size_t downstream_features =
-                    current_sequence_length * embed_dim;
+                const auto downstream_features =
+                    attention_dimensions::Elements({current_sequence_length, embed_dim}, "MultiHeadAttention");
                 CYXWIZ_BUILDER_INFO("  [{}] MultiHeadAttention(embed_dim={}, heads={}, "
                              "dropout={}) - self-attention output [batch, {}, {}]",
                              i, embed_dim, transformer_configuration.num_heads,
@@ -1128,7 +1142,8 @@ bool BuildSequential(
                         NextConsumerType(config, i) == gui::NodeType::TimeDistributed;
                 }
 
-                const size_t downstream_features = current_sequence_length * d_model;
+                const auto downstream_features =
+                    attention_dimensions::Elements({current_sequence_length, d_model}, "TransformerDecoder");
                 CYXWIZ_BUILDER_INFO("  [{}] {}(d_model={}, heads={}, "
                              "ff={}, dropout={}, repeat={}, step_signal={}) - output [batch, {}, {}]",
                              i, layer_cfg.type == gui::NodeType::CyxTransformerDecoder
@@ -1808,7 +1823,8 @@ bool BuildSequential(
                 }
                 if (config.preprocessing_domain == PreprocessingDomain::Text &&
                     !next_is_sequence_layer) {
-                    current_input_size = current_sequence_length * current_input_size;
+                    current_input_size = attention_dimensions::Elements({current_sequence_length, current_input_size},
+                                                                        "LayerNorm");
                 }
                 break;
             }

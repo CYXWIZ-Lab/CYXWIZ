@@ -1,4 +1,5 @@
 #include "studio_debugger_panel.h"
+#include "studio_sample_counts.h"
 #include "studio_debugger_widgets.h"
 #include "../ui_widgets.h"
 #include "../../core/studio_recording.h"
@@ -272,11 +273,15 @@ void StudioDebuggerPanel::RenderRunSteps(const std::vector<StudioDebuggerStep>& 
 void StudioDebuggerPanel::RenderTrainingSubset(bool recorded) {
     const auto& result = session_.smoke_result;
     const auto* first = recorded ? BatchRecord(session_, "SmokeRun.BatchInput", 1) : nullptr;
-    const int train = first ? static_cast<int>(Measurement(*first, "train_samples", result.train_samples)) : -1;
-    const int val = first ? static_cast<int>(Measurement(*first, "validation_samples")) : -1;
-    const int test = first ? static_cast<int>(Measurement(*first, "test_samples")) : -1;
-    const int size = first ? static_cast<int>(Measurement(*first, "batch_size")) : smoke_capability_.batch_size;
-    const int count = first ? result.samples_seen : size > 0 ? ((smoke_target_ + size - 1) / size)*size : 0;
+    using studio_counts::Read;
+    const auto train = first ? Read(first->payload, "train_samples", result.train_samples) : std::nullopt;
+    const auto val = first ? Read(first->payload, "validation_samples") : std::nullopt;
+    const auto test = first ? Read(first->payload, "test_samples") : std::nullopt;
+    const auto held_out = studio_counts::Add(val, test);
+    const auto total = studio_counts::Add(train, held_out);
+    const int size = smoke_capability_.batch_size;
+    const auto count = first ? result.samples_seen :
+        size > 0 ? ((static_cast<std::int64_t>(smoke_target_) + size - 1) / size) * size : 0;
     auto& view = *run_view_;
     const auto showBatch = [&](int batch) {
         view.selection = RunView::Selection::Batch;
@@ -296,17 +301,17 @@ void StudioDebuggerPanel::RenderTrainingSubset(bool recorded) {
         const bool edited = first && smoke_target_ != result.requested_samples;
         if (edited) Note("Next run target changed. Results below use target " + std::to_string(result.requested_samples) + ".", DebuggerWarning());
         ImGui::Spacing();
-        std::vector<int> batches;
+        std::vector<std::uint64_t> batches;
         std::string parts;
         if (first) {
             for (const auto& t : session_.traces) {
                 if (t.phase != "SmokeRun.BatchInput") continue;
-                const int n = static_cast<int>(Measurement(t, "samples", 0));
+                const auto n = Read(t.payload, "samples").value_or(0);
                 batches.push_back(n);
                 if (batches.size() <= 4) parts += (parts.empty() ? "" : " + ") + std::to_string(n);
             }
             if (batches.size() > 1 && std::all_of(batches.begin(), batches.end() - 1,
-                    [&](int n) { return n == batches.front(); })) {
+                    [&](std::uint64_t n) { return n == batches.front(); })) {
                 const bool short_last = batches.back() != batches.front();
                 const size_t whole = batches.size() - (short_last ? 1 : 0);
                 parts = (whole > 1 ? std::to_string(whole) + " × " : "") + std::to_string(batches.front());
@@ -316,7 +321,7 @@ void StudioDebuggerPanel::RenderTrainingSubset(bool recorded) {
                 parts = std::to_string(*range.first) + " to " + std::to_string(*range.second);
             }
         }
-        const bool split = train >= 0 && val >= 0 && test >= 0;
+        const bool split = total.has_value();
         const int columns = ImGui::GetContentRegionAvail().x > 386 ? 3 : 1;
         if (ImGui::BeginTable("SubsetMetrics", columns, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings)) {
             const auto metric = [](const char* name, const std::string& value, const std::string& detail) {
@@ -326,25 +331,25 @@ void StudioDebuggerPanel::RenderTrainingSubset(bool recorded) {
                 Note(detail, DebuggerFaint());
             };
             metric(first ? "Checked examples" : "Batch limit",
-                   first ? std::to_string(count) + (train > 0 ? " of " + std::to_string(train) : "") :
+                   first ? std::to_string(count) + (train && *train > 0 ? " of " + std::to_string(*train) : "") :
                        size > 0 ? "Up to " + std::to_string(count) : "Pending",
                    first ? Field(*first, "source_kind") : "Train only");
             metric("Batch sizes", first ? parts : size > 0 ? std::to_string(size) : "From graph",
                    first ? (batches.size() == 1 ? "One batch" : "Examples per batch") : "Up to 32 each");
-            metric("Held out", split ? std::to_string(val+test) : first ? "Unmeasured" : "From split", "Validation and test");
+            metric("Held out", split ? std::to_string(*held_out) : first ? "Unmeasured" : "From split", "Validation and test");
             ImGui::EndTable();
         }
         ImGui::Spacing();
-        if (split && train + val + test > 0) {
+        if (split && *total > 0) {
             const auto origin = ImGui::GetCursorScreenPos();
             const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
             ImGui::Dummy({width,7});
             float start = origin.x;
-            const int counts[] = {train, val, test};
+            const std::uint64_t counts[] = {*train, *val, *test};
             const char* names[] = {"Train", "Validation", "Test"};
             const ImVec4 colors[] = {DebuggerSuccess(), DebuggerInfo(), DebuggerWarning()};
             for (int i = 0; i < 3; ++i) {
-                const float end = start + width * counts[i] / (train+val+test);
+                const float end = start + width * (static_cast<float>(counts[i]) / static_cast<float>(*total));
                 if (end > start)
                     ImGui::GetWindowDrawList()->AddRectFilled({start,origin.y},{end,origin.y+7},DebuggerU32(colors[i]),2.f);
                 start = end;
@@ -352,9 +357,9 @@ void StudioDebuggerPanel::RenderTrainingSubset(bool recorded) {
                 if (i) SameLineIfFits(ImGui::CalcTextSize(title.c_str()).x + 4, 15);
                 Note(title, colors[i]);
             }
-            const int seed = static_cast<int>(Measurement(*first, "split_seed"));
+            const auto seed = Read(first->payload, "split_seed");
             RightAlignOnLine(100.f);
-            Note(seed >= 0 ? "Seed " + std::to_string(seed) : "Supplied files");
+            Note(seed ? "Seed " + std::to_string(*seed) : "Supplied files");
         }
         if (!first) {
             Note("The run measures available Train samples after splitting and exclusions. Only whole batches are checked.");
