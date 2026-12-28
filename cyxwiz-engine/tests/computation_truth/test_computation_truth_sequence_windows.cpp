@@ -497,6 +497,20 @@ void CheckFullLengthsAreNoLengths(const json& layers) {
 // The rows' lengths after the windows: the device's are the host formula's,
 // 0 when a window does not fit; a batch with no step left is refused.
 void CheckLengthsAfterWindows() {
+    // Only three integers are allocated. The padded length exceeds INT32_MAX
+    // before the stride is applied. An empty row must stay empty.
+    constexpr int32_t limit = (std::numeric_limits<int32_t>::max)();
+    const auto wide = cyxwiz::SequenceLengthsAfterWindows(Lengths({limit, 3, 0}, limit), {{1, 2, 1, 1}});
+    const auto* values = wide->Lengths().ReadData<int32_t>();
+    Check(wide->MaxLength() == 1073741825 && values[0] == 1073741825 && values[1] == 3 && values[2] == 0,
+          "wide padded lengths agree on the device and host");
+    bool refused = false;
+    try {
+        (void)Lengths({1, 1}, limit)->ReverseIndex();
+    } catch (const std::invalid_argument&) {
+        refused = true;
+    }
+    Check(refused, "a reverse index must fit int32 before allocating its mask");
     const std::vector<std::vector<SequenceWindow>> chains = {
         {{3, 1, 1, 1}},
         {{3, 1, 2, 2}, {2, 2, 0, 1}, {3, 2, 1, 1}, {3, 1, 1, 1}},
@@ -535,7 +549,7 @@ void CheckLengthsAfterWindows() {
     Check(cyxwiz::SequenceLengthAfterWindow(0, {2, 2, 1, 1}) == 0 && cyxwiz::SequenceLengthAfterWindow(0, {3, 1, 2, 1}) == 0 &&
               kept[0] == 5 && kept[1] == 0 && kept[2] == 3 && emptied->MaxLength() == 5,
           "a row with no step left gets none back from a later window's padding (host and device)");
-    bool refused = false;
+    refused = false;
     try {
         (void)cyxwiz::SequenceLengthsAfterWindows(Lengths({4, 2}, 4), {{5, 1, 0, 2}});
     } catch (const std::invalid_argument&) {
