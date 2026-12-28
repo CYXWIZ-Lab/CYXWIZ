@@ -3680,11 +3680,6 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
                 break;
 
             case NodeType::Dropout:
-                code += "        x = tf.keras.layers.Dropout(" +
-                        GetParamOrDefault(*node, "rate", "0.5") +
-                        ")(x, training=training)\n";
-                break;
-
             case NodeType::BatchNorm:
             case NodeType::LayerNorm:
                 code += "        x = self.layer" +
@@ -4930,8 +4925,8 @@ std::string GraphCodeExporter::NodeTypeToTensorFlowLayer(const MLNode& node, int
             break;
 
         case NodeType::Dropout:
-            // Generated call uses the configured functional layer directly.
-            code = "";
+            // Reuse the layer and its RNG state across calls, including traced training.
+            code = "layers.Dropout(" + GetParamOrDefault(node, "rate", "0.5") + ")";
             break;
 
         case NodeType::MultiHeadAttention: {

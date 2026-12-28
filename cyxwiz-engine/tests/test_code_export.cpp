@@ -201,7 +201,7 @@ void CheckOtherFrameworks() {
 }
 
 // A small tabular classifier with the canvas's separate target link.
-Graph CsvClassifier(bool regression = false) {
+Graph CsvClassifier(bool regression, bool sgd) {
     using gui::NodeType;
     Graph g;
     const int data = g.Add(NodeType::DataInput, "Features", {{"source_type", "file"}, {"file_category", "tabular"},
@@ -217,7 +217,9 @@ Graph CsvClassifier(bool regression = false) {
     const int drop = g.Add(NodeType::Dropout, "Dropout", {{"rate", "0.25"}});
     const int head = g.Add(NodeType::Dense, "Head", {{"units", regression ? "1" : "2"}});
     const int loss = g.Add(regression ? NodeType::MSELoss : NodeType::CrossEntropyLoss, "Loss");
-    const int opt = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
+    const int opt = sgd ? g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.025"}, {"momentum", "0.65"},
+                                                      {"nesterov", "true"}})
+                        : g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
     g.Connect(data, split);
     g.Connect(split, loader);
     if (regression) g.Connect(loader, norm);
@@ -231,9 +233,9 @@ Graph CsvClassifier(bool regression = false) {
     return g;
 }
 
-void CheckCsvClassifier(bool dump, bool regression = false) {
+void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false) {
     using cyxwiz::CodeFramework;
-    auto g = CsvClassifier(regression);
+    auto g = CsvClassifier(regression, sgd);
     cyxwiz::CodeExportOptions opts;
     opts.timestamp = false;
     // This fixture has no terminal activation. Prevent diagnostic output
@@ -245,7 +247,13 @@ void CheckCsvClassifier(bool dump, bool regression = false) {
         std::string error;
         const auto source = cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, opts);
         Check(error.empty() && !source.empty(), name + " CSV: " + error);
-        Check(Contains(source, "def train_csv(path):") && Contains(source, "def predict(model, x):") &&
+        Check(Contains(source, "def load_inference(path):") && Contains(source, "allow_pickle=False") &&
+                  Contains(source, "--save-inference"), name + " saves and restores CSV inference");
+        if (sgd) {
+            Check(Contains(source, "\"optimizer\": \"sgd\"") && Contains(source, "\"nesterov\": \"true\"") &&
+                      Contains(source, "\"momentum\": \"0.65\""), name + " keeps SGD settings");
+        }
+        Check(Contains(source, "def train_csv(path, *, save_to=None):") && Contains(source, "def predict(model, x):") &&
                   !Contains(source, "in_features=AUTO") && !Contains(source, "None, 784") &&
                   !Contains(source, "TODO: Add your training data"),
               name + " emits runnable CSV training");
@@ -253,6 +261,14 @@ void CheckCsvClassifier(bool dump, bool regression = false) {
                   Contains(source, "import numpy as np\n") &&
                   source.find("import numpy as np") == source.rfind("import numpy as np"),
               name + " imports each CSV dependency once");
+        if (framework == CodeFramework::PyCyxWiz)
+            Check(Contains(source, "device.activate_exact(True)") && Contains(source, "cx.initialize()") &&
+                      Contains(source, "_prepare_device()\n    model = cx.Sequential()"),
+                  "PyCyxWiz activates a device before allocating weights");
+        if (framework == CodeFramework::TensorFlow)
+            Check(Contains(source, "self.layer1 = layers.Dropout(0.25)") &&
+                      Contains(source, "self.layer1(x, training=training)") && Contains(source, "x = self.layer2(x)"),
+                  "TensorFlow reuses Dropout and still calls the output layer");
         if (framework == CodeFramework::PyTorch)
             Check(!Contains(source, "class PositionalEncoding") && !Contains(source, "class ConfigurableAttention"),
                   "Dense CSV exports do not emit transformer helpers");
@@ -264,6 +280,13 @@ void CheckCsvClassifier(bool dump, bool regression = false) {
         if (dump) std::cout << "BEGIN " << name << '\n' << source << "\nEND " << name << '\n' << std::flush;
     }
     if (!dump) {
+        if (sgd) {
+            g.nodes.back().parameters["momentum"] = "0";
+            std::string reason;
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::Keras, reason, opts).empty() &&
+                      Contains(reason, "Nesterov"), "refuse Nesterov with no momentum");
+            return;
+        }
         if (regression) {
             auto& params = g.nodes[3].parameters;
             std::string reason;
@@ -296,7 +319,7 @@ void CheckCsvClassifier(bool dump, bool regression = false) {
         adam.erase("weight_decay");
         g.nodes[2].parameters["grad_accum_steps"] = "3";
         Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty() &&
-                  Contains(error, "Adam update"), "unsupported accumulation cannot silently change the recipe");
+                  Contains(error, "optimizer update"), "unsupported accumulation cannot silently change the recipe");
         return;
     }
     // Feed the live comparison actual Engine partitions and Arrow batch order.
@@ -2612,8 +2635,9 @@ void CheckSpeakerExport() {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 2 && (std::string(argv[1]) == "--dump-csv" || std::string(argv[1]) == "--dump-regression")) {
-        CheckCsvClassifier(true, std::string(argv[1]) == "--dump-regression");
+    if (argc == 2 && (std::string(argv[1]) == "--dump-csv" || std::string(argv[1]) == "--dump-regression" ||
+                      std::string(argv[1]) == "--dump-sgd")) {
+        CheckCsvClassifier(true, std::string(argv[1]) == "--dump-regression", std::string(argv[1]) == "--dump-sgd");
         return g_failures == 0 ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--dump-softmax") {
@@ -2624,6 +2648,7 @@ int main(int argc, char** argv) {
     try {
         CheckCsvClassifier(false);
         CheckCsvClassifier(false, true);
+        CheckCsvClassifier(false, false, true);
         CheckSequenceSoftmax(false);
         CheckPReLUProperties();
         CheckPyTorch();

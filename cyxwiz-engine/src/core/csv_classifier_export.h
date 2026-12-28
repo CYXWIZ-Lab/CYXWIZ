@@ -46,14 +46,15 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     if (end && order.back()->type == NodeType::Output) --end;
     if (end < 6 || order[0]->type != NodeType::DataInput || order[1]->type != NodeType::DataSplit ||
         order[2]->type != NodeType::DataLoader || order[end - 3]->type != NodeType::Dense ||
-        order[end - 1]->type != NodeType::Adam) return {};
+        (order[end - 1]->type != NodeType::Adam && order[end - 1]->type != NodeType::SGD)) return {};
     const bool regression = order[end - 2]->type == NodeType::MSELoss;
     if (!regression && order[end - 2]->type != NodeType::CrossEntropyLoss) return {};
     const auto& input = *order[0];
     const auto& split = *order[1];
     const auto& loader = *order[2];
     const auto& loss = *order[end - 2];
-    const auto& adam = *order[end - 1];
+    const auto& optimizer = *order[end - 1];
+    const bool sgd = optimizer.type == NodeType::SGD;
     if (param(input, "file_type", "") != "csv" || param(input, "source_type", "file") != "file") return {};
 
     const Node* normalize = order[3]->type == NodeType::Normalize ? order[3] : nullptr;
@@ -105,6 +106,16 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     if (label.empty()) return {{}, "CSV training requires a named label column."};
     if (regression && (param(*order[end - 3], "units", "64") != "1" || LossTargetsLog1p(loss.parameters)))
         return {{}, "CSV regression requires a single Dense output and untransformed MSE targets."};
+    if (sgd) {
+        const auto momentum = param(optimizer, "momentum", "0.9");
+        const auto nesterov = param(optimizer, "nesterov", "false");
+        double value = 0;
+        const auto result = std::from_chars(momentum.data(), momentum.data() + momentum.size(), value);
+        if (result.ec != std::errc{} || result.ptr != momentum.data() + momentum.size() ||
+            !(value >= 0 && value < 1) || (nesterov != "false" && nesterov != "true") ||
+            (nesterov == "true" && value == 0))
+            return {{}, "SGD requires momentum in [0, 1) and positive momentum for Nesterov."};
+    }
     std::string scale = "none";
     if (normalize) {
         const auto statistics = param(*normalize, "statistics", "same");
@@ -124,12 +135,12 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     }
     if (param(input, "has_header", "true") != "true" || param(input, "delimiter", ",") != "," ||
         param(split, "parts_of", "rows") != "rows" || param(loader, "grad_accum_steps", "1") != "1" ||
-        param(adam, "lr_schedule", "none") != "none" || param(loss, "reduction", "mean") != "mean" ||
+        param(optimizer, "lr_schedule", "none") != "none" || param(loss, "reduction", "mean") != "mean" ||
         param(loss, "class_weight", "none") != "none" || param(loss, "ignore_index", "-100") != "-100" ||
         !zero(loss, "label_smoothing") || LossWeightOf(loss.parameters).value_or(0.0f) != 1.0f ||
-        !zero(adam, "grad_clip_norm") || !zero(adam, "weight_decay"))
-        return {{}, "CSV training requires a comma-separated header, row split, one batch per Adam update "
-                    "and unweighted mean cross entropy or MSE."};
+        !zero(optimizer, "grad_clip_norm") || !zero(optimizer, "weight_decay"))
+        return {{}, "CSV training requires a comma-separated header, row split, one batch per optimizer update, "
+                    "constant learning rate, zero weight decay, no gradient clipping and unweighted mean cross entropy or MSE."};
 
     // These are strings (also for numeric fields). JSON quoting keeps paths
     // and column names data, even with quotes, backslashes or newlines.
@@ -145,8 +156,10 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         {"batch_size", param(loader, "batch_size", "32")}, {"epochs", param(loader, "epochs", "10")},
         {"validation_freq", param(loader, "validation_freq", "1")},
         {"shuffle", param(loader, "shuffle", "true")}, {"drop_last", param(loader, "drop_last", "false")},
-        {"lr", param(adam, "learning_rate", "0.001")}, {"beta1", param(adam, "beta1", "0.9")},
-        {"beta2", param(adam, "beta2", "0.999")}, {"epsilon", param(adam, "epsilon", "1e-8")}
+        {"optimizer", sgd ? "sgd" : "adam"}, {"lr", param(optimizer, "learning_rate", sgd ? "0.01" : "0.001")},
+        {"momentum", param(optimizer, "momentum", "0.9")}, {"nesterov", param(optimizer, "nesterov", "false")},
+        {"beta1", param(optimizer, "beta1", "0.9")}, {"beta2", param(optimizer, "beta2", "0.999")},
+        {"epsilon", param(optimizer, "epsilon", "1e-8")}
     };
     return {"\n# Numeric CSV training settings from the canvas\nCONFIG = " + settings.dump(4, ' ', true) + "\n", {}};
 }
@@ -332,8 +345,60 @@ class FittedModel:
         x = np.asarray(rows, dtype=np.float32)
         if x.ndim != 2 or x.shape[1] != len(self.columns) or not np.isfinite(x).all():
             raise ValueError("Expected finite rows with the training feature width")
-        mean, std = self.stats
-        return _predict(self.network, (x - mean) / std)
+        if self.stats is not None:
+            mean, std = self.stats
+            with np.errstate(over="raise", invalid="raise", divide="raise"):
+                x = (x - mean) / std
+        return _predict(self.network, np.ascontiguousarray(x))
+
+    def save(self, path):
+        """Save for load_inference in this script. Does not include optimizer state."""
+        arrays = _weights(self.network)
+        if any(v.dtype != np.float32 or not np.isfinite(v).all() for v in arrays.values()):
+            raise ValueError("Expected finite float32 model weights")
+        mean, std = self.stats if self.stats is not None else ([], [])
+        # Keep the exact path requested and never overwrite the training CSV.
+        with open(path, "xb") as stream:
+            np.savez(stream, contract=_contract(), columns=self.columns,
+                     mean=np.atleast_1d(mean).astype(np.float32),
+                     std=np.atleast_1d(std).astype(np.float32), **arrays)
+
+
+def _contract():
+    import json
+    return json.dumps(["csv-v1", _FRAMEWORK, CONFIG["task"], CONFIG["label"],
+                       CONFIG["scale"], CONFIG["layers"]])
+
+
+def load_inference(path):
+    """Reload weights, feature order and fitted scaling without reading training data."""
+    with np.load(path, allow_pickle=False) as saved:
+        metadata = {"contract", "columns", "mean", "std"}
+        if not metadata.issubset(saved.files) or saved["contract"].item() != _contract():
+            raise ValueError("Inference file does not match this exported graph")
+        names = saved["columns"]
+        if names.ndim != 1 or names.dtype.kind != "U" or not names.size or len(set(names)) != names.size:
+            raise ValueError("Invalid feature names")
+        width = len(names)
+        mean, std = saved["mean"], saved["std"]
+        count = {"none": 0, "fixed": 1, "one": 1, "column": width}[CONFIG["scale"]]
+        if (any(v.shape != (count,) or v.dtype != np.float32 or not np.isfinite(v).all()
+                for v in (mean, std)) or np.any(std <= 0)):
+            raise ValueError("Invalid normalization statistics")
+        model, _ = make_model(width)
+        # Materialize lazy dense layers before checking parameter shapes.
+        _predict(model, np.zeros((1, width), dtype=np.float32))
+        shapes = _shapes(model)
+        if set(saved.files) != metadata.union(shapes) or len(saved.files) != len(shapes) + len(metadata):
+            raise ValueError("Unexpected or missing inference weights")
+        weights = {}
+        for key, shape in shapes.items():
+            value = saved[key]
+            if value.shape != tuple(shape) or value.dtype != np.float32 or not np.isfinite(value).all():
+                raise ValueError(f"Invalid inference weight {key}")
+            weights[key] = value
+        _restore(model, weights)
+        return FittedModel(model, (mean, std) if count else None, tuple(names.tolist()))
 
 
 def predict(model, x):
@@ -368,8 +433,12 @@ inline constexpr char kPyTorch[] = R"PY(
 
 def make_model(width):
     model = GeneratedModel()
-    optimizer = optim.Adam(model.parameters(), lr=float(CONFIG["lr"]),
-                           betas=(float(CONFIG["beta1"]), float(CONFIG["beta2"])), eps=float(CONFIG["epsilon"]))
+    if CONFIG["optimizer"] == "sgd":
+        optimizer = optim.SGD(model.parameters(), lr=float(CONFIG["lr"]), momentum=float(CONFIG["momentum"]),
+                              nesterov=CONFIG["nesterov"] == "true")
+    else:
+        optimizer = optim.Adam(model.parameters(), lr=float(CONFIG["lr"]),
+                               betas=(float(CONFIG["beta1"]), float(CONFIG["beta2"])), eps=float(CONFIG["epsilon"]))
     return model, optimizer
 
 
@@ -388,11 +457,44 @@ def train_batch(model, optimizer, x, y):
 def _predict(model, x):
     model.eval()
     return model(torch.from_numpy(x)).cpu().numpy()
+
+
+_FRAMEWORK = "pytorch"
+
+
+def _weights(model):
+    return {k: v.detach().cpu().numpy() for k, v in model.state_dict().items()}
+
+
+def _shapes(model):
+    return {k: v.shape for k, v in model.state_dict().items()}
+
+
+def _restore(model, weights):
+    model.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
 )PY";
 
 inline constexpr char kPyCyxWiz[] = R"PY(
 
+def _prepare_device():
+    # A fresh interpreter has no Studio device. ArrayFire allocates weights
+    # during add_linear, before the first forward or training step.
+    import os
+    backend = os.environ.get("AF_BACKEND", "").strip().upper()
+    if not backend:
+        if not cx.initialize():
+            raise RuntimeError("PyCyxWiz could not initialize a compute device")
+        return
+    if backend not in ("CPU", "CUDA", "OPENCL", "ONEAPI"):
+        raise ValueError(f"Unsupported AF_BACKEND {backend!r}")
+    device = cx.Device(getattr(cx.DeviceType, backend), 0)
+    result = device.activate_exact(True)
+    if not (result.success and result.execution_validated and device.is_active()):
+        raise RuntimeError(f"Could not activate {backend} for PyCyxWiz: {result.message}")
+
+
 def make_model(width):
+    _prepare_device()
     model = cx.Sequential()
     for kind, value in CONFIG["layers"]:
         if kind == "dense":
@@ -406,8 +508,12 @@ def make_model(width):
             model.add_tanh()
         elif kind == "dropout":
             model.add_dropout(float(value))
-    optimizer = cx.Adam(float(CONFIG["lr"]), float(CONFIG["beta1"]),
-                        float(CONFIG["beta2"]), float(CONFIG["epsilon"]))
+    if CONFIG["optimizer"] == "sgd":
+        optimizer = cx.SGD(float(CONFIG["lr"]), momentum=float(CONFIG["momentum"]),
+                           nesterov=CONFIG["nesterov"] == "true")
+    else:
+        optimizer = cx.Adam(float(CONFIG["lr"]), float(CONFIG["beta1"]),
+                            float(CONFIG["beta2"]), float(CONFIG["epsilon"]))
     return model, optimizer
 
 
@@ -419,11 +525,30 @@ def train_batch(model, optimizer, x, y):
 
 def _predict(model, x):
     return model.predict(cx.Tensor.from_numpy(x)).to_numpy()
+
+
+_FRAMEWORK = "pycyxwiz"
+
+
+def _weights(model):
+    return {k: v.to_numpy() for k, v in model.get_parameters().items()}
+
+
+def _shapes(model):
+    return {k: v.shape() for k, v in model.get_parameters().items()}
+
+
+def _restore(model, weights):
+    model.set_parameters({k: cx.Tensor.from_numpy(v) for k, v in weights.items()})
 )PY";
 
 inline constexpr char kTensorFlow[] = R"PY(
-    optimizer = tf.keras.optimizers.Adam(learning_rate=float(CONFIG["lr"]), beta_1=float(CONFIG["beta1"]),
-                                         beta_2=float(CONFIG["beta2"]), epsilon=float(CONFIG["epsilon"]))
+    if CONFIG["optimizer"] == "sgd":
+        optimizer = tf.keras.optimizers.SGD(learning_rate=float(CONFIG["lr"]), momentum=float(CONFIG["momentum"]),
+                                            nesterov=CONFIG["nesterov"] == "true")
+    else:
+        optimizer = tf.keras.optimizers.Adam(learning_rate=float(CONFIG["lr"]), beta_1=float(CONFIG["beta1"]),
+                                             beta_2=float(CONFIG["beta2"]), epsilon=float(CONFIG["epsilon"]))
     return network, optimizer
 
 
@@ -439,6 +564,18 @@ def train_batch(model, optimizer, x, y):
 
 def _predict(model, x):
     return model(x, training=False).numpy()
+
+
+def _weights(model):
+    return {f"w{i}": w for i, w in enumerate(model.get_weights())}
+
+
+def _shapes(model):
+    return {f"w{i}": w.shape for i, w in enumerate(model.weights)}
+
+
+def _restore(model, weights):
+    model.set_weights([weights[f"w{i}"] for i in range(len(weights))])
 )PY";
 
 inline constexpr char kRun[] = R"PY(
@@ -458,7 +595,7 @@ def evaluate(model, x, y, rows):
     return total / len(rows)
 
 
-def train_csv(path):
+def train_csv(path, *, save_to=None):
     x, y, parts, columns = load_csv(path, include_names=True)
     stats = fit_normalize(x, parts)
     if stats is not None:
@@ -488,17 +625,21 @@ def train_csv(path):
     score = evaluate(model, x, y, np.flatnonzero(parts == 2))
     if score is not None:
         print(f"test_{metric}={score:.4f}")
-    return FittedModel(model, stats, columns) if stats is not None else model
+    fitted = FittedModel(model, stats, columns)
+    if save_to is not None:
+        fitted.save(save_to)
+    return fitted if stats is not None else model
 
 
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Train the exported CSV model")
     parser.add_argument("csv", nargs="?", default=CONFIG["path"], help="CSV path (overrides the graph source)")
+    parser.add_argument("--save-inference", help="New file for load_inference(path).predict(rows, columns)")
     args = parser.parse_args()
     if not args.csv:
         parser.error("Supply a CSV path")
-    trained_model = train_csv(args.csv)
+    trained_model = train_csv(args.csv, save_to=args.save_inference)
 )PY";
 
 inline std::string Script(const Recipe& recipe, CodeFramework framework) {
@@ -511,6 +652,7 @@ inline std::string Script(const Recipe& recipe, CodeFramework framework) {
             code += "\n\ndef make_model(width):\n    network = ";
             code += framework == CodeFramework::TensorFlow ? "GeneratedModel()" : "keras.models.clone_model(model)";
             code += kTensorFlow;
+            code += framework == CodeFramework::TensorFlow ? "\n_FRAMEWORK = 'tensorflow'\n" : "\n_FRAMEWORK = 'keras'\n";
             break;
     }
     return code + kRun;
