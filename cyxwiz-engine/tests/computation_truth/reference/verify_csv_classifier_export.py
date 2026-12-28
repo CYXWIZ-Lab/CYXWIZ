@@ -35,16 +35,21 @@ result = device.activate_exact(True)
 if not (result.success and result.execution_validated and device.is_active()):
     raise RuntimeError(result.message)
 print("Validated device", device.get_type(), device.get_info().name)
-scripts = {}
-for name in ("torch", "cx", "tf", "keras"):
-    source = dump.split(f"BEGIN {name}\n", 1)[1].split(f"\nEND {name}", 1)[0]
-    program = compile(source, f"<generated {name}>", "exec")
-    if name in ("tf", "keras") and not importlib.util.find_spec("tensorflow"):
-        print(name, "syntax only (TensorFlow unavailable)")
-        continue
-    scope = {"__name__": "generated"}
-    exec(program, scope)
-    scripts[name] = scope
+def compile_models(dump):
+    scripts = {}
+    for name in ("torch", "cx", "tf", "keras"):
+        source = dump.split(f"BEGIN {name}\n", 1)[1].split(f"\nEND {name}", 1)[0]
+        program = compile(source, f"<generated {name}>", "exec")
+        if name in ("tf", "keras") and not importlib.util.find_spec("tensorflow"):
+            print(name, "syntax only (TensorFlow unavailable)")
+            continue
+        scope = {"__name__": "generated"}
+        exec(program, scope)
+        scripts[name] = scope
+    return scripts
+
+
+scripts = compile_models(dump)
 
 
 def native_rows(key):
@@ -138,3 +143,79 @@ for k, value in native.get_parameters().items():
     np.testing.assert_allclose(value.to_numpy(), params[mapping[k]].detach().numpy(), atol=2e-6, rtol=1e-5)
 assert device.is_active()
 print("Cross entropy error", abs(actual_loss - loss), "post-Adam maximum logit error", np.max(np.abs(actual-after)))
+
+
+def exercise_regression(api, path):
+    x, y, parts = api["load_csv"](path)
+    np.testing.assert_array_equal(parts, native_rows("PARTITIONS"))
+    assert y.dtype == np.float32 and y.shape == (31, 1)
+    np.testing.assert_array_equal(y[:, 0], (np.arange(31) % 9 - 4) * 0.25)
+    for epoch in (1, 2):
+        np.testing.assert_array_equal(np.concatenate(list(api["train_batches"](parts, epoch))),
+                                      native_rows(f"EPOCH{epoch}"))
+    raw = np.array([[0, 7], [4, 7], [12, 8]], np.float32)
+    mean, std = api["fit_normalize"](raw, np.array([0, 0, 2]))
+    np.testing.assert_array_equal(((raw - mean) / std).ravel(), native_rows("SCALED"))
+    # One value pools columns. Typed values are independent of all rows.
+    config = api["CONFIG"]
+    config["scale"] = "one"
+    pooled = api["fit_normalize"](raw, np.array([0, 0, 2]))
+    np.testing.assert_allclose(pooled[0], raw[:2].mean())
+    np.testing.assert_allclose(pooled[1], raw[:2].std())
+    config.update(scale="fixed", mean="4", std="3")
+    assert api["fit_normalize"](raw, np.array([0, 0, 2])) == (4, 3)
+    config["scale"] = "column"
+
+    # No validation or test value may affect the fitted transform.
+    changed = x.copy()
+    changed[parts != 0] = 1e8
+    mean, std = api["fit_normalize"](x, parts)
+    np.testing.assert_array_equal(api["fit_normalize"](changed, parts), (mean, std))
+    np.testing.assert_allclose(mean, x[parts == 0].mean(axis=0, dtype=np.float64), atol=1e-6)
+    np.testing.assert_allclose(std, [x[parts == 0, 0].std(dtype=np.float64), 1], atol=1e-6)
+    trained = api["train_csv"](path)
+    result = trained.predict(x, ["feature", "constant"])
+    assert result.shape == y.shape and np.isfinite(result).all()
+    np.testing.assert_allclose(result, api["predict"](trained.network, (x - mean) / std), atol=1e-6)
+    np.testing.assert_allclose(result, api["predict"](trained, x), atol=1e-6)
+    try:
+        trained.predict(x, ["constant", "feature"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Reordered feature columns accepted")
+    return (x - mean) / std, y
+
+
+dump = subprocess.check_output([runtime / exe, "--dump-regression"], text=True, stderr=subprocess.STDOUT)
+regressors = compile_models(dump)
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "regression.csv"
+    path.write_text("feature,class,constant\n" + "".join(f"{i},{(i%9-4)*0.25},7\n" for i in range(31)))
+    for name, api in regressors.items():
+        x, y = exercise_regression(api, path)
+        print(name, "passed MSE, split, normalization, constant column, leakage and raw inference checks")
+
+# An explicit same-weight, no-dropout reference makes a [B] vs [B,1] error visible.
+tc, pc = regressors["torch"], regressors["cx"]
+pt, _ = tc["make_model"](2)
+pt.eval()
+tc["predict"](pt, x)
+pc["CONFIG"]["layers"][2][1] = "0"
+native, adam = pc["make_model"](2)
+params = dict(pt.named_parameters())
+mapping = {k: k.replace("layer3.", "layer1.") for k in native.get_parameters()}
+native.set_parameters({k: cx.Tensor.from_numpy(params[v].detach().numpy()) for k, v in mapping.items()})
+reference = torch.optim.Adam(pt.parameters(), lr=0.01)
+for _ in range(2):
+    reference.zero_grad(set_to_none=True)
+    loss = torch.nn.functional.mse_loss(pt(torch.from_numpy(x)), torch.from_numpy(y))
+    loss.backward()
+    reference.step()
+    actual_loss = pc["train_batch"](native, adam, x, y)
+    np.testing.assert_allclose(actual_loss, loss.item(), atol=2e-6, rtol=1e-5)
+    actual = pc["predict"](native, x)
+    expected = tc["predict"](pt, x)
+    np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-5)
+    print("MSE error", abs(actual_loss - loss.item()), "post-Adam max error", np.max(np.abs(actual - expected)))
+assert device.is_active()

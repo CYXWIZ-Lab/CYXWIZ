@@ -1175,7 +1175,7 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
             }
             csv_ = csv_export::Read(order, links_);
             if (!csv_.error.empty()) {
-                out.code = BlockedCodegenConfiguration("CSV classifier", csv_.error);
+                out.code = BlockedCodegenConfiguration("CSV training", csv_.error);
                 return out;
             }
         }
@@ -1805,75 +1805,7 @@ std::optional<std::string> GraphCodeExporter::FindBranchError(const std::vector<
            "); use the PyTorch export, or train it in Studio";
 }
 
-std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorted_ids) {
-    // Check if this is an RL graph
-    if (IsRLGraph(sorted_ids)) {
-        return GenerateRLCode(sorted_ids);
-    }
-    if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
-        return BlockedCodegenConfiguration("PyTorch", *error);
-    }
-    if (const auto error = FindDenseActivationConfigurationError(sorted_ids)) {
-        return BlockedCodegenConfiguration("PyTorch", *error);
-    }
-    if (!sequence_section_refusal_.empty()) return BlockedCodegenConfiguration("PyTorch", sequence_section_refusal_);
-    if (const auto error = FindExportRefusal(CodeFramework::PyTorch))
-        return BlockedCodegenConfiguration("PyTorch", *error);
-    if (const auto error = FindSpeakerLayerError(sorted_ids)) return BlockedCodegenConfiguration("PyTorch", *error);
-    // The Length Regulator, Monotonic Alignment, the Duration Average and Pitch
-    // read a paired speech set's parts (TOFIX251 251.16 / 251.16a / 251.20b):
-    // nowhere else can they be written.
-    const auto has_type = [&](NodeType type) {
-        return std::any_of(sorted_ids.begin(), sorted_ids.end(), [&](int id) {
-            const MLNode* node = FindNodeById(id);
-            return node && node->type == type;
-        });
-    };
-    if (!named_source_)
-        for (const int id : sorted_ids)
-            if (const MLNode* node = FindNodeById(id);
-                node && (IsSeveralInputLayer(node->type) || node->type == NodeType::Pitch))
-                return BlockedCodegenConfiguration(
-                    "PyTorch",
-                    EffectiveNodeName(*node) + ": code export writes the " + NodeTypeLabel(node->type) + " only in a graph " +
-                        (node->type == NodeType::ApplyMask
-                             ? "whose losses compare its sound with the clean clips; compile the graph to see what is missing"
-                             : "on a Data Loader's named pins (a paired speech set); train it in Studio"));
-
-    std::string code;
-
-    // Header
-    code += "# Auto-generated PyTorch model from CyxWiz Node Editor\n";
-    code += "# Generated at: " + StampText() + "\n\n";
-    code += "import torch\n";
-    code += "import torch.nn as nn\n";
-    code += "import torch.nn.functional as F\n";
-    code += "import torch.optim as optim\n";
-    code += "import math\n";
-    code += "import numpy as np\n\n";
-
-    // A padded target (TOFIX251 251.14), or one the model makes (251.16a):
-    // the loss over each row's real steps, as the Engine trains it.
-    const std::vector<const MLNode*> all_losses = ExportLosses();
-    const bool made_masked = std::any_of(all_losses.begin(), all_losses.end(), [this](const MLNode* loss) {
-        return MadeTargetOf(*loss) && LossReadsTargetLengths(loss->type);
-    });
-    // A loss on a sound reads the lengths itself.
-    const bool per_element = std::any_of(all_losses.begin(), all_losses.end(), [](const MLNode* loss) {
-        return LossReadsTargetLengths(loss->type) && !IsSoundLossType(loss->type);
-    });
-    if ((!padded_targets_.empty() && per_element) || made_masked) {
-        code += "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n";
-        code += "    \"\"\"criterion with reduction='none'; only each row's first lengths[b] steps count.\"\"\"\n";
-        code += "    steps = torch.arange(target.shape[1], device=target.device)\n";
-        code += "    mask = (steps[None, :] < lengths.to(target.device)[:, None]).to(output.dtype)\n";
-        code += "    mask = mask.view(mask.shape + (1,) * (output.dim() - 2))\n";
-        code += "    per_element = criterion(output, target.view_as(output).to(output.dtype)) * mask\n";
-        code += "    if reduction == 'sum':\n";
-        code += "        return per_element.sum()\n";
-        code += "    return per_element.sum() / (mask.sum() * output[0, 0].numel())\n\n";
-    }
-
+static void AppendTransformerHelpers(std::string& code) {
     code += "class PositionalEncoding(nn.Module):\n";
     code += "    def __init__(self, d_model, max_len=5000):\n";
     code += "        super().__init__()\n";
@@ -2026,6 +1958,79 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "\n";
     code += "    def forward(self, x):\n";
     code += "        return x + self.weight[:x.size(1)]\n\n";
+}
+
+std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorted_ids) {
+    // Check if this is an RL graph
+    if (IsRLGraph(sorted_ids)) {
+        return GenerateRLCode(sorted_ids);
+    }
+    if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
+        return BlockedCodegenConfiguration("PyTorch", *error);
+    }
+    if (const auto error = FindDenseActivationConfigurationError(sorted_ids)) {
+        return BlockedCodegenConfiguration("PyTorch", *error);
+    }
+    if (!sequence_section_refusal_.empty()) return BlockedCodegenConfiguration("PyTorch", sequence_section_refusal_);
+    if (const auto error = FindExportRefusal(CodeFramework::PyTorch))
+        return BlockedCodegenConfiguration("PyTorch", *error);
+    if (const auto error = FindSpeakerLayerError(sorted_ids)) return BlockedCodegenConfiguration("PyTorch", *error);
+    // The Length Regulator, Monotonic Alignment, the Duration Average and Pitch
+    // read a paired speech set's parts (TOFIX251 251.16 / 251.16a / 251.20b):
+    // nowhere else can they be written.
+    const auto has_type = [&](NodeType type) {
+        return std::any_of(sorted_ids.begin(), sorted_ids.end(), [&](int id) {
+            const MLNode* node = FindNodeById(id);
+            return node && node->type == type;
+        });
+    };
+    if (!named_source_)
+        for (const int id : sorted_ids)
+            if (const MLNode* node = FindNodeById(id);
+                node && (IsSeveralInputLayer(node->type) || node->type == NodeType::Pitch))
+                return BlockedCodegenConfiguration(
+                    "PyTorch",
+                    EffectiveNodeName(*node) + ": code export writes the " + NodeTypeLabel(node->type) + " only in a graph " +
+                        (node->type == NodeType::ApplyMask
+                             ? "whose losses compare its sound with the clean clips; compile the graph to see what is missing"
+                             : "on a Data Loader's named pins (a paired speech set); train it in Studio"));
+
+    std::string code;
+
+    // Header
+    code += "# Auto-generated PyTorch model from CyxWiz Node Editor\n";
+    code += "# Generated at: " + StampText() + "\n\n";
+    code += "import torch\n";
+    code += "import torch.nn as nn\n";
+    code += "import torch.nn.functional as F\n";
+    code += "import torch.optim as optim\n";
+    code += csv_.settings.empty() ? "import math\n" : "import csv\n";
+    code += "import numpy as np\n\n";
+
+    // A padded target (TOFIX251 251.14), or one the model makes (251.16a):
+    // the loss over each row's real steps, as the Engine trains it.
+    const std::vector<const MLNode*> all_losses = ExportLosses();
+    const bool made_masked = std::any_of(all_losses.begin(), all_losses.end(), [this](const MLNode* loss) {
+        return MadeTargetOf(*loss) && LossReadsTargetLengths(loss->type);
+    });
+    // A loss on a sound reads the lengths itself.
+    const bool per_element = std::any_of(all_losses.begin(), all_losses.end(), [](const MLNode* loss) {
+        return LossReadsTargetLengths(loss->type) && !IsSoundLossType(loss->type);
+    });
+    if ((!padded_targets_.empty() && per_element) || made_masked) {
+        code += "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n";
+        code += "    \"\"\"criterion with reduction='none'; only each row's first lengths[b] steps count.\"\"\"\n";
+        code += "    steps = torch.arange(target.shape[1], device=target.device)\n";
+        code += "    mask = (steps[None, :] < lengths.to(target.device)[:, None]).to(output.dtype)\n";
+        code += "    mask = mask.view(mask.shape + (1,) * (output.dim() - 2))\n";
+        code += "    per_element = criterion(output, target.view_as(output).to(output.dtype)) * mask\n";
+        code += "    if reduction == 'sum':\n";
+        code += "        return per_element.sum()\n";
+        code += "    return per_element.sum() / (mask.sum() * output[0, 0].numel())\n\n";
+    }
+
+    // The numeric CSV recipe admits only dense layers, activations and dropout.
+    if (csv_.settings.empty()) AppendTransformerHelpers(code);
     // Only where a Cyx Transformer Decoder repeats its block (TOFIX124), so
     // other exports keep their text. One block, applied `repeat` times;
     // verify_transformer_block_options.py executes these lines as its
@@ -3617,7 +3622,8 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     code += "# Auto-generated TensorFlow model from CyxWiz Node Editor\n";
     code += "# Generated at: " + StampText() + "\n\n";
     code += "import tensorflow as tf\n";
-    code += "from tensorflow.keras import layers, models, optimizers\n\n";
+    code += csv_.settings.empty() ? "from tensorflow.keras import layers, models, optimizers\n\n"
+                                  : "from tensorflow.keras import layers\nimport csv\nimport numpy as np\n\n";
 
     // Model class using tf.keras
     code += "class GeneratedModel(tf.keras.Model):\n";
@@ -3786,6 +3792,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     code += "import tensorflow as tf\n";
     code += "from tensorflow import keras\n";
     code += "from tensorflow.keras import layers\n\n";
+    if (!csv_.settings.empty()) code += "import csv\nimport numpy as np\n\n";
 
     // Sequential model approach
     code += "# Build model using Sequential API\n";
@@ -3897,6 +3904,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "# Auto-generated PyCyxWiz model from CyxWiz Node Editor\n";
     code += "# Generated at: " + StampText() + "\n\n";
     code += "import pycyxwiz as cx\n";
+    if (!csv_.settings.empty()) code += "import csv\n";
     code += "import numpy as np\n\n";
 
     if (!csv_.settings.empty()) return code + csv_export::Script(csv_, CodeFramework::PyCyxWiz);
