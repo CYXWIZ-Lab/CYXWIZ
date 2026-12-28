@@ -1218,8 +1218,8 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // MSE Loss (concrete implementation)
     py::class_<cyxwiz::MSELoss, cyxwiz::Loss>(m, "MSELoss")
-        .def(py::init<>(),
-             "Create MSE Loss: mean((predictions - targets)^2)")
+        .def(py::init<cyxwiz::Reduction>(), py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Squared error with mean, sum or no reduction")
         .def("forward", &cyxwiz::MSELoss::Forward,
              py::arg("predictions"),
              py::arg("targets"),
@@ -1227,7 +1227,23 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("backward", &cyxwiz::MSELoss::Backward,
              py::arg("predictions"),
              py::arg("targets"),
-             "Backward: dL/dy = 2*(predictions - targets)/N");
+             "Gradient of squared error with the selected reduction");
+
+    // Use Loss's virtual forward and backward methods for the remaining
+    // regression losses, including the backend's validation of beta and delta.
+    py::class_<cyxwiz::L1Loss, cyxwiz::Loss>(m, "L1Loss")
+        .def(py::init<cyxwiz::Reduction>(), py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Absolute error with mean, sum or no reduction");
+    py::class_<cyxwiz::SmoothL1Loss, cyxwiz::Loss>(m, "SmoothL1Loss")
+        .def(py::init<float, cyxwiz::Reduction>(), py::arg("beta") = 1.0f,
+             py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Smooth L1 error with nonnegative transition width beta. Zero gives L1.")
+        .def_property_readonly("beta", &cyxwiz::SmoothL1Loss::GetDelta);
+    py::class_<cyxwiz::HuberLoss, cyxwiz::Loss>(m, "HuberLoss")
+        .def(py::init<float, cyxwiz::Reduction>(), py::arg("delta") = 1.0f,
+             py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Huber error with positive transition width delta")
+        .def_property_readonly("delta", &cyxwiz::HuberLoss::GetDelta);
 
     // CrossEntropy Loss (concrete implementation)
     py::class_<cyxwiz::CrossEntropyLoss, cyxwiz::Loss>(m, "CrossEntropyLoss")

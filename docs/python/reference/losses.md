@@ -70,6 +70,15 @@ Derives from `Loss`.
 | `forward(self: FocalLoss, predictions: Tensor, targets: Tensor) -> Tensor` | Forward: compute focal loss (predictions are logits) |
 | `gamma` (property) | Focusing parameter - higher = more focus on hard examples (default: 2.0) |
 
+### `HuberLoss`
+
+Derives from `Loss`.
+
+| Member | What it does |
+|---|---|
+| `HuberLoss(self: HuberLoss, delta: float = 1.0, reduction: Reduction = Reduction.Mean) -> None` | Huber error with positive transition width delta |
+| `delta` (property) |  |
+
 ### `JaccardLoss`
 
 Derives from `Loss`.
@@ -80,6 +89,14 @@ Derives from `Loss`.
 | `backward(self: JaccardLoss, predictions: Tensor, targets: Tensor) -> Tensor` | Backward: gradient w.r.t predictions |
 | `forward(self: JaccardLoss, predictions: Tensor, targets: Tensor) -> Tensor` | Forward: compute Jaccard loss |
 | `smooth` (property) | Smoothing constant |
+
+### `L1Loss`
+
+Derives from `Loss`.
+
+| Member | What it does |
+|---|---|
+| `L1Loss(self: L1Loss, reduction: Reduction = Reduction.Mean) -> None` | Absolute error with mean, sum or no reduction |
 
 ### `Loss`
 
@@ -98,9 +115,18 @@ Derives from `Loss`.
 
 | Member | What it does |
 |---|---|
-| `MSELoss(self: MSELoss) -> None` | Create MSE Loss: mean((predictions - targets)^2) |
-| `backward(self: MSELoss, predictions: Tensor, targets: Tensor) -> Tensor` | Backward: dL/dy = 2*(predictions - targets)/N |
+| `MSELoss(self: MSELoss, reduction: Reduction = Reduction.Mean) -> None` | Squared error with mean, sum or no reduction |
+| `backward(self: MSELoss, predictions: Tensor, targets: Tensor) -> Tensor` | Gradient of squared error with the selected reduction |
 | `forward(self: MSELoss, predictions: Tensor, targets: Tensor) -> Tensor` | Forward: compute MSE loss |
+
+### `SmoothL1Loss`
+
+Derives from `Loss`.
+
+| Member | What it does |
+|---|---|
+| `SmoothL1Loss(self: SmoothL1Loss, beta: float = 1.0, reduction: Reduction = Reduction.Mean) -> None` | Smooth L1 error with nonnegative transition width beta. Zero gives L1. |
+| `beta` (property) |  |
 
 ### `SoftDiceLoss`
 
