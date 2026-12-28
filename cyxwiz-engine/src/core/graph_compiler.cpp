@@ -3,6 +3,7 @@
 #include "noise_removal.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
+#include "time_series_window_dimensions.h"
 #include "fitted_state_link.h"
 #include <tuple>
 #include "normalize_from_training.h"
@@ -52,6 +53,7 @@
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
 #include "recurrent_configuration_policy.h"
+#include "sequence_layer_dimensions.h"
 #include "cyxwiz/recurrent_cuda_placement.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
@@ -2646,6 +2648,11 @@ void CheckSequencePaths(TrainingConfiguration& config) {
     const auto refuse = [&config](const CompiledLayer& layer, const std::string& message) {
         AddIssue(config, IssueLevel::Error, message, layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
     };
+    if (paths.invalid_window) {
+        const auto& layer = config.layers[*paths.invalid_window];
+        refuse(layer, "'" + layer.name + "' exceeds the sequence length rule range. Reduce the strides or padding");
+        return;
+    }
     if (RunHasSequenceLengths(config))
         for (const SequenceMergeDifference& difference : paths.differences) {
             if (StepsHaveOneLength(config, difference.first)) continue;
@@ -6746,50 +6753,23 @@ TrainingConfiguration GraphCompiler::CompileRun(
         if (node.type == gui::NodeType::TimeSeriesWindow &&
             ContainsWhenFiltered(training_path_ids, node.id)) {
             config.is_time_series = true;
-            int input_width = 12;
-            auto iw_it = node.parameters.find("input_width");
-            if (iw_it != node.parameters.end() && !iw_it->second.empty()) {
-                try { input_width = std::stoi(iw_it->second); }
-                catch (...) { /* fall back to default */ }
+            const auto fc = node.parameters.find("feature_cols");
+            const size_t extra = fc == node.parameters.end() ? 0 : ParseColumnList(fc->second).size();
+            TimeSeriesWindowDimensions dims;
+            std::string error;
+            if (!ResolveTimeSeriesWindowDimensions(node.parameters, extra, dims, error)) {
+                AddIssue(config, IssueLevel::Error, error, node.id, node.name, errors::Compiler::InvalidParameter);
+                break;
             }
-            int label_width = 1;
-            auto lw_it = node.parameters.find("label_width");
-            if (lw_it != node.parameters.end() && !lw_it->second.empty()) {
-                try { label_width = std::stoi(lw_it->second); }
-                catch (...) { /* runtime parameter validation reports it */ }
-            }
-            if (label_width > 0) {
-                config.time_series_target_width =
-                    static_cast<size_t>(label_width);
-            }
-            // Multivariate: input_size = input_width * (1 + num_feature_cols).
-            // feature_cols is a column list; count its names.
-            // Single-variate (empty feature_cols) keeps input_size = input_width.
-            int num_features = 1;
-            auto fc_it = node.parameters.find("feature_cols");
-            if (fc_it != node.parameters.end() && !fc_it->second.empty()) {
-                num_features = 1 + static_cast<int>(ParseColumnList(fc_it->second).size());
-            }
-            const int total_input = input_width * num_features;
-            if (total_input > 0) {
-                config.input_size = static_cast<size_t>(total_input);
-                config.input_shape = {static_cast<size_t>(total_input)};
-                // Each row is one block of input_width values per feature
-                // (time_series_window_operator.h): torch [N, C, L].
-                config.sequence_input_shape = {static_cast<size_t>(input_width),
-                                               static_cast<size_t>(num_features)};
-            } else {
-                // The tabular width check is skipped for a windowed series, so
-                // a width that gives no features is reported here.
-                AddIssue(config, IssueLevel::Error,
-                         "Time Series Window '" + node.name + "' gives the model no inputs (input width " +
-                             std::to_string(input_width) + "); set an input width of at least 1",
-                         node.id, node.name, errors::Compiler::InvalidParameter);
-            }
+            config.time_series_target_width = static_cast<size_t>(dims.labels);
+            config.input_size = dims.features;
+            config.input_shape = {dims.features};
+            // TimeSeriesWindow emits one block per feature, torch [N, C, L].
+            config.sequence_input_shape = {static_cast<size_t>(dims.steps), 1 + extra};
             CYXWIZ_BUILDER_INFO("GraphCompiler: TimeSeriesWindow found - regression mode, "
                          "input_size={} (input_width={} x num_features={}), "
                          "target_width={}",
-                         config.input_size, input_width, num_features,
+                         config.input_size, dims.steps, 1 + extra,
                          config.time_series_target_width);
             break;
         }
@@ -7405,7 +7385,10 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          node->id, node->name, errors::Compiler::TensorShapeMismatch);
             }
 
-            if (const auto reason =
+            if (const auto dimensions = InvalidRecurrentDimensions(node->type, layer.parameters)) {
+                AddIssue(config, IssueLevel::Error, *dimensions, node->id, node->name,
+                         errors::Compiler::InvalidParameter);
+            } else if (const auto reason =
                     ResolvePipelineUnsupportedSequentialModelConfigurationReason(
                         node->type, layer.parameters)) {
                 AddIssue(config, IssueLevel::Error, *reason, node->id,
@@ -10483,17 +10466,12 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
             // Input shape is the sequence length (from text dataset
             // max_length). Output adds the embedding_dim channel so a
             // downstream Flatten produces seq_len * embedding_dim.
-            int embed_dim = 64;
-            auto it = layer.parameters.find("embedding_dim");
-            if (it != layer.parameters.end()) {
-                try { embed_dim = std::stoi(it->second); } catch (...) {}
-            }
-            if (!input_shape.empty()) {
-                output_shape = {input_shape[0],
-                                static_cast<size_t>(embed_dim)};
-            } else {
-                output_shape = {static_cast<size_t>(embed_dim)};
-            }
+            // Older graphs can omit the width. Match the editor and the built table.
+            const auto width = ParseSizeParam(layer.parameters, "embedding_dim", kDefaultEmbeddingWidth);
+            if (input_shape.empty())
+                output_shape = {width};
+            else
+                output_shape = {input_shape.front(), width};
             break;
         }
 
@@ -10501,7 +10479,7 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
         case gui::NodeType::GRU:
         case gui::NodeType::RNN: {
             const size_t hidden_size =
-                ParseSizeParam(layer.parameters, "hidden_size", 128);
+                ParseSizeParam(layer.parameters, "hidden_size", kDefaultRecurrentWidth);
             const bool bidirectional =
                 ParseBoolParam(layer.parameters, "bidirectional", false);
             const bool return_sequences =

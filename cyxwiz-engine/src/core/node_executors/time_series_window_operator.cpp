@@ -1,6 +1,7 @@
 #include "time_series_window_operator.h"
 #include "../materialization_memory_guard.h"
 #include "../column_list.h"
+#include "../time_series_window_dimensions.h"
 #include "../profiler_trace.h"
 #include "ts_column_utils.h"
 
@@ -80,41 +81,11 @@ bool TimeSeriesWindowOperator::Configure(
     auto sc_it = params.find("segment_col");
     segment_col_ = (sc_it != params.end()) ? sc_it->second : "";
 
-    auto read_int = [&](const char* key, int default_value, int& out) -> bool {
-        auto p = params.find(key);
-        if (p == params.end() || p->second.empty()) {
-            out = default_value;
-            return true;
-        }
-        try {
-            out = std::stoi(p->second);
-        } catch (...) {
-            error = std::string("TimeSeriesWindow: '") + key +
-                    "' is not a valid integer: " + p->second;
-            return false;
-        }
-        return true;
-    };
-
-    if (!read_int("input_width", 12, input_width_)) return false;
-    if (!read_int("label_width", 1,  label_width_)) return false;
-    if (!read_int("shift",       1,  shift_))       return false;
-
-    if (input_width_ < 1) {
-        error = "TimeSeriesWindow: input_width must be >= 1 (got " +
-                std::to_string(input_width_) + ")";
-        return false;
-    }
-    if (label_width_ < 1) {
-        error = "TimeSeriesWindow: label_width must be >= 1 (got " +
-                std::to_string(label_width_) + ")";
-        return false;
-    }
-    if (shift_ < 1) {
-        error = "TimeSeriesWindow: shift must be >= 1 (got " +
-                std::to_string(shift_) + ")";
-        return false;
-    }
+    TimeSeriesWindowDimensions dims;
+    if (!ResolveTimeSeriesWindowDimensions(params, feature_cols_.size(), dims, error)) return false;
+    input_width_ = dims.steps;
+    label_width_ = dims.labels;
+    shift_ = dims.shift;
 
     return true;
 }
