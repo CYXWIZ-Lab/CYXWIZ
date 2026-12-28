@@ -112,6 +112,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/tokenizer.h`](cyxwiz/tokenizer.md) | Declares `TokenizedText`, `Vocabulary`, `Tokenizer`, `TokenizerType`, `ByteBPEPiecePolicy`, `BPEInitialUnit`, `IsSentencePieceTokenizerType`, `IsSentencePieceTokenizerAvailable` and more. |
 | [`cyxwiz/utilities.h`](cyxwiz/utilities.md) | Declares `CalculatorResult`, `UnitDefinition`, `UnitConversionResult`, `RandomNumberResult`, `HashResult`, `JSONResult`, `JSONLookup`, `RegexMatch` and more. |
 | [`cyxwiz/version.h`](cyxwiz/version.md) | Declares `CYXWIZ_VERSION_MAJOR`, `CYXWIZ_VERSION_MINOR`, `CYXWIZ_VERSION_PATCH`. |
+| [`cyxwiz/window_geometry.h`](cyxwiz/window_geometry.md) | Geometry shared by graph shape inference and the ArrayFire implementations. No device objects or allocations are needed to validate a saved graph. |
 | [`cyxwiz/word_embeddings.h`](cyxwiz/word_embeddings.md) | Word vectors: pretrained files read as gensim reads them (KeyedVectors.load_word2vec_format), and a table lined up with a token vocabulary for the Embedding layer. Files are read on the host; the matrix work runs on the selected ArrayFire device. |
 | [`cyxwiz/activations/relu.h`](cyxwiz/activations/relu.md) | Declares `ReLU`. |
 | [`cyxwiz/activations/sigmoid.h`](cyxwiz/activations/sigmoid.md) | Declares `Sigmoid`. |
