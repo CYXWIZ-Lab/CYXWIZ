@@ -3,6 +3,7 @@
 // refusals (empty graph, cycle, a layer the export cannot write).
 #include "../src/core/code_export_checked.h"
 #include "../src/core/split_partitioning.h"
+#include "../src/core/normalize_divisor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/sequence_length_readers.h"
@@ -200,7 +201,7 @@ void CheckOtherFrameworks() {
 }
 
 // A small tabular classifier with the canvas's separate target link.
-Graph CsvClassifier() {
+Graph CsvClassifier(bool regression = false) {
     using gui::NodeType;
     Graph g;
     const int data = g.Add(NodeType::DataInput, "Features", {{"source_type", "file"}, {"file_category", "tabular"},
@@ -210,15 +211,17 @@ Graph CsvClassifier() {
                             {"test_ratio", "0.2"}, {"seed", "37"}, {"stratified", "true"}});
     const int loader = g.Add(NodeType::DataLoader, "Loader", {{"batch_size", "3"}, {"epochs", "2"},
                              {"shuffle", "true"}, {"seed", "11"}});
+    const int norm = regression ? g.Add(NodeType::Normalize, "Normalize", {{"statistics", "training"}, {"per", "column"}}) : 0;
     const int dense = g.Add(NodeType::Dense, "Hidden", {{"units", "4"}});
-    const int relu = g.Add(NodeType::ReLU, "ReLU");
+    const int relu = g.Add(regression ? NodeType::Tanh : NodeType::ReLU, "Activation");
     const int drop = g.Add(NodeType::Dropout, "Dropout", {{"rate", "0.25"}});
-    const int head = g.Add(NodeType::Dense, "Head", {{"units", "2"}});
-    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int head = g.Add(NodeType::Dense, "Head", {{"units", regression ? "1" : "2"}});
+    const int loss = g.Add(regression ? NodeType::MSELoss : NodeType::CrossEntropyLoss, "Loss");
     const int opt = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
     g.Connect(data, split);
     g.Connect(split, loader);
-    g.Connect(loader, dense);
+    if (regression) g.Connect(loader, norm);
+    g.Connect(regression ? norm : loader, dense);
     g.Connect(dense, relu);
     g.Connect(relu, drop);
     g.Connect(drop, head);
@@ -228,9 +231,9 @@ Graph CsvClassifier() {
     return g;
 }
 
-void CheckCsvClassifier(bool dump) {
+void CheckCsvClassifier(bool dump, bool regression = false) {
     using cyxwiz::CodeFramework;
-    auto g = CsvClassifier();
+    auto g = CsvClassifier(regression);
     cyxwiz::CodeExportOptions opts;
     opts.timestamp = false;
     // This fixture has no terminal activation. Prevent diagnostic output
@@ -245,10 +248,35 @@ void CheckCsvClassifier(bool dump) {
         Check(Contains(source, "def train_csv(path):") && Contains(source, "def predict(model, x):") &&
                   !Contains(source, "in_features=AUTO") && !Contains(source, "None, 784") &&
                   !Contains(source, "TODO: Add your training data"),
-              name + " emits a runnable CSV classifier");
+              name + " emits runnable CSV training");
+        Check(Contains(source, "import csv\n") && !Contains(source, "import math\n") &&
+                  Contains(source, "import numpy as np\n") &&
+                  source.find("import numpy as np") == source.rfind("import numpy as np"),
+              name + " imports each CSV dependency once");
+        if (framework == CodeFramework::PyTorch)
+            Check(!Contains(source, "class PositionalEncoding") && !Contains(source, "class ConfigurableAttention"),
+                  "Dense CSV exports do not emit transformer helpers");
+        if (regression) {
+            Check(Contains(source, "\"scale\": \"column\"") && Contains(source, "\"task\": \"regression\"") &&
+                      Contains(source, "fit_normalize(x, parts)") && Contains(source, "FittedModel(model, stats, columns)"),
+                  name + " scales raw regression inputs with saved training statistics");
+        }
         if (dump) std::cout << "BEGIN " << name << '\n' << source << "\nEND " << name << '\n' << std::flush;
     }
     if (!dump) {
+        if (regression) {
+            auto& params = g.nodes[3].parameters;
+            std::string reason;
+            params["statistics"] = "same";
+            params["std"] = "0";
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty() &&
+                      Contains(reason, "Normalize"), "invalid typed standard deviation blocks export");
+            params["statistics"] = "training";
+            params["per"] = "channel";
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyCyxWiz, reason, opts).empty() &&
+                      Contains(reason, "Normalize"), "image statistics on a numeric table block export");
+            return;
+        }
         g.nodes[2].parameters["grad_accum_steps"] = "3";
         std::string error;
         Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty() &&
@@ -257,7 +285,21 @@ void CheckCsvClassifier(bool dump) {
     }
     // Feed the live comparison actual Engine partitions and Arrow batch order.
     std::vector<uint32_t> classes;
-    for (uint32_t i = 0; i < 13; ++i) classes.push_back(i % 2);
+    if (regression) {
+        std::vector<double> y;
+        for (int i = 0; i < 31; ++i) y.push_back((i % 9 - 4) * 0.25);
+        const auto bins = cyxwiz::QuantileBins::FromSample(y, y.size());
+        for (const auto value : y) classes.push_back(bins.BinOf(value));
+        cyxwiz::TableNormalize normalize;
+        normalize.Set(0, 1, true, {2, 7}, {2, 1}, 2);
+        float rows[]{0, 7, 4, 7, 12, 8};
+        normalize.Apply(rows, 6, 2);
+        std::cout << "SCALED";
+        for (const auto value : rows) std::cout << ' ' << value;
+        std::cout << '\n';
+    } else {
+        for (uint32_t i = 0; i < 13; ++i) classes.push_back(i % 2);
+    }
     const auto parts = cyxwiz::AssignSplitPartitions(classes.size(), classes, 0.6f, 0.2f, 0.2f, true, 37);
     std::cout << "PARTITIONS";
     for (auto p : parts) std::cout << ' ' << static_cast<int>(p);
@@ -2554,8 +2596,8 @@ void CheckSpeakerExport() {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string(argv[1]) == "--dump-csv") {
-        CheckCsvClassifier(true);
+    if (argc == 2 && (std::string(argv[1]) == "--dump-csv" || std::string(argv[1]) == "--dump-regression")) {
+        CheckCsvClassifier(true, std::string(argv[1]) == "--dump-regression");
         return g_failures == 0 ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--dump-softmax") {
@@ -2565,6 +2607,7 @@ int main(int argc, char** argv) {
     std::cout << "test_code_export\n";
     try {
         CheckCsvClassifier(false);
+        CheckCsvClassifier(false, true);
         CheckSequenceSoftmax(false);
         CheckPReLUProperties();
         CheckPyTorch();
