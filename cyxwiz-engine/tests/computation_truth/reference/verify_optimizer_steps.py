@@ -230,3 +230,45 @@ for name in ("Adadelta", "LAMB", "Lion", "Adamax", "RAdam", "Adafactor", "Muon",
     path = cx.optimize.follow("x^2 + y^2", [1.0, -2.0], name, lr=0.01, steps=2)
     assert len(path["values"]) == 3 and path["values"][-1] < path["values"][0], name
 print("PASS optimizer paths on a two-variable formula")
+
+
+# These inputs and their mathematical first updates fit Float32. A naive
+# intermediate (squared norm, lr*m, or lr/(1-beta1)) does not.
+def check_large_inputs():
+    def first_step(kind, rate, start, grad, expected, **options):
+        p = cx.Tensor.from_numpy(np.array(start, np.float32))
+        g = cx.Tensor.from_numpy(np.array(grad, np.float32))
+        if kind == "LAMB":
+            optimizer = cx.LAMB(rate, 0.9, 0.999, 1e-6, 0.0)
+        else:
+            optimizer = cx.DenseOptimizer(getattr(cx.OptimizerType, kind), rate, options)
+        optimizer.step({"w": p}, {"w": g})
+        actual = p.to_numpy()
+        print(kind, "large input step", actual.tolist(), flush=True)
+        np.testing.assert_allclose(actual, expected, rtol=3e-6, atol=1e-7, err_msg=kind)
+
+    first_step("Adamax", 2, [0], [2e38], [-2], beta1=0.5)
+    first_step("Adamax", 1e34, [0], [0], [0], beta1=0.999999)
+    first_step("LARS", 1, [1], [2e19], [0.9], trust_coefficient=0.1)
+    first_step("LARS", 1, [2e19], [1], [1.8e19], trust_coefficient=0.1)
+    first_step("LAMB", 0.1, [2e19], [1], [1.8e19])
+    first_step("Adafactor", 0.1, [2e19], [1], [1.8e19])
+    # One Newton-Schulz iteration on a unit row has a closed form.
+    first_step("Muon", 1, [[0, 0]], [[1e22, 0]], [[-(3.4445 - 4.775 + 2.0315), 0]], ns_steps=1)
+
+    with np.testing.assert_raises(ValueError):
+        cx.DenseOptimizer(cx.OptimizerType.ASGD, 1e20, {"lambd": 1e20})
+    opt = cx.DenseOptimizer(cx.OptimizerType.ASGD, 1e-21, {"lambd": 1e20})
+    p = cx.Tensor.ones([1])
+    opt.set_learning_rate(1e20)
+    with np.testing.assert_raises(ValueError):
+        opt.step({"w": p}, {"w": cx.Tensor.zeros([1])})
+    np.testing.assert_array_equal(p.to_numpy(), [1.0])
+    opt.set_learning_rate(1e-21)
+    opt.step({"w": p}, {"w": cx.Tensor.zeros([1])})
+    np.testing.assert_allclose(p.to_numpy(), [0.9], atol=1e-6)
+    assert device.is_active()
+    print("PASS large finite updates and recovery after ASGD overflow")
+
+
+check_large_inputs()

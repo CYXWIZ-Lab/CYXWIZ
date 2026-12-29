@@ -2,6 +2,7 @@
 #include "cyxwiz/tensor.h"
 #include "../arrayfire_backend_utils.h"
 #include "../arrayfire_eval.h"
+#include "optimizer_norm.h"
 #include "optimizer_utils.h"
 
 #include <cmath>
@@ -129,15 +130,15 @@ void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
             if (wd > 0) update = update + wd * param_gpu;
             update.eval();
 
-            // One norm over every axis. Scalar af::norm would synchronize
-            // twice per tensor and does not support higher-rank filters.
-            const auto norm = [](const af::array& x) {
-                return af::sqrt(af::sum(af::flat(x * x), 0));
-            };
-            const auto weight = norm(param_gpu), change = norm(update);
-            const auto safe_change = af::select(change > 0, change, 1.0);
-            const auto trust = af::select((weight > 0) && (change > 0), weight / safe_change, 1.0);
-            param_gpu = param_gpu - af::tile(lr * trust, param_gpu.dims()) * update;
+            const auto weight = optimizer_detail::DeviceL2(param_gpu);
+            const auto change = optimizer_detail::DeviceL2(update);
+            // Normalize before multiplying by the weight norm. Their ratio
+            // can overflow even when the scaled direction is finite.
+            const auto use_trust = (weight > 0) && (change > 0);
+            const auto divisor = af::select(use_trust, change, 1.0);
+            const auto magnitude = af::select(use_trust, weight, 1.0);
+            const auto direction = update / af::tile(divisor, update.dims());
+            param_gpu = param_gpu - lr * (af::tile(magnitude, update.dims()) * direction);
             param_gpu.eval();
 
             param.SetFromSemanticArray(param_gpu, param.Shape());

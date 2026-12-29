@@ -1,5 +1,6 @@
 #include "cyxwiz/optimizers/dense.h"
 #include "../arrayfire_eval.h"
+#include "optimizer_norm.h"
 #include "optimizer_utils.h"
 #include <arrayfire.h>
 #include <algorithm>
@@ -16,6 +17,39 @@ constexpr Field beta1{"beta1", "Beta 1", "0.9", "First moment decay in [0, 1)"};
 constexpr Field beta2{"beta2", "Beta 2", "0.999", "Second moment decay in [0, 1)"};
 constexpr Field epsilon{"epsilon", "Epsilon", "1e-8", "Positive denominator stability constant"};
 constexpr Field decay{"weight_decay", "Weight decay", "0", "Nonnegative weight decay coefficient"};
+
+// The kernels consume rounded Float32 values. Validate their products in
+// double before constructing a graph or accepting a scheduler/checkpoint rate.
+double Rounded(double x) { return static_cast<float>(x); }
+
+const char* RateError(Type type, const DenseOptions& options, double rate) {
+    const double lr = Rounded(rate);
+    if (type == Type::Rprop) {
+        const double initial = options.at("initial_rate");
+        return optimizer_detail::ValidNonNegative(rate / initial) &&
+               optimizer_detail::ValidNonNegative(lr / Rounded(initial))
+            ? nullptr : "Rprop rate ratio is outside Float32";
+    }
+    const double wd = options.at("weight_decay");
+    if (!optimizer_detail::ValidNonNegative(rate * wd) || !optimizer_detail::ValidNonNegative(lr * Rounded(wd)))
+        return "learning_rate times weight_decay is outside Float32";
+    if (type == Type::ASGD) {
+        const double lambda = options.at("lambd");
+        if (!optimizer_detail::ValidNonNegative(rate * lambda) ||
+            !optimizer_detail::ValidNonNegative(lr * Rounded(lambda)) ||
+            !optimizer_detail::ValidNonNegative(rate * (lambda + wd)) ||
+            !optimizer_detail::ValidNonNegative(lr * (Rounded(lambda) + Rounded(wd))))
+            return "ASGD learning_rate times lambd and weight decay is outside Float32";
+    }
+    return nullptr;
+}
+
+double AsgdRate(const DenseOptions& options, double rate, int updates) {
+    const double lr = Rounded(rate);
+    if (updates == 0 || lr == 0.0) return lr;
+    const double elapsed_decay = Rounded(options.at("lambd")) * lr * updates;
+    return lr * std::exp(-options.at("power") * std::log1p(elapsed_decay));
+}
 
 }  // namespace
 
@@ -90,16 +124,20 @@ DenseOptions ResolveDenseOptions(Type type, double rate, const DenseOptions& ove
             throw std::invalid_argument("Muon ns_steps must be an integer from 1 to 10");
         if ((key == "eta_minus" && f >= 1) || (key == "eta_plus" && f <= 1))
             throw std::invalid_argument("Rprop requires 0 < eta_minus < 1 < eta_plus");
-        if (key == "weight_decay" && !optimizer_detail::ValidNonNegative(rate * value))
-            throw std::invalid_argument("learning_rate times weight_decay is outside Float32");
-        if (type == Type::Adafactor && key == "epsilon" && !optimizer_detail::ValidNonNegative(value * value))
+        if (type == Type::Adafactor && key == "epsilon" &&
+            (!optimizer_detail::ValidNonNegative(value * value) ||
+             !optimizer_detail::ValidNonNegative(Rounded(value) * Rounded(value))))
             throw std::invalid_argument("Adafactor epsilon squared is outside Float32");
         values.emplace(key, value);
     }
     for (const auto& [name, _] : overrides)
         if (!values.count(name)) throw std::invalid_argument(std::string(spec.name) + " has no option " + name);
-    if (type == Type::Rprop && (values.at("min_step") > values.at("max_step") || rate == 0))
-        throw std::invalid_argument("Rprop requires min_step <= max_step and a positive initial learning rate");
+    if (type == Type::Rprop) {
+        if (values.at("min_step") > values.at("max_step") || rate == 0)
+            throw std::invalid_argument("Rprop requires min_step <= max_step and a positive initial learning rate");
+    } else if (const auto* error = RateError(type, values, rate)) {
+        throw std::invalid_argument(error);
+    }
     return values;
 }
 
@@ -145,10 +183,6 @@ af::array SignedUnit(const af::array& x) {
     return (x > 0).as(f32) - (x < 0).as(f32);
 }
 
-af::array L2(const af::array& x) {
-    return af::sqrt(af::sum(af::flat(x * x), 0));
-}
-
 af::array FloorAt(const af::array& x, float threshold) {
     return af::select(x < threshold, threshold, x);
 }
@@ -158,7 +192,8 @@ af::array Orthogonalize(af::array x, int steps, float eps) {
     // a vocabulary-by-vocabulary product.
     const bool tall = x.dims(0) > x.dims(1);
     if (tall) x = af::transpose(x);
-    x = x / af::tile(FloorAt(L2(x), eps), x.dims());
+    x.eval();
+    x = x / af::tile(FloorAt(optimizer_detail::DeviceL2(x), eps), x.dims());
     for (int i = 0; i < steps; ++i) {
         const auto gram = af::matmulNT(x, x);
         const auto correction = 2.0315f * af::matmul(gram, gram) - 4.7750f * gram;
@@ -188,12 +223,10 @@ void DenseOptimizer::Step(std::map<std::string, Tensor>& parameters,
                           const std::map<std::string, Tensor>& gradients) {
     const auto* name = GetDenseOptimizerSpec(type_).name;
     optimizer_detail::ValidateStep(step_count_, learning_rate_, name);
-    if (options_.count("weight_decay"))
-        optimizer_detail::ValidateNonNegative(learning_rate_ * options_.at("weight_decay"), name, "decay product");
-    if (type_ == Type::Rprop)
-        optimizer_detail::ValidateNonNegative(learning_rate_ / options_.at("initial_rate"), name, "rate ratio");
+    if (const auto* error = RateError(type_, options_, learning_rate_)) throw std::invalid_argument(error);
 
     // Preflight the whole batch before publishing any parameter or state.
+    int most_updates = 0;
     for (const auto& [key, p] : parameters) {
         const auto g = gradients.find(key);
         if (g == gradients.end()) continue;
@@ -202,6 +235,15 @@ void DenseOptimizer::Step(std::map<std::string, Tensor>& parameters,
         if (key.empty() || p.Shape().empty() || p.Shape().size() > 4 || p.NumElements() == 0 ||
             (it != history_.end() && !Compatible(type_, it->second.first.Shape(), it->second.second.Shape(), p.Shape())))
             throw std::invalid_argument(std::string(name) + " invalid parameter or history shape for '" + key + "'");
+        if (type_ == Type::ASGD && it != history_.end())
+            most_updates = (std::max)(most_updates, it->second.updates);
+    }
+    // Eta decreases with the parameter's own update count. Missing gradients
+    // leave counts unequal, so test the smallest active eta before any write.
+    if (type_ == Type::ASGD && learning_rate_ > 0 && most_updates > 0) {
+        const double eta = AsgdRate(options_, learning_rate_, most_updates);
+        if (eta == 0 || !optimizer_detail::ValidNonNegative(eta))
+            throw std::invalid_argument("ASGD effective learning rate underflows Float32");
     }
     for (auto& [key, p] : parameters) {
         const auto g = gradients.find(key);
@@ -252,7 +294,9 @@ void DenseOptimizer::Update(Tensor& parameter, const Tensor& gradient, History& 
             const auto d = g + wd * p;
             a = b1 * a + (1 - b1) * d;
             b = (af::max)(opt("beta2") * b, af::abs(d) + opt("epsilon"));
-            next = p - (lr / static_cast<float>(1 - std::pow(b1, t))) * a / b;
+            // Neither lr / correction nor lr * a needs to fit Float32.
+            const float correction = static_cast<float>(1 - std::pow(b1, t));
+            next = p - lr * ((a / b) / correction);
             break;
         }
         case Type::RAdam: {
@@ -275,9 +319,8 @@ void DenseOptimizer::Update(Tensor& parameter, const Tensor& gradient, History& 
         case Type::Adafactor: {
             const float eps = opt("epsilon");
             const float mix = static_cast<float>(std::pow(t, -opt("decay_rate")));
-            const float root_n = std::sqrt(static_cast<float>(p.elements()));
             const float relative = (std::min)(lr, 1.0f / std::sqrt(static_cast<float>(t)));
-            const auto scale = relative * FloorAt(L2(p) / root_n, opt("eps2"));
+            const auto scale = relative * FloorAt(optimizer_detail::DeviceL2(p, true), opt("eps2"));
             af::array variance;
             if (factored) {
                 variance = FactorVariance(g, mix, eps, shape.size(), a, b);
@@ -287,7 +330,7 @@ void DenseOptimizer::Update(Tensor& parameter, const Tensor& gradient, History& 
             }
             auto update = g / af::sqrt(FloorAt(variance, eps * eps));
             update.eval();
-            const auto divisor = FloorAt(L2(update) / root_n / opt("clip_threshold"), 1.0f);
+            const auto divisor = FloorAt(optimizer_detail::DeviceL2(update, true) / opt("clip_threshold"), 1.0f);
             next = (1 - lr * wd) * p - af::tile(scale / divisor, p.dims()) * update;
             break;
         }
@@ -310,12 +353,13 @@ void DenseOptimizer::Update(Tensor& parameter, const Tensor& gradient, History& 
             break;
         }
         case Type::ASGD: {
-            const double lambda = options_.at("lambd");
-            const double exponent = options_.at("power");
             const double k = state.updates;
-            const float eta = static_cast<float>(lr / std::pow(1 + lambda * lr * k, exponent));
+            const double eta = AsgdRate(options_, learning_rate_, state.updates);
             const float mu = static_cast<float>(1.0 / (std::max)(1.0, k - options_.at("t0")));
-            next = (1 - opt("lambd") * eta) * p - eta * (g + wd * p);
+            // Apply both shrinkage terms together. Forming wd * p first
+            // could overflow and then multiply infinity by a zero rate.
+            const float shrink = static_cast<float>(eta * (Rounded(options_.at("lambd")) + wd));
+            next = (1 - shrink) * p - static_cast<float>(eta) * g;
             a = mu == 1 ? next : a + mu * (next - a);
             break;
         }
@@ -331,10 +375,13 @@ void DenseOptimizer::Update(Tensor& parameter, const Tensor& gradient, History& 
             break;
         }
         case Type::LARS: {
-            const auto weights = L2(p), grads = L2(g);
-            const auto ratio = opt("trust_coefficient") * weights / (grads + wd * weights + opt("epsilon"));
-            const auto trust = af::select((weights > 0) && (grads > 0), ratio, 1.0);
-            a = opt("momentum") * a + af::tile(trust, p.dims()) * (g + wd * p);
+            const auto weights = optimizer_detail::DeviceL2(p);
+            const auto grads = optimizer_detail::DeviceL2(g);
+            const auto use_trust = (weights > 0) && (grads > 0);
+            const auto divisor = af::select(use_trust, grads + wd * weights + opt("epsilon"), 1.0);
+            const auto magnitude = af::select(use_trust, opt("trust_coefficient") * weights, 1.0);
+            const auto direction = (g + wd * p) / af::tile(divisor, p.dims());
+            a = opt("momentum") * a + af::tile(magnitude, p.dims()) * direction;
             next = p - lr * a;
             break;
         }
@@ -364,6 +411,10 @@ void DenseOptimizer::Update(Tensor& parameter, const Tensor& gradient, History& 
 bool DenseOptimizer::ExportState(OptimizerState& state, std::string& error) const {
     const auto* name = GetDenseOptimizerSpec(type_).name;
     if (!optimizer_detail::ValidateStateRate(learning_rate_, name, error)) return false;
+    if (const auto* reason = RateError(type_, options_, learning_rate_)) {
+        error = reason;
+        return false;
+    }
     OptimizerState out;
     out.optimizer_type = name;
     out.hyperparameters = options_;
@@ -382,6 +433,10 @@ bool DenseOptimizer::ExportState(OptimizerState& state, std::string& error) cons
 bool DenseOptimizer::ImportState(const OptimizerState& state, std::string& error) {
     const auto* name = GetDenseOptimizerSpec(type_).name;
     if (!optimizer_detail::ValidateStateRate(state.learning_rate, name, error)) return false;
+    if (const auto* reason = RateError(type_, options_, state.learning_rate)) {
+        error = reason;
+        return false;
+    }
     if (state.schema_version != 1 || state.optimizer_type != name || state.hyperparameters != options_ ||
         state.step_count < 0) {
         error = std::string(name) + " optimizer state does not match its configuration or step count";
