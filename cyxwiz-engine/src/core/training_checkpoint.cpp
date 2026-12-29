@@ -1,5 +1,6 @@
 #include "training_checkpoint.h"
 
+#include "checkpoint_integer.h"
 #include "checkpoint_payload_io.h"
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
@@ -160,10 +161,10 @@ json PlanLossesToJson(const std::vector<TrainingRunPlan::Loss>& losses) {
 
 TrainingRunPlan PlanFromJson(const json& j) {
     TrainingRunPlan p;
-    p.epochs = j.at("epochs").get<int>();
-    p.batch_size = j.at("batch_size").get<int>();
-    p.grad_accum_steps = j.at("grad_accum_steps").get<int>();
-    p.validation_freq = j.at("validation_freq").get<int>();
+    p.epochs = CheckpointInt(j, "epochs");
+    p.batch_size = CheckpointInt(j, "batch_size");
+    p.grad_accum_steps = CheckpointInt(j, "grad_accum_steps");
+    p.validation_freq = CheckpointInt(j, "validation_freq");
     p.patience = j.at("patience").get<int>();
     p.execution_device = j.at("execution_device").get<std::string>();
     p.strict = j.at("strict").get<bool>();
@@ -411,13 +412,13 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     TrainingResumeRuntime r;
     r.plan = PlanFromJson(j.at("plan"));
     const auto& position = j.at("position");
-    r.completed_epoch = position.at("completed_epoch").get<int>();
-    const int next_batch = position.at("next_batch").get<int>();
-    r.optimizer_step_count = position.at("optimizer_step").get<int>();
-    r.scheduler_step_count = position.at("scheduler_step").get<int>();
+    r.completed_epoch = CheckpointInt(position, "completed_epoch");
+    const int next_batch = CheckpointInt(position, "next_batch");
+    r.optimizer_step_count = CheckpointInt(position, "optimizer_step");
+    r.scheduler_step_count = CheckpointInt(position, "scheduler_step");
     const auto& rng = j.at("rng");
-    r.model_seed = rng.at("model_seed").get<std::int64_t>();
-    r.dataloader_seed = rng.at("dataloader_seed").get<std::int64_t>();
+    r.model_seed = CheckpointInt(rng, "model_seed", -1);
+    r.dataloader_seed = CheckpointInt(rng, "dataloader_seed", -1);
     r.model_seed_drawn = rng.at("model_seed_drawn").get<bool>();
     r.dataloader_seed_drawn = rng.at("dataloader_seed_drawn").get<bool>();
     r.data_order_exact = j.at("data_order_exact").get<bool>();
@@ -429,7 +430,7 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         best.folder = b.at("folder").get<std::string>();
         best.checkpoint_id = b.at("checkpoint_id").get<std::string>();
         best.manifest_sha256 = b.at("manifest_sha256").get<std::string>();
-        best.epoch = b.at("epoch").get<int>();
+        best.epoch = CheckpointInt(b, "epoch");
         best.val_loss = b.at("val_loss").is_null() ? std::numeric_limits<float>::quiet_NaN()
                                                    : b.at("val_loss").get<float>();
         r.best = best;
@@ -442,7 +443,7 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     if (const std::string best = "best_val_" + r.measure;
         !r.measure.empty() && early.contains(best) && !early.at(best).is_null())
         r.best_val_measure = early.at(best).get<float>();
-    r.epochs_without_improvement = early.at("epochs_without_improvement").get<int>();
+    r.epochs_without_improvement = CheckpointInt(early, "epochs_without_improvement");
     const auto& h = j.at("histories");
     r.loss_history = h.at("loss").get<std::vector<float>>();
     r.accuracy_history = h.at("accuracy").get<std::vector<float>>();
@@ -473,6 +474,8 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;
+        if (r.completed_epoch == (std::numeric_limits<int>::max)())
+            throw std::out_of_range("checkpoint has no representable next epoch");
         p.epoch = r.completed_epoch + 1;
         p.next_batch = next_batch;
         p.totals = TotalsFromJson(e.at("sums"));
@@ -519,11 +522,11 @@ json SchedulerStateToJson(const SchedulerState& s) {
 
 SchedulerState SchedulerStateFromJson(const json& j) {
     SchedulerState s;
-    s.schema_version = j.at("schema_version").get<int>();
+    s.schema_version = CheckpointInt(j, "schema_version");
     s.scheduler_type = j.at("scheduler_type").get<std::string>();
     s.base_learning_rate = j.at("base_learning_rate").get<double>();
     s.current_learning_rate = j.at("current_learning_rate").get<double>();
-    s.last_step = j.at("last_step").get<int>();
+    s.last_step = CheckpointInt(j, "last_step");
     s.hyperparameters = j.at("hyperparameters").get<std::map<std::string, double>>();
     s.string_hyperparameters = j.at("string_hyperparameters").get<std::map<std::string, std::string>>();
     s.values = j.at("values").get<std::map<std::string, double>>();
@@ -915,8 +918,8 @@ std::optional<TrainingSchedulerResumeState> SchedulerResumeStateFromJson(const s
     try {
         TrainingSchedulerResumeState state;
         state.scheduler_state = SchedulerStateFromJson(j.at("state"));
-        state.completed_epochs = j.at("completed_epochs").get<int>();
-        state.completed_optimizer_steps = j.at("completed_optimizer_steps").get<int>();
+        state.completed_epochs = CheckpointInt(j, "completed_epochs");
+        state.completed_optimizer_steps = CheckpointInt(j, "completed_optimizer_steps");
         return state;
     } catch (const std::exception& e) {
         error = std::string("the checkpoint's scheduler state is incomplete: ") + e.what();
@@ -957,7 +960,7 @@ std::optional<PreparationManifest> PreparationManifestFromJson(const std::string
 }
 
 std::uint64_t TrainingEpochSeed(std::uint64_t run_seed, int epoch) {
-    std::uint64_t z = run_seed + 0x9E3779B97F4A7C15ull * static_cast<std::uint64_t>(epoch + 1);
+    std::uint64_t z = run_seed + 0x9E3779B97F4A7C15ull * (static_cast<std::uint64_t>(epoch) + 1);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
     return z ^ (z >> 31);
@@ -1145,7 +1148,7 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
     if (!ParseJson(text, "runtime state", runtime_json, error)) return std::nullopt;
     view.summary_.runtime_schema_version =
         runtime_json.is_object() && runtime_json.contains("runtime_schema_version")
-            ? runtime_json.at("runtime_schema_version").get<int>()
+            ? CheckpointInt(runtime_json, "runtime_schema_version")
             : 1;
     if (view.summary_.runtime_schema_version == kTrainingRuntimeSchemaVersion) {
         try {
@@ -1607,7 +1610,7 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
         return std::nullopt;
     }
     summary.runtime_schema_version = runtime.contains("runtime_schema_version")
-                                         ? runtime.at("runtime_schema_version").get<int>()
+                                         ? CheckpointInt(runtime, "runtime_schema_version")
                                          : 1;
     summary.can_resume = summary.runtime_schema_version == kTrainingRuntimeSchemaVersion &&
                          summary.kind == CheckpointKind::Resume;

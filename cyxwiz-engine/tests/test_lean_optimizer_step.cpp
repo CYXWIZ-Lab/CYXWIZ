@@ -19,7 +19,9 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
+#include <stdexcept>
 #include <memory>
 #include <random>
 #include <string>
@@ -260,6 +262,22 @@ int main() try {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return 1;
     CheckSameValues();
     CheckRefusedAndSilent();
+    for (const float limit : {-1.0f, std::numeric_limits<float>::quiet_NaN(),
+                              std::numeric_limits<float>::infinity()}) {
+        auto model = Network();
+        auto before = model.GetTrainableParameters();
+        auto gradients = Gradients(before, 7);
+        SGDOptimizer opt(0.01);
+        OptimizerStepSettings settings;
+        settings.grad_clip_norm = limit;
+        try {
+            ApplyOptimizerStep(model, opt, gradients, settings);
+            Check(false, "invalid clip limit accepted");
+        } catch (const std::invalid_argument&) {
+            Check(opt.GetStepCount() == 0 && FirstDifference(before, model.GetTrainableParameters()).empty(),
+                  "refuse invalid clipping before the optimizer step");
+        }
+    }
     CheckLargeTensor();
     // One tensor's new value beside its old one, and one more in flight
     CheckPeak("large layers", 5, 4096, false, 2 * 64 + 8);

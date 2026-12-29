@@ -33,9 +33,10 @@ int IntParameter(const gui::MLNode& node, const char* key, int fallback, std::st
 }
 
 std::string ContinuesAt(int completed_epoch, int next_batch) {
+    const auto next_epoch = std::to_string(static_cast<long long>(completed_epoch) + 1);
     if (next_batch > 0)
-        return "epoch " + std::to_string(completed_epoch + 1) + ", after batch " + std::to_string(next_batch);
-    return "start of epoch " + std::to_string(completed_epoch + 1);
+        return "epoch " + next_epoch + ", after batch " + std::to_string(next_batch);
+    return "start of epoch " + next_epoch;
 }
 
 std::string LossText(float value) {
@@ -124,8 +125,7 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
             row.refusal = check.refusal;
             if (!check.notes.empty()) row.note = check.notes.front();
             // Where the run is against the epochs the graph trains now.
-            const int resume_epoch = row.completed_epoch + 1;
-            if (row.refusal.empty() && now.epochs < resume_epoch)
+            if (row.refusal.empty() && now.epochs <= row.completed_epoch)
                 row.refusal = "the Data Loader trains " + std::to_string(now.epochs) + " epochs and this run has " +
                               "completed " + std::to_string(row.completed_epoch) + ": raise Epochs to continue it";
         }

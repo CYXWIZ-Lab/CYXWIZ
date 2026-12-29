@@ -11,11 +11,6 @@
 namespace cyxwiz {
 namespace optimizer_detail {
 
-bool ValidNonNegative(double value) {
-    return std::isfinite(value) && value >= 0.0 && value <= (std::numeric_limits<float>::max)() &&
-           (value == 0.0 || static_cast<float>(value) > 0.0f);
-}
-
 void ValidateNonNegative(double value, const char* optimizer, const char* field) {
     if (!ValidNonNegative(value)) {
         throw std::invalid_argument(std::string(optimizer) + " requires finite non-negative " + field +

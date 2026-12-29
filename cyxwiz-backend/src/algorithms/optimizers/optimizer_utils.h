@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cyxwiz/optimizers/optimizer_limits.h>
+
 #include <string>
 
 #include <arrayfire.h>
@@ -10,9 +12,6 @@ class Tensor;
 
 namespace optimizer_detail {
 
-// The public settings are doubles but every optimizer kernel consumes Float32.
-// Zero is meaningful (warmup, no momentum). Nonzero settings must survive narrowing.
-bool ValidNonNegative(double value);
 void ValidateNonNegative(double value, const char* optimizer, const char* field);
 void ValidateBeta(double value, const char* optimizer, const char* field);
 void ValidateStep(int step, double learning_rate, const char* operation);

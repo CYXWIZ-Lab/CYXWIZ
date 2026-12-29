@@ -13,6 +13,12 @@ namespace cyxwiz {
 namespace {
 // The sum of every gradient's squared elements, as a [1] array on the device
 af::array SumOfSquares(const std::map<std::string, Tensor>& gradients) {
+    // The optimizer and the one-scalar host destination both require Float32.
+    // Refuse the entire set before constructing a wider reduction or scaling.
+    for (const auto& [name, grad] : gradients) {
+        if (grad.GetDataType() != DataType::Float32)
+            throw std::invalid_argument("Gradient clipping requires Float32 for '" + name + "'");
+    }
     af::array total = af::constant(0.0f, 1);
     for (const auto& [name, grad] : gradients) {
         const af::array g = af::flat(grad.GetSemanticArray());
