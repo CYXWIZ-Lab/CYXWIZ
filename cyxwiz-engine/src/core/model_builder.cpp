@@ -2,6 +2,7 @@
 #include "guarded_extension_module.h"
 #include "model_builder.h"
 #include "dense_optimizer_node.h"
+#include "loss_ignore_index.h"
 #include "label_policy.h"
 #include "noise_removal.h"
 #include "frozen_layers.h"
@@ -2588,11 +2589,7 @@ Tensor LoadEmbeddingWeightsTextFile(const std::string& path,
 int RunIgnoreIndex(const TrainingConfiguration& config) {
     auto it = config.loss_params.find("ignore_index");
     if (it != config.loss_params.end() && !it->second.empty()) {
-        try {
-            return std::stoi(it->second);
-        } catch (...) {
-            spdlog::warn("TrainingExecutor: ignoring invalid {} ignore_index='{}'", config.GetLossName(), it->second);
-        }
+        return ParseLossIgnoreIndex(it->second);
     }
     if (config.sequence_batch.enabled &&
         config.sequence_batch.create_causal_lm_targets) {

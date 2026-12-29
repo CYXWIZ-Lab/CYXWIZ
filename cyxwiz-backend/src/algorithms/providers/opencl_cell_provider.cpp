@@ -1072,11 +1072,14 @@ float2 adam_merge(float2 a, float2 b) {
 
 // The work-group's combined partial. Every work-item calls it (it holds barriers).
 // The group's size is a power of two.
-float2 adam_group_sum(float2 v, __local float2* sh) {
+float2 adam_group_sum(float2 v, __local float2* sh, int active) {
     const int t = get_local_id(0);
     sh[t] = v;
     barrier(CLK_LOCAL_MEM_FENCE);
     for (int s = get_local_size(0) / 2; s > 0; s >>= 1) {
+        // Zero-filled lanes beyond active cannot affect these levels.
+        // active is uniform, so the whole group skips the same barriers.
+        if (s >= active) continue;
         if (t < s) sh[t] = adam_merge(sh[t], sh[t + s]);
         barrier(CLK_LOCAL_MEM_FENCE);
     }
@@ -1106,11 +1109,19 @@ __kernel void cyx_adam_sumsq(ADAM_G(0), ADAM_G(1), ADAM_G(2), ADAM_G(3), ADAM_G(
         ADAM_PICK_G(21) ADAM_PICK_G(22) ADAM_PICK_G(23) ADAM_PICK_G(24) ADAM_PICK_G(25) ADAM_PICK_G(26) ADAM_PICK_G(27)
         ADAM_PICK_G(28) ADAM_PICK_G(29) ADAM_PICK_G(30) ADAM_PICK_G(31)
     }
+    const long first = (long)(get_group_id(0) * get_local_size(0));
+    const size_t slot = t * get_num_groups(0) + get_group_id(0);
+    if (first >= n) {
+        // The apply kernel still visits this slot. Clear stale scratch.
+        if (get_local_id(0) == 0) partial[slot] = (float2)(0.0f);
+        return;
+    }
     float2 acc = (float2)(0.0f);
     for (long k = get_global_id(0); k < n; k += get_global_size(0))
         acc = adam_merge(acc, (float2)(fabs(g[k]), 1.0f));
-    const float2 total = adam_group_sum(acc, sh);
-    if (get_local_id(0) == 0) partial[t * get_num_groups(0) + get_group_id(0)] = total;
+    const int active = (int)min((long)get_local_size(0), n - first);
+    const float2 total = adam_group_sum(acc, sh, active);
+    if (get_local_id(0) == 0) partial[slot] = total;
 }
 
 #define ADAM_T(i) __global const float* p##i, __global const float* g##i, __global const float* m##i, \
@@ -1126,12 +1137,23 @@ __kernel void cyx_adam_apply(ADAM_T(0), ADAM_T(1), ADAM_T(2), ADAM_T(3), ADAM_T(
                              __global const float2* partial, const int partials, const float max_norm, const float lr,
                              const float b1, const float b2, const float eps, const float bc1, const float bc2,
                              __global float* norm_out, __local float2* sh) {
+    __global const float *p = 0, *g = 0, *m = 0, *v = 0;
+    __global float *po = 0, *mo = 0, *vo = 0;
+    long n = 0;
+    switch (get_group_id(1)) {
+        ADAM_PICK_T(0) ADAM_PICK_T(1) ADAM_PICK_T(2) ADAM_PICK_T(3) ADAM_PICK_T(4) ADAM_PICK_T(5) ADAM_PICK_T(6)
+        ADAM_PICK_T(7)
+    }
+    // The launch covers the largest tensor in this group of up to eight.
+    // Smaller tensors need only a prefix of its work-groups. Return before
+    // the reduction, uniformly for every work-item in the group.
+    if ((long)(get_group_id(0) * get_local_size(0)) >= n) return;
     float scale = 1.0f;
     float divisor = 0.0f;
     if (max_norm > 0.0f) {
         float2 s = (float2)(0.0f);
         for (int i = get_local_id(0); i < partials; i += get_local_size(0)) s = adam_merge(s, partial[i]);
-        const float2 total = adam_group_sum(s, sh);
+        const float2 total = adam_group_sum(s, sh, partials);
         const float peak = total.x;
         const float root = sqrt(total.y);
         const float norm = peak * root;
@@ -1155,13 +1177,6 @@ __kernel void cyx_adam_apply(ADAM_T(0), ADAM_T(1), ADAM_T(2), ADAM_T(3), ADAM_T(
         } else {
             scale = fmin(1.0f, max_norm / (norm + 1e-6f));
         }
-    }
-    __global const float *p = 0, *g = 0, *m = 0, *v = 0;
-    __global float *po = 0, *mo = 0, *vo = 0;
-    long n = 0;
-    switch (get_group_id(1)) {
-        ADAM_PICK_T(0) ADAM_PICK_T(1) ADAM_PICK_T(2) ADAM_PICK_T(3) ADAM_PICK_T(4) ADAM_PICK_T(5) ADAM_PICK_T(6)
-        ADAM_PICK_T(7)
     }
     for (long k = get_global_id(0); k < n; k += get_global_size(0)) {
         const float gk = (divisor > 0.0f ? g[k] / divisor : g[k]) * scale;

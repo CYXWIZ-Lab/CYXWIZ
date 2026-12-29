@@ -1301,7 +1301,70 @@ void TestCrossEntropyMatrixParity(const json& cases) {
     }
 }
 
+void TestNLLLossEdges() {
+    using namespace cyxwiz;
+    // The selected value alone matters. Ignore class 1 even when every
+    // value in that position is non-finite. Unequal batch and time axes
+    // catch a misplaced transpose in the class-last gather or scatter.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const Tensor scores = DeviceFloatTensor({2, 3, 3}, {
+        -1.f, nan, -inf,   nan, -inf, nan,   -inf, nan, -3.f,
+        nan, nan, nan,     nan, inf, -2.f,   -4.f, nan, inf});
+    const int32_t ids[] = {0, 1, 2, 1, 2, 0};
+    const Tensor labels({2, 3}, ids, DataType::Int32);
+    for (const auto reduction : {Reduction::None, Reduction::Sum, Reduction::Mean}) {
+        NLLLoss loss(reduction, 1);
+        Check(!loss.GetLastMeanReductionDenominator(), "uninitialized NLL reported a denominator");
+        const auto terms = loss.Forward(scores, labels);
+        const auto* count = loss.GetLastMeanReductionDenominator();
+        Check(reduction == Reduction::Mean ? count && ReadBack(*count, "NLL valid positions")[0] == 4.f
+                                           : !count,
+              "NLL mean weight must count only non-ignored targets");
+        const auto expected = reduction == Reduction::None ? std::vector<float>{1, 0, 3, 0, 2, 4}
+                              : std::vector<float>{reduction == Reduction::Sum ? 10.f : 2.5f};
+        Check(ReadBack(terms, "NLL masked loss") == expected, "NLL non-target values must not affect the loss");
+        const auto gradient = loss.Backward(scores, labels);
+        std::vector<float> expected_gradient(scores.NumElements(), 0.f);
+        for (size_t p = 0; p < labels.NumElements(); ++p)
+            if (ids[p] != 1) expected_gradient[3 * p + ids[p]] = reduction == Reduction::Mean ? -.25f : -1.f;
+        Check(gradient.Shape() == scores.Shape() && ReadBack(gradient, "NLL masked gradient") == expected_gradient,
+              "NLL must write gradients only at valid class positions");
+    }
+
+    NLLLoss loss;
+    const Tensor row = DeviceFloatTensor({1, 3}, {nan, -inf, -2.f});
+    const int32_t zero = 0, one = 1;
+    Check(std::isnan(ReadBack(loss.Forward(row, Tensor({1}, &zero, DataType::Int32)), "NLL selected NaN")[0]) &&
+              ReadBack(loss.Forward(row, Tensor({1}, &one, DataType::Int32)), "NLL selected infinity")[0] == inf,
+          "NLL must preserve selected non-finite log probabilities");
+    for (const int64_t bad : {int64_t{-1}, int64_t{3}, int64_t{1} << 32, (int64_t{1} << 32) - 100}) {
+        const Tensor target({1}, &bad, DataType::Int64);
+        const ScopedArrayFireHostSyncAttribution readback(ArrayFireHostSyncCategory::DebugSampleDump,
+                                                          "NLL invalid class diagnostic");
+        const auto expected = "NLL: target class " + std::to_string(bad);
+        Check(ThrownText([&] { loss.Backward(row, target); }).find(expected) != std::string::npos &&
+                  ThrownText([&] { loss.Forward(row, target); }).find(expected) != std::string::npos,
+              "NLL must validate class indices before narrowing in both directions");
+        Check(!loss.GetLastMeanReductionDenominator(), "rejected NLL forward retained a stale count");
+    }
+
+    // The old classes-by-classes identity would exceed 16 GiB for one row.
+    constexpr int classes = 65537;
+    std::vector<float> values(classes, -4.f);
+    values.back() = -2.f;
+    const Tensor wide = DeviceFloatTensor({1, classes}, values);
+    const int32_t last = classes - 1;
+    const Tensor target({1}, &last, DataType::Int32);
+    const auto gradient = loss.Backward(wide, target);
+    Check(ReadBack(loss.Forward(wide, target), "NLL wide head")[0] == 2.f &&
+              ReadBack(gradient.Slice(1, last, classes), "NLL last class")[0] == -1.f &&
+              ReadBack(gradient.Sum(), "NLL gradient sum")[0] == -1.f,
+          "NLL must support wide heads with one target and bounded readback");
+}
+
 void TestNLLLossParity(const json& cases) {
+    TestNLLLossEdges();
     const auto& matrix = cases.at("nll_loss_matrix_f32");
     Check(matrix.is_array() && !matrix.empty(),
           "NLL loss matrix fixture must be non-empty");
@@ -1358,7 +1421,69 @@ void TestNLLLossParity(const json& cases) {
     }
 }
 
+void TestFocalLossEdges() {
+    const auto labels = [](const std::vector<int64_t>& ids) {
+        return cyxwiz::Tensor({ids.size()}, ids.data(), cyxwiz::DataType::Int64);
+    };
+    // Both correct-class probabilities round to 1 in Float32. The first
+    // still has a representable loss and gradient, the second has zero.
+    const auto confident = DeviceFloatTensor({2, 2}, {20.f, 0.f, 1000.f, -1000.f});
+    const auto both_first = labels({0, 0});
+    cyxwiz::FocalLoss fractional(0.25f, 0.5f, cyxwiz::Reduction::None);
+    const auto losses = ReadBack(fractional.Forward(confident, both_first), "fractional focal loss");
+    const auto gradients = ReadBack(fractional.Backward(confident, both_first), "fractional focal gradient");
+    const double tail = std::exp(-20.0);
+    const double q = tail / (1.0 + tail);
+    const double nll = std::log1p(tail);
+    const float expected = static_cast<float>(0.25 * std::sqrt(q) * nll);
+    const float derivative = static_cast<float>(0.25 * std::sqrt(q) * (q + 0.5 * (1.0 - q) * nll));
+    CheckNear(losses[0], expected, expected * 1e-4f, "focal loss retains a small probability tail");
+    CheckNear(gradients[0], -derivative, derivative * 1e-4f, "focal target derivative retains the tail");
+    CheckNear(gradients[1], derivative, derivative * 1e-4f, "focal other derivative retains the tail");
+    Check(losses[1] == 0.f && gradients[2] == 0.f && gradients[3] == 0.f,
+          "fractional focal gamma has a zero gradient at a perfect prediction");
+
+    // The logit gap exceeds Float32, while alpha times the gap fits.
+    const auto extreme = DeviceFloatTensor({2, 2}, {-3e38f, 3e38f, 3e38f, -3e38f});
+    const auto extreme_losses = ReadBack(fractional.Forward(extreme, both_first), "extreme focal loss");
+    const auto extreme_grad = ReadBack(fractional.Backward(extreme, both_first), "extreme focal gradient");
+    CheckNear(extreme_losses[0], 1.5e38f, 1e33f, "opposite extreme logits retain a finite weighted loss");
+    Check(extreme_losses[1] == 0.f && extreme_grad == std::vector<float>{-0.25f, 0.25f, 0.f, 0.f},
+          "extreme focal gradients reach their finite limits");
+
+    const auto small = DeviceFloatTensor({1, 2}, {0.f, 1.f});
+    for (const int64_t bad : {int64_t{-100}, int64_t{2}, (int64_t{1} << 32) + 1}) {
+        const cyxwiz::ScopedArrayFireHostSyncAttribution readback(
+            cyxwiz::ArrayFireHostSyncCategory::DebugSampleDump, "focal invalid label");
+        const auto invalid = labels({bad});
+        const auto forward = ThrownText([&] { (void)fractional.Forward(small, invalid); });
+        const auto backward = ThrownText([&] { (void)fractional.Backward(small, invalid); });
+        const auto message = "target class " + std::to_string(bad) + " is outside";
+        Check(forward.find(message) != std::string::npos && backward.find(message) != std::string::npos,
+              "focal checks each exact Int64 label in forward and independent backward");
+    }
+
+    // A classes-squared identity for this one-row head would take 1 GiB.
+    // Sample only the first and last derivatives from the device.
+    constexpr int classes = 16384;
+    const auto wide = DeviceFloatTensor({1, classes}, std::vector<float>(classes, 0.f));
+    const int32_t last = classes - 1;
+    const cyxwiz::Tensor id({1}, &last, cyxwiz::DataType::Int32);
+    cyxwiz::FocalLoss uniform(0.25f, 2.f, cyxwiz::Reduction::Mean);
+    const auto wide_loss = ReadBack(uniform.Forward(wide, id), "wide focal loss");
+    const auto gradient = uniform.Backward(wide, id);
+    const float first_grad = ReadBack(gradient.Slice(1, 0, 1), "wide focal first class")[0];
+    const float last_grad = ReadBack(gradient.Slice(1, last, classes), "wide focal last class")[0];
+    const double p = 1.0 / classes;
+    const double weight = 0.25 * (1.0 - p) * (1.0 - p);
+    const double scale = weight * (1.0 + 2.0 * p * std::log(classes) / (1.0 - p));
+    CheckNear(wide_loss[0], static_cast<float>(weight * std::log(classes)), 1e-5f, "wide focal class count");
+    CheckNear(first_grad, static_cast<float>(scale * p), 1e-9f, "wide focal non-target derivative");
+    CheckNear(last_grad, static_cast<float>(scale * (p - 1.0)), 1e-6f, "wide focal final class derivative");
+}
+
 void TestFocalLossParity(const json& cases) {
+    TestFocalLossEdges();
     const auto& matrix = cases.at("focal_loss_matrix_f32");
     Check(matrix.is_array() && !matrix.empty(),
           "Focal loss matrix fixture must be non-empty");

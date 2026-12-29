@@ -3083,6 +3083,23 @@ void CheckSpeakerExport() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 1) {
+        auto graph = Mlp();
+        auto& loss = graph.nodes.at(5);
+        for (const auto type : {gui::NodeType::CrossEntropyLoss, gui::NodeType::NLLLoss}) {
+            loss.type = type;
+            std::string error;
+            loss.parameters["ignore_index"] = " -007 ";
+            const auto code = cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, cyxwiz::CodeFramework::PyTorch,
+                                                            error);
+            Check(error.empty() && Contains(code, "ignore_index=-7"),
+                  "PyTorch exports decimal padding IDs as valid integer literals: " + error);
+            loss.parameters["ignore_index"] = "0.5";
+            const auto bad = cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, cyxwiz::CodeFramework::PyTorch,
+                                                           error);
+            Check(bad.empty() && Contains(error, "ignore_index"), "PyTorch rejects a fractional padding ID");
+        }
+    }
     if (argc == 2 && std::string(argv[1]) == "--dump-optimizer-schedules") {
         CheckOptimizerSchedules(true);
         return g_failures == 0 ? 0 : 1;

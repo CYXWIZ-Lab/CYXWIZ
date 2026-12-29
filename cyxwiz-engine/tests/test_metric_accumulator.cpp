@@ -4,6 +4,7 @@
 #include "computation_truth/test_device_selection.h"
 
 #include <cyxwiz/device.h>
+#include <cyxwiz/losses/classification.h>
 #include <cyxwiz/losses/regression.h>
 #include <cyxwiz/sequence_lengths.h>
 
@@ -76,6 +77,24 @@ int main() {
         Check(Near(totals.Loss(cyxwiz::Reduction::Mean), 3.5) && Near(totals.weight_sum, 4.0) && totals.finite &&
                   totals.batches == 2,
               "a Mean loss is the device-weighted mean (" + std::to_string(totals.Loss(cyxwiz::Reduction::Mean)) + ")");
+    }
+    // Two equally sized batches with different numbers of valid NLL
+    // targets. A row-weighted mean would report 3 instead of 3.5.
+    {
+        cyxwiz::MetricAccumulator sums;
+        cyxwiz::NLLLoss nll;
+        cyxwiz::Loss& loss = nll;
+        const auto add = [&](const std::vector<int32_t>& ids, float log_probability) {
+            const cyxwiz::Tensor targets({ids.size()}, ids.data(), cyxwiz::DataType::Int32);
+            const auto prediction = Values(std::vector<float>(ids.size() * 2, log_probability), {ids.size(), 2});
+            const auto value = loss.Forward(prediction, targets);
+            sums.AddLoss(value, loss.GetLastMeanReductionDenominator(), static_cast<float>(ids.size()));
+        };
+        add({0, -100, -100}, -2.f);
+        add({0, 1, 0}, -4.f);
+        const auto totals = sums.Read("test", "test");
+        Check(totals.finite && Near(totals.weight_sum, 4.0) && Near(totals.Loss(loss.GetReduction()), 3.5),
+              "NLL pass weights must exclude ignored labels across batches");
     }
     // Host weights, and a Sum loss is the losses' sum
     {

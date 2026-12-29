@@ -169,6 +169,11 @@ bool TargetsAreClassIndices(const Tensor& predictions, const Tensor& targets) {
 }
 
 void ValidateClassIndexTargets(const Tensor& targets, const ClassAxisShape& shape, const char* name) {
+    // Reject unaddressable score tensors before transferring either input.
+    if (!shape.batch || !shape.classes ||
+        shape.batch > static_cast<size_t>(std::numeric_limits<int32_t>::max()) / shape.classes) {
+        throw std::invalid_argument(std::string(name) + " requires a positive Int32 score count");
+    }
     if (targets.GetDataType() != DataType::Int32 && targets.GetDataType() != DataType::Int64) {
         throw std::runtime_error(std::string(name) + " class-index targets must be Int32 or Int64");
     }
@@ -389,6 +394,17 @@ ArrayFireCrossEntropyTargets BuildArrayFireCrossEntropyTargets(
     return {target_distribution, mean_denominator_rows, valid_rows};
 }
 
+// Class-last semantic storage is column-major. The largest possible
+// linear offset is positions * classes - 1, even for a single target.
+dim_t CheckedClassPositions(const af::array& scores, int class_axis, const char* name) {
+    if (class_axis < 0 || class_axis > 2 || scores.isempty() || scores.dims(class_axis) <= 0 ||
+        scores.elements() > std::numeric_limits<int32_t>::max()) {
+        throw std::runtime_error(std::string(name) +
+                                 ": class-index lookup requires nonempty scores and Int32 offsets");
+    }
+    return scores.elements() / scores.dims(class_axis);
+}
+
 // Class-index cross entropy along the class axis, in the tensor's own
 // layout (TOFIX118 P8). Avoid reordering sequence logits into rows and
 // materializing dense class targets. The sparse path reads the logits twice.
@@ -412,10 +428,8 @@ ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, co
                                                      std::optional<dim_t> valid_count = std::nullopt) {
     ClassIndexCrossEntropy prepared;
     prepared.class_axis = static_cast<int>(rank) - 1;
+    const dim_t positions = CheckedClassPositions(logits, prepared.class_axis, "CrossEntropy");
     prepared.classes = logits.dims(prepared.class_axis);
-    if (prepared.classes <= 0 || logits.elements() > std::numeric_limits<int32_t>::max())
-        throw std::runtime_error("CrossEntropy: class-index lookup requires a positive class count and Int32 offsets");
-    const dim_t positions = logits.elements() / prepared.classes;
     af::dim4 tile_dims(1, 1, 1, 1);
     tile_dims[prepared.class_axis] = static_cast<dim_t>(prepared.classes);
 
@@ -717,46 +731,61 @@ Tensor CrossEntropyLoss::Backward(const Tensor& predictions, const Tensor& targe
 // NLL Loss Implementation
 // ============================================================================
 
+namespace {
+
+struct NLLSelection {
+    af::array offsets;
+    af::array valid;
+};
+
+NLLSelection PrepareNLLSelection(const af::array& scores, int class_axis, const Tensor& targets, int ignore_index) {
+    const dim_t positions = CheckedClassPositions(scores, class_axis, "NLL");
+    // Backward can be called independently. Validate Int64 before narrowing,
+    // even when the same shape was valid on a previous call.
+    ValidateClassIndexRange(targets, static_cast<size_t>(scores.dims(class_axis)), "NLL", &ignore_index);
+    const af::array ids = af::flat(TensorToAf(targets)).as(s32);
+    const af::array valid = ids != ignore_index;
+    const af::array safe_ids = ids * valid.as(s32);
+    // Class-last semantic arrays have one contiguous plane per class.
+    // Keeping the position in each offset makes even ignored writes unique.
+    const af::array offsets = af::range(af::dim4(positions), 0, s32) + safe_ids * static_cast<int>(positions);
+    return {offsets, valid.as(f32)};
+}
+
+}  // namespace
+
 Tensor NLLLoss::Forward(const Tensor& predictions, const Tensor& targets) {
+    cached_loss_ = Tensor();
     const ClassAxisShape shape =
         ValidateClassAxisPredictions(predictions, "NLL");
     ValidateClassIndexTargets(targets, shape, "NLL");
 
     try {
-        ValidateClassIndexRange(targets, shape.classes, "NLL", &ignore_index_);
-        const af::array log_probability_rows = ToCrossEntropyRows(
-            TensorToAf(predictions), predictions.Shape());
-        const af::array target_indices = ToCrossEntropyIndexRows(
-            TensorToAf(targets), predictions.Shape()).as(s32);
-        const af::array valid_rows =
-            (target_indices != ignore_index_).as(f32);
-        const af::array safe_target_indices =
-            target_indices * valid_rows.as(s32);
-        const af::array identity = af::identity(
-            static_cast<dim_t>(shape.classes),
-            static_cast<dim_t>(shape.classes), f32);
-        af::array target_rows =
-            af::transpose(identity(af::span, safe_target_indices));
-        target_rows = target_rows * af::tile(
-            valid_rows, 1, static_cast<unsigned>(shape.classes));
-        af::array per_sample_loss =
-            -af::sum(log_probability_rows * target_rows, 1);
+        const af::array scores = TensorToAf(predictions);
+        const int axis = static_cast<int>(predictions.Shape().size()) - 1;
+        const auto selection = PrepareNLLSelection(scores, axis, targets, ignore_index_);
+        const af::array selected = af::lookup(af::flat(scores), selection.offsets);
+        // Multiplication by zero would retain NaN or infinity on an ignored row.
+        af::array per_sample_loss = af::select(selection.valid > 0.f, -selected, 0.0);
         per_sample_loss.eval();
 
         if (reduction_ == Reduction::None) {
-            const af::array semantic_loss = RestoreCrossEntropyUnreduced(
-                per_sample_loss, predictions.Shape());
-            return Tensor::FromSemanticArray(
-                semantic_loss, shape.unreduced_shape);
+            af::dim4 dims = scores.dims();
+            dims[axis] = 1;
+            return Tensor::FromSemanticArray(af::moddims(per_sample_loss, dims), shape.unreduced_shape);
         }
-        af::array loss = af::sum(af::flat(per_sample_loss));
+        af::array loss = af::sum(per_sample_loss, 0);
+        af::array count;
         if (reduction_ == Reduction::Mean) {
-            loss = loss / af::sum(af::flat(valid_rows));
+            count = af::sum(selection.valid, 0);
+            loss = loss / count;
         }
         loss.eval();
-        if (loss_trace && predictions.Shape().size()==2)
-            TraceRows(this, "NLL", per_sample_loss, &valid_rows, loss, reduction_);
-        return Tensor::FromSemanticArray(loss, {1});
+        if (loss_trace && predictions.Shape().size() == 2)
+            TraceRows(this, "NLL", per_sample_loss, &selection.valid, loss, reduction_);
+        Tensor result = Tensor::FromSemanticArray(loss, {1});
+        if (reduction_ == Reduction::Mean) cached_loss_ = Tensor::FromSemanticArray(count, {1});
+        return result;
     } catch (const af::exception& e) {
         loss_detail::ThrowLossDeviceError("NLLLoss::Forward", e);
     }
@@ -768,28 +797,19 @@ Tensor NLLLoss::Backward(const Tensor& predictions, const Tensor& targets) {
     ValidateClassIndexTargets(targets, shape, "NLL");
 
     try {
-        const af::array target_indices = ToCrossEntropyIndexRows(
-            TensorToAf(targets), predictions.Shape()).as(s32);
-        const af::array valid_rows =
-            (target_indices != ignore_index_).as(f32);
-        const af::array safe_target_indices =
-            target_indices * valid_rows.as(s32);
-        const af::array identity = af::identity(
-            static_cast<dim_t>(shape.classes),
-            static_cast<dim_t>(shape.classes), f32);
-        af::array grad_rows = -af::transpose(
-            identity(af::span, safe_target_indices));
-        grad_rows = grad_rows * af::tile(
-            valid_rows, 1, static_cast<unsigned>(shape.classes));
+        const af::array scores = TensorToAf(predictions);
+        const int axis = static_cast<int>(predictions.Shape().size()) - 1;
+        const auto selection = PrepareNLLSelection(scores, axis, targets, ignore_index_);
+        af::array values = -selection.valid;
         if (reduction_ == Reduction::Mean) {
-            af::array denominator = af::sum(af::flat(valid_rows));
-            denominator = denominator + (denominator == 0.0f).as(f32);
-            grad_rows = grad_rows / denominator;
+            // An all-ignored mean is NaN, with an exactly zero gradient.
+            const af::array count = af::sum(selection.valid, 0);
+            values = values / af::tile(af::max(count, 1.0f), values.dims());
         }
-        grad_rows.eval();
-        return Tensor::FromSemanticArray(
-            RestoreCrossEntropyClassLast(grad_rows, predictions.Shape()),
-            predictions.Shape());
+        af::array gradient = af::constant(0.0f, scores.elements(), f32);
+        gradient(selection.offsets) = values;
+        gradient.eval();
+        return Tensor::FromSemanticArray(af::moddims(gradient, scores.dims()), predictions.Shape());
     } catch (const af::exception& e) {
         loss_detail::ThrowLossDeviceError("NLLLoss::Backward", e);
     }
@@ -799,37 +819,66 @@ Tensor NLLLoss::Backward(const Tensor& predictions, const Tensor& targets) {
 // Focal Loss Implementation
 // ============================================================================
 
+namespace {
+
+struct FocalRows {
+    af::array offsets;
+    af::array other_exp;
+    af::array denominator;
+    af::array p;  // target probability
+    af::array q;  // probability of all other classes
+    af::array half_nll;
+    af::array power;
+};
+
+FocalRows PrepareFocalRows(const af::array& scores, int axis, const Tensor& targets, float gamma) {
+    const dim_t positions = CheckedClassPositions(scores, axis, "Focal");
+    const dim_t classes = scores.dims(axis);
+    // Backward also accepts a fresh batch. Check the original Int64 labels
+    // before building Int32 offsets into the class-last semantic array.
+    ValidateClassIndexRange(targets, static_cast<size_t>(classes), "Focal", nullptr);
+    const af::array ids = af::flat(TensorToAf(targets)).as(s32);
+    const af::array offsets = af::range(af::dim4(positions), 0, s32) + ids * static_cast<int>(positions);
+    const af::array rows = af::moddims(scores, positions, classes);
+    const af::array target = af::lookup(af::flat(rows), offsets);
+    const af::array peak = af::max(rows, 1);
+
+    // Sum the other classes directly. Subtracting p from 1 loses the
+    // entire tail once the largest probability rounds to 1 in Float32.
+    af::array shifted_exp = af::flat(af::exp(rows - af::tile(peak, 1, static_cast<unsigned>(classes))));
+    shifted_exp(offsets) = 0.0f;
+    const af::array other_exp = af::moddims(shifted_exp, positions, classes);
+    const af::array other_mass = af::sum(other_exp, 1);
+    const af::array target_mass = af::exp(target - peak);
+    const af::array denominator = target_mass + other_mass;
+    const af::array p = target_mass / denominator;
+    const af::array q = other_mass / denominator;
+    const af::array power = gamma == 0.0f ? af::constant(1.0f, positions, f32) : af::pow(q, gamma);
+
+    // log1p preserves the same small tail for a winning target. Halve
+    // before subtracting opposite extreme logits so a finite weighted
+    // result survives even when the unweighted distance exceeds FLT_MAX.
+    const af::array log_sum = af::log1p(af::select(target == peak, other_mass, denominator - 1.0f));
+    const af::array half_nll = (0.5f * peak - 0.5f * target) + 0.5f * log_sum;
+    return {offsets, other_exp, denominator, p, q, half_nll, power};
+}
+
+}  // namespace
+
 Tensor FocalLoss::Forward(const Tensor& predictions, const Tensor& targets) {
     const ClassAxisShape shape =
         ValidateClassAxisPredictions(predictions, "Focal");
     ValidateClassIndexTargets(targets, shape, "Focal");
     try {
-        ValidateClassIndexRange(targets, shape.classes, "Focal", nullptr);
-        const af::array prediction_rows = ToCrossEntropyRows(
-            TensorToAf(predictions), predictions.Shape());
-        const ArrayFireLogSoftmax normalized =
-            StableLogSoftmaxRows(prediction_rows);
-        const af::array target_indices = ToCrossEntropyIndexRows(
-            TensorToAf(targets), predictions.Shape()).as(s32);
-        const af::array identity = af::identity(
-            static_cast<dim_t>(shape.classes),
-            static_cast<dim_t>(shape.classes), f32);
-        const af::array target_rows =
-            af::transpose(identity(af::span, target_indices));
-        const af::array pt = af::sum(
-            normalized.probabilities * target_rows, 1);
-        const af::array log_pt = af::sum(
-            normalized.log_probabilities * target_rows, 1);
-
-        // Focal loss: -alpha * (1 - pt)^gamma * log(pt)
-        af::array focal_weight = af::pow(1.0f - pt, gamma_);
-        af::array per_sample_loss = -alpha_ * focal_weight * log_pt;
+        const af::array scores = TensorToAf(predictions);
+        const int axis = static_cast<int>(predictions.Shape().size()) - 1;
+        const auto rows = PrepareFocalRows(scores, axis, targets, gamma_);
+        af::array per_sample_loss = (alpha_ * rows.power * rows.half_nll) * 2.0f;
         per_sample_loss.eval();
         if (reduction_ == Reduction::None) {
-            return Tensor::FromSemanticArray(
-                RestoreCrossEntropyUnreduced(
-                    per_sample_loss, predictions.Shape()),
-                shape.unreduced_shape);
+            af::dim4 dims = scores.dims();
+            dims[axis] = 1;
+            return Tensor::FromSemanticArray(af::moddims(per_sample_loss, dims), shape.unreduced_shape);
         }
         const af::array loss = ApplyReduction(per_sample_loss, reduction_);
         return Tensor::FromSemanticArray(loss, {1});
@@ -843,47 +892,26 @@ Tensor FocalLoss::Backward(const Tensor& predictions, const Tensor& targets) {
         ValidateClassAxisPredictions(predictions, "Focal");
     ValidateClassIndexTargets(targets, shape, "Focal");
     try {
-        const af::array prediction_rows = ToCrossEntropyRows(
-            TensorToAf(predictions), predictions.Shape());
-        const ArrayFireLogSoftmax normalized =
-            StableLogSoftmaxRows(prediction_rows);
-        const af::array target_indices = ToCrossEntropyIndexRows(
-            TensorToAf(targets), predictions.Shape()).as(s32);
-        const af::array identity = af::identity(
-            static_cast<dim_t>(shape.classes),
-            static_cast<dim_t>(shape.classes), f32);
-        const af::array target_rows =
-            af::transpose(identity(af::span, target_indices));
-        const af::array pt = af::sum(
-            normalized.probabilities * target_rows, 1);
-        af::array log_pt = af::sum(
-            normalized.log_probabilities * target_rows, 1);
-
-        // d_loss/d_pred = alpha * [(1-pt)^gamma - gamma*pt*(1-pt)^(gamma-1)*log(pt)] * (p - y)
-        log_pt.eval();
-        af::array one_minus_pt = 1.0f - pt;
-        one_minus_pt.eval();
-        af::array scale = gamma_ == 0.0f
-            ? af::constant(alpha_, pt.dims(), f32)
-            : alpha_ * (af::pow(one_minus_pt, gamma_) -
-                        gamma_ * pt *
-                            af::pow(one_minus_pt, gamma_ - 1.0f) * log_pt);
-        scale.eval();
-
-        af::array grad_rows = af::tile(
-            scale, 1, static_cast<unsigned>(shape.classes)) *
-            (normalized.probabilities - target_rows);
-        grad_rows.eval();
-
-        if (reduction_ == Reduction::Mean) {
-            grad_rows = grad_rows / static_cast<float>(shape.batch);
-            grad_rows.eval();
+        const af::array scores = TensorToAf(predictions);
+        const int axis = static_cast<int>(predictions.Shape().size()) - 1;
+        const auto rows = PrepareFocalRows(scores, axis, targets, gamma_);
+        // Factor q^gamma out of the derivative. For 0 < gamma < 1 this
+        // avoids pow(0, gamma - 1) at a perfect prediction, whose gradient
+        // is zero. The target component is -q even when p rounds to one.
+        af::array scale = rows.power;
+        if (gamma_ > 0.0f) {
+            const af::array divisor = af::select(rows.q > 0.0f, rows.q, 1.0);
+            const af::array ratio = (rows.p * rows.half_nll / divisor) * 2.0f;
+            scale = rows.power + (gamma_ * rows.power) * ratio;
         }
-
-        return Tensor::FromSemanticArray(
-            RestoreCrossEntropyClassLast(
-                grad_rows, predictions.Shape()),
-            predictions.Shape());
+        const float factor = reduction_ == Reduction::Mean ? alpha_ / static_cast<float>(shape.batch) : alpha_;
+        scale = scale * factor;
+        scale.eval();
+        af::array gradient = af::flat(rows.other_exp *
+            af::tile(scale / rows.denominator, 1, static_cast<unsigned>(shape.classes)));
+        gradient(rows.offsets) = -(scale * rows.q);
+        gradient.eval();
+        return Tensor::FromSemanticArray(af::moddims(gradient, scores.dims()), predictions.Shape());
     } catch (const af::exception& e) {
         loss_detail::ThrowLossDeviceError("FocalLoss::Backward", e);
     }
@@ -917,19 +945,35 @@ AngularMarginScores WithAngularMargin(const af::array& scores, const af::array& 
 
     const double cos_m = std::cos(static_cast<double>(margin));
     const double sin_m = std::sin(static_cast<double>(margin));
+    // Keep the usual score-space arithmetic near cosine endpoints, but
+    // work on the unit circle if a squared scale or its floor cannot fit.
+    constexpr double sine_floor = 1e-7;
+    const double squared_scale = static_cast<double>(scale) * scale;
+    const bool normalize = squared_scale * sine_floor < (std::numeric_limits<float>::min)() ||
+                           squared_scale > (std::numeric_limits<float>::max)();
+    const float radius = normalize ? 1.f : scale;
+    const af::array x = normalize ? scores / scale : scores;
     // The square of scale * sin(theta), as a product: scale^2 - score^2 would
     // lose its digits near |cos| = 1, where the slope needs them.
-    const af::array sine_squared = (scale - scores) * (scale + scores);
-    const double floor = 1e-7 * static_cast<double>(scale) * static_cast<double>(scale);
+    const af::array sine_squared = (radius - x) * (radius + x);
+    const double floor = sine_floor * static_cast<double>(radius) * radius;
     const af::array sine = af::sqrt(af::max(sine_squared, floor));
-    const af::array on_curve = scores > static_cast<float>(-static_cast<double>(scale) * cos_m);
+    const af::array on_curve = x > static_cast<float>(-radius * cos_m);
     const af::array moved =
-        af::select(on_curve, scores * static_cast<float>(cos_m) - sine * static_cast<float>(sin_m),
-                   scores - static_cast<float>(static_cast<double>(scale) * static_cast<double>(margin) * sin_m));
+        af::select(on_curve, x * static_cast<float>(cos_m) - sine * static_cast<float>(sin_m),
+                   x - static_cast<float>(static_cast<double>(radius) * margin * sin_m));
     const af::array curve_slope = af::select(
-        sine_squared > floor, static_cast<float>(cos_m) + static_cast<float>(sin_m) * scores / sine, cos_m);
+        sine_squared > floor, static_cast<float>(cos_m) + static_cast<float>(sin_m) * x / sine, cos_m);
     AngularMarginScores result;
-    result.scores = af::select(true_class, moved, scores);
+    if (scale > (std::numeric_limits<float>::max)() / 3.f) {
+        // On the straight segment a moved score may exceed Float32 even
+        // if the difference between classes is representable. Cross entropy
+        // is shift invariant, so center first and restore the scale last.
+        const af::array adjusted = af::select(true_class, moved, x);
+        result.scores = (adjusted - af::tile(af::max(adjusted, class_axis), tile_dims)) * scale;
+    } else {
+        result.scores = af::select(true_class, normalize ? moved * scale : moved, scores);
+    }
     result.slope = af::select(true_class && on_curve, curve_slope, 1.0);
     result.scores.eval();
     return result;
@@ -937,12 +981,22 @@ AngularMarginScores WithAngularMargin(const af::array& scores, const af::array& 
 
 // A cosine is at most 1: a score beyond the scale means the layer before the
 // loss has another scale (or is not a cosine layer), and every sine above
-// would be wrong. One scalar comes back per step, as for the class ids.
-void ValidateScoresWithinScale(const af::array& scores, float scale) {
+// would be wrong. Check only active rows, just like the loss and gradient.
+void ValidateScoresWithinScale(const af::array& scores, const af::array& targets, size_t rank,
+                               int ignore_index, float scale) {
+    const int axis = static_cast<int>(rank) - 1;
+    CheckedClassPositions(scores, axis, "AngularMargin");
+    const float limit = static_cast<float>(std::min(1.01 * scale, static_cast<double>((std::numeric_limits<float>::max)())));
+    const af::array invalid = af::isNaN(scores) || af::abs(scores) > limit;
+    af::dim4 positions = scores.dims();
+    positions[axis] = 1;
+    af::dim4 repeats(1, 1, 1, 1);
+    repeats[axis] = scores.dims(axis);
+    const af::array active = af::moddims(af::flat(targets).as(s32) != ignore_index, positions);
     const ScopedArrayFireHostSyncAttribution validation(ArrayFireHostSyncCategory::LossInputValidation, "AngularMargin");
-    if (!af::anyTrue<bool>(af::abs(scores) > 1.01f * scale)) return;
+    if (!af::anyTrue<bool>(invalid && af::tile(active, repeats))) return;
     throw std::runtime_error("AngularMargin: a prediction is beyond the scale " + std::to_string(scale) +
-                             ". The predictions are scale * cos from a Cosine Dense layer with the same scale");
+                             " or nonfinite. Expected scale * cos from a Cosine Dense layer with the same scale");
 }
 
 }  // namespace
@@ -956,7 +1010,7 @@ Tensor AngularMarginLoss::Forward(const Tensor& predictions, const Tensor& targe
         const size_t rank = predictions.Shape().size();
         af::array scores = TensorToAf(predictions);
         const af::array target_ids = TensorToAf(targets);
-        ValidateScoresWithinScale(scores, scale_);
+        ValidateScoresWithinScale(scores, target_ids, rank, ignore_index_, scale_);
         if (margin_ > 0.0f) scores = WithAngularMargin(scores, target_ids, rank, scale_, margin_).scores;
         const auto prepared = PrepareClassIndexCrossEntropy(scores, target_ids, rank, ignore_index_);
         if (reduction_ == Reduction::None) {
@@ -985,10 +1039,12 @@ Tensor AngularMarginLoss::Backward(const Tensor& predictions, const Tensor& targ
     const ClassAxisShape shape = ValidateClassAxisPredictions(predictions, "AngularMargin");
     ValidateClassIndexTargets(targets, shape, "AngularMargin");
     try {
+        ValidateClassIndexRange(targets, shape.classes, "AngularMargin", &ignore_index_);
         const size_t rank = predictions.Shape().size();
         const bool mean = reduction_ == Reduction::Mean;
         const af::array scores = TensorToAf(predictions);
         const af::array target_ids = TensorToAf(targets);
+        ValidateScoresWithinScale(scores, target_ids, rank, ignore_index_, scale_);
         af::array gradient;
         if (margin_ > 0.0f) {
             const auto moved = WithAngularMargin(scores, target_ids, rank, scale_, margin_);

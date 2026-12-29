@@ -6,6 +6,7 @@
 #include <cyxwiz/attention_dimensions.h>
 #include "graph_label_column.h"
 #include "loss_node_types.h"
+#include "loss_ignore_index.h"
 #include "noise_removal.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
@@ -1465,6 +1466,15 @@ bool LooksLikeGenerativeTrainingSketch(const gui::MLNode& node,
 void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                                           SequenceBatchConfig& sequence) {
     const auto& params = node.parameters;
+    if (node.type == gui::NodeType::NERSequenceBuilder || node.type == gui::NodeType::DataLoader) {
+        const auto read_index = [&](const char* key, int& value) {
+            const auto it = params.find(key);
+            if (it != params.end())
+                value = it->second.empty() ? -100 : ParseLossIgnoreIndex(it->second, key);
+        };
+        read_index("ignore_index", sequence.ignore_index);
+        read_index("target_ignore_index", sequence.target_ignore_index);
+    }
 
     if (node.type == gui::NodeType::DataInput) {
         auto copy_param = [&params](const char* from, std::string& to) {
@@ -1534,15 +1544,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         copy_param("sentence_id_column", sequence.sentence_id_column);
         copy_param("sequence_id_column", sequence.sentence_id_column);
 
-        auto ignore_it = params.find("ignore_index");
-        if (ignore_it != params.end()) {
-            try {
-                sequence.ignore_index = std::stoi(ignore_it->second);
-            } catch (...) {
-                sequence.ignore_index = -100;
-            }
-        }
-
         auto max_sequence_it = params.find("max_sequence_length");
         if (max_sequence_it != params.end()) {
             try {
@@ -1550,15 +1551,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                     std::max(0, std::stoi(max_sequence_it->second));
             } catch (...) {
                 sequence.max_sequence_length = 0;
-            }
-        }
-
-        auto target_ignore_it = params.find("target_ignore_index");
-        if (target_ignore_it != params.end()) {
-            try {
-                sequence.target_ignore_index = std::stoi(target_ignore_it->second);
-            } catch (...) {
-                sequence.target_ignore_index = -100;
             }
         }
     }
@@ -1587,15 +1579,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
             sequence.create_causal_lm_targets = true;
         }
 
-        auto ignore_it = params.find("ignore_index");
-        if (ignore_it != params.end()) {
-            try {
-                sequence.ignore_index = std::stoi(ignore_it->second);
-            } catch (...) {
-                sequence.ignore_index = -100;
-            }
-        }
-
         auto max_sequence_it = params.find("max_sequence_length");
         if (max_sequence_it == params.end()) {
             max_sequence_it = params.find("sequence_length");
@@ -1606,15 +1589,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                     std::max(0, std::stoi(max_sequence_it->second));
             } catch (...) {
                 sequence.max_sequence_length = 0;
-            }
-        }
-
-        auto target_ignore_it = params.find("target_ignore_index");
-        if (target_ignore_it != params.end()) {
-            try {
-                sequence.target_ignore_index = std::stoi(target_ignore_it->second);
-            } catch (...) {
-                sequence.target_ignore_index = -100;
             }
         }
     }
@@ -1648,7 +1622,11 @@ void ExtractSequenceBatchContract(
         if (training_path_ids.count(node.id) == 0) {
             continue;
         }
-        ExtractSequenceBatchContractFromNode(node, config.sequence_batch);
+        try {
+            ExtractSequenceBatchContractFromNode(node, config.sequence_batch);
+        } catch (const std::invalid_argument& error) {
+            AddIssue(config, IssueLevel::Error, error.what(), node.id, node.name, errors::Compiler::InvalidParameter);
+        }
     }
 }
 
@@ -6666,7 +6644,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
         const auto it = loss_node->parameters.find("ignore_index");
         if (it != loss_node->parameters.end() && !it->second.empty()) {
             try {
-                const int loss_ignore = std::stoi(it->second);
+                const int loss_ignore = ParseLossIgnoreIndex(it->second);
                 auto& sequence = config.sequence_batch;
                 const int contract =
                     sequence.create_causal_lm_targets ? sequence.target_ignore_index : sequence.ignore_index;
@@ -6677,8 +6655,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 }
                 sequence.ignore_index = loss_ignore;
                 sequence.target_ignore_index = loss_ignore;
-            } catch (...) {
-                // An invalid ignore_index: the loss reports it and uses its default.
+            } catch (const std::invalid_argument& error) {
+                AddIssue(config, IssueLevel::Error, error.what(), loss_node->id, loss_node->name,
+                         errors::Compiler::InvalidParameter);
             }
         }
     }

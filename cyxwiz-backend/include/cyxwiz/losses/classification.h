@@ -57,6 +57,10 @@ public:
     Tensor Forward(const Tensor& predictions, const Tensor& targets) override;
     Tensor Backward(const Tensor& predictions, const Tensor& targets) override;
     std::string GetName() const override { return "NLL"; }
+    const Tensor* GetLastMeanReductionDenominator() const override {
+        // NLL keeps only the valid target count from the last mean forward.
+        return reduction_ == Reduction::Mean && !cached_loss_.Shape().empty() ? &cached_loss_ : nullptr;
+    }
 
 private:
     int ignore_index_;

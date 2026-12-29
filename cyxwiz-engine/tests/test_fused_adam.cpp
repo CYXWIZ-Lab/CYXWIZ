@@ -243,6 +243,25 @@ bool ProviderServes() {
     return cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(r) != nullptr;
 }
 
+void CheckPartialReuse() {
+    // Give every reduction group work, then shrink one tensor. Inactive
+    // groups must clear their slots before the next global reduction.
+    for (size_t width : {16384, 1, 257, 513, 16384, 3}) {
+        Params p{{"a", cyxwiz::Tensor::Zeros({width})}, {"b", cyxwiz::Tensor::Zeros({4096})}};
+        const Params g{{"a", cyxwiz::Tensor::Ones({width})}, {"b", cyxwiz::Tensor::Ones({4096})}};
+        cyxwiz::AdamOptimizer adam(1e-3);
+        cyxwiz::Tensor norm;
+        std::string why;
+        if (!cyxwiz::AdamOptimizer::StepTogether({{&adam, &p, &g}}, 0.5f, why, &norm)) {
+            Check(false, "Adam partial reuse refused: " + why);
+            continue;
+        }
+        const double expected = std::sqrt(static_cast<double>(width + 4096));
+        Check(std::abs(norm.ReadData<float>()[0] / expected - 1.0) < 2e-5,
+              "Adam norm includes stale partials after resize to " + std::to_string(width));
+    }
+}
+
 void CheckExtremeClipping() {
     // A 3-4-5 triangle split over separate tensors and reduction groups.
     // Check the moments too: Adam's first update hides an incorrect scale.
@@ -287,10 +306,14 @@ void CheckExtremeClipping() {
 
 // Optional warmed, synchronized throughput check. Report the median of
 // five runs so a slow first compilation does not become an update time.
-void BenchmarkClipping() {
-    Params p = Network(43, 17, 256, 6);
-    const Params g = Gradients(p, 355, 0.1f);
+void BenchmarkClipping(size_t width, float limit, bool joint) {
+    Params p = Network(43, 17, width, 6);
+    Params source;
+    for (const auto& [name, value] : Gradients(p, 355, 0.1f)) {
+        source.emplace(name, cyxwiz::Tensor::FromSemanticArray(value.GetSemanticArray(), value.Shape()));
+    }
     cyxwiz::AdamOptimizer adam(1e-3);
+    Params g;
     const std::vector<cyxwiz::AdamOptimizer::Group> group{{&adam, &p, &g}};
     std::array<double, 5> micros{};
     constexpr int steps = 100;
@@ -299,7 +322,14 @@ void BenchmarkClipping() {
         af::sync();
         const auto start = std::chrono::steady_clock::now();
         for (int i = 0; i < (trial < 0 ? 10 : steps); ++i) {
-            if (!cyxwiz::AdamOptimizer::StepTogether(group, 0.5f, why)) {
+            // Both paths take the same device handles. Reset them each
+            // step because standalone clipping replaces gradient tensors.
+            g = source;
+            cyxwiz::Tensor norm;
+            if (!joint) {
+                if (limit > 0.f) norm = cyxwiz::ClipGradientsByGlobalNormOnDevice(g, limit);
+                adam.Step(p, g);
+            } else if (!cyxwiz::AdamOptimizer::StepTogether(group, limit, why, limit > 0.f ? &norm : nullptr)) {
                 Check(false, "fused benchmark: " + why);
                 return;
             }
@@ -309,8 +339,8 @@ void BenchmarkClipping() {
         if (trial >= 0) micros[trial] = std::chrono::duration<double, std::micro>(elapsed).count() / steps;
     }
     std::sort(micros.begin(), micros.end());
-    std::printf("fused Adam 6 tensors, clip 0.5, us/step median %.2f range %.2f to %.2f\n",
-                micros[2], micros.front(), micros.back());
+    std::printf("%s Adam 6 tensors, clip %.1f, us/step median %.2f range %.2f to %.2f width %zu\n",
+                joint ? "fused" : "ArrayFire", limit, micros[2], micros.front(), micros.back(), width);
 }
 
 void CheckRefusals(bool provider) {
@@ -487,7 +517,15 @@ int main(int argc, char** argv) {
         Compare(most, 0.5f, 0.1f);
         CheckCheckpointAndSchedule();
         CheckExtremeClipping();
-        if (argc == 2 && std::string(argv[1]) == "--benchmark") BenchmarkClipping();
+        CheckPartialReuse();
+        if (argc == 2 && std::string(argv[1]) == "--benchmark") {
+            for (size_t width : {64, 256, 768}) {
+                BenchmarkClipping(width, 0.5f, true);
+                BenchmarkClipping(width, 0.5f, false);
+            }
+            BenchmarkClipping(256, 0.f, false);
+            BenchmarkClipping(256, 0.f, true);
+        }
     } else {
         std::printf("StepTogether comparison not run: %s\n", why.c_str());
     }

@@ -16,6 +16,7 @@
 #include "graph_node_factory.h"
 #include "graph_topology_utils.h"
 #include "loss_node_types.h"
+#include "loss_ignore_index.h"
 #include "node_metadata_registry.h"
 #include "noise_removal.h"
 #include "pipeline_runtime_capabilities.h"
@@ -230,10 +231,15 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
     // Regression losses compare like shapes: a [batch, 1] output with a
     // [batch] target would broadcast to [batch, batch].
     const std::string regression = "output, target.view_as(output)";
+    const auto ignore_index = [&] {
+        const auto it = node->parameters.find("ignore_index");
+        return std::to_string(it == node->parameters.end() || it->second.empty() ? -100
+                                                                                : ParseLossIgnoreIndex(it->second));
+    };
     switch (node->type) {
         case NodeType::CrossEntropyLoss: {
             out.setup = "    criterion = nn.CrossEntropyLoss(" + reduction + ", ignore_index=" +
-                        GetParamOrDefault(*node, "ignore_index", "-100") + ", label_smoothing=" +
+                        ignore_index() + ", label_smoothing=" +
                         GetParamOrDefault(*node, "label_smoothing", "0.0") + ")\n";
             const std::string weights = GetParamOrDefault(*node, "class_weight", "none");
             if (weights != "none")
@@ -243,7 +249,7 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
         }
         case NodeType::NLLLoss:
             out.setup = "    criterion = nn.NLLLoss(" + reduction + ", ignore_index=" +
-                        GetParamOrDefault(*node, "ignore_index", "-100") + ")\n";
+                        ignore_index() + ")\n";
             if (per_token) out.arguments = token_arguments;
             break;
         case NodeType::MSELoss:
