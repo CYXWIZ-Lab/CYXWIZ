@@ -951,6 +951,19 @@ int main() {
                        "learning_rate is authoritative"),
           "canonical learning_rate should win over a conflicting legacy lr");
 
+    auto overflow_optimizer = configured_optimizer;
+    overflow_optimizer.parameters = {{"learning_rate", "1e20"}, {"weight_decay", "1e20"}};
+    auto decay_config = compiler.Compile(
+        {data, dense, loss, overflow_optimizer},
+        {Link(1, 1, 101, 2, 201),
+         Link(2, 2, 202, 4, 401),
+         Link(3, 1, 102, 4, 402),
+         Link(4, 4, 403, 5, 501)},
+        true);
+    Check(!decay_config.is_valid && HasIssueText(decay_config, "weight_decay") &&
+              HasIssueCode(decay_config, cyxwiz::errors::Compiler::InvalidParameter),
+          "AdamW must reject overflow before model construction");
+
     configured_optimizer.parameters["beta1"] = "not-a-number";
     optimizer_config = compiler.Compile(
         {data, dense, loss, configured_optimizer},

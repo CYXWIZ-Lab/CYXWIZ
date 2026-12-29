@@ -1,4 +1,5 @@
 #include "graph_compiler.h"
+#include "optimizer_parameter.h"
 #include "attention_node_configuration.h"
 #include <cyxwiz/attention_dimensions.h>
 #include "graph_label_column.h"
@@ -3440,33 +3441,17 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
             break;
     }
 
-    const auto parse = [&](const std::string& key,
-                           float fallback,
-                           float minimum,
-                           bool minimum_inclusive,
-                           float maximum,
-                           bool maximum_inclusive,
-                           float& destination) {
+    const auto parse = [&](const std::string& key, float& destination) {
+        const auto it = node.parameters.find(key);
+        if (it == node.parameters.end() || it->second.empty()) return;
         std::string error;
-        float value = fallback;
-        if (!ParseFloatParam(node.parameters, key, fallback, value, error)) {
-            AddIssue(config, IssueLevel::Error,
-                     "Invalid optimizer parameter: " + error,
+        const auto value = ParseOptimizerParameter(key, it->second, error);
+        if (!value) {
+            AddIssue(config, IssueLevel::Error, "Invalid optimizer parameter: " + error,
                      node.id, node.name, errors::Compiler::InvalidParameter);
             return;
         }
-        const bool below = minimum_inclusive ? value < minimum
-                                             : value <= minimum;
-        const bool above = maximum_inclusive ? value > maximum
-                                             : value >= maximum;
-        if (below || above) {
-            AddIssue(config, IssueLevel::Error,
-                     "Invalid optimizer parameter '" + key +
-                         "': value is outside the supported range",
-                     node.id, node.name, errors::Compiler::InvalidParameter);
-            return;
-        }
-        destination = value;
+        destination = *value;
     };
 
     const auto canonical_lr = node.parameters.find("learning_rate");
@@ -3478,8 +3463,7 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     const std::string lr_key = has_canonical_lr ? "learning_rate"
                                                 : (has_legacy_lr ? "lr"
                                                                  : "learning_rate");
-    parse(lr_key, config.learning_rate, 0.0f, false,
-          std::numeric_limits<float>::max(), true, config.learning_rate);
+    parse(lr_key, config.learning_rate);
     if (has_canonical_lr && has_legacy_lr &&
         canonical_lr->second != legacy_lr->second) {
         AddIssue(config, IssueLevel::Warning,
@@ -3505,17 +3489,14 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     };
     parse_choice("lr_schedule", {"none", "warmup_cosine", "warmup_linear", "warmup_constant", "one_cycle"},
                  config.lr_schedule);
-    parse("warmup_ratio", config.warmup_ratio, 0.0f, true, 1.0f, false, config.warmup_ratio);
-    parse("min_lr_ratio", config.min_lr_ratio, 0.0f, true, 1.0f, true, config.min_lr_ratio);
-    parse("grad_clip_norm", config.grad_clip_norm, 0.0f, true,
-          std::numeric_limits<float>::max(), true, config.grad_clip_norm);
+    parse("warmup_ratio", config.warmup_ratio);
+    parse("min_lr_ratio", config.min_lr_ratio);
+    parse("grad_clip_norm", config.grad_clip_norm);
 
     switch (node.type) {
         case gui::NodeType::SGD:
-            parse("momentum", config.momentum, 0.0f, true, 1.0f, false,
-                  config.momentum);
-            parse("weight_decay", config.weight_decay, 0.0f, true,
-                  std::numeric_limits<float>::max(), true, config.weight_decay);
+            parse("momentum", config.momentum);
+            parse("weight_decay", config.weight_decay);
             parse_choice("weight_decay_exclude", {"none", "norms_and_biases"}, config.weight_decay_exclude);
             if (const auto it = node.parameters.find("nesterov"); it != node.parameters.end() && !it->second.empty()) {
                 if (it->second != "true" && it->second != "false") {
@@ -3534,32 +3515,28 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
         case gui::NodeType::Adam:
         case gui::NodeType::AdamW:
         case gui::NodeType::NAdam:
-            parse("beta1", config.beta1, 0.0f, true, 1.0f, false,
-                  config.beta1);
-            parse("beta2", config.beta2, 0.0f, true, 1.0f, false,
-                  config.beta2);
-            parse("epsilon", config.epsilon, 0.0f, false,
-                  std::numeric_limits<float>::max(), true, config.epsilon);
+            parse("beta1", config.beta1);
+            parse("beta2", config.beta2);
+            parse("epsilon", config.epsilon);
             if (node.type == gui::NodeType::AdamW) {
-                parse("weight_decay", config.weight_decay, 0.0f, true,
-                      std::numeric_limits<float>::max(), true,
-                      config.weight_decay);
+                parse("weight_decay", config.weight_decay);
+                if (AdamWDecayOverflows(config.learning_rate, config.weight_decay)) {
+                    AddIssue(config, IssueLevel::Error,
+                             "AdamW learning_rate times weight_decay exceeds Float32 range",
+                             node.id, node.name, errors::Compiler::InvalidParameter);
+                }
                 parse_choice("weight_decay_exclude",
                              {"none", "norms_and_biases", "norms_biases_embeddings"},
                              config.weight_decay_exclude);
             }
             break;
         case gui::NodeType::RMSprop:
-            parse("alpha", config.rmsprop_alpha, 0.0f, true, 1.0f, false,
-                  config.rmsprop_alpha);
-            parse("epsilon", config.epsilon, 0.0f, false,
-                  std::numeric_limits<float>::max(), true, config.epsilon);
-            parse("momentum", config.momentum, 0.0f, true, 1.0f, false,
-                  config.momentum);
+            parse("alpha", config.rmsprop_alpha);
+            parse("epsilon", config.epsilon);
+            parse("momentum", config.momentum);
             break;
         case gui::NodeType::Adagrad:
-            parse("epsilon", config.epsilon, 0.0f, false,
-                  std::numeric_limits<float>::max(), true, config.epsilon);
+            parse("epsilon", config.epsilon);
             if (node.parameters.count("lr_decay")) {
                 AddIssue(config, IssueLevel::Warning,
                          "Adagrad lr_decay is not supported by the backend and "

@@ -8,6 +8,7 @@
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
 #include "../core/loss_node_types.h"
+#include "../core/optimizer_parameter.h"
 #include "../core/noise_removal.h"
 #include "../core/audio_features.h"
 #include "../core/audio_input_presentation.h"
@@ -1039,7 +1040,6 @@ PropertyTruth ResolveLearningRateTruth(const MLNode& node,
         truth.effective_value = truth.default_value;
         AddStatus(truth, TruthStatus::Defaulted);
     }
-    RequireFloatAtLeast(truth, "learning_rate", 0.0, false);
     return truth;
 }
 
@@ -1071,41 +1071,41 @@ void AddOptimizerTruth(NodeTruthReport& report, const MLNode& node) {
     } else if (node.type == NodeType::NAdam) {
         default_lr = "0.002";
     }
-    report.properties.push_back(ResolveLearningRateTruth(node, default_lr));
-
-    const auto add_bounded = [&](const std::string& key,
-                                 const std::string& label,
-                                 const std::string& default_value,
-                                 double minimum,
-                                 bool include_minimum,
-                                 double maximum,
-                                 bool include_maximum) {
-        auto truth = ResolveFloatProperty(
-            node, label, key, default_value, TruthOwner::Runtime, true, false);
-        RequireFloatInRange(truth, key, minimum, maximum,
-                            include_minimum, include_maximum);
-        report.properties.push_back(std::move(truth));
+    // Preserve aliases and entered text, but validate exactly what training reads.
+    const auto validate = [](PropertyTruth& truth) {
+        std::string error;
+        auto value = cyxwiz::ParseOptimizerParameter(truth.canonical_key, truth.effective_value, error);
+        if (!value) {
+            truth.statuses.clear();
+            AddStatus(truth, TruthStatus::Missing);
+            truth.message = std::move(error);
+        }
+        return value;
     };
-    const auto add_positive = [&](const std::string& key,
-                                  const std::string& label,
-                                  const std::string& default_value) {
-        auto truth = ResolveFloatProperty(
-            node, label, key, default_value, TruthOwner::Runtime, true, false);
-        RequireFloatAtLeast(truth, key, 0.0, false);
+    auto rate = ResolveLearningRateTruth(node, default_lr);
+    const auto learning_rate = validate(rate);
+    report.properties.push_back(std::move(rate));
+
+    const auto add_number = [&](const std::string& key, const std::string& label,
+                                const std::string& default_value) {
+        auto truth = ResolveStringProperty(node, label, key, default_value,
+                                           TruthOwner::Runtime, true, false, false);
+        const auto value = validate(truth);
+        if (node.type == NodeType::AdamW && key == "weight_decay" && value && learning_rate &&
+            cyxwiz::AdamWDecayOverflows(*learning_rate, *value)) {
+            truth.statuses.clear();
+            AddStatus(truth, TruthStatus::Missing);
+            truth.message = "AdamW learning_rate times weight_decay exceeds Float32 range";
+        }
         report.properties.push_back(std::move(truth));
     };
 
     // Training recipe (every optimizer).
     report.properties.push_back(ResolveStringProperty(
         node, "LR schedule", "lr_schedule", "none", TruthOwner::Runtime, true, false, false));
-    add_bounded("warmup_ratio", "Warmup ratio", "0.02", 0.0, true, 1.0, false);
-    add_bounded("min_lr_ratio", "Minimum LR ratio", "0.1", 0.0, true, 1.0, true);
-    {
-        auto clip = ResolveFloatProperty(node, "Gradient clip norm", "grad_clip_norm", "0",
-                                         TruthOwner::Runtime, true, false);
-        RequireFloatAtLeast(clip, "grad_clip_norm", 0.0, true);
-        report.properties.push_back(std::move(clip));
-    }
+    add_number("warmup_ratio", "Warmup ratio", "0.02");
+    add_number("min_lr_ratio", "Minimum LR ratio", "0.1");
+    add_number("grad_clip_norm", "Gradient clip norm", "0");
     if (node.type == NodeType::AdamW || node.type == NodeType::SGD) {
         report.properties.push_back(ResolveStringProperty(
             node, "Weight decay exclude", "weight_decay_exclude", "none",
@@ -1114,44 +1114,26 @@ void AddOptimizerTruth(NodeTruthReport& report, const MLNode& node) {
 
     switch (node.type) {
         case NodeType::SGD:
-            add_bounded("momentum", "Momentum", "0.9", 0.0, true,
-                        1.0, false);
-            {
-                auto decay = ResolveFloatProperty(node, "Weight decay", "weight_decay", "0",
-                                                  TruthOwner::Runtime, true, false);
-                RequireFloatAtLeast(decay, "weight_decay", 0.0, true);
-                report.properties.push_back(std::move(decay));
-            }
+            add_number("momentum", "Momentum", "0.9");
+            add_number("weight_decay", "Weight decay", "0");
             report.properties.push_back(ResolveBoolProperty(
                 node, "Nesterov", "nesterov", false, TruthOwner::Runtime, true, false));
             break;
         case NodeType::Adam:
         case NodeType::NAdam:
-            add_bounded("beta1", "Beta1", "0.9", 0.0, true, 1.0, false);
-            add_bounded("beta2", "Beta2", "0.999", 0.0, true, 1.0, false);
-            add_positive("epsilon", "Epsilon", "1e-8");
-            break;
         case NodeType::AdamW:
-            add_bounded("beta1", "Beta1", "0.9", 0.0, true, 1.0, false);
-            add_bounded("beta2", "Beta2", "0.999", 0.0, true, 1.0, false);
-            add_positive("epsilon", "Epsilon", "1e-8");
-            {
-                auto weight_decay = ResolveFloatProperty(
-                    node, "Weight decay", "weight_decay", "0.01",
-                    TruthOwner::Runtime, true, false);
-                RequireFloatAtLeast(weight_decay, "weight_decay", 0.0, true);
-                report.properties.push_back(std::move(weight_decay));
-            }
+            add_number("beta1", "Beta1", "0.9");
+            add_number("beta2", "Beta2", "0.999");
+            add_number("epsilon", "Epsilon", "1e-8");
+            if (node.type == NodeType::AdamW) add_number("weight_decay", "Weight decay", "0.01");
             break;
         case NodeType::RMSprop:
-            add_bounded("alpha", "RMSprop alpha", "0.99", 0.0, true,
-                        1.0, false);
-            add_positive("epsilon", "Epsilon", "1e-8");
-            add_bounded("momentum", "Momentum", "0.0", 0.0, true,
-                        1.0, false);
+            add_number("alpha", "RMSprop alpha", "0.99");
+            add_number("epsilon", "Epsilon", "1e-8");
+            add_number("momentum", "Momentum", "0.0");
             break;
         case NodeType::Adagrad:
-            add_positive("epsilon", "Epsilon", "1e-10");
+            add_number("epsilon", "Epsilon", "1e-10");
             AddUnsupportedOptimizerParameterTruth(
                 report, node, "lr_decay", "Learning-rate decay",
                 "The current Adagrad backend does not implement lr_decay.");

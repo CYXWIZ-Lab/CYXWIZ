@@ -165,7 +165,7 @@ void CheckBoundaries() {
 
 // Optional timing mode. No graph setup, random generation, transfers or
 // correctness assertions inside the timed region. Synchronize each sample.
-void Benchmark(const char* name, cyxwiz::Optimizer& opt) {
+void Benchmark(const char* name, cyxwiz::Optimizer& opt, int steps_per_sample = 20) {
     Params params, gradients;
     for (int i = 0; i < 8; ++i) {
         const auto key = "layer" + std::to_string(i) + ".weight";
@@ -177,14 +177,14 @@ void Benchmark(const char* name, cyxwiz::Optimizer& opt) {
     std::vector<double> samples;
     for (int rep = 0; rep < 7; ++rep) {
         const auto start = std::chrono::steady_clock::now();
-        for (int i = 0; i < 20; ++i) opt.Step(params, gradients);
+        for (int i = 0; i < steps_per_sample; ++i) opt.Step(params, gradients);
         af::sync();
         const auto us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start);
-        samples.push_back(us.count() / 20);
+        samples.push_back(us.count() / steps_per_sample);
     }
     std::sort(samples.begin(), samples.end());
     const float value = params.begin()->second.ReadData<float>()[0];
-    Check(std::isfinite(value) && value < 1 && opt.GetStepCount() == 145, name);
+    Check(std::isfinite(value) && value < 1 && opt.GetStepCount() == 5 + 7 * steps_per_sample, name);
     std::printf("bench %s median_us %.3f min %.3f max %.3f value %.9g\n", name, samples[3],
                 samples.front(), samples.back(), value);
     std::fflush(stdout);
@@ -335,6 +335,16 @@ int RunAll(int argc, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_computation_truth_optimizer_trajectory")) return EXIT_FAILURE;
     if (argc > 1 && std::string(argv[1]) == "--benchmark") {
         BenchmarkSteps();
+        return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--benchmark-adam") {
+        // Longer samples for noisy devices. Plain GD is the launch-cost control.
+        cyxwiz::SGDOptimizer gd(0.001, 0);
+        cyxwiz::AdamOptimizer adam(0.001);
+        cyxwiz::AdamWOptimizer adamw(0.001);
+        Benchmark("GD", gd, 200);
+        Benchmark("Adam", adam, 200);
+        Benchmark("AdamW", adamw, 200);
         return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     if (argc == 1) CheckBoundaries();

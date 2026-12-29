@@ -1231,6 +1231,26 @@ int main() {
     }
 
     {
+        using gui::properties_truth::TruthStatus;
+        auto adamw = MakeNode(2, gui::NodeType::AdamW, "AdamW");
+        auto rejected = [&](const std::string& key) {
+            const auto report = gui::properties_truth::ResolveNodeTruth(adamw);
+            const auto* setting = FindProperty(report, key);
+            return setting && HasStatus(*setting, TruthStatus::Missing);
+        };
+        adamw.parameters = {{"lr", "1e100"}, {"epsilon", "1e-100"},
+                            {"beta1", "0.9999999999"}, {"beta2", "0.99999994"}};
+        Check(rejected("learning_rate"), "legacy lr must fit Float32");
+        Check(rejected("epsilon"), "epsilon must stay positive in Float32");
+        Check(rejected("beta1"), "beta1 rounds to 1 in Float32");
+        Check(!rejected("beta2"), "Float32 just below 1 is valid");
+        adamw.parameters = {{"learning_rate", "1e20"}, {"weight_decay", "1e20"}};
+        Check(rejected("weight_decay"), "AdamW decay factor must fit Float32");
+        adamw.parameters["learning_rate"] = "1e-21";
+        Check(!rejected("weight_decay"), "AdamW accepts the corrected decay factor");
+    }
+
+    {
         auto sgd = MakeNode(2, gui::NodeType::SGD, "SGD");
         sgd.parameters["learning_rate"] = "0";
         sgd.parameters["momentum"] = "0.9";
