@@ -114,11 +114,18 @@ what it does:
     512, so set `input_size` to the number of features.
   - In Studio, the Script Editor and Console use the device selected in
     **Preferences > Devices** when the next run starts. Generated PyCyxWiz
-    models keep the active device even if the launcher set `AF_BACKEND`.
+    models keep the active device even if the launcher set `AF_BACKEND`
+    or `CYXWIZ_DEVICE_INDEX`.
     If the saved device cannot be resolved, check the device in Preferences
     before retrying. Recreate models after changing devices so their weights
     are allocated on the selected device.
-  - In standalone Python, generated PyCyxWiz models keep the active device
+  - To run a generated PyCyxWiz script on a specific device in a fresh
+    Python process, set both `AF_BACKEND` and `CYXWIZ_DEVICE_INDEX`.
+    For example, `AF_BACKEND=opencl` and `CYXWIZ_DEVICE_INDEX=1`
+    request the second device listed by ArrayFire's OpenCL backend.
+    Indices depend on the machine and backend. An index without a backend,
+    an invalid index or a device that fails verification stops model creation.
+  - Without an explicit index, standalone PyCyxWiz models keep the active device
     when `AF_BACKEND` is unset or matches the selected backend. For example,
     after selecting OpenCL device 1 with
     `cx.Device(cx.DeviceType.OPENCL, 1).activate_exact(True)`, check the

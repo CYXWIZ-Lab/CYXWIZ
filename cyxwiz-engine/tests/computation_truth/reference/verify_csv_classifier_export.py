@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import patch
 from arrayfire_test_device import activate_device, add_device_arguments
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -19,6 +20,14 @@ runtime = args.runtime.resolve()
 dirs = [str(p.resolve()) for p in [runtime, *args.dll_dir]]
 os.environ["PATH"] = os.pathsep.join([*dirs, os.environ["PATH"]])
 os.environ["AF_BACKEND"] = args.backend
+os.environ.pop("CYXWIZ_DEVICE_INDEX", None)  # The parent selects --device through the SDK.
+# Use the shared switch for the exporter and fresh interpreters as well.
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "cyxwiz-backend/python/tests"))
+from pycyxwiz_test_env import apply_test_device_switch
+
+os.environ["CYXWIZ_TEST_ARRAYFIRE_BACKEND"] = args.backend
+os.environ[f"CYXWIZ_{args.backend.upper()}_TEST_DEVICE"] = str(args.device)
+apply_test_device_switch()
 if os.name == "nt":
     handles = [os.add_dll_directory(p) for p in dirs]
 sys.path.insert(0, str(runtime))
@@ -181,6 +190,15 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # Turn off random masking for a controlled, identical Adam update on each backend.
 tc, pc = scripts["torch"], scripts["cx"]
+for value in ("-1", "1x", " 1", "2147483648"):
+    with patch.dict(os.environ, CYXWIZ_DEVICE_INDEX=value), np.testing.assert_raises(ValueError):
+        pc["_prepare_device"]()
+with patch.dict(os.environ, AF_BACKEND="", CYXWIZ_DEVICE_INDEX="0"), np.testing.assert_raises(ValueError):
+    pc["_prepare_device"]()
+with patch.dict(os.environ, CYXWIZ_DEVICE_INDEX="99999"), np.testing.assert_raises(RuntimeError):
+    pc["_prepare_device"]()
+assert device.is_active()
+print("Generated device selection rejected invalid, ambiguous and unavailable indices")
 torch.manual_seed(56)
 pt, _ = tc["make_model"](2)
 tc["predict"](pt, x)
@@ -225,11 +243,10 @@ def check_fresh_cx(dump, path):
     source = dump.split("BEGIN cx\n", 1)[1].split("\nEND cx", 1)[0]
     script = path.with_name("generated.py")
     script.write_text(source, encoding="utf-8")
-    env = os.environ.copy()
-    if args.backend == "cpu":
-        env["CUDA_VISIBLE_DEVICES"] = "-1"
-    bootstrap = """
+    bootstrap = f"""
 import os, runpy, sys
+expected_index = {args.device}
+os.environ["CYXWIZ_DEVICE_INDEX"] = str(expected_index)
 if os.name == "nt":
     handles = [os.add_dll_directory(d) for d in sys.argv[1:]]
 sys.path.insert(0, sys.argv[1])
@@ -247,15 +264,29 @@ np.testing.assert_allclose(model.predict([[1, 7], [2, 7]], ["feature", "constant
                            np.load("reference.npy"), rtol=1e-6, atol=1e-6)
 """, """
 # Model the Script Editor's shared __main__ after another script used argv.
+import pycyxwiz as cx
+selected = cx.Device(getattr(cx.DeviceType, os.environ["AF_BACKEND"].upper()), expected_index)
+assert selected.activate_exact(True).success and selected.is_active()
 sys.cyxwiz_engine = True
+os.environ["CYXWIZ_DEVICE_INDEX"] = "99999"  # Studio owns the device selection.
 sys.argv = ["previous.py", "missing.csv", "--save-inference", "unrelated.fit"]
 trained = runpy.run_path("generated.py", run_name="__main__")["trained_model"]
 assert trained.columns == ("feature", "constant")
 assert not os.path.exists("unrelated.fit")
+assert selected.is_active()
 print("cx ignored stale argv in the Studio namespace")
 """):
-        subprocess.run([sys.executable, "-X", "faulthandler", "-c", bootstrap + program, *dirs],
-                       cwd=path.parent, env=env, check=True, timeout=180)
+        # Verify both fresh standalone processes and the bound Studio run.
+        verify = """
+import pycyxwiz as cx
+device = cx.Device.get_current_device()
+assert device.is_active() and device.get_type() == getattr(cx.DeviceType, os.environ["AF_BACKEND"].upper())
+assert device.get_device_id() == expected_index, (device.get_device_id(), expected_index)
+print("Studio" if getattr(sys, "cyxwiz_engine", False) else "Standalone",
+      device.get_type(), device.get_device_id(), device.get_info().name)
+"""
+        subprocess.run([sys.executable, "-X", "faulthandler", "-c", bootstrap + program + verify, *dirs],
+                       cwd=path.parent, check=True, timeout=180)
     print("cx passed standalone training and inference reload", args.backend)
 
 

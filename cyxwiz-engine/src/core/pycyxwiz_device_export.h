@@ -15,7 +15,15 @@ def _prepare_device():
     backend = "" if embedded else os.environ.get("AF_BACKEND", "").strip().upper()
     if backend and backend not in ("CPU", "CUDA", "OPENCL", "ONEAPI"):
         raise ValueError(f"Unsupported AF_BACKEND {backend!r}")
-    # Preserve Studio's selection within a backend, including a nonzero GPU.
+    # A fresh standalone process can select an exact backend-local index.
+    requested = "" if embedded else os.environ.get("CYXWIZ_DEVICE_INDEX", "")
+    if requested:
+        if not backend:
+            raise ValueError("CYXWIZ_DEVICE_INDEX requires AF_BACKEND")
+        digits = requested.lstrip("0") or "0"
+        if not requested.isascii() or not requested.isdecimal() or len(digits) > 10 or int(digits) > 2147483647:
+            raise ValueError("CYXWIZ_DEVICE_INDEX must be a decimal index from 0 to 2147483647")
+    # Otherwise preserve the active device within a backend, including a nonzero GPU.
     active = cx.Device.get_current_device()
     if not backend and active is None:
         if not cx.initialize():
@@ -24,7 +32,9 @@ def _prepare_device():
         if active is None:
             raise RuntimeError("PyCyxWiz has no active device")
     kind = getattr(cx.DeviceType, backend) if backend else active.get_type()
-    if active is not None and active.get_type() == kind:
+    if requested:
+        device = cx.Device(kind, int(digits))
+    elif active is not None and active.get_type() == kind:
         device = cx.Device(kind, active.get_device_id())
     else:
         device = cx.Device(kind)

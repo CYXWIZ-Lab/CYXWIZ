@@ -58,7 +58,9 @@ void Exercise(scripting::ScriptingEngine& engine, cyxwiz::DeviceType type, int i
     const std::string probe = setup + check + cyxwiz::code_export::kPrepareDevice + R"PY(
 # A launcher's environment is shared by all scripts, even after a device change.
 old_backend = os.environ.get("AF_BACKEND")
+old_index = os.environ.get("CYXWIZ_DEVICE_INDEX")
 try:
+    os.environ["CYXWIZ_DEVICE_INDEX"] = "99999"
     os.environ["AF_BACKEND"] = "cpu" if expected.get_type() != cx.DeviceType.CPU else "opencl"
     _prepare_device()
     verify_selected("before weights")
@@ -70,6 +72,10 @@ try:
     verify_selected("after forward")
     del result, layer
 finally:
+    if old_index is None:
+        os.environ.pop("CYXWIZ_DEVICE_INDEX", None)
+    else:
+        os.environ["CYXWIZ_DEVICE_INDEX"] = old_index
     if old_backend is None:
         os.environ.pop("AF_BACKEND", None)
     else:
