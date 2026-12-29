@@ -3773,6 +3773,21 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
         }
     }
 
+    // Validation runs before ExecuteParallel can publish a step failure.
+    // Use the same facts and event for the Studio status and canvas badge.
+    const auto reject = [this](const Node& node) {
+        // A corrected retry must replace this error even if the settings
+        // exactly match an earlier cached success.
+        InvalidateDownstreamFacts({node});
+        run_cache_.erase(node.id);
+        last_node_results_.erase(node.id);
+        last_model_artifacts_.erase(node.id);
+        std::erase_if(last_node_pin_results_, [&](const auto& result) { return result.first.first == node.id; });
+        RecordNodeRunFacts(node, PipelineNodeExecutionEvent::Error, "", "", Error());
+        NotifyNodeExecution(node, PipelineNodeExecutionEvent::Error, Error());
+        return false;
+    };
+
     for (const auto& node : nodes) {
         for (int input_id : node.inputs) {
             if (ids.find(input_id) == ids.end()) {
@@ -3780,13 +3795,13 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' has missing input node id: " +
                         std::to_string(input_id));
-                return false;
+                return reject(node);
             }
             if (input_id == node.id) {
                 Error() = errors::FormatError(
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' cannot connect to itself");
-                return false;
+                return reject(node);
             }
         }
 
@@ -3796,13 +3811,13 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' has missing output node id: " +
                         std::to_string(output_id));
-                return false;
+                return reject(node);
             }
             if (output_id == node.id) {
                 Error() = errors::FormatError(
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' cannot connect to itself");
-                return false;
+                return reject(node);
             }
         }
 
@@ -3844,7 +3859,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 errors::Runtime::InputDatasetMissing,
                 "DataConvert node '" + node.name +
                     "' requires either input_path or one input connection");
-            return false;
+            return reject(node);
         }
 
         if (is_source && !node.inputs.empty() && !is_data_convert) {
@@ -3852,14 +3867,14 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 errors::Runtime::PipelineMalformed,
                 "Source node '" + node.name +
                     "' must not have input connections");
-            return false;
+            return reject(node);
         }
 
         if (!is_source && node.inputs.empty()) {
             Error() = errors::FormatError(
                 errors::Runtime::InputDatasetMissing,
                 "Node '" + node.name + "' requires an input connection");
-            return false;
+            return reject(node);
         }
 
         if (required_input_count.has_value() &&
@@ -3869,7 +3884,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 "Node '" + node.name + "' requires exactly " +
                     std::to_string(*required_input_count) +
                     " input connections");
-            return false;
+            return reject(node);
         }
 
         if (!required_input_count.has_value() && node.inputs.size() > 1) {
@@ -3878,7 +3893,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 "Node '" + node.name +
                     "' has multiple inputs, but node type '" + node.type +
                     "' does not define multi-input execution");
-            return false;
+            return reject(node);
         }
 
         if (const char* missing_parameter =
@@ -3890,7 +3905,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 "Node '" + node.name + "' of type '" + node.type +
                     "' is missing required parameter '" + missing_parameter +
                     "'");
-            return false;
+            return reject(node);
         }
 
         // A value kept in a field the node does not show is not read, so it is
@@ -3906,7 +3921,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             Error() = errors::FormatError(
                 errors::Runtime::InvalidParameter,
                 "Node '" + node.name + "': " + parameter_error);
-            return false;
+            return reject(node);
         }
 
         if (runtime_support.mode == PipelineRuntimeSupportMode::Unknown) {
@@ -3914,7 +3929,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 errors::Runtime::UnsupportedNode,
                 "Node '" + node.name + "' has unsupported node type '" +
                     node.type + "' for PipelineExecutor");
-            return false;
+            return reject(node);
         }
 
         if (!runtime_support.pipeline_executor_supported) {
@@ -3928,7 +3943,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             Error() = errors::FormatError(
                 errors::Runtime::UnsupportedNode,
                 message);
-            return false;
+            return reject(node);
         }
     }
 
@@ -3959,7 +3974,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             if (words.empty()) continue;
             Error() = errors::FormatError(errors::Runtime::PipelineMalformed,
                                           "Node '" + node.name + "': " + words);
-            return false;
+            return reject(node);
         }
     }
 
@@ -3981,7 +3996,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                     "' is not ready: Transform Only needs fitted values. "
                     "Link a State, or pick a state file.");
             spdlog::error("[Preprocessing] {}", Error());
-            return false;
+            return reject(node);
         }
 
         std::set<int> visited_upstream;
@@ -4022,7 +4037,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                             "statistics. Change Mode to Transform Only and "
                             "select the training state artifact.");
                     spdlog::error("[Preprocessing] {}", Error());
-                    return false;
+                    return reject(node);
                 }
             }
             // Roles come from the graph's Data Split (the steps learn from
@@ -8173,7 +8188,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                     names.insert(dataset->second);
                 for (const auto& [key, dataset] : result.ctx.node_pin_results)
                     if (key.first == node_id && !dataset.empty()) names.insert(dataset);
-                if (node->type == "SaveDataset" || node->type == "DeployToNodeEditor" || node->type == "DataOutput")
+                // DataOutput writes a file and passes its input through. Only a
+                // named save or a deployment keeps a table beyond this graph.
+                if (node->type == "SaveDataset" || node->runtime_type == gui::NodeType::DeployToNodeEditorNode)
                     kept_nodes_.insert(node_id);
             }
 

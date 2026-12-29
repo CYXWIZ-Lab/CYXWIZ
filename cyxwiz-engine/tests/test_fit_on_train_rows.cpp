@@ -21,6 +21,7 @@
 #include "../src/core/node_executors/preprocessing_operators.h"
 #include "../src/core/node_executors/text_tokenizer_operator.h"
 #include "../src/core/node_executors/tfidf_vectorizer_operator.h"
+#include "../src/core/pipeline_data_steps.h"
 #include "../src/core/pipeline_executor.h"
 #include "../src/core/sparse_feature_dataset.h"
 #include "../src/core/sparse_feature_dataset_batcher.h"
@@ -346,12 +347,41 @@ void CheckExecutor() {
     Check(header.find(kSplitPartitionColumn) == std::string::npos, "the export leaves out the partition: " + header);
     in.close();
 
-    // Missing Value records how many rows it learned from: the 16 Train rows.
+    // Execute Pipeline runs Fill Missing on the 16 Train rows. Normalize
+    // reads batches from the Data Loader and belongs to training.
     {
+        using gui::NodeType;
+        const auto node = [](int id, NodeType type, const char* name) {
+            gui::MLNode n{};
+            n.id = id;
+            n.type = type;
+            n.name = name;
+            n.inputs = {{id * 10 + 1}};
+            n.outputs = {{id * 10 + 2}};
+            return n;
+        };
+        auto source_node = node(1, NodeType::DataInput, "Rows");
+        source_node.parameters = nlohmann::json::parse(pipeline(true))["nodes"][0]["parameters"]
+                                     .get<std::map<std::string, std::string>>();
+        auto fill_node = node(2, NodeType::FillMissingValues, "Fill");
+        fill_node.parameters = {{"strategy", "mean"}, {"columns", "a"}, {"label_col", "y"}};
+        auto partition = node(3, NodeType::DataSplit, "Split");
+        partition.parameters = {{"stratified", "true"}, {"label_column", "y"}};
+        auto normalize = node(5, NodeType::Normalize, "Normalize (each column)");
+        normalize.parameters = {{"statistics", "training"}, {"per", "column"}};
+        const std::vector<gui::MLNode> nodes = {source_node, fill_node, partition,
+            node(4, NodeType::DataLoader, "Loader"), normalize, node(6, NodeType::Dense, "Model")};
+        const std::vector<gui::NodeLink> links = {{1,1,12,2,21}, {2,2,22,3,31}, {3,3,32,4,41},
+                                                 {4,4,42,5,51}, {5,5,52,6,61}};
+        nlohmann::json j;
+        std::string error;
+        Check(PipelineJsonFromGraph(nodes, links, j, error), "serialize a training graph: " + error);
+        auto broken = j;
+        const auto omitted = LeaveTrainingNodesOut(nodes, j);
+        Check(omitted.size() == 4 && omitted.contains(5) && j["nodes"].size() == 2 &&
+                  j["links"].size() == 1 && j["training_split"] == broken["training_split"],
+              "only the two data steps run with the original split");
         const fs::path fill_root = dir / "fill_artifacts";
-        auto j = nlohmann::json::parse(pipeline(true));
-        j["nodes"][1] = {{"id", 2}, {"type", "FillMissing"}, {"name", "Fill"},
-                         {"parameters", {{"strategy", "mean"}, {"columns", "a"}, {"label_col", "y"}}}};
         PipelineExecutor fill;
         fill.SetArtifactRoot(fill_root.string());
         Check(fill.ExecutePipeline(j.dump()), "a fill with the training split: " + fill.GetLastError());
@@ -363,6 +393,37 @@ void CheckExecutor() {
             if (!state.is_discarded()) fit_rows = state.value("fit_rows", int64_t{-1});
         }
         Check(fit_rows == 16, "the fill's state records its 16 Train rows, not " + std::to_string(fit_rows));
+
+        // An actually unconnected Normalize must still fail visibly.
+        broken["links"].erase(3);
+        Check(!LeaveTrainingNodesOut(nodes, broken).contains(5), "an orphaned Normalize remains in validation");
+        int failed_id = -1;
+        std::string status;
+        fill.SetNodeExecutionCallback([&](int id, PipelineNodeExecutionEvent event, const std::string& message) {
+            if (event == PipelineNodeExecutionEvent::Error) {
+                failed_id = id;
+                status = message;
+            }
+        });
+        Check(!fill.ExecutePipeline(broken.dump()) && failed_id == 5 &&
+                  status.find("Normalize (each column)") != std::string::npos &&
+                  status.find("requires an input connection") != std::string::npos,
+              "the canvas receives the failing node and reason: " + status);
+        const auto facts = fill.GetNodeRunFacts();
+        Check(facts.contains(5) && facts.at(5).error == status && !facts.at(5).finished_at.empty() &&
+                  facts.at(5).completion_id > facts.at(2).completion_id && !facts.at(5).stale,
+              "the validation error is the latest Data Studio result");
+        fill.SetNodeExecutionCallback({});
+
+        // Restoring a previously successful graph must replace the failure
+        // even if the original step could otherwise be served from cache.
+        auto missing_link = j;
+        missing_link["links"].clear();
+        Check(!fill.ExecutePipeline(missing_link.dump()) && !fill.GetNodeRunFacts().at(2).error.empty() &&
+                  !fill.NodeResults().contains(2), "validation replaces the earlier Fill result");
+        Check(fill.ExecutePipeline(j.dump()) && fill.GetNodeRunFacts().at(2).error.empty() &&
+                  fill.GetNodeRunFacts().at(2).completion_id > facts.at(5).completion_id,
+              "the corrected Fill step produces a fresh success");
     }
 
     // The file changes and the same executor runs again (TOFIX223 0.8): the

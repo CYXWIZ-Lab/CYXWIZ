@@ -658,6 +658,9 @@ public:
     // False also while the question about unsaved changes is open
     // (ConfirmReplaceUnsaved): the answer loads it then.
     bool LoadGraph(const std::string& filepath);
+    // Interactive open. Reading and JSON parsing run on a worker. Recheck the
+    // live canvas before applying, and call opened only on a successful swap.
+    bool RequestGraphOpen(const std::string& filepath, std::function<void()> opened = {});
 
     // Load graph from JSON string (for import from .cyxmodel); false also
     // while the question about unsaved changes is open, as LoadGraph.
@@ -693,7 +696,7 @@ public:
 
     // Opens a pattern template file as a new graph, through the pattern
     // library's instantiation (as the Pattern Browser inserts it).
-    bool LoadPatternAsGraph(const std::string& filepath);
+    bool LoadPatternAsGraph(const std::string& filepath, const std::string* contents = nullptr);
 
     // Legacy Data Input/Split/Loader graphs retain their original pin layout
     // until the user explicitly requests this migration.
@@ -1585,7 +1588,11 @@ private:
     std::string load_error_;
     bool load_refusal_pending_ = false;
     std::string load_refusal_;
-    bool LoadGraphFile(const std::string& filepath);  // LoadGraph's work, after CanReplaceGraph
+    struct GraphFile;
+    uint64_t graph_open_request_ = 0;
+    std::weak_ptr<cyxwiz::AsyncTask> graph_read_task_;
+    bool ApplyGraphFile(const GraphFile& file);
+    bool RefuseGraphOpen(const std::string& filepath, const std::string& reason);
     // `only` (optional): the node ids this run executes, for a partial run.
     bool SubmitDataPipelineJson(nlohmann::json pipeline_json, const std::set<int>* only = nullptr);
     // The executable pipeline document for this graph (recipes lowered, Plot
