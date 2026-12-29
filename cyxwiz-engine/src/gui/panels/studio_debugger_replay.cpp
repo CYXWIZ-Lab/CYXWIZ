@@ -752,8 +752,9 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
     const auto capture = layer_capture_; // keep this frame valid while an asynchronous seek starts
     const int count = capture ? static_cast<int>(capture->Layers().size()) : 0;
     const bool ready = !cursor.missing && selected_layer_ < static_cast<size_t>(count);
-    if (inspector && training && curves && cursor.samples) {
-        RenderSampleTrace(true);
+    if (training && curves && cursor.samples && (inspector || cursor.trace_tab==6)) {
+        // The result trace owns keyboard navigation and keeps the playhead fixed.
+        RenderSampleTrace(inspector);
         return;
     }
     if (inspector && !ready) {

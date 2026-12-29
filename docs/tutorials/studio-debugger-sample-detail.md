@@ -65,6 +65,84 @@ partial or absent slice. **No derivative** has a different meaning.
 For example, an embedding can learn weights even though discrete token
 IDs have no derivative. Follow **Inspect output** to see the next tensor.
 
+## Trace a result to its inputs
+
+1. In **Replay > Sample trace > Sample origin**, select **Training batch**.
+   Choose **Selected pin**, then select the shared output from the
+   [branching example](#record-a-batch). Choose the first slot and a saved
+   element. Write down the event number and signed gradient.
+2. Select **Trace this result**. Playback pauses. Expand **Selected result**
+   in a narrow dock. Check the epoch, row ID, slot and starting element.
+   If you started outside **Selected pin**, the trace starts at element zero
+   of the selected loss input.
+3. In **Returning gradients**, compare **Sum** and **Recorded**. Both
+   branches contribute to this pin. **Residual** is the sum minus the
+   recorded gradient. It does not measure the change to a weight.
+4. Select **Next consumer** and choose a head. **Previous input** goes
+   towards the producer. Both labels follow the forward graph even when
+   you inspect gradients. Green marks the selected path, blue marks other
+   paired pins and grey shows wiring without a verified pair.
+5. In **Inspector**, select **Open recorded tensor**. The page contains
+   up to 64 retained values for the selected row. Select a value or type
+   a zero-based **Index**. Expand **Node Debug - saved call** to check the
+   call, pin, event and tensor offset. **Back** restores the previous
+   selection. **Return to result** restores the original sample.
+
+To investigate a prediction, switch to **Fixed evaluation** and select
+an item. Choose **Trace this result** again. The starting index is the
+target class when known, otherwise the predicted class. For a softmax
+classifier, **Logit** shows the raw class score and **Probability** shows
+its share after normalization. A fixed item has no training update.
+
+For example, a cat image in a two-class recording had a target
+probability of 21.91%. Changing **Index** from 0 to 1 showed the dog
+score of 1.168575 and a probability of 78.09%. Check **Open recorded
+tensor** for the raw score. The two scores remain available even if
+the recording says **Wiring only**. In that case, the debugger lacks
+a verified pair of pin IDs for the connection.
+
+### Follow a merge
+
+Select a merge in the recorded graph. Check **Index** in the inspector
+before choosing **Previous input**.
+
+- At **Add**, the same position can lead back to both contributing
+  branches. In a residual block, choose the main path or the skip
+  connection. Use **Back** to inspect the other one.
+- At **Concatenate**, a saved slice determines which input owns a
+  position. For two feature vectors of length 32 and 16 joined along
+  the feature axis, output index 31 leads to the first input at 31.
+  Index 32 leads to the second input at 0, and 35 leads to it at 3.
+  Check the highlighted path and **Exact slice** as you change the index.
+- On an output that feeds two loss heads, **Returning gradients** shows
+  the individual signed contributions. A negative contribution can
+  partially cancel a positive one. Compare the sum to the recorded
+  value at that same position.
+
+The trace needs retained values for that row and position. **Values in
+row** counts the available entries in the selected sample. **Saved in
+batch** counts entries across all samples. For example, a batch may
+keep only 128 of 512 entries while its first row still has all 16.
+
+A dense output can depend on many input positions. Choose an input pin
+to inspect it separately. A matching number cannot identify a repeated
+call. A missing recording cannot prove that a branch was skipped. When
+a value is non-finite, inspect the available inputs on each branch.
+The first observed failure can be earlier than the selected result.
+Incomplete inputs leave its origin unknown.
+
+**Focus in Studio** requires the same project, revision, nodes, pins
+and connections. If you edited the graph, you can still inspect the
+saved result without changing the canvas.
+
+Reopen the project and choose the same run in **Saved runs**. A change
+to Data Input's memory estimate alone keeps **Focus in Studio** available.
+For an older training run, the debugger needs a matching checkpoint in
+the project's `checkpoints` folder to verify that difference. If you see
+**Graph revision changed**, check the source, label column and layer
+settings. Use **Open recorded tensor** to read the saved values without
+running the model again.
+
 ## Account for the loss
 
 1. Select **Loss contribution**. Switch between the main and auxiliary

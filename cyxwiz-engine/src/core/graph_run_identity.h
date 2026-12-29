@@ -14,6 +14,11 @@
 
 namespace cyxwiz {
 
+// Read the stored IDs and settings without applying current editor defaults.
+// The result is for identity checks only. It is not an executable graph.
+bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& nodes,
+                       std::vector<gui::NodeLink>& links);
+
 // SHA-256 over what the graph trains: every node's id, type, name,
 // parameters and extension identity, and every link (its pins by their place
 // on their nodes, so an input a node type gains changes no graph that does

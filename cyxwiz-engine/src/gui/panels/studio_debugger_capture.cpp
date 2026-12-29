@@ -282,9 +282,14 @@ void StudioDebuggerPanel::TrackInputLoad(const std::function<void()>& load) {
     after.revision = before.revision;
     // Only parameter metadata may have changed. Require all pins, edges,
     // node identities and the project to match across the loader call.
-    if (armed && MatchStudioGraph(before, after, anchor).allowed) marker_.graph.revision = revision;
-    if (watching && MatchStudioGraph(before, after, health_anchor).allowed)
+    if (armed && MatchStudioGraph(before, after, anchor).allowed) {
+        marker_.graph.revision = revision;
+        marker_.graph.replay_revision = after.replay_revision;
+    }
+    if (watching && MatchStudioGraph(before, after, health_anchor).allowed) {
         health_graph->revision = revision;
+        health_graph->replay_revision = after.replay_revision;
+    }
     if (selected && MatchStudioGraph(before, after, panel->stars.front().node).allowed)
         panel->revision = revision;
 }

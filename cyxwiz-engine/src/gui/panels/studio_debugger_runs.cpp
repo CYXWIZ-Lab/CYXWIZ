@@ -14,6 +14,7 @@
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../../core/studio_recording.h"
+#include "../../core/training_checkpoint.h"
 #include "../../core/studio_compare_presentation.h"
 #include "../../core/studio_hover.h"
 #include "../../core/project_manager.h"
@@ -26,6 +27,21 @@ namespace cyxwiz {
 namespace ts = training_snapshots;
 
 namespace {
+
+// Older recordings kept only the exact revision. Recover a second comparison
+// key on the reader thread, from the active project's own verified graph.
+void RestoreInputIdentity(StudioRecording& graph, const TrainingRunRecord& record,
+                          const std::filesystem::path& root) {
+    if (graph.replay_revision || !graph.revision || !root.is_absolute() ||
+        graph.project.empty() || graph.project != StudioProjectKey(root)) return;
+    const auto& id = record.checkpoint_id.empty() ? record.run_id : record.checkpoint_id;
+    if (id.empty() || id == "." || id == ".." || std::filesystem::path(id).filename() != id) return;
+    const auto folder = root / "checkpoints" / id;
+    for (auto which : {RunCheckpoint::LatestResume, RunCheckpoint::Best}) {
+        const auto path = FindRunCheckpoint(folder, which);
+        if (path && RestoreStudioReplayRevision(graph, ReadCheckpointGraph(*path, id))) return;
+    }
+}
 
 void Wrapped(const ImVec4& colour, const std::string& text) {
     ImGui::PushTextWrapPos(0.0f);
@@ -77,22 +93,27 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
     shown_training_facts_ = {};
     struct Loaded {
         std::optional<TrainingRunRecord> record;
+        std::shared_ptr<StudioRecording> graph;
         std::shared_ptr<debug_prep::History> preparation;
         std::vector<LayerCaptureInfo> captures;
     };
     auto loaded = std::make_shared<Loaded>();
     AsyncTaskManager::Instance().RunAsync(
         "Studio Debugger: read a training run",
-        [loaded, run_id](LambdaTask&) {
+        [loaded, run_id, root = std::filesystem::path(ProjectManager::Instance().GetProjectRoot())](LambdaTask&) {
             loaded->record = LoadTrainingRunRecord(run_id);
-            if (loaded->record && !loaded->record->studio_graph.empty())
-                loaded->preparation = debug_prep::Load(run_id, StudioRecording::Decode(loaded->record->studio_graph).revision, true);
+            if (loaded->record && !loaded->record->studio_graph.empty()) {
+                loaded->graph = std::make_shared<StudioRecording>(StudioRecording::Decode(loaded->record->studio_graph));
+                loaded->preparation = debug_prep::Load(run_id, loaded->graph->revision, true);
+                RestoreInputIdentity(*loaded->graph, *loaded->record, root);
+            }
             loaded->captures = ListLayerCaptureInfo(run_id);
         },
         nullptr,
         [this, loaded, run_id](bool ok, const std::string&) {
             if (shown_training_run_ != run_id) return;  // another run is shown now
-            recording_.reset();
+            recording_ = std::move(loaded->graph);
+            recording_id_ = run_id;
             shown_training_record_ = loaded->record;
             training_preparation_ = std::move(loaded->preparation);
             shown_training_captures_ = loaded->captures;

@@ -242,6 +242,8 @@ std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vect
     return Sha256Text(graph.dump());
 }
 
+}  // namespace
+
 // The nodes and links a graph.cyxgraph holds, as the canvas held them when
 // it was written (NodeEditor::GetGraphJson): its top level and each expanded
 // subgraph's nodes, which are on the canvas too. A node lists the pins its
@@ -299,8 +301,6 @@ bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& 
         return false;
     }
 }
-
-}  // namespace
 
 std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     return FingerprintBy(nodes, links, FingerprintRule::kByPlace);

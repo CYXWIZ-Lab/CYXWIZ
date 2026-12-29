@@ -1,6 +1,7 @@
 #include "studio_debugger_panel.h"
 #include "studio_debugger_widgets.h"
 #include "studio_debugger_visuals.h"
+#include "studio_debugger_trace.h"
 #include "../../core/backward_history.h"
 #include "../../core/sample_origin_presentation.h"
 #include "../../core/debug_preparation.h"
@@ -27,6 +28,7 @@ struct PinCursor {
 using ValidationTrend=std::vector<std::vector<bh::ValidationHead>>;
 
 struct StudioDebuggerPanel::SampleTraceView {
+    std::unique_ptr<result_trace::State> result;
     std::shared_ptr<studio_visuals::State> visuals;
     ValidationTrend trend;
     PinCursor pin{3}, validation_pin;
@@ -818,6 +820,29 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
     }
     auto& view=*cursor.trace;
     int& tab=cursor.trace_tab;
+    if (tab==6) {
+        cursor.playing=false;
+        auto& state=view.result;
+        const bool valid=state && (state->trace.backward?
+            view.batch && view.batch->epoch==view.epoch && view.batch->run==view.run :
+            layer_capture_ && layer_capture_id_==state->capture &&
+            layer_capture_label_==EpochCaptureLabel(view.epoch) && !layer_capture_loading_);
+        if (!valid) {
+            state.reset();
+            tab=view.last_pass;
+            Note("This recording changed. Select the result again.");
+            return;
+        }
+        const auto& t=state->trace;
+        result_trace::Context context{r,view.epoch,Recording(),t.backward?&*view.batch:nullptr,
+            t.backward?nullptr:layer_capture_.get(),!t.backward && t.slot<view.items.size()?&view.items[t.slot]:nullptr,
+            current_graph,focus_node_callback_};
+        if (result_trace::Draw(*state,context,inspector,inspector_beside_workspace_)) {
+            tab=view.last_pass;
+            state.reset();
+        }
+        return;
+    }
     if (tab>=0 && tab<3) view.last_pass=tab;
     if (!inspector) {
         const char* const modes[]={"Sample origin","Split audit","Replay checks","Visuals"};
@@ -828,6 +853,45 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             const char* const tabs[]={"Training batch","Fixed evaluation","Validation"};
             SubViewSelector("##sampleTabs",tabs,3,&tab);
             view.last_pass=tab;
+            if (tab==0 || tab==1) {
+                const bool batch=tab==0;
+                size_t event=view.pin.event;
+                const bool selected=view.pin.section==0;
+                if (batch && view.batch && !selected) {
+                    event=SIZE_MAX;
+                    size_t head=0;
+                    for (size_t i=0;i<view.batch->events.size();++i) {
+                        const auto& e=view.batch->events[i];
+                        if (e.input && e.op=="Loss" && head++==view.head) { event=i; break; }
+                    }
+                }
+                const bool enabled=batch?
+                    view.batch && view.batch->run==view.run && view.batch->epoch==view.epoch &&
+                    view.slot<view.batch->rows.size() && event<view.batch->events.size() :
+                    layer_capture_ && !layer_capture_loading_ && view.capture==layer_capture_id_ &&
+                    layer_capture_label_==EpochCaptureLabel(view.epoch) && cursor.trace_item<view.items.size();
+                if (ui::PrimaryButton("Trace this result",enabled,batch?"Select a retained training event and slot.":
+                                      "Select a recorded fixed prediction.")) {
+                    auto state=std::make_unique<result_trace::State>();
+                    if (batch) {
+                        state->trace=result_trace::Training(Recording(),*view.batch,view.slot,event,
+                                                          selected?view.pin.element:0);
+                    } else {
+                        const auto& pred=view.items[cursor.trace_item];
+                        state->capture=layer_capture_id_;
+                        state->trace=result_trace::Fixed(Recording(),*layer_capture_,view.items.size(),
+                            cursor.trace_item,size_t(std::max(0,pred.target>=0?pred.target:pred.best)));
+                    }
+                    state->selected=state->trace.start;
+                    view.result=std::move(state);
+                    cursor.playing=false;
+                    tab=6;
+                    ImGui::SetScrollY(0);
+                    return;
+                }
+                Tip(batch?(selected?"Trace this saved pin, slot and element.":"Start at the selected loss head's first gradient element."):
+                    "Trace the target class or, when unlabeled, the predicted class through the recorded evaluation.");
+            }
         }
     } else {
         ImGui::TextWrapped("Epoch %d    %s",view.epoch,tab==0?"Training":tab==1?"Fixed evaluation":tab==2?"Validation":tab==3?"Split audit":tab==4?"Replay checks":"Visuals");

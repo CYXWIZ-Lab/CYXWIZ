@@ -1,5 +1,7 @@
 #include "studio_recording.h"
 #include "graph_model.h"
+#include "graph_fingerprint.h"
+#include "graph_run_identity.h"
 #include "sha256_digest.h"
 #include <algorithm>
 #include <cctype>
@@ -45,6 +47,10 @@ StudioRecording RecordStudioGraph(const std::filesystem::path& root, uint64_t re
     StudioRecording graph;
     graph.project = StudioProjectKey(root);
     graph.revision = revision;
+    const bool estimated = std::any_of(nodes.begin(), nodes.end(), [](const auto& n) {
+        return n.type == gui::NodeType::DataInput && n.parameters.count("memory_bytes");
+    });
+    graph.replay_revision = estimated ? StudioReplayRevision(nodes, links) : revision;
     for (const auto& n : nodes) {
         RecordedNode r;
         r.id = n.id;
@@ -67,8 +73,10 @@ StudioRecording RecordStudioGraph(const std::filesystem::path& root, uint64_t re
 
 std::string StudioRecording::Encode() const {
     if (nodes.empty()) return {};
-    return nlohmann::json{{"version", 1}, {"project", project}, {"revision", revision},
-                          {"nodes", nodes}, {"edges", edges}}.dump();
+    nlohmann::json j{{"version", 1}, {"project", project}, {"revision", revision},
+                     {"nodes", nodes}, {"edges", edges}};
+    if (replay_revision) j["replay_revision"] = replay_revision;
+    return j.dump();
 }
 
 StudioRecording StudioRecording::Decode(const std::string& text) {
@@ -79,6 +87,8 @@ StudioRecording StudioRecording::Decode(const std::string& text) {
         StudioRecording graph;
         j.at("project").get_to(graph.project);
         j.at("revision").get_to(graph.revision);
+        if (j.contains("replay_revision") && j.at("replay_revision").is_number_unsigned())
+            j.at("replay_revision").get_to(graph.replay_revision);
         j.at("nodes").get_to(graph.nodes);
         j.at("edges").get_to(graph.edges);
         std::sort(graph.edges.begin(), graph.edges.end());
@@ -101,6 +111,17 @@ bool Valid(const StudioRecording& g) {
 }
 } // namespace
 
+bool RestoreStudioReplayRevision(StudioRecording& saved, const std::string& checkpoint_graph) {
+    if (saved.replay_revision || !saved.revision || checkpoint_graph.empty()) return false;
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+    // Never infer a match from similar topology or a checkpoint name.
+    if (!ReadGraphSnapshot(checkpoint_graph, nodes, links) || nodes.empty() ||
+        ModelGraphHash(nodes, links) != saved.revision) return false;
+    saved.replay_revision = StudioReplayRevision(nodes, links);
+    return saved.replay_revision != 0;
+}
+
 StudioMatch MatchStudioGraph(const StudioRecording& saved, const StudioRecording& current, int id) {
     StudioMatch out;
     if (saved.project.empty() || current.project.empty()) out.reason = "Project identity unavailable";
@@ -116,10 +137,13 @@ StudioMatch MatchStudioGraph(const StudioRecording& saved, const StudioRecording
             if (!other || n.type != other->type || n.name != other->name || n.pins != other->pins) same = false;
         }
         out.route_checked = true;
+        const bool same_replay = saved.replay_revision && saved.replay_revision == current.replay_revision;
         if (!out.changed.empty()) out.reason = "Connections changed";
-        else if (!same || !saved.revision || saved.revision != current.revision) out.reason = "Graph revision changed";
+        else if (!same || !saved.revision || !current.revision ||
+                 (saved.revision != current.revision && !same_replay)) out.reason = "Graph revision changed";
         else {
-            out.reason = "Project, revision and pins match";
+            out.reason = saved.revision == current.revision ? "Project, revision and pins match"
+                                                          : "Only input memory estimates differ";
             out.allowed = true;
         }
     }

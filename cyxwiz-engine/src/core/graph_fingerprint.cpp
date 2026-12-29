@@ -63,7 +63,7 @@ struct GraphView {
             std::sort(sorted_links.begin(), sorted_links.end(), by_pins);
     }
 
-    uint64_t Hash(const std::unordered_set<int>* part = nullptr) const {
+    uint64_t Hash(const std::unordered_set<int>* part = nullptr, bool replay = false) const {
         uint64_t h = 0xcbf29ce484222325ULL;  // FNV offset basis
         for (const gui::MLNode* n : sorted_nodes) {
             if (part && !part->count(n->id) && n->type != gui::NodeType::DataSplit) continue;
@@ -83,6 +83,8 @@ struct GraphView {
                 // A Data Input's note that its data is in memory, not a setting:
                 // Unload from memory or a second Apply changes nothing trained.
                 if (k == "data_loaded") continue;
+                // A CSV reload can change the storage estimate without changing any input.
+                if (replay && n->type == gui::NodeType::DataInput && k == "memory_bytes") continue;
                 Mix(h, k);
                 Mix(h, v);
                 Mix(h, ";");
@@ -159,6 +161,10 @@ struct RunGraph {
 
 uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     return GraphView(nodes, links).Hash();
+}
+
+uint64_t StudioReplayRevision(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    return GraphView(nodes, links).Hash(nullptr, true);
 }
 
 uint64_t EditorGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,

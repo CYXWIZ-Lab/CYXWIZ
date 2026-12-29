@@ -222,6 +222,9 @@ std::shared_ptr<LayerCapture> LoadLayerCapture(const std::string& run_id, const 
         file >> index;
         if (index.value("schema", std::string{}) != kSchema)
             return Fail(error, "the layer capture at " + dir.string() + " has an unknown schema", none);
+        if ((index.contains("run") && index.at("run") != run_id) ||
+            (index.contains("label") && index.at("label") != label))
+            return Fail(error, "the saved layer capture belongs to a different run or snapshot", none);
         LayerCaptureOptions options;
         options.selection.project = index.value("project", std::string{});
         options.selection.revision = index.value("revision", uint64_t{0});

@@ -380,6 +380,8 @@ In **Model > Layers**, check the inspector. With the matching graph and
 the original CSV available, the engine can reload the data and evaluate
 the saved model without another Local Debug run. Check whether the
 inspector reports a fresh evaluation or a recorded result.
+If **Only input memory estimates differ** appears, you can still
+follow the [saved result to its inputs](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs).
 
 ### Check a saved run against the open graph
 
@@ -407,6 +409,7 @@ Use the same project, graph, device and seeds for both runs.
 
 To inspect the rows behind a training point, [trace a sample in Replay](studio-debugger-sample-trace.md).
 Open [Visuals](studio-debugger-sample-trace.md#explore-a-recording-visually) to compare fixed predictions, check which gradients were retained and follow the recorded backward path.
+Use [Trace this result](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs) to follow one saved value through a branch or inspect the class score behind a prediction.
 [Inspect training and validation samples](studio-debugger-sample-detail.md) to follow pin gradients, transformations and loss contributions across heads.
 Use [Split audit](studio-debugger-sample-trace.md#check-split-evidence) to compare recordings and check which source supplied an item.
 To see how two loss heads contribute to one gradient, follow the

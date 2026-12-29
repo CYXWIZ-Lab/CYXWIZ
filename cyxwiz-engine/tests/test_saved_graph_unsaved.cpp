@@ -112,6 +112,49 @@ void CheckRecordingRoundTrip(const fs::path& root) {
     auto record = [&root](const auto& n, const auto& l) {
         return RecordStudioGraph(root, ModelGraphHash(n, l), n, l);
     };
+    {
+        auto trained = nodes;
+        auto& source = trained.front().parameters;
+        source["memory_bytes"] = "10500";
+        source["file_path"] = "train.csv";
+        source["label_column"] = "class";
+        source["loaded_rows"] = "150";
+        const auto held = StudioRecording::Decode(record(trained, links).Encode());
+        auto disk = trained;
+        disk.front().parameters["memory_bytes"] = "11250";
+        const auto current = record(disk, links);
+        Check(held.revision != current.revision && MatchStudioGraph(held, current, 4).allowed,
+              "input storage estimates do not change replay or replace the original revision");
+        disk.front().parameters.erase("memory_bytes");
+        Check(MatchStudioGraph(held, record(disk, links), 4).allowed, "estimate absent before loading");
+        for (const auto* key : {"file_path", "label_column", "loaded_rows", "delimiter"}) {
+            auto edit = disk;
+            edit.front().parameters[key] = "changed";
+            Check(!MatchStudioGraph(held, record(edit, links), 4).allowed, std::string("input edit: ") + key);
+        }
+        disk[3].parameters["memory_bytes"] = "150";
+        Check(!MatchStudioGraph(held, record(disk, links), 4).allowed, "same key on a model node is a real edit");
+        auto changed = current;
+        changed.project += "other";
+        Check(!MatchStudioGraph(held, changed, 4).allowed, "memory estimate cannot cross projects");
+        changed = current;
+        changed.edges.pop_back();
+        Check(!MatchStudioGraph(held, changed, 4).allowed, "memory estimate cannot hide a wire change");
+        changed = current;
+        changed.nodes.front().pins.front()[2]++;
+        Check(!MatchStudioGraph(held, changed, 4).allowed, "memory estimate cannot hide a pin type change");
+        auto legacy = nlohmann::json::parse(held.Encode());
+        legacy.erase("replay_revision");
+        auto old = StudioRecording::Decode(legacy.dump());
+        Check(!MatchStudioGraph(old, current, 4).allowed && MatchStudioGraph(old, held, 4).allowed,
+              "without a checkpoint older records still require the exact revision");
+        auto checkpoint = gui::detail::CreateSerializedGraphDocument("2.1");
+        gui::detail::WriteEditorGraphContent(checkpoint, trained, links, {}, {});
+        Check(!RestoreStudioReplayRevision(old, "broken") && !RestoreStudioReplayRevision(old, write().dump()) &&
+              !MatchStudioGraph(old, current, 4).allowed, "bad or unrelated checkpoint is insufficient");
+        Check(RestoreStudioReplayRevision(old, checkpoint.dump()) && MatchStudioGraph(old, current, 4).allowed &&
+              old.revision == held.revision, "recover only from the original checkpoint graph");
+    }
     auto read = [](const nlohmann::json& doc) {
         GraphDocument loaded;
         std::string error;

@@ -27,6 +27,8 @@ struct StudioRecording {
     uint64_t revision = 0;
     std::vector<RecordedNode> nodes;
     std::vector<RecordedEdge> edges;
+    // Optional and separate from the revision used to locate recorded tensors.
+    uint64_t replay_revision = 0;
     const RecordedNode* Find(int id) const;
     std::string Encode() const;
     static StudioRecording Decode(const std::string& text);
@@ -43,5 +45,6 @@ std::string StudioProjectKey(const std::filesystem::path& root);
 StudioRecording RecordStudioGraph(const std::filesystem::path& root, uint64_t revision,
                                   const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 StudioMatch MatchStudioGraph(const StudioRecording& saved, const StudioRecording& current, int id);
+bool RestoreStudioReplayRevision(StudioRecording& saved, const std::string& checkpoint_graph);
 
 } // namespace cyxwiz
