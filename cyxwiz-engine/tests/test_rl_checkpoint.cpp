@@ -658,6 +658,38 @@ void CheckPpo(const fs::path& root) {
 
 // ---------------------------------------------------------------- the replay buffer over several checkpoints
 
+void CheckOversizedReplayDraw() {
+    const auto largest = std::numeric_limits<size_t>::max();
+    Check(rl::ReplayBuffer::BytesFor(3, largest, 1) == std::numeric_limits<uint64_t>::max() &&
+              rl::ReplayBuffer::BytesFor(std::numeric_limits<int64_t>::max(), 2, 1) == std::numeric_limits<uint64_t>::max(),
+          "replay size estimates saturate on row and capacity overflow");
+    bool oversized = false;
+    try { rl::ReplayBuffer too_wide(3, largest, 1, "SAC"); } catch (const std::overflow_error&) { oversized = true; }
+    Check(oversized, "reject oversized rows before allocating");
+    rl::ReplayBuffer buffer(3, 1, 1, "SAC");
+    const float values[] = {0, 1, 2, 3, 4, 5};
+    const uint8_t done[] = {0, 1, 0, 1, 0, 1};
+    buffer.Add(values, values, values, values, done, 1);
+    buffer.Add(values + 1, values + 1, values + 1, values + 1, done + 1, 5);
+    const std::vector<float> expected{3, 3, 3, 3, 1, 4, 4, 4, 4, 0, 5, 5, 5, 5, 1};
+    Check(buffer.Added() == 6 && buffer.Size() == 3 && buffer.Read(3, 3) == expected,
+          "copies beyond capacity advance every step and retain only the newest rows");
+    const auto limit = std::numeric_limits<int64_t>::max();
+    bool rejected = false;
+    rl::ReplayBuffer restored(3, 1, 1, "SAC");
+    try { restored.Write(limit, expected.data(), 1); } catch (const std::invalid_argument&) { rejected = true; }
+    Check(rejected && restored.Added() == 0, "refuse a saved range whose end overflows");
+    if (rejected) {
+        restored.Write(limit - 1, expected.data(), 1);
+        rejected = false;
+        try { restored.Read(limit, 1); } catch (const std::out_of_range&) { rejected = true; }
+        Check(rejected, "refuse a read past the last representable transition");
+        rejected = false;
+        try { restored.Add(values, values, values, values, done, 1); } catch (const std::overflow_error&) { rejected = true; }
+        Check(rejected && restored.Added() == limit, "refuse a draw past the step counter limit");
+    }
+}
+
 void CheckReplay(const fs::path& root) {
     const rl::CheckpointedRun run = Run(root, "sac-1", RLAlgorithm::SAC);
     std::string error;
@@ -697,6 +729,28 @@ void CheckReplay(const fs::path& root) {
                   Shared(written[1].folder / written[1].replay[1].file, written[2].folder / written[2].replay[1].file),
               "the transitions of earlier checkpoints are the same files in a later one");
         Check(written[2].replay[2].first == 9 && written[2].replay[2].count == 6, "and only the new ones are written");
+    }
+
+    // Validate the entire saved range before writing any transitions. The
+    // oldest segment alone may extend before the live portion of the ring.
+    if (written[2].replay.size() == 3) {
+        rl::OpenedRunCheckpoint original;
+        Check(rl::OpenRunCheckpoint(written[2].folder, original, error), "multi-segment replay opens", error);
+        const auto refuse = [&](const std::string& why, auto alter) {
+            auto saved = original;
+            alter(saved);
+            rl::ReplayBuffer buffer(kCapacity, 2, 1, "SAC");
+            Check(!rl::FillReplay(saved, buffer, error) && !error.empty() && buffer.Added() == 0,
+                  why + " refused before changing the buffer", error);
+        };
+        if (original.index.replay.size() == 3) {
+            refuse("duplicate segment", [](auto& c) { c.index.replay.push_back(c.index.replay.front()); });
+            refuse("missing middle", [](auto& c) { c.index.replay.erase(c.index.replay.begin() + 1); });
+            refuse("segment beyond the run", [](auto& c) { --c.progress.timesteps; });
+            refuse("invalid byte count", [](auto& c) { ++c.index.replay.back().bytes; });
+            refuse("overflowing end", [](auto& c) { c.index.replay.back().count = std::numeric_limits<int64_t>::max(); });
+            refuse("negative progress", [](auto& c) { c.progress.timesteps = -1; });
+        }
     }
 
     // Transitions that are missing, or there twice, or do not end where the run is
@@ -1023,6 +1077,7 @@ int main() {
     CheckPlans();
     try {
         CheckPpo(root);
+        CheckOversizedReplayDraw();
         CheckReplay(root);
         CheckWriter(root);
         CheckRuns(root);

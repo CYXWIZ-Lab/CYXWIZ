@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -40,6 +41,12 @@ ReplayBuffer::ReplayBuffer(int64_t capacity, size_t observation_size, size_t act
       action_size_(action_size) {
     if (capacity < 1) throw std::invalid_argument("The replay buffer needs room for at least one step.");
     if (observation_size < 1 || action_size < 1) throw std::invalid_argument("The replay buffer needs observations and actions.");
+    // Sampling uses uint32 indices, and the checkpoint header stores a
+    // uint32 row width. Reject a narrowing conversion before allocating.
+    constexpr auto max_index = std::numeric_limits<uint32_t>::max();
+    if (capacity > max_index || action_size > max_index - 2 || observation_size > (max_index - action_size - 2) / 2 ||
+        Bytes() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+        throw std::overflow_error("The replay buffer exceeds the supported row, column or byte range.");
     const auto refuse = [&](const std::string& why) {
         return std::runtime_error("The replay buffer of " + std::to_string(capacity) + " steps (" + Megabytes(Bytes()) +
                                   ") does not fit on the training device (" + why + "). Lower Buffer size on the " +
@@ -70,6 +77,11 @@ uint64_t ReplayBuffer::Bytes() const { return BytesFor(capacity_, observation_si
 
 uint64_t ReplayBuffer::BytesFor(int64_t capacity, size_t observation_size, size_t action_size) {
     if (capacity <= 0) return 0;
+    // Also used by the GUI before it has a device or a validated graph.
+    constexpr auto limit = std::numeric_limits<uint64_t>::max();
+    const auto width_limit = limit / sizeof(float) / static_cast<uint64_t>(capacity);
+    if (width_limit < 2 || action_size > width_limit - 2 || observation_size > (width_limit - 2 - action_size) / 2)
+        return limit;
     return static_cast<uint64_t>(capacity) * RowWidth(observation_size, action_size) * sizeof(float);
 }
 
@@ -77,6 +89,9 @@ void ReplayBuffer::Add(const float* observations, const float* actions, const fl
                        const float* next_observations, const uint8_t* terminated, size_t rows) {
     if (rows == 0) return;
     const size_t obs = observation_size_, act = action_size_, width = RowWidth(obs, act);
+    if (rows > static_cast<uint64_t>(std::numeric_limits<int64_t>::max() - added_) ||
+        rows > std::numeric_limits<size_t>::max() / sizeof(float) / std::max(obs, act))
+        throw std::overflow_error("The replay draw exceeds the transition or input size limit.");
     // Only the last `capacity` of a batch larger than the buffer survive
     const size_t skip = rows > static_cast<size_t>(capacity_) ? rows - static_cast<size_t>(capacity_) : 0;
     const size_t count = rows - skip;
@@ -94,7 +109,8 @@ void ReplayBuffer::Add(const float* observations, const float* actions, const fl
     }
     const af::array device(static_cast<dim_t>(count), static_cast<dim_t>(width), block.data());
     // Up to the end of the table, then from its start
-    const size_t next = static_cast<size_t>(added_ % capacity_);
+    // Discarded copies still advance the absolute transition numbers.
+    const size_t next = static_cast<size_t>((added_ + static_cast<int64_t>(skip)) % capacity_);
     const size_t first = std::min(count, static_cast<size_t>(capacity_) - next);
     table_->rows(af::seq(static_cast<double>(next), static_cast<double>(next + first) - 1.0), af::span) =
         device(af::seq(0.0, static_cast<double>(first) - 1.0), af::span);
@@ -102,14 +118,14 @@ void ReplayBuffer::Add(const float* observations, const float* actions, const fl
         table_->rows(af::seq(0.0, static_cast<double>(count - first) - 1.0), af::span) =
             device(af::seq(static_cast<double>(first), static_cast<double>(count) - 1.0), af::span);
     table_->rows.eval();
-    added_ += static_cast<int64_t>(count);
+    added_ += static_cast<int64_t>(rows);
     size_ = std::min<int64_t>(capacity_, size_ + static_cast<int64_t>(count));
 }
 
 size_t ReplayBuffer::Width() const { return RowWidth(observation_size_, action_size_); }
 
 std::vector<float> ReplayBuffer::Read(int64_t from, int64_t count) const {
-    if (from < added_ - size_ || count < 0 || from + count > added_)
+    if (from < added_ - size_ || from > added_ || count < 0 || count > added_ - from)
         throw std::out_of_range("The replay buffer no longer holds those steps.");
     const size_t width = Width();
     std::vector<float> out(static_cast<size_t>(count) * width);
@@ -128,7 +144,8 @@ std::vector<float> ReplayBuffer::Read(int64_t from, int64_t count) const {
 }
 
 void ReplayBuffer::Write(int64_t from, const float* rows, int64_t count) {
-    if (from < 0 || count < 0 || size_ + count > capacity_ || (size_ > 0 && from != added_))
+    if (from < 0 || count < 0 || count > capacity_ - size_ || count > std::numeric_limits<int64_t>::max() - from ||
+        (size_ > 0 && from != added_) || (count > 0 && !rows))
         throw std::invalid_argument("The saved steps do not fit the replay buffer.");
     const size_t width = Width();
     for (int64_t done = 0; done < count;) {
@@ -147,6 +164,8 @@ void ReplayBuffer::Write(int64_t from, const float* rows, int64_t count) {
 ReplayBuffer::Batch ReplayBuffer::Sample(size_t batch, uint64_t seed) const {
     if (size_ < 1) throw std::logic_error("The replay buffer is empty.");
     if (batch < 1) throw std::invalid_argument("A replay batch needs at least one row.");
+    if (batch > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / sizeof(float) / Width())
+        throw std::overflow_error("The replay sample exceeds the supported tensor size.");
     // Uniform rows in [0, size): 32-bit Philox draws (the same on every
     // device) modulo the size; the bias is below size / 2^32
     af::randomEngine engine = cyxwiz::DeviceRandomEngine(seed);
