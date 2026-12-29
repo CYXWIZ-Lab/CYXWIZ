@@ -8,6 +8,8 @@
 #include "../core/rl/run_keeping.h"
 #include "../core/speaker_layers.h"
 #include <algorithm>
+#include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -26,14 +28,23 @@ bool TryParseDoubleStrict(const std::string& text, double& value) {
     return end != text.c_str() && end && *end == '\0' && std::isfinite(value);
 }
 
+// Keep the entered magnitude until the same Float32 validation as training.
+// Six significant digits can turn a valid beta just below one into one.
+std::string FormatOptimizerSetting(double value) {
+    char text[64];
+    const auto result = std::to_chars(text, text + sizeof(text), value, std::chars_format::general);
+    return std::string(text, result.ptr);
+}
+
 bool TryParseIntStrict(const std::string& text, int& value) {
     if (text.empty()) {
         return false;
     }
 
     char* end = nullptr;
+    errno = 0;  // On Windows, long and int have the same range.
     long parsed = std::strtol(text.c_str(), &end, 10);
-    if (end == text.c_str() || !end || *end != '\0') {
+    if (errno == ERANGE || end != text.c_str() + text.size()) {
         return false;
     }
     if (parsed < std::numeric_limits<int>::min() || parsed > std::numeric_limits<int>::max()) {

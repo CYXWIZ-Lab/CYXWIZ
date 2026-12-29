@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -56,6 +57,49 @@ struct ReplayHeader {
     int64_t count;
 };
 static_assert(sizeof(ReplayHeader) == 32);
+
+int64_t ReadCounter(const json& value, const char* field) {
+    const auto& number = value.at(field);
+    if (!number.is_number_integer() || (number.is_number_unsigned() &&
+        number.get<uint64_t>() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) ||
+        number.get<int64_t>() < 0)
+        throw std::invalid_argument(std::string("invalid checkpoint counter: ") + field);
+    return number.get<int64_t>();
+}
+
+bool ValidRange(const ReplaySegment& segment) {
+    return segment.first >= 0 && segment.count > 0 &&
+           segment.count <= std::numeric_limits<int64_t>::max() - segment.first;
+}
+
+// Preflight the small index before copying any transitions to a device.
+// The first segment can include older rows that fell out of the ring.
+bool ValidateReplay(const OpenedRunCheckpoint& checkpoint, std::string& error) {
+    const auto steps = checkpoint.progress.timesteps;
+    if (steps < 0 || checkpoint.replay_capacity < 1 || !checkpoint.replay_width ||
+        checkpoint.replay_width > std::numeric_limits<uint32_t>::max()) {
+        error = "invalid replay progress, capacity or width";
+        return false;
+    }
+    const uint64_t row_bytes = checkpoint.replay_width * sizeof(float);
+    const auto max_rows = (static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - sizeof(ReplayHeader)) / row_bytes;
+    int64_t next = std::max<int64_t>(0, steps - checkpoint.replay_capacity);
+    bool first = true;
+    for (const auto& segment : checkpoint.index.replay) {
+        if (!ValidRange(segment) || (first ? segment.first > next : segment.first != next) ||
+            segment.first + segment.count <= next || segment.first + segment.count > steps ||
+            static_cast<uint64_t>(segment.count) > max_rows ||
+            segment.bytes != sizeof(ReplayHeader) + static_cast<uint64_t>(segment.count) * row_bytes) {
+            error = "invalid replay range or size for " + segment.file;
+            return false;
+        }
+        next = segment.first + segment.count;
+        first = false;
+    }
+    if (next == steps) return true;
+    error = "the replay buffer ends at step " + std::to_string(next) + ", expected " + std::to_string(steps);
+    return false;
+}
 // The binary files (copies.bin, the replay segments) hold numbers as the machine does
 static_assert(std::endian::native == std::endian::little);
 
@@ -320,7 +364,7 @@ json ProgressJson(const RunProgress& p) {
 
 RunProgress ProgressFromJson(const json& j) {
     RunProgress p;
-    p.timesteps = j.at("timesteps").get<int64_t>();
+    p.timesteps = ReadCounter(j, "timesteps");
     p.updates = j.at("updates").get<int>();
     p.episodes = j.at("episodes").get<int>();
     p.random = j.at("random").get<uint64_t>();
@@ -714,6 +758,11 @@ bool WriteRunCheckpoint(const CheckpointedRun& run, const RunCheckpointContents&
         json replay = nullptr;
         if (contents.replay_width > 0) {
             const int64_t count = static_cast<int64_t>(contents.replay_rows.size() / contents.replay_width);
+            if (contents.replay_capacity < 1 || contents.replay_width > std::numeric_limits<uint32_t>::max() ||
+                contents.replay_first < 0 || count > std::numeric_limits<int64_t>::max() - contents.replay_first) {
+                error = "invalid replay capacity, width or transition range";
+                return false;
+            }
             const int64_t added = contents.replay_first + count;
             if (contents.replay_rows.size() % contents.replay_width != 0 || added != progress.timesteps) {
                 error = "the replay buffer's transitions end at step " + std::to_string(added) + ", the run is at step " +
@@ -723,6 +772,10 @@ bool WriteRunCheckpoint(const CheckpointedRun& run, const RunCheckpointContents&
             const int64_t held_from = std::max<int64_t>(0, added - contents.replay_capacity);
             if (previous)
                 for (const ReplaySegment& segment : previous->replay) {
+                    if (!ValidRange(segment)) {
+                        error = "invalid previous replay range for " + segment.file;
+                        return false;
+                    }
                     if (segment.first + segment.count <= held_from) continue;  // it left the buffer
                     if (segment.first + segment.count > contents.replay_first) {
                         error = "the replay buffer's transitions from step " + std::to_string(contents.replay_first) +
@@ -906,9 +959,12 @@ RunCheckpointWriter::~RunCheckpointWriter() {
 
 void RunCheckpointWriter::StartFrom(RunCheckpointIndex previous) {
     const std::lock_guard<std::mutex> lock(mutex_);
-    replay_saved_until_ = 0;
-    for (const ReplaySegment& segment : previous.replay)
-        replay_saved_until_ = std::max(replay_saved_until_, segment.first + segment.count);
+    int64_t saved = 0;
+    for (const ReplaySegment& segment : previous.replay) {
+        if (!ValidRange(segment)) throw std::invalid_argument("Invalid replay range for " + segment.file);
+        saved = std::max(saved, segment.first + segment.count);
+    }
+    replay_saved_until_ = saved;
     previous_ = std::move(previous);
     has_previous_ = true;
 }
@@ -1047,7 +1103,7 @@ bool ReadInfo(const fs::path& folder, const CheckpointManifestV2& manifest, RunC
         info.saved_utc = manifest.created_at;
         info.engine_version = manifest.engine_version;
         info.backend_version = manifest.backend_version;
-        info.steps = progress.at("timesteps").get<int64_t>();
+        info.steps = ReadCounter(progress, "timesteps");
         info.update = progress.at("updates").get<int>();
         info.call_cut = progress.at("next_gradient_step").get<int>() >= 0;
         info.same_copies = runtime.value("same_copies", false);
@@ -1219,13 +1275,16 @@ bool OpenRunCheckpoint(const fs::path& given, OpenedRunCheckpoint& out, std::str
         }
         if (runtime.contains("replay") && runtime["replay"].is_object()) {
             const json& replay = runtime["replay"];
-            out.replay_capacity = replay.at("capacity").get<int64_t>();
-            out.replay_width = replay.at("width").get<size_t>();
+            out.replay_capacity = ReadCounter(replay, "capacity");
+            const auto width = ReadCounter(replay, "width");
+            if (width > std::numeric_limits<uint32_t>::max() || !replay.at("segments").is_array())
+                throw std::invalid_argument("invalid replay width or segment list");
+            out.replay_width = static_cast<size_t>(width);
             for (const auto& s : replay.at("segments")) {
                 ReplaySegment segment;
                 segment.file = s.at("file").get<std::string>();
-                segment.first = s.at("first").get<int64_t>();
-                segment.count = s.at("count").get<int64_t>();
+                segment.first = ReadCounter(s, "first");
+                segment.count = ReadCounter(s, "count");
                 const auto file = files.find(segment.file);
                 if (file == files.end() || segment.count < 1 || segment.first < 0) {
                     error = "the replay segment " + segment.file + " is not in the checkpoint";
@@ -1235,6 +1294,7 @@ bool OpenRunCheckpoint(const fs::path& given, OpenedRunCheckpoint& out, std::str
                 segment.sha256 = file->second->sha256;
                 out.index.replay.push_back(std::move(segment));
             }
+            if (!ValidateReplay(out, error)) return false;
         }
         return true;
     } catch (const std::exception& e) {
@@ -1256,6 +1316,7 @@ bool FillReplay(const OpenedRunCheckpoint& checkpoint, ReplayBuffer& buffer, std
                 std::to_string(checkpoint.replay_capacity) + " of " + std::to_string(width);
         return false;
     }
+    if (!ValidateReplay(checkpoint, error)) return false;
     // The transitions still in the buffer when it was saved: the first segment may begin before them
     const int64_t added = checkpoint.progress.timesteps;
     const int64_t held_from = std::max<int64_t>(0, added - checkpoint.replay_capacity);
@@ -1266,8 +1327,6 @@ bool FillReplay(const OpenedRunCheckpoint& checkpoint, ReplayBuffer& buffer, std
     std::vector<float> rows;
     try {
         for (const ReplaySegment& segment : checkpoint.index.replay) {
-            if (segment.first + segment.count <= next) continue;  // wholly before the buffer's first
-            if (segment.first > next) break;                      // a gap: reported below
             std::ifstream in(checkpoint.index.folder / segment.file, std::ios::binary);
             ReplayHeader header{};
             if (!in || !in.read(reinterpret_cast<char*>(&header), sizeof(header))) {
@@ -1275,8 +1334,7 @@ bool FillReplay(const OpenedRunCheckpoint& checkpoint, ReplayBuffer& buffer, std
                 return false;
             }
             if (std::memcmp(header.magic, kReplayMagic, sizeof(kReplayMagic)) != 0 || header.width != width ||
-                header.first != segment.first || header.count != segment.count ||
-                segment.bytes != sizeof(header) + static_cast<uint64_t>(segment.count) * row_bytes) {
+                header.first != segment.first || header.count != segment.count) {
                 error = segment.file + " is not a replay segment of this run";
                 return false;
             }

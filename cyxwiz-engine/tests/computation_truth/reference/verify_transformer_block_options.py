@@ -325,6 +325,7 @@ for loop_options, loop_pre, loop_repeat, loop_signal in [
     (A2_BLOCK, True, 4, 'step_embedding'),       # the CyxBlock A2 block
     (A2_BLOCK, True, 3, 'input_injection'),
     ({'num_kv_heads': 2, 'sliding_window': 3}, True, 2, 'step_embedding'),
+    ({'num_kv_heads': 1, 'sliding_window': 3, 'position_encoding': 'rope'}, True, 8, 'input_injection'),
 ]:
     run_extra(f'looped x{loop_repeat} {loop_signal} {json.dumps(loop_options)} norm_first={loop_pre}',
               lambda o=loop_options, p=loop_pre, r=loop_repeat, s=loop_signal: looped_case(o, p, r, s))

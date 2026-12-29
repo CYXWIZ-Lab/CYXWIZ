@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 562 | 420 |
+| Engine tests | 563 | 422 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -208,6 +208,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_python_task_terms` | A task's Python terms in a run: the fixture bundle example-terms.cyxnode is listed by the Python node provider and its code runs only once approved. | yes |
 | `test_python_tokenizer` | Python tokenizer for the Script Editor colouring: both quote kinds, triple quotes, prefixes, escapes, numbers, decorators. | yes |
 | `test_runtime_console_commands` | Checks `core/runtime_console_commands.h` *(no description in the source yet)* | no |
+| `test_script_device` | Run the actual editor and console workers with a project-local interpreter session. | yes |
 | `test_script_keys` | Script Editor run/debug keys: each key does one thing; the debugger's keys apply only during a debug session. | yes |
 | `test_script_text_file` | Script Editor file rules. | yes |
 | `test_studio_debugger_presentation` | Studio Debugger presentation model contract. | no |
@@ -332,7 +333,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_cuda_backend` | Placeholder CUDA backend test | no |
 | `test_cuda_simple` | Placeholder simple CUDA test | no |
 | `test_device_random` | Seeded ArrayFire draws are the same on every device: Philox uniforms bit for bit, normals (DeviceNormal) to float rounding. | yes |
-| `test_device_runtime_truth` | *No description in the source yet.* | no |
+| `test_device_runtime_truth` | Checks `support/test_device_switch.h` *(no description in the source yet)* | yes |
 | `test_fused_adam` | One Adam step for several optimizers together against the existing path. | yes |
 | `test_fused_mlp` | The whole small-MLP kernels against the model's own layers. | yes |
 | `test_gpu_run_lease` | One training run per GPU on this machine. | yes |

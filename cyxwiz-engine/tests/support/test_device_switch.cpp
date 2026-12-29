@@ -11,8 +11,10 @@
 #include <arrayfire.h>
 
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -227,19 +229,32 @@ bool ReadTestDeviceSwitch(TestDeviceRequest& out, std::string& error) {
     const std::string name = value != nullptr ? value : "";
     if (name.empty() || name == "cpu") return true;
     out.name = name;
+    const char* key = nullptr;
     if (name == "default") {
         out.is_default = true;
+        return true;
     } else if (name == "cuda") {
         out.type = DeviceType::CUDA;
+        key = "CYXWIZ_CUDA_TEST_DEVICE";
     } else if (name == "opencl") {
         out.type = DeviceType::OPENCL;
-        if (const char* index = std::getenv("CYXWIZ_OPENCL_TEST_DEVICE")) out.id = std::atoi(index);
+        key = "CYXWIZ_OPENCL_TEST_DEVICE";
     } else if (name == "oneapi") {
         out.type = DeviceType::ONEAPI;
+        key = "CYXWIZ_ONEAPI_TEST_DEVICE";
     } else {
         error = "unknown CYXWIZ_TEST_ARRAYFIRE_BACKEND '" + name + "' (cpu, cuda, opencl, oneapi or default)";
         out = TestDeviceRequest{};
         return false;
+    }
+    if (const char* index = std::getenv(key); index && *index) {
+        const char* end = index + std::strlen(index);
+        const auto parsed = std::from_chars(index, end, out.id);
+        if (*index == '-' || parsed.ec != std::errc{} || parsed.ptr != end) {
+            error = std::string("invalid ") + key + " (expected a decimal device index from 0 to 2147483647)";
+            out = TestDeviceRequest{};
+            return false;
+        }
     }
     return true;
 }

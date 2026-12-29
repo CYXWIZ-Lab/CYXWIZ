@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <unordered_map>
@@ -524,7 +525,9 @@ void ParquetArrowBatcher::StartBalancedEpoch() {
         rows += entry.rows;
         ++present;
     }
-    const uint64_t target = BalanceTargetCount(counts, balance_target_);
+    const size_t target = BalanceTargetCount(std::move(counts), balance_target_);
+    if (balance_mode_ == "oversample")
+        OversampledRowCount(present, target, std::numeric_limits<size_t>::max());
     uint64_t served = 0;
     uint64_t draws_left = rows;  // weighted_sampler: the epoch keeps its length
     size_t classes_left = present;
@@ -758,7 +761,8 @@ void ParquetArrowBatcher::WarnSingleClassGroups() const {
 // -----------------------------------------------------------------------------
 
 bool ParquetArrowBatcher::IsEpochComplete() const {
-    const size_t effective_samples = drop_last_ && batch_size_ > 0
+    if (!batch_size_) return true;
+    const size_t effective_samples = drop_last_
         ? (num_samples_ / batch_size_) * batch_size_
         : num_samples_;
     if (samples_served_ >= effective_samples) return true;
@@ -773,7 +777,7 @@ bool ParquetArrowBatcher::IsEpochComplete() const {
 size_t ParquetArrowBatcher::GetNumBatches() const {
     if (batch_size_ == 0 || num_samples_ == 0) return 0;
     if (drop_last_) return num_samples_ / batch_size_;
-    return (num_samples_ + batch_size_ - 1) / batch_size_;
+    return 1 + (num_samples_ - 1) / batch_size_;
 }
 
 // -----------------------------------------------------------------------------
@@ -859,7 +863,17 @@ void ParquetArrowBatcher::RefuseMissingValues() const {
     missing_values_checked_ = true;
 }
 
-Batch ParquetArrowBatcher::GetNextBatch() {
+Batch ParquetArrowBatcher::GetNextBatch() { return ReadBatch(false); }
+
+void ParquetArrowBatcher::SkipBatches(size_t batches) {
+    // Preserve the identical RNG draws, group changes and validation. Token
+    // lengths also track per-row statistics, so use their ordinary path.
+    if (token_lengths_.Active()) return IBatcher::SkipBatches(batches);
+    for (size_t i = 0; i < batches && !IsEpochComplete(); ++i)
+        if (!ReadBatch(true).size) break;
+}
+
+Batch ParquetArrowBatcher::ReadBatch(bool skip) {
     Batch batch;
     batch.size = 0;
 
@@ -897,8 +911,10 @@ Batch ParquetArrowBatcher::GetNextBatch() {
             source = sources.end() - 1;
         }
         source->rows.push_back(static_cast<int64_t>(local));
-        source->slots.push_back(rows_filled);
-        batch.row_ids.push_back(group.first_row + static_cast<int64_t>(local));
+        if (!skip) {
+            source->slots.push_back(rows_filled);
+            batch.row_ids.push_back(group.first_row + static_cast<int64_t>(local));
+        }
         ++rows_filled;
         if (group.Left() == 0) {
             window_.erase(window_.begin() + static_cast<std::ptrdiff_t>(g));
@@ -920,11 +936,22 @@ Batch ParquetArrowBatcher::GetNextBatch() {
     std::vector<int> batch_labels(target_form_ == TargetForm::Float ? 0 : rows_filled, 0);
     std::vector<float> batch_labels_float(target_form_ == TargetForm::Float ? rows_filled * regression_target_width : 0, 0.0f);
     std::vector<size_t> slot_of;  // read position -> place in the batch
-    if (sources.size() > 1) slot_of.reserve(rows_filled);
+    if (!skip && sources.size() > 1) slot_of.reserve(rows_filled);
+    size_t offset = 0;
     for (const Source& source : sources) {
-        FillRows(*source.table, source.rows.data(), source.rows.size(), slot_of.size(), batch_data, batch_labels,
-                 batch_labels_float, &batch.loader);
-        if (sources.size() > 1) slot_of.insert(slot_of.end(), source.slots.begin(), source.slots.end());
+        FillRows(*source.table, source.rows.data(), source.rows.size(), offset, batch_data, batch_labels,
+                 batch_labels_float, skip ? nullptr : &batch.loader);
+        offset += source.rows.size();
+        if (!skip && sources.size() > 1) slot_of.insert(slot_of.end(), source.slots.begin(), source.slots.end());
+    }
+    if (skip) {
+        // FillRows still checks nulls, NaNs, numerical types and class IDs.
+        // Width validation normally happens while materializing one-hot labels.
+        if (target_form_ == TargetForm::OneHot && label_col_idx_ >= 0)
+            for (const auto label : batch_labels) CheckClassLabelInWidth("ParquetArrowBatcher", label, num_classes_);
+        TakeTrace(rows_filled);
+        batch.size = rows_filled;
+        return batch;
     }
     // Keep labels attached as each swap puts one row in its final slot.
     // The permutation itself records progress. No second feature matrix.

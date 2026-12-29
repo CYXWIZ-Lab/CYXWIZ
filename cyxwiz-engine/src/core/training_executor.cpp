@@ -1861,6 +1861,10 @@ void TrainingExecutor::Train(
                 return;
             }
         }
+        if (checkpoint && checkpoint->Runtime().completed_epoch == (std::numeric_limits<int>::max)()) {
+            fail_run("resume_failed: the checkpoint has reached the last representable epoch");
+            return;
+        }
         TrainingCheckpointState resumed_state;
         if (!checkpoint || !checkpoint->LoadTrainingState(*model_, *optimizer_, resumed_state, resume_error)) {
             fail_run("resume_failed: " + resume_error);
@@ -2058,7 +2062,8 @@ void TrainingExecutor::Train(
                           : regression_metrics ? RunMetric::Regression
                              : active_sequence_batcher ? RunMetric::TokenAccuracy : RunMetric::Accuracy;
     training_trace.SetRunMetric(metric_kind);
-    for (int epoch = start_epoch; epoch <= epochs; ++epoch) {
+    for (long long cursor = start_epoch; cursor <= epochs; ++cursor) {
+        const int epoch = static_cast<int>(cursor);
         spdlog::debug("TrainingExecutor: Epoch {} starting", epoch);
         if (ShouldStop()) break;
         // Check plugin early stopping
@@ -2448,7 +2453,8 @@ void TrainingExecutor::Train(
                     });
                 }
             } else {
-                ++epochs_without_improvement;
+                if (epochs_without_improvement < (std::numeric_limits<int>::max)())
+                    ++epochs_without_improvement;
                 if (judge) {
                     spdlog::info("TrainingExecutor: No validation improvement for {} epoch(s) (best val {}={})",
                                  epochs_without_improvement, MeasureMidName(*judge), FineMeasureText(*judge, best_val_measure.value_or(0.0f)));
@@ -3165,6 +3171,9 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
         total_batches, batch_loss, current_acc);
 
     const auto optimizer_start = std::chrono::steady_clock::now();
+    if (scheduler_controller_ &&
+        scheduler_controller_->GetCompletedOptimizerSteps() == (std::numeric_limits<int>::max)())
+        throw std::overflow_error("Training scheduler optimizer step count overflow");
     OptimizerStepSettings step_settings;
     step_settings.regularization_l1 = config_.regularization_l1;
     step_settings.regularization_l2 = config_.regularization_l2;
@@ -3188,9 +3197,8 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
     // while the run's provider takes it (optimizer_step.h)
     if (config_.optimizer_type == gui::NodeType::Adam) step_settings.joint_adam = &joint_adam_;
     GradientNorm norm = ApplyOptimizerStep(*model_, *optimizer_, gradients, step_settings);
-    // With clipping on, the norm as computed: NaN and infinite ones too (they
-    // are not refused). The joint step's stays on the device until a reported
-    // batch reads it.
+    // Keep the raw norm (including NaN and infinity) on the device until a
+    // reported batch needs it. CPU clipping already computed the host scalar.
     if (step_settings.grad_clip_norm > 0.0f) {
         pending_grad_norm_ = std::move(norm.device);
         if (!pending_grad_norm_) UpdateMetrics([host = norm.host](TrainingMetrics& m) { m.grad_norm = host; });
@@ -3204,6 +3212,8 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
                     total_batches, batch_loss, current_acc, optimizer_ms);
 
     UpdateMetrics([](TrainingMetrics& m) {
+        if (m.optimizer_step_count == (std::numeric_limits<int>::max)())
+            throw std::overflow_error("Training optimizer step count overflow");
         ++m.optimizer_step_count;
     });
     ++round_steps_;
@@ -3584,6 +3594,10 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
     } catch (const std::exception& e) {
         save_error = e.what();
     }
+    if (!in_epoch && completed_epoch == (std::numeric_limits<int>::max)()) {
+        spdlog::warn("TrainingExecutor: reached the last representable epoch, no further resume is possible");
+        return false;
+    }
     const auto directory = run_folder_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
                                                     : TrainingResumeCheckpointName(completed_epoch + 1, 0));
     if (!save_error.empty() ||
@@ -3607,6 +3621,10 @@ void TrainingExecutor::SetResumeFrom(std::filesystem::path checkpoint) {
 }
 
 TrainingSchedulerSpec OptimizerNodeScheduleSpec(const TrainingConfiguration& config, long long total_updates) {
+    if (total_updates <= 0 || total_updates > (std::numeric_limits<int>::max)())
+        throw std::out_of_range("lr_schedule requires a positive step count in the supported int range");
+    if (!std::isfinite(config.warmup_ratio) || config.warmup_ratio < 0.0f || config.warmup_ratio >= 1.0f)
+        throw std::invalid_argument("lr_schedule requires warmup_ratio in [0, 1)");
     if (config.lr_schedule == "one_cycle") {
         // torch.optim.lr_scheduler.OneCycleLR (cos, two phases, cycle_momentum off): from
         // learning_rate / 25 up to learning_rate over warmup_ratio of the updates, then
@@ -3633,9 +3651,6 @@ void TrainingExecutor::AttachGraphScheduleIfPending(size_t batches_per_epoch) {
     const int accumulation = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
     const long long per_epoch = (static_cast<long long>(batches_per_epoch) + accumulation - 1) / accumulation;
     const long long total = std::max<long long>(1, per_epoch * std::max(1, training_epochs_));
-    if (total > std::numeric_limits<int>::max()) {
-        throw std::runtime_error("TrainingExecutor: lr_schedule step count exceeds the supported range");
-    }
     std::string error;
     const auto resume_state = std::exchange(graph_schedule_resume_, std::nullopt);
     const TrainingSchedulerSpec spec = OptimizerNodeScheduleSpec(config_, total);
@@ -3669,6 +3684,8 @@ void TrainingExecutor::ApplySchedulerAdvance(
     }
 
     UpdateMetrics([&](TrainingMetrics& metrics) {
+        if (metrics.scheduler_step_count == (std::numeric_limits<int>::max)())
+            throw std::overflow_error("Training scheduler step count overflow");
         ++metrics.scheduler_step_count;
         metrics.learning_rate = result.learning_rate;
         metrics.learning_rate_history.push_back(result.learning_rate);
@@ -3945,6 +3962,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     };
 
     const size_t total_batches = batches.NumBatches();
+    if (total_batches > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::overflow_error("Training batch count exceeds the checkpoint and progress counter range");
     const int total = static_cast<int>(total_batches);
     AttachGraphScheduleIfPending(total_batches);
     UpdateMetrics([total](TrainingMetrics& m) {
@@ -3969,7 +3988,11 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                                      " of epoch " + std::to_string(epoch) + ", but this epoch has " +
                                      std::to_string(total_batches) + " batches");
         }
-        batches.Skip(static_cast<size_t>(resume_point.next_batch));
+        // Preserve the existing checkpoint if replay is interrupted. No
+        // optimizer step has run and trained_epoch_ remains empty.
+        if (!batches.Skip(static_cast<size_t>(resume_point.next_batch), [this] { return ShouldStop(); })) return 0;
+        if (resume_point.next_batch < total && batches.Complete())
+            throw std::runtime_error("No data remains after restoring the saved batch position");
         batch_num = resume_point.next_batch;
         last_checked_batch = batch_num;
         // Every loss's sums (TOFIX251 251.15): the plan check matched the
@@ -4413,12 +4436,12 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     double fetch_max_ms = 0.0;
 
     batches.Reset();
-    std::optional<backward_history::Validation> trace;
+    std::unique_ptr<backward_history::Validation> trace;
     if (validation_epoch>0 && validation_epoch<=backward_history::kEpochs &&
         studio_live_ && studio_live_->record_history && !preference_reference_ && !batches.Sequences() &&
         !studio_graph_.empty() && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save) &&
         objective_->Count()<=16) {
-        trace.emplace();
+        trace = std::make_unique<backward_history::Validation>();
         trace->run=snapshot_run_record_.run_id;
         trace->epoch=validation_epoch;
     }

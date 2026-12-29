@@ -108,6 +108,8 @@ struct ResolvedOptimizerConfiguration {
     std::optional<float> beta2;
     std::optional<float> epsilon;
     std::optional<float> rmsprop_alpha;
+    std::optional<float> adadelta_rho;
+    std::map<std::string, double> dense_options;
     std::optional<float> weight_decay;
     std::optional<bool> nesterov;  // SGD
 };

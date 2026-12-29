@@ -56,9 +56,12 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 |---|---|---|
 | `cyxwiz/activation.h` |  | `Activation`, `ReLUActivation`, `LeakyReLUActivation`, `ELUActivation`, `GELUActivation`, `SwishActivation`, `SigmoidActivation`, `TanhActivation`, `SoftmaxActivation`, `MishActivation`, `HardswishActivation`, `HardsigmoidActivation`, `ReLU6Activation`, `SquaredReLUActivation`, `GELUExactActivation`, `SELUActivation`, `PReLUActivation`, `ActivationType` |
 | `cyxwiz/api_export.h` | This header includes the CMake-generated export header and provides the CYXWIZ_API macro for backward compatibility |  |
+| `cyxwiz/attention_dimensions.h` |  |  |
+| `cyxwiz/audio_crop.h` |  | `SourceRange`, `CropRequest`, `DecodedCrop`, `VorbisSeekIndex` |
 | `cyxwiz/audio_dsp.h` | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN, chroma, energy and spectral values per frame, band-limited... Needs ArrayFire headers. | `AudioFeatureSpec`, `KaldiFbankSpec`, `PcenSpec`, `ResampleWindow`, `MaskSpan`, `MadeRoom`, `RecordingPiece`, `VoiceActivitySpec`, `MelToAudioOptions`, `PitchSpec`, `WindowType`, `PadMode`, `MelScale`, `MelNorm`, `FeatureScale`, `KaldiWindow`, `SilenceTrim` |
 | `cyxwiz/audio_layers.h` | Layers that work on sound inside a network, on the DSP core (cyxwiz/audio_dsp.h). | `ApplyMaskModule`, `MaskKind` |
 | `cyxwiz/audio_processing.h` |  | `AudioData`, `AudioFileFacts`, `AudioFileHeader`, `AudioWriteResult`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures`, `AudioProcessing`, `WavFormat` |
+| `cyxwiz/audio_training_draws.h` |  | `WaveDraw` |
 | `cyxwiz/backend_fallback_reason.h` |  | `BackendFallbackReason` |
 | `cyxwiz/calculus.h` | Integrals, derivatives and curvature of a typed formula. The formula is a cyxwiz::Expression; its points are evaluated on the selected ArrayFire device, many at a time (float64 where the device has it). | `QuadratureOptions`, `QuadratureResult`, `DifferentiationResult`, `StepErrorCurve`, `CurvatureResult`, `RangeCurvature`, `Calculus`, `QuadratureRule`, `DifferenceRule` |
 | `cyxwiz/calibration.h` | Calibration of a classifier's probabilities: how often the model is right when it says p (reliability bins, expected calibration error), and fixes that keep every prediction's order: one temperature for several classes (softmax of log p / T), Platt's sigmoid or isotonic regression... | `ReliabilityBin`, `Reliability`, `TemperatureFit`, `PlattFit`, `IsotonicFit` |
@@ -110,8 +113,10 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/text_processing.h` |  | `TokenizationResult`, `WordFrequencyResult`, `TFIDFResult`, `EmbeddingResult`, `VaderScores`, `TextProcessing` |
 | `cyxwiz/time_series.h` |  | `DecompositionResult`, `AutocorrelationResult`, `StationarityResult`, `Differenced`, `SeasonalityResult`, `ForecastResult`, `TimeSeriesStop`, `TimeSeries`, `WindowConfig`, `WindowResult` |
 | `cyxwiz/tokenizer.h` |  | `TokenizedText`, `Vocabulary`, `Tokenizer`, `TokenizerType`, `ByteBPEPiecePolicy`, `BPEInitialUnit` |
+| `cyxwiz/training_trace.h` |  Needs ArrayFire headers. | `LossTrace`, `ImageTrace` |
 | `cyxwiz/utilities.h` |  | `CalculatorResult`, `UnitDefinition`, `UnitConversionResult`, `RandomNumberResult`, `HashResult`, `JSONResult`, `JSONLookup`, `RegexMatch`, `RegexResult`, `Utilities` |
 | `cyxwiz/version.h` |  |  |
+| `cyxwiz/window_geometry.h` | Geometry shared by graph shape inference and the ArrayFire implementations. No device objects or allocations are needed to validate a saved graph. | `Volume` |
 | `cyxwiz/word_embeddings.h` | Word vectors: pretrained files read as gensim reads them (KeyedVectors.load_word2vec_format), and a table lined up with a token vocabulary for the Embedding layer. Files are read on the host; the matrix work runs on the selected ArrayFire device. | `WordVectors`, `WordAlignmentOptions`, `WordAlignment`, `Word2VecOptions`, `Word2VecBatch`, `Word2VecModel`, `GloVeOptions`, `GloVeCounts`, `GloVeState`, `GloVeBatch`, `GloVeModel`, `FastTextOptions`, `FastTextModel`, `FastTextFileInfo`, `WordEmbeddings`, `FastTextSource` |
 | `cyxwiz/activations/relu.h` |  | `ReLU` |
 | `cyxwiz/activations/sigmoid.h` |  | `Sigmoid` |
@@ -138,10 +143,12 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/losses/regression.h` |  | `RegressionLoss`, `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss` |
 | `cyxwiz/optimizers/adam.h` |  | `AdamOptimizer`, `Group`, `AdamWOptimizer`, `NAdamOptimizer` |
 | `cyxwiz/optimizers/adaptive.h` |  | `RMSpropOptimizer`, `AdaGradOptimizer`, `AdadeltaOptimizer` |
+| `cyxwiz/optimizers/dense.h` |  | `DenseOptimizerField`, `DenseOptimizerSpec`, `DenseOptimizer`, `History` |
 | `cyxwiz/optimizers/gradient_clipping.h` |  |  |
 | `cyxwiz/optimizers/lamb.h` |  | `LAMBOptimizer` |
 | `cyxwiz/optimizers/lr_warmup.h` |  | `LRWarmupState`, `LRWarmup`, `WarmupType` |
 | `cyxwiz/optimizers/optimizer_base.h` |  | `OptimizerState`, `Optimizer`, `OptimizerType` |
+| `cyxwiz/optimizers/optimizer_limits.h` |  |  |
 | `cyxwiz/optimizers/sgd.h` |  | `SGDOptimizer` |
 | `cyxwiz/rl/dqn.h` | Deep Q-Network on the device, with hand-written gradients like every CyxWiz loss: the pieces of Stable-Baselines3 2.7's DQN.train between the networks. A trainer runs the Q network and its target and, for each gradient step, in SB3's order: y = DqnTarget(q_target(next_obs), r,... | `DqnLoss` |
 | `cyxwiz/rl/ppo.h` | Proximal Policy Optimization on the device, with hand-written gradients like every CyxWiz loss. The policy network outputs the mean of a Gaussian (continuous actions, with a learned state-independent log standard deviation) or the logits of a categorical (discrete actions); the value network... | `PpoLossSettings`, `PpoLossStatistics`, `PpoLossResult`, `PpoBatch`, `ScopedPpoProviderRun`, `PpoProviderCounts` |

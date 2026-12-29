@@ -108,6 +108,7 @@ public:
 
     // IBatcher interface
     Batch GetNextBatch() override;
+    void SkipBatches(size_t batches) override;
     void Reset() override;
     bool BeginEpoch(uint64_t seed) override {
         pending_epoch_seed_ = seed;
@@ -159,6 +160,7 @@ public:
     void SetClassBalancing(const std::string& mode, const std::string& target, uint32_t seed);
 
 private:
+    Batch ReadBatch(bool skip);
     // Configuration
     std::shared_ptr<ParquetBackedDataset> dataset_;
     std::string label_column_;

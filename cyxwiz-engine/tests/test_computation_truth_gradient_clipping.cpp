@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <stdexcept>
 #include <map>
 #include <string>
 #include <vector>
@@ -227,6 +228,19 @@ int main(int, char** argv) {
     cyxwiz::AdamOptimizer probe_adam(1e-3);
     std::string why;
     const bool fused = cyxwiz::AdamOptimizer::StepTogether({{&probe_adam, &probe, &probe_grad}}, 0.0f, why);
+    for (bool on_device : {false, true}) {
+        Params invalid{{"first", Tensor::Ones({2}, cyxwiz::DataType::Float32)},
+                       {"last", Tensor::Ones({2}, cyxwiz::DataType::Int32)}};
+        try {
+            if (on_device) cyxwiz::ClipGradientsByGlobalNormOnDevice(invalid, 0.1f);
+            else cyxwiz::ClipGradientsByGlobalNorm(invalid, 0.1f);
+            Check(false, "clipping accepted an integer gradient");
+        } catch (const std::invalid_argument& e) {
+            Check(std::string(e.what()).find("last") != std::string::npos &&
+                      invalid.at("first").ReadData<float>()[0] == 1.0f,
+                  "clipping must name the invalid tensor and leave gradients untouched");
+        }
+    }
     CheckClips(fixture.at("clip"));
     CheckAdam(fixture.at("adam"), fused);
     if (failures == 0)

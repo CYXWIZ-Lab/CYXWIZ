@@ -235,7 +235,8 @@ int main() {
         // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16)
         // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a) + Mel to Audio (TOFIX251 251.18)
         // + SI-SDR Loss and Multi-Resolution STFT Loss (TOFIX251 251.21d).
-        Check(covered.size() == 92,
+        // Ten additional training optimizers (TOFIX260 pass 73).
+        Check(covered.size() == 102,
               "the baseline should record each specialized truth-covered node");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::CoxLoss),
               "Cox Loss should be in specialized truth coverage");
@@ -1231,6 +1232,26 @@ int main() {
     }
 
     {
+        using gui::properties_truth::TruthStatus;
+        auto adamw = MakeNode(2, gui::NodeType::AdamW, "AdamW");
+        auto rejected = [&](const std::string& key) {
+            const auto report = gui::properties_truth::ResolveNodeTruth(adamw);
+            const auto* setting = FindProperty(report, key);
+            return setting && HasStatus(*setting, TruthStatus::Missing);
+        };
+        adamw.parameters = {{"lr", "1e100"}, {"epsilon", "1e-100"},
+                            {"beta1", "0.9999999999"}, {"beta2", "0.99999994"}};
+        Check(rejected("learning_rate"), "legacy lr must fit Float32");
+        Check(rejected("epsilon"), "epsilon must stay positive in Float32");
+        Check(rejected("beta1"), "beta1 rounds to 1 in Float32");
+        Check(!rejected("beta2"), "Float32 just below 1 is valid");
+        adamw.parameters = {{"learning_rate", "1e20"}, {"weight_decay", "1e20"}};
+        Check(rejected("weight_decay"), "AdamW decay factor must fit Float32");
+        adamw.parameters["learning_rate"] = "1e-21";
+        Check(!rejected("weight_decay"), "AdamW accepts the corrected decay factor");
+    }
+
+    {
         auto sgd = MakeNode(2, gui::NodeType::SGD, "SGD");
         sgd.parameters["learning_rate"] = "0";
         sgd.parameters["momentum"] = "0.9";
@@ -1252,6 +1273,74 @@ int main() {
               "SGD should surface runtime momentum truth when present");
         Check(HasStatus(*momentum, gui::properties_truth::TruthStatus::OK),
               "SGD momentum should be runtime-owned after optimizer construction applies it");
+    }
+
+    {
+        using gui::NodeType;
+        using gui::properties_truth::TruthOwner;
+        using gui::properties_truth::TruthStatus;
+        struct Edit {
+            NodeType type;
+            const char* key;
+            const char* value;
+            const char* invalid;
+        };
+        const Edit edits[] = {
+            {NodeType::Adadelta, "rho", "0.88", "1"},
+            {NodeType::LAMB, "weight_decay", "0.02", "-1"},
+            {NodeType::Lion, "beta2", "0.995", "0.999999999"},
+            {NodeType::Adamax, "epsilon", "1.23e-9", "1e-100"},
+            {NodeType::RAdam, "beta1", "0.95", "nan"},
+            {NodeType::Adafactor, "epsilon", "2e-7", "1e-30"},
+            {NodeType::Muon, "ns_steps", "7", "2.5"},
+            {NodeType::ASGD, "t0", "100", "-2"},
+            {NodeType::Rprop, "min_step", "0.00002", "51"},
+            {NodeType::LARS, "trust_coefficient", "0.02", "0"}
+        };
+        auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
+        registry.Initialize();
+        int node_id = 1, pin_id = 1;
+        for (const auto& edit : edits) {
+            const auto* metadata = registry.GetMetadata(edit.type);
+            Check(metadata && gui::properties_truth::HasSpecializedTruthCoverage(edit.type),
+                  "optimizer is missing its Properties contract");
+            auto node = gui::CreateGraphNode(edit.type, metadata->name, node_id, pin_id);
+            const auto defaults = gui::properties_truth::ResolveNodeTruth(MakeNode(2, edit.type, metadata->name));
+            for (const auto& field : metadata->parameters) {
+                const auto* truth = FindProperty(defaults, field.name);
+                const auto where = metadata->name + "." + field.name;
+                Check(truth && truth->owner == TruthOwner::Runtime && truth->quick_editable &&
+                          !gui::properties_rules::ShouldHideGenericParameter(node, field),
+                      where + " should be visible and editable");
+                Check(HasStatus(*truth, TruthStatus::Defaulted) && truth->effective_value == field.default_value &&
+                          node.parameters.at(field.name) == field.default_value,
+                      where + " should agree between a new node and an omitted setting");
+            }
+            node.parameters[edit.key] = edit.value;
+            const auto edited = gui::properties_truth::ResolveNodeTruth(node);
+            const auto* setting = FindProperty(edited, edit.key);
+            Check(setting && setting->effective_value == edit.value && HasStatus(*setting, TruthStatus::OK),
+                  metadata->name + " should retain its edit to " + edit.key);
+            node.parameters[edit.key] = edit.invalid;
+            const auto rejected = gui::properties_truth::ResolveNodeTruth(node);
+            const auto* invalid = FindProperty(rejected, edit.key);
+            Check(invalid && HasStatus(*invalid, TruthStatus::Missing) && !invalid->message.empty(),
+                  metadata->name + " should diagnose invalid " + edit.key);
+            Check(!FindProperty(defaults, "weight_decay_exclude"), "no unsupported decay-exclusion field");
+        }
+
+        auto lion = MakeNode(3, NodeType::Lion, "Lion");
+        lion.parameters["beta1"] = gui::properties_rules::FormatOptimizerSetting(0.99999994);
+        lion.parameters["weight_decay"] = gui::properties_rules::FormatOptimizerSetting(1e-100);
+        const auto report = gui::properties_truth::ResolveNodeTruth(lion);
+        Check(HasStatus(*FindProperty(report, "beta1"), TruthStatus::OK),
+              "the last Float32 beta below one must not be stored as one");
+        Check(HasStatus(*FindProperty(report, "weight_decay"), TruthStatus::Missing),
+              "a tiny nonzero decay must remain distinguishable from zero until validated");
+        int parsed = 0;
+        Check(!gui::properties_rules::TryParseIntStrict("2147483648", parsed) &&
+                  !gui::properties_rules::TryParseIntStrict("-2147483649", parsed),
+              "the integer editor must reject strtol overflow on Windows");
     }
 
     {

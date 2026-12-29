@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace cyxwiz::rl_graph {
 
@@ -152,7 +153,10 @@ std::string SizeText(uint64_t bytes) {
 
 }  // namespace
 
-std::string ReplayMemoryText(uint64_t bytes) { return "about " + SizeText(bytes); }
+std::string ReplayMemoryText(uint64_t bytes) {
+    if (bytes == std::numeric_limits<uint64_t>::max()) return "more than the supported memory limit";
+    return "about " + SizeText(bytes);
+}
 
 ReplayFit ReplayFitText(uint64_t bytes, const std::string& device_name, uint64_t device_bytes) {
     ReplayFit fit;
@@ -181,6 +185,13 @@ std::string AutoTargetEntropyText(size_t actions) {
 
 namespace {
 
+// These estimates run before graph validation. Keep an out-of-range
+// estimate visible instead of wrapping to a small, plausible byte count.
+constexpr auto kTooLarge = std::numeric_limits<uint64_t>::max();
+
+uint64_t Sum(uint64_t a, uint64_t b) { return a > kTooLarge - b ? kTooLarge : a + b; }
+uint64_t Product(uint64_t a, uint64_t b) { return b && a > kTooLarge / b ? kTooLarge : a * b; }
+
 // The numbers of a network: the graph's layers from `inputs` values, then the
 // head's output layer of `outputs`. A Dense holds a weight for each input of
 // each unit and a bias for each unit, a Layer Norm a scale and a shift for
@@ -190,13 +201,13 @@ uint64_t ChainNumbers(const std::vector<CompiledLayer>& hidden, uint64_t inputs,
     for (const CompiledLayer& layer : hidden) {
         if (layer.type == gui::NodeType::Dense) {
             const uint64_t units = static_cast<uint64_t>(std::max(layer.units, 0));
-            numbers += width * units + units;
+            numbers = Sum(numbers, Sum(Product(width, units), units));
             width = units;
         } else if (layer.type == gui::NodeType::LayerNorm) {
-            numbers += 2 * width;
+            numbers = Sum(numbers, Product(2, width));
         }
     }
-    return numbers + width * outputs + outputs;
+    return Sum(numbers, Sum(Product(width, outputs), outputs));
 }
 
 // One checkpoint's files beside the networks' numbers, the run's reports and
@@ -212,7 +223,7 @@ constexpr uint64_t kReportBytes = 600;
 uint64_t RunReports(const RLTrainingConfiguration& config) {
     const auto parts = [](int64_t steps, int64_t in_each) {
         const int64_t each = std::max<int64_t>(in_each, 1);
-        return steps < 1 ? uint64_t{0} : static_cast<uint64_t>((steps + each - 1) / each);
+        return steps < 1 ? uint64_t{0} : static_cast<uint64_t>(1 + (steps - 1) / each);
     };
     switch (config.algorithm) {
         case RLAlgorithm::PPO:
@@ -234,30 +245,30 @@ NetworkNumbers LearnerNetworkNumbers(const RLTrainingConfiguration& config) {
         case RLAlgorithm::PPO: {
             // The policy, a continuous one's log standard deviation, the value network
             const uint64_t log_std = config.environment.OneChoice() ? 0 : outputs;
-            n.trained = ChainNumbers(config.policy_layers, observation, outputs) + log_std +
-                        ChainNumbers(config.value_layers, observation, 1);
+            n.trained = Sum(Sum(ChainNumbers(config.policy_layers, observation, outputs), log_std),
+                            ChainNumbers(config.value_layers, observation, 1));
             n.saved = n.trained;
             break;
         }
         case RLAlgorithm::SAC: {
             // The policy gives a mean and a log standard deviation for each action; the twin Q
             // networks take the action beside the observation; their targets; the entropy weight
-            const uint64_t q = ChainNumbers(config.q_layers, observation + outputs, 1);
-            n.trained = ChainNumbers(config.policy_layers, observation, 2 * outputs) + 2 * q + 1;
-            n.saved = n.trained + 2 * q;
+            const uint64_t twins = Product(2, ChainNumbers(config.q_layers, Sum(observation, outputs), 1));
+            n.trained = Sum(ChainNumbers(config.policy_layers, observation, Product(2, outputs)), Sum(twins, 1));
+            n.saved = Sum(n.trained, twins);
             break;
         }
         case RLAlgorithm::TD3: {
             // The policy and the twin Q networks, each with its target
-            const uint64_t q = ChainNumbers(config.q_layers, observation + outputs, 1);
-            n.trained = ChainNumbers(config.policy_layers, observation, outputs) + 2 * q;
-            n.saved = 2 * n.trained;
+            const uint64_t twins = Product(2, ChainNumbers(config.q_layers, Sum(observation, outputs), 1));
+            n.trained = Sum(ChainNumbers(config.policy_layers, observation, outputs), twins);
+            n.saved = Product(2, n.trained);
             break;
         }
         case RLAlgorithm::DQN:
             // The Q network gives a value for each choice; its target
             n.trained = ChainNumbers(config.q_layers, observation, outputs);
-            n.saved = 2 * n.trained;
+            n.saved = Product(2, n.trained);
             break;
     }
     return n;
@@ -269,8 +280,9 @@ RunDisk RunDiskFor(const RLTrainingConfiguration& config) {
     const NetworkNumbers n = LearnerNetworkNumbers(config);
     // The last policy with its optimizers (two moments of each trained number) and the best one
     // without, each with the run's reports: all of them by the run's end, which is the most
-    const uint64_t policies =
-        (2 * n.saved + 2 * n.trained) * sizeof(float) + 2 * RunReports(config) * kReportBytes + kCheckpointOtherBytes;
+    const uint64_t networks = Product(Sum(n.saved, n.trained), 2 * sizeof(float));
+    const uint64_t reports = Product(RunReports(config), 2 * kReportBytes);
+    const uint64_t policies = Sum(Sum(networks, reports), kCheckpointOtherBytes);
     uint64_t replay = 0;
     if (IsOffPolicy(config.algorithm)) {
         const int64_t capacity = config.algorithm == RLAlgorithm::SAC   ? config.sac.buffer_size
@@ -284,16 +296,18 @@ RunDisk RunDiskFor(const RLTrainingConfiguration& config) {
         const size_t action = static_cast<size_t>(std::max(config.environment.ActionSize(), 0));
         // A run shorter than its buffer never fills it
         const int64_t in_one = std::clamp<int64_t>(steps, 0, std::max<int64_t>(capacity, 0));
-        const int64_t in_all = std::clamp<int64_t>(steps, 0, std::max<int64_t>(capacity, 0) * disk.keep);
+        const auto kept = Product(static_cast<uint64_t>(in_one), static_cast<uint64_t>(disk.keep));
+        const auto in_all = static_cast<int64_t>(std::min<uint64_t>(kept, std::max<int64_t>(steps, 0)));
         disk.replay_each = rl::ReplayBuffer::BytesFor(in_one, observation, action);
         replay = rl::ReplayBuffer::BytesFor(in_all, observation, action);
     }
-    disk.total = static_cast<uint64_t>(disk.keep) * policies + replay;
+    disk.total = Sum(Product(static_cast<uint64_t>(disk.keep), policies), replay);
     return disk;
 }
 
 std::string RunDiskText(const RunDisk& disk) {
     if (disk.keep <= 0) return "No checkpoint is written: a run that is cut off cannot go on.";
+    if (disk.total == kTooLarge) return "Checkpoint storage exceeds the supported size range.";
     const std::string total = "About " + SizeText(disk.total) + " on disk for this run";
     if (disk.replay_each == 0) return total + ".";
     return total + ": the replay buffer is saved too, " + SizeText(disk.replay_each) +

@@ -140,9 +140,9 @@ Know these limits before you build on them:
 - A layer class is not a module: `Sequential.add(cx.Conv2D(...))` raises
   "Sequential.add expects a pycyxwiz.Module". Train a model as a
   `Sequential` of modules.
-- An optimizer's `step(parameters, gradients)` does not change a layer's
-  weights from Python, so a layer class cannot be trained on its own; see
-  [Optimizers and training loops](training-loops.md).
+- For a standalone layer, call `layer.set_parameters(params)` after
+  `optimizer.step(params, layer.get_gradients())` to apply the updated
+  snapshot. See [Optimizers and training loops](training-loops.md#optimizers).
 - `Conv2D`, `MaxPool2D` and the other 2-D layers take images as
   `[height, width, channels, batch]`, not `[batch, channels, height, width]`:
 

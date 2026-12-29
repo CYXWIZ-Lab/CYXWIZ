@@ -1,5 +1,6 @@
 #include "cyxwiz/device.h"
 #include "device_enumeration_count.h"
+#include "cuda_kernel_cache.h"
 #include "device_identity.h"
 #include "device_probe.h"
 #include <spdlog/spdlog.h>
@@ -565,6 +566,7 @@ DeviceActivationResult Device::ActivateExact(bool validate_execution) const {
             return result;
         }
         af::setDevice(device_id_);
+        if (backend == AF_BACKEND_CUDA) detail::ConfigureCudaKernelCache();
 
         if (validate_execution) {
             result.stage = DeviceActivationStage::ExecutionValidation;

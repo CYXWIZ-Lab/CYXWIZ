@@ -1,12 +1,22 @@
 // The graph code export (core/code_export, TOFIX228 1.5a): GUI-free, the same
 // text for the same graph, the PyTorch module each node becomes, and the
 // refusals (empty graph, cycle, a layer the export cannot write).
-#include "../src/core/code_export.h"
+#include "../src/core/code_export_checked.h"
+#include "../src/core/split_partitioning.h"
+#include "../src/core/normalize_divisor.h"
+#include "../src/core/training_checkpoint.h"
+#include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/sequence_length_readers.h"
 #include "noise_removal_graph_test_util.h"
 #include "paired_speech_graph_test_util.h"
 
+#include <cyxwiz/audio_training_draws.h>
+#include <cyxwiz/optimizers/dense.h>
+#include <cyxwiz/scheduler.h>
+#include <cmath>
+#include <nlohmann/json.hpp>
+#include <random>
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -81,8 +91,93 @@ Graph Mlp() {
     return g;
 }
 
+// An unweighted graph keeps Softmax in the model, with no loss to absorb it.
+// The optional dump is consumed by the live Python parity check.
+void CheckSequenceSoftmax(bool dump) {
+    Graph graph;
+    const int data = graph.Add(gui::NodeType::DataInput, "Sequence", {{"shape", "[3,4]"}});
+    const int softmax = graph.Add(gui::NodeType::Softmax, "Probabilities");
+    graph.Connect(data, softmax);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    using cyxwiz::CodeFramework;
+    for (const auto& [target, name, expression] :
+         std::vector<std::tuple<CodeFramework, std::string, std::string>>{
+             {CodeFramework::PyTorch, "torch", "F.softmax(x, dim=-1)"},
+             {CodeFramework::TensorFlow, "tf", "tf.nn.softmax(x, axis=-1)"},
+             {CodeFramework::Keras, "keras", "layers.Softmax(axis=-1)"},
+             {CodeFramework::PyCyxWiz, "cx", "cx.softmax(x, dim=-1)"}}) {
+        const auto script = cyxwiz::ExportGraphCode(graph.nodes, graph.links, target, options).code;
+        if (dump) std::cout << "BEGIN " << name << '\n' << script << "\nEND " << name << '\n' << std::flush;
+        Check(Contains(script, expression), name + " normalizes the final feature dimension");
+        Check(!Contains(script, "model.build(") && !Contains(script, "model.compile(") &&
+                  !Contains(script, "# Training setup"),
+              name + " avoids an invented input width and training loss for activation-only graphs");
+        Check(!Contains(script, "def __init__(self):\n\n") &&
+                  !Contains(script, "def __init__(self):\n    def"),
+              name + " keeps an executable constructor for a functional model");
+    }
+    const auto mlp = Mlp();
+    const auto cx = cyxwiz::ExportGraphCode(mlp.nodes, mlp.links, CodeFramework::PyCyxWiz, options).code;
+    Check(Contains(cx, "def forward(self, x, training=False)") &&
+              Contains(cx, "p=0.25, training=training)") && Contains(cx, "self.forward(x_train, training=True)"),
+          "PyCyxWiz enables dropout only for training");
+    Check(Contains(cx, "cx.Dense(in_features=8, out_features=16)") &&
+              Contains(cx, "cx.Dense(in_features=16, out_features=3)") &&
+              Contains(cx, "active.get_device_id()") && !Contains(cx, "cx.cuda_available()") &&
+              !Contains(cx, "cx.set_device("),
+          "PyCyxWiz uses graph widths and preserves the selected ArrayFire device");
+}
+
+void CheckPReLUProperties() {
+    using cyxwiz::CodeFramework;
+    auto graph = Mlp();
+    auto& node = graph.nodes.at(2);
+    node.type = gui::NodeType::PReLU;
+    node.name = "Slopes";
+    cyxwiz::CodeExportOptions plain;
+    plain.timestamp = false;
+    for (auto target : {CodeFramework::PyTorch, CodeFramework::TensorFlow,
+                        CodeFramework::Keras, CodeFramework::PyCyxWiz}) {
+        const auto emit = [&] { return cyxwiz::ExportGraphCode(graph.nodes, graph.links, target, plain).code; };
+        node.parameters = {{"num_parameters", "001"}, {"init", "-0.1250"}};
+        const auto code = emit();
+        const bool keras = target == CodeFramework::TensorFlow || target == CodeFramework::Keras;
+        Check(Contains(code, keras ? "Constant(-0.125), shared_axes=[1]" : "PReLU(num_parameters=1, init=-0.125)"),
+              "PReLU canonical shared count and negative initial slope");
+        node.parameters["num_parameters"] = "16";
+        const auto per_feature = emit();
+        Check(Contains(per_feature, keras ? "Constant(-0.125))" : "PReLU(num_parameters=16, init=-0.125)") &&
+                  !Contains(per_feature, "shared_axes=[1]"), "PReLU per-feature slopes");
+        for (auto count : {"0", "2x", "-1", "2147483648"}) {
+            node.parameters["num_parameters"] = count;
+            const auto invalid = emit();
+            Check(Contains(invalid, "raise ValueError") && Contains(invalid, "PReLU num_parameters"),
+                  "PReLU rejects malformed or out-of-range slope count");
+        }
+        node.parameters["num_parameters"] = "1";
+        for (auto initial : {"1e-50", "nan", "0.25x"}) {
+            node.parameters["init"] = initial;
+            const auto invalid = emit();
+            Check(Contains(invalid, "raise ValueError") && Contains(invalid, "PReLU init"),
+                  "PReLU rejects invalid Float32 initial slope");
+        }
+    }
+}
+
 void CheckPyTorch() {
     const Graph g = Mlp();
+    using Compiler = cyxwiz::GraphCompiler;
+    const auto exported = Compiler{}.Compile(g.nodes, g.links, true, Compiler::Purpose::CodeExport);
+    const auto imported = Compiler{}.Compile(g.nodes, g.links, true, Compiler::Purpose::ModelImport);
+    Check(exported.backend_placements.empty() && exported.compiler_placement_fingerprint.empty() &&
+              !imported.backend_placements.empty() && !imported.compiler_placement_fingerprint.empty(),
+          "Only source export skips device placement and its fingerprint");
+    Check(!exported.layers.empty() && exported.layers.size() == imported.layers.size() &&
+              exported.output_activation_left_out_node_id == imported.output_activation_left_out_node_id &&
+              exported.is_valid == imported.is_valid,
+          "Source export keeps model layers, activation and validation");
     cyxwiz::CodeExportOptions plain;
     plain.timestamp = false;
     const auto first = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, plain);
@@ -127,6 +222,364 @@ void CheckOtherFrameworks() {
     }
 }
 
+// A small tabular classifier with the canvas's separate target link.
+Graph CsvClassifier(bool regression, bool sgd, gui::NodeType objective) {
+    using gui::NodeType;
+    Graph g;
+    const int data = g.Add(NodeType::DataInput, "Features", {{"source_type", "file"}, {"file_category", "tabular"},
+                           {"file_type", "csv"}, {"has_header", "true"}, {"label_column", "class"},
+                           {"shape", "[2]"}});
+    const int split = g.Add(NodeType::DataSplit, "Split", {{"train_ratio", "0.6"}, {"val_ratio", "0.2"},
+                            {"test_ratio", "0.2"}, {"seed", "37"}, {"stratified", "true"}});
+    const int loader = g.Add(NodeType::DataLoader, "Loader", {{"batch_size", "3"}, {"epochs", "2"},
+                             {"shuffle", "true"}, {"seed", "11"}});
+    const int norm = regression ? g.Add(NodeType::Normalize, "Normalize", {{"statistics", "training"}, {"per", "column"}}) : 0;
+    const int dense = g.Add(NodeType::Dense, "Hidden", {{"units", "4"}});
+    const int relu = g.Add(regression ? NodeType::Tanh : NodeType::ReLU, "Activation");
+    const int drop = g.Add(NodeType::Dropout, "Dropout", {{"rate", "0.25"}});
+    const int head = g.Add(NodeType::Dense, "Head", {{"units", regression ? "1" : "2"}});
+    const int loss = g.Add(regression ? objective : NodeType::CrossEntropyLoss, "Loss");
+    if (regression) {
+        g.nodes.front().parameters["file_path"] = "regression.csv";
+        g.nodes.front().parameters["column_roles"] =
+            R"({"id":"id","batch":"group","w":"weight","notes":"ignore","class":"ignore","feature":"numeric"})";
+        if (objective == NodeType::SmoothL1Loss || objective == NodeType::HuberLoss)
+            g.nodes.back().parameters["beta"] = "0.375";
+    }
+    const int opt = sgd ? g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.025"}, {"momentum", "0.65"},
+                                                      {"nesterov", "true"}})
+                        : g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
+    g.Connect(data, split);
+    g.Connect(split, loader);
+    if (regression) g.Connect(loader, norm);
+    g.Connect(regression ? norm : loader, dense);
+    g.Connect(dense, relu);
+    g.Connect(relu, drop);
+    g.Connect(drop, head);
+    g.Connect(head, loss);
+    g.Connect(loader, loss, 1, 1);
+    g.Connect(loss, opt);
+    return g;
+}
+
+// An asymmetric 2-input, 2-class dense classifier. The optimizer is linked
+// only to Loss and must never become a model layer or a default Adam update.
+void CheckOptimizerExports(bool dump) {
+    using cyxwiz::CodeFramework;
+    using gui::NodeType;
+    struct Case {
+        NodeType type;
+        const char* name;
+        const char* option;
+        const char* value;
+        const char* torch_option;
+    };
+    const std::vector<Case> cases = {
+        {NodeType::Adadelta, "Adadelta", "rho", "0.75", "rho"},
+        {NodeType::LAMB, "LAMB", "weight_decay", "0.125", nullptr},
+        {NodeType::Lion, "Lion", "beta2", "0.875", nullptr},
+        {NodeType::Adamax, "Adamax", "beta1", "0.625", "betas"},
+        {NodeType::RAdam, "RAdam", "epsilon", "0.0005", "eps"},
+        {NodeType::Adafactor, "Adafactor", "decay_rate", "0.75", "beta2_decay"},
+        {NodeType::Muon, "Muon", "ns_steps", "3", nullptr},
+        {NodeType::ASGD, "ASGD", "power", "0.5", "alpha"},
+        {NodeType::Rprop, "Rprop", "eta_minus", "0.25", "etas"},
+        {NodeType::LARS, "LARS", "trust_coefficient", "0.125", nullptr},
+    };
+    const std::vector<std::pair<CodeFramework, std::string>> targets = {
+        {CodeFramework::PyTorch, "torch"}, {CodeFramework::TensorFlow, "tf"},
+        {CodeFramework::Keras, "keras"}, {CodeFramework::PyCyxWiz, "cx"}};
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    for (const auto& test : cases) {
+        // The loss and state pins are common to optimizer nodes.
+        const auto select = [&](Graph& graph) {
+            auto& node = graph.nodes.back();
+            node.type = test.type;
+            node.name = test.name;
+            node.parameters = {{"lr", "0.015625"}, {test.option, test.value}};
+        };
+        Graph graph = CsvClassifier(false, false, NodeType::MSELoss);
+        select(graph);
+        std::string error;
+        for (const auto& [target, label] : targets) {
+            const auto text = cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, target, error, options);
+            const std::string tag = label + "_" + test.name;
+            if (target != CodeFramework::PyCyxWiz && test.type != NodeType::Adadelta &&
+                !(target == CodeFramework::PyTorch && test.torch_option)) {
+                Check(text.empty() && Contains(error, test.name), tag + " explicit refusal: " + error);
+                continue;
+            }
+            const auto start = text.find("CONFIG = ");
+            const auto finish = text.find("\n}\n", start);
+            Check(error.empty() && start != std::string::npos && finish != std::string::npos &&
+                      Contains(text, "def train_csv("), tag + " runnable CSV export: " + error);
+            if (start == std::string::npos || finish == std::string::npos) continue;
+            const auto config = nlohmann::json::parse(text.substr(start + 9, finish + 2 - (start + 9)));
+            const auto& settings = config.at("optimizer_options");
+            const bool torch = target == CodeFramework::PyTorch;
+            const auto& value = settings.at(torch ? test.torch_option : test.option);
+            const double expected = std::stof(test.value) * (torch && test.type == NodeType::Adafactor ? -1 : 1);
+            Check(config.at("optimizer") == test.name && config.at("lr") == 0.015625 &&
+                      (value.is_array() ? value.at(0) : value) == expected,
+                  tag + " uses the canvas's legacy lr and explicit setting");
+            if (dump) std::cout << "BEGIN " << tag << '\n' << text << "\nEND " << tag << '\n' << std::flush;
+        }
+        auto plain = Mlp();
+        select(plain);
+        const auto source = cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options);
+        Check(test.torch_option ? Contains(source, std::string("optimizer = optim.") + test.name + "(")
+                                : source.empty() && Contains(error, test.name),
+              std::string(test.name) + " standalone PyTorch support or explicit refusal: " + error);
+        Check(cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyCyxWiz, error, options).empty() &&
+                  Contains(error, test.name), std::string(test.name) + " no placeholder SDK trainer");
+        graph.nodes.back().parameters[test.option] = "0.9bad";
+        Check(cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, CodeFramework::PyCyxWiz, error, options).empty() &&
+                  Contains(error, test.option), std::string(test.name) + " invalid property blocks export: " + error);
+    }
+    auto plain = Mlp();
+    plain.nodes.back().type = NodeType::Rprop;
+    plain.nodes.back().parameters = {{"lr_schedule", "warmup_cosine"}};
+    std::string error;
+    Check(cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options).empty() &&
+              Contains(error, "Rprop"), "decline incompatible Rprop rate scaling");
+    plain.nodes.back().type = NodeType::Adafactor;
+    plain.nodes.back().parameters = {{"clip_threshold", "0.5"}};
+    Check(cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options).empty() &&
+              Contains(error, "clip_threshold"), "decline unsupported Adafactor clipping threshold");
+    plain.nodes.back().type = NodeType::Adadelta;
+    plain.nodes.back().parameters.clear();
+    const auto source = cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options);
+    Check(Contains(source, "optim.Adadelta(model.parameters(), lr=1.0,") && Contains(source, "\"eps\""),
+          "Adadelta without serialized properties keeps the canvas rate and epsilon");
+    const int loss = plain.nodes.at(plain.nodes.size() - 2).id;
+    const int second = plain.Add(NodeType::Lion, "Second optimizer");
+    plain.Connect(loss, second);
+    Check(cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options).empty() &&
+              Contains(error, "second optimizer"), "a second optimizer must not disappear during export");
+}
+
+void CheckOptimizerSchedules(bool dump) {
+    using cyxwiz::CodeFramework;
+    using gui::NodeType;
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    std::string error;
+    const auto export_torch = [&](const Graph& graph) {
+        return cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, CodeFramework::PyTorch, error, options);
+    };
+
+    // With lambda=0, unit gradients and StepLR(1, 0.1), CyxWiz goes
+    // 1 -> 0.9 -> 0.89. Stock ASGD uses the previous eta and reaches 0.8.
+    auto graph = Mlp();
+    auto& optimizer = graph.nodes.back();
+    optimizer.type = NodeType::ASGD;
+    optimizer.name = "ASGD";
+    optimizer.parameters = {{"learning_rate", "0.1"}, {"lambd", "0"}, {"lr_schedule", "warmup_linear"}};
+    Check(export_torch(graph).empty() && Contains(error, "scheduled ASGD"),
+          "decline ASGD with an update schedule");
+    optimizer.parameters.erase("lr_schedule");
+    const int id = optimizer.id;
+    const int step = graph.Add(NodeType::StepLR, "StepLR", {{"step_size", "1"}, {"gamma", "0.1"}});
+    graph.Connect(id, step);
+    Check(export_torch(graph).empty() && Contains(error, "scheduled ASGD"),
+          "decline ASGD with an epoch scheduler");
+
+    // Run the emitted setup with 20, 4 and 4 total updates respectively.
+    const auto schedule = [&](const char* tag, const char* kind, const char* ratio) {
+        auto model = Mlp();
+        auto& node = model.nodes.back();
+        node.type = NodeType::Adamax;
+        node.name = "Adamax";
+        node.parameters = {{"learning_rate", "0.125"}, {"lr_schedule", kind},
+                           {"warmup_ratio", ratio}, {"min_lr_ratio", "0.5"}};
+        const auto source = export_torch(model);
+        Check(error.empty() && Contains(source, "optim.Adamax("), std::string(tag) + " setup: " + error);
+        if (dump) {
+            std::cout << "BEGIN " << tag << '\n' << source << "\nEND " << tag << '\n';
+            // Include the rate before each update and after the last step.
+            // The companion Python test executes the emitted scheduler.
+            cyxwiz::DenseOptimizer native(cyxwiz::OptimizerType::Adamax, 0.125);
+            std::vector<double> rates;
+            auto record = [&](cyxwiz::LRScheduler& schedule, int count) {
+                rates.push_back(native.GetLearningRate());
+                for (int i = 1; i <= count; ++i) {
+                    schedule.Step(i);
+                    rates.push_back(native.GetLearningRate());
+                }
+            };
+            const float share = std::stof(ratio);
+            if (std::string(kind) == "one_cycle") {
+                cyxwiz::OneCycleLR cycle(&native, 0.125, 4, share);
+                record(cycle, 4);
+            } else {
+                cyxwiz::WarmupDecayLR linear(&native, 0.125, static_cast<int>(std::llround(20.0 * share)),
+                                              20, "linear", 0.5);
+                record(linear, 20);
+            }
+            std::cout << "RATES " << tag << " " << nlohmann::json(rates).dump() << '\n' << std::flush;
+        }
+        return source;
+    };
+    const auto warmup = schedule("warmup_half", "warmup_linear", "0.125");
+    Check(Contains(warmup, "warmup_ratio = 0.125") && Contains(warmup, "fraction >= 0.5") &&
+              !Contains(warmup, "warmup = round("), "warmup rounds 2.5 updates up to three");
+    Check(Contains(schedule("cycle_zero", "one_cycle", "0"), "warmup_ratio = 0.0"),
+          "zero is a float for PyTorch OneCycleLR");
+    const auto peak = schedule("cycle_peak", "one_cycle", "0.25");
+    Check(Contains(peak, "warmup_ratio * total_updates == 1.0") &&
+              Contains(peak, "CosineAnnealingLR(optimizer, T_max=total_updates - 1") &&
+              Contains(peak, "pct_start=warmup_ratio"), "one rising update starts at the peak without dividing by zero");
+    if (!dump) {
+        const auto precise = schedule("cycle_float32", "one_cycle", "0.001");
+        Check(Contains(precise, "warmup_ratio = " + nlohmann::json(0.001f).dump()),
+              "use the compiler's Float32 ratio before determining cycle boundaries");
+    }
+}
+
+void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false,
+                        gui::NodeType objective = gui::NodeType::MSELoss) {
+    using cyxwiz::CodeFramework;
+    auto g = CsvClassifier(regression, sgd, objective);
+    cyxwiz::CodeExportOptions opts;
+    opts.timestamp = false;
+    // This fixture has no terminal activation. Prevent diagnostic output
+    // from another model-import compile interleaving with the Python dump.
+    if (dump) opts.output_activation_left_out_node_id = -1;
+    for (const auto& [framework, name] : std::vector<std::pair<CodeFramework, std::string>>{
+             {CodeFramework::PyTorch, "torch"}, {CodeFramework::TensorFlow, "tf"},
+             {CodeFramework::Keras, "keras"}, {CodeFramework::PyCyxWiz, "cx"}}) {
+        std::string error;
+        const auto source = cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, opts);
+        Check(error.empty() && !source.empty(), name + " CSV: " + error);
+        Check(Contains(source, "getattr(sys, \"cyxwiz_engine\", False)") &&
+                  Contains(source, "trained_model = train_csv(CONFIG[\"path\"])"),
+              name + " uses the graph's path in the embedded script editor");
+        Check(Contains(source, "def load_inference(path):") && Contains(source, "allow_pickle=False") &&
+                  Contains(source, "--save-inference"), name + " saves and restores CSV inference");
+        if (sgd) {
+            Check(Contains(source, "\"optimizer\": \"sgd\"") && Contains(source, "\"nesterov\": \"true\"") &&
+                      Contains(source, "\"momentum\": \"0.65\""), name + " keeps SGD settings");
+        }
+        Check(Contains(source, "def train_csv(path, *, save_to=None):") && Contains(source, "def predict(model, x):") &&
+                  !Contains(source, "in_features=AUTO") && !Contains(source, "None, 784") &&
+                  !Contains(source, "TODO: Add your training data"),
+              name + " emits runnable CSV training");
+        Check(Contains(source, "import csv\n") && !Contains(source, "import math\n") &&
+                  Contains(source, "import numpy as np\n") &&
+                  source.find("import numpy as np") == source.rfind("import numpy as np"),
+              name + " imports each CSV dependency once");
+        if (framework == CodeFramework::PyCyxWiz)
+            Check(Contains(source, "device.activate_exact(True)") && Contains(source, "cx.initialize()") &&
+                      Contains(source, "active.get_device_id()") && Contains(source, "result.effective_device_id == index") &&
+                      Contains(source, "_prepare_device()\n    model = cx.Sequential()"),
+                  "PyCyxWiz activates a device before allocating weights");
+        if (framework == CodeFramework::TensorFlow)
+            Check(Contains(source, "self.layer1 = layers.Dropout(0.25)") &&
+                      Contains(source, "self.layer1(x, training=training)") && Contains(source, "x = self.layer2(x)"),
+                  "TensorFlow reuses Dropout and still calls the output layer");
+        if (framework == CodeFramework::PyTorch)
+            Check(!Contains(source, "class PositionalEncoding") && !Contains(source, "class ConfigurableAttention"),
+                  "Dense CSV exports do not emit transformer helpers");
+        if (regression) {
+            Check(Contains(source, "\"scale\": \"column\"") && Contains(source, "\"task\": \"regression\"") &&
+                      Contains(source, "fit_normalize(x, parts)") && Contains(source, "FittedModel(model, stats, columns)"),
+                  name + " scales raw regression inputs with saved training statistics");
+            Check(Contains(source, "\"excluded\"") && Contains(source, "\"group\"") &&
+                      Contains(source, "\"weight\"") && Contains(source, "\"ignore\""),
+                  name + " carries column exclusions into the CSV reader");
+        }
+        if (dump) std::cout << "BEGIN " << name << '\n' << source << "\nEND " << name << '\n' << std::flush;
+    }
+    if (!dump) {
+        if (sgd) {
+            g.nodes.back().parameters["momentum"] = "0";
+            std::string reason;
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::Keras, reason, opts).empty() &&
+                      Contains(reason, "Nesterov"), "refuse Nesterov with no momentum");
+            return;
+        }
+        if (regression) {
+            std::string reason;
+            if (objective == gui::NodeType::SmoothL1Loss || objective == gui::NodeType::HuberLoss) {
+                auto& loss = g.nodes[g.nodes.size() - 2];
+                loss.parameters["beta"] = "0";
+                const bool ok = !cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty();
+                Check(ok == (objective == gui::NodeType::SmoothL1Loss), "zero beta allowed only for Smooth L1");
+                loss.parameters["beta"] = "1.0bad";
+                Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::Keras, reason, opts).empty() &&
+                          Contains(reason, "beta"), "malformed beta blocks export");
+                return;
+            }
+            g.nodes.front().parameters["column_roles"] = "[]";
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty() &&
+                      Contains(reason, "column_roles"), "invalid column roles cannot silently include excluded features");
+            g.nodes.front().parameters.erase("column_roles");
+            auto& params = g.nodes[3].parameters;
+            params["statistics"] = "same";
+            params["std"] = "2.5e-1";
+            params["mean"] = "-1.5";
+            Check(!cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty(),
+                  "finite signed and scientific notation accepted");
+            for (const char* invalid : {"0", "-1", "inf", "nan", "1e50", "1e-60", "1e", "1x", " 2", "+2", "2 "}) {
+                params["std"] = invalid;
+                Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty() &&
+                          Contains(reason, "Normalize"), std::string("invalid typed standard deviation blocks export: ") + invalid);
+            }
+            params["statistics"] = "training";
+            params["per"] = "channel";
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyCyxWiz, reason, opts).empty() &&
+                      Contains(reason, "Normalize"), "image statistics on a numeric table block export");
+            return;
+        }
+        std::string error;
+        auto& adam = g.nodes.back().parameters;
+        adam["weight_decay"] = "-0.00e+12";
+        Check(!cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty(),
+              "an exact zero with exponent keeps CSV training available");
+        for (const char* invalid : {"1e-999", "0x0", "0.1", "0.e", "0,0"}) {
+            adam["weight_decay"] = invalid;
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty() &&
+                      Contains(error, "optimizer update"), std::string("invalid or nonzero weight decay blocks CSV training: ") + invalid);
+        }
+        adam.erase("weight_decay");
+        g.nodes[2].parameters["grad_accum_steps"] = "3";
+        Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts).empty() &&
+                  Contains(error, "optimizer update"), "unsupported accumulation cannot silently change the recipe");
+        return;
+    }
+    // Feed the live comparison actual Engine partitions and Arrow batch order.
+    std::vector<uint32_t> classes;
+    if (regression) {
+        std::vector<double> y;
+        for (int i = 0; i < 31; ++i) y.push_back((i % 9 - 4) * 0.25);
+        const auto bins = cyxwiz::QuantileBins::FromSample(y, y.size());
+        for (const auto value : y) classes.push_back(bins.BinOf(value));
+        cyxwiz::TableNormalize normalize;
+        normalize.Set(0, 1, true, {2, 7}, {2, 1}, 2);
+        float rows[]{0, 7, 4, 7, 12, 8};
+        normalize.Apply(rows, 6, 2);
+        std::cout << "SCALED";
+        for (const auto value : rows) std::cout << ' ' << value;
+        std::cout << '\n';
+    } else {
+        for (uint32_t i = 0; i < 13; ++i) classes.push_back(i % 2);
+    }
+    const auto parts = cyxwiz::AssignSplitPartitions(classes.size(), classes, 0.6f, 0.2f, 0.2f, true, 37);
+    std::cout << "PARTITIONS";
+    for (auto p : parts) std::cout << ' ' << static_cast<int>(p);
+    std::cout << '\n';
+    for (int epoch = 1; epoch <= 2; ++epoch) {
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < parts.size(); ++i) if (parts[i] == 0) indices.push_back(i);
+        std::mt19937 rng(static_cast<uint32_t>(cyxwiz::TrainingEpochSeed(11, epoch)));
+        cyxwiz::portable::Shuffle(indices.begin(), indices.end(), rng);
+        std::cout << "EPOCH" << epoch;
+        for (auto i : indices) std::cout << ' ' << i;
+        std::cout << '\n';
+    }
+}
+
 void CheckRefusals() {
     Check(cyxwiz::ExportGraphCode({}, {}, cyxwiz::CodeFramework::PyTorch).code.empty(), "an empty graph exports nothing");
 
@@ -144,6 +597,22 @@ void CheckRefusals() {
     const auto out = cyxwiz::ExportGraphCode(blocked.nodes, blocked.links, cyxwiz::CodeFramework::PyTorch);
     Check(Contains(out.code, "raise ValueError(") && Contains(out.code, "Volume") && Contains(out.code, "Conv3D"),
           "a layer the export cannot write: a script that raises with the node and the reason");
+    using cyxwiz::CodeFramework;
+    std::string error;
+    auto checked = [&](const Graph& graph, CodeFramework target) {
+        return cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, target, error);
+    };
+    Check(checked(blocked, CodeFramework::PyTorch).empty() && Contains(error, "Volume") && Contains(error, "Conv3D"),
+          "Editor reports the refused node instead of loading a throwing script");
+    Check(checked(cycle, CodeFramework::PyTorch).empty() && Contains(error, "cycles"), "Editor reports cycles");
+    Check(checked({}, CodeFramework::PyTorch).empty() && !error.empty(), "Editor reports an empty graph");
+    Check(!checked(Mlp(), CodeFramework::PyTorch).empty() && error.empty(), "Success clears a previous error");
+    for (const auto target : {CodeFramework::TensorFlow, CodeFramework::Keras, CodeFramework::PyCyxWiz}) {
+        auto unsupported = Mlp();
+        unsupported.nodes[2].type = target == CodeFramework::PyCyxWiz ? gui::NodeType::BatchNorm
+                                                                      : gui::NodeType::TransformerEncoder;
+        Check(checked(unsupported, target).empty() && !error.empty(), "Editor reports unsupported framework layers");
+    }
 }
 
 // Data [6, 3] -> recurrent -> Dense 1 -> `loss` -> Adam.
@@ -169,6 +638,226 @@ std::string PyTorchOf(const Graph& g) {
 
 // The Engine hands the next layer the last time step unless the recurrent
 // layer returns sequences; the criterion is the graph's loss node.
+void CheckAudioAndTokenExport(bool dump) {
+    using T = gui::NodeType;
+    const auto generate = [](const Graph& g) {
+        return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+    };
+    auto emit = [&](const std::string& tag, const std::string& code) {
+        if (dump) std::cout << "BEGIN " << tag << "\n" << code << "\nEND " << tag << "\n" << std::flush;
+    };
+    Graph tags;
+    int prev = tags.Add(T::DataInput, "Input", {{"shape", "[5,3]"}});
+    auto append = [&](Graph& graph, T kind, std::map<std::string, std::string> params = {}) {
+        int id = graph.Add(kind, "Stage", std::move(params));
+        graph.Connect(prev, id);
+        prev = id;
+    };
+    append(tags, T::GRU, {{"hidden_size", "4"}, {"return_sequences", "true"}, {"bidirectional", "true"}});
+    append(tags, T::TimeDistributed, {{"units", "4"}});
+    append(tags, T::CrossEntropyLoss, {{"ignore_index", "-7"}});
+    append(tags, T::Adam);
+    const auto training = generate(tags);
+    Check(Contains(training, "\"ignore_index\": -7") && Contains(training, "cx.mask_token_targets("),
+          "Time Distributed CE masks padding with the configured ignore index");
+    emit("tags", training);
+    tags.nodes[1].parameters["return_sequences"] = "false";
+    Check(Contains(generate(tags), "Enable return_sequences"), "reject a scalar readout for tagging");
+    tags.nodes[1].parameters["return_sequences"] = "true";
+    tags.nodes[2].parameters["tie_embedding"] = "true";
+    Check(Contains(generate(tags), "requires an embedding"), "reject a tied head without an embedding");
+
+    for (const auto feature : {T::DataInput, T::Spectrogram, T::MelSpectrogram, T::MFCC}) {
+        Graph g;
+        const bool raw = feature == T::DataInput;
+        prev = g.Add(T::DataInput, "Recordings", {{"file_category", "audio"}, {"sample_rate", "8000"},
+                     {"audio_clip_mode", raw ? "head" : "whole"}, {"max_duration", "0.008"}});
+        if (!raw)
+            append(g, feature, {{"n_fft", "32"}, {"hop_length", "8"}, {"n_mels", "6"}, {"n_mfcc", "4"},
+                                {"scale", "db"}, {"top_db", "45"}});
+        append(g, T::GRU, {{"hidden_size", "4"}, {"return_sequences", "true"}});
+        append(g, T::AttentivePool, {{"attention_size", "5"}});
+        append(g, T::Dense, {{"units", "6"}});
+        append(g, T::CosineDense, {{"classes", "typed"}, {"num_classes", "3"}, {"scale", "7"}});
+        append(g, T::AngularMarginLoss, {{"margin", "0.25"}, {"grow_epochs", "3"}});
+        append(g, T::Adam);
+        const std::string name = raw ? "raw" : feature == T::Spectrogram ? "spec" :
+                                 feature == T::MelSpectrogram ? "mel" : "mfcc";
+        const auto code = generate(g);
+        Check(Contains(code, "def train_audio(") && Contains(code, "\"sample_rate\": 8000") &&
+              Contains(code, raw ? "\"max_samples\": 64" : "\"max_samples\": 0") &&
+              !Contains(code, "The code does not do them"), name + " speaker training from paths");
+        emit(name, code);
+        g.nodes[0].parameters["audio_clip_mode"] = "random";
+        Check(Contains(generate(g), "\"clip_mode\": \"random\""), name + " preserves random clip mode");
+        g.nodes[0].parameters["audio_clip_mode"] = "head";
+        g.nodes[0].parameters["max_duration"] = "1e10";
+        Check(Contains(generate(g), "indexable clip"), "guard before narrowing the clip cap");
+        if (!raw) {
+            g.nodes[0].parameters["audio_clip_mode"] = "whole";
+            g.nodes[1].parameters["deltas"] = "delta";
+            Check(Contains(generate(g), "\"deltas\": \"delta\""), name + " exports first differences");
+            g.nodes[1].parameters["delta_win_length"] = "2";
+            Check(!Contains(generate(g), "def train_audio("), "reject a bad delta window");
+        }
+    }
+
+    Graph a;
+    prev = a.Add(T::DataInput, "Recordings", {{"file_category", "audio"}, {"sample_rate", "8000"},
+                                              {"audio_clip_mode", "random"}, {"max_duration", "0.008"}});
+    append(a, T::DataSplit, {{"train_ratio", "0.6"}, {"val_ratio", "0.2"}, {"test_ratio", "0.2"},
+                             {"stratified", "true"}, {"shuffle", "true"}, {"seed", "37"}});
+    append(a, T::DataLoader, {{"batch_size", "3"}, {"epochs", "2"}, {"validation_freq", "2"},
+                              {"shuffle", "true"}, {"seed", "11"}});
+    const int loader = prev;
+    append(a, T::AudioAugmentation, {{"gain_probability", "1"}, {"gain_min_db", "6"}, {"gain_max_db", "6"},
+                                    {"noise_probability", "0"}, {"freq_mask_probability", "1"}, {"freq_masks", "1"},
+                                    {"freq_mask_bins", "4"}, {"time_mask_probability", "1"}, {"time_masks", "1"},
+                                    {"time_mask_frames", "5"}});
+    append(a, T::MelSpectrogram, {{"n_fft", "32"}, {"hop_length", "8"}, {"n_mels", "6"}, {"scale", "linear"}});
+    append(a, T::Normalize, {{"statistics", "per_bin"}});
+    append(a, T::GRU, {{"hidden_size", "4"}, {"return_sequences", "true"}});
+    append(a, T::AttentivePool, {{"attention_size", "5"}});
+    append(a, T::CosineDense, {{"classes", "typed"}, {"num_classes", "3"}, {"scale", "7"}});
+    append(a, T::AngularMarginLoss, {{"margin", "0.25"}, {"grow_epochs", "3"}});
+    a.Connect(loader, prev, 1, 1);
+    append(a, T::Adam);
+    const auto script = generate(a);
+    Check(Contains(script, "def train_audio(") && Contains(script, "\"statistics\": \"per_bin\"") &&
+          Contains(script, "\"split_seed\": 37") && Contains(script, "\"seed\": 11"),
+          "export audio split, loader labels, pre-feature gain, normalization and masks");
+    emit("pipeline", script);
+    a.nodes[3].parameters["applies_to"] = "all";
+    emit("all_parts", generate(a));
+    auto invalid = a;
+    invalid.nodes[1].parameters["val_ratio"] = "-0.1";
+    Check(Contains(generate(invalid), "split ratios"), "refuse a negative audio split");
+    invalid = a;
+    invalid.nodes[5].parameters = {{"statistics", "same"}, {"std", "0"}};
+    Check(Contains(generate(invalid), "Normalize std"), "refuse an invalid audio divisor");
+    invalid = a;
+    invalid.nodes[3].parameters["gain_probability"] = "1.1";
+    Check(!Contains(generate(invalid), "def train_audio("), "refuse an invalid augmentation probability");
+    invalid = a;
+    invalid.nodes[3].parameters["gain_max_db"] = "1000";
+    Check(Contains(generate(invalid), "Float32 multiplier"), "block finite gain that overflows the device multiplier");
+    invalid = a;
+    invalid.nodes[3].parameters["snr_min_db"] = "-1000";
+    Check(Contains(generate(invalid), "Float32 multiplier"), "block finite noise ratios that overflow on device");
+    invalid = a;
+    invalid.nodes[2].parameters["weighted_sampler"] = "true";
+    Check(Contains(generate(invalid), "ordinary batches"), "do not silently ignore weighted sampling");
+    invalid = a;
+    invalid.links[invalid.links.size() - 2].from_pin = a.Node(loader).outputs[0].id;
+    Check(!Contains(generate(invalid), "def train_audio("), "require the loader label pin");
+
+    auto scene = a;
+    auto& params = scene.nodes[3].parameters;
+    params["recorded_noise_probability"] = "1";
+    params["room_probability"] = "1";
+    params["recorded_snr_min_db"] = params["recorded_snr_max_db"] = "12";
+    params["time_mask_probability"] = params["freq_mask_probability"] = "0";
+    auto& mel = scene.nodes[4].parameters;
+    mel["scale"] = "pcen";
+    mel["pcen_time_constant"] = "0.2";
+    mel["preemphasis"] = "0.97";
+    mel["deltas"] = "delta_delta";
+    mel["delta_win_length"] = "7";
+    mel["rms"] = mel["zero_crossings"] = mel["spectral_centroid"] = "true";
+    mel["spectral_bandwidth"] = mel["spectral_rolloff"] = "true";
+    mel["rolloff_share"] = "0.9";
+    const int noise = scene.Add(T::DataInput, "Noise", {{"file_category", "audio"}, {"dataset_name", "field"}});
+    const int rooms = scene.Add(T::DataInput, "Rooms", {{"file_category", "audio"}, {"dataset_name", "responses"}});
+    scene.Connect(noise, scene.nodes[3].id, 0, 1);
+    scene.Connect(rooms, scene.nodes[3].id, 0, 2);
+    const auto connected = generate(scene);
+    Check(Contains(connected, "\"recorded_noise_probability\": 1") && Contains(connected, "\"room_probability\": 1") &&
+          Contains(connected, "\"input_size\": 23") && Contains(connected, "\"delta_win_length\": 7") &&
+          Contains(connected, "\"scale\": \"pcen\""), "carry recording pins and all extra feature settings");
+    emit("sources", connected);
+    invalid = scene;
+    invalid.Connect(rooms, invalid.nodes[3].id, 0, 1);
+    Check(Contains(generate(invalid), "just one Data Input"), "reject duplicate recording sources");
+    invalid = scene;
+    invalid.nodes[0].parameters["dataset_name"] = "field";
+    Check(Contains(generate(invalid), "main dataset"), "keep held-out examples out of noise recordings");
+    invalid = scene;
+    invalid.nodes[4].parameters["pcen_epsilon"] = "0";
+    Check(!Contains(generate(invalid), "def train_audio("), "reject invalid PCEN before executing Python");
+    invalid = a;
+    invalid.nodes[3].parameters["rooms"] = "made";
+    invalid.nodes[3].parameters["room_probability"] = "1";
+    const auto made = generate(invalid);
+    Check(Contains(made, "\"rooms\": \"made\""), "generated rooms need no recording input");
+    emit("made", made);
+
+    if (dump) {
+        // Compare Python's partition and draw decisions with the native routines.
+        const std::vector<uint32_t> ids{2, 1, 0, 2, 0, 1, 0, 2, 1, 2, 0, 1};
+        const std::vector<int64_t> groups{4, 1, 4, 8, -1, 2, 8, 3, 3, 2, 7, 1};
+        const auto parts = cyxwiz::AssignSplitPartitions(ids.size(), ids, 0.6f, 0.2f, 0.2f, true, 37);
+        const auto grouped = cyxwiz::AssignGroupedSplitPartitions(groups, 0.6f, 0.2f, 0.2f, true, 37);
+        const auto defaults = cyxwiz::AssignSplitPartitions(ids.size(), {}, 0.8f, 0.1f, 0.1f, true, 42);
+        const auto epoch = cyxwiz::TrainingEpochSeed(11, 1);
+        const uint64_t round = (uint64_t(11 ^ 0x9E3779B9u) << 32) | uint32_t(epoch ^ (epoch >> 32));
+        std::vector<int> order;
+        for (size_t i = 0; i < parts.size(); ++i)
+            if (!parts[i]) order.push_back(static_cast<int>(i));
+        std::mt19937 rng(static_cast<uint32_t>(epoch));
+        cyxwiz::portable::Shuffle(order.begin(), order.end(), rng);
+        cyxwiz::audio::training::Spans bins, frames;
+        const auto key = cyxwiz::audio::training::Key(round, 0);
+        cyxwiz::audio::training::DrawMasks(key, false, 1, 1, 4, 6, bins);
+        cyxwiz::audio::training::DrawMasks(key, true, 1, 1, 5, 9, frames);
+        emit("audio_reference", nlohmann::json{
+            {"defaults", defaults}, {"masked_bins", bins}, {"masked_frames", frames},
+            {"labels", ids}, {"groups", groups}, {"parts", parts}, {"grouped", grouped.partitions},
+            {"epoch_order", order}, {"round", round}, {"start", cyxwiz::audio::training::CropStart(39, true, round, 0)}
+        }.dump());
+    }
+}
+
+void CheckSequenceTrainingExport(bool dump) {
+    using T = gui::NodeType;
+    const auto exported = [](const Graph& graph) {
+        return cyxwiz::ExportGraphCode(graph.nodes, graph.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+    };
+    for (auto type : {T::LSTM, T::GRU, T::RNN}) {
+        const std::string cell = type == T::LSTM ? "lstm" : type == T::GRU ? "gru" : "rnn";
+        Graph g;
+        int prev = g.Add(T::DataInput, "Frames", {{"shape", "[5,3]"}});
+        auto append = [&](T kind, std::map<std::string, std::string> params) {
+            const int id = g.Add(kind, "Stage", std::move(params));
+            g.Connect(prev, id);
+            prev = id;
+        };
+        append(type, {{"hidden_size", "4"}, {"return_sequences", "true"}, {"bidirectional", "true"}});
+        append(T::AttentivePool, {{"attention_size", "5"}});
+        append(T::CosineDense, {{"classes", "typed"}, {"num_classes", "3"}, {"scale", "7"}});
+        append(T::AngularMarginLoss, {{"margin", "0.25"}, {"grow_epochs", "3"}});
+        append(T::Adam, {{"learning_rate", "0.003"}});
+        const auto code = exported(g);
+        Check(Contains(code, "\"cell\": \"" + cell + "\"") && Contains(code, "\"grow_epochs\": 3") &&
+                  Contains(code, "self.network.add_attentive_pool(") && Contains(code, "cx.AngularMarginLoss("),
+              cell + " masked speaker chain with margin schedule");
+        auto last = Recurrent(type, "false", T::MSELoss);
+        last.nodes[1].parameters["bidirectional"] = "true";
+        if (dump) {
+            const auto last_code = exported(last);  // Finish compiler logging before writing either script.
+            std::cout << "BEGIN " << cell << "\n" << code << "\nEND " << cell << "\n" << std::flush;
+            std::cout << "BEGIN " << cell << "_last\n" << last_code << "\nEND " << cell << "_last\n" << std::flush;
+        }
+        g.nodes[1].parameters["hidden_size"] = "2147483647";
+        Check(Contains(exported(g), "too wide"), "reject bidirectional width overflow");
+        g.nodes[1].parameters["hidden_size"] = "4";
+        g.nodes[1].parameters["return_sequences"] = "false";
+        Check(Contains(exported(g), "Enable return_sequences"), "reject a pooled scalar");
+        g.nodes[1].parameters["return_sequences"] = "true";
+        g.links.back().from_pin = -1;
+        Check(!Contains(exported(g), "class GeneratedModel"), "a wrong optimizer wire cannot become a speaker chain");
+    }
+}
+
 void CheckRecurrentAndLoss() {
     const std::string last_step = "x = x[:, -1, :]  # return_sequences=false: the last time step";
     for (const auto type : {gui::NodeType::LSTM, gui::NodeType::GRU, gui::NodeType::RNN}) {
@@ -187,27 +876,22 @@ void CheckRecurrentAndLoss() {
                   !Contains(bi_code, last_step),
               name + " bidirectional without return_sequences: the forward last step and the reverse first step");
 
-        // PyCyxWiz: cx.LSTM / GRU / RNN return every step; the layer runs in
-        // forward() and the Engine's final step follows, and the head after
-        // it is the next layer (the recurrent layer was skipped in forward(),
-        // so the head called the recurrent layer's object).
         const auto pycyxwiz = [](const Graph& g) {
             return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyCyxWiz).code;
         };
         const std::string cx_last = pycyxwiz(Recurrent(type, "false", gui::NodeType::MSELoss));
-        Check(Contains(cx_last, "= self.layer0.forward(") && Contains(cx_last, "= self.layer1.forward(") &&
-                  Contains(cx_last, ".shape()[1] - 1, ") &&
-                  Contains(cx_last, ".squeeze(1)  # return_sequences=false: the last time step"),
-              name + " PyCyxWiz without return_sequences: the layer runs, then its last step, then the head");
+        Check(Contains(cx_last, "\"return_sequences\": 0") && Contains(cx_last, "self.network.train_batch(") &&
+                  Contains(cx_last, "self.network.add_linear(width") && Contains(cx_last, "cx.MSELoss()") &&
+                  !Contains(cx_last, "loss.backward()"),
+              name + " PyCyxWiz final-step regression uses the native trainable sequence module and MSE");
         const std::string cx_all = pycyxwiz(Recurrent(type, "true", gui::NodeType::MSELoss));
         Check(Contains(cx_all, "= self.layer0.forward(") && Contains(cx_all, "= self.layer1.forward(") &&
-                  !Contains(cx_all, "# return_sequences=false"),
+                  !Contains(cx_all, "# return_sequences=false") && Contains(cx_all, "# Forward only.") &&
+                  !Contains(cx_all, "loss.backward()"),
               name + " PyCyxWiz with return_sequences: every step goes on");
         const std::string cx_bi = pycyxwiz(bi);
-        Check(Contains(cx_bi, ".slice(2, 0, 5).slice(1, ") &&
-                  Contains(cx_bi, ".slice(2, 5, 2 * 5).slice(1, 0, 1).squeeze(1)], 1)  # return_sequences=false: "
-                                  "forward after the last step, reverse after the first"),
-              name + " PyCyxWiz bidirectional: the forward half's last step joined with the reverse half's first");
+        Check(Contains(cx_bi, "\"bidirectional\": 1") && Contains(cx_bi, "\"return_sequences\": 0"),
+              name + " PyCyxWiz bidirectional last-step readout delegates to the native module");
     }
 
     const std::string mse = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::MSELoss));
@@ -267,8 +951,15 @@ void CheckRecurrentAndLoss() {
     for (const auto framework :
          {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras, cyxwiz::CodeFramework::PyCyxWiz}) {
         const std::string code = cyxwiz::ExportGraphCode(preference.nodes, preference.links, framework).code;
-        Check(Contains(code, "# Loss: preference tuning (DPO) is not exported; the cross-entropy below is a placeholder"),
-              "preference loss: the fixed cross-entropy of the other exports is marked a placeholder");
+        if (framework == cyxwiz::CodeFramework::PyCyxWiz) {
+            Check(Contains(code, "# Loss: preference tuning (DPO) is not exported.") &&
+                      Contains(code, "# Forward only.") && !Contains(code, "cx.CrossEntropyLoss(") &&
+                      !Contains(code, "def train("),
+                  "PyCyxWiz names the unavailable DPO loss and omits the incorrect training loop");
+        } else {
+            Check(Contains(code, "# Loss: preference tuning (DPO) is not exported; the cross-entropy below is a placeholder"),
+                  "preference loss: the fixed cross-entropy of the other exports is marked a placeholder");
+        }
     }
 }
 
@@ -2391,9 +3082,58 @@ void CheckSpeakerExport() {
           "Squeeze-Excitation on a feature map: its places are the steps, and a feature map comes out");
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dump-optimizer-schedules") {
+        CheckOptimizerSchedules(true);
+        return g_failures == 0 ? 0 : 1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--dump-optimizers") {
+        CheckOptimizerExports(true);
+        return g_failures == 0 ? 0 : 1;
+    }
+    if (argc == 2 && (std::string(argv[1]) == "--dump-csv" || std::string(argv[1]) == "--dump-regression" ||
+                      std::string(argv[1]) == "--dump-sgd")) {
+        CheckCsvClassifier(true, std::string(argv[1]) == "--dump-regression", std::string(argv[1]) == "--dump-sgd");
+        return g_failures == 0 ? 0 : 1;
+    }
+    if (argc == 2) {
+        for (const auto& [arg, loss] : std::vector<std::pair<std::string, gui::NodeType>>{
+                 {"--dump-l1", gui::NodeType::L1Loss}, {"--dump-smooth_l1", gui::NodeType::SmoothL1Loss},
+                 {"--dump-huber", gui::NodeType::HuberLoss}}) {
+            if (arg == argv[1]) {
+                CheckCsvClassifier(true, true, false, loss);
+                return g_failures == 0 ? 0 : 1;
+            }
+        }
+    }
+    if (argc == 2 && std::string(argv[1]) == "--dump-sequence") {
+        auto plain = WithLastActivation(gui::NodeType::Softmax, gui::NodeType::CrossEntropyLoss, "3", false);
+        for (const std::string name : {"plain", "lazy"}) {
+            if (name == "lazy") plain.nodes.front().parameters.erase("shape");
+            const auto py = cyxwiz::ExportGraphCode(plain.nodes, plain.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+            std::cout << "BEGIN " << name << "\n" << py << "\nEND " << name << "\n" << std::flush;
+        }
+        CheckAudioAndTokenExport(true);
+        CheckSequenceTrainingExport(true);
+        return g_failures == 0 ? 0 : 1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--dump-softmax") {
+        CheckSequenceSoftmax(true);
+        return g_failures == 0 ? 0 : 1;
+    }
     std::cout << "test_code_export\n";
     try {
+        CheckOptimizerExports(false);
+        CheckOptimizerSchedules(false);
+        CheckCsvClassifier(false);
+        CheckCsvClassifier(false, true);
+        CheckCsvClassifier(false, false, true);
+        for (const auto type : {gui::NodeType::L1Loss, gui::NodeType::SmoothL1Loss, gui::NodeType::HuberLoss})
+            CheckCsvClassifier(false, true, false, type);
+        CheckSequenceSoftmax(false);
+        CheckAudioAndTokenExport(false);
+        CheckSequenceTrainingExport(false);
+        CheckPReLUProperties();
         CheckPyTorch();
         CheckOtherFrameworks();
         CheckRefusals();

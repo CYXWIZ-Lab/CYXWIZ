@@ -15,12 +15,28 @@ generated: true
 
 Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with the signature and description the module itself reports. Types are shown without the `pycyxwiz.` prefix; `Sequence[int]` is any list or tuple of integers.
 
+## Functions
+
+| Function | What it does |
+|---|---|
+| `mask_token_targets(targets: Tensor, lengths: Sequence[int], ignore_index: int = -100) -> Tensor` | Replace right padding in Int32 token labels with the loss ignore index. |
+
 ## Enumerations
 
 - `Reduction`: `None`, `Mean`, `Sum`
 - `TripletDistanceType`: `Euclidean`, `Cosine`
 
 ## Classes
+
+### `AngularMarginLoss`
+
+Derives from `Loss`.
+
+| Member | What it does |
+|---|---|
+| `AngularMarginLoss(self: AngularMarginLoss, scale: float = 30.0, margin: float = 0.20000000298023224, reduction: Reduction = Reduction.Mean, ignore_index: int = -100) -> None` | Angular margin on scaled cosine scores. Use the same scale as add_cosine_dense. |
+| `margin` (property) |  |
+| `scale` (property) |  |
 
 ### `BCEWithLogitsLoss`
 
@@ -70,6 +86,15 @@ Derives from `Loss`.
 | `forward(self: FocalLoss, predictions: Tensor, targets: Tensor) -> Tensor` | Forward: compute focal loss (predictions are logits) |
 | `gamma` (property) | Focusing parameter - higher = more focus on hard examples (default: 2.0) |
 
+### `HuberLoss`
+
+Derives from `Loss`.
+
+| Member | What it does |
+|---|---|
+| `HuberLoss(self: HuberLoss, delta: float = 1.0, reduction: Reduction = Reduction.Mean) -> None` | Huber error with positive transition width delta |
+| `delta` (property) |  |
+
 ### `JaccardLoss`
 
 Derives from `Loss`.
@@ -80,6 +105,14 @@ Derives from `Loss`.
 | `backward(self: JaccardLoss, predictions: Tensor, targets: Tensor) -> Tensor` | Backward: gradient w.r.t predictions |
 | `forward(self: JaccardLoss, predictions: Tensor, targets: Tensor) -> Tensor` | Forward: compute Jaccard loss |
 | `smooth` (property) | Smoothing constant |
+
+### `L1Loss`
+
+Derives from `Loss`.
+
+| Member | What it does |
+|---|---|
+| `L1Loss(self: L1Loss, reduction: Reduction = Reduction.Mean) -> None` | Absolute error with mean, sum or no reduction |
 
 ### `Loss`
 
@@ -98,9 +131,18 @@ Derives from `Loss`.
 
 | Member | What it does |
 |---|---|
-| `MSELoss(self: MSELoss) -> None` | Create MSE Loss: mean((predictions - targets)^2) |
-| `backward(self: MSELoss, predictions: Tensor, targets: Tensor) -> Tensor` | Backward: dL/dy = 2*(predictions - targets)/N |
+| `MSELoss(self: MSELoss, reduction: Reduction = Reduction.Mean) -> None` | Squared error with mean, sum or no reduction |
+| `backward(self: MSELoss, predictions: Tensor, targets: Tensor) -> Tensor` | Gradient of squared error with the selected reduction |
 | `forward(self: MSELoss, predictions: Tensor, targets: Tensor) -> Tensor` | Forward: compute MSE loss |
+
+### `SmoothL1Loss`
+
+Derives from `Loss`.
+
+| Member | What it does |
+|---|---|
+| `SmoothL1Loss(self: SmoothL1Loss, beta: float = 1.0, reduction: Reduction = Reduction.Mean) -> None` | Smooth L1 error with nonnegative transition width beta. Zero gives L1. |
+| `beta` (property) |  |
 
 ### `SoftDiceLoss`
 

@@ -742,6 +742,18 @@ enum class NodeType {
     // ===== Appended prediction blend (TOFIX274 274.4a) =====
     CombinePredictions,   // several prediction columns blended into one: rank average or mean, an SQL step
 
+    // Appended optimizers. Keep all earlier serialized node IDs stable.
+    Adadelta,
+    LAMB,
+    Lion,
+    Adamax,
+    RAdam,
+    Adafactor,
+    Muon,
+    ASGD,
+    Rprop,
+    LARS,
+
     // Special sentinel value
     Unknown
 };

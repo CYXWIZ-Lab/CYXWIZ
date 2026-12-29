@@ -1,4 +1,5 @@
 #include "graph_training_launcher.h"
+#include "../core/dense_optimizer_node.h"
 #include "../core/training_activity.h"
 #include "graph_training_inputs.h"
 #include "../core/user_folders.h"
@@ -244,12 +245,7 @@ void ApplyLegacyOptimizerLoopParams(
         if (config.optimizer_node_id >= 0 && node.id != config.optimizer_node_id) {
             continue;
         }
-        if (node.type != NodeType::Adam &&
-            node.type != NodeType::SGD &&
-            node.type != NodeType::AdamW &&
-            node.type != NodeType::RMSprop &&
-            node.type != NodeType::Adagrad &&
-            node.type != NodeType::NAdam) {
+        if (!cyxwiz::IsSupportedOptimizerNodeType(node.type)) {
             continue;
         }
 

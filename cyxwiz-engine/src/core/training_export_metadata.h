@@ -16,6 +16,9 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
     TrainingConfig config;
     config.optimizer_type = source.GetOptimizerName();
     config.learning_rate = source.learning_rate;
+    config.optimizer_options = source.dense_options;
+    if (source.optimizer_type == gui::NodeType::Adadelta)
+        config.optimizer_options["rho"] = source.adadelta_rho;
     config.momentum = source.momentum;
     config.weight_decay = source.weight_decay;
     config.beta1 = source.beta1; config.beta2 = source.beta2; config.epsilon = source.epsilon;

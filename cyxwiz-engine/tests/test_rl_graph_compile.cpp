@@ -790,6 +790,21 @@ void CheckSac() {
     Check(squashed.size() == 3 && squashed[0].value == "Gaussian squashed by tanh, 1 action" &&
               squashed[1].value == "256 -> 1 mean and 256 -> 1 log std (added)",
           "a SAC Policy Head adds a mean and a log std per action");
+    {
+        cyxwiz::RLTrainingConfiguration huge;
+        huge.algorithm = cyxwiz::RLAlgorithm::SAC;
+        huge.keeping.keep = 2;
+        huge.sac.buffer_size = huge.sac.total_timesteps = std::numeric_limits<int64_t>::max();
+        huge.sac.report_every = 2;
+        Check(RunDiskText(RunDiskFor(huge)) == "Checkpoint storage exceeds the supported size range.",
+              "oversized checkpoint estimates do not wrap");
+        huge.sac.total_timesteps = 20;
+        huge.sac.buffer_size = 20;
+        huge.observation_size = std::numeric_limits<size_t>::max();
+        huge.policy_outputs = 2;
+        Check(RunDiskFor(huge).total == std::numeric_limits<uint64_t>::max(),
+              "oversized networks do not wrap the checkpoint estimate");
+    }
     Check(ReplayMemoryText(cyxwiz::rl::ReplayBuffer::BytesFor(1000000, 17, 6)) == "about 168 MB" &&
               ReplayMemoryText(cyxwiz::rl::ReplayBuffer::BytesFor(10000000, 17, 6)) == "about 1.7 GB" &&
               cyxwiz::rl::ReplayBuffer::BytesFor(0, 17, 6) == 0,

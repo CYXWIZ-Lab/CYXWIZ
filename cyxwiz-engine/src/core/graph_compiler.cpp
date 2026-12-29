@@ -1,4 +1,7 @@
 #include "graph_compiler.h"
+#include "optimizer_parameter.h"
+#include "dense_optimizer_node.h"
+#include <cyxwiz/optimizers/optimizer_limits.h>
 #include "attention_node_configuration.h"
 #include <cyxwiz/attention_dimensions.h>
 #include "graph_label_column.h"
@@ -6,6 +9,7 @@
 #include "noise_removal.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
+#include "column_role_exclusions.h"
 #include "time_series_window_dimensions.h"
 #include "fitted_state_link.h"
 #include <tuple>
@@ -33,6 +37,7 @@
 #include "guarded_extension_module.h"
 #include "data_registry.h"
 #include "dense_activation_configuration_policy.h"
+#include "prelu_configuration.h"
 #include "upsampling_configuration_policy.h"
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
@@ -1044,15 +1049,6 @@ TargetContract InferTargetContract(
     }
 
     return contract;
-}
-
-bool IsSupportedOptimizerNodeType(gui::NodeType type) {
-    return type == gui::NodeType::SGD ||
-           type == gui::NodeType::Adam ||
-           type == gui::NodeType::AdamW ||
-           type == gui::NodeType::RMSprop ||
-           type == gui::NodeType::Adagrad ||
-           type == gui::NodeType::NAdam;
 }
 
 const char* IssueLevelLabel(IssueLevel level) {
@@ -3096,8 +3092,16 @@ void ExtractRegularizationConfiguration(const std::vector<gui::MLNode>& nodes,
     double l1_ratio = node.type == gui::NodeType::L1Regularization ? 1.0 : 0.0;
     if (node.type == gui::NodeType::ElasticNet) l1_ratio = number("l1_ratio", "0.5", 0.0, 1.0, "0 to 1");
     if (!ok) return;
-    config.regularization_l1 = static_cast<float>(lambda * l1_ratio);
-    config.regularization_l2 = static_cast<float>(lambda * (1.0 - l1_ratio));
+    const double l1 = lambda * l1_ratio;
+    const double l2 = lambda * (1.0 - l1_ratio);
+    if (!optimizer_detail::ValidNonNegative(l1) || !optimizer_detail::ValidNonNegative(l2) ||
+        (lambda > 0.0 && ((l1_ratio > 0.0 && l1 == 0.0) || (l1_ratio < 1.0 && l2 == 0.0)))) {
+        AddIssue(config, IssueLevel::Error, "Regularization coefficient would round to zero in Float32",
+                 node.id, node.name, errors::Compiler::InvalidParameter);
+        return;
+    }
+    config.regularization_l1 = static_cast<float>(l1);
+    config.regularization_l2 = static_cast<float>(l2);
     config.regularization_node_id = node.id;
 }
 
@@ -3416,6 +3420,10 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     config.beta2 = 0.999f;
     config.epsilon = 1e-8f;
     config.rmsprop_alpha = 0.99f;
+    config.adadelta_rho = 0.9f;
+    config.dense_options.clear();
+    const auto dense = DenseOptimizerType(node.type);
+    if (dense) config.learning_rate = std::stof(GetDenseOptimizerSpec(*dense).rate);
     config.weight_decay = 0.0f;
     config.nesterov = false;
 
@@ -3423,6 +3431,14 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
         case gui::NodeType::SGD:
             config.learning_rate = 0.01f;
             config.momentum = 0.9f;
+            break;
+        case gui::NodeType::Adadelta:
+            config.learning_rate = 1.0f;
+            config.epsilon = 1e-6f;
+            break;
+        case gui::NodeType::LAMB:
+            config.epsilon = 1e-6f;
+            config.weight_decay = 0.01f;
             break;
         case gui::NodeType::AdamW:
             config.weight_decay = 0.01f;
@@ -3438,33 +3454,17 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
             break;
     }
 
-    const auto parse = [&](const std::string& key,
-                           float fallback,
-                           float minimum,
-                           bool minimum_inclusive,
-                           float maximum,
-                           bool maximum_inclusive,
-                           float& destination) {
+    const auto parse = [&](const std::string& key, float& destination) {
+        const auto it = node.parameters.find(key);
+        if (it == node.parameters.end() || it->second.empty()) return;
         std::string error;
-        float value = fallback;
-        if (!ParseFloatParam(node.parameters, key, fallback, value, error)) {
-            AddIssue(config, IssueLevel::Error,
-                     "Invalid optimizer parameter: " + error,
+        const auto value = ParseOptimizerParameter(key, it->second, error);
+        if (!value) {
+            AddIssue(config, IssueLevel::Error, "Invalid optimizer parameter: " + error,
                      node.id, node.name, errors::Compiler::InvalidParameter);
             return;
         }
-        const bool below = minimum_inclusive ? value < minimum
-                                             : value <= minimum;
-        const bool above = maximum_inclusive ? value > maximum
-                                             : value >= maximum;
-        if (below || above) {
-            AddIssue(config, IssueLevel::Error,
-                     "Invalid optimizer parameter '" + key +
-                         "': value is outside the supported range",
-                     node.id, node.name, errors::Compiler::InvalidParameter);
-            return;
-        }
-        destination = value;
+        destination = *value;
     };
 
     const auto canonical_lr = node.parameters.find("learning_rate");
@@ -3476,8 +3476,7 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     const std::string lr_key = has_canonical_lr ? "learning_rate"
                                                 : (has_legacy_lr ? "lr"
                                                                  : "learning_rate");
-    parse(lr_key, config.learning_rate, 0.0f, false,
-          std::numeric_limits<float>::max(), true, config.learning_rate);
+    parse(lr_key, config.learning_rate);
     if (has_canonical_lr && has_legacy_lr &&
         canonical_lr->second != legacy_lr->second) {
         AddIssue(config, IssueLevel::Warning,
@@ -3503,17 +3502,30 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     };
     parse_choice("lr_schedule", {"none", "warmup_cosine", "warmup_linear", "warmup_constant", "one_cycle"},
                  config.lr_schedule);
-    parse("warmup_ratio", config.warmup_ratio, 0.0f, true, 1.0f, false, config.warmup_ratio);
-    parse("min_lr_ratio", config.min_lr_ratio, 0.0f, true, 1.0f, true, config.min_lr_ratio);
-    parse("grad_clip_norm", config.grad_clip_norm, 0.0f, true,
-          std::numeric_limits<float>::max(), true, config.grad_clip_norm);
+    parse("warmup_ratio", config.warmup_ratio);
+    parse("min_lr_ratio", config.min_lr_ratio);
+    parse("grad_clip_norm", config.grad_clip_norm);
+
+    if (dense) {
+        DenseOptions options;
+        for (const auto& field : GetDenseOptimizerSpec(*dense).fields) {
+            float value = std::stof(field.initial);
+            parse(field.key, value);
+            options.emplace(field.key, value);
+        }
+        try {
+            config.dense_options = ResolveDenseOptions(*dense, config.learning_rate, options);
+        } catch (const std::invalid_argument& e) {
+            AddIssue(config, IssueLevel::Error, e.what(), node.id, node.name,
+                     errors::Compiler::InvalidParameter);
+        }
+        return;
+    }
 
     switch (node.type) {
         case gui::NodeType::SGD:
-            parse("momentum", config.momentum, 0.0f, true, 1.0f, false,
-                  config.momentum);
-            parse("weight_decay", config.weight_decay, 0.0f, true,
-                  std::numeric_limits<float>::max(), true, config.weight_decay);
+            parse("momentum", config.momentum);
+            parse("weight_decay", config.weight_decay);
             parse_choice("weight_decay_exclude", {"none", "norms_and_biases"}, config.weight_decay_exclude);
             if (const auto it = node.parameters.find("nesterov"); it != node.parameters.end() && !it->second.empty()) {
                 if (it->second != "true" && it->second != "false") {
@@ -3531,33 +3543,35 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
             break;
         case gui::NodeType::Adam:
         case gui::NodeType::AdamW:
+        case gui::NodeType::LAMB:
         case gui::NodeType::NAdam:
-            parse("beta1", config.beta1, 0.0f, true, 1.0f, false,
-                  config.beta1);
-            parse("beta2", config.beta2, 0.0f, true, 1.0f, false,
-                  config.beta2);
-            parse("epsilon", config.epsilon, 0.0f, false,
-                  std::numeric_limits<float>::max(), true, config.epsilon);
+            parse("beta1", config.beta1);
+            parse("beta2", config.beta2);
+            parse("epsilon", config.epsilon);
+            if (node.type == gui::NodeType::AdamW || node.type == gui::NodeType::LAMB)
+                parse("weight_decay", config.weight_decay);
             if (node.type == gui::NodeType::AdamW) {
-                parse("weight_decay", config.weight_decay, 0.0f, true,
-                      std::numeric_limits<float>::max(), true,
-                      config.weight_decay);
+                if (AdamWDecayOverflows(config.learning_rate, config.weight_decay)) {
+                    AddIssue(config, IssueLevel::Error,
+                             "AdamW learning_rate times weight_decay exceeds Float32 range",
+                             node.id, node.name, errors::Compiler::InvalidParameter);
+                }
                 parse_choice("weight_decay_exclude",
                              {"none", "norms_and_biases", "norms_biases_embeddings"},
                              config.weight_decay_exclude);
             }
             break;
         case gui::NodeType::RMSprop:
-            parse("alpha", config.rmsprop_alpha, 0.0f, true, 1.0f, false,
-                  config.rmsprop_alpha);
-            parse("epsilon", config.epsilon, 0.0f, false,
-                  std::numeric_limits<float>::max(), true, config.epsilon);
-            parse("momentum", config.momentum, 0.0f, true, 1.0f, false,
-                  config.momentum);
+            parse("alpha", config.rmsprop_alpha);
+            parse("epsilon", config.epsilon);
+            parse("momentum", config.momentum);
+            break;
+        case gui::NodeType::Adadelta:
+            parse("rho", config.adadelta_rho);
+            parse("epsilon", config.epsilon);
             break;
         case gui::NodeType::Adagrad:
-            parse("epsilon", config.epsilon, 0.0f, false,
-                  std::numeric_limits<float>::max(), true, config.epsilon);
+            parse("epsilon", config.epsilon);
             if (node.parameters.count("lr_decay")) {
                 AddIssue(config, IssueLevel::Warning,
                          "Adagrad lr_decay is not supported by the backend and "
@@ -3659,30 +3673,6 @@ std::string RequestedEventColumn(const gui::MLNode& data_input, const std::vecto
                                  const std::unordered_set<int>& reachable) {
     return training_input::EventColumnOf(data_input,
                                          FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit));
-}
-
-// The columns a Data Input's roles keep out of the features (TOFIX129 D7a
-// G1, `column_roles` {"column": "id" | "group" | "weight" | "ignore" | ...}
-// written by Explore > Profile; dataset_contract.h IsFeatureRole), with
-// their role, the label never among them. *readable false when column_roles
-// is set but not a JSON object (then none are kept out).
-std::vector<std::pair<std::string, std::string>> RoleKeptOutColumns(const gui::MLNode& data_input,
-                                                                    const std::string& label, bool* readable) {
-    std::vector<std::pair<std::string, std::string>> kept_out;
-    if (readable) *readable = true;
-    const auto roles = data_input.parameters.find("column_roles");
-    if (roles == data_input.parameters.end() || roles->second.empty()) return kept_out;
-    const auto parsed = nlohmann::json::parse(roles->second, nullptr, false);
-    if (!parsed.is_object()) {
-        if (readable) *readable = false;
-        return kept_out;
-    }
-    for (const auto& [column, role] : parsed.items()) {
-        if (!role.is_string() || column == label) continue;
-        const std::string id = role.get<std::string>();
-        if (id == "id" || id == "group" || id == "weight" || id == "ignore") kept_out.emplace_back(column, id);
-    }
-    return kept_out;
 }
 
 const gui::MLNode* FindFirstOptimizerNodeInSet(
@@ -5966,7 +5956,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
         }
         if (!optimizer_node) {
             AddIssue(config, IssueLevel::Error,
-                     "Graph must have an optimizer (SGD, Adam, AdamW, RMSprop, Adagrad, or NAdam)",
+                     "Graph must have an optimizer connected to its training loss",
                      -1,
                      "",
                      errors::Compiler::MissingTrainingPathNode);
@@ -7359,6 +7349,17 @@ TrainingConfiguration GraphCompiler::CompileRun(
                              errors::Compiler::TensorShapeMismatch);
                 }
             }
+            if (node->type == gui::NodeType::PReLU) {
+                const auto prelu = ReadPReLUConfiguration(layer.parameters);
+                if (!prelu.error.empty()) {
+                    AddIssue(config, IssueLevel::Error, prelu.error, node->id, node->name,
+                             errors::Compiler::InvalidParameter);
+                } else if (prelu.slopes > 1 && layer.input_shape.size() == 1 && layer.input_shape[0] &&
+                           static_cast<size_t>(prelu.slopes) != layer.input_shape[0]) {
+                    AddIssue(config, IssueLevel::Error, "PReLU needs one slope or one per input feature",
+                             node->id, node->name, errors::Compiler::TensorShapeMismatch);
+                }
+            }
             // A transformer layer takes its width from its parameter (default
             // 512); the model builder refuses a sequence of another width, so
             // say it here, before Train.
@@ -7993,10 +7994,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // above, so they live at the end of Compile().
 
     timing("data_and_layers");
-    AddBackendPlacementReports(config);
-    config.compiler_placement_fingerprint =
-        FingerprintPlacementEntries(config.backend_placements);
-    FinalizePinMemoryTransferStatus(config);
+    if (purpose != Purpose::CodeExport) {
+        AddBackendPlacementReports(config);
+        config.compiler_placement_fingerprint =
+            FingerprintPlacementEntries(config.backend_placements);
+        FinalizePinMemoryTransferStatus(config);
+    }
 
     // DataSplit ratios should sum to ~1.0. Drift > 0.05 is almost
     // certainly a typo or stale state from the user adjusting one
@@ -8776,7 +8779,7 @@ bool GraphCompiler::ValidateGraph(
 
     // Check for optimizer
     if (!FindOptimizerNode(nodes)) {
-        error = "Graph must have an optimizer (SGD, Adam, AdamW, RMSprop, Adagrad, or NAdam)";
+        error = "Graph must have an optimizer connected to its training loss";
         return false;
     }
 
@@ -11416,17 +11419,8 @@ void GraphCompiler::ValidateOptimizerReachesLoss(
     node_by_id.reserve(nodes.size());
     for (const auto& node : nodes) node_by_id[node.id] = &node;
 
-    auto is_optimizer = [](gui::NodeType t) {
-        return t == gui::NodeType::SGD ||
-               t == gui::NodeType::Adam ||
-               t == gui::NodeType::AdamW ||
-               t == gui::NodeType::RMSprop ||
-               t == gui::NodeType::Adagrad ||
-               t == gui::NodeType::NAdam;
-    };
-
     for (const auto& node : nodes) {
-        if (!is_optimizer(node.type)) continue;
+        if (!IsSupportedOptimizerNodeType(node.type)) continue;
 
         // Optimizer nodes have a single Loss-typed input pin. Match by
         // PinType first (cleanest) with a name fallback for older graphs.

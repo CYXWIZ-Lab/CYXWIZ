@@ -1,5 +1,7 @@
 #include "waveform_batch.h"
 
+#include "algorithms/arrayfire_host_materialization.h"
+#include "algorithms/sequential_mono_reader.h"
 #include "batch_uploads.h"
 #include "path_text.h"
 
@@ -8,6 +10,7 @@
 #include <arrayfire.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -34,8 +37,10 @@ af::array FitLengthAfter(const af::array& clips, const std::vector<int32_t>& ski
     const af::array from = af::range(af::dim4(length, count), 0, s32) +
                            af::tile(af::array(1, count, skips.data()), static_cast<unsigned>(length));
     const af::array inside = from < static_cast<int>(rows);
-    const af::array index =
-        af::select(inside, from + af::range(af::dim4(length, count), 1, s32) * static_cast<int>(rows), 0.0).as(s32);
+    // Mask before adding the column offset. Even a padded lane must
+    // stay within the signed index range while the kernel evaluates it.
+    const af::array local = af::select(inside, from, 0.0).as(s32);
+    const af::array index = local + af::range(af::dim4(length, count), 1, s32) * static_cast<int>(rows);
     const af::array taken = af::moddims(af::lookup(af::flat(clips), af::flat(index)), length, count);
     return af::select(inside, taken, 0.0);
 }
@@ -51,6 +56,9 @@ WaveformBatch MakeWaveformBatch(const char* batcher, const std::vector<AudioData
         throw std::invalid_argument("waveform batch: one skip is needed for each clip");
     const auto skip_of = [&](size_t i) { return skips.empty() ? int64_t{0} : skips[i]; };
     const size_t count = clips.size();
+    constexpr auto limit = std::numeric_limits<int32_t>::max();
+    if (count > static_cast<size_t>(limit) || samples > limit / static_cast<int64_t>(count))
+        throw std::overflow_error("waveform batch: output exceeds the device index range");
     WaveformBatch batch;
     batch.sample_rate = sample_rate;
     batch.row_ids = std::move(row_ids);
@@ -62,6 +70,8 @@ WaveformBatch MakeWaveformBatch(const char* batcher, const std::vector<AudioData
         if (clips[i].samples.empty())
             throw std::invalid_argument("waveform batch: '" + clips[i].filepath + "' holds no samples");
         const auto read = static_cast<int64_t>(clips[i].samples.size());
+        if (skip_of(i) > limit - (samples - 1))
+            throw std::overflow_error("waveform batch: offset exceeds the device index range");
         const int64_t resampled = audio::ResampledLength(read, clips[i].sample_rate, sample_rate);
         if (skip_of(i) < 0 || skip_of(i) >= resampled || (skip_of(i) > 0 && clips[i].sample_rate == sample_rate))
             throw std::invalid_argument("waveform batch: '" + clips[i].filepath + "' cannot leave out " +
@@ -75,6 +85,8 @@ WaveformBatch MakeWaveformBatch(const char* batcher, const std::vector<AudioData
 
     const bool at_rate = by_rate.size() == 1 && by_rate.begin()->first == sample_rate;
     const auto row = static_cast<size_t>(at_rate ? samples : longest);
+    if (row > static_cast<size_t>(limit) / count)
+        throw std::overflow_error("waveform batch: input exceeds the device index range");
     std::vector<float> host(count * row, 0.0f);
     for (size_t i = 0; i < count; ++i)
         std::copy_n(clips[i].samples.data(), std::min(row, clips[i].samples.size()), host.data() + i * row);
@@ -132,19 +144,53 @@ std::vector<float> ReadWholeRecording(const char* reader, const std::filesystem:
     if (const std::string error = audio::ValidateResample(facts.sample_rate, sample_rate); !error.empty())
         throw std::runtime_error("Cannot read " + name + " at " + std::to_string(sample_rate) + " Hz: " + error);
     const int64_t all = audio::ResampledLength(facts.frames, facts.sample_rate, sample_rate);
+    if (facts.frames < 1 || all < 1) throw std::runtime_error("Empty recording: " + name);
     const int64_t minute = int64_t{60} * sample_rate;
-    const auto minutes = static_cast<int>((all + minute - 1) / minute);
+    const int64_t chunks = 1 + (all - 1) / minute;
     std::vector<float> sound;
+    if (chunks > std::numeric_limits<int>::max() || static_cast<uint64_t>(all) > sound.max_size())
+        throw std::overflow_error("Recording too long to read: " + name);
+    const auto minutes = static_cast<int>(chunks);
+    if (go_on && !go_on(0, minutes)) return {};
+
+    audio::SequentialMonoReader stream(file, facts);
     sound.reserve(static_cast<size_t>(all));
+    std::vector<float> input;
+    int64_t input_first = 0;
     for (int done = 0; done < minutes; ++done) {
-        if (go_on && !go_on(done, minutes)) return {};
+        if (done > 0 && go_on && !go_on(done, minutes)) return {};
         const int64_t first = done * minute, samples = std::min(minute, all - first);
-        int64_t skip = 0;
-        const AudioData part = ReadClipWindow(file, facts.sample_rate, first, samples, sample_rate, skip);
-        if (!part.valid) throw std::runtime_error("Cannot read " + name + ": " + part.error_message);
-        const WaveformBatch batch = MakeWaveformBatch(reader, {part}, {0}, sample_rate, samples, {skip});
-        const float* values = batch.waveform.ReadData<float>();
-        sound.insert(sound.end(), values, values + samples);
+        const auto offset = sound.size();
+        sound.resize(offset + static_cast<size_t>(samples));
+        if (facts.sample_rate == sample_rate) {
+            stream.Read(std::span<float>(sound).subspan(offset));
+            continue;
+        }
+
+        // Keep the filter's overlap, including the left context needed for
+        // phase alignment. Never reopen the file or seek back into a codec.
+        const auto window = audio::ResampleWindowOf(first, facts.sample_rate, sample_rate);
+        const auto wanted = std::min(facts.frames - window.input_first,
+            audio::ResampleInputLength(window.skip + samples, facts.sample_rate, sample_rate));
+        const auto discard = window.input_first - input_first;
+        if (discard < 0 || discard > static_cast<int64_t>(input.size()) ||
+            wanted < 1 || wanted > std::numeric_limits<int32_t>::max() ||
+            window.skip + samples > std::numeric_limits<int32_t>::max())
+            throw std::runtime_error("Invalid resampling window for " + name);
+        input.erase(input.begin(), input.begin() + static_cast<std::ptrdiff_t>(discard));
+        input_first = window.input_first;
+        const size_t kept = input.size();
+        if (kept > static_cast<size_t>(wanted)) throw std::runtime_error("Invalid resampling overlap for " + name);
+        input.resize(static_cast<size_t>(wanted));
+        stream.Read(std::span<float>(input).subspan(kept));
+
+        const af::array uploaded(static_cast<dim_t>(input.size()), input.data());
+        RecordBatchUpload(reader, "waveforms", BatchUploadReason::Batch, {1, input.size()}, DataType::Float32);
+        const auto resampled = audio::Resample(uploaded, facts.sample_rate, sample_rate);
+        const af::array part = resampled(af::seq(static_cast<double>(window.skip),
+                                                static_cast<double>(window.skip + samples - 1)));
+        MaterializeArrayFireToHost(part, sound.data() + offset, ArrayFireHostSyncCategory::OutputMaterialization,
+                                   "ReadWholeRecording", "mono_samples", "resampled_recording", reader);
     }
     return sound;
 }

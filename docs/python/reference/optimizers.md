@@ -24,7 +24,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 
 ## Enumerations
 
-- `OptimizerType`: `SGD`, `Adam`, `AdamW`, `RMSprop`, `AdaGrad`, `NAdam`, `Adadelta`, `LAMB`
+- `OptimizerType`: `SGD`, `Adam`, `AdamW`, `RMSprop`, `AdaGrad`, `NAdam`, `Adadelta`, `LAMB`, `Lion`, `Adamax`, `RAdam`, `Adafactor`, `Muon`, `ASGD`, `Rprop`, `LARS`
 - `WarmupType`: `None_`, `Linear`, `Cosine`
 
 ## Classes
@@ -36,7 +36,6 @@ Derives from `Optimizer`.
 | Member | What it does |
 |---|---|
 | `AdaGrad(self: AdaGrad, learning_rate: float = 0.01, epsilon: float = 1e-10) -> None` | AdaGrad optimizer |
-| `step(self: AdaGrad, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` |  |
 | `zero_grad(self: AdaGrad) -> None` |  |
 
 ### `Adadelta`
@@ -47,7 +46,6 @@ Derives from `Optimizer`.
 |---|---|
 | `Adadelta(self: Adadelta, rho: float = 0.9, epsilon: float = 1e-06) -> None` | Adadelta optimizer - no learning rate required |
 | `get_rho(self: Adadelta) -> float` | Get decay rate (rho) |
-| `step(self: Adadelta, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` |  |
 | `zero_grad(self: Adadelta) -> None` |  |
 
 ### `Adam`
@@ -57,7 +55,6 @@ Derives from `Optimizer`.
 | Member | What it does |
 |---|---|
 | `Adam(self: Adam, learning_rate: float = 0.001, beta1: float = 0.9, beta2: float = 0.999, epsilon: float = 1e-08) -> None` | Adam optimizer |
-| `step(self: Adam, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` |  |
 | `zero_grad(self: Adam) -> None` |  |
 
 ### `AdamW`
@@ -67,7 +64,15 @@ Derives from `Adam`.
 | Member | What it does |
 |---|---|
 | `AdamW(self: AdamW, learning_rate: float = 0.001, beta1: float = 0.9, beta2: float = 0.999, epsilon: float = 1e-08, weight_decay: float = 0.01) -> None` | AdamW optimizer (Adam with decoupled weight decay) |
-| `step(self: AdamW, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` |  |
+
+### `DenseOptimizer`
+
+Derives from `Optimizer`.
+
+| Member | What it does |
+|---|---|
+| `DenseOptimizer(self: DenseOptimizer, type: OptimizerType, learning_rate: float, options: Mapping[str, float] = {}) -> None` |  |
+| `options` (property) |  |
 
 ### `LAMB`
 
@@ -79,7 +84,6 @@ Derives from `Optimizer`.
 | `get_beta1(self: LAMB) -> float` |  |
 | `get_beta2(self: LAMB) -> float` |  |
 | `get_weight_decay(self: LAMB) -> float` |  |
-| `step(self: LAMB, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` |  |
 | `zero_grad(self: LAMB) -> None` |  |
 
 ### `LRWarmup`
@@ -92,8 +96,8 @@ Learning rate warmup wrapper. Use create_lr_warmup() to create instances.
 | `get_current_lr(self: LRWarmup) -> float` | Get current learning rate (after warmup adjustment) |
 | `get_warmup_progress(self: LRWarmup) -> float` | Get warmup progress (0.0 to 1.0) |
 | `is_warmup_complete(self: LRWarmup) -> bool` | Check if warmup phase is complete |
-| `step(self: LRWarmup, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` | Perform optimizer step with warmup-adjusted learning rate |
-| `zero_grad(self: LRWarmup) -> None` | Clear optimizer state |
+| `step(self: LRWarmup, parameters: dict, gradients: Mapping[str, Tensor]) -> None` | Perform optimizer step with warmup-adjusted learning rate |
+| `zero_grad(self: LRWarmup) -> None` | Keep optimizer state. Gradients are owned by the caller. |
 
 ### `NAdam`
 
@@ -102,7 +106,6 @@ Derives from `Optimizer`.
 | Member | What it does |
 |---|---|
 | `NAdam(self: NAdam, learning_rate: float = 0.002, beta1: float = 0.9, beta2: float = 0.999, epsilon: float = 1e-08) -> None` | NAdam optimizer (Nesterov-accelerated Adam) |
-| `step(self: NAdam, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` |  |
 | `zero_grad(self: NAdam) -> None` |  |
 
 ### `Optimizer`
@@ -112,8 +115,8 @@ Derives from `Optimizer`.
 | `Optimizer(/, *args, **kwargs)` |  |
 | `get_learning_rate(self: Optimizer) -> float` | Get current learning rate |
 | `set_learning_rate(self: Optimizer, lr: float) -> None` | Set learning rate |
-| `step(self: Optimizer, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` | Update parameters using gradients |
-| `zero_grad(self: Optimizer) -> None` | Clear optimizer state |
+| `step(self: Optimizer, parameters: dict, gradients: Mapping[str, Tensor]) -> None` | Update the supplied Tensor objects in place. Use one name per parameter. |
+| `zero_grad(self: Optimizer) -> None` | Keep optimizer state. Gradients are owned by the caller. |
 
 ### `RMSprop`
 
@@ -122,7 +125,6 @@ Derives from `Optimizer`.
 | Member | What it does |
 |---|---|
 | `RMSprop(self: RMSprop, learning_rate: float = 0.001, alpha: float = 0.99, epsilon: float = 1e-08, momentum: float = 0.0) -> None` | RMSprop optimizer |
-| `step(self: RMSprop, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` |  |
 | `zero_grad(self: RMSprop) -> None` |  |
 
 ### `SGD`
@@ -132,5 +134,4 @@ Derives from `Optimizer`.
 | Member | What it does |
 |---|---|
 | `SGD(self: SGD, learning_rate: float = 0.01, momentum: float = 0.0, weight_decay: float = 0.0, nesterov: bool = False) -> None` | SGD optimizer with optional momentum, Nesterov momentum and L2 weight decay (torch.optim.SGD, dampening 0) |
-| `step(self: SGD, parameters: Mapping[str, Tensor], gradients: Mapping[str, Tensor]) -> None` |  |
 | `zero_grad(self: SGD) -> None` |  |
