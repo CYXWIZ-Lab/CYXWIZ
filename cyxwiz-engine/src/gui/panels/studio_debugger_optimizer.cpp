@@ -358,28 +358,46 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show the stored floating-point values and their difference with 17 significant digits");
         const std::string headers[] = {"Quantity", prior ? "Step " + std::to_string(loaded->earlier->step) : "Earlier",
                                       "Step " + std::to_string(data.step), "Change"};
-        const bool wide = ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * (state.precision ? 64.f : 41.f);
-        if (ImGui::BeginTable("##optimizerValues", wide ? 4 : 2,
-                              ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg)) {
+        // Measure the formatted values, including signs and exponents. An
+        // equal split in a narrow dock can leave just "-0." on its own line.
+        std::string cells[3][4];
+        float label_width = 0.f, value_width = 0.f;
+        for (const auto& header : headers)
+            label_width = std::max(label_width, ImGui::CalcTextSize(header.c_str()).x);
+        const auto index = static_cast<size_t>(offset - begin);
+        for (int q = 0; q < 3; ++q) {
+            const auto* now = slice(*loaded->page, q);
+            const auto* old = slice(*loaded->earlier, q);
+            cells[q][0] = labels[q];
+            cells[q][1] = old ? Scalar(old->values[index], state.precision) : "Unavailable";
+            cells[q][2] = now ? Scalar(now->values[index], state.precision) : "Unavailable";
+            cells[q][3] = old && now ? Scalar(double(now->values[index]) - old->values[index], state.precision, true)
+                                     : "Unavailable";
+            for (const auto& cell : cells[q])
+                value_width = std::max(value_width, ImGui::CalcTextSize(cell.c_str()).x);
+        }
+        const float available = ImGui::GetContentRegionAvail().x;
+        const float padding = 2.f * ImGui::GetStyle().CellPadding.x + 2.f;
+        const bool wide = available >= 4.f * (std::max(value_width, label_width) + padding);
+        const bool stacked = available < label_width + value_width + 2.f * padding;
+        if (ImGui::BeginTable("##optimizerValues", wide ? 4 : stacked ? 1 : 2,
+                              ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg | ImGuiTableFlags_NoSavedSettings)) {
             if (wide) {
                 for (const auto& h : headers) ImGui::TableSetupColumn(h.c_str());
                 ImGui::TableHeadersRow();
+            } else if (!stacked) {
+                ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, label_width + 1.f);
+                ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
             }
             for (int q = 0; q < 3; ++q) {
-                const auto* now = slice(*loaded->page, q);
-                const auto* old = slice(*loaded->earlier, q);
-                const auto index = static_cast<size_t>(offset-begin);
-                const std::string cells[] = {labels[q], old ? Scalar(old->values[index], state.precision) : "Unavailable",
-                    now ? Scalar(now->values[index], state.precision) : "Unavailable",
-                    old && now ? Scalar(double(now->values[index])-old->values[index], state.precision, true) : "Unavailable"};
                 for (int c = 0; c < 4; ++c) {
                     ImGui::TableNextColumn();
                     if (!wide) {
-                        ImGui::TextWrapped("%s", headers[c].c_str());
-                        ImGui::TableNextColumn();
+                        ImGui::TextColored(DebuggerMuted(), "%s", headers[c].c_str());
+                        if (!stacked) ImGui::TableNextColumn();
                     }
                     if (!c && state.quantity == q) ImGui::PushStyleColor(ImGuiCol_Text, DebuggerAccentText());
-                    ImGui::TextWrapped("%s", cells[c].c_str());
+                    ImGui::TextWrapped("%s", cells[q][c].c_str());
                     if (!c && state.quantity == q) ImGui::PopStyleColor();
                 }
             }

@@ -3331,7 +3331,10 @@ static void FitBrowserTabs(ImGuiDockNode* root, float width) {
     bool nodes = false, assets = false;
     for (auto* window : left->Windows) {
         if (window->ID == ImHashStr("Nodes")) nodes = true;
-        if (window->ID == ImHashStr("Asset Browser")) assets = true;
+        else if (window->ID == ImHashStr("Asset Browser")) assets = true;
+        // A custom tab group owns its saved splitter position. ImGui can
+        // scroll its tab bar when the user prefers a narrow dock.
+        else if (window->ID != ImHashStr("Graph outline") && window->ID != ImHashStr("Pattern Browser")) return;
         needed += ImGui::TabItemCalcSize(window).x;
     }
     if (!nodes || !assets) return;

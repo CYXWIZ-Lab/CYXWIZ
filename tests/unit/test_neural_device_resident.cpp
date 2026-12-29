@@ -1769,6 +1769,49 @@ TEST_CASE("The small networks on a provider beside ArrayFire", "[.][mlp_cost]") 
     });
 }
 
+TEST_CASE("Large CUDA Dense batches preserve a kept forward and accept a short final batch",
+          "[neural_provider][device_resident][cuda][dense_batch]") {
+    SkipUnlessSwitchAllows(AF_BACKEND_CUDA);
+    BackendGuard guard;
+    guard.previous = af::getActiveBackend();
+    guard.previous_device = af::getDevice();
+    guard.active = true;
+    try {
+        af::setBackend(AF_BACKEND_CUDA);
+        af::setDevice(0);
+    } catch (const af::exception&) {
+        SKIP("ArrayFire CUDA device unavailable");
+    }
+    if (!ActiveDeviceServed()) SKIP("No device-resident CUDA provider");
+
+    // Odd leading dimensions, a wider input than either scratch matrix
+    // and a nonlinear derivative. Reuse the same chain across both paths.
+    auto model = MlpNetwork(193, 121, 7);
+    std::string why;
+    auto fused = cyxwiz::FusedMlp::For(model, why);
+    INFO(why);
+    REQUIRE(fused);
+    for (size_t rows : {1025u, 13u, 1025u}) {
+        CAPTURE(rows);
+        const auto x = HostNormal({rows, 193}, 71, 0.3f);
+        const auto dy = HostNormal({rows, 7}, 72, 0.1f);
+        const auto inference = HostValues(fused->Forward(x, false));
+        const auto training = HostValues(fused->Forward(x, true));
+        CHECK(HostValues(fused->KeptInput()) == HostValues(x));
+        const auto dx = HostValues(fused->BackwardIntoLayers(dy, true));
+        const auto grads = model.GetGradients();
+        CHECK(HostValues(fused->InputGradient(dy)) == dx);
+        CHECK(GradientsDifference(fused->Backward(dy), grads) == 0.0);
+        OnArrayFire([&]() {
+            const auto expected = HostValues(model.Forward(x));
+            CHECK(RelativeDifference(inference, expected) < 1e-5);
+            CHECK(RelativeDifference(training, expected) < 1e-5);
+            CHECK(RelativeDifference(dx, HostValues(model.Backward(dy))) < 1e-4);
+            CHECK(GradientsDifference(grads, model.GetGradients()) < 1e-4);
+        });
+    }
+}
+
 // A supervised model's Dense layers through the small-network kernels, hidden
 // from ordinary runs: cyxwiz-tests "[dense_cost]". One network (Dense + ReLU,
 // the last Dense without an activation: logits), FusedMlp::Forward / Backward
