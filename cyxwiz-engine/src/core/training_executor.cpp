@@ -26,6 +26,7 @@
 #include "algorithms/arrayfire_backend_utils.h"
 #include "algorithms/arrayfire_eval.h"
 #include "algorithms/arrayfire_host_materialization.h"
+#include "core/tensor_math_utils.h"
 #include "training_profile_fence.h"
 #include <cyxwiz/debug_hooks.h>
 #include <cyxwiz/linear_execution.h>
@@ -228,6 +229,16 @@ Tensor ApplyDeviceScalar(const Tensor& value,
         : value.GetSemanticArray() * scalar.GetSemanticArray();
     result.eval();
     return Tensor::FromSemanticArray(result, value.Shape());
+}
+
+// Sum windows and unit-weight means need no final multiply. Keep a separate
+// handle for the optimizer, which may replace gradients during clipping or
+// regularization. The window stays intact until the step succeeds. A Tensor
+// copy here would also duplicate any current host mirror.
+Tensor ScaleAccumulatedGradient(const Tensor& value, float scale) {
+    if (scale != 1.0f) return value * scale;
+    if (value.NumElements() == 0) return Tensor(value.Shape(), value.GetDataType());
+    return tensor_math_utils::FromElementwiseArray(tensor_math_utils::ElementwiseArray(value), value.Shape());
 }
 
 // Marks the run's pass for as long as it lives, and back to training when
@@ -3091,8 +3102,8 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         throw std::runtime_error(
             "TrainingExecutor: gradient accumulation cannot mix host and device mean denominators");
     }
-    // This function owns `grads`: a gradient that needs no weight (a sum
-    // reduction) moves into the accumulator, it is not copied
+    // This function owns the gradients. Move any that need no scaling.
+    const bool unit_weight = !mean_reduction || (!device_gradient_weight && gradient_weight == 1.0f);
     for (auto& [name, grad] : grads) {
         if (grad.GetDataType() != DataType::Float32) {
             throw std::runtime_error(
@@ -3100,7 +3111,7 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
                 name + "'");
         }
 
-        Tensor weighted_grad = !mean_reduction
+        Tensor weighted_grad = unit_weight
             ? std::move(grad)
             : device_gradient_weight != nullptr
                 ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
@@ -3160,9 +3171,9 @@ std::map<std::string, Tensor> TrainingExecutor::AverageGradientWindow() const {
         : Tensor();
     std::map<std::string, Tensor> averaged_grads;
     for (const auto& [name, accumulated] : gradient_accumulator_) {
-        averaged_grads[name] = device_weight
+        averaged_grads.emplace(name, device_weight
             ? ApplyDeviceScalar(accumulated, safe_weight, true)
-            : accumulated * host_scale;
+            : ScaleAccumulatedGradient(accumulated, host_scale));
     }
     return averaged_grads;
 }

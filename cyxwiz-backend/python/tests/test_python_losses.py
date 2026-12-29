@@ -26,15 +26,25 @@ from pycyxwiz import nodes  # noqa: E402
 check = Checks()
 
 
-def values(t):
-    return [t.reshape([t.num_elements()]).at(i) for i in range(t.num_elements())]
+def tensor(shape, data, dtype=cyx.DataType.Float32):
+    t = cyx.Tensor(shape, dtype)
+    for i, x in enumerate(data):
+        t.set(i, x)
+    return t
 
 
 def largest_difference(a, b):
-    va, vb = values(a), values(b)
-    if len(va) != len(vb):
-        return float("inf")
-    return max((abs(x - y) for x, y in zip(va, vb)), default=0.0)
+    if a.num_elements() != b.num_elements():
+        return math.inf
+    # Linear indexing reuses each tensor's first host read. Reshaping per
+    # element discarded that buffer and downloaded the entire tensor again.
+    worst = 0.
+    for i in range(a.num_elements()):
+        error = abs(a.at(i) - b.at(i))
+        if not math.isfinite(error):
+            return math.inf
+        worst = max(worst, error)
+    return worst
 
 
 class MeanSquaredError(cyx.Loss):
@@ -73,9 +83,9 @@ class Huber(cyx.Loss):
 
     def forward(self, predictions, targets):
         d = (predictions - targets).abs()
-        small = cyx.Tensor.ones(d.shape()) * (d <= self.delta)
-        values = small * (d * d * 0.5) + (1.0 - small) * (d * self.delta - 0.5 * self.delta * self.delta)
-        return values.mean()
+        # q=d gives d^2/2, q=delta gives delta*(d-delta/2).
+        q = d.clip(0., self.delta)
+        return (q * (d - q * 0.5)).mean()
 
     def backward(self, predictions, targets):
         d = predictions - targets
@@ -107,14 +117,17 @@ check(isinstance(cyx._loss_address(mse), int) and cyx._loss_address(mse) != 0, "
 check(mse.get_name() == "MeanSquaredError", "its name is the class name: " + mse.get_name())
 
 print("2. the same numbers as the built-in losses")
-p = cyx.Tensor.random([4, 3]) * 4.0 - 2.0
-t = cyx.Tensor.random([4, 3]) * 2.0 - 1.0
+check(math.isinf(largest_difference(tensor([2], [0., math.nan]), tensor([2], [0., 1.]))),
+      "a non-finite difference after a matching element must fail")
+# Fixed mixed-sign inputs include tied logits and correct and incorrect top classes.
+p = tensor([4, 3], [1.5, 0., -1., 0.5, 0.5, -1.75, -1., 1.25, 1., -0.25, -0.5, 1.75])
+t = tensor([4, 3], [0., .25, -.5, .75, -.25, .5, -.75, .625, -.125, .25, -.5, 1.])
 builtin = cyx.MSELoss()
 forward = largest_difference(mse.forward(p, t), builtin.forward(p, t))
 backward = largest_difference(mse.backward(p, t), builtin.backward(p, t))
 check(forward < 1e-5 and backward < 1e-5, "MSE = MSELoss (forward %.1e, gradient %.1e)" % (forward, backward))
 
-labels = cyx.Tensor.zeros([4, 3])
+labels = cyx.Tensor([4, 3])
 for row, c in enumerate([0, 2, 1, 2]):
     labels.set(row, c, 1.0)
 ce = SoftmaxCrossEntropy()
@@ -139,6 +152,28 @@ try:
     check(False, "unknown target kinds are refused")
 except ValueError as e:
     check("one_hot" in str(e), "unknown target kinds are refused: %s" % e)
+
+
+def unexpected_factory(*args):
+    raise AssertionError("invalid options reached the factory")
+
+
+for checker in (cyx.gradcheck_loss, cyx.gradcheck):
+    for options, message in (({"input_shapes": [[]]}, "shape"),
+                             ({"input_shapes": [[1, 2], [2, 0]]}, "positive dimensions"),
+                             ({"input_shapes": [[sys.maxsize, 3]]}, "overflow"),
+                             ({"input_shapes": [[sys.maxsize]]}, "buffer size"),
+                             ({"step": 1e-90}, "step"),
+                             ({"step": math.nan}, "step"),
+                             ({"tolerance": math.inf}, "tolerance"),
+                             ({"input_range": -1.}, "input_range")):
+        result = checker(unexpected_factory, **options)
+        check(not result.passed and message in result.error,
+              "%s validates %s before creating the node" % (checker.__name__, options))
+
+result = cyx.gradcheck_loss(MeanSquaredError, targets="values", input_shapes=[[1, 2]], step=1e-25)
+check(not result.passed and "distinct finite Float32" in result.error,
+      "a perturbation which rounds back to the original value cannot verify a gradient")
 
 print("4. @nodes.loss")
 check(nodes.is_loss(Huber) and nodes.is_node(Huber) and not nodes.is_loss(MeanSquaredError), "is_loss")
@@ -201,13 +236,6 @@ check(cyx.Reduction.None_ == getattr(cyx.Reduction, "None") and cyx.None_ == cyx
       "unreduced loss alias preserves the original reduction and warmup names")
 
 
-def tensor(shape, data, dtype=cyx.DataType.Float32):
-    t = cyx.Tensor(shape, dtype)
-    for i, x in enumerate(data):
-        t.set(i, x)
-    return t
-
-
 def matches(actual, shape, expected):
     return (actual.shape() == shape and actual.num_elements() == len(expected)
             and all(math.isclose(actual.at(i), x, rel_tol=1e-5, abs_tol=1e-6)
@@ -267,10 +295,11 @@ for name, loss, alpha, gamma, divisor in (
     check(matches(loss.forward(logits, ids), [len(expected)], expected)
           and matches(loss.backward(logits, ids), logits.shape(), gradient), "focal loss and gradient " + name)
 
+bad_targets = ((cyx.Tensor([2]), "Int32 or Int64"),
+               (tensor([2], [0, 1 << 32], cyx.DataType.Int64), "4294967296"))
 for loss in (cyx.NLLLoss(), cyx.FocalLoss()):
     for operation in (loss.forward, loss.backward):
-        for bad_ids, detail in ((cyx.Tensor.zeros([2]), "Int32 or Int64"),
-                                (tensor([2], [0, 1 << 32], cyx.DataType.Int64), "4294967296")):
+        for bad_ids, detail in bad_targets:
             try:
                 operation(logits, bad_ids)
                 check(False, "invalid class IDs accepted by " + loss.get_name())
