@@ -1319,6 +1319,11 @@ target_link_libraries(cyxwiz-engine-objects PUBLIC
     cyxwiz-implot3d cyxwiz-runtime-bootstrap cyxwiz-image-cv cyxwiz-rl-run)
 
 add_executable(cyxwiz-engine src/main.cpp)
+# A targeted build should provide the same CUDA training kernels as an
+# all-targets build. Keep the module optional and loaded only at runtime.
+if(TARGET cyxwiz-nvidia-provider)
+    add_dependencies(cyxwiz-engine cyxwiz-nvidia-provider)
+endif()
 target_link_libraries(cyxwiz-engine PRIVATE cyxwiz-engine-objects)
 if(WIN32)
     add_dependencies(cyxwiz-engine cyxwiz-runtime-bootstrapper cyxwiz-cli)
@@ -10340,6 +10345,9 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     set_target_properties(_cyxwiz_envs PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     # Every Engine build brings it, so its plugin API is the Engine's and the packages carry it
     add_dependencies(cyxwiz-engine _cyxwiz_envs)
+    if(TARGET cyxwiz-nvidia-provider)
+        add_dependencies(_cyxwiz_envs cyxwiz-nvidia-provider)
+    endif()
     if(WIN32)
         target_compile_definitions(_cyxwiz_envs PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
     endif()

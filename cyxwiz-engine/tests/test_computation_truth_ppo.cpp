@@ -148,6 +148,13 @@ void CheckGae(const json& fixture) {
     Check(advantages.Shape() == std::vector<size_t>({6, 3}), "GAE advantages are [T, N]");
     Close(Values(advantages), g.at("advantages"), 1e-5, "GAE advantages");
     Close(Values(returns), g.at("returns"), 1e-5, "GAE returns");
+
+    // A one-step rollout has no interior values. Only the continuing copy bootstraps.
+    const float reward[] = {2, 3}, value[] = {1, 2}, done[] = {1, 0}, last[] = {32, 8};
+    cyxwiz::rl::ComputeGae(Tensor({1, 2}, reward), Tensor({1, 2}, value), Tensor({1, 2}, done),
+                           Tensor({2}, last), 0.5f, 0.8f, advantages, returns);
+    Check(Values(advantages) == std::vector<float>({1, 5}), "one-step GAE masks terminal values");
+    Check(Values(returns) == std::vector<float>({2, 7}), "one-step GAE returns");
 }
 
 void CheckSampling() {

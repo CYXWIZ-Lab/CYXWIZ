@@ -6422,6 +6422,10 @@ void NodeMetadataRegistry::InitializeRLNodes() {
                 {{"policy_delay", "int", "2",
                   "Q network updates for each policy update; the targets move with the policy (policy_delay)", {},
                   "1-1000000", "Policy every", "Updates"},
+                 {"actor_warmup_updates", "int", "0",
+                  "Increase the actor learning rate linearly over this many policy updates while the critics learn. "
+                  "Use 0 for a constant rate. Count actor updates after exploration, not environment steps.", {},
+                  "0-1000000000", "Actor warm-up", "Updates"},
                  action_noise,
                  {"action_noise_std", "float", "0.1",
                   "The noise's standard deviation, on the actions scaled to [-1, 1] (NormalActionNoise sigma)", {}, "",

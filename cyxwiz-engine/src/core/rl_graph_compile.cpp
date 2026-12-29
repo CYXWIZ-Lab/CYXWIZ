@@ -616,6 +616,13 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
     if (learner && td3) {
         auto& c = rl->td3;
         read_loop_settings(c, {"256", "0.001", "0.005", "1"});
+        if (number("actor_warmup_updates", "0", v)) {
+            if (v < 0 || v > 1e9 || std::floor(v) != v)
+                error("Actor warm-up must be a whole number between 0 and 1000000000 updates", learner,
+                      errors::Compiler::InvalidParameter);
+            else
+                c.actor_warmup_updates = static_cast<int>(v);
+        }
         if (number("policy_delay", "2", v)) c.policy_delay = static_cast<int>(count(v, 1e9));
         if (number("action_noise_std", "0.1", v)) c.action_noise_std = static_cast<float>(v);
         if (number("target_policy_noise", "0.2", v)) c.target_policy_noise = static_cast<float>(v);

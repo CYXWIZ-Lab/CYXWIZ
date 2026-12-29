@@ -17,6 +17,20 @@ namespace cyxwiz::rl {
 // Columns: observation | action | reward | next observation | done
 struct ReplayBuffer::Table {
     af::array rows;  // [capacity, width] f32
+    // Collect consecutive host transitions between gradient steps. Keep at most
+    // 64 KiB pending and always upload before sampling or checkpoint access.
+    std::vector<float> pending;
+    size_t first = 0;
+
+    void Flush() {
+        if (pending.empty()) return;
+        const size_t width = static_cast<size_t>(rows.dims(1));
+        const size_t count = pending.size() / width;
+        const af::array block(static_cast<dim_t>(width), static_cast<dim_t>(count), pending.data());
+        rows(af::seq(static_cast<double>(first), static_cast<double>(first + count - 1)), af::span) = block.T();
+        rows.eval();
+        pending.clear();
+    }
 };
 
 namespace {
@@ -80,29 +94,29 @@ void ReplayBuffer::Add(const float* observations, const float* actions, const fl
     // Only the last `capacity` of a batch larger than the buffer survive
     const size_t skip = rows > static_cast<size_t>(capacity_) ? rows - static_cast<size_t>(capacity_) : 0;
     const size_t count = rows - skip;
-    // Column-major for ArrayFire: column c of row r at c * count + r
-    std::vector<float> block(count * width);
-    for (size_t k = 0; k < count; ++k) {
-        const size_t r = skip + k;
-        size_t c = 0;
-        const auto put = [&](float v) { block[c++ * count + k] = v; };
-        for (size_t i = 0; i < obs; ++i) put(observations[r * obs + i]);
-        for (size_t i = 0; i < act; ++i) put(actions[r * act + i]);
-        put(rewards[r]);
-        for (size_t i = 0; i < obs; ++i) put(next_observations[r * obs + i]);
-        put(terminated[r] ? 1.0f : 0.0f);
+    // Count even the discarded prefix so the physical row for transition t
+    // remains t % capacity across checkpoints and oversized vector steps.
+    const size_t capacity = static_cast<size_t>(capacity_);
+    const size_t limit = std::max<size_t>(1, (64 * 1024 / sizeof(float)) / width);
+    if (skip) {
+        table_->pending.clear();  // the incoming rows replace the entire ring
+        added_ += static_cast<int64_t>(skip);
     }
-    const af::array device(static_cast<dim_t>(count), static_cast<dim_t>(width), block.data());
-    // Up to the end of the table, then from its start
-    const size_t next = static_cast<size_t>(added_ % capacity_);
-    const size_t first = std::min(count, static_cast<size_t>(capacity_) - next);
-    table_->rows(af::seq(static_cast<double>(next), static_cast<double>(next + first) - 1.0), af::span) =
-        device(af::seq(0.0, static_cast<double>(first) - 1.0), af::span);
-    if (first < count)
-        table_->rows(af::seq(0.0, static_cast<double>(count - first) - 1.0), af::span) =
-            device(af::seq(static_cast<double>(first), static_cast<double>(count) - 1.0), af::span);
-    table_->rows.eval();
-    added_ += static_cast<int64_t>(count);
+    for (size_t r = skip; r < rows; ++r) {
+        auto& pending = table_->pending;
+        const size_t row = static_cast<size_t>(added_ % capacity_);
+        if (pending.empty()) table_->first = row;
+        const auto insert = [&](const float* src, size_t n) {
+            pending.insert(pending.end(), src + r * n, src + (r + 1) * n);
+        };
+        insert(observations, obs);
+        insert(actions, act);
+        pending.push_back(rewards[r]);
+        insert(next_observations, obs);
+        pending.push_back(terminated[r] ? 1.0f : 0.0f);
+        ++added_;
+        if (row + 1 == capacity || pending.size() >= limit * width) table_->Flush();
+    }
     size_ = std::min<int64_t>(capacity_, size_ + static_cast<int64_t>(count));
 }
 
@@ -112,6 +126,7 @@ std::vector<float> ReplayBuffer::Read(int64_t from, int64_t count) const {
     if (from < added_ - size_ || count < 0 || from + count > added_)
         throw std::out_of_range("The replay buffer no longer holds those steps.");
     const size_t width = Width();
+    table_->Flush();
     std::vector<float> out(static_cast<size_t>(count) * width);
     for (int64_t done = 0; done < count;) {
         const int64_t row = (from + done) % capacity_;
@@ -130,6 +145,7 @@ std::vector<float> ReplayBuffer::Read(int64_t from, int64_t count) const {
 void ReplayBuffer::Write(int64_t from, const float* rows, int64_t count) {
     if (from < 0 || count < 0 || size_ + count > capacity_ || (size_ > 0 && from != added_))
         throw std::invalid_argument("The saved steps do not fit the replay buffer.");
+    table_->Flush();
     const size_t width = Width();
     for (int64_t done = 0; done < count;) {
         const int64_t row = (from + done) % capacity_;
@@ -147,6 +163,7 @@ void ReplayBuffer::Write(int64_t from, const float* rows, int64_t count) {
 ReplayBuffer::Batch ReplayBuffer::Sample(size_t batch, uint64_t seed) const {
     if (size_ < 1) throw std::logic_error("The replay buffer is empty.");
     if (batch < 1) throw std::invalid_argument("A replay batch needs at least one row.");
+    table_->Flush();
     // Uniform rows in [0, size): 32-bit Philox draws (the same on every
     // device) modulo the size; the bias is below size / 2^32
     af::randomEngine engine = cyxwiz::DeviceRandomEngine(seed);

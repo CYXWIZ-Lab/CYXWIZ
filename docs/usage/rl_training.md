@@ -147,6 +147,7 @@ The networks start as SB3's TD3 does (PyTorch's default initialisation).
 | | Discount (`gamma`), Target update (`tau`, Polyak) | 0.99, 0.005 |
 | | Train every (`train_freq`), Gradient steps (`gradient_steps`) | 1, 1 |
 | | Policy every (`policy_delay`): Q network updates for each policy update; the targets move with the policy | 2 |
+| | Actor warm-up (`actor_warmup_updates`) in policy updates | 0 (constant learning rate) |
 | Exploration (noise) | Action noise: Gaussian (`NormalActionNoise`) or None; Noise std on the actions scaled to [-1, 1] | Gaussian, 0.1 |
 | Target smoothing | Noise (`target_policy_noise`), Clipped at (`target_noise_clip`): noise on the target policy's actions for the Q targets | 0.2, 0.5 |
 | Normalise | Observations (VecNormalize's `norm_obs`) | off |
@@ -160,6 +161,14 @@ Every step TD3 draws Batch size steps from the buffer and updates both Q
 networks toward the smaller target Q of the target policy's smoothed
 actions; every Policy every steps it updates the policy from the first Q
 network and moves all three targets by Target update (SB3's order).
+
+If TD3 repeatedly chooses one extreme early in training, try **Updates >
+Actor warm-up** on a fresh run. A value of `128` starts the actor at 1/128
+of the configured learning rate and increases it linearly to the full rate
+on its 128th update. Both critics keep the full rate. With **Policy every**
+set to `2`, that takes 256 critic updates after random exploration. Compare
+returns across several seeds. Keep the same setting when resuming a checkpoint.
+Set it to `0` for the original schedule.
 
 ## DQN
 
@@ -517,6 +526,14 @@ checkpoint** in the **Train** menu.
   place of the entropy weight. A DQN run shows **Loss** (Huber, and how many
   updates it averages), **Exploration** (the share of random choices now and
   how it falls), **Mean Q** of the chosen actions and the replay buffer.
+- On TD3 and SAC, **Actor loss** shows how often actions in the latest policy
+  batch came within 0.01 of either normalized limit. **Check action bias**
+  means at least 95% of 16 or more rows favored the same limit on one control.
+  Check replay and return before changing settings. Some tasks reward extreme
+  actions. **Critic loss** shows the mean absolute difference between the
+  critics on stored actions. Hover over each loss for details. The CSV includes
+  these readings when available. Python training reports expose them under
+  `policy_health` when the actor updated.
 - An environment's own figures (a curriculum's Difficulty) on a row of their own.
 
 **Where the return comes from.** For an environment that names the parts of

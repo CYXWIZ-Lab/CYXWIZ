@@ -136,6 +136,17 @@ void CheckReplayBuffer() {
     std::set<int> last;
     for (const float v : Host(buffer.Sample(64, 3).rewards)) last.insert(static_cast<int>(std::lround(v)));
     Check(last == std::set<int>({15, 16, 17, 18}), "a batch larger than the buffer keeps its last rows");
+    Check(buffer.Added() == 15, "an oversized vector step still advances the full transition counter");
+    add(19, 1);
+    add(20, 1);
+    const auto saved = buffer.Read(13, 4);
+    const size_t width = buffer.Width();
+    for (size_t i = 0; i < 4; ++i)
+        Check(saved[i * width] == float(17 + i), "checkpoint reads pending transitions in chronological order");
+    rl::ReplayBuffer restored(4, obs, act, "SAC");
+    restored.Write(13, saved.data(), 4);
+    Check(Host(restored.Sample(64, 7).observations) == Host(buffer.Sample(64, 7).observations),
+          "restoring a wrapped buffer preserves fixed-seed sampling");
     bool threw = false;
     try {
         rl::ReplayBuffer empty(8, obs, act, "SAC");
@@ -340,6 +351,10 @@ void CheckReach() {
     if (run.reports.empty()) return;
     const auto& first = run.reports.front();
     const auto& last = run.reports.back();
+    Check(!first.policy_health || first.updates > 0, "no actor diagnostics during warm-up");
+    Check(last.policy_health && last.policy_health->rows == static_cast<size_t>(ReachConfig().batch_size) &&
+              last.policy_health->dimensions == 1 && std::isfinite(last.policy_health->critic_gap) &&
+              last.policy_health->critic_gap >= 0.0f, "latest policy batch contributes a critic comparison");
     std::printf("Reach: return %.6f at %lld steps -> %.6f at %lld (%lld updates, alpha %.8f, critic %.8f, %.0f steps/s)\n",
                 first.mean_episode_return, static_cast<long long>(first.timesteps), last.mean_episode_return,
                 static_cast<long long>(last.timesteps), static_cast<long long>(last.updates), last.ent_coef,

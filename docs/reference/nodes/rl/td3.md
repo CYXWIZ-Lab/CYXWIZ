@@ -56,6 +56,7 @@ Stable-Baselines3's TD3 for continuous actions: keeps the last steps in a replay
 | Updates | Train every | `train_freq` | Integer | `1` | `1-1000000` | The run | Environment steps between updates (train_freq) |
 | Updates | Gradient steps | `gradient_steps` | Integer | `1` | `1-1000000` | The run | Gradient steps each time it trains (gradient_steps) |
 | Updates | Policy every | `policy_delay` | Integer | `2` | `1-1000000` | The run | Q network updates for each policy update; the targets move with the policy (policy_delay) |
+| Updates | Actor warm-up | `actor_warmup_updates` | Integer | `0` | `0-1000000000` | The run | Increase the actor learning rate linearly over this many policy updates while the critics learn. Use 0 for a constant rate. Count actor updates after exploration, not environment steps. |
 | Exploration (noise) | Action noise | `action_noise` | Choice | `normal` | `normal` (Gaussian), `none` (None) | The run | Gaussian: noise of Noise std added to the policy's actions after the random steps (NormalActionNoise, as RL Zoo trains TD3); None: the policy's own actions (Stable-Baselines3's default) |
 | Exploration (noise) | Noise std | `action_noise_std` | Number | `0.1` |   | The run | The noise's standard deviation, on the actions scaled to [-1, 1] (NormalActionNoise sigma) |
 | Target smoothing | Noise | `target_policy_noise` | Number | `0.2` |   | The run | Noise on the target policy's actions when the Q targets are computed (target_policy_noise) |

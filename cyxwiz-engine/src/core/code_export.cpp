@@ -1313,10 +1313,12 @@ std::string OffPolicyModelStart(const char* learner, const Config& c) {
 // Their last keyword arguments (the seed, the CPU, verbose), then learning
 // and the saves; prefix names the saved files ("sac")
 template <class Config>
-std::string OffPolicyModelEnd(const char* prefix, const cyxwiz::RLTrainingConfiguration& rl, const Config& c) {
+std::string OffPolicyModelEnd(const char* prefix, const cyxwiz::RLTrainingConfiguration& rl, const Config& c,
+                              const std::string& before_learning = {}) {
     std::string code = "    seed=" + std::to_string(c.seed) + ",\n";
     code += "    device=\"cpu\",\n    verbose=1,\n)\n\n";
-    return code + RLLearnCode(prefix, rl.environment.id, c.total_timesteps, c.target_return, c.normalize_observations);
+    return code + before_learning +
+           RLLearnCode(prefix, rl.environment.id, c.total_timesteps, c.target_return, c.normalize_observations);
 }
 
 // SAC's and TD3's policy_kwargs: the policy and Q widths with one activation
@@ -1367,7 +1369,19 @@ std::string Td3Code(const cyxwiz::RLTrainingConfiguration& rl, const std::string
     code += "    target_noise_clip=" + PyNumber(c.target_noise_clip) + ",\n";
     code += std::string("    action_noise=") + (c.action_noise ? "action_noise" : "None") + ",\n";
     code += policy_kwargs;
-    return code + OffPolicyModelEnd("td3", rl, c);
+    std::string warmup;
+    if (c.actor_warmup_updates > 0) {
+        // SB3 resets both rates per train() call. Count actual actor optimizer
+        // steps so gradient_steps and policy_delay cannot change the ramp.
+        warmup = "actor_warmup_updates = " + std::to_string(c.actor_warmup_updates) + "\n"
+                 "def warm_up_actor(optimizer, args, kwargs):\n"
+                 "    for group in optimizer.param_groups:\n"
+                 "        step = group.get('actor_updates', 0) + 1\n"
+                 "        group['actor_updates'] = step\n"
+                 "        group['lr'] = model.learning_rate * min(1.0, step / actor_warmup_updates)\n\n"
+                 "model.actor.optimizer.register_step_pre_hook(warm_up_actor)\n\n";
+    }
+    return code + OffPolicyModelEnd("td3", rl, c, warmup);
 }
 
 // Stable-Baselines3's DQN on the graph's environment, Q layers and settings
