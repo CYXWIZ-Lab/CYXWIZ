@@ -334,17 +334,30 @@ void CheckNonFiniteAsTorch(bool provider) {
     // parameters; an infinite norm leaves the finite parameters as they were
     // (first step, a zero gradient moves nothing)
     const float p_init[2] = {0.5f, -0.25f};
-    for (const bool nan_case : {true, false}) {
+    for (const bool nan_case : {true, false}) for (const bool return_norm : {false, true}) {
         Params p{{"a", cyxwiz::Tensor({2}, p_init, cyxwiz::DataType::Float32)},
                  {"b", cyxwiz::Tensor({1}, p_init, cyxwiz::DataType::Float32)}};
         const Params g = nan_case ? grads(1.0f, nan, 2.0f) : grads(3.0f, inf, 4.0f);
         cyxwiz::AdamOptimizer o(1e-3);
         std::string why;
-        Check(cyxwiz::AdamOptimizer::StepTogether({{&o, &p, &g}}, 1.0f, why), "StepTogether runs: " + why);
+        cyxwiz::Tensor norm;
+        if (!cyxwiz::AdamOptimizer::StepTogether({{&o, &p, &g}}, 1.0f, why, return_norm ? &norm : nullptr)) {
+            Check(false, "StepTogether runs: " + why);
+            continue;
+        }
         const auto a = Host(p.at("a")), b = Host(p.at("b"));
-        if (nan_case)
+        if (return_norm) {
+            const float total = Host(norm).at(0);
+            Check(nan_case ? std::isnan(total) : total == inf, "fused Adam reported the nonfinite norm");
+            std::printf("fused clip norm %g, weights [%g, %g], [%g]\n", total, a[0], a[1], b[0]);
+        }
+        if (nan_case) {
             Check(std::isnan(a[0]) && std::isnan(a[1]) && std::isnan(b[0]), "fused Adam: a NaN norm makes the parameters NaN");
-        else
+            cyxwiz::OptimizerState state;
+            Check(o.ExportState(state, why) && std::isnan(Host(state.tensors.at("first_moment/b")).at(0)) &&
+                      std::isnan(Host(state.tensors.at("second_moment/b")).at(0)),
+                  "fused Adam: a NaN norm reaches both moments of a separate tensor");
+        } else
             Check(a[0] == p_init[0] && b[0] == p_init[0] && std::isnan(a[1]),
                   "fused Adam: an infinite norm leaves the finite parameters as they were");
     }

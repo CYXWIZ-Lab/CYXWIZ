@@ -1117,9 +1117,10 @@ __kernel void cyx_adam_apply(ADAM_T(0), ADAM_T(1), ADAM_T(2), ADAM_T(3), ADAM_T(
         for (int i = get_local_id(0); i < partials; i += get_local_size(0)) s += partial[i];
         const float sum = adam_group_sum(s, sh);
         if (norm_out && get_group_id(0) == 0 && get_group_id(1) == 0 && get_local_id(0) == 0) norm_out[0] = sqrt(sum);
-        // As torch's clip_grad_norm_: coef clamped at 1, a NaN kept (fmin would turn NaN into 1)
+        // The Intel OpenCL compiler can lower the comparison to a min
+        // that selects 1 for NaN. A NaN norm must reach every gradient.
         const float coef = max_norm / (sqrt(sum) + 1e-6f);
-        scale = coef >= 1.0f ? 1.0f : coef;
+        scale = isnan(sum) ? sum : fmin(1.0f, coef);
     }
     __global const float *p = 0, *g = 0, *m = 0, *v = 0;
     __global float *po = 0, *mo = 0, *vo = 0;
