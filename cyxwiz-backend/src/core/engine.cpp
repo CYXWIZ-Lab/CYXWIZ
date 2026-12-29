@@ -1,6 +1,6 @@
 #include "cyxwiz/cyxwiz.h"
 #include "cyxwiz/engine.h"
-#include "cuda_kernel_cache.h"
+#include "arrayfire_kernel_cache.h"
 #include <spdlog/spdlog.h>
 #include <atomic>
 #include <chrono>
@@ -117,6 +117,7 @@ bool TryActivateOpenCLBackend(int available) {
         }
 
         af::setDevice(best_device);
+        detail::ConfigureKernelCache(AF_BACKEND_OPENCL);
         LogActiveDevice("OpenCL", DeviceType::OPENCL, best_device);
         return true;
     } catch (af::exception& error) {
@@ -138,7 +139,7 @@ bool TryActivateCUDABackend(int available) {
         }
 
         af::setDevice(0);
-        detail::ConfigureCudaKernelCache();
+        detail::ConfigureKernelCache(AF_BACKEND_CUDA);
         LogActiveDevice("CUDA", DeviceType::CUDA, 0);
         return true;
     } catch (af::exception& error) {

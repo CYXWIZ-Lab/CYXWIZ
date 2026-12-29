@@ -90,6 +90,30 @@ GPUs configures `-DCYXWIZ_ORACLE_DEVICES="cpu;cuda;opencl"`. GPU entries run
 one at a time per device. `test_transformer_dropout` gets its device and an
 output file (`<build>/oracle/transformer_dropout_<device>.json`) as arguments.
 
+## First-batch profiling
+
+Run `test_oracle_train --profile-first-batch` to isolate the MLP with batch
+normalization. It checks five updates against the same PyTorch weights and
+losses, then runs the higher-rate negative control. Both runs must bind the
+requested device with strict execution. The regular test still runs the full
+model suite. The device switch runs before main, so the reactivation time
+excludes initial backend discovery.
+
+Set `CYXWIZ_PROFILE_STAGE_SYNC=1` to wait for device work at stage boundaries
+and `AF_TRACE=jit` to see kernel compilation and disk loads. Layer and health
+timings nest inside the training stages. Avoid summing nested and parent
+times. Use a fresh process to measure disk reuse.
+
+For a Windows GPU build, run the following from the repository root. Set
+`--device` to the desired index and use `--backend cuda` for the CUDA check.
+Add dependency folders with `--dll-dir` as needed. The check changes the
+temporary directory between launches, verifies the cache location and
+reuse, then tests an explicit override and a blocked profile path.
+
+```
+python cyxwiz-engine/tests/computation_truth/reference/verify_windows_kernel_cache.py --runtime build/bin/Release --backend opencl --device 0
+```
+
 ## Optimizer trajectories and schedule exports
 
 `test_computation_truth_optimizer_trajectory` checks the 16 optimizer types
