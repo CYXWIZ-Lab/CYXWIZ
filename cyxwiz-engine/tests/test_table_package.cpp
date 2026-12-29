@@ -342,8 +342,9 @@ void CheckSameRows() {
               Holds(steps.at(0).at("sql").get<std::string>(), "temp_2"),
           "same_rows: the query names its table by the graph's node");
     Check(plan.at("fit") == json::object({{"on", "train rows"}, {"rows", learned}}) &&
-              plan.at("output") == json::object({{"step", "n3"}, {"prediction", "risk"}}),
-          "same_rows: the fit and the answer's column");
+              plan.at("output") ==
+                  json::object({{"step", "n3"}, {"prediction", "risk"}, {"answer", json::array({"time", "event"})}}),
+          "same_rows: the fit, the prediction's column and the answer columns the last table still has");
 
     // Into a folder that is there and empty.
     TablePackageRequest again;
@@ -467,7 +468,9 @@ void CheckSeveralInputs() {
               {{"Visits=visits.parquet", "Rows=rows.parquet"},
                "predictions.parquet",
                "",
-               {"60 rows of 'Rows', 100 rows of 'Visits' read", "'Keep' left out"}},
+               {"60 rows of 'Rows', 100 rows of 'Visits' read", "'Keep' left out",
+                "Worked out over several rows at a time, the new rows alone: 'Sums'. Score all rows that belong together in "
+                "one file."}},
               Without(table, kMarks));
 
     SamePackage("several_inputs", "refused_input_name");
@@ -497,6 +500,53 @@ void CheckSeveralInputs() {
     WriteTable(CaseFolder("join") / "groups.parquet", GroupsTable());
     WriteCase("join", {{"Rows=rows.parquet", "Groups=groups.parquet"}, "predictions.parquet", "", {"60 rows of 'Rows'"}},
               Without(joined_table, kMarks));
+}
+
+// The rows' marks are handed on when they are grouped by and named again, left
+// out and put back, and when a text or a comment holds their name.
+void CheckMarksHandedOn() {
+    const Step rows = Input("Rows", "rows.parquet");
+    const fs::path graph = WriteGraph(
+        "marks_handed_on",
+        {rows,
+         Sql("One of each", "SELECT id, ANY_VALUE(x) AS x, ANY_VALUE(y) AS y, ANY_VALUE(\"time\") AS \"time\", "
+                            "ANY_VALUE(event) AS event, ANY_VALUE(__partition__) AS __partition__ "
+                            "FROM input GROUP BY id, __partition__ ORDER BY id"),
+         Sql("Hand on", "SELECT * EXCLUDE (__partition__), 'WHERE __partition__ = 0' AS note, t.\"__partition__\" "
+                        "/* WHERE __partition__ = 0 */ FROM input t ORDER BY id"),
+         Cox("risk"), Split()});
+    const Table table = EngineTable(graph);
+    ExportCase("marks_handed_on", graph);
+    const auto plan = PlanOf("marks_handed_on");
+    Check(plan.at("steps").at(0).value("several_rows", false) && !plan.at("steps").at(1).contains("several_rows") &&
+              !plan.at("steps").at(2).contains("several_rows"),
+          "marks_handed_on: the plan names the step that works over several rows, and no other");
+    Check(Holds(FilesOf(g_cases / "marks_handed_on" / "package").at("README.md"),
+                "Steps that work over several rows at a time (a sum, a group, a window): 'One of each'."),
+          "marks_handed_on: the README says so too");
+    WriteTable(CaseFolder("marks_handed_on") / "rows.parquet", RowsTable(60));
+    WriteCase("marks_handed_on",
+              {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read", "the new rows alone: 'One of each'. Score all rows"}},
+              Without(table, kMarks));
+}
+
+// A sum without a group and a window are told too; a function of one row, and
+// a column with a sum's name, are not.
+void CheckSeveralRows() {
+    const fs::path graph = WriteGraph(
+        "several_rows",
+        {Input("Rows", "rows.parquet"), Sql("A mean", "SELECT *, (SELECT AVG(x) FROM input) AS mean_x FROM input ORDER BY id"),
+         Sql("The row before", "SELECT *, LAG(x) OVER (ORDER BY id) AS x_before FROM input ORDER BY id"),
+         Sql("Row by row", "SELECT *, ROUND(x, 1) AS \"sum\", 'MAX(x)' AS note FROM input ORDER BY id"), Cox("risk"), Split()});
+    const Table table = EngineTable(graph);
+    ExportCase("several_rows", graph);
+    WriteTable(CaseFolder("several_rows") / "rows.parquet", RowsTable(60));
+    WriteCase("several_rows",
+              {{"Rows=rows.parquet"},
+               "predictions.parquet",
+               "",
+               {"60 rows read", "the new rows alone: 'A mean', 'The row before'. Score all rows that belong together in one file."}},
+              Without(table, kMarks));
 }
 
 // ---- How new rows are read ----
@@ -601,7 +651,24 @@ void CheckWiderNumbers() {
                        arrow::field("count", arrow::float64()), arrow::field("flat", arrow::int64()),
                        arrow::field("risk", arrow::float64())}),
         columns);
-    WriteCase("wider_numbers", {{"Rows=new_rows.csv"}, "predictions.parquet", "", {"4 rows read"}}, expected);
+    WriteCase("wider_numbers",
+              {{"Rows=new_rows.csv"},
+               "predictions.parquet",
+               "",
+               {"4 rows read", "'count' of 'Rows' holds numbers that are not whole, or too large to keep exactly. It is read as decimals"}},
+              expected);
+}
+
+// Whole numbers another program wrote as decimals, NaN where there is none: a
+// step that makes text of them must see 1, not 1.0.
+void CheckWholeNumbersAsDecimals() {
+    const fs::path graph = WriteGraph(
+        "whole_as_decimals", {Input("Rows", "rows.parquet"), Sql("Code", "SELECT *, 'c' || whole AS code FROM input ORDER BY id"),
+                              Cox("risk"), Split()});
+    const Table table = EngineTable(graph);
+    ExportCase("whole_as_decimals", graph);
+    WriteTable(CaseFolder("whole_as_decimals") / "rows.parquet", WithCells(WithCells(RowsTable(60), "whole", {}), "event", {}));
+    WriteCase("whole_as_decimals", {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read"}}, Without(table, kMarks));
 }
 
 // ---- Rows a step leaves out, and answers under another name ----
@@ -654,6 +721,59 @@ void CheckAnswerColumns() {
     const std::vector<std::optional<double>> none(60, std::nullopt);
     WriteCase("answer_columns", {{"Rows=new_rows.parquet"}, "predictions.parquet", "", {"60 rows read"}},
               Without(WithColumn(table, "time", Column<arrow::DoubleBuilder>(none)), {"event", cyxwiz::kSplitPartitionColumn}));
+}
+
+// A column with an answer's name is the answer only where the model learned it
+// from: not in another input, and not when a step makes it.
+void CheckAnswersByInput() {
+    using nlohmann::json;
+    const json answer = json::array({"time", "event"});
+    const std::vector<std::optional<int64_t>> events = {3, 5, 1, 7};
+    const Table groups = WithColumn(GroupsTable(), "event", Column<arrow::Int64Builder>(events));
+    WriteTable(DataFile("counted_groups.parquet"), groups);
+    const Table asked = Without(RowsTable(60), {"time", "event"});
+    Step join = Sql("Beside its group",
+                    "SELECT r.*, COALESCE(g.event, 0) AS group_events FROM r LEFT JOIN g ON r.kind = g.key ORDER BY r.id");
+    join.parameters[cyxwiz::kSqlInputAliasesParameter] = "r, g";
+    Step cox = Cox("risk");
+    cox.parameters["feature_cols"] = "x,y,group_events";
+    const fs::path graph = WriteGraph("answer_of_one_input",
+                                      {Input("Rows", "rows.parquet"), Input("Groups", "counted_groups.parquet"), join, cox, Split()},
+                                      {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}});
+    const Table table = EngineTable(graph);
+    ExportCase("answer_of_one_input", graph);
+    const auto plan = PlanOf("answer_of_one_input");
+    Check(plan.at("sources").at(0).at("answer") == answer && plan.at("sources").at(1).at("answer").empty(),
+          "answer_of_one_input: only the rows may come without the event");
+    WriteTable(CaseFolder("answer_of_one_input") / "rows.parquet", asked);
+    WriteTable(CaseFolder("answer_of_one_input") / "groups.parquet", groups);
+    const Asked question = {{"Rows=rows.parquet", "Groups=groups.parquet"}, "predictions.parquet", "", {"60 rows of 'Rows'"}};
+    WriteCase("answer_of_one_input", question, Without(table, {"time", "event", cyxwiz::kSplitPartitionColumn}));
+    SamePackage("answer_of_one_input", "refused_other_input");
+    WriteTable(CaseFolder("refused_other_input") / "rows.parquet", asked);
+    WriteTable(CaseFolder("refused_other_input") / "groups.parquet", Without(groups, {"event"}));
+    WriteRefusedCase("refused_other_input", question, "has no column 'event', and 'Groups' was trained with it");
+
+    // A result under the answer's name is written, whatever the new rows lack.
+    const auto alone = [&](const std::string& name, const std::vector<Step>& steps, const json& in_the_result,
+                           const std::set<std::string>& left_out) {
+        const fs::path file = WriteGraph(name, steps);
+        const Table made = EngineTable(file);
+        ExportCase(name, file);
+        const auto its_plan = PlanOf(name);
+        Check(its_plan.at("sources").at(0).at("answer") == answer, name + ": new rows may come without the answer");
+        Check(its_plan.at("output").at("answer") == in_the_result, name + ": the answer columns its result still has");
+        WriteTable(CaseFolder(name) / "rows.parquet", asked);
+        WriteCase(name, {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read"}}, Without(Without(made, kMarks), left_out));
+    };
+    alone("made_under_its_name",
+          {Input("Rows", "rows.parquet"), Cox("risk"),
+           Sql("Flag them", "SELECT * EXCLUDE (event), CASE WHEN risk > 0 THEN 1 ELSE 0 END AS event FROM input ORDER BY id"), Split()},
+          json::array({"time"}), {"time"});
+    alone("worked_out_from_it",
+          {Input("Rows", "rows.parquet"), Sql("Tidy", "SELECT * REPLACE (COALESCE(event, 0) AS event) FROM input ORDER BY id"),
+           Cox("risk"), Split()},
+          answer, {"time", "event"});
 }
 
 // ---- The scalers, the trees and the blends ----
@@ -886,7 +1006,9 @@ void CheckModelsInARow() {
     const auto plan = PlanOf("models_in_a_row");
     Check(plan.at("sources").at(0).at("answer") == nlohmann::json::array({"time", "event"}),
           "models_in_a_row: a column one model learns and the next one reads must be there");
-    Check(plan.at("output") == nlohmann::json::object({{"step", "n4"}, {"prediction", "told"}}),
+    Check(plan.at("output") == nlohmann::json::object({{"step", "n4"},
+                                                       {"prediction", "told"},
+                                                       {"answer", nlohmann::json::array({"time", "event"})}}),
           "models_in_a_row: the last model's answer");
 }
 
@@ -912,13 +1034,28 @@ void CheckBlends() {
         Check(step.value("whole_table", false) == ranks && step.value("column", "") == (ranks ? "combined" : "") &&
                   step.value("group", "") == (grouped ? "kind" : ""),
               name + ": the plan says whether the answer depends on the other rows");
-        Check(plan.at("output") == nlohmann::json::object({{"step", "n4"}, {"prediction", "combined"}}),
+        Check(plan.at("output") == nlohmann::json::object({{"step", "n4"},
+                                                           {"prediction", "combined"},
+                                                           {"answer", nlohmann::json::array({"time", "event"})}}),
               name + ": the blend is the answer");
+        Check(!step.contains("several_rows"), name + ": what it ranks is told by its own sentence alone");
         const std::string readme = FilesOf(g_cases / name / "package").at("README.md");
         Check(Holds(readme, "`combined` ranks each row among the rows you score together" +
                                 std::string(grouped ? ", inside its `kind`." : ".")) == ranks,
               name + ": the README says so too");
     }
+}
+
+void CheckInfiniteValues() {
+    // An infinite feature gives an infinite risk, which a rank can place.
+    constexpr double infinity = std::numeric_limits<double>::infinity();
+    const Table others = WithCells(RowsTable(20), "x", {{2, infinity}, {6, -infinity}, {9, 1e300}});
+    const auto risk = Doubles(CheckSteps("infinite_risk", {Cox("risk")}, RowsTable(60), others, {"time", "event"}), "risk");
+    Check(std::count_if(risk.begin(), risk.end(), [](double value) { return std::isinf(value); }) == 3,
+          "infinite_risk: the Engine gives those three rows an infinite risk");
+    const Step by_rank = With(Blend("risk,risk_trees", "rank_average"), {{"weights", "2,1"}});
+    CheckSteps("infinite_risk_by_rank", {Cox("risk"), Boosted("risk_trees"), by_rank}, RowsTable(60), others, {"time", "event"},
+               &by_rank);
 }
 
 // The example graph with a blend, as it stands in the repository.
@@ -1011,6 +1148,10 @@ void CheckRefusedBeforeTheRun() {
             {{1, 2}, {2, 3}, {2, 3, 1, 1}, {3, 4}, {4, 5}}, {"'Same scale' (Standard Scaler) takes its fitted values from another step"});
     Refused("Chance by name", {rows, Sql("Chance", "SELECT *, random() AS r FROM input"), Cox("risk"), Split()},
             {"uses random(), which gives another answer at each run"});
+    for (const std::string call : {"reservoir_quantile(a, 0.5)", "current_localtime()", "current_localtimestamp()"})
+        Refused("Another answer each time, " + call,
+                {rows, Sql("Chance", "SELECT *, " + call + " AS r FROM input"), Cox("risk"), Split()},
+                {"uses " + call.substr(0, call.find('(')) + "(), which gives another answer at each run"});
 
     const auto source = [](const std::map<std::string, std::string>& more) {
         return std::vector<Step>{Input("Rows", "rows.parquet", more), Cox("risk"), Split()};
@@ -1019,6 +1160,9 @@ void CheckRefusedBeforeTheRun() {
     Refused("A web address", source({{"source_type", "url"}}), {"it reads from 'url'"});
     Refused("No file", source({{"file_path", ""}}), {"it names no file"});
     Refused("A JSON file", source({{"file_type", "json"}}), {"its file is read as 'json'"});
+    for (const std::string rows_to_skip : {"two", "-1", "3 rows"})
+        Refused("Rows to skip: " + rows_to_skip, source({{"file_type", "csv"}, {"skip_rows", rows_to_skip}}),
+                {"it skips '" + rows_to_skip + "' rows at the start of its file (skip_rows)"});
     const Step join = {gui::NodeType::JoinTables, "Join", {{"join_type", "left"}, {"left_on", "kind"}, {"right_on", "key"}}};
     Refused("Two Data Inputs with one name", {rows, Input("Rows", "groups.parquet"), join, Cox("risk"), Split()},
             {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}}, {"two Data Inputs are named 'Rows'"});
@@ -1032,6 +1176,34 @@ void CheckRefusedBeforeTheRun() {
         Check(kinds.count(kind) > 0 || ((kind == "skip" || kind.empty()) && !reason.empty()),
               row + ": a kind the package's programs know, or a reason");
     }
+}
+
+// New rows are all marked as test rows: a step that decides by the marks would
+// give them another answer.
+void CheckRefusedMarks() {
+    const Step rows = Input("Rows", "rows.parquet");
+    const auto refused = [&](const std::string& what, const Step& step) {
+        Refused(what, {rows, step, Cox("risk"), Split()}, {") decides by __partition__, the rows' Train, Validation and Test marks"});
+    };
+    refused("The mean of the Train rows",
+            Sql("Step", "SELECT * REPLACE (COALESCE(a, (SELECT AVG(a) FROM input WHERE __partition__ = 0)) AS a) FROM input"));
+    refused("A column made of the marks",
+            Sql("Step", "SELECT *, CASE WHEN \"__PARTITION__\" = 2 THEN 1 ELSE 0 END AS is_test FROM input"));
+    refused("A sum of the Train rows", Sql("Step", "SELECT *, SUM(a) FILTER (WHERE t.__partition__ = 0) OVER () AS total FROM input t"));
+    refused("The first row by the marks", Sql("Step", "SELECT *, FIRST_VALUE(a) OVER (ORDER BY __partition__) AS first_a FROM input"));
+    refused("The marks under another name", Sql("Step", "SELECT *, __partition__ AS part FROM input"));
+    refused("Two tables joined by the marks", Sql("Step", "SELECT l.* FROM input l JOIN input r USING (id, __partition__)"));
+    const Step filter = {gui::NodeType::FilterRows, "Step", {{"condition", "__partition__ = 0"}}};
+    refused("A Row Filter by the marks", filter);
+    const Step formula = {gui::NodeType::MathFormula, "Step", {{"output_column", "made"}, {"formula", "a * __partition__"}}};
+    refused("A formula of the marks", formula);
+    const Step sums = {gui::NodeType::GroupByAggregate, "Step",
+                       {{"group_columns", "id"}, {"aggregations", "SUM(a) FILTER (WHERE __partition__ = 0) AS total"}}};
+    refused("A GroupBy that sums the Train rows", sums);
+    const Step join = {gui::NodeType::JoinTables, "Step",
+                       {{"join_type", "left"}, {"left_on", "__partition__"}, {"right_on", "__partition__"}}};
+    Refused("A Joiner on the marks", {rows, Input("Groups", "groups.parquet"), join, Cox("risk"), Split()},
+            {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}}, {") decides by __partition__"});
 }
 
 void CheckRefusedAfterTheRun() {
@@ -1059,6 +1231,21 @@ void CheckRefusedAfterTheRun() {
     WriteTable(DataFile("priced.parquet"), WithColumn(RowsTable(60), "price", price));
     Refused("A type a package cannot hold", {Input("Priced", "priced.parquet"), Cox("risk"), Split()},
             {"column 'price' of 'Priced' (", "column 'price' of 'Cox Model' ("});
+
+    // Trees that split between -infinity and a number have that infinity as
+    // the split, and their file has null for it.
+    std::vector<std::optional<double>> low, amount;
+    for (int i = 0; i < 60; ++i) {
+        low.push_back(i % 2 == 0 ? -std::numeric_limits<double>::infinity() : 1.0);
+        amount.push_back(i % 2 == 0 ? 1.0 : 10.0);
+    }
+    WriteTable(DataFile("infinite.parquet"),
+               WithColumn(WithColumn(RowsTable(60), "low", Column<arrow::DoubleBuilder>(low)), "amount",
+                          Column<arrow::DoubleBuilder>(amount)));
+    Refused("Trees that split at an infinite value",
+            {Input("Rows", "infinite.parquet"),
+             With(Boosted("told"), {{"objective", "numbers"}, {"target_col", "amount"}, {"feature_cols", "low"}}), Split()},
+            {"learned from an infinite value, and its model file has no number for a split of 'low'"});
 
     Step both = Sql("Both", "SELECT r.* FROM r LEFT JOIN g ON r.kind = g.key");
     both.parameters[cyxwiz::kSqlInputAliasesParameter] = "r, g";
@@ -1439,10 +1626,11 @@ int main() {
     WriteTable(DataFile("rows.parquet"), RowsTable(60));
 
     // One that cannot go on is a failure of its own: the others still run.
-    for (void (*const check)() : {CheckSameRows, CheckNewRows, CheckAllRows, CheckSeveralInputs, CheckCsv, CheckWiderNumbers,
-                                  CheckDroppedRows, CheckAnswerColumns, CheckScalers, CheckRename, CheckTrees,
-                                  CheckWiderNumbersInSteps, CheckModelsInARow, CheckBlends, CheckExampleBlend,
-                                  CheckRefusedBeforeTheRun, CheckRefusedAfterTheRun, CheckFailures, CheckFromRawFiles,
+    for (void (*const check)() : {CheckSameRows, CheckNewRows, CheckAllRows, CheckSeveralInputs, CheckMarksHandedOn,
+                                  CheckSeveralRows, CheckCsv, CheckWiderNumbers, CheckWholeNumbersAsDecimals, CheckDroppedRows,
+                                  CheckAnswerColumns, CheckAnswersByInput, CheckScalers, CheckRename, CheckTrees, CheckWiderNumbersInSteps,
+                                  CheckModelsInARow, CheckBlends, CheckInfiniteValues, CheckExampleBlend,
+                                  CheckRefusedBeforeTheRun, CheckRefusedMarks, CheckRefusedAfterTheRun, CheckFailures, CheckFromRawFiles,
                                   CheckThreeGraphs, CheckNoRowFromBefore, CheckOtherOrder, CheckRefusedEarlierGraphs,
                                   CheckTableMatch}) {
         try {

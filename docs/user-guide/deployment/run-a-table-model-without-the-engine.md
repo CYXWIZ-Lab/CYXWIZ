@@ -68,7 +68,7 @@ A graph that trains a network is exported another way: see
 | `--fit train` | The steps learn from the Data Split's Train rows, as **Execute Pipeline** does. This is the default. |
 | `--fit all-rows` | The steps learn from every row except the Data Split's test rows, as [Fit on all rows](../evaluation/cross-validation-and-learning-curves.md#train-on-all-rows) does after a cross-validation. |
 | `--project <folder>` | The folder the file paths of the graph start from, and those of the graphs before it, when it is not each graph's own. |
-| `--answer-columns a,b` | More columns new rows may come without. The columns the models learn (a target, a time, an event) are always such columns, unless another model reads one as a feature. When a step makes or renames one of them, name the columns it comes from. |
+| `--answer-columns a,b` | More columns new rows may come without. The columns the models learn (a target, a time, an event) are always such columns, unless another model reads one as a feature. When a step makes or renames one of them, name the columns it comes from. Only the Data Input a model's answer comes from may lack them: a column of the same name in another file is still needed. |
 | `--stop-at-table` | The package begins at the files the graph's Data Inputs read, even when another graph wrote them: see [Start from the raw files](#start-from-the-raw-files). |
 
 ## Start from the raw files
@@ -147,7 +147,8 @@ What to know about such a chain:
    their order; leave it out to write every column.
 4. Read the last line, for example *225 rows read, 225 scored, 0 without a
    prediction*. When a step left rows out, a line before it says which step
-   and how many. When the answer ranks the rows, a line says among how many.
+   and how many. When the answer ranks the rows, a line says among how many,
+   and another line names the steps that work over several rows at a time.
 
 The package's `README.md` lists its Data Inputs, the columns each needs and
 the exact command.
@@ -161,7 +162,9 @@ the exact command.
   values.
 - **Steps over several rows see the new rows alone.** A **GroupBy** sums and a
   **Duplicate Remover** compares the rows of the new files, not the training
-  rows.
+  rows. So does an **SQL Query** with a sum, a group or a window (`OVER`). The
+  program names these steps: score all rows that belong together, such as the
+  visits of one customer, in one file.
 - **A rank depends on the rows beside it.** A **Combine Predictions** by rank
   average ranks each row among the new rows, so the same row gets another
   value in another file, and a row alone in its file gets 1. Score all rows
@@ -169,16 +172,23 @@ the exact command.
   group must be together. A blend by **mean** depends on the row alone.
 - **Types come from the training file**, not from the new one. A code such as
   `007` stays text when the training file held text there. A whole number too
-  large for the training file's type is read in a wider one.
+  large for the training file's type is read in a wider one. Whole numbers
+  another program wrote as decimals (`5.0`, with NaN where there is none) are
+  read as whole numbers again. When a column of whole numbers holds a real
+  decimal such as `2.5`, or a decimal so large that it may not be exact, the
+  column stays decimals and a line names it.
 - **A missing value a Cox Model needs** gives no risk for that row, and so no
   blend of it: an empty cell in a CSV file, NaN or a missing value in a
   Parquet file. Trees answer such a row all the same, as they do in the
   Engine: a missing value goes right at every split.
+- **An infinite value gives a Cox Model an infinite risk**, as in the Engine.
+  A rank average places it first or last.
 - **A step that keeps only rows with an answer** leaves out new rows, which
   have none yet. The program says so. Move that step out of the graph, or
   write its condition so that rows without an answer pass.
 - **No network connection.** The program reads the files you name and writes
-  one.
+  one. It writes beside that file's place and moves it there when it is whole,
+  so a full disk leaves an older file of that name as it was.
 
 The same graph and the same training files give the same package, byte for
 byte, when its queries return their rows in a fixed order: end an **SQL
@@ -214,8 +224,23 @@ The message names that step. Add `__partition__` to the query's columns.
 **joins two tables that each have Train, Validation and Test marks**: join
 them in an **SQL Query** that selects `__partition__` from one of the tables.
 
+**decides by `__partition__`**: a query, a condition or a join compares the
+rows' Train, Validation and Test marks, for example to take the mean of the
+Train rows. New rows are all marked as test rows, so the package would give
+another answer than the Engine. Let a step that learns from the Train rows do
+it (a **Missing Value**, a scaler), or write the value into the step. A query
+may still select `__partition__`, group by it, or leave it out with `EXCLUDE`.
+
 **which gives another answer at each run**: the step uses the current time or
 a random number. Write the value into the step.
+
+**learned from an infinite value, and its model file has no number**: trees
+split a column between an infinite value and the next number, and the model
+file cannot hold that split. Replace the infinite values of that column in the
+training rows, or make them missing.
+
+**rows at the start of its file (skip_rows)**: the Data Input's number of rows
+to skip is no whole number, or is below 0. Correct it in the graph.
 
 **was changed after**, **was changed since** or **its steps give another table
 now**: a graph before this one, a file it reads or the file it wrote is not the
@@ -251,7 +276,9 @@ command again, best in a virtual environment of its own.
 steps do not know are ignored.
 
 **holds 'unknown', and the training data held numbers there**: a cell of a
-number column is text. Correct the cell, or leave it empty.
+number column is text. Correct the cell, or leave it empty. For a column of
+times the message names the training data's unit: *dates and times in whole
+seconds* cannot hold `10:00:00.5`.
 
 ## Related
 

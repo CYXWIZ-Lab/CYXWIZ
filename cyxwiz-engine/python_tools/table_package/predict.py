@@ -51,13 +51,14 @@ def _paths_by_name(plan: dict, given: list[str]) -> dict[str, str]:
     return paths
 
 
-def _columns_to_write(result: prepare.Prepared, chosen: str | None) -> pa.Table:
+def _columns_to_write(result: prepare.Prepared, answers: list[str], chosen: str | None) -> pa.Table:
+    """`answers`: the columns of the result that are an input's answer columns still, and not made by a step."""
     table = result.table
     names = table.column_names
     kept = [i for i, name in enumerate(names) if not name.startswith(prepare.MARKS)]
     if chosen is None:
         # An answer column the new rows came without is empty: it says nothing.
-        return table.select([i for i in kept if names[i] not in result.absent])
+        return table.select([i for i in kept if names[i] not in answers or names[i] not in result.absent])
     wanted = [name.strip() for name in next(csv.reader([chosen], skipinitialspace=True), [])]
     unknown = [name for name in wanted if name not in names]
     if unknown or not wanted:
@@ -67,25 +68,38 @@ def _columns_to_write(result: prepare.Prepared, chosen: str | None) -> pa.Table:
     return table.select([names.index(name) for name in wanted])
 
 
-def _write(table: pa.Table, path: str) -> None:
-    if path.lower().endswith((".parquet", ".pq")):
-        pq.write_table(table, path)
-        return
+def _as_cells(table: pa.Table) -> pa.Table:
+    """The table for a CSV file, which has one empty cell for a missing value and for no number."""
     columns = []
     for column in table.columns:
         if pa.types.is_null(column.type):
             column = column.cast(pa.string())
-        elif pa.types.is_floating(column.type):  # no number: an empty cell, as a missing value is
+        elif pa.types.is_floating(column.type):
             column = pc.if_else(pc.is_nan(column), pa.scalar(None, column.type), column)
         columns.append(column)
-    pacsv.write_csv(pa.Table.from_arrays(columns, names=table.column_names), path)
+    return pa.Table.from_arrays(columns, names=table.column_names)
+
+
+def _write(table: pa.Table, path: str) -> None:
+    """Writes the file beside its place and moves it there when it is whole, so a full disk leaves no cut one."""
+    place = os.path.realpath(path)  # through a link, not over it
+    unfinished = f"{place}.partial_{os.getpid()}"
+    try:
+        if path.lower().endswith((".parquet", ".pq")):
+            pq.write_table(table, unfinished)
+        else:
+            pacsv.write_csv(_as_cells(table), unfinished)
+        os.replace(unfinished, place)
+    finally:
+        if os.path.exists(unfinished):
+            os.remove(unfinished)
 
 
 def _report(result: prepare.Prepared, prediction: str) -> None:
     read = result.rows_read
     rows = (f"{next(iter(read.values()))} rows read" if len(read) == 1
             else ", ".join(f"{count} rows of '{name}'" for name, count in read.items()) + " read")
-    for sentence in result.dropped:
+    for sentence in result.decimals + result.dropped:
         print(sentence)
     if result.dropped and result.without_answer:
         print(f"The new rows hold no {prepare.listed(result.without_answer)}: a step that keeps only the rows with an "
@@ -108,7 +122,7 @@ def run(arguments: argparse.Namespace) -> None:
     if any(os.path.exists(output) and os.path.exists(path) and os.path.samefile(output, path) for path in paths.values()):
         raise prepare.PackageError(f"--output {output} is a file of new rows: name another one")
     result = prepare.run_steps(plan, FOLDER, paths)
-    table = _columns_to_write(result, arguments.columns)
+    table = _columns_to_write(result, plan["output"]["answer"], arguments.columns)
     try:
         _write(table, output)
     except OSError as error:

@@ -11,6 +11,10 @@ Each package runs in a copy outside the build folder, as a process of its own
 that cannot use the network and finds nothing of the Engine. Numbers may differ
 by 1e-6 and the largest difference is printed; types, text, whole numbers and
 missing values must be the same.
+
+What no answer shows is checked on the programs' own functions, as they stand in
+the repository: how often a file is read, what stays in memory, what a failure
+leaves on the disk.
 """
 
 from __future__ import annotations
@@ -21,7 +25,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tracemalloc
+import weakref
 from pathlib import Path
+from unittest import mock
 
 import duckdb  # noqa: F401  (a missing package fails here, by name)
 import numpy as np
@@ -32,6 +39,11 @@ import pyarrow.parquet as pq
 
 TOLERANCE = 1e-6
 REPOSITORY = Path(__file__).resolve().parents[3]
+
+sys.dont_write_bytecode = True  # nothing is left beside the programs
+sys.path.insert(0, str(REPOSITORY / "cyxwiz-engine" / "python_tools" / "table_package"))
+import predict  # noqa: E402
+import prepare  # noqa: E402
 
 # Runs the program named by its first argument, and stops it at its first use
 # of the network.
@@ -120,6 +132,7 @@ def check(case: Path, work: Path) -> str:
     said = ran.stdout + ran.stderr
     require("Traceback" not in said, f"the program broke off:\n{said}")
     require(files_in(work / "package") == package, "the program changed its own folder")
+    require(not list(work.glob("*.partial*")), "the program left a file it had not finished")
     output = work / asked["output"]
     if "refused" in asked:
         require(ran.returncode == 1 and asked["refused"] in ran.stderr and len(ran.stderr.strip().splitlines()) == 1,
@@ -146,6 +159,158 @@ def check(case: Path, work: Path) -> str:
             + (f" (column '{largest}')" if apart[largest] > 0 else ""))
 
 
+# ---- The programs' own functions --------------------------------------------------
+
+
+def source_of(columns: dict[str, str]) -> dict:
+    """A plan's Data Input with these columns, by name and type."""
+    csv = {"delimiter": ",", "quote": '"', "header": True, "decimal": ".", "skip_rows": 0, "missing": ["", "NA"]}
+    return {"id": "n1", "name": "Rows", "marks": False, "csv": csv, "columns": [list(one) for one in columns.items()], "answer": []}
+
+
+def refusal_of(source: dict, file: Path) -> str:
+    try:
+        prepare.read_source(source, str(file))
+    except prepare.PackageError as error:
+        return str(error)
+    raise Failure(f"{file.name} was read, and it should be refused")
+
+
+def check_reads(work: Path) -> str:
+    """However many columns a CSV file has and whichever do not fit their types, it is read three times at most."""
+    names = [f"c{i}" for i in range(64)]
+    source = source_of(dict.fromkeys(names, "int16"))
+    fits, wide = work / "fits.csv", work / "wide.csv"
+    cells = dict.fromkeys(names, "1") | {"c5": "70000", "c40": "2.5", "c41": "5.0", "c42": "", "c43": str(2 ** 63), "c44": " 7"}
+    fits.write_text("\n".join([",".join(names), ",".join("2" for _ in names)]) + "\n", encoding="utf-8")
+    wide.write_text("\n".join([",".join(names), ",".join(cells.values()), ",".join("2" for _ in names)]) + "\n", encoding="utf-8")
+    with mock.patch.object(pacsv, "read_csv", wraps=pacsv.read_csv) as read:
+        prepare.read_source(source, str(fits))
+        require(read.call_count == 1, f"a file that fits is read {read.call_count} times")
+        read.reset_mock()
+        (rows, _), _, decimals = prepare.read_source(source, str(wide))
+        reads = read.call_count
+    require(reads <= 3, f"the file is read {reads} times")
+    found = {name: (str(rows.column(name).type), rows.column(name).to_pylist()) for name in ("c0", *list(cells)[40:45], "c5")}
+    expected = {"c0": ("int16", [1, 2]), "c40": ("double", [2.5, 2.0]), "c41": ("int16", [5, 2]), "c42": ("int16", [None, 2]),
+                "c43": ("uint64", [2 ** 63, 2]), "c44": ("int16", [7, 2]), "c5": ("int64", [70000, 2])}
+    require(found == expected, f"the columns are {found}")
+    require(len(decimals) == 1 and "'c40' of 'Rows'" in decimals[0], f"it says {decimals}")
+    return f"64 columns, four of them no 16-bit whole number as they stand, in {reads} reads"
+
+
+def check_whole_numbers(work: Path) -> str:
+    """Whole numbers that a Parquet file holds as doubles are whole again, unless a double may have changed them."""
+    file = work / "rows.parquet"
+    pq.write_table(pa.table({
+        "fits": pa.array([1.0, float("nan"), None]), "wider": pa.array([70000.0, 1.0, 2.0]), "none": pa.array([float("nan")] * 3),
+        "halves": pa.array([0.5, 1.0, 2.0]), "huge": pa.array([2.0 ** 53, 1.0, 2.0]),
+        "unsigned": pa.array([2 ** 63, 1, 2], pa.uint64())}), file)
+    recorded = {"fits": "int8", "wider": "int16", "none": "int8", "halves": "int32", "huge": "int64", "unsigned": "int64"}
+    (rows, _), _, decimals = prepare.read_source(source_of(recorded), str(file))
+    found = {name: (str(rows.column(name).type), rows.column(name).to_pylist()) for name in recorded}
+    expected = {"fits": ("int8", [1, None, None]), "wider": ("int64", [70000, 1, 2]), "none": ("int8", [None] * 3),
+                "halves": ("double", [0.5, 1.0, 2.0]), "huge": ("double", [2.0 ** 53, 1.0, 2.0]),
+                "unsigned": ("uint64", [2 ** 63, 1, 2])}
+    require(found == expected, f"the columns are {found}")
+    require([line.split(" ", 1)[0] for line in decimals] == ["'halves'", "'huge'"], f"it says {decimals}")
+    return "whole again, or decimals with a sentence for each"
+
+
+def check_misfits(work: Path) -> str:
+    """A cell that cannot be read is told with its own column, and a time with the unit the training data had."""
+    file = work / "rows.csv"
+    names = [f"c{i}" for i in range(9)]
+    file.write_text(",".join(names) + "\n" + ",".join("many" if name == "c6" else "2.5" for name in names) + "\n", encoding="utf-8")
+    said = refusal_of(source_of(dict.fromkeys(names, "int64")), file)
+    require("column 'c6' holds 'many', and the training data held numbers there" in said, said)
+    file.write_text("seen\n2024-01-01 10:00:00\n2024-01-01 10:00:00.5\n", encoding="utf-8")
+    said = refusal_of(source_of({"seen": "timestamp[s]"}), file)
+    require("'2024-01-01 10:00:00.5', and the training data held dates and times in whole seconds there" in said, said)
+    return "the column, the value and what the training data held"
+
+
+def check_header_alone(work: Path) -> str:
+    """A CSV file with column names and no row is a table without rows."""
+    file = work / "rows.csv"
+    file.write_text("a,b\n", encoding="utf-8")
+    (rows, _), _, decimals = prepare.read_source(source_of({"a": "int64", "b": "string"}), str(file))
+    require(rows.num_rows == 0 and rows.schema.types == [pa.int64(), pa.string()] and not decimals, f"it is read as {rows.schema}")
+    return "no row, and the columns in their types"
+
+
+def check_forest_memory(work: Path) -> str:
+    """A tree of a forest is given its features by their places, not a copy of the table."""
+    rows, held, given = 20_000, 10, 100
+    table = pa.table({f"x{i}": np.linspace(-1.0, 1.0, rows) * (1 if i == 3 else -1) for i in range(held)})
+    leaf = {"is_leaf": True, "feature_index": -1, "threshold": 0.0, "left_child": -1, "right_child": -1}
+    nodes = [{"is_leaf": False, "feature_index": 13, "threshold": 0.0, "left_child": 1, "right_child": 2, "predicted_class": 0},
+             {**leaf, "predicted_class": 0}, {**leaf, "predicted_class": 1}]
+    tree = {"feature_indices": [i % held for i in range(given)], "model": {"nodes": nodes}}
+    fitted = {"model_type": "RandomForestClassifier",
+              "model": {"class_labels": ["low", "high"], "numeric_labels": False, "feature_names": table.column_names,
+                        "trees": [tree] * 3}}
+    tracemalloc.start()
+    try:
+        told = prepare._tree_answers({"node": "Forest", "column": "told"}, fitted, table).column("told").to_numpy()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    require(set(told[:rows // 2]) == {"low"} and set(told[rows // 2:]) == {"high"}, "the forest's answers are other ones")
+    copy = rows * given * 8
+    require(peak < copy / 2, f"it takes {peak / 2 ** 20:.1f} MB, and a tree's own copy of the table is {copy / 2 ** 20:.1f} MB")
+    return f"{peak / 2 ** 20:.1f} MB, where a tree's own copy of the table is {copy / 2 ** 20:.1f} MB"
+
+
+def check_output_kept(work: Path) -> str:
+    """A write that fails leaves the file that was there, and nothing beside it."""
+    target = work / "predictions.csv"
+    target.write_text("old", encoding="utf-8")
+    table = pa.table({"risk": [0.5]})
+
+    def full_disk(_, path):
+        Path(path).write_text("half", encoding="utf-8")
+        raise OSError("no space left")
+
+    with mock.patch.object(pacsv, "write_csv", full_disk):
+        try:
+            predict._write(table, str(target))
+        except OSError:
+            pass
+        else:
+            raise Failure("a write that failed is no failure")
+    require(target.read_text(encoding="utf-8") == "old", "the old file is gone")
+    predict._write(table, str(target))
+    require(pacsv.read_csv(target).column("risk").to_pylist() == [0.5], "the new file is not written")
+    require([file.name for file in work.iterdir()] == [target.name], "another file is left beside it")
+    return "the old file, then the new one"
+
+
+def check_tables_released(work: Path) -> str:
+    """A table is let go after the last step that reads it."""
+    file = work / "rows.csv"
+    file.write_text("a\n1\n2\n", encoding="utf-8")
+    steps = [{"id": f"n{i}", "node": f"Step {i}", "kind": "rename", "input": f"n{i - 1}", "names": {}} for i in range(2, 6)]
+    plan = {"sources": [source_of({"a": "int64"})], "steps": steps, "output": {"step": "n5", "prediction": "a", "answer": []}}
+    read, kept = [], []
+    renamed = prepare._renamed
+
+    def watched(step, table):
+        kept.extend(f"{step['node']}, table {i}" for i, seen in enumerate(read) if seen() is not None)
+        read.append(weakref.ref(table))
+        return renamed(step, table)
+
+    with mock.patch.object(prepare, "_renamed", watched):
+        result = prepare.run_steps(plan, str(work), {"Rows": str(file)})
+    require(result.table.column("a").to_pylist() == [1, 2] and len(read) == 4, "the steps did not run")
+    require(not kept, f"tables that no step reads again are still held at {kept}")
+    return "one table held at a time in a chain of four steps"
+
+
+CHECKS = (check_reads, check_whole_numbers, check_misfits, check_header_alone, check_forest_memory, check_output_kept,
+          check_tables_released)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         sys.exit("usage: check_table_package.py <folder of cases>")
@@ -161,7 +326,15 @@ def main() -> int:
             except Failure as failure:
                 failures += 1
                 print(f"  FAIL {case.name}: {failure}")
-    print(f"table package, its own programs: {len(cases)} cases, {failures} failed")
+        for one in CHECKS:
+            place = Path(scratch) / one.__name__
+            place.mkdir()
+            try:
+                print(f"  ok   {one.__name__}: {one(place)}")
+            except (Failure, prepare.PackageError) as failure:
+                failures += 1
+                print(f"  FAIL {one.__name__}: {failure}")
+    print(f"table package, its own programs: {len(cases)} cases and {len(CHECKS)} checks, {failures} failed")
     return 1 if failures else 0
 
 

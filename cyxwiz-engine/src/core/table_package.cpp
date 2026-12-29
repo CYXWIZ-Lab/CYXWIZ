@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -44,6 +45,8 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
 #include <tuple>
 #include <utility>
 
@@ -184,6 +187,130 @@ std::vector<CodeWord> WordsOf(const std::string& code) {
     return words;
 }
 
+// The words and signs of a query in small letters, a quoted name in its quotes.
+std::vector<std::string> TokensOf(const std::string& sql) {
+    std::vector<CodeWord> names;
+    const std::string code = CodeOf(sql, &names);
+    std::vector<std::string> tokens;
+    auto name = names.begin();
+    for (size_t i = 0; i < code.size();) {
+        if (name != names.end() && name->at == i + 1) {
+            tokens.push_back('"' + ToLowerAscii(name->text) + '"');
+            i += name->text.size() + 2;
+            ++name;
+            continue;
+        }
+        size_t end = i + 1;
+        if (IsNameCharacter(code[i])) {
+            while (end < code.size() && IsNameCharacter(code[end])) ++end;
+            tokens.push_back(ToLowerAscii(code.substr(i, end - i)));
+        } else if (!std::isspace(static_cast<unsigned char>(code[i]))) {
+            tokens.emplace_back(1, code[i]);
+        }
+        i = end;
+    }
+    return tokens;
+}
+
+// What stands at the start of a text of SQL: a query, a list of select items
+// or an expression.
+enum class SqlText { Query, SelectItems, Expression };
+
+// Whether SQL does more with the rows' marks than hand them on. New rows all
+// have one mark, so what it decides by them is another answer there. The marks
+// may be a column of a select list, or one the rows are grouped or divided by
+// (GROUP BY, PARTITION BY, DISTINCT ON); they may be left out by EXCLUDE, and
+// an item that becomes the marks' column again (... AS __partition__) may use
+// them freely. An ORDER BY can pick rows by them (LIMIT, a window).
+bool DecidesByMarks(const std::string& sql, SqlText begins) {
+    const std::string marks = kSplitPartitionColumn, quoted_marks = '"' + marks + '"';
+    const std::vector<std::string> tokens = TokensOf(sql);
+    const auto is_marks = [&](size_t i) { return tokens[i] == marks || tokens[i] == quoted_marks; };
+    static const std::set<std::string> after_a_list = {"from",   "where", "group",     "having", "order",  "limit",
+                                                       "offset", "union", "intersect", "except", "window", "qualify"};
+
+    // One for each open bracket: the list it is in, and where that list's item
+    // begins. `uses`: the marks no item has cleared.
+    enum class List { None, Select, Groups, Exclude };
+    struct Level {
+        List list = List::None;
+        size_t item = 0;
+        bool distinct_on = false;
+    };
+    std::vector<Level> levels(1);
+    if (begins == SqlText::SelectItems) levels.back().list = List::Select;
+    std::vector<size_t> uses;
+    const auto end_item = [&](size_t end) {
+        Level& level = levels.back();
+        const size_t begin = std::exchange(level.item, end + 1);
+        if (end <= begin || !is_marks(end - 1)) return;
+        size_t name = end - 1;  // with the table it is of: t.__partition__
+        while (name >= begin + 2 && tokens[name - 1] == ".") name -= 2;
+        const bool alone = name == begin && level.list != List::None;
+        const bool named = level.list == List::Select && end - begin > 2 && tokens[end - 2] == "as";
+        if (alone || named) uses.erase(std::lower_bound(uses.begin(), uses.end(), begin), uses.end());
+    };
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const std::string& token = tokens[i];
+        const std::string before = i > 0 ? tokens[i - 1] : std::string();
+        if (is_marks(i)) {
+            if (levels.back().list != List::Exclude && before != "exclude") uses.push_back(i);
+        } else if (token == "(" || token == "[" || token == "{") {
+            Level inner;
+            inner.item = i + 1;
+            inner.distinct_on = before == "on" && i > 1 && tokens[i - 2] == "distinct";
+            inner.list = before == "exclude" ? List::Exclude : inner.distinct_on ? List::Groups : List::None;
+            levels.push_back(inner);
+        } else if (token == ")" || token == "]" || token == "}") {
+            end_item(i);
+            const bool distinct_on = levels.back().distinct_on;
+            if (levels.size() > 1) levels.pop_back();
+            if (distinct_on) levels.back().item = i + 1;  // the select list begins after it
+        } else if (token == ",") {
+            end_item(i);
+        } else if (token == "select" || token == "by") {
+            end_item(i);
+            levels.back().list = token == "select" ? List::Select : before == "order" ? List::None : List::Groups;
+        } else if (after_a_list.count(token) && !(token == "from" && before == "distinct") &&  // IS DISTINCT FROM
+                   !(token == "group" && before == "within")) {                                // WITHIN GROUP (...)
+            end_item(i);
+            levels.back().list = List::None;
+        } else if ((token == "distinct" || token == "all") && before == "select") {
+            levels.back().item = i + 1;
+        }
+    }
+    end_item(tokens.size());
+    return !uses.empty();
+}
+
+// The functions of the linked DuckDB that make one value from several rows.
+const std::set<std::string>& AggregateFunctions() {
+    static const std::set<std::string> functions = [] {
+        SqlTransform query;
+        query.AllowAnyTypes();
+        const auto read = query.Run("SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type = 'aggregate'", {});
+        if (!read.ok) throw std::runtime_error(read.error);
+        // DuckDB writes these as macros over its aggregates.
+        std::set<std::string> names = {"geomean", "geometric_mean", "wavg", "weighted_avg"};
+        for (int64_t row = 0; row < read.table->num_rows(); ++row)
+            if (const auto name = read.table->column(0)->GetScalar(row); name.ok()) names.insert((*name)->ToString());
+        return names;
+    }();
+    return functions;
+}
+
+// Whether a query's answer for a row depends on the rows beside it: it sums or
+// groups them, or looks at them in a window.
+bool WorksOverSeveralRows(const std::string& sql) {
+    const std::vector<std::string> tokens = TokensOf(sql);
+    for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+        if (tokens[i] == ")" && tokens[i + 1] == "over") return true;
+        if (tokens[i] == "group" && tokens[i + 1] == "by") return true;
+        if (tokens[i + 1] == "(" && AggregateFunctions().count(tokens[i])) return true;
+    }
+    return false;
+}
+
 // The query with table `from` named `to`, whether it is written in quotes or
 // not.
 std::string WithTableNamed(const std::string& sql, const std::string& from, const std::string& to) {
@@ -217,8 +344,9 @@ bool OneArgument(const std::string& code, size_t open) {
 // chance), as the refusal names it; "" when there is none.
 std::string ChangingPart(const std::string& sql) {
     static const std::set<std::string> calls = {
-        "random", "setseed", "uuid", "gen_random_uuid", "uuidv4", "uuidv7", "now", "today",
-        "get_current_timestamp", "get_current_time", "transaction_timestamp", "txid_current", "nextval", "currval"};
+        "random", "setseed", "uuid", "gen_random_uuid", "uuidv4", "uuidv7", "reservoir_quantile", "now", "today",
+        "get_current_timestamp", "get_current_time", "current_localtime", "current_localtimestamp", "transaction_timestamp",
+        "txid_current", "nextval", "currval"};
     static const std::set<std::string> values = {"current_date", "current_time", "current_timestamp", "localtime",
                                                  "localtimestamp"};
     constexpr const char* kSpaces = " \t\r\n";
@@ -276,6 +404,11 @@ std::string SourceRefusal(const gui::MLNode& source, const std::string& project_
     if (file.format == "auto") return "its file's name does not say how it is read: choose CSV, TSV or Parquet as its format";
     if (!IsDelimited(file) && file.format != "parquet")
         return "its file is read as '" + file.format + "', and a package reads CSV, TSV and Parquet files";
+    int skipped = 0;
+    if (std::string error; IsDelimited(file) &&
+                           (!ParseIntParam(source.parameters, "skip_rows", skipped, source.name, error) || skipped < 0))
+        return "it skips " + Quoted(*Setting(source, "skip_rows")) + " rows at the start of its file (skip_rows), and that "
+               "must be a whole number from 0 up";
     return "";
 }
 
@@ -487,6 +620,7 @@ struct PackageGraph {
     std::map<int, HeldTable> held;    // the Data Inputs that need no file of new rows
     StepRunCapture run;
     std::optional<Chain> chain;
+    std::map<int, std::vector<std::string>> features;  // what its model steps read, by their ids and as their files name them
 
     // An earlier graph's:
     std::string wrote;       // the file a later graph reads
@@ -547,11 +681,24 @@ std::vector<std::string> RefusalsOnThePath(PackageGraph& from) {
                                "rows those were learned from: set its Mode to Fit + Transform");
         if (std::string(rule->kind) != "sql") continue;
         // The settings of these steps that hold SQL a person wrote.
-        for (const char* key : {kSqlQueryParameter, "condition", "formula", "aggregations"}) {
+        const std::pair<const char*, SqlText> written[] = {{kSqlQueryParameter, SqlText::Query},
+                                                           {"condition", SqlText::Expression},
+                                                           {"formula", SqlText::Expression},
+                                                           {"aggregations", SqlText::SelectItems}};
+        bool by_marks = node.type == gui::NodeType::JoinTables &&
+                        (Word(node, "left_on") == kSplitPartitionColumn || Word(node, "right_on") == kSplitPartitionColumn);
+        for (const auto& [key, begins] : written) {
             const std::string* sql = Setting(node, key);
-            if (const std::string part = sql ? ChangingPart(*sql) : std::string(); !part.empty())
+            if (!sql) continue;
+            if (const std::string part = ChangingPart(*sql); !part.empty())
                 refusals.push_back(Named(node) + " uses " + part + ", which gives another answer at each run");
+            by_marks = by_marks || DecidesByMarks(*sql, begins);
         }
+        if (by_marks)
+            refusals.push_back(Named(node) + " decides by " + kSplitPartitionColumn + ", the rows' Train, Validation and Test "
+                               "marks: new rows are all marked as test rows, so it would give them another answer than the "
+                               "Engine. Hand the marks on in the select list only, and write a value that was worked out from "
+                               "the Train rows into the step, or let a step that learns it (a Missing Value, a scaler) keep it");
     }
     return refusals;
 }
@@ -782,6 +929,43 @@ std::vector<std::string> ColumnRefusals(const Chain& chain) {
     return refusals;
 }
 
+// The node of a model file whose split or answer is no number: JSON has no
+// infinity, and the Engine writes null for one. Null when there is none.
+const json* NodeWithoutNumber(const json& part) {
+    if (part.is_object())
+        for (const char* number : {"threshold", "value"})
+            if (const auto held = part.find(number); held != part.end() && held->is_null()) return &part;
+    if (part.is_structured())
+        for (const auto& inner : part)
+            if (const json* node = NodeWithoutNumber(inner)) return node;
+    return nullptr;
+}
+
+// Reads the files of the models the steps fitted, once: the features each one
+// names go into `from`, and a model whose file lost a number is refused.
+std::vector<std::string> ModelRefusals(PackageGraph& from) {
+    std::vector<std::string> refusals;
+    for (const int id : from.chain->Steps()) {
+        const gui::MLNode& step = from.chain->Node(id);
+        if (const std::string kind = KindOf(step.type); kind != "cox" && kind != "trees") continue;
+        const std::string& kept = from.chain->Ran(id).model_file;
+        if (kept.empty()) continue;  // StepOf says so, after every other reason
+        json file;
+        if (std::string error; !artifact_json::ReadJsonFile(kept, file, &error))
+            throw std::runtime_error(Quoted(step.name) + " kept no model that can be read: " + error);
+        const json& model = file.at("model");
+        const auto& features = from.features[id] = model.at("feature_names").get<std::vector<std::string>>();
+        const json* node = NodeWithoutNumber(model);
+        if (!node) continue;
+        const int feature = node->value("feature_index", -1);
+        const bool splits = feature >= 0 && feature < static_cast<int>(features.size());
+        refusals.push_back(Named(step) + " learned from an infinite value, and its model file has no number for " +
+                           (splits ? "a split of " + Quoted(features[static_cast<size_t>(feature)]) : std::string("an answer")) +
+                           ": replace the infinite values in the training rows, or make them missing");
+    }
+    return refusals;
+}
+
 // What the run's tables show against the graph: marks a step left out, an
 // answer a later step dropped, columns the package cannot hold.
 std::vector<std::string> RefusalsAfterTheRun(const Chain& chain, int last, const FittedModelStep& answer) {
@@ -838,6 +1022,18 @@ void WriteText(const fs::path& path, const std::string& text) {
     out << text;
     out.close();
     if (!out) throw std::runtime_error(Quoted(PathText(path)) + " cannot be written");
+}
+
+// Moves a folder to its own name. Windows refuses that for a moment while
+// another program (a virus scanner, an indexer) reads a file just written.
+void MoveIntoPlace(const fs::path& from, const fs::path& to) {
+    std::error_code ec;
+    fs::rename(from, to, ec);
+    for (int turn = 0; turn < 20 && ec == std::errc::permission_denied; ++turn) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        fs::rename(from, to, ec);
+    }
+    if (ec) throw std::runtime_error("the package cannot be moved to " + Quoted(PathText(to)) + ": " + ec.message());
 }
 
 // `text` with each {{name}} replaced by its value.
@@ -946,7 +1142,11 @@ bool RunAgain(PackageGraph& from, const fs::path& scratch, const std::function<b
             return false;
         }
     }
-    if (reasons.empty()) reasons = ColumnRefusals(*from.chain);
+    if (reasons.empty()) {
+        reasons = ColumnRefusals(*from.chain);
+        const std::vector<std::string> of_models = ModelRefusals(from);
+        reasons.insert(reasons.end(), of_models.begin(), of_models.end());
+    }
     if (reasons.empty()) {
         const TableMatch match = MatchWithFile(from, scratch, cancelled);
         from.same_order = match.same_order;
@@ -1073,34 +1273,161 @@ json StepOf(const PackageGraph& graph, int id, const fs::path& folder) {
             if (const std::string* group = Setting(node, "group_col"); group && !TrimAscii(*group).empty())
                 step["group"] = TrimAscii(*group);
         }
+    } else if (WorksOverSeveralRows(ran.sql)) {
+        step["several_rows"] = true;  // the programs say so too
     }
     return step;
 }
 
 using PackageGraphs = std::vector<const PackageGraph*>;  // each one after those it reads from, the exported one last
 
-// The columns the model steps learn, which new rows may come without: all but
-// one that a model of the package also reads as a feature.
-std::set<std::string> LearnedColumns(const PackageGraphs& graphs) {
-    std::set<std::string> columns, features;
+// ---- The answer columns ---------------------------------------------------------------------------
+
+// The place of a column in a table, the first one's when several have its name;
+// -1 when none has.
+int ColumnAt(const arrow::Table& table, const std::string& name) {
+    const std::vector<int> places = table.schema()->GetAllFieldIndices(name);
+    return places.empty() ? -1 : places.front();
+}
+
+template <typename T>
+T Checked(arrow::Result<T> made) {
+    if (!made.ok()) throw std::runtime_error(made.status().ToString());
+    return std::move(made).ValueUnsafe();
+}
+
+// The table with column `name` empty.
+std::shared_ptr<arrow::Table> WithoutValues(const std::shared_ptr<arrow::Table>& table, const std::string& name) {
+    const int place = ColumnAt(*table, name);
+    const auto type = table->field(place)->type();
+    const auto empty = std::make_shared<arrow::ChunkedArray>(Checked(arrow::MakeArrayOfNull(type, table->num_rows())));
+    return Checked(table->SetColumn(place, arrow::field(name, type), empty));
+}
+
+// A Data Input of one of the package's graphs that reads a file of new rows.
+using InputPlace = std::pair<const PackageGraph*, int>;
+
+// Where the columns of the run's tables come from: a table of another input can
+// have a column of the same name, and a step can make one afresh.
+class ColumnOrigins {
+public:
+    // The input that column `name` of the table of `id` is from, handed on by
+    // the steps between or worked out from it under its own name. None when a
+    // step makes it, or makes it from two inputs.
+    std::optional<InputPlace> Of(const PackageGraph& from, int id, const std::string& name) {
+        const auto known = origins_.try_emplace(std::tuple(&from, id, name));
+        if (known.second) known.first->second = Find(from, id, name);
+        return known.first->second;
+    }
+
+private:
+    std::optional<InputPlace> Find(const PackageGraph& from, int id, const std::string& name) {
+        const Chain& chain = *from.chain;
+        const int place = ColumnAt(*chain.Ran(id).table, name);
+        if (place < 0) return std::nullopt;
+        if (IsSource(chain.Node(id))) {
+            const auto held = from.held.find(id);
+            if (held == from.held.end()) return InputPlace(&from, id);
+            const PackageGraph& other = *held->second.graph;
+            return Of(other, held->second.input.value_or(other.last), name);
+        }
+        std::vector<int> have_it;
+        for (const auto& [read_as, made_by] : chain.InputsOf(id))
+            if (ColumnAt(*chain.Ran(made_by).table, name) >= 0) have_it.push_back(made_by);
+        if (have_it.empty()) return std::nullopt;
+        const std::string kind = KindOf(chain.Node(id).type);
+        if (kind == "rename" && ColumnAt(*chain.Ran(have_it.front()).table, name) != place) return std::nullopt;
+        if (kind == "sql" && (have_it.size() > 1 || Mentions(chain.Ran(id).sql, name))) {
+            const std::optional<int> made_from = MadeFrom(chain, id, name);
+            return made_from ? Of(from, *made_from, name) : std::nullopt;
+        }
+        return Of(from, have_it.front(), name);
+    }
+
+    static bool Mentions(const std::string& sql, const std::string& name) {
+        const std::string word = ToLowerAscii(name), quoted = '"' + word + '"';
+        const std::vector<std::string> tokens = TokensOf(sql);
+        return std::any_of(tokens.begin(), tokens.end(),
+                           [&](const std::string& token) { return token == word || token == quoted; });
+    }
+
+    // The table whose column `name` a query makes its own from: the query runs
+    // again with that column empty in one table at a time. The one whose values
+    // it hands on leaves it empty; else the only one that changes it.
+    static std::optional<int> MadeFrom(const Chain& chain, int id, const std::string& name) {
+        const CapturedStep& ran = chain.Ran(id);
+        const auto alone = [&](const std::shared_ptr<arrow::Table>& table) {
+            return Checked(table->SelectColumns({ColumnAt(*table, name)}));
+        };
+        const auto& inputs = chain.InputsOf(id);
+        std::set<int> handed_on, changed;
+        for (size_t emptied = 0; emptied < inputs.size(); ++emptied) {
+            const int made_by = inputs[emptied].second;
+            if (ColumnAt(*chain.Ran(made_by).table, name) < 0) continue;
+            std::vector<SqlTransformInput> tables;
+            for (const auto& [read_as, step] : inputs) tables.push_back(SqlTransformInput{read_as, chain.Ran(step).table});
+            tables[emptied].table = WithoutValues(tables[emptied].table, name);
+            SqlTransform query;
+            query.AllowAnyTypes();
+            const auto again = query.Run(ran.sql, tables);
+            if (!again.ok) continue;
+            const auto made = alone(again.table);
+            if (made->num_rows() > 0 && made->column(0)->null_count() == made->num_rows()) handed_on.insert(made_by);
+            else if (!MatchTables(alone(ran.table), made).difference.empty()) changed.insert(made_by);
+        }
+        const std::set<int>& from = handed_on.empty() ? changed : handed_on;
+        return from.size() == 1 ? std::optional<int>(*from.begin()) : std::nullopt;
+    }
+
+    std::map<std::tuple<const PackageGraph*, int, std::string>, std::optional<InputPlace>> origins_;
+};
+
+// The columns new rows may come without, by the input they are read by.
+using AnswerColumns = std::map<InputPlace, std::set<std::string>>;
+
+// The answer columns: what the model steps learn, in the input it comes from,
+// but for one that a model of the package also reads as a feature; and the ones
+// the user names, in the inputs that hold what is learned, or in every input
+// when none of those has a column of that name. `made`: the learned ones that a
+// step makes.
+AnswerColumns AnswersOf(const PackageGraphs& graphs, const std::vector<std::string>& named, ColumnOrigins& origins,
+                        std::set<std::string>& made) {
+    std::set<std::string> features;
+    for (const PackageGraph* from : graphs)
+        for (const auto& [id, names] : from->features) features.insert(names.begin(), names.end());
+
+    AnswerColumns learned;
     for (const PackageGraph* from : graphs) {
-        for (const int id : from->chain->Steps()) {
+        for (const auto& [id, names] : from->features) {
             const gui::MLNode& node = from->chain->Node(id);
-            if (const std::string kind = KindOf(node.type); kind != "cox" && kind != "trees") continue;
             // The parameters the step reads: a tree that learns numbers may still
             // hold the Event column of an earlier choice.
             const auto parameters = ShownParameters(node.type, node.parameters);
-            for (const char* key : {"target_col", "event_column"})
-                if (const auto name = parameters.find(key); name != parameters.end() && !TrimAscii(name->second).empty())
-                    columns.insert(TrimAscii(name->second));
-            json model;
-            if (std::string error; !artifact_json::ReadJsonFile(from->chain->Ran(id).model_file, model, &error))
-                throw std::runtime_error(Quoted(node.name) + " kept no model that can be read: " + error);
-            for (const auto& name : model.at("model").at("feature_names")) features.insert(name.get<std::string>());
+            for (const char* key : {"target_col", "event_column"}) {
+                const auto setting = parameters.find(key);
+                const std::string name = setting == parameters.end() ? std::string() : TrimAscii(setting->second);
+                if (name.empty() || features.count(name)) continue;
+                if (const auto place = origins.Of(*from, from->chain->InputsOf(id).front().second, name))
+                    learned[*place].insert(name);
+                else
+                    made.insert(name);
+            }
         }
     }
-    for (const auto& name : features) columns.erase(name);
-    return columns;
+
+    AnswerColumns answers = learned;
+    for (const auto& name : named) {
+        std::vector<InputPlace> have_it, beside_learned;
+        for (const PackageGraph* from : graphs) {
+            for (const int id : from->chain->Sources()) {
+                if (from->held.count(id) || ColumnAt(*from->chain->Ran(id).table, name) < 0) continue;
+                have_it.emplace_back(from, id);
+                if (learned.count(have_it.back())) beside_learned.push_back(have_it.back());
+            }
+        }
+        for (const auto& place : beside_learned.empty() ? have_it : beside_learned) answers[place].insert(name);
+    }
+    return answers;
 }
 
 // The chain in lines: of each graph the Data Inputs, the steps, then what is
@@ -1209,6 +1536,8 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
 
     const Chain& chain = *model.chain;
     result.refusals = RefusalsAfterTheRun(chain, model.last, *answer);
+    const std::vector<std::string> of_models = ModelRefusals(model);
+    result.refusals.insert(result.refusals.end(), of_models.begin(), of_models.end());
     std::set<std::string> source_columns;  // of the files of new rows
     for (const PackageGraph* from : graphs)
         for (const int id : from->chain->Sources())
@@ -1228,11 +1557,13 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
     fs::remove_all(unfinished);
     fs::create_directories(unfinished);
 
-    std::set<std::string> answers = LearnedColumns(graphs);
-    std::vector<std::string> made;  // answers no file holds
-    std::copy_if(answers.begin(), answers.end(), std::back_inserter(made),
-                 [&](const std::string& name) { return !source_columns.count(name); });
-    answers.insert(request.answer_columns.begin(), request.answer_columns.end());
+    ColumnOrigins origins;
+    std::set<std::string> made;  // learned, and no column of a file of new rows
+    const AnswerColumns answers = AnswersOf(graphs, request.answer_columns, origins, made);
+    const auto answers_of = [&](const InputPlace& place) {
+        const auto held = answers.find(place);
+        return held == answers.end() ? std::set<std::string>() : held->second;
+    };
 
     const std::string duckdb_version = LinkedDuckDBVersion();
     // A blend learns nothing: the rows are those of a model behind it.
@@ -1252,7 +1583,7 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
     for (const PackageGraph* from : graphs) {
         for (const int id : from->chain->Sources()) {
             if (from->held.count(id)) plan["steps"].push_back(ReadOf(*from, id));
-            else plan["sources"].push_back(SourceOf(*from, id, answers));
+            else plan["sources"].push_back(SourceOf(*from, id, answers_of({from, id})));
         }
         for (const int id : from->chain->Steps()) plan["steps"].push_back(StepOf(*from, id, unfinished));
         if (from == &model) continue;
@@ -1265,6 +1596,12 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
     }
     plan["output"]["step"] = PlanId(model, model.last);
     plan["output"]["prediction"] = answer->risk_column;
+    // The answer columns that reach the last table: empty when the new rows
+    // come without them. One of the same name that a step makes is a result.
+    plan["output"]["answer"] = json::array();
+    for (const auto& name : chain.Ran(model.last).table->ColumnNames())
+        if (const auto place = origins.Of(model, model.last, name); place && answers_of(*place).count(name))
+            plan["output"]["answer"].push_back(name);
 
     result.fit = std::string(all_rows ? "every row but the Data Split's test rows" : "the Train rows") + ", " +
                  std::to_string(learned) + " of " + std::to_string(marks.size());
@@ -1281,12 +1618,18 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
             plan["sources"].size() == 1 ? "new_rows.csv" : "new_rows_" + std::to_string(++number) + ".csv";
         command += " --input \"" + source["name"].get<std::string>() + "=" + rows + "\"";
     }
-    std::string ranks;  // what the README says of an answer that ranks the rows
+    std::string ranks;  // what the README says of steps whose answer for a row depends on the others
     for (const auto& step : plan["steps"])
         if (step.contains("whole_table"))
             ranks += "\n\n" + InCode(step["column"].get<std::string>()) + " ranks each row among the rows you score together" +
                      (step.contains("group") ? ", inside its " + InCode(step["group"].get<std::string>()) : std::string()) +
                      ". Score all\nrows you want to compare in one file.";
+    std::vector<std::string> together;
+    for (const auto& step : plan["steps"])
+        if (step.contains("several_rows")) together.push_back(Quoted(step["node"].get<std::string>()));
+    if (!together.empty())
+        ranks += "\n\nSteps that work over several rows at a time (a sum, a group, a window): " + Joined(together) +
+                 ".\nThey see the rows you score together and no others. Score all rows that belong\ntogether in one file.";
     const auto listed = [](const std::vector<std::string>& lines) {
         return lines.empty() ? std::string("- None.") : "- " + Joined(lines, "\n- ");
     };
@@ -1307,7 +1650,7 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
     for (const char* file : {"predict.py", "prepare.py", "LICENSE"}) WriteText(unfinished / file, ReadText(tools / file));
 
     fs::remove(out);  // an empty folder, or nothing
-    fs::rename(unfinished, out);
+    MoveIntoPlace(unfinished, out);
     result.ok = true;
     return result;
 }

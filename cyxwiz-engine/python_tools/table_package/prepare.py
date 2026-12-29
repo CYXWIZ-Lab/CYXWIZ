@@ -13,6 +13,7 @@ import json
 import os
 import re
 from collections import Counter
+from operator import itemgetter
 from typing import NamedTuple
 
 import duckdb
@@ -48,6 +49,7 @@ class PackageError(Exception):
 class Prepared(NamedTuple):
     table: pa.Table  # the last step's rows, marks and all
     rows_read: dict[str, int]  # by input name
+    decimals: list[str]  # a sentence for each column of whole numbers that holds others in the new rows
     dropped: list[str]  # a sentence for each step that left rows out
     ranked: list[str]  # a sentence for each step whose answer for a row depends on the others
     absent: list[str]  # the answer columns no file of new rows has
@@ -106,11 +108,43 @@ def _kind_words(kind: pa.DataType) -> str:
     return f"{kind} values"
 
 
-def _wider(recorded: pa.DataType) -> list[pa.DataType]:
-    """The types a number column is read as when the training file's is too narrow."""
-    if not pa.types.is_integer(recorded):
-        return []
-    return [kind for kind in (pa.int64(), pa.float64()) if kind != recorded]
+UNITS = {"s": "whole seconds", "ms": "milliseconds", "us": "microseconds", "ns": "nanoseconds"}
+
+
+def _held(kind: pa.DataType) -> str:
+    """What the training data held, told beside a value that does not fit it: a time by its unit too."""
+    if pa.types.is_date(kind):
+        return "dates"
+    if pa.types.is_timestamp(kind):
+        return f"dates and times in {UNITS[kind.unit]}"
+    if pa.types.is_time(kind):
+        return f"times in {UNITS[kind.unit]}"
+    return _kind_words(kind)
+
+
+def _whole(values: pa.ChunkedArray, recorded: pa.DataType) -> pa.ChunkedArray | None:
+    """Numbers, or their text, as the training file's whole numbers, or as 64-bit ones where those are too narrow.
+
+    None when no type of whole numbers holds them all as they are.
+    """
+    for kind in (recorded, pa.int64(), pa.uint64()):
+        try:
+            return values.cast(kind)
+        except pa.ArrowInvalid:
+            continue
+    return None
+
+
+def _whole_again(values: pa.ChunkedArray, recorded: pa.DataType) -> pa.ChunkedArray:
+    """A column of whole numbers that came as doubles, whole again and with NaN as a missing value.
+
+    It stays doubles when a number is not whole, or so large that a double may
+    have changed it already.
+    """
+    values = pc.if_else(pc.is_nan(values), pa.scalar(None, values.type), values)
+    largest = pc.max(pc.abs(values)).as_py()
+    whole = _whole(values, recorded) if largest is None or largest < 2 ** 53 else None
+    return values if whole is None else whole
 
 
 def _open_csv(file, settings: dict):
@@ -137,37 +171,63 @@ def _open_csv(file, settings: dict):
         return start.schema.names, read
 
 
+def _misfit(read, columns, recorded: dict[str, pa.DataType], path: str, failed: Exception) -> PackageError:
+    """What is wrong with the first of `columns` that cannot be read in its type, which is looked for by halves."""
+    name = columns[0][0]
+    while columns:
+        half = columns[:(len(columns) + 1) // 2]
+        try:
+            read(half)
+        except pa.ArrowInvalid as error:
+            columns, name, failed = half, half[0][0], error
+            if len(half) == 1:
+                break
+        else:
+            columns = columns[len(half):]
+    value = re.search(r"invalid value '(.*)'", str(failed), re.DOTALL)
+    if value is None:
+        return PackageError(f"{path}: column '{name}' cannot be read: {_reason(failed)}")
+    return PackageError(
+        f"{path}: column '{name}' holds '{value.group(1)}', and the training data held {_held(recorded[name])} there")
+
+
 def _csv_columns(read, columns, path: str) -> dict[str, pa.ChunkedArray]:
-    """The columns in the training file's types, a number that does not fit in a wider one.
+    """The columns in the training file's types, a whole number that does not fit in a wider one.
 
     Types are never guessed from the new rows: "007" in a text column stays
-    "007", and an empty column keeps its type.
+    "007", and an empty column keeps its type. The file is read once when the
+    types fit, and at most twice more when a whole number does not, however
+    many columns there are.
     """
+    recorded = dict(columns)
+
+    def read_as(kinds: dict[str, pa.DataType]) -> dict[str, pa.ChunkedArray]:
+        table = read(list(kinds.items()))
+        return {name: table.column(i) for i, name in enumerate(kinds)}
+
     try:
-        table = read(columns)
-        return {name: table.column(i) for i, (name, _) in enumerate(columns)}
+        return read_as(recorded)
     except pa.ArrowInvalid as error:
         if "conversion error" not in str(error):
             raise PackageError(f"{path} cannot be read: {_reason(error)}") from None
-        failed = error
-    if len(columns) > 1:  # halves, until the columns that do not fit stand alone
-        middle = len(columns) // 2
-        return {**_csv_columns(read, columns[:middle], path), **_csv_columns(read, columns[middle:], path)}
-    name, recorded = columns[0]
-    for kind in _wider(recorded):
-        try:
-            return {name: read([(name, kind)]).column(0)}
-        except pa.ArrowInvalid as error:
-            failed = error
-    value = re.search(r"invalid value '(.*)'", str(failed), re.DOTALL)
-    if value is None:
-        raise PackageError(f"{path}: column '{name}' cannot be read: {_reason(failed)}")
-    raise PackageError(
-        f"{path}: column '{name}' holds '{value.group(1)}', and the training data held {_kind_words(recorded)} there")
+    # The whole numbers as text, which tells for each column alone what it
+    # fits in; then the ones no whole number fits as doubles.
+    whole = [name for name, kind in columns if pa.types.is_integer(kind)]
+    kinds = {name: pa.string() if name in whole else kind for name, kind in columns}
+    try:
+        values = read_as(kinds)
+        for name in whole:
+            values[name] = _whole(pc.ascii_trim(values[name], " \t"), recorded[name])
+        kinds = {name: pa.float64() for name in whole if values[name] is None}
+        if kinds:
+            values.update({name: _whole_again(doubles, recorded[name]) for name, doubles in read_as(kinds).items()})
+        return values
+    except pa.ArrowInvalid as error:
+        raise _misfit(read, list(kinds.items()), recorded, path, error) from None
 
 
 def _parquet_column(values: pa.ChunkedArray, name: str, recorded: pa.DataType, path: str) -> pa.ChunkedArray:
-    """A Parquet column in the training file's type, a number that does not fit in a wider one."""
+    """A Parquet column in the training file's type, a whole number that does not fit in a wider one."""
     if values.null_count == len(values):
         return pa.chunked_array([pa.nulls(len(values), recorded)])
     if pa.types.is_dictionary(values.type):
@@ -178,15 +238,16 @@ def _parquet_column(values: pa.ChunkedArray, name: str, recorded: pa.DataType, p
         raise PackageError(
             f"{path}: column '{name}' holds {_kind_words(values.type)}, and the training data held "
             f"{_kind_words(recorded)} there")
-    if pa.types.is_integer(recorded) and pa.types.is_floating(values.type):
-        return values.cast(pa.float64())
-    for kind in [recorded, *_wider(recorded)]:
-        try:
-            # A whole number past 2^53 rounds as a double, as it does in a CSV file.
-            return values.cast(kind, safe=not pa.types.is_floating(kind))
-        except pa.ArrowInvalid:
-            continue
-    raise PackageError(f"{path}: column '{name}' holds {values.type} values that do not fit the training data's {recorded}")
+    if pa.types.is_integer(recorded):
+        if pa.types.is_floating(values.type):
+            return _whole_again(values.cast(pa.float64()), recorded)
+        return _whole(values, recorded)  # one of the 64-bit types holds every column of whole numbers
+    try:
+        # A whole number past 2^53 rounds as a double, as it does in a CSV file.
+        return values.cast(recorded, safe=not pa.types.is_floating(recorded))
+    except pa.ArrowInvalid:
+        raise PackageError(
+            f"{path}: column '{name}' holds {values.type} values that do not fit the training data's {recorded}") from None
 
 
 def _with_marks(read: dict, values: dict[str, pa.ChunkedArray]) -> StepTable:
@@ -202,8 +263,8 @@ def _with_marks(read: dict, values: dict[str, pa.ChunkedArray]) -> StepTable:
     return StepTable(pa.Table.from_arrays(arrays, names=names), query_names)
 
 
-def read_source(source: dict, path: str) -> tuple[StepTable, set[str]]:
-    """One input's new rows as the steps expect them, and the answer columns its file has."""
+def read_source(source: dict, path: str) -> tuple[StepTable, set[str], list[str]]:
+    """One input's new rows as the steps expect them, the answer columns its file has, and what to say of its numbers."""
     if not os.path.isfile(path):
         raise PackageError(f"{path} is not a file")
     recorded = [(name, TYPES[kind]) for name, kind in source["columns"]]
@@ -233,7 +294,11 @@ def read_source(source: dict, path: str) -> tuple[StepTable, set[str]]:
     except (pa.ArrowException, OSError) as error:
         raise PackageError(f"{path} cannot be read: {_reason(error)}") from None
 
-    return _with_marks(source, values), {name for name in source["answer"] if name in values}
+    decimals = [
+        f"'{name}' of '{source['name']}' holds numbers that are not whole, or too large to keep exactly. It is read as "
+        "decimals, and the training data held whole numbers there."
+        for name, kind in present if pa.types.is_integer(kind) and pa.types.is_floating(values[name].type)]
+    return _with_marks(source, values), {name for name in source["answer"] if name in values}, decimals
 
 
 def _read_table(step: dict, table: pa.Table) -> StepTable:
@@ -370,15 +435,19 @@ def _cox_risk(step: dict, fitted: dict, table: pa.Table) -> pa.Table:
         if coefficient == 0:  # left out of the model: a missing value there costs nothing
             continue
         risk += (_feature(table.column(name)) - mean) * coefficient
-    risk[~np.isfinite(risk)] = np.nan
     return table.append_column(step["column"], pa.array(risk, pa.float64()))
 
 
-def _at_leaves(nodes: list[dict], answer: str, features: np.ndarray) -> np.ndarray:
-    """What one tree says of each row: `answer` at the leaf the row comes to."""
-    leaf, feature, threshold, left, right = (
-        np.array([node[name] for node in nodes])
-        for name in ("is_leaf", "feature_index", "threshold", "left_child", "right_child"))
+def _at_leaves(nodes: list[dict], answer: str, features: np.ndarray, places: list[int] | None = None) -> np.ndarray:
+    """What one tree says of each row: `answer` at the leaf the row comes to.
+
+    `places`: the column of `features` each feature of the tree is, when it was
+    given some of them only.
+    """
+    of_node = itemgetter("is_leaf", "feature_index", "threshold", "left_child", "right_child", answer)
+    leaf, feature, threshold, left, right, said = map(np.array, zip(*map(of_node, nodes)))
+    if places is not None:
+        feature = np.array(places)[feature]  # a leaf splits by none, and its -1 is never looked at
     at = np.zeros(len(features), dtype=np.intp)
     going = np.flatnonzero(~leaf[at])  # the rows not at a leaf yet: all of them go one level down at a time
     while going.size:
@@ -386,7 +455,7 @@ def _at_leaves(nodes: list[dict], answer: str, features: np.ndarray) -> np.ndarr
         # Left up to the threshold and on it; a missing value is not, and goes right.
         at[going] = np.where(features[going, feature[here]] <= threshold[here], left[here], right[here])
         going = going[~leaf[at[going]]]
-    return np.array([node[answer] for node in nodes])[at]
+    return said[at]
 
 
 def _tree_answers(step: dict, fitted: dict, table: pa.Table) -> pa.Table:
@@ -397,11 +466,10 @@ def _tree_answers(step: dict, fitted: dict, table: pa.Table) -> pa.Table:
     if kind == "DecisionTreeClassifier":
         classes = _at_leaves(model["nodes"], "predicted_class", features)
     elif kind == "RandomForestClassifier":
-        votes = np.zeros((table.num_rows, len(labels)), dtype=np.int64)
+        votes, rows = np.zeros((table.num_rows, len(labels)), dtype=np.int64), np.arange(table.num_rows)
         for tree in model["trees"]:
             # A tree of the forest numbers the features it was given.
-            chosen = _at_leaves(tree["model"]["nodes"], "predicted_class", features[:, tree["feature_indices"]])
-            votes[np.arange(table.num_rows), chosen] += 1
+            votes[rows, _at_leaves(tree["model"]["nodes"], "predicted_class", features, tree["feature_indices"])] += 1
         classes = votes.argmax(axis=1)  # the first class of those with the most votes
     elif kind == "GradientBoostingClassifier":
         scores = np.tile(np.array(model["initial_scores"], dtype=np.float64), (table.num_rows, 1))
@@ -459,29 +527,35 @@ def _ranked(step: dict, rows: int) -> str:
     return f"'{step['column']}' ranks {among}. Score all rows you want to compare in one file."
 
 
+def _read_by(step: dict) -> list[str]:
+    """The tables a step reads, by the ids of what made them."""
+    return list(step["inputs"].values()) if step["kind"] == "sql" else [step["input"]]
+
+
 def run_steps(plan: dict, folder: str, paths: dict[str, str]) -> Prepared:
     """The package's steps on the new rows; `paths` holds a file for each input by name."""
-    tables: dict[str, StepTable] = {}
+    tables: dict[str, StepTable] = {}  # the ones a later step still reads
     rows_read: dict[str, int] = {}
+    decimals: list[str] = []
     dropped: list[str] = []
     ranked: list[str] = []
     answers: dict[str, None] = {}  # in the inputs' order, each once
     held: set[str] = set()
     with_values: set[str] = set()
     for source in plan["sources"]:
-        tables[source["id"]], held_here = read_source(source, paths[source["name"]])
-        rows = tables[source["id"]].table
-        rows_read[source["name"]] = rows.num_rows
+        made, held_here, decimals_here = read_source(source, paths[source["name"]])
+        tables[source["id"]] = made
+        rows_read[source["name"]] = made.table.num_rows
+        decimals += decimals_here
         answers.update(dict.fromkeys(source["answer"]))
         held |= held_here
-        with_values |= {name for name in held_here if rows.column(name).null_count < rows.num_rows}
+        with_values |= {name for name in held_here if made.table.column(name).null_count < made.table.num_rows}
+    last_reader = {made_by: step["id"] for step in plan["steps"] for made_by in _read_by(step)}
     for step in plan["steps"]:
-        if step["kind"] == "sql":
-            inputs = [tables[made_by] for made_by in step["inputs"].values()]
-            made = _step_table(step, _run_query(step, tables))
-        else:
-            inputs = [tables[step["input"]]]
-            made = _made_from(folder, step, inputs[0].table)
+        inputs = [tables[made_by] for made_by in _read_by(step)]
+        made = (_step_table(step, _run_query(step, tables)) if step["kind"] == "sql"
+                else _made_from(folder, step, inputs[0].table))
+        tables = {made_by: read for made_by, read in tables.items() if last_reader.get(made_by) != step["id"]}
         tables[step["id"]] = made
         table = made.table
         # The rows a step hands on carry the marks; a table it only looks things
@@ -493,6 +567,10 @@ def run_steps(plan: dict, folder: str, paths: dict[str, str]) -> Prepared:
             dropped.append(f"'{step['node']}' gave no row.")
         if step.get("whole_table"):
             ranked.append(_ranked(step, table.num_rows))
-    return Prepared(tables[plan["output"]["step"]].table, rows_read, dropped, ranked,
+    together = [step["node"] for step in plan["steps"] if step.get("several_rows")]
+    if together:
+        ranked.append(f"Worked out over several rows at a time, the new rows alone: {listed(together)}. "
+                      "Score all rows that belong together in one file.")
+    return Prepared(tables[plan["output"]["step"]].table, rows_read, decimals, dropped, ranked,
                     [name for name in answers if name not in held],
                     [name for name in answers if name not in with_values])
