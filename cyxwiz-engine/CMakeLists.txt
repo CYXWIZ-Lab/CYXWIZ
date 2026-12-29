@@ -10863,6 +10863,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_cross_attention_graph_training
     test_linear_attention_training
     test_metric_graph_training
+    test_training_health
     test_regularization_node_training
     test_scheduler_node_training
     test_engine_node_parity

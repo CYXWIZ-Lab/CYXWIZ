@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <stdexcept>
 #include <utility>
 
 #include <arrayfire.h>
@@ -24,7 +26,7 @@ ClassificationDecisionScalar BuildTripletOrderScalar(
     const Tensor& predictions,
     size_t triplets) {
     const auto& shape = predictions.Shape();
-    if (shape.size() != 2 || shape[0] != 3 * triplets ||
+    if (shape.size() != 2 || shape[0] % 3 != 0 || shape[0] / 3 != triplets ||
         predictions.GetDataType() != DataType::Float32) {
         return {};
     }
@@ -56,7 +58,7 @@ ClassificationDecisionScalar BuildPairDecisionScalar(
     ClassificationDecisionMode mode,
     float threshold) {
     const auto& shape = predictions.Shape();
-    if (shape.size() != 2 || shape[0] != 2 * pairs || similar.NumElements() != pairs ||
+    if (shape.size() != 2 || shape[0] % 2 != 0 || shape[0] / 2 != pairs || similar.NumElements() != pairs ||
         predictions.GetDataType() != DataType::Float32 || similar.GetDataType() != DataType::Float32) {
         return {};
     }
@@ -130,6 +132,10 @@ ClassificationDecisionScalar BuildMinedDecisionScalar(
 
 // [batch, width] rows on the device from any layout with that element count.
 af::array DecisionRows(const Tensor& values, size_t batch, size_t width, const char* what) {
+    if (width > static_cast<size_t>((std::numeric_limits<int32_t>::max)()) ||
+        batch > (std::numeric_limits<size_t>::max)() / width) {
+        throw std::overflow_error("ClassificationDecisionCount: shape exceeds the class index or element limit");
+    }
     if (values.NumElements() != batch * width) {
         throw std::invalid_argument(std::string("ClassificationDecisionCount: ") + what + " hold " +
                                     std::to_string(values.NumElements()) + " values, expected " +
@@ -156,7 +162,7 @@ ClassificationDecisionScalar BuildClassificationDecisionScalarArrayFire(
         (targets.GetDataType() == DataType::Int32 || targets.GetDataType() == DataType::Int64) &&
         targets.NumElements() == batch_size;
     af::array correct_mask;
-    af::array valid_mask = af::constant(1.0f, static_cast<dim_t>(batch_size));
+    af::array valid_count;
     if (mode == ClassificationDecisionMode::BinaryLogit ||
         mode == ClassificationDecisionMode::BinaryProbability) {
         // Column 0 decides, as the host helpers do.
@@ -166,16 +172,25 @@ ClassificationDecisionScalar BuildClassificationDecisionScalarArrayFire(
             : DecisionRows(targets, batch_size, output_width, "targets").col(0);
         correct_mask = (pred.col(0) >= cut) == (target >= 0.5f);
     } else if (class_index_targets) {
-        const af::array target_indices = af::flat(targets.GetRowMajorFlatArray()).as(s32);
+        // Keep Int64 labels intact. Narrowing first can turn a different
+        // class into the winner or into the ignored class.
+        const af::array target_indices = af::flat(targets.GetRowMajorFlatArray());
+        const auto winners = FirstArgmaxRows(pred).as(target_indices.type());
+        correct_mask = winners == target_indices;
         if (ignore_index) {
-            valid_mask = (target_indices != *ignore_index).as(f32);
+            const af::array valid = target_indices != *ignore_index;
+            // Out-of-range sentinels cannot equal the predicted class.
+            if (*ignore_index >= 0 && static_cast<size_t>(*ignore_index) < output_width)
+                correct_mask = correct_mask && valid;
+            valid_count = af::sum(valid.as(f32));
         }
-        correct_mask = (FirstArgmaxRows(pred) == target_indices).as(f32) * valid_mask;
     } else {
         const af::array target = DecisionRows(targets, batch_size, output_width, "targets");
         correct_mask = FirstArgmaxRows(pred) == FirstArgmaxRows(target);
     }
-    af::array counts = af::join(0, af::sum(af::flat(correct_mask.as(f32))), af::sum(af::flat(valid_mask)));
+    // A dense target or an unmasked batch has a known denominator.
+    if (valid_count.isempty()) valid_count = af::constant(static_cast<float>(batch_size), 1);
+    af::array counts = af::join(0, af::sum(af::flat(correct_mask.as(f32))), valid_count);
     counts.eval();
     return {Tensor::FromSemanticArray(counts, {2})};
 }
@@ -229,12 +244,13 @@ ClassificationDecisionCount ReadClassificationDecisionScalar(
     if (!std::isfinite(total) || total <= 0.0f) {
         return {};
     }
-    const auto rounded_total = static_cast<size_t>(std::llround(total));
+    if (total >= static_cast<float>((std::numeric_limits<size_t>::max)()))
+        throw std::overflow_error("ClassificationDecisionCount: count exceeds size_t");
+    const auto rounded_total = static_cast<size_t>(std::round(total));
     if (!std::isfinite(correct) || correct <= 0.0f) {
         return {0, rounded_total};
     }
-    const auto rounded_correct = static_cast<size_t>(std::llround(correct));
-    return {std::min(rounded_correct, rounded_total), rounded_total};
+    return {static_cast<size_t>(std::round(std::min(correct, total))), rounded_total};
 }
 
 ClassificationDecisionCount CountClassificationDecisionScalars(

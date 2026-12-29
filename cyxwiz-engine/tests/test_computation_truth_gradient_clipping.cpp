@@ -229,6 +229,19 @@ int main(int, char** argv) {
     std::string why;
     const bool fused = cyxwiz::AdamOptimizer::StepTogether({{&probe_adam, &probe, &probe_grad}}, 0.0f, why);
     for (bool on_device : {false, true}) {
+        // The exact norm is representable even when the raw Float32 squares
+        // overflow or underflow. Split the 3-4-5 triangle across parameters.
+        for (float factor : {1.0e20f, 1.0e-30f}) {
+            const float x[] = {3.0f * factor, 0.0f}, y = -4.0f * factor;
+            Params g{{"x", Tensor({2}, x)}, {"y", Tensor({1}, &y)}};
+            const float norm = on_device ? Values(cyxwiz::ClipGradientsByGlobalNormOnDevice(g, 1.0f)).at(0)
+                                         : cyxwiz::ClipGradientsByGlobalNorm(g, 1.0f);
+            Check(std::abs(norm / (5.0f * factor) - 1.0f) < 1e-5f, "global norm survives extreme squares");
+            const auto a = Values(g.at("x")), b = Values(g.at("y"));
+            const float unit = factor > 1.f ? 0.2f : factor;
+            Check(std::abs(a[0] / unit - 3.0f) < 1e-5f && a[1] == 0.0f &&
+                      std::abs(b[0] / unit + 4.0f) < 1e-5f, "clipping preserves direction across parameters");
+        }
         Params invalid{{"first", Tensor::Ones({2}, cyxwiz::DataType::Float32)},
                        {"last", Tensor::Ones({2}, cyxwiz::DataType::Int32)}};
         try {
