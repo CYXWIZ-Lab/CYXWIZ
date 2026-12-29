@@ -254,7 +254,12 @@ def check_large_inputs():
     first_step("LAMB", 0.1, [2e19], [1], [1.8e19])
     first_step("Adafactor", 0.1, [2e19], [1], [1.8e19])
     # One Newton-Schulz iteration on a unit row has a closed form.
-    first_step("Muon", 1, [[0, 0]], [[1e22, 0]], [[-(3.4445 - 4.775 + 2.0315), 0]], ns_steps=1)
+    # For either orientation the smaller Gram matrix is 1x1. This exercises
+    # OpenCL's one-column result handling, including the 1x1 parameter.
+    unit = -(3.4445 - 4.775 + 2.0315)
+    first_step("Muon", 1, [[0, 0]], [[1e22, 0]], [[unit, 0]], ns_steps=1)
+    first_step("Muon", 1, [[0], [0]], [[1e22], [0]], [[unit * 2**0.5], [0]], ns_steps=1)
+    first_step("Muon", 1, [[0]], [[1e22]], [[unit]], ns_steps=1)
 
     with np.testing.assert_raises(ValueError):
         cx.DenseOptimizer(cx.OptimizerType.ASGD, 1e20, {"lambd": 1e20})

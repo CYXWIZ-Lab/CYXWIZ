@@ -1,5 +1,6 @@
 #include "cyxwiz/optimizers/dense.h"
 #include "../arrayfire_eval.h"
+#include "../arrayfire_matmul.h"
 #include "optimizer_norm.h"
 #include "optimizer_utils.h"
 #include <arrayfire.h>
@@ -195,9 +196,9 @@ af::array Orthogonalize(af::array x, int steps, float eps) {
     x.eval();
     x = x / af::tile(FloorAt(optimizer_detail::DeviceL2(x), eps), x.dims());
     for (int i = 0; i < steps; ++i) {
-        const auto gram = af::matmulNT(x, x);
-        const auto correction = 2.0315f * af::matmul(gram, gram) - 4.7750f * gram;
-        x = 3.4445f * x + af::matmul(correction, x);
+        const auto gram = DeviceMatMulNT(x, x);
+        const auto correction = 2.0315f * DeviceMatMul(gram, gram) - 4.7750f * gram;
+        x = 3.4445f * x + DeviceMatMul(correction, x);
     }
     return tall ? af::transpose(x) : x;
 }
