@@ -39,6 +39,7 @@
 // that repeat in a batch and a smaller last batch among them.
 //
 //   test_oracle_train                      compare with the committed fixture
+//   test_oracle_train --profile-first-batch  time the first MLP and its negative control
 //   test_oracle_train --write-exports DIR  write each model's export and spec
 //                                          (then run the generator)
 #include "training_oracle_test.h"
@@ -60,6 +61,7 @@
 #include "../../src/core/sha256_digest.h"
 #include "../../src/core/split_partitioning.h"
 #include "../../src/core/training_executor.h"
+#include "../../src/core/training_trace_collector.h"
 #include "../../src/core/training_pass.h"
 #include "../../src/core/weight_match.h"
 #include "../../src/core/weight_start.h"
@@ -68,6 +70,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -1981,7 +1984,21 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     }
 }
 
-void RunModel(const ZooModel& model, const json& c, const json& tolerance) {
+// Take the snapshot inside the first batch callback, before later samples
+// accumulate. Loss and metrics have timings but no timed stage events.
+StepCheck ProfileFirstBatch(const char* run) {
+    return [run](const cyxwiz::IExecutableModel&, const json&, const std::string& at) {
+        if (at != "step 1") return;
+        const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
+        json stages = json::object();
+        for (const auto& entry : trace.stage_timings) stages[entry.stage] = entry.total_ms;
+        Check(stages.contains("Forward") && stages.contains("Backward") && stages.contains("UpdateParameters"),
+              "first batch has stage timings");
+        std::cout << "First batch " << run << " ms " << stages.dump() << std::endl;
+    };
+}
+
+void RunModel(const ZooModel& model, const json& c, const json& tolerance, bool profile = false) {
     std::cout << model.name << ": " << model.summary << "\n";
     const auto exported = Export(model);
     const fs::path committed = FixtureDir() / (model.name + ".py");
@@ -2031,7 +2048,8 @@ void RunModel(const ZooModel& model, const json& c, const json& tolerance) {
     const double atol = tolerance.at("atol").get<double>();
     const double rtol = tolerance.at("rtol").get<double>();
     const double noise_atol = tolerance.at("noise_atol").get<double>();
-    const Trajectory run = Train(config, c, model.batch_size, atol, rtol, noise_atol, true);
+    const Trajectory run = Train(config, c, model.batch_size, atol, rtol, noise_atol, true,
+                                  profile ? ProfileFirstBatch("reference") : StepCheck{});
     const size_t steps = c.at("steps").size();
     Check(run.status == "completed", model.name + ": the run completes (" + run.status + ": " + run.reason + ")");
     Check(run.layout_problem.empty(), model.name + ": every layer takes the fixture's values: " + run.layout_problem);
@@ -2046,7 +2064,8 @@ void RunModel(const ZooModel& model, const json& c, const json& tolerance) {
     // must miss by more than ten tolerances.
     cyxwiz::TrainingConfiguration mutated = config;
     mutated.learning_rate *= 1.1f;
-    const Trajectory miss = Train(mutated, c, model.batch_size, atol, rtol, noise_atol, false);
+    const Trajectory miss = Train(mutated, c, model.batch_size, atol, rtol, noise_atol, false,
+                                   profile ? ProfileFirstBatch("control") : StepCheck{});
     Check(miss.worst.excess > 10.0, model.name + ": learning rate x 1.1 misses (" +
                                         std::to_string(miss.worst.excess) + " tolerances at " + miss.worst.where + ")");
     // The model with a provider layer also runs the compute path standard end to end
@@ -2498,7 +2517,15 @@ void RegisterDatasetHooks() {
 int main(int argc, char** argv) {
     RegisterDatasetHooks();
     if (argc == 3 && std::string(argv[1]) == "--write-exports") return WriteExports(argv[2]);
+    const bool profile = argc == 2 && std::string(argv[1]) == "--profile-first-batch";
+    const auto start = std::chrono::steady_clock::now();
     if (!cyxwiz::test::BeginTrainingOracleTest("test_oracle_train")) return 1;
+    if (profile) {
+        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+        // The device switch activates before main. This measures only the
+        // oracle's repeat activation and training route setup.
+        std::cout << "Oracle device reactivation ms " << elapsed.count() << std::endl;
+    }
     try {
         const fs::path debug_root = fs::temp_directory_path() / "cyxwiz_oracle_train_debug";
         const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_override(debug_root);
@@ -2508,6 +2535,17 @@ int main(int argc, char** argv) {
         if (!in.good()) return 1;
         const json fixture = json::parse(in);
         std::cout << "fixture: torch " << fixture.at("torch_version").get<std::string>() << "\n";
+        if (profile) {
+            const auto model = MlpBatchNorm();
+            const auto& models = fixture.at("models");
+            const auto it = std::find_if(models.begin(), models.end(),
+                                         [&](const json& c) { return c.at("name") == model.name; });
+            Check(it != models.end(), "first-batch fixture exists");
+            if (it != models.end()) RunModel(model, *it, fixture.at("tolerance"), true);
+            const auto problem = cyxwiz::test::TrainingDeviceProblem();
+            Check(problem.empty(), "every run on the requested device: " + problem);
+            return g_failures == 0 ? 0 : 1;
+        }
         for (const ZooModel& model : Zoo()) {
             const auto it = std::find_if(fixture.at("models").begin(), fixture.at("models").end(),
                                          [&](const json& c) { return c.at("name") == model.name; });

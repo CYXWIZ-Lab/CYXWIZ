@@ -227,9 +227,10 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
 
     // The epochs saved with the layer snapshots, and the checkpoints' record.
     const auto saved = cyxwiz::LoadTrainingRunRecord(run.saved_under);
-    Check(saved && saved->epochs.size() == static_cast<size_t>(kEpochs) && !saved->HasMetric() && !saved->regression &&
-              saved->epochs.back().val_loss && !saved->epochs.back().val_metric,
-          "the epochs saved with its layer snapshots have no metric");
+    Check(saved && saved->epochs.size() == static_cast<size_t>(kEpochs) &&
+              saved->Metric() == cyxwiz::RunMetric::Unknown && saved->epochs.back().val_loss &&
+              !saved->epochs.back().train_metric && !saved->epochs.back().val_metric,
+          "the epochs saved with its layer snapshots have no accuracy and no MAE");
     std::string error;
     const auto resume = cyxwiz::RunResumeCheckpoints(folder);
     const auto checkpoint = resume.empty() ? std::nullopt : cyxwiz::OpenCheckpoint(resume.back(), error);

@@ -583,11 +583,8 @@ bool AudioEpochOrder::IsEpochComplete() const {
 }
 
 size_t AudioEpochOrder::GetNumBatches() const {
-    if (batch_size_ <= 0) return 0;
-    if (drop_last_ && current_phase_ == BatcherPhase::Train) {
-        return epoch_order_.size() / static_cast<size_t>(batch_size_);
-    }
-    return (epoch_order_.size() + batch_size_ - 1) / batch_size_;
+    return CountBatches(epoch_order_.size(), static_cast<size_t>(std::max(0, batch_size_)),
+                        drop_last_ && current_phase_ == BatcherPhase::Train);
 }
 
 const std::vector<size_t>& AudioEpochOrder::Part(BatcherPhase phase) const {

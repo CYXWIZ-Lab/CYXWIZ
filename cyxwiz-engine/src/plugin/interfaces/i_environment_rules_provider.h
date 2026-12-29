@@ -8,20 +8,18 @@
 // and action with its unit, what is rewarded and what ends an episode. The
 // Engine shows them on the RL Training Dashboard, before and during training.
 //
-// The Engine finds this through
-// IPlugin::QueryInterface("IEnvironmentRulesProvider") when the plugin starts,
-// for a plugin that also offers IEnvironmentProvider (Training permission). It
-// changes no other type of the SDK: a plugin without it works as before, and
-// an Engine that does not know it never asks. The Engine then shows what the
-// description says and "Not described by the plugin" for the rest.
+// The class that is the plugin's IEnvironmentProvider derives from this too,
+// or plugin/environment_plugin.h is given both. For a plugin without it the
+// Engine shows what the description says and "Not described by the plugin" for
+// the rest.
 //
 // Lifetime. The provider is the plugin's own object, as IEnvironmentProvider
 // is: it lives until OnShutdown, and the Engine keeps the library loaded while
 // it calls. The Engine copies the words during the call and keeps nothing else.
 //
-// Threads. The Engine calls it from its main thread, one call at a time, and
-// may call it while a training run steps the plugin's environments on other
-// threads: what the two share is the plugin's to guard. The Engine asks when
+// Threads. It may be called from any thread, several at once, and while a
+// training run steps the plugin's environments: what the calls share is the
+// plugin's to guard. The Engine asks when
 // the user looks at an environment's rules, when the environment or its
 // settings change, and when a run starts, never every frame: answer from what
 // you already know, without a long file read.
@@ -63,9 +61,10 @@ struct PluginEnvironmentRules {
     std::string source{};   // where the rules are written, for a reader who wants to change them
                             // ("inverted_pendulum.xml and its task preset"); empty: not told
     // In the order to show them. The Observation rules together cover the
-    // observation, in its order: their sizes add up to observation_size. The
-    // Action rules cover the action the same way (action_size; 1 for a choice),
-    // and the Engine shows each one's bounds from action_low and action_high.
+    // observation, in its order: their sizes add up to those of
+    // PluginEnvironmentInfo::observation. The Action rules cover
+    // PluginEnvironmentInfo::actions the same way (1 for a choice), and the
+    // Engine shows each one's bounds from there.
     // A kind without a rule is one you do not describe; for an environment
     // that never ends early, say so in an Ending rule.
     std::vector<PluginEnvironmentRule> rules{};

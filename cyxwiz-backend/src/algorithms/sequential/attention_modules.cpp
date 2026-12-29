@@ -1,4 +1,6 @@
 #include <cyxwiz/sequential.h>
+#include <cyxwiz/attention_dimensions.h>
+#include <arrayfire.h>
 #include <stdexcept>
 #include <cyxwiz/layers/transformer.h>
 #include "attention_configuration.h"
@@ -54,6 +56,7 @@ MultiHeadAttentionModule::MultiHeadAttentionModule(size_t embed_dim, size_t num_
     if (options_.rope && options_.alibi) {
         throw std::invalid_argument("MultiHeadAttention cannot use rope and alibi together");
     }
+    if (options_.num_kv_heads < 0) throw std::invalid_argument("MultiHeadAttention num_kv_heads must be nonnegative");
     if (options_.sliding_window < 0) {
         throw std::invalid_argument("MultiHeadAttention sliding_window must be >= 0");
     }
@@ -198,7 +201,7 @@ std::string CrossAttentionModule::GetName() const {
 
 namespace {
 
-constexpr float kLinearAttentionUnbounded = std::numeric_limits<float>::max();
+constexpr float kLinearAttentionUnbounded = (std::numeric_limits<float>::max)();
 
 }  // namespace
 
@@ -248,7 +251,7 @@ Tensor LinearAttentionModule::JoinHeads(const Tensor& heads) const {
         .Reshape({batch * seq, embed_dim_});
 }
 
-Tensor LinearAttentionModule::Forward(const Tensor& input) {
+Tensor LinearAttentionModule::Forward(const Tensor& input) try {
     // For this Forward only: taken first, so a Forward that throws does not
     // leave them for the next one.
     const std::shared_ptr<const SequenceLengths> lengths = TakeSequenceLengths();
@@ -258,8 +261,13 @@ Tensor LinearAttentionModule::Forward(const Tensor& input) {
         throw std::invalid_argument("LinearAttention expects Float32 [batch, seq_len, " +
                                     std::to_string(embed_dim_) + "] input");
     }
-    input_shape_ = shape;
     const size_t seq = shape[1];
+    if (lengths && (lengths->Batch() != shape[0] || lengths->MaxLength() != seq))
+        throw std::invalid_argument("LinearAttention: the sequence lengths do not fit the input");
+    attention_dimensions::Elements({shape[0], seq, embed_dim_}, "LinearAttention input");
+    const size_t side = causal_ ? seq : head_dim_;
+    attention_dimensions::Elements({shape[0], num_heads_, side, side}, "LinearAttention workspace");
+    input_shape_ = shape;
     rows_ = input.Reshape({shape[0] * seq, embed_dim_});
     q_pre_ = SplitHeads(Project(rows_, "q"));
     k_pre_ = SplitHeads(Project(rows_, "k"));
@@ -277,9 +285,6 @@ Tensor LinearAttentionModule::Forward(const Tensor& input) {
     // head layout.
     key_mask_ = Tensor();
     if (lengths) {
-        if (lengths->Batch() != shape[0] || lengths->MaxLength() != seq) {
-            throw std::invalid_argument("LinearAttention: the sequence lengths do not fit the input");
-        }
         key_mask_ = SplitHeads(Tensor::Ones({shape[0] * seq, embed_dim_}, DataType::Float32) *
                                lengths->Valid().Reshape({shape[0] * seq, 1}));
         phi_k_ = phi_k_ * key_mask_;
@@ -288,10 +293,10 @@ Tensor LinearAttentionModule::Forward(const Tensor& input) {
     if (causal_) {
         // A = (phi(Q) phi(K)^T) masked to j <= i; out = A V / (A 1 + eps).
         if (mask_.Shape() != std::vector<size_t>{seq, seq}) {
-            mask_ = Tensor::Zeros({seq, seq});
-            for (size_t i = 0; i < seq; ++i) {
-                for (size_t j = 0; j <= i; ++j) mask_.Set(i, j, 1.0f);
-            }
+            const af::dim4 dims(static_cast<dim_t>(seq), static_cast<dim_t>(seq));
+            auto lower = (af::range(dims, 0, s64) >= af::range(dims, 1, s64)).as(f32);
+            lower.eval();
+            mask_ = Tensor::FromSemanticArray(lower, {seq, seq});
         }
         weights_ = phi_q_.BatchMatMul(phi_k_.Transpose(1, 2)) * mask_;
         numerator = weights_.BatchMatMul(v_);
@@ -306,6 +311,13 @@ Tensor LinearAttentionModule::Forward(const Tensor& input) {
     out_heads_ = numerator / den_;
     context_ = JoinHeads(out_heads_);
     return Project(context_, "o").Reshape(shape);
+} catch (...) {
+    // A projection or mask failure must not pair stale activations with a new shape.
+    input_shape_.clear();
+    rows_ = q_pre_ = k_pre_ = phi_q_ = phi_k_ = v_ = Tensor();
+    summary_ = key_sum_ = weights_ = mask_ = key_mask_ = Tensor();
+    out_heads_ = den_ = context_ = Tensor();
+    throw;
 }
 
 Tensor LinearAttentionModule::Backward(const Tensor& grad_output) {

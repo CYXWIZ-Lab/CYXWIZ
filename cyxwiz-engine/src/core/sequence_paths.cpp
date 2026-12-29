@@ -4,25 +4,40 @@
 #include "paired_speech_text.h"
 #include "sequence_pool_layers.h"
 
+#include <cyxwiz/window_geometry.h>
+
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace cyxwiz {
 
 SequenceLengthRule SequenceLengthRule::After(const SequenceWindow& window) const {
-    if (window.kernel == 0 || window.stride == 0 || window.dilation == 0)
-        throw std::invalid_argument("a sequence window needs a kernel, stride and dilation above 0");
+    const auto offset = window_geometry::Offset(window.kernel, window.stride, window.padding, window.dilation);
     const auto step = static_cast<int64_t>(window.stride);
-    const auto pad = 2 * static_cast<int64_t>(window.padding);
-    const auto span = static_cast<int64_t>(window.dilation * (window.kernel - 1) + 1);
-    // One window alone: floor((L + pad - span + step) / step), for the rows
-    // that reach its span with their padding.
-    const int64_t needs = std::max<int64_t>(1, span - pad);
-    return {add + (pad - span + step) * stride, stride * step, std::max(shortest, needs * stride - add)};
+    constexpr auto high = (std::numeric_limits<int64_t>::max)();
+    constexpr auto low = (std::numeric_limits<int64_t>::min)();
+    const auto scale = [&](int64_t value) {
+        if (stride <= 0 || value > high / stride || value < low / stride)
+            throw std::invalid_argument("sequence window product exceeds int64");
+        return value * stride;
+    };
+    const auto delta = scale(offset + step);
+    const auto needs = scale(std::max<int64_t>(1, -offset));
+    if ((delta > 0 && add > high - delta) || (delta < 0 && add < low - delta) ||
+        (add < 0 && needs > high + add))
+        throw std::invalid_argument("sequence window offset exceeds int64");
+    const auto next = add + delta;
+    if (next > high - static_cast<int64_t>(window_geometry::index_limit))
+        throw std::invalid_argument("sequence window has no room for int32 row lengths");
+    return {next, scale(step), std::max(shortest, needs - add)};
 }
 
 size_t SequenceLengthRule::StepsOf(size_t length) const {
+    if (length > window_geometry::index_limit || stride <= 0 ||
+        add > (std::numeric_limits<int64_t>::max)() - static_cast<int64_t>(length))
+        throw std::invalid_argument("sequence row is outside the supported length range");
     const auto steps = static_cast<int64_t>(length);
     return steps < shortest ? 0 : static_cast<size_t>((steps + add) / stride);
 }
@@ -52,7 +67,7 @@ namespace {
 
 // What layer `index` passes on of the path that reaches it.
 SequencePath PathAfterLayer(const TrainingConfiguration& config, size_t index, const SequencePath& in,
-                            const CompiledGraphNode& node) {
+                            const CompiledGraphNode& node, SequencePaths& paths) {
     const CompiledLayer& layer = config.layers[index];
     SequencePath out;
     if (spatial::IsSequenceWindowLayer(layer.type)) {
@@ -63,7 +78,8 @@ SequencePath PathAfterLayer(const TrainingConfiguration& config, size_t index, c
             out.rule = in.rule.After(window);
             if (!SequenceLengthRule{}.After(window).KeepsEveryLength()) out.windows.push_back({window, index});
         } catch (const std::invalid_argument&) {
-            out.origin.reset();  // Compile reports the setting
+            if (!paths.invalid_window) paths.invalid_window = index;
+            out.origin.reset();
         }
         return out;
     }
@@ -111,11 +127,33 @@ SequencePath PathAfterLayer(const TrainingConfiguration& config, size_t index, c
 // A row length at which the two rules differ: the longest one up to
 // `longest`, else the first above it; 0 when they differ too far out to name.
 size_t LengthWhereTheyDiffer(const SequenceLengthRule& a, const SequenceLengthRule& b, size_t longest) {
-    for (size_t length = longest; length > 0; --length)
-        if (a.StepsOf(length) != b.StepsOf(length)) return length;
-    const size_t reach = longest + static_cast<size_t>(a.stride * b.stride + std::max(a.shortest, b.shortest));
-    for (size_t length = longest + 1; length <= reach; ++length)
-        if (a.StepsOf(length) != b.StepsOf(length)) return length;
+    // Each rule is constant until its next step change. After the
+    // first change these boundaries are exactly one stride apart. If
+    // two consecutive changes coincide, the strides coincide too.
+    constexpr auto limit = static_cast<int64_t>(window_geometry::index_limit);
+    const auto start = static_cast<int64_t>(std::min(longest, window_geometry::index_limit));
+    if (a.stride == b.stride && a.add == b.add && a.shortest != b.shortest) {
+        const auto first = std::min(a.shortest, b.shortest);
+        const auto last = std::max(a.shortest, b.shortest) - 1;
+        if (first > limit) return 0;
+        return static_cast<size_t>(start < first ? first : std::min(start, last));
+    }
+    for (const bool forward : {false, true}) {
+        auto row = start;
+        // Check the starting row, the first nonempty row and up to
+        // two further transitions (the first interval may be partial).
+        for (int i = 0; i < 4; ++i) {
+            if (a.StepsOf(row) != b.StepsOf(row)) return static_cast<size_t>(row);
+            const auto distance = [&](const SequenceLengthRule& rule) -> int64_t {
+                if (row < rule.shortest) return forward ? rule.shortest - row : row + 1;
+                const auto remainder = (row + rule.add) % rule.stride;
+                return forward ? rule.stride - remainder : std::min(remainder, row - rule.shortest) + 1;
+            };
+            const auto jump = std::min(distance(a), distance(b));
+            if (jump > (forward ? limit - row : row)) break;
+            row += forward ? jump : -jump;
+        }
+    }
     return 0;
 }
 
@@ -137,7 +175,7 @@ SequencePaths ResolveSequencePaths(const TrainingConfiguration& config) {
     const auto enter_layer = [&](size_t index, SequencePath in, const CompiledGraphNode& node) {
         const auto& shape = config.layers[index].input_shape;
         if (in.origin && in.rule.KeepsEveryLength() && !shape.empty()) in.longest = shape.front();
-        SequencePath out = PathAfterLayer(config, index, in, node);
+        SequencePath out = PathAfterLayer(config, index, in, node, paths);
         paths.outputs[config.layers[index].node_id] = out;
         paths.inputs[index] = std::move(in);
         return out;

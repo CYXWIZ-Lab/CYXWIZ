@@ -90,6 +90,59 @@ GPUs configures `-DCYXWIZ_ORACLE_DEVICES="cpu;cuda;opencl"`. GPU entries run
 one at a time per device. `test_transformer_dropout` gets its device and an
 output file (`<build>/oracle/transformer_dropout_<device>.json`) as arguments.
 
+## First-batch profiling
+
+Run `test_oracle_train --profile-first-batch` to isolate the MLP with batch
+normalization. It checks five updates against the same PyTorch weights and
+losses, then runs the higher-rate negative control. Both runs must bind the
+requested device with strict execution. The regular test still runs the full
+model suite. The device switch runs before main, so the reactivation time
+excludes initial backend discovery.
+
+Set `CYXWIZ_PROFILE_STAGE_SYNC=1` to wait for device work at stage boundaries
+and `AF_TRACE=jit` to see kernel compilation and disk loads. Layer and health
+timings nest inside the training stages. Avoid summing nested and parent
+times. Use a fresh process to measure disk reuse.
+
+For a Windows GPU build, run the following from the repository root. Set
+`--device` to the desired index and use `--backend cuda` for the CUDA check.
+Add dependency folders with `--dll-dir` as needed. The check changes the
+temporary directory between launches, verifies the cache location and
+reuse, then tests an explicit override and a blocked profile path.
+
+```
+python cyxwiz-engine/tests/computation_truth/reference/verify_windows_kernel_cache.py --runtime build/bin/Release --backend opencl --device 0
+```
+
+## Optimizer trajectories and schedule exports
+
+`test_computation_truth_optimizer_trajectory` checks the 16 optimizer types
+available on the training canvas. It runs the two SGD configurations and the
+other 15 types on tiny gradients and on a stream with exact zeros. Each
+Float32 case compares a 4 × 5 parameter at updates 1, 5, 10, 25 and 50 against
+a CPU PyTorch reference. The test restores the optimizer into a fresh instance
+after update 25. ASGD also checks the running average against PyTorch's
+`ax`. The absolute and relative tolerances are 2e-6 and 2e-5. Float64 cases
+check the Engine's type refusal when the device supports Float64.
+
+The references use `torch.optim` where the algorithms agree. Lion, LAMB,
+LARS and the Float32 matrix variant of Muon use separate tensor equations.
+For the 12 configurations with epsilon, the test also requires one stream
+to miss by more than ten tolerances after multiplying epsilon by ten.
+
+To regenerate or exercise these checks from the repository root, use the
+same torch version recorded in the fixture. The last command uses the
+built `test_code_export` to compare PyTorch and native rates at every update,
+including warmup ties and zero or one rising update in a one-cycle schedule.
+Add `--dll-dir` for dependency directories if needed.
+
+```
+python cyxwiz-engine/tests/computation_truth/reference/generate_optimizer_trajectory_fixtures.py
+python scripts/checks/check_oracle_fixtures.py . --update optimizer_trajectory_pytorch.json
+python scripts/checks/check_oracle_coverage.py .
+python cyxwiz-engine/tests/computation_truth/reference/verify_optimizer_schedules.py --runtime build/bin/Release
+```
+
 ## Level 2: a model trained against its own PyTorch export
 
 `test_oracle_train` (`tests/oracle/test_oracle_train.cpp`, ctest
@@ -544,6 +597,49 @@ that a step copies nothing to the host. The PyTorch export writes both as classe
 its own; `reference/verify_matching_pairs_code_export.py` (oracle venv, no build
 needed) runs their text on the same cases, and `test_oracle_train` trains a graph
 of each form beside its export.
+
+For the PyCyxWiz sequence export, build `test_code_export` and `pycyxwiz`
+and place the current extension and its runtime libraries in the test binary
+directory. From this folder run
+`python reference/verify_sequence_export.py --runtime <build>/bin/Release --backend cpu`.
+On Windows, add `--dll-dir <path>` for each extra runtime DLL folder. Repeat
+with `--backend cuda` on a CUDA device. Use a trusted local build because the
+test executes the generated source.
+
+The test exports bidirectional RNN, GRU and LSTM graphs with last-state
+regression or attentive pooling and a cosine classifier. It compares scores,
+loss, input and parameter gradients with packed PyTorch using identical
+weights. It changes padding, checks margin growth and reloads saved weights
+into a fresh instance. The speaker path uses the PyTorch classes checked by
+`verify_speaker_code_export.py`, so run that fixture check too.
+
+The same test verifies an untied TimeDistributed GRU tagger with an explicit
+ignore index and invalid IDs in padding. It generates PCM WAV files with mixed
+rates and channel counts and runs four speaker exports through training and
+prediction. It compares waveform, power spectrum, HTK Mel and MFCC values
+with NumPy, including 2:1 resampling, and verifies mixed-batch outputs against
+individual reads. A pipeline fixture also compares stratified and
+grouped partitions, shuffle order and crop draws with native C++ results.
+It checks gain and noise level, real-frame normalization against NumPy,
+train-only fitting with unavailable held-out files, mask replay, clean
+prediction and restoration of weights with fitted statistics. A second
+audio fixture checks recorded and generated rooms, cyclic noise, preemphasis,
+PCEN, first and second differences and five frame measurements. It compares
+the waveform and feature values to NumPy and checks clean prediction after
+reloading without the auxiliary files.
+
+The build needs libsndfile. On Windows compare the hash
+of the staged `pycyxwiz.pyd` with the newly built ABI-tagged file under
+`lib/Release` before starting Python.
+
+For a synchronized audio measurement, run
+`python reference/benchmark_audio_batch.py --runtime <build>/bin/Release --backend cpu`
+with the same DLL folders, then repeat on CUDA. Each batch reads six five-second
+WAVs and returns three-second log Mel windows to NumPy. The script separates
+first-call latency from the median after two warm-ups. Device memory is a
+snapshot after the timed batches, so it cannot establish a peak. For a
+numerical comparison, add `--save-dir <folder>` on the baseline and
+`--compare-dir <folder>` on the candidate with the same backend.
 
 `test_oracle_pair_verification` (ctest
 `oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`

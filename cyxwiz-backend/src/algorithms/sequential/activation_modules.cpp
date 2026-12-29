@@ -1,6 +1,36 @@
 #include <cyxwiz/sequential.h>
 
+#include <arrayfire.h>
+#include <stdexcept>
+
 namespace cyxwiz {
+namespace {
+
+// The debugger can differentiate an evaluation more than once. Keep the
+// ArrayFire buffer used by Forward until the next attempt, without cloning
+// a current host mirror or retaining the previous batch during execution.
+template <class Op>
+Tensor ForwardActivation(Op& op, const Tensor& input, Tensor& saved, bool semantic) {
+    saved = Tensor();
+    Tensor output = op.Forward(input);
+    if (semantic) {
+        saved = Tensor::FromSemanticArray(input.GetSemanticArray(), input.Shape());
+    } else {
+        Tensor snapshot(input.GetArray());
+        // Native ArrayFire shapes omit trailing singleton dimensions.
+        if (snapshot.Shape() != input.Shape()) snapshot = snapshot.Reshape(input.Shape());
+        saved = std::move(snapshot);
+    }
+    return output;
+}
+
+template <class Op>
+Tensor BackwardActivation(Op& op, const Tensor& grad, const Tensor& saved) {
+    if (saved.Shape().empty()) throw std::logic_error("Activation backward requires a successful forward");
+    return op.Backward(grad, saved);
+}
+
+}  // namespace
 
 // ============================================================================
 // ReLUModule Implementation
@@ -11,12 +41,11 @@ ReLUModule::ReLUModule() {
 }
 
 Tensor ReLUModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, true);
 }
 
 Tensor ReLUModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 // ============================================================================
@@ -29,12 +58,11 @@ PReLUModule::PReLUModule(int num_parameters, float init)
     , num_parameters_(num_parameters) {}
 
 Tensor PReLUModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, true);
 }
 
 Tensor PReLUModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 std::map<std::string, Tensor> PReLUModule::GetParameters() {
@@ -66,12 +94,11 @@ SigmoidModule::SigmoidModule() {
 }
 
 Tensor SigmoidModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, true);
 }
 
 Tensor SigmoidModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 // ============================================================================
@@ -83,12 +110,11 @@ TanhModule::TanhModule() {
 }
 
 Tensor TanhModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, true);
 }
 
 Tensor TanhModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 // ============================================================================
@@ -102,12 +128,11 @@ LeakyReLUModule::LeakyReLUModule(float negative_slope)
 }
 
 Tensor LeakyReLUModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, false);
 }
 
 Tensor LeakyReLUModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 std::string LeakyReLUModule::GetName() const {
@@ -125,12 +150,11 @@ ELUModule::ELUModule(float alpha)
 }
 
 Tensor ELUModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, false);
 }
 
 Tensor ELUModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 std::string ELUModule::GetName() const {
@@ -144,12 +168,11 @@ std::string ELUModule::GetName() const {
 SELUModule::SELUModule() : activation_(std::make_unique<SELUActivation>()) {}
 
 Tensor SELUModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, false);
 }
 
 Tensor SELUModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 // ============================================================================
@@ -161,12 +184,11 @@ GELUModule::GELUModule() {
 }
 
 Tensor GELUModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, false);
 }
 
 Tensor GELUModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 // ============================================================================
@@ -178,12 +200,11 @@ SwishModule::SwishModule() {
 }
 
 Tensor SwishModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, false);
 }
 
 Tensor SwishModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 // ============================================================================
@@ -195,12 +216,11 @@ MishModule::MishModule() {
 }
 
 Tensor MishModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, false);
 }
 
 Tensor MishModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 // ============================================================================
@@ -212,12 +232,11 @@ HardswishModule::HardswishModule() {
 }
 
 Tensor HardswishModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, false);
 }
 
 Tensor HardswishModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 // ============================================================================
@@ -229,12 +248,11 @@ HardsigmoidModule::HardsigmoidModule() {
 }
 
 Tensor HardsigmoidModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, false);
 }
 
 Tensor HardsigmoidModule::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 // ============================================================================
@@ -246,12 +264,11 @@ ReLU6Module::ReLU6Module() {
 }
 
 Tensor ReLU6Module::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
-    return activation_->Forward(input);
+    return ForwardActivation(*activation_, input, input_cache_, false);
 }
 
 Tensor ReLU6Module::Backward(const Tensor& grad_output) {
-    return activation_->Backward(grad_output, input_cache_);
+    return BackwardActivation(*activation_, grad_output, input_cache_);
 }
 
 } // namespace cyxwiz

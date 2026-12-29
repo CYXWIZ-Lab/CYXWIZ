@@ -496,6 +496,16 @@ inline bool IsSupportedTrainingOptimizer(gui::NodeType type) {
         case gui::NodeType::RMSprop:
         case gui::NodeType::Adagrad:
         case gui::NodeType::NAdam:
+        case gui::NodeType::Adadelta:
+        case gui::NodeType::LAMB:
+        case gui::NodeType::Lion:
+        case gui::NodeType::Adamax:
+        case gui::NodeType::RAdam:
+        case gui::NodeType::Adafactor:
+        case gui::NodeType::Muon:
+        case gui::NodeType::ASGD:
+        case gui::NodeType::Rprop:
+        case gui::NodeType::LARS:
             return true;
         default:
             return false;

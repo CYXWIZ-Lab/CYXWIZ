@@ -34,6 +34,19 @@ public:
     // Copy i of a batch reset with `seed` draws from this stream only.
     static uint64_t CopySeed(uint64_t seed, int copy);
 
+    // Where the stream is: one that continues from it draws the same numbers
+    struct Position {
+        uint64_t state = 0;
+        bool has_spare = false;
+        double spare = 0.0;
+    };
+    Position At() const { return {state_, has_spare_, spare_}; }
+    void ContinueFrom(const Position& at) {
+        state_ = at.state;
+        has_spare_ = at.has_spare;
+        spare_ = at.spare;
+    }
+
 private:
     uint64_t state_;
     bool has_spare_ = false;
@@ -54,7 +67,12 @@ public:
     virtual void Observe(const mjModel* m, const mjData* d, float* out) const = 0;
     // After mj_resetData: the start state (qpos0 + noise) and mj_forward.
     virtual void ResetState(const mjModel* m, mjData* d, MjRandom& random) const = 0;
-    // ctrl is set; advance frame_skip model steps and score the step.
+    // ctrl is set; advance frame_skip model steps and score the step. Before
+    // its first model step it reads the state only (time, qpos, qvel, act,
+    // ctrl), never what MuJoCo derives from it (xpos, subtree_com, forces,
+    // sensors): after a Step those are one model step old, after a batch
+    // took its saved copies back they are fresh, and both must score the
+    // same (MjEnvBatch::RestoreState; its test steps every task both ways).
     virtual MjTaskStep Step(const mjModel* m, mjData* d, const float* action) const = 0;
     virtual int FrameSkip() const = 0;
 

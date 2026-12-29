@@ -9,7 +9,9 @@ The scripts follow the test device switch the C++ tests follow
 
     CYXWIZ_TEST_ARRAYFIRE_BACKEND = cpu | cuda | opencl | oneapi | default
 
-Unset or empty means cpu. Before pycyxwiz loads ArrayFire, the GPU stacks the
+For a GPU backend, CYXWIZ_CUDA_TEST_DEVICE, CYXWIZ_OPENCL_TEST_DEVICE or
+CYXWIZ_ONEAPI_TEST_DEVICE selects an index within that backend (default 0).
+Unset or empty backend means cpu. Before pycyxwiz loads ArrayFire, the GPU stacks the
 switch does not name are hidden from this process and its children (cpu hides
 them all); a switch that names a GPU, or `default`, waits for the
 machine-wide GPU lock, so two GPU tests never run at once. Then the device is
@@ -98,6 +100,18 @@ def apply_test_device_switch():
     return name
 
 
+def _device_index(name):
+    """Match the C++ switch's nonnegative int range and ASCII decimal syntax."""
+    if name in ("cpu", "default"):
+        return 0
+    key = "CYXWIZ_%s_TEST_DEVICE" % name.upper()
+    value = os.environ.get(key, "") or "0"
+    digits = value.lstrip("0") or "0"
+    if not value.isascii() or not value.isdecimal() or len(digits) > 10 or int(digits) > 2147483647:
+        sys.exit("invalid %s (expected a decimal device index from 0 to 2147483647)" % key)
+    return int(digits)
+
+
 def activate_test_device(pc, name):
     """Activates the switch's device in the imported pycyxwiz and names it."""
     if name == "default":
@@ -105,7 +119,7 @@ def activate_test_device(pc, name):
         return
     types = {"cpu": pc.DeviceType.CPU, "cuda": pc.DeviceType.CUDA,
              "opencl": pc.DeviceType.OPENCL, "oneapi": pc.DeviceType.ONEAPI}
-    device_id = int(os.environ.get("CYXWIZ_OPENCL_TEST_DEVICE", "") or 0) if name == "opencl" else 0
+    device_id = _device_index(name)
     device = pc.Device(types[name], device_id)
     result = device.activate_exact(True)
     if not result.success:

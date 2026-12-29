@@ -157,4 +157,8 @@ inline bool IsTimeToEventLossType(gui::NodeType type) { return type == gui::Node
 // may also be what the model reads, and may be padded token ids.
 inline bool LossComparesPairs(gui::NodeType type) { return type == gui::NodeType::MatchingPairsLoss; }
 
+// A comparison across batch rows needs peers even for a single selected
+// sample. Pairs packed inside one item do not have this requirement.
+inline bool LossComparesRows(gui::NodeType type) { return IsTimeToEventLossType(type) || LossComparesPairs(type); }
+
 }  // namespace cyxwiz

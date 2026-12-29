@@ -309,7 +309,7 @@ std::vector<float> ReadWav(const fs::path& path) {
     return samples;
 }
 
-void TestCorpus(const Example& example) {
+[[maybe_unused]] void TestCorpus(const Example& example) {
     std::cout << "the corpus\n";
     const fs::path folder = example.entry.folder_path;
     const std::vector<Row> rows = ReadRows(example.entry.csv_path);

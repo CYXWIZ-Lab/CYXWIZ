@@ -17,8 +17,12 @@ std::string Fixed(double value, int digits) {
     return buffer;
 }
 
-std::string MetricText(float value, bool regression) {
-    return regression ? Fixed(value, 3) : Fixed(value * 100.0, 2) + " %";
+std::string MetricText(float value, RunMetric kind) {
+    return ScoreIsPercent(kind) ? Fixed(value * 100.0, 2) + " %" : Fixed(value, 3);
+}
+
+std::string MetricPrefix(RunMetric kind) {
+    return kind == RunMetric::Accuracy ? "" : std::string(RunMetricName(kind)) + " ";
 }
 
 const TrainingEpochRecord* EpochOf(const std::optional<TrainingRunRecord>& record, int epoch) {
@@ -96,9 +100,14 @@ RunRow TrainingRunRow(const std::string& run_id, const std::optional<TrainingRun
         if (!best || (record->regression ? *e.val_metric < *best->val_metric : *e.val_metric > *best->val_metric))
             best = &e;
     }
-    if (best)
-        detail += kDot + std::string("best validation ") + (record->regression ? "MAE " : "") +
-                  MetricText(*best->val_metric, record->regression) + " (epoch " + std::to_string(best->epoch) + ")";
+    if (record->scores.best.epoch) {
+        detail += kDot + CheckpointText(record->Metric(), record->scores.best) +
+                  " (epoch " + std::to_string(record->scores.best.epoch) + ")";
+        if (record->scores.restored.epoch)
+            detail += kDot + std::string("restored epoch ") + std::to_string(record->scores.restored.epoch);
+    } else if (best && record->Metric() != RunMetric::Unknown)
+        detail += kDot + std::string("best validation ") + MetricPrefix(record->Metric()) +
+                  MetricText(*best->val_metric, record->Metric()) + " (epoch " + std::to_string(best->epoch) + ")";
     else
         detail += kDot + std::string("final training loss ") + Fixed(record->epochs.back().train_loss, 3);
     row.detail = detail + kDot + snapshots;
@@ -108,11 +117,24 @@ RunRow TrainingRunRow(const std::string& run_id, const std::optional<TrainingRun
 RunRow DebugRunRow(const DebugRunStoreSummary& run) {
     RunRow row;
     row.run_id = run.run_id;
-    row.kind = "Local Debug";
+    row.kind = "Debugger";
+    // Saved summaries use "<mode> [scope]: <outcome>". Older errors can
+    // contain arbitrary text, so only treat known prefixes as mode names.
+    for (const char* mode : {"Local Debug", "Smoke Run", "Full Workflow", "Runtime Trace", "Preflight"}) {
+        if (run.summary.starts_with(mode)) {
+            row.kind = mode;
+            break;
+        }
+    }
     row.title = run.run_id;
     row.when = WhenFromRunId(run.run_id);  // the same clock as training runs, so both sort together
     if (row.when.empty()) row.when = run.timestamp;
-    row.detail = std::string(run.success ? "Passed" : "Needs attention") +
+    const auto split = run.summary.find(": ");
+    std::string verdict = run.success ? "Passed" : "Needs attention";
+    if (row.kind != "Debugger" && split != std::string::npos && split >= row.kind.size()) {
+        verdict = run.summary.substr(split + 2) + run.summary.substr(row.kind.size(), split - row.kind.size());
+    }
+    row.detail = verdict +
                  (run.issue_count ? kDot + std::to_string(run.issue_count) + (run.issue_count == 1 ? " issue" : " issues")
                                   : "");
     const auto add = [&row](std::string key, std::string value) {
@@ -144,12 +166,11 @@ RunRow DebugRunRow(const DebugRunStoreSummary& run) {
 SnapshotTable SnapshotTableFor(const std::string& run_id, const std::optional<TrainingRunRecord>& record,
                                const std::vector<LayerCaptureInfo>& captures) {
     SnapshotTable table;
-    const bool regression = record && record->regression;
+    const auto kind = record ? record->Metric() : RunMetric::Unknown;
     table.heading = "Snapshots of " + run_id + (record && !record->graph_name.empty() ? kDot + record->graph_name : "") +
                     (record && record->total_epochs > 0 ? " (" + std::to_string(record->total_epochs) + " epochs)" : "");
-    // Accuracy or MAE; a run that has neither says so in each row.
-    const bool no_metric = record && !record->epochs.empty() && !record->HasMetric();
-    table.metric_header = no_metric ? "Validation metric" : regression ? "Validation MAE" : "Validation accuracy";
+    table.metric_header = kind == RunMetric::Accuracy ? "Validation accuracy"
+                          : std::string("Validation ") + RunMetricName(kind);
     for (const auto& c : captures) {
         if (c.epoch <= 0) continue;
         SnapshotRow row;
@@ -159,9 +180,8 @@ SnapshotTable SnapshotTableFor(const std::string& run_id, const std::optional<Tr
         if (const TrainingEpochRecord* e = EpochOf(record, c.epoch)) {
             row.train_loss = Fixed(e->train_loss, 3);
             row.val_loss = e->val_loss ? Fixed(*e->val_loss, 3) : "no validation";
-            row.val_metric = e->val_metric ? MetricText(*e->val_metric, regression)
-                             : no_metric   ? "none, only the loss"
-                                           : "no validation";
+            row.val_metric = e->val_metric ? MetricText(*e->val_metric, kind) :
+                             e->val_no_pairs ? "no comparable pairs" : e->val_loss ? "not recorded" : "no validation";
         } else {
             row.train_loss = row.val_loss = row.val_metric = "not recorded";
         }
@@ -178,16 +198,16 @@ std::string SnapshotTitle(const std::string& label, const std::optional<Training
     if (std::sscanf(label.c_str(), "epoch_%d", &epoch) != 1) return label;
     std::string title = "Epoch " + std::to_string(epoch);
     if (const TrainingEpochRecord* e = EpochOf(record, epoch); e && e->val_metric)
-        title += kDot + std::string("validation ") + (record->regression ? "MAE " : "") +
-                 MetricText(*e->val_metric, record->regression);
+        title += kDot + std::string("validation ") + MetricPrefix(record->Metric()) +
+                 MetricText(*e->val_metric, record->Metric());
     return title;
 }
 
 std::string StepperText(size_t index, size_t count, int epoch, const std::optional<TrainingRunRecord>& record) {
     std::string text = std::to_string(index + 1) + " of " + std::to_string(count) + " snapshot" + (count == 1 ? "" : "s");
     if (const TrainingEpochRecord* e = EpochOf(record, epoch); e && e->val_metric)
-        text += kDot + std::string("validation ") + (record->regression ? "MAE " : "") +
-                MetricText(*e->val_metric, record->regression);
+        text += kDot + std::string("validation ") + MetricPrefix(record->Metric()) +
+                MetricText(*e->val_metric, record->Metric());
     return text;
 }
 

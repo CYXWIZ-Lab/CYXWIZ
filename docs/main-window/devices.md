@@ -28,6 +28,14 @@ GPU pack and verify it step by step, see
 While a training run or a playing policy holds the device, the page says
 so and its device and policy changes are greyed out until it ends.
 
+On Windows, the Engine disables ArrayFire's optional Forge windows by
+default to reduce device discovery time. The Studio interface and plots
+use their own renderer. If a plugin needs ArrayFire graphics, leave
+`AF_DISABLE_GRAPHICS` unset and set `CYXWIZ_ENABLE_ARRAYFIRE_GRAPHICS=1`
+before launching the Engine. The Engine preserves any existing
+`AF_DISABLE_GRAPHICS` value. ArrayFire 3.10 treats even `0` as disabled.
+Importing PyCyxWiz in another application leaves its graphics policy unchanged.
+
 ## The backend line
 
 The first line says which ArrayFire backend computes, and where that

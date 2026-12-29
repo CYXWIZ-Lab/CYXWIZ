@@ -64,6 +64,7 @@ struct TrainingConfig {
     float beta1 = 0.9f;             // Adam
     float beta2 = 0.999f;           // Adam
     float epsilon = 1e-8f;          // Adam
+    std::map<std::string, double> optimizer_options;  // settings beyond the legacy fields
 
     // Training settings
     int batch_size = 32;

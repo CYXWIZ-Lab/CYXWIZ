@@ -322,6 +322,7 @@ jobs:
           cyxwiz-cli
           pycyxwiz
           data_formats
+          motor_environment
 
       # The SDK and Python library pages against the built pycyxwiz and SDK
       # headers, and their Python samples run. numpy goes into a virtual
@@ -615,7 +616,12 @@ jobs:
   build-macos-intel:
     name: Build macOS Intel CPU base
     runs-on: macos-15-intel
-    timeout-minutes: 240
+    # A cold x64 vcpkg install alone can take nearly four hours.
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_FROM_API: '1'
+      HOMEBREW_NO_INSTALL_UPGRADE: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -625,6 +631,25 @@ jobs:
           redist.tests.test_backend_pack_target
           redist.tests.test_macho_runtime_closure
           redist.tests.test_package_release.PackageReleaseTests.test_deterministic_zip_preserves_extensionless_executable_mode
+
+      - name: Select Xcode with C++20 thread cancellation
+        run: bash scripts/checks/select_macos_xcode.sh
+
+      # Later homebrew-core revisions compile GCC and ArrayFire from source on
+      # Intel, consuming the job before vcpkg starts. Use the August 28, 2026
+      # formulae with verified x86_64 bottles, including ArrayFire 3.10.0.
+      - name: Pin Homebrew formulae for Intel bottles
+        run: |
+          set -euo pipefail
+          core="$(brew --repository)/Library/Taps/homebrew/homebrew-core"
+          revision=1c9c4db27b13b615ed9d91b95a474cd3abbaa29d
+          if [[ ! -d "$core/.git" ]]; then
+            git init -q "$core"
+            git -C "$core" remote add origin https://github.com/Homebrew/homebrew-core.git
+          fi
+          git -C "$core" fetch --depth=1 origin "$revision"
+          git -C "$core" checkout --detach "$revision"
+          test "$(git -C "$core" rev-parse HEAD)" = "$revision"
 
       - name: Install macOS build dependencies
         run: |
@@ -761,6 +786,7 @@ jobs:
           cyxwiz-cli
           pycyxwiz
           data_formats
+          motor_environment
 
       - name: Normalize ArrayFire redistribution input
         run: |

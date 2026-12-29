@@ -35,6 +35,7 @@ one fails instead of running on it.
     python check_test_device_switch.py [<repository root>]
 """
 import ast
+import os
 import pathlib
 import re
 import sys
@@ -67,8 +68,13 @@ def line_of(text, offset):
     return text.count('\n', 0, offset) + 1
 
 
-def skipped(path, root):
-    return any(part.startswith(SKIPPED_FOLDERS) for part in path.relative_to(root).parts)
+def source_tree(base, root):
+    """Prune dependencies, build outputs and archived test fixtures before traversal."""
+    for parent, dirs, files in os.walk(base):
+        folder = pathlib.Path(parent)
+        dirs[:] = [name for name in dirs if not name.startswith(SKIPPED_FOLDERS)
+                   and folder / name != root / 'internal' / 'repository-private']
+        yield folder, files
 
 
 def cmake_code(path):
@@ -96,9 +102,10 @@ def sources(root, suffixes):
         base = root / folder
         if not base.is_dir():
             continue
-        for path in base.rglob('*'):
-            if path.suffix in suffixes and path.is_file() and not skipped(path, root):
-                yield path
+        for folder_path, files in source_tree(base, root):
+            for name in files:
+                if not name.startswith(SKIPPED_FOLDERS) and pathlib.Path(name).suffix in suffixes:
+                    yield folder_path / name
 
 
 def cpp_hidden_stacks(text):
@@ -148,9 +155,8 @@ def main():
                         '(renamed? update this check)')
 
     # Rules 1 and 2
-    for path in sorted(root.rglob('CMakeLists.txt')):
-        if skipped(path, root):
-            continue
+    for path in sorted(folder / 'CMakeLists.txt' for folder, files in source_tree(root, root)
+                       if 'CMakeLists.txt' in files):
         code = cmake_code(path)
         rel = path.relative_to(root).as_posix()
         tests = re.findall(r'\badd_test\s*\(\s*NAME\s+\S+\s+COMMAND\s+([^\s)]+)', code)

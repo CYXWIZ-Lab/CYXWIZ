@@ -1,7 +1,9 @@
 // Each running Engine gets its own log; only the first writes the layout
 // (core/engine_instance): the lowest free number per log folder, held by a
 // lock the system frees when the Engine ends; a lock file left by an Engine
-// that ended is taken again; the log and rotation names per number.
+// that ended is taken again; the log and rotation names per number. The lock
+// itself (core/exclusive_file): one holder at a time, seen as held without
+// being taken, free and in place once let go.
 
 #include "../src/core/engine_instance.h"
 
@@ -65,6 +67,25 @@ int main() {
     const fs::path missing = folder / "no" / "such" / "folder";
     EngineInstanceLock none;
     Check(none.Acquire(missing, error) == 0 && !error.empty(), "a folder that cannot hold a lock gives 0 and why: " + error);
+
+    std::printf("the file one holder has\n");
+    using cyxwiz::core::ExclusiveFile;
+    using Taken = ExclusiveFile::Taken;
+    const fs::path held = folder / "held.lock";
+    int code = 0;
+    Check(!ExclusiveFile::HeldNow(held) && !fs::exists(held), "a file that is not there is held by no one, and none is made");
+    ExclusiveFile one, two;
+    Check(one.Take(held, code) == Taken::Held && one.Held() && code == 0 && fs::exists(held), "the first holder takes it");
+    Check(two.Take(held, code) == Taken::Busy && !two.Held(), "a second holder is told it is busy");
+    Check(ExclusiveFile::HeldNow(held) && one.Held(), "it is seen as held, and stays with its holder");
+    one.Release();
+    Check(!one.Held() && !ExclusiveFile::HeldNow(held) && fs::exists(held), "let go, it is free and stays in place");
+    Check(two.Take(held, code) == Taken::Held && two.Held(), "the next holder takes it");
+    Check(two.Take(folder / "other.lock", code) == Taken::Held && !ExclusiveFile::HeldNow(held),
+          "taking another file lets go of the first");
+    Check(one.Take(missing / "held.lock", code) == Taken::Failed && code != 0 && !one.Held(),
+          "a file that cannot be made fails with the system's code");
+    two.Release();
 
     std::printf("the process number\n");
     Check(cyxwiz::core::EngineInstanceNumber() == 1, "1 until set");

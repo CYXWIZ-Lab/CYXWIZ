@@ -2,6 +2,7 @@
 
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
+#include "../core/dense_optimizer_node.h"
 #include "../core/studio_inspector_presentation.h"
 #include "ui_tokens.h"
 
@@ -68,6 +69,10 @@ std::optional<Sample> ReadSample(const arrow::Table& table) {
 }
 
 std::pair<std::string, std::string> Setting(const MLNode& n) {
+    if (cyxwiz::IsSupportedOptimizerNodeType(n.type)) {
+        auto rate = Value(n, "learning_rate");
+        return {"Rate", rate.empty() ? Value(n, "lr") : std::move(rate)};
+    }
     switch (n.type) {
     case NodeType::Dense:
         return {"Units", Value(n, "units")};
@@ -90,10 +95,6 @@ std::pair<std::string, std::string> Setting(const MLNode& n) {
     }
     case NodeType::CrossEntropyLoss:
         return {"Reduce", Value(n, "reduction")};
-    case NodeType::Adam:
-    case NodeType::AdamW:
-    case NodeType::SGD:
-        return {"Rate", Value(n, "learning_rate")};
     case NodeType::Output:
         return {"Classes", Value(n, "num_classes")};
     case NodeType::Dropout:

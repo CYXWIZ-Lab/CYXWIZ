@@ -5,6 +5,7 @@
 #include "../src/core/async_task_manager.h"
 #include "../src/core/rl_dashboard_presentation.h"
 #include "../src/gui/rl_check_card.h"
+#include "../src/plugin/environment_plugin.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
 
 #include <atomic>
@@ -143,6 +144,16 @@ void CheckTraining() {
         Same(time->value, "2.4 s", "time: the updates' own time");
         Same(time->line2, "1,280 steps/s now, 1,280 on average", "time: speed");
         Same(time->line3, "at most 21.6 s for the other 27,648 steps; less if it reaches 100", "time: what is left");
+        Check(time->change.empty(), "time: a new run has one part");
+    }
+    {  // a run that went on from a checkpoint: its earlier updates count in the time, and the card says so
+        RunFacts resumed = f;
+        resumed.resumed = true;
+        const auto resumed_cards = BuildCards(resumed);
+        const Card* both = FindCard(resumed_cards, "##kpi_time");
+        Check(both && both->change == "both parts together" && both->direction == 0 && both->change_tone == Tone::Faint &&
+                  both->value == "2.4 s" && both->tooltip.find("resumed") != std::string::npos,
+              "time: a resumed run's card holds both parts and says so");
     }
     const Card* updates = FindCard(cards, "##kpi_updates");
     Check(updates != nullptr, "training: updates card");
@@ -472,6 +483,21 @@ void CheckOffPolicy() {
     Same(BuildHeader(stopped).result, "Stopped at step 2,000, 2,000 of 4,000 steps.", "off-policy: stopped at its step");
 
     Same(UpdatesCsv(reports, true).substr(0, 39), "report,steps,gradient_steps,mean_return", "off-policy: CSV columns");
+
+    // Stop's hover text: a run that writes checkpoints is saved where it stops and can go on
+    Same(StopHelp(false, true),
+         "Stops after the update in progress and saves a resume checkpoint. The policy so far stays to play or save, "
+         "and Train > Resume a run... goes on with the run.",
+         "stop: a PPO run that writes checkpoints");
+    Same(StopHelp(true, true),
+         "Stops after the step in progress and saves a resume checkpoint. The policy so far stays to play or save, "
+         "and Train > Resume a run... goes on with the run.",
+         "stop: a SAC, TD3 or DQN run stops after a step");
+    Same(StopHelp(false, false),
+         "Stops after the update in progress; the policy so far stays to play or save. The run writes no resume "
+         "checkpoints (Keep resume checkpoints is 0 on its learner node), so it cannot go on later.",
+         "stop: a run that writes no checkpoints");
+    Same(StopHelp(true, false).substr(0, 33), "Stops after the step in progress;", "stop: off-policy without checkpoints");
 }
 
 // Where the return comes from (TOFIX257 A3): the walking task's run on screen (2026-12-14): mean
@@ -594,9 +620,8 @@ public:
         cyxwiz::plugin::PluginEnvironmentInfo info;
         info.id = "Slow-v0";
         info.name = "Slow";
-        info.observation_size = info.action_size = 1;
-        info.action_low = {-1.0f};
-        info.action_high = {1.0f};
+        info.observation = {{"State", 1}};
+        info.actions = {{.low = -1.0f, .high = 1.0f}};
         return {info};
     }
     cyxwiz::plugin::PluginEnvironmentCreateResult CreateEnvironments(const std::string&,
@@ -613,7 +638,8 @@ public:
 void CheckCardLetsGoOfItsPlugin() {
     SlowProvider provider;
     auto& registry = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
-    registry.Register("com.example.slow", provider.GetEnvironments()[0], &provider, nullptr);
+    const cyxwiz::plugin::PluginEnvironments offered(provider);
+    Check(registry.Register("com.example.slow", offered.Api(), nullptr).listed == 1, "the slow environment is there");
     {
         ::gui::RLCheckCard card;
         card.StopIfUses([](const std::string&) { return true; });  // no check yet: nothing to wait for

@@ -102,10 +102,12 @@ EvaluationUse SuggestedUse(const std::string& environment_key, const std::map<st
                            const std::map<std::string, std::string>& condition_settings);
 
 // Plays every player on every condition, on the calling thread. `done` is told
-// each part as it ends. A spec with a problem fails with it.
+// each part as it ends, `ended` how many of a part's episodes have ended so
+// far, each time more have. A spec with a problem fails with it.
 EvaluationOutcome RunPolicyEvaluation(
     const EvaluationSpec& spec, std::stop_token stop,
-    const std::function<void(size_t player, size_t condition, const EvaluatedCondition& result)>& done = {});
+    const std::function<void(size_t player, size_t condition, const EvaluatedCondition& result)>& done = {},
+    const std::function<void(size_t player, size_t condition, int episodes)>& ended = {});
 
 // The second player's return less the first's, start by start: two policies
 // that met the same starts differ by this, not by the spread of the starts.

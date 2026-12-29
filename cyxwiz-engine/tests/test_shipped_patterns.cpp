@@ -335,20 +335,16 @@ int main() {
         if (key == "cyxwiz.builtin:CartPole-v1") {
             info.id = "CartPole-v1";
             info.name = "Cart Pole";
-            info.observation_size = 4;
-            info.discrete_actions = true;
-            info.action_size = 1;
-            info.action_count = 2;
+            info.observation = {{"State", 4}};
+            info.actions = {{.choices = 2}};
             info.max_episode_steps = 500;
             return true;
         }
         if (key == "com.cyxwiz.simulation.mujoco:HalfCheetah-v5") {
             info.id = "HalfCheetah-v5";
             info.name = "Half Cheetah";
-            info.observation_size = 17;
-            info.action_size = 6;
-            info.action_low.assign(6, -1.0f);
-            info.action_high.assign(6, 1.0f);
+            info.observation = {{"State", 17}};
+            info.actions.assign(6, {.low = -1.0f, .high = 1.0f});
             info.max_episode_steps = 1000;
             return true;
         }

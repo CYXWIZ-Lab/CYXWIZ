@@ -270,7 +270,7 @@ bool CheckEnvironmentQuantities(const cyxwiz::plugin::PluginEnvironmentRegistry:
         names.push_back(q.name);
         width += static_cast<size_t>(q.size);
     }
-    const size_t obs_size = static_cast<size_t>(info.observation_size);
+    const size_t obs_size = static_cast<size_t>(info.ObservationSize());
     const std::vector<float> actions = cyxwiz::rl::TaskCheckActions(info, kCopies, 0);  // the middle, or the first choice
     struct Side {
         std::unique_ptr<cyxwiz::plugin::EnvironmentBatch> batch;
@@ -351,7 +351,7 @@ bool CheckEnvironmentRestarts(const cyxwiz::plugin::PluginEnvironmentRegistry::E
     };
     constexpr int kCopies = 2;
     constexpr float kUntouched = -12345.5f;
-    const size_t obs_size = static_cast<size_t>(info.observation_size);
+    const size_t obs_size = static_cast<size_t>(info.ObservationSize());
     const std::vector<float> actions = cyxwiz::rl::TaskCheckActions(info, kCopies, 0);  // the middle, or the first choice
     struct Side {
         std::unique_ptr<cyxwiz::plugin::EnvironmentBatch> batch;
@@ -437,9 +437,9 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
     };
     const int terms = static_cast<int>(described.info.reward_terms.size());
     const int endings = static_cast<int>(described.info.endings.size());
-    std::cout << "  ok   " << who << " (observes " << described.info.observation_size << ", "
-              << (described.info.discrete_actions ? count(described.info.action_count, "choice", "choices")
-                                                  : count(described.info.action_size, "action", "actions"))
+    std::cout << "  ok   " << who << " (observes " << described.info.ObservationSize() << ", "
+              << (described.info.OneChoice() ? count(described.info.ChoiceCount(), "choice", "choices")
+                                                  : count(described.info.ActionSize(), "action", "actions"))
               << ", " << cyxwiz::rl::kTaskCheckCopies << " copies x " << count(result.steps, "step", "steps") << " twice, "
               << count(result.episodes, "episode", "episodes") << " ended";
     if (terms > 0 || endings > 0)

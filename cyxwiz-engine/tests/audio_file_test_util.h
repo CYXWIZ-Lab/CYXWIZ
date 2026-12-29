@@ -7,6 +7,7 @@
 
 #include <sndfile.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -44,7 +45,14 @@ inline void WriteAudio(const std::filesystem::path& path, int format, int rate, 
 #endif
     if (!file) throw std::runtime_error("cannot write " + PathText(path) + ": " + sf_strerror(nullptr));
     const auto frames = static_cast<sf_count_t>(samples.size()) / channels;
-    const auto wrote = sf_writef_float(file, samples.data(), frames);
+    // Keep the encoder's per-call scratch bounded. A single large Vorbis
+    // write can exhaust the Windows test thread's stack.
+    sf_count_t wrote = 0;
+    while (wrote < frames) {
+        const auto block = std::min<sf_count_t>(8192, frames - wrote);
+        if (sf_writef_float(file, samples.data() + wrote * channels, block) != block) break;
+        wrote += block;
+    }
     sf_close(file);
     if (wrote != frames) throw std::runtime_error("short write: " + PathText(path));
 }

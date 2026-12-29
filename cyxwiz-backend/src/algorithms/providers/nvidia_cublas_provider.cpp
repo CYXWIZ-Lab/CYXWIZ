@@ -1078,13 +1078,15 @@ __device__ __forceinline__ int adam_tensor_of(const AdamTable& t, long long k) {
   return lo;
 }
 
-extern "C" __global__ void cyxwiz_adam_sumsq(AdamTable t, float* __restrict__ partial) {
-  __shared__ float sh[ADAM_THREADS];
+// Widen before squaring. A double covers even the smallest Float32 square
+// and a signed 64-bit element count of the largest finite Float32 squares.
+extern "C" __global__ void cyxwiz_adam_sumsq(AdamTable t, double* __restrict__ partial) {
+  __shared__ double sh[ADAM_THREADS];
   const long long total = t.off[t.tensors];
-  float acc = 0.0f;
+  double acc = 0.0;
   for (long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x; k < total; k += (long long)gridDim.x * blockDim.x) {
     const int i = adam_tensor_of(t, k);
-    const float g = t.g[i][k - t.off[i]];
+    const double g = t.g[i][k - t.off[i]];
     acc += g * g;
   }
   sh[threadIdx.x] = acc;
@@ -1096,29 +1098,34 @@ extern "C" __global__ void cyxwiz_adam_sumsq(AdamTable t, float* __restrict__ pa
   if (threadIdx.x == 0) partial[blockIdx.x] = sh[0];
 }
 
-extern "C" __global__ void cyxwiz_adam_apply(AdamTable t, const float* __restrict__ partial, int partials,
+extern "C" __global__ void cyxwiz_adam_apply(AdamTable t, const double* __restrict__ partial, int partials,
                                              float max_norm, float lr, float b1, float b2, float eps,
                                              float bc1, float bc2, float* __restrict__ norm_out) {
-  __shared__ float scale_sh;
+  __shared__ double scale_sh;
   if (threadIdx.x == 0) {
-    float scale = 1.0f;
+    double scale = 1.0;
     if (max_norm > 0.0f) {
-      float sum = 0.0f;
+      double sum = 0.0;
       for (int b = 0; b < partials; ++b) sum += partial[b];
-      if (norm_out && blockIdx.x == 0) norm_out[0] = sqrtf(sum);
-      // As torch's clip_grad_norm_: coef clamped at 1, a NaN kept (fminf would turn NaN into 1)
-      const float coef = max_norm / (sqrtf(sum) + 1e-6f);
-      scale = coef >= 1.0f ? 1.0f : coef;
+      // The reported Float32 norm can overflow while the update is finite.
+      const double norm = sqrt(sum);
+      const double coef = max_norm / (norm + 1e-6);
+      scale = coef >= 1.0 ? 1.0 : coef;  // preserve NaN, including mixed NaN/Inf
+      if (norm_out && blockIdx.x == 0) norm_out[0] = (float)norm;
     }
     scale_sh = scale;
   }
   __syncthreads();
-  const float scale = scale_sh;
+  // A subnormal coefficient may round or flush to zero before it multiplies
+  // a large gradient. Keep the ordinary update in Float32.
+  const double scale = scale_sh;
+  const bool tiny = scale < 1.17549435e-38f;  // smallest normal Float32
   const long long total = t.off[t.tensors];
   for (long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x; k < total; k += (long long)gridDim.x * blockDim.x) {
     const int i = adam_tensor_of(t, k);
     const long long j = k - t.off[i];
-    const float g = t.g[i][j] * scale;
+    const float raw = t.g[i][j];
+    const float g = tiny ? (float)(raw * scale) : raw * (float)scale;
     const float m = b1 * t.m[i][j] + (1.0f - b1) * g;
     const float v = b2 * t.v[i][j] + (1.0f - b2) * g * g;
     t.mo[i][j] = m;
@@ -1131,6 +1138,7 @@ extern "C" __global__ void cyxwiz_adam_apply(AdamTable t, const float* __restric
 constexpr int kAdamMaxTensors = 32;
 constexpr unsigned kAdamBlocks = 64;
 constexpr unsigned kAdamThreads = 256;
+constexpr size_t kAdamScratchBytes = kAdamBlocks * sizeof(double);
 struct AdamTableArg {
     const float* p[kAdamMaxTensors] = {};
     const float* g[kAdamMaxTensors] = {};
@@ -1896,6 +1904,10 @@ public:
         // backward ops are self-contained recompute-forward + BPTT calls,
         // so nothing is retained between forward and backward.
         NeuralResourceEstimate estimate;
+        if (request.op == NeuralOp::AdamStep) {
+            estimate.workspace_bytes = request.adam_max_norm > 0.0f ? kAdamScratchBytes : 0;
+            return estimate;
+        }
         if (request.op == NeuralOp::Conv2dForward || request.op == NeuralOp::Conv2dBackward) {
             estimate.workspace_bytes = conv2d_contract::ColumnWorkspaceFloats(
                 conv2d_contract::GeometryOf(request), request.op == NeuralOp::Conv2dBackward) * sizeof(float);
@@ -2970,9 +2982,16 @@ private:
         const auto& out = buffers.outputs;
         AdamTableArg table;
         table.tensors = static_cast<int>(T);
+        // Leave room for the final grid-stride increment in both kernels.
+        constexpr long long max_total = (std::numeric_limits<long long>::max)() - kAdamBlocks * kAdamThreads;
         long long total = 0;
         for (size_t t = 0; t < T; ++t) {
             const size_t n = in[4 * t].elements;
+            if (n > (std::numeric_limits<size_t>::max)() / sizeof(float) ||
+                n > static_cast<unsigned long long>(max_total - total)) {
+                return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
+                            "adam_step tensor offsets exceed the CUDA index limit");
+            }
             table.p[t] = static_cast<const float*>(in[4 * t].handle);
             table.g[t] = static_cast<const float*>(in[4 * t + 1].handle);
             table.m[t] = static_cast<const float*>(in[4 * t + 2].handle);
@@ -2985,11 +3004,12 @@ private:
         }
         table.off[T] = total;
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
-        float* partial = nullptr;
+        double* partial = nullptr;
         int partials = 0;
         float max_norm = r.adam_max_norm;
         if (max_norm > 0.0f) {
-            partial = device_state_.Workspace(kAdamBlocks, stream);
+            // Workspace counts Float32 slots and returns a cudaMalloc-aligned base.
+            partial = reinterpret_cast<double*>(device_state_.Workspace(kAdamScratchBytes / sizeof(float), stream));
             if (!partial) return Fail(BackendFallbackReason::NvidiaProviderWorkspaceExhausted, "adam partial sums");
             partials = static_cast<int>(kAdamBlocks);
             void* sum_args[] = {&table, &partial};

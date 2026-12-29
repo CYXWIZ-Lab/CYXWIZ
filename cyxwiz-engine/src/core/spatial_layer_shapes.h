@@ -10,6 +10,7 @@
 
 #include "graph_model.h"
 #include "upsampling_configuration_policy.h"
+#include <cyxwiz/window_geometry.h>
 
 #include <cstddef>
 #include <map>
@@ -101,7 +102,10 @@ inline int ResolvePadding(const Params& params, int kernel, int dilation = 1) {
     if (it->second == "same") {
         if (kernel % 2 == 0)
             throw std::invalid_argument("padding 'same' needs an odd kernel size (kernel " + std::to_string(kernel) + ")");
-        return dilation * (kernel - 1) / 2;
+        if (kernel <= 0) throw std::invalid_argument("kernel size must be positive");
+        const auto padding = static_cast<int64_t>(dilation) * (kernel / 2);
+        if (padding > (std::numeric_limits<int>::max)()) throw std::invalid_argument("same padding exceeds int32");
+        return static_cast<int>(padding);
     }
     return ParseIntParam(params, "padding", 0);
 }
@@ -285,17 +289,19 @@ inline std::vector<size_t> SequenceSampleShapeAfter(gui::NodeType type, const Pa
                                                     const std::vector<size_t>& in) {
     if (in.size() != 2) throw std::invalid_argument("a 1-D layer needs an [L, C] input sample");
     const Geometry g = ResolveGeometry(type, params, in[1]);
+    if (!in[1] || in[1] > window_geometry::index_limit)
+        throw std::invalid_argument("a 1-D layer needs positive int32 input dimensions");
     const size_t channels = type == gui::NodeType::Conv1D ? static_cast<size_t>(g.channels_out) : in[1];
-    if (in[0] == 0) return {0, channels};
-    const long length = static_cast<long>(in[0]);
-    const long span = static_cast<long>(g.dilation) * (g.kernel - 1) + 1;
-    if (length + 2 * g.padding < span)
+    if (type == gui::NodeType::Conv1D)
+        window_geometry::IndexProduct(in[1] / g.groups, g.kernel, "Conv1D kernel element count");
+    if (!in[0]) return {0, channels};
+    const auto out = window_geometry::Steps(in[0], g.kernel, g.stride, g.padding, g.dilation);
+    if (!out)
         throw std::invalid_argument((type == gui::NodeType::Conv1D ? "kernel " : "pool size ") +
                                     std::to_string(g.kernel) +
                                     (g.dilation > 1 ? " at dilation " + std::to_string(g.dilation) : std::string()) +
-                                    " does not fit a length-" + std::to_string(length) + " sequence");
-    const long out = (length + 2 * g.padding - span) / g.stride + 1;
-    return {static_cast<size_t>(out), channels};
+                                    " does not fit a length-" + std::to_string(in[0]) + " sequence");
+    return {out, channels};
 }
 
 
@@ -305,17 +311,9 @@ inline std::vector<size_t> SequenceSampleShapeAfter(gui::NodeType type, const Pa
 inline std::vector<size_t> Conv3DSampleShapeAfter(const Params& params, const std::vector<size_t>& in) {
     if (in.size() != 4) throw std::invalid_argument("Conv3D needs a [D, H, W, C] volume sample");
     const Geometry g = ResolveGeometry(gui::NodeType::Conv3D, params, in[3]);
-    std::vector<size_t> out(4);
-    for (size_t axis = 0; axis < 3; ++axis) {
-        const long extent = static_cast<long>(in[axis]);
-        if (extent + 2 * g.padding < g.kernel)
-            throw std::invalid_argument("kernel " + std::to_string(g.kernel) + " does not fit a " +
-                                        std::to_string(in[0]) + "x" + std::to_string(in[1]) + "x" +
-                                        std::to_string(in[2]) + " volume");
-        out[axis] = static_cast<size_t>((extent + 2 * g.padding - g.kernel) / g.stride + 1);
-    }
-    out[3] = static_cast<size_t>(g.channels_out);
-    return out;
+    const auto filters = static_cast<size_t>(g.channels_out);
+    const auto volume = window_geometry::Conv3D(in[0], in[1], in[2], in[3], filters, g.kernel, g.stride, g.padding);
+    return {volume.depth, volume.height, volume.width, filters};
 }
 
 // The [H,W,C] sample a spatial or shape-preserving layer produces from

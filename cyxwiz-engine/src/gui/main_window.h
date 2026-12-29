@@ -529,6 +529,8 @@ private:
         cyxwiz::StudioDebuggerRunMode mode;
         int sample_index = 0;
         int explain_node_id = -1;
+        int smoke_target = 100;
+        bool check_pipeline = false;
     };
     std::vector<DataInputLoad> data_input_loads_;
     std::string data_input_loads_project_;

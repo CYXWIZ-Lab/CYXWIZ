@@ -74,6 +74,9 @@ struct TrainingTraceEvent {
     std::string status = "ok";
     std::string message;
     std::string metric_scope;
+    // Allocated only for measured events. Task, device and transfer events carry no score.
+    std::shared_ptr<const RunScore> reading;
+    bool training_task = false;
     std::string checkpoint_path;
     bool is_best_checkpoint = false;
     std::string terminal_reason;
@@ -200,6 +203,7 @@ struct TrainingTraceSummary {
     int latest_total_batches = 0;
     float latest_loss = 0.0f;
     float latest_accuracy = kNoAccuracy;
+    TrainingRunScores scores;
     std::vector<TrainingTraceEvent> recent_events, loader_events;
     std::vector<TrainingTraceEvent> materialization_events;
     std::vector<std::string> warnings;
@@ -391,27 +395,16 @@ public:
                             std::optional<long long> trace_start = {});
     void RecordTaskEvent(TrainingTraceEvent event, std::optional<long long> trace_start,
                          bool ends_preparation = false);
-    void RecordValidationMetrics(int epoch,
-                                 float train_loss,
-                                 float train_accuracy,
-                                 float validation_loss,
-                                 float validation_accuracy,
-                                 float duration_ms = 0.0f);
-    void RecordCheckpointSaved(int epoch,
-                               const std::string& checkpoint_path,
-                               float validation_loss,
-                               float validation_accuracy,
-                               bool is_best_checkpoint);
-    void RecordCheckpointRestored(int epoch,
-                                  const std::string& checkpoint_path,
-                                  float validation_loss,
-                                  float validation_accuracy);
-    void RecordHeldOutTestMetrics(
-        int epoch,
-        float test_loss,
-        float test_accuracy,
-        const std::string& active_model_provenance,
-        const std::string& checkpoint_path);
+    void SetRunMetric(RunMetric kind);
+    TrainingRunScores Scores() const;
+    void RecordEpochMetrics(RunScore train, RunScore validation, float duration_ms);
+    void RecordCheckpointSaved(int epoch, const std::string& checkpoint_path, float validation_loss,
+                               float validation_accuracy, bool is_best_checkpoint);
+    void RecordCheckpointRestored(int epoch, const std::string& checkpoint_path, float validation_loss,
+                                  float validation_accuracy, std::optional<float> best_c_index = {},
+                                  int64_t step = -1);
+    void RecordHeldOutTestMetrics(RunScore test, const std::string& active_model_provenance,
+                                  const std::string& checkpoint_path);
     void RecordTerminalEvent(const std::string& terminal_status,
                              const std::string& terminal_reason,
                              int epoch,
@@ -456,6 +449,7 @@ private:
     TrainingRandomness randomness_;
     std::string run_id_;
     std::string status_ = "idle";
+    TrainingRunScores scores_;
     uint64_t next_sequence_ = 0;
     std::deque<TrainingTraceEvent> events_, loader_events_;
     std::deque<TrainingTraceEvent> materialization_events_;

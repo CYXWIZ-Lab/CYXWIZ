@@ -41,7 +41,13 @@ public:
         , source_(owned_source_.get())
         , queue_depth_(std::max<size_t>(1, queue_depth))
         , name_(std::move(name))
-        , activate_device_(std::move(activate_device)) {}
+        , activate_device_(std::move(activate_device)) {
+        if (!source_) throw std::invalid_argument("PrefetchBatcher requires a source");
+    }
+
+    // Inspect the prepared source during setup, before GetNextBatch starts the worker.
+    const IBatcher* PreparedSource() const { return source_; }
+    void TraceSourcePrefix(size_t rows) { source_->TracePrefix(rows); }
 
     ~PrefetchBatcher() override {
         StopWorker();
@@ -58,7 +64,9 @@ public:
                    worker_error_ != nullptr;
         });
 
-        if (worker_error_) {
+        // A later read can fail while earlier batches are queued. Preserve
+        // the same order of batches and errors as a synchronous reader.
+        if (queue_.empty() && worker_error_) {
             const auto error = worker_error_;
             lock.unlock();
             std::rethrow_exception(error);
@@ -324,9 +332,14 @@ private:
                 return;
             }
 
+            // Publish the final batch and completion together. A second
+            // source read can start expensive work or throw past the end.
+            const bool last = batch.last;
             queue_.push(std::move(batch));
+            if (last) source_complete_ = true;
             lock.unlock();
             not_empty_cv_.notify_one();
+            if (last) return;
         }
     }
 

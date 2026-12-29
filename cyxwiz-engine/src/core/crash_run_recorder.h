@@ -2,6 +2,7 @@
 
 #include "graph_compiler.h"
 #include "run_measure.h"
+#include "training_run_scores.h"
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -51,6 +52,8 @@ struct CrashRunSummary {
     size_t sample_count = 0;
     float loss = 0.0f;
     float accuracy = kNoAccuracy;
+    RunMetric metric = RunMetric::Unknown;
+    RunScore last_train;
     std::string file_path;
     std::string warning;
     std::string terminal_reason;
@@ -77,7 +80,7 @@ public:
                           int batch_size,
                           size_t sample_count);
     void UpdateSampleCount(size_t sample_count);
-    void UpdateLastExecutedEpoch(int epoch);
+    void UpdateLastExecutedEpoch(int epoch, RunMetric kind = RunMetric::Unknown, const RunScore& train = {});
 
     void MarkStage(TrainingTraceStage stage,
                    int epoch,
@@ -152,6 +155,8 @@ private:
     size_t sample_count_ = 0;
     float loss_ = 0.0f;
     float accuracy_ = kNoAccuracy;
+    RunMetric metric_ = RunMetric::Unknown;
+    RunScore last_train_;
     std::string domain_;
     std::string file_path_;
     std::vector<std::string> panel_events_;

@@ -29,6 +29,7 @@
 #include <cyxwiz/model_cost.h>
 #include <cyxwiz/sequential.h>
 
+#include <limits>
 #include <map>
 
 using namespace cyxwiz::test::audio_oracle;
@@ -254,6 +255,7 @@ void CheckMargin(const json& c) {
         Within(name + ", " + key + ": d scores", Worst(HostOf(back), Floats(r.at("gradient").at("x"))), Tolerance(r));
         const Tensor other_type(positions, narrow.data(), DataType::Int32);
         Expect(HostOf(loss.Forward(scores, other_type)) == HostOf(value), name + ", " + key + ": Int32 ids");
+        Expect(HostOf(loss.Backward(scores, other_type)) == HostOf(back), name + ", " + key + ": Int32 gradients");
         const float counted = static_cast<float>(std::count_if(targets.begin(), targets.end(), [](int64_t t) { return t >= 0; }));
         const Tensor* denominator = loss.GetLastMeanReductionDenominator();
         Expect(reduction == Reduction::Mean ? denominator && HostOf(*denominator) == std::vector<float>{counted}
@@ -265,6 +267,106 @@ void CheckMargin(const json& c) {
 std::vector<float> Scaled(std::vector<float> values, float by) {
     for (float& v : values) v *= by;
     return values;
+}
+
+// Adding a common offset to logits must leave both the loss and its
+// derivative unchanged. At 1e8, a Float32 cannot represent 1e8 + log(2).
+void CheckCrossEntropyState() {
+    const auto logits = FloatTensor({1, 2}, {0.f, 0.f});
+    const auto other = FloatTensor({1, 2}, {2.f, 0.f});
+    const auto target = FloatTensor({1, 2}, {1.f, 0.f});
+    CrossEntropyLoss dense(Reduction::Mean);
+    (void)dense.Forward(logits, target);
+    const float p = 1.f / (1.f + std::exp(2.f));
+    const auto changed = HostOf(dense.Backward(other, target));
+    Expect(std::abs(changed[0] + p) < 1e-6f && std::abs(changed[1] - p) < 1e-6f,
+           "a matching shape cannot reuse another batch's probabilities");
+
+    const auto labels = Ids({1}, {1});
+    const float cells[] = {0.f, 2.f, 0.f, 0.f};
+    const af::array rows(2, 2, cells);
+    const auto first = Tensor::FromSemanticArray(rows.row(0), {1, 2});
+    const auto second = Tensor::FromSemanticArray(rows.row(1), {1, 2});
+    (void)dense.Forward(first, labels);
+    const auto from_view = HostOf(dense.Backward(second, labels));
+    Expect(std::abs(from_view[0] - (1.f - p)) < 1e-6f && std::abs(from_view[1] + 1.f - p) < 1e-6f,
+           "two slices of the same allocation have different logit caches");
+
+    CrossEntropyLoss weighted(Reduction::Mean, -100, {1.f, 2.f});
+    (void)weighted.Forward(logits, labels);
+    bool refused = false;
+    try {
+        (void)weighted.Backward(logits, Ids({1}, {(int64_t{1} << 32) + 1}));
+    } catch (const std::runtime_error& e) {
+        refused = std::string(e.what()).find("4294967297") != std::string::npos;
+    }
+    Expect(refused, "weighted backward validates the actual Int64 labels before narrowing");
+
+    const auto extremes = FloatTensor({1, 2}, {3.e38f, -3.e38f});
+    const auto best = Ids({1}, {0});
+    Expect(HostOf(weighted.Forward(extremes, best)).at(0) == 0.f,
+           "an unweighted term with log probability minus infinity contributes zero");
+
+    CrossEntropyLoss narrower(Reduction::Mean, -100, {}, 0.2f);
+    const auto last_class = Ids({1}, {3});
+    (void)narrower.Forward(FloatTensor({1, 4}, {0.f, 0.f, 0.f, 0.f}), last_class);
+    refused = false;
+    try {
+        (void)narrower.Backward(logits, last_class);
+    } catch (const std::runtime_error& e) {
+        refused = std::string(e.what()).find("target class 3") != std::string::npos;
+    }
+    Expect(refused, "a smaller head revalidates the same target buffer");
+
+    const auto padded = FloatTensor({2, 2}, {0.f, 0.f, std::numeric_limits<float>::quiet_NaN(), 0.f});
+    const auto ids = Ids({2}, {1, 0});
+    for (bool general : {false, true}) {
+        CrossEntropyLoss masked(Reduction::Mean, 0, {}, general ? 0.2f : 0.f);
+        const auto value = HostOf(masked.Forward(padded, ids));
+        const auto gradient = HostOf(masked.Backward(padded, ids));
+        Expect(std::abs(value[0] - std::log(2.f)) < 1e-6f, "an ignored row contributes zero loss");
+        Expect(gradient[2] == 0.f && gradient[3] == 0.f, "an ignored row contributes zero gradient");
+    }
+
+    CrossEntropyLoss smoothed(Reduction::Mean, -100, {}, 0.1f);
+    const auto scores = FloatTensor({2, 1024}, std::vector<float>(2048, 0.f));
+    const auto indices = Ids({2}, {1023, -100});
+    Expect(std::abs(HostOf(smoothed.Forward(scores, indices))[0] - std::log(1024.f)) < 2e-5f,
+           "smoothed wide classification loss");
+    const auto dx = HostOf(smoothed.Backward(scores, indices));
+    Expect(std::abs(dx[1023] + 0.9f * (1.f - 1.f / 1024.f)) < 1e-5f && dx.back() == 0.f,
+           "wide one-hot targets preserve the class and ignore positions");
+}
+
+void CheckCrossEntropyOffsets() {
+    const auto ids = Ids({3}, {0, -100, 1});
+    for (float offset : {1e8f, -1e8f}) {
+        const auto logits = FloatTensor({3, 2}, std::vector<float>(6, offset));
+        for (const Reduction reduction : {Reduction::Mean, Reduction::Sum}) {
+            CrossEntropyLoss loss(reduction);
+            const float count = reduction == Reduction::Mean ? 1.0f : 2.0f;
+            const float value = HostOf(loss.Forward(logits, ids)).at(0);
+            Expect(std::abs(value - count * std::log(2.0f)) < 1e-5f, "cross entropy retains the log denominator");
+            const auto gradient = HostOf(loss.Backward(logits, ids));
+            const auto expected = Scaled({-0.25f, 0.25f, 0, 0, 0.25f, -0.25f}, count);
+            Expect(gradient.size() == expected.size(), "class-index gradient shape");
+            for (size_t i = 0; i < expected.size(); ++i)
+                Expect(std::abs(gradient[i] - expected[i]) < 1e-6f, "shifted class-index gradient or ignore mask");
+        }
+    }
+    CrossEntropyLoss loss(Reduction::Mean);
+    const auto logits = FloatTensor({1, 2}, {1.f, 2.f});
+    const auto invalid = Ids({1}, {16777217});
+    for (bool backward : {false, true}) {
+        bool exact = false;
+        try {
+            if (backward) loss.Backward(logits, invalid);
+            else loss.Forward(logits, invalid);
+        } catch (const std::exception& error) {
+            exact = std::string(error.what()).find("16777217") != std::string::npos;
+        }
+        Expect(exact, "a bad class index keeps its integer precision even without a preceding forward");
+    }
 }
 
 // What holds between the margin loss and cross entropy, and at the ends of the cosine.
@@ -301,6 +403,46 @@ void CheckMarginRules() {
     all.insert(all.end(), slopes.begin(), slopes.end());
     Expect(std::all_of(all.begin(), all.end(), [](float v) { return std::isfinite(v); }),
            "a cosine of 1 or -1 has a finite loss and gradient");
+}
+
+void CheckMarginRange() {
+    // The sine at cosine 1/2 is sqrt(3)/2. The binary loss and its
+    // derivative are known even when a Float32 squared scale is zero or Inf.
+    constexpr float margin = 0.3f;
+    const double cos_m = std::cos(static_cast<double>(margin));
+    const double sin_m = std::sin(static_cast<double>(margin));
+    const double slope = cos_m + sin_m / std::sqrt(3.0);
+    const Tensor target = Ids({1}, {0});
+    for (const float scale : {1e-25f, 1e20f}) {
+        AngularMarginLoss loss(scale, margin);
+        const Tensor scores = FloatTensor({1, 2}, {0.5f * scale, 0.75f * scale});
+        const double gap = scale * (0.75 - 0.5 * cos_m + 0.5 * std::sqrt(3.0) * sin_m);
+        const double expected = gap + std::log1p(std::exp(-gap));
+        const double p = 1.0 / (1.0 + std::exp(-gap));
+        const auto value = HostOf(loss.Forward(scores, target));
+        const auto gradient = HostOf(loss.Backward(scores, target));
+        Expect(std::abs(value.at(0) / expected - 1.0) < 2e-5, "margin loss survives extreme scales");
+        Expect(std::abs(gradient.at(0) + p * slope) < 2e-5 && std::abs(gradient.at(1) - p) < 2e-5,
+               "margin derivative survives extreme scales");
+    }
+    const float largest = (std::numeric_limits<float>::max)();
+    AngularMarginLoss line(largest, 1.0f);
+    const Tensor ends = FloatTensor({1, 2}, {-largest, -largest});
+    const auto line_value = HostOf(line.Forward(ends, target));
+    Expect(std::abs(line_value.at(0) / largest - std::sin(1.0)) < 2e-5,
+           "a representable gap survives an unrepresentable straight-line score");
+    Expect(HostOf(line.Backward(ends, target)) == std::vector<float>{-1.f, 1.f},
+           "the straight-line segment has unit slope at extreme scale");
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const Tensor padded = FloatTensor({1, 2, 2}, {0.f, 0.f, nan, nan});
+    const Tensor ids = Ids({1, 2}, {1, 0});
+    AngularMarginLoss masked(10.f, margin, Reduction::None, 0);
+    const auto values = HostOf(masked.Forward(padded, ids));
+    const auto gradients = HostOf(masked.Backward(padded, ids));
+    Expect(std::isfinite(values.at(0)) && values.at(1) == 0.f &&
+               gradients.at(2) == 0.f && gradients.at(3) == 0.f,
+           "an in-range ignored class masks nonfinite sequence padding");
 }
 
 // The pool, the cosine layer and the margin loss as a model, and a frozen pool.
@@ -515,6 +657,10 @@ void CheckRefusals() {
     Refused("a sequence of other channels", "[N,T,C] with C = 4",
             call([=] { SequenceSqueezeExcitationModule(4, 2).Forward(zeros({2, 3, 5})); }));
     Refused("a margin loss of scale 0", "scale must be a finite value above 0", call([] { AngularMarginLoss loss(0.0f); }));
+    Refused("a margin loss of infinite scale", "scale must be a finite value above 0",
+            call([=] { AngularMarginLoss loss(infinite); }));
+    Refused("a margin loss of NaN scale", "scale must be a finite value above 0",
+            call([] { AngularMarginLoss loss(std::numeric_limits<float>::quiet_NaN()); }));
     Refused("a margin below 0", "margin must be at least 0 and below pi/2", call([] { AngularMarginLoss loss(30.0f, -0.1f); }));
     Refused("a margin of pi/2", "margin must be at least 0 and below pi/2",
             call([] { AngularMarginLoss(30.0f).SetMargin(1.5707964f); }));
@@ -527,6 +673,37 @@ void CheckRefusals() {
     RefusedInUse("scores of a larger scale", "a prediction is beyond the scale 10", [] {
         AngularMarginLoss(10.0f).Forward(FloatTensor({1, 2}, {12.0f, 3.0f}), Ids({1}, {0}));
     });
+    const Tensor valid = zeros({1, 2});
+    const Tensor first = Ids({1}, {0});
+    for (const bool backward : {false, true}) {
+        const std::string step = backward ? "backward" : "forward";
+        AngularMarginLoss loss(10.f, backward ? 0.0f : 0.3f);
+        const auto run = [&](const Tensor& scores, const Tensor& labels) {
+            if (backward) loss.Backward(scores, labels);
+            else loss.Forward(scores, labels);
+        };
+        // Both wide IDs would wrap to acceptable values when cast to Int32.
+        for (const int64_t bad : {-1LL, 4294967297LL, 4294967196LL}) {
+            RefusedInUse(step + " with invalid margin ID", "target class " + std::to_string(bad),
+                         [&] { run(valid, Ids({1}, {bad})); });
+        }
+        RefusedInUse(step + " with NaN scores", "nonfinite", [&] {
+            run(FloatTensor({1, 2}, {0.f, std::numeric_limits<float>::quiet_NaN()}), first);
+        });
+        RefusedInUse(step + " with out-of-range scores", "beyond the scale", [&] {
+            run(FloatTensor({1, 2}, {-12.f, 0.f}), first);
+        });
+        AngularMarginLoss high((std::numeric_limits<float>::max)());
+        const Tensor invalid = FloatTensor({1, 2}, {0.f, infinite});
+        RefusedInUse(step + " with infinity at large scale", "nonfinite", [&] {
+            if (backward) high.Backward(invalid, first);
+            else high.Forward(invalid, first);
+        });
+    }
+    AngularMarginLoss changed;
+    (void)changed.Forward(valid, first);
+    RefusedInUse("changed target after margin forward", "target class 2",
+                 [&] { changed.Backward(valid, Ids({1}, {2})); });
 }
 
 }  // namespace
@@ -546,6 +723,9 @@ int main() {
         std::cout << "Angular margin\n";
         for (const json& c : fixture.at("margin")) CheckMargin(c);
         CheckMarginRules();
+        CheckMarginRange();
+        CheckCrossEntropyState();
+        CheckCrossEntropyOffsets();
         CheckChain(fixture.at("chain"));
         CheckRules();
         CheckMade();

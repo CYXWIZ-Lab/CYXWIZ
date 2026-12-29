@@ -22,7 +22,15 @@ enum class OptimizerType {
     AdaGrad = 4,
     NAdam = 5,
     Adadelta = 6,
-    LAMB = 7
+    LAMB = 7,
+    Lion = 8,
+    Adamax = 9,
+    RAdam = 10,
+    Adafactor = 11,
+    Muon = 12,
+    ASGD = 13,
+    Rprop = 14,
+    LARS = 15
 };
 
 /**

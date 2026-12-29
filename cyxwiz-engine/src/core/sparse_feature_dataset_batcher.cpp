@@ -1,4 +1,5 @@
 #include "sparse_feature_dataset_batcher.h"
+#include "batch_cursor.h"
 #include "batch_uploads.h"
 #include "split_partitioning.h"
 #include "class_label_range.h"
@@ -367,7 +368,7 @@ Batch SparseFeatureDatasetBatcher::GetNextBatch() {
 }
 
 void SparseFeatureDatasetBatcher::SkipBatches(size_t batches) {
-    current_index_ = std::min(indices_.size(), current_index_ + batches * batch_size_);
+    current_index_ = AdvanceBatchCursor(current_index_, indices_.size(), batch_size_, batches);
 }
 
 size_t SparseFeatureDatasetBatcher::SourceSampleCount() const {

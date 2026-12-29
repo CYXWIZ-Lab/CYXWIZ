@@ -73,6 +73,16 @@ namespace {
 // a related glyph within the same font, so private codepoints never cross packs.
 constexpr NodeType IconFamily(NodeType type) {
     switch (type) {
+        case NodeType::Adadelta:
+        case NodeType::LAMB:
+        case NodeType::Lion:
+        case NodeType::Adamax:
+        case NodeType::RAdam:
+        case NodeType::Adafactor:
+        case NodeType::Muon:
+        case NodeType::ASGD:
+        case NodeType::Rprop:
+        case NodeType::LARS: return NodeType::Adam;
         case NodeType::Bidirectional: return NodeType::RNN;
         case NodeType::SelfAttention: return NodeType::MultiHeadAttention;
         case NodeType::TensorSum: return NodeType::Add;

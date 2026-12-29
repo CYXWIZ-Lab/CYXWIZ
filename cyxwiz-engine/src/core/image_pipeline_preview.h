@@ -28,6 +28,10 @@ struct PreviewPicture {
     std::vector<ImageSheetTile> more;
 };
 
+// A small source preview before transforms. Call on a worker with a trusted
+// dataset path. An unreadable image has no pixels.
+PreviewPicture ReadSourceThumbnail(const std::string& path, int longest);
+
 struct ImagePipelinePreview {
     PreviewPicture decoded;          // at the Resize size
     std::vector<PreviewPicture> fixed;

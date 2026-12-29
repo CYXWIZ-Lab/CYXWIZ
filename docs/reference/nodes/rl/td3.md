@@ -61,6 +61,10 @@ Stable-Baselines3's TD3 for continuous actions: keeps the last steps in a replay
 | Target smoothing | Noise | `target_policy_noise` | Number | `0.2` |   | The run | Noise on the target policy's actions when the Q targets are computed (target_policy_noise) |
 | Target smoothing | Clipped at | `target_noise_clip` | Number | `0.5` |   | The run | That noise clipped to plus or minus this (target_noise_clip) |
 | Normalise | Observations | `normalize_observations` | On / off | `false` |   | The run | Running mean and variance of the observations, as VecNormalize (norm_obs) |
+| Checkpoints | Save every (minutes) | `save_every_minutes` | Integer | `5` | `0-1440` | The run | Minutes between two checkpoints of the run. One is written while the run trains, between two updates, without holding it up; a run that is cut off goes on from the last one. 0: only at Stop and at the run's end. |
+| Checkpoints | Keep resume checkpoints | `keep_resume_checkpoints` | Integer | `2` | `0-100` | The run | Checkpoints kept in the run's folder: the newest this many stay. Each holds the policy, the optimizers, the statistics, where the run is and the replay buffer. 0: none is written, and a run that is cut off cannot go on. |
+| Checkpoints | Compare best and last | `compare_best_last` | On / off | `true` |   | The run | When a run ends by itself and the policy of its highest mean return over 100 episodes is not its last one, both play the same starts without exploration and the better one is kept. A difference within chance keeps the last one, which has trained longer. Off, or a run that is stopped: the last policy is kept. |
+| Checkpoints | Compared on (starts) | `compare_starts` | Integer | `100` | `10-1000` | The run | Starts each of the two policies plays in that comparison. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

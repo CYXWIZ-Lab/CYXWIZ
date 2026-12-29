@@ -26,6 +26,7 @@
 #include "../src/gui/data_input_capabilities.h"
 
 #include <cyxwiz/audio_dsp.h>
+#include <cyxwiz/audio_crop.h>
 #include <cyxwiz/audio_processing.h>
 
 #include <nlohmann/json.hpp>
@@ -159,6 +160,15 @@ void TestDecodeAgainstScipy(const fs::path& root) {
         Check(part.valid && part.samples == std::vector<float>(read.samples.begin() + 120, read.samples.begin() + 170),
               name + ": 50 frames from frame 120 are those of the whole file");
     }
+    const auto boundary = root / "boundary.wav";
+    WriteAudio(boundary, kWav, 16000, Tone(65539, 440.0, 16000));
+    const auto whole = AudioProcessing::ReadAudio(boundary);
+    const auto prefix = AudioProcessing::ReadAudio(boundary, 0, 65536);
+    const auto tail = AudioProcessing::ReadAudio(boundary, 65534, 48000);
+    Check(whole.valid && whole.samples.size() == 65539 && prefix.valid && prefix.samples.size() == 65536 &&
+              std::equal(prefix.samples.begin(), prefix.samples.end(), whole.samples.begin()) &&
+              tail.valid && tail.samples == std::vector<float>(whole.samples.end() - 5, whole.samples.end()),
+          "mono reads across 65536 frames and a short tail match the complete clip");
     const AudioData past = AudioProcessing::ReadAudio(root / "pcm16_mono.wav", 5000, 10);
     Check(!past.valid && Has(past.error_message, "5000"), "a start past the end is refused (" + past.error_message + ")");
     const AudioData gone = AudioProcessing::ReadAudio(root / "gone.wav");
@@ -185,6 +195,105 @@ void TestHeaderClaims(const fs::path& root) {
     const AudioData needed = AudioProcessing::ReadAudio(file, 0, 4000, 16000);
     Check(static_cast<int64_t>(needed.samples.size()) == cyxwiz::audio::ResampleInputLength(4000, 8000, 16000),
           "4000 samples at 16 kHz read " + std::to_string(needed.samples.size()) + " frames at 8 kHz");
+}
+
+void TestCompressedWindows(const fs::path& root) {
+    // Use a nonperiodic signal. An incorrect seek can look right on a tone.
+    std::vector<float> data(272017);
+    uint32_t state = 65;
+    for (auto& v : data) {
+        state = 1664525u * state + 1013904223u;
+        v = (static_cast<float>(state >> 16) - 32768.0f) / 65536.0f;
+    }
+    for (const auto format : {kFlac, SF_FORMAT_OGG | SF_FORMAT_VORBIS, SF_FORMAT_OGG | SF_FORMAT_OPUS,
+                              SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III}) {
+        const auto file = root / ("window_" + std::to_string(format));
+        const int rate = (format & SF_FORMAT_SUBMASK) == SF_FORMAT_OPUS ? 48000 : 16000;
+        SF_INFO info{};
+        info.format = format;
+        info.samplerate = rate;
+        info.channels = 1;
+        if (!sf_format_check(&info)) continue;
+        WriteAudio(file, format, rate, data);
+        const auto whole = AudioProcessing::ReadAudio(file);
+        const auto n = static_cast<int64_t>(whole.samples.size());
+        Check(whole.valid && n > 1601, "compressed window fixture " + std::to_string(format));
+        if (!whole.valid || n <= 1601) continue;
+        for (const auto first : {n / 2, n - 239}) {
+            const auto part = AudioProcessing::ReadAudio(file, first, 1601, rate);
+            const auto count = std::min<int64_t>(1601, n - first);
+            Check(part.valid && static_cast<int64_t>(part.samples.size()) == count &&
+                      std::equal(part.samples.begin(), part.samples.end(), whole.samples.begin() + first),
+                  std::to_string(format) + " matches a sequential decode from " + std::to_string(first));
+        }
+        for (const bool random : {false, true}) {
+            namespace training = cyxwiz::audio::training;
+            training::SourceRange range;
+            const training::CropRequest request{rate, 1601, random, 41, 13};
+            const auto crop = training::ReadCrop(file, request, range);
+            const auto first = training::CropStart(n - 1601, random, 41, 13);
+            Check(crop.valid && range.frames == n && range.first == first && range.skip == 0 &&
+                      range.count == 1601 && crop.samples.size() == 1601 &&
+                      std::equal(crop.samples.begin(), crop.samples.end(), whole.samples.begin() + first),
+                  std::to_string(format) + (random ? " random" : " centre") + " crop matches sequential decode");
+        }
+        // Mixed lengths, repeated and nested intervals, and a different output
+        // rate ratio. A cached frame count must give the same row order.
+        namespace training = cyxwiz::audio::training;
+        const std::vector<training::CropRequest> requests{
+            {16000, 1601, true, 41, 13}, {rate, 3, false, 0, 0}, {rate, 40001, false, 0, 0},
+            {16000, 1601, true, 41, 13}, {rate, 1, true, 3, 778}, {8000, 117, true, 19, 35},
+            {rate, static_cast<int>(n), false, 0, 1}, {rate, 99, false, 0, 2}};
+        std::shared_ptr<const training::VorbisSeekIndex> index;
+        training::ReadCachedCrops(file, requests, 0, 1, index);
+        Check(!index, "no index beyond the metadata budget");
+        const training::CropRequest middle{rate, 16001, false, 0, 0};
+        training::ReadCachedCrops(file, {middle}, 0, 65536, index);
+        if (index) {
+            Check(format == (SF_FORMAT_OGG | SF_FORMAT_VORBIS) && index->frames == n && index->rate == rate,
+                  "index only for verified Vorbis");
+            const auto compare = [&](const training::CropRequest& draw) {
+                bool sought = false;
+                const auto values = training::ReadCachedCrops(file, {draw}, n, 65536, index, &sought);
+                const auto expected = draw.Range(n, rate);
+                const auto& [range, clip] = values.at(0);
+                Check(clip.valid && range.first == expected.first && range.skip == expected.skip &&
+                          static_cast<int64_t>(clip.samples.size()) == expected.count &&
+                          std::equal(clip.samples.begin(), clip.samples.end(), whole.samples.begin() + range.first),
+                      "indexed crop agrees with sequential audio through the last sample");
+                return sought;
+            };
+            const bool verified = compare(middle);
+            std::cout << "Centre Vorbis crop used verified seek: " << verified << '\n';
+            training::CropRequest tail{rate, 239, true, 41, 0};
+            while (tail.row < 100000 && tail.Range(n, rate).first < n - 512) ++tail.row;
+            Check(tail.row < 100000, "found near-EOF Vorbis draw");
+            compare(tail);
+            compare({8000, 2175, true, 213, 9});
+            // Reject a mismatch in the last block even if all earlier blocks
+            // were good. No provisional samples may survive the retry.
+            auto stale = std::make_shared<training::VorbisSeekIndex>(*index);
+            const auto window = middle.Range(n, rate);
+            stale->blocks.at(static_cast<size_t>((window.first + window.count - 1) / 4096))[0] ^= 1;
+            index = stale;
+            Check(!compare(middle), "mismatched Vorbis block forces sequential replay");
+        }
+        for (const auto verified : {int64_t{0}, n}) {
+            const auto crops = training::ReadCrops(file, requests, verified);
+            bool exact = crops.size() == requests.size();
+            for (size_t i = 0; exact && i < requests.size(); ++i) {
+                const auto expected = requests[i].Range(n, rate);
+                const auto& [range, audio] = crops[i];
+                exact = audio.valid && audio.sample_rate == rate && range.frames == n &&
+                        range.first == expected.first && range.count == expected.count && range.skip == expected.skip &&
+                        static_cast<int64_t>(audio.samples.size()) == range.count &&
+                        std::equal(audio.samples.begin(), audio.samples.end(), whole.samples.begin() + range.first);
+            }
+            Check(exact, std::to_string(format) + " grouped crops in row order, known frames " +
+                         std::to_string(verified));
+        }
+        Check(!AudioProcessing::ReadAudio(file, n + 1, 1, rate).valid, "reject a read past the last frame");
+    }
 }
 
 void TestFormats(const fs::path& root) {
@@ -388,6 +497,19 @@ void TestWaveformBatch() {
     const float* p = plain.waveform.ReadData<float>();
     Check(std::equal(tone.begin(), tone.end(), p + 1000) && p[1999] == 0.0f && plain.lengths.ReadData<int32_t>()[1] == 900,
           "clips at the batch's rate are their samples, padded with zeros");
+
+    // Reject before allocating the host staging area or narrowing an offset.
+    for (const bool offset : {false, true}) {
+        bool refused = false;
+        try {
+            const auto length = offset ? 2 : int64_t{1} << 30;
+            const auto skip = offset ? int64_t{1} << 31 : 0;
+            (void)cyxwiz::MakeWaveformBatch("test", {clips.back(), clips.back()}, {0, 1}, 16000, length, {0, skip});
+        } catch (const std::overflow_error&) {
+            refused = true;
+        }
+        Check(refused, offset ? "reject an oversized offset" : "reject an oversized waveform batch");
+    }
 }
 
 void TestWorkerPool() {
@@ -427,6 +549,7 @@ int main() {
         TestDecodeAgainstScipy(root);
         TestHeaderClaims(root);
         TestFormats(root);
+        TestCompressedWindows(root);
         TestUnicodeNames(root);
         TestCsvNames(root);
         TestWaveformBatch();

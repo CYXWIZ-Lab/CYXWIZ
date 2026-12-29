@@ -158,6 +158,12 @@ compute devices and their **GPU provider** line are described in
 
 - **Fine-tuning > A frozen BatchNorm**: what a new BatchNorm node's "When
   frozen" setting starts as.
+- **Resume checkpoints**: how many a new Data Loader node keeps, and what a
+  new PPO, SAC, TD3 or DQN node's **Checkpoints** settings start as: the
+  minutes between two checkpoints (0 to 1440; 0 writes them only at Stop and
+  at the run's end), how many the run keeps (0 to 100; 0 writes none), and
+  whether the run's best policy and its last one are compared at its end, on
+  how many starts (10 to 1000). A node on the canvas keeps its own values.
 - **Audio clips**: the clip mode (**Head**, **Centre**, **Random (Train)**,
   **Whole clip**) and the length a Data Input starts with when it reads audio
   and has never cut clips; one that has keeps its own. See [Train on

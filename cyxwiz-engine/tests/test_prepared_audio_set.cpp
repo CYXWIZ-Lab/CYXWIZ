@@ -47,6 +47,7 @@
 #include <atomic>
 #include <cmath>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -747,19 +748,33 @@ void TestTwoAtOnce(const fs::path& root, const Entry& entry) {
     const af::Backend backend = af::getActiveBackend();
     const int device = af::getDevice();
     cyxwiz::PreparedAudioResult results[2];
+    // Bring both writers to the final chunk before either publishes. Bound
+    // the wait so a failed peer cannot hang the suite.
+    std::mutex mutex;
+    std::condition_variable ready;
+    int staged = 0;
+    const auto together = [&](size_t done, size_t total) {
+        if (done != total) return true;
+        std::unique_lock<std::mutex> lock(mutex);
+        ++staged;
+        ready.notify_all();
+        return ready.wait_for(lock, std::chrono::seconds(15), [&] { return staged == 2; });
+    };
     std::vector<std::thread> threads;
     for (int t = 0; t < 2; ++t)
         threads.emplace_back([&, t] {
             af::setBackend(backend);
             af::setDevice(device);
-            results[t] = cyxwiz::PrepareAudioSet(entry, spec, 2);
+            results[t] = cyxwiz::PrepareAudioSet(entry, spec, 2, together);
         });
     for (auto& thread : threads) thread.join();
+    Check(staged == 2, "two writers reach publication together");
     Check(results[0].set && results[1].set && Rows(*results[0].set) == Rows(*results[1].set),
           "both have the whole set (" + results[0].error + results[1].error + ")");
     Check(FilesIn(cache, ".arrow") == 1 && FilesIn(cache, ".tmp") == 0, "one set file is left, no temporary file");
     const auto later = cyxwiz::PrepareAudioSet(entry, spec);
-    Check(later.set && later.from_cache && Rows(*later.set) == Rows(*results[0].set), "a later run opens it");
+    Check(results[0].set && later.set && later.from_cache && Rows(*later.set) == Rows(*results[0].set),
+          "a later run opens it");
 }
 
 // A project folder named outside ASCII (outside the Windows code page): the

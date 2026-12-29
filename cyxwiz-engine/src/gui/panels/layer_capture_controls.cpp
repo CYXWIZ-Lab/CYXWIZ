@@ -1,59 +1,59 @@
 #include "layer_capture_controls.h"
-
-#include "../ui_buttons.h"
+#include "studio_debugger_widgets.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
+#include "../../core/layer_capture_plan.h"
 
 #include <imgui.h>
-
-#include <string>
 
 namespace cyxwiz {
 
 bool RenderLayerCaptureControls(core::StudioDebuggerConfig& settings) {
     using core::LayerCaptureWhen;
-    const core::StudioDebuggerConfig before = settings;
-
+    const auto before = settings;
     ImGui::TextUnformatted("When");
-    static const char* const kWhen[] = {"Off", "Local Debug runs", "Training, every N epochs"};
+    const char* modes[]{"Off", "Local Debug", "Training"};
     int when = static_cast<int>(settings.capture_when);
-    if (ui::SegmentedControl("##capture_when", kWhen, 3, &when)) settings.capture_when = static_cast<LayerCaptureWhen>(when);
+    SubViewSelector("##capture_when", modes, 3, &when);
+    settings.capture_when = static_cast<LayerCaptureWhen>(when);
 
     ImGui::PushTextWrapPos(0.0f);
     if (settings.capture_when == LayerCaptureWhen::Off) {
-        ImGui::TextDisabled("Local Debug and training skip evaluation snapshots.");
+        ImGui::TextDisabled("Skip evaluation snapshots. Backward history is independent.");
     } else {
         if (settings.capture_when == LayerCaptureWhen::Training) {
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("Every");
-            ImGui::SameLine();
-            ui::NumberField("##capture_every", &settings.capture_every_epochs, 1, 1000, 1, 60.0f,
-                            "Epochs between snapshots");
-            ImGui::SameLine();
-            ImGui::TextUnformatted("epochs, and the last one");
-            ImGui::TextDisabled("Local Debug runs are captured too. A snapshot runs the sample once, forward and "
-                                "backward, with the model in evaluation mode: training comes out the same.");
-        }
-
+            ImGui::TextUnformatted("Every N epochs");
+            ui::NumberField("##capture_every", &settings.capture_every_epochs, 1, 1000, 1, 108.f,
+                            "Include the last completed epoch even after early stopping.");
+            ImGui::TextDisabled("Includes Local Debug and the final epoch.");
+        } else
+            ImGui::TextDisabled("One capture per Local Debug run.");
         ImGui::Spacing();
-        ImGui::TextUnformatted("What, for every layer");
-        ImGui::Checkbox("Activations: each layer's input and output", &settings.capture_activations);
-        ImGui::Checkbox("Parameters: weights and biases; BatchNorm running statistics as kept state",
-                        &settings.capture_parameters);
-        ImGui::Checkbox("Gradients of the parameters, from the same step", &settings.capture_gradients);
+        ImGui::TextUnformatted("What to keep");
+        ImGui::Checkbox("Activations", &settings.capture_activations);
+        ImGui::SetItemTooltip("Inputs and outputs at each call. Disconnected pins are skipped.");
+        ImGui::Checkbox("Parameters", &settings.capture_parameters);
+        ImGui::SetItemTooltip("Weights, biases and kept state including BatchNorm running statistics.");
+        ImGui::Checkbox("Parameter gradients", &settings.capture_gradients);
+        ImGui::SetItemTooltip("Evaluation gradients require one training loss. Live backward history is separate.");
         if (!settings.capture_activations && !settings.capture_parameters && !settings.capture_gradients)
-            ImGui::TextColored(ui::CurrentTokens().warning, "Nothing is ticked, so nothing is captured.");
-
+            ImGui::TextColored(ui::CurrentTokens().warning, "Choose a tensor type to enable capture.");
         ImGui::Spacing();
-        ImGui::TextUnformatted("On");
-        const std::string batch = "A batch of " + std::to_string(core::kLayerCaptureBatchSamples);
-        const char* const inputs[] = {"The picked sample", batch.c_str()};
+        ImGui::TextUnformatted("Evaluate on");
+        const char* inputs[]{"Picked sample", "Batch of 8"};
         int input = settings.capture_batch ? 1 : 0;
-        if (ui::SegmentedControl("##capture_input", inputs, 2, &input)) settings.capture_batch = input == 1;
-        ImGui::TextDisabled("The Studio Debugger's sample number; a batch takes the items after it too.");
+        SubViewSelector("##capture_input", inputs, 2, &input);
+        settings.capture_batch = input == 1;
+        ImGui::TextDisabled("Start at the picked item. A batch takes up to seven more.");
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Snapshot limit (KiB)");
+        ui::NumberField("##capture_limit", &settings.capture_limit_kib, 1, layer_capture::kMaxKiB, 1, 132.f,
+                        "Whole tensors only. Up to 256 MiB of tensor data per evaluation.");
+        ImGui::TextUnformatted("Keep last N runs");
+        ui::NumberField("##keep_capture_runs", &settings.keep_capture_runs, 1, 1000, 1, 108.f,
+                        "Count saved capture runs in this project. Preserve training records and sample history.");
     }
     ImGui::PopTextWrapPos();
     return !(settings == before);
 }
-
 }  // namespace cyxwiz

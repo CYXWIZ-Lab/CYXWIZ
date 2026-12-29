@@ -225,7 +225,8 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
         }
     } else if (losses.size() == 1) {
         // Under the one loss: the figure the run scores it with, as the
-        // Dashboard does. Without a compile, by its type: the regression
+        // Dashboard does. Without a compile, by its type: concordance for a
+        // time-to-event loss (known only after a whole pass), the regression
         // figure for a regression loss, accuracy for the other built-in
         // losses, nothing for an extension loss or one that compares pairs.
         graph.readout_node = losses.front();
@@ -233,11 +234,13 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
         if (compiled.size() == 1 && shown(compiled.front().node_id) == losses.front()) {
             graph.readout = !compiled.front().extension_type_id.empty() || LossComparesPairs(compiled.front().type)
                                 ? Readout::None
-                            : compiled.front().continuous ? Readout::MeanAbsoluteError
-                                                          : Readout::Accuracy;
+                            : IsTimeToEventLossType(compiled.front().type) ? Readout::Concordance
+                            : compiled.front().continuous                  ? Readout::MeanAbsoluteError
+                                                                           : Readout::Accuracy;
         } else {
             const NodeType type = roles[losses.front()].type;
-            graph.readout = LossComparesPairs(type)        ? Readout::None
+            graph.readout = LossComparesPairs(type)          ? Readout::None
+                            : IsTimeToEventLossType(type)    ? Readout::Concordance
                             : IsRegressionTrainingLoss(type) ? Readout::MeanAbsoluteError
                             : IsBuiltInLossNodeType(type)  ? Readout::Accuracy
                                                            : Readout::None;
@@ -385,6 +388,9 @@ Frame Present(const FlowGraph& graph, const RunSnapshot& run) {
         case Readout::Accuracy:
             if (run.accuracy && std::isfinite(*run.accuracy) && IsAccuracy(*run.accuracy))
                 frame.readout = Format("accuracy %.2f%%", static_cast<double>(*run.accuracy) * 100.0);
+            break;
+        case Readout::Concordance:
+            if (!frame.loss_tag.empty()) frame.readout = "C-index after pass";
             break;
         case Readout::MeanAbsoluteError:
             if (run.mean_absolute_error && std::isfinite(*run.mean_absolute_error))

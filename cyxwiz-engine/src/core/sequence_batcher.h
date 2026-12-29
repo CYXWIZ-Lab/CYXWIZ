@@ -1,6 +1,8 @@
 #pragma once
 
 #include "dataset_batcher.h"
+#include "batch_cursor.h"
+#include "sample_transform_history.h"
 #include "batch_uploads.h"
 #include "token_lengths.h"
 #include "cyxwiz/portable_random.h"
@@ -202,6 +204,15 @@ public:
         }
         batch.size = actual_size;
         batch.row_ids = std::move(row_ids);
+        if (TakeTrace(actual_size)) try {
+            auto trace=std::make_shared<backward_history::BatchReceipt>();
+            trace->rows=batch.row_ids;
+            trace->Add("Sequence assembly","Prepared sequence",std::to_string(steps)+" steps",[&](size_t i) {
+                const auto real=RealTokens(samples_.at(active_indices.at(current_index_-actual_size+i)).word_ids);
+                return std::to_string(real)+" prepared tokens   Runtime length "+std::to_string(lengths.at(i));
+            });
+            batch.trace=std::move(trace);
+        } catch (...) {}
         // Last when nothing is left, or only a remainder drop_last leaves out
         const size_t left = active_indices.size() - current_index_;
         batch.last = left == 0 ||
@@ -210,7 +221,7 @@ public:
     }
 
     void SkipBatches(size_t batches) override {
-        current_index_ = std::min(ActiveIndices().size(), current_index_ + batches * config_.batch_size);
+        current_index_ = AdvanceBatchCursor(current_index_, ActiveIndices().size(), config_.batch_size, batches);
     }
 
     bool BeginEpoch(uint64_t seed) override {
@@ -241,7 +252,9 @@ public:
     }
 
     bool IsEpochComplete() const override {
-        return current_index_ >= ActiveIndices().size();
+        const size_t rows = ActiveIndices().size();
+        return !sequence_length_ || current_index_ >= rows ||
+               (config_.drop_last && current_phase_ == BatcherPhase::Train && rows - current_index_ < config_.batch_size);
     }
 
     size_t GetNumBatches() const override {
@@ -249,11 +262,8 @@ public:
         if (active_indices.empty() || sequence_length_ == 0) {
             return 0;
         }
-        if (config_.drop_last && current_phase_ == BatcherPhase::Train) {
-            return active_indices.size() / config_.batch_size;
-        }
-        return (active_indices.size() + config_.batch_size - 1) /
-               config_.batch_size;
+        return CountBatches(active_indices.size(), config_.batch_size,
+                            config_.drop_last && current_phase_ == BatcherPhase::Train);
     }
 
     size_t GetNumSamples() const override { return ActiveIndices().size(); }

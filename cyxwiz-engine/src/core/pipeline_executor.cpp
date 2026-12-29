@@ -1,4 +1,5 @@
 #include "pipeline_executor.h"
+#include "graph_label_column.h"
 #include "user_folders.h"
 #include "column_list.h"
 #include "combine_predictions.h"
@@ -264,28 +265,6 @@ std::string ToUpperAscii(std::string value) {
                        return static_cast<char>(std::toupper(c));
                    });
     return value;
-}
-
-std::map<std::string, std::string> ParseRenameMapping(const std::string& mapping) {
-    std::map<std::string, std::string> result;
-    std::stringstream pairs(mapping);
-    std::string pair;
-    while (std::getline(pairs, pair, ',')) {
-        std::stringstream semicolon_pairs(pair);
-        std::string semicolon_pair;
-        while (std::getline(semicolon_pairs, semicolon_pair, ';')) {
-            const auto delimiter = semicolon_pair.find(':');
-            if (delimiter == std::string::npos) {
-                continue;
-            }
-            const std::string old_name = TrimString(semicolon_pair.substr(0, delimiter));
-            const std::string new_name = TrimString(semicolon_pair.substr(delimiter + 1));
-            if (!old_name.empty() && !new_name.empty()) {
-                result[old_name] = new_name;
-            }
-        }
-    }
-    return result;
 }
 
 std::string ScalarToColumnName(const std::shared_ptr<arrow::Scalar>& scalar) {
@@ -3794,6 +3773,21 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
         }
     }
 
+    // Validation runs before ExecuteParallel can publish a step failure.
+    // Use the same facts and event for the Studio status and canvas badge.
+    const auto reject = [this](const Node& node) {
+        // A corrected retry must replace this error even if the settings
+        // exactly match an earlier cached success.
+        InvalidateDownstreamFacts({node});
+        run_cache_.erase(node.id);
+        last_node_results_.erase(node.id);
+        last_model_artifacts_.erase(node.id);
+        std::erase_if(last_node_pin_results_, [&](const auto& result) { return result.first.first == node.id; });
+        RecordNodeRunFacts(node, PipelineNodeExecutionEvent::Error, "", "", Error());
+        NotifyNodeExecution(node, PipelineNodeExecutionEvent::Error, Error());
+        return false;
+    };
+
     for (const auto& node : nodes) {
         for (int input_id : node.inputs) {
             if (ids.find(input_id) == ids.end()) {
@@ -3801,13 +3795,13 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' has missing input node id: " +
                         std::to_string(input_id));
-                return false;
+                return reject(node);
             }
             if (input_id == node.id) {
                 Error() = errors::FormatError(
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' cannot connect to itself");
-                return false;
+                return reject(node);
             }
         }
 
@@ -3817,13 +3811,13 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' has missing output node id: " +
                         std::to_string(output_id));
-                return false;
+                return reject(node);
             }
             if (output_id == node.id) {
                 Error() = errors::FormatError(
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' cannot connect to itself");
-                return false;
+                return reject(node);
             }
         }
 
@@ -3865,7 +3859,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 errors::Runtime::InputDatasetMissing,
                 "DataConvert node '" + node.name +
                     "' requires either input_path or one input connection");
-            return false;
+            return reject(node);
         }
 
         if (is_source && !node.inputs.empty() && !is_data_convert) {
@@ -3873,14 +3867,14 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 errors::Runtime::PipelineMalformed,
                 "Source node '" + node.name +
                     "' must not have input connections");
-            return false;
+            return reject(node);
         }
 
         if (!is_source && node.inputs.empty()) {
             Error() = errors::FormatError(
                 errors::Runtime::InputDatasetMissing,
                 "Node '" + node.name + "' requires an input connection");
-            return false;
+            return reject(node);
         }
 
         if (required_input_count.has_value() &&
@@ -3890,7 +3884,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 "Node '" + node.name + "' requires exactly " +
                     std::to_string(*required_input_count) +
                     " input connections");
-            return false;
+            return reject(node);
         }
 
         if (!required_input_count.has_value() && node.inputs.size() > 1) {
@@ -3899,7 +3893,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 "Node '" + node.name +
                     "' has multiple inputs, but node type '" + node.type +
                     "' does not define multi-input execution");
-            return false;
+            return reject(node);
         }
 
         if (const char* missing_parameter =
@@ -3911,7 +3905,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 "Node '" + node.name + "' of type '" + node.type +
                     "' is missing required parameter '" + missing_parameter +
                     "'");
-            return false;
+            return reject(node);
         }
 
         // A value kept in a field the node does not show is not read, so it is
@@ -3927,7 +3921,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             Error() = errors::FormatError(
                 errors::Runtime::InvalidParameter,
                 "Node '" + node.name + "': " + parameter_error);
-            return false;
+            return reject(node);
         }
 
         if (runtime_support.mode == PipelineRuntimeSupportMode::Unknown) {
@@ -3935,7 +3929,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 errors::Runtime::UnsupportedNode,
                 "Node '" + node.name + "' has unsupported node type '" +
                     node.type + "' for PipelineExecutor");
-            return false;
+            return reject(node);
         }
 
         if (!runtime_support.pipeline_executor_supported) {
@@ -3949,7 +3943,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             Error() = errors::FormatError(
                 errors::Runtime::UnsupportedNode,
                 message);
-            return false;
+            return reject(node);
         }
     }
 
@@ -3980,7 +3974,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             if (words.empty()) continue;
             Error() = errors::FormatError(errors::Runtime::PipelineMalformed,
                                           "Node '" + node.name + "': " + words);
-            return false;
+            return reject(node);
         }
     }
 
@@ -4002,7 +3996,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                     "' is not ready: Transform Only needs fitted values. "
                     "Link a State, or pick a state file.");
             spdlog::error("[Preprocessing] {}", Error());
-            return false;
+            return reject(node);
         }
 
         std::set<int> visited_upstream;
@@ -4043,7 +4037,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                             "statistics. Change Mode to Transform Only and "
                             "select the training state artifact.");
                     spdlog::error("[Preprocessing] {}", Error());
-                    return false;
+                    return reject(node);
                 }
             }
             // Roles come from the graph's Data Split (the steps learn from
@@ -5900,6 +5894,7 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     // A supplied Validation / Test input joins the training input's rows; it
     // is not a source of its own.
     if (input_node == split_policy_->validation_input || input_node == split_policy_->test_input) return name;
+    if (split_policy_->training_input >= 0 && input_node != split_policy_->training_input) return name;
     auto& registry = DataRegistry::Instance();
     const auto dataset = registry.GetArrowDataset(name);
     if (!dataset || !dataset->GetArrowTable()) {
@@ -5940,7 +5935,7 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         std::shared_ptr<arrow::Table> table;
     };
     std::vector<SuppliedInput> supplied_inputs;
-    if (input_node == policy.training_input && !policy.fold) {
+    if (policy.Supplies() && input_node == policy.training_input && !policy.fold) {
         for (const auto& [supplied_node, part, role, supplied_label] :
              {std::tuple{policy.validation_input, int8_t{1}, std::string("Validation"), policy.validation_label_column},
               std::tuple{policy.test_input, int8_t{2}, std::string("Test"), policy.test_label_column}}) {
@@ -5973,6 +5968,14 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     // target (owner D7).
     const SplitPartitionOptions split =
         SplitOptionsOf(policy, *dataset->GetArrowTable(), "[Pipeline] Train rows of '" + name + "'");
+    if (policy.stratified && !split.stratified && policy.training_input >= 0 &&
+        policy.stratify_column.empty() && !policy.shares_by_model && !policy.whole_classes) {
+        const auto reason = policy.label_column.empty() ? "no source label is selected" :
+            "source label '" + policy.label_column + "' is missing or ambiguous";
+        ReportError("Data Split cannot stratify '" + name + "' before preprocessing because " + reason +
+                    ". Select a label available on Data Input or turn off Stratified.");
+        return {};
+    }
     if (policy.stratified && !split.stratified)
         spdlog::warn("[Pipeline] the column '{}'{} is not in '{}', or gives no shares there: its partition is not stratified",
                      policy.stratify_column.empty() ? policy.label_column : policy.stratify_column,
@@ -8093,6 +8096,7 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                     if (link.source_pin_index && *link.source_pin_index > 0)
                         copy_entry(ctx.node_pin_results, task_ctx.node_pin_results,
                                    std::pair{link.node_id, *link.source_pin_index});
+
                 }
                 for (int id : node->supplied_inputs)
                     if (id >= 0) copy_entry(ctx.node_results, task_ctx.node_results, id);
@@ -8184,7 +8188,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                     names.insert(dataset->second);
                 for (const auto& [key, dataset] : result.ctx.node_pin_results)
                     if (key.first == node_id && !dataset.empty()) names.insert(dataset);
-                if (node->type == "SaveDataset" || node->type == "DeployToNodeEditor" || node->type == "DataOutput")
+                // DataOutput writes a file and passes its input through. Only a
+                // named save or a deployment keeps a table beyond this graph.
+                if (node->type == "SaveDataset" || node->runtime_type == gui::NodeType::DeployToNodeEditorNode)
                     kept_nodes_.insert(node_id);
             }
 
@@ -10805,17 +10811,11 @@ bool PipelineExecutor::ExecuteCorrelationMatrix(const Node& node, ExecutionConte
 bool PipelineExecutor::ExecuteRenameColumns(const Node& node, ExecutionContext& ctx) {
     std::string input_dataset_name = GetInputDatasetName(node, ctx);
     if (input_dataset_name.empty()) {
-        ReportError("RenameColumns: No input dataset");
+        ReportMissingInput("RenameColumns");
         return false;
     }
 
-    auto rename_map_it = node.parameters.find("rename_map");
-    auto mapping_it = node.parameters.find("mapping");
-    const std::string mapping =
-        (mapping_it != node.parameters.end() && !mapping_it->second.empty())
-            ? mapping_it->second
-            : ((rename_map_it != node.parameters.end()) ? rename_map_it->second : "");
-    const auto rename_map = ParseRenameMapping(mapping);
+    const auto rename_map = ParseRenameMapping(node.parameters);
     if (rename_map.empty()) {
         ReportError("RenameColumns: mapping must contain old_name:new_name pairs");
         return false;

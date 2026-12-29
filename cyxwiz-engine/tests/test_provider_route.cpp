@@ -7,6 +7,7 @@
 // runs on ArrayFire CPU and never meets a real provider.
 
 #include "../../cyxwiz-backend/src/core/device_enumeration_count.h"
+#include "../src/core/arrayfire_backend_discovery_isolation.h"
 #include "../src/core/compute_path_evidence.h"
 #include "../src/core/compute_path_record.h"
 #include "../src/core/execution_device_preferences.h"
@@ -1086,7 +1087,7 @@ cyxwiz::RLTrainingConfiguration PpoPlanConfig() {
     c.copies = 8;
     c.observation_size = 17;
     c.policy_outputs = 6;
-    c.environment.discrete_actions = false;
+    c.environment.actions.assign(6, {.low = -1.0f, .high = 1.0f});
     for (auto* layers : {&c.policy_layers, &c.value_layers}) {
         for (int i = 0; i < 2; ++i) {
             cyxwiz::CompiledLayer dense;
@@ -1942,6 +1943,16 @@ void TestFusedWorkLimitFromEvidence() {
 }
 
 int main() {
+#ifdef _WIN32
+    const char* configured = std::getenv("AF_DISABLE_GRAPHICS");
+    const auto* enable = std::getenv("CYXWIZ_ENABLE_ARRAYFIRE_GRAPHICS");
+    const bool leave_unset = !configured && enable && std::string(enable) == "1";
+    const std::string expected = configured ? configured : "1";
+    Check(cyxwiz::ConfigureEngineArrayFireGraphics(), "Engine graphics configuration");
+    const auto* active = std::getenv("AF_DISABLE_GRAPHICS");
+    Check(leave_unset ? !active : active && expected == active, "Engine respects the ArrayFire graphics policy");
+    std::cout << "AF_DISABLE_GRAPHICS=" << (active ? active : "unset") << '\n';
+#endif
     if (!cyxwiz::test::BeginOracleTest("test_provider_route")) return 1;
     // With no device asked for, run where the stub provider serves (the
     // default device here may be a GPU).

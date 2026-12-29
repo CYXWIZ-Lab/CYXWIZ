@@ -304,6 +304,21 @@ void CheckStepSettings() {
     auto changed = config;
     changed.optimizer_type = T::Adam;
     const auto adam = EstimateTrainingMemory(changed);
+    auto reduced = config;
+    reduced.optimizer_type = T::Adafactor;
+    Check(EstimateTrainingMemory(reduced).optimizer_bytes == 2 * (1000 + 1000 + 1000) * 4,
+          "Adafactor row and column factors plus one bias accumulator per layer");
+    cyxwiz::ModelLayers invalid;
+    std::string problem;
+    if (cyxwiz::ReadModelLayers(reduced, invalid, problem) && !invalid.state.empty()) {
+        invalid.state.front().shape = std::vector<size_t>{static_cast<size_t>(-1), 2};
+        Check(!EstimateTrainingMemory(reduced, invalid).available, "oversized state shape cannot wrap to a small estimate");
+    } else {
+        Check(false, "inspect the optimizer memory fixture: " + problem);
+    }
+    reduced.optimizer_type = T::Muon;
+    Check(EstimateTrainingMemory(reduced).optimizer_bytes == 2 * (1000 * 1000 + 2 * 1000) * 4,
+          "Muon has one buffer per matrix and two for the AdamW bias update");
     // Together where the device's provider takes it (every weight at once), else
     // layer by layer: a GPU then holds a layer's new bias, and three tensors
     // of its weight

@@ -519,31 +519,21 @@ int main() {
                 }
             }
         }
-        // The pipeline run marks the rows by the same rule: by the event column.
-        gui::MLNode input{}, split{}, cox{};
-        input.id = 1;
-        input.type = gui::NodeType::DataInput;
-        input.parameters = {{"label_column", "duration"}, {"event_column", "event"}};
-        split.id = 2;
-        split.type = gui::NodeType::DataSplit;
-        split.parameters = {{"stratified", "true"}, {"train_ratio", "0.7"}, {"val_ratio", "0.15"}, {"test_ratio", "0.15"}};
-        cox.id = 3;
-        cox.type = gui::NodeType::CoxLoss;
-        gui::NodePin out{}, in{};
-        out.id = 11;
-        in.id = 21;
-        in.is_input = true;
-        input.outputs = {out};
-        split.inputs = {in};
-        gui::NodeLink link{};
-        link.id = 1;
-        link.from_node = 1;
-        link.from_pin = 11;
-        link.to_node = 2;
-        link.to_pin = 21;
-        const auto policy = cyxwiz::TrainingSplitPolicyOf({input, split, cox}, {link});
+        // Exercise the same connected graph as the in-memory and Parquet runs.
+        cyxwiz::GraphDocument graph;
+        std::string error;
+        const bool parsed = cyxwiz::ParseGraphDocument(CoxGraph(1, 280, "", 0, true).dump(), graph, error);
+        Check(parsed, "the stratified graph parses: " + error);
+        const auto policy = cyxwiz::TrainingSplitPolicyOf(graph.nodes, graph.links);
         Check(policy && policy->stratified && policy->stratify_column == "event" && !policy->continuous_target,
               "the pipeline's split is stratified by the event column");
+
+        // Leaving a Cox Loss on the canvas must not change another path's split.
+        std::erase_if(graph.links, [](const gui::NodeLink& link) { return link.to_node == 5; });
+        const auto disconnected = cyxwiz::TrainingSplitPolicyOf(graph.nodes, graph.links);
+        Check(disconnected && disconnected->stratified && disconnected->stratify_column.empty() &&
+                  disconnected->label_column == "duration",
+              "a disconnected Cox Loss does not select event stratification");
     }
 
     fs::remove_all(work, ec);

@@ -63,12 +63,33 @@ int main() {
         cyxwiz::ScopedArrayFireBackendDiscoveryIsolation isolation;
         std::string error;
         Check(isolation.Apply(error), error);
+        Check(isolation.Apply(error), "reapplying the same scope must be harmless");
         Check(EnvironmentValue(L"ProgramFiles") ==
                   (runtime_root / ".cyxwiz-isolated-program-files").native(),
               "packaged discovery must redirect the global fallback");
     }
     Check(EnvironmentValue(L"ProgramFiles") == marker,
           "discovery isolation must restore Program Files");
+
+    // The CRT can retain an earlier environment snapshot. Re-read the
+    // process setting on each new scope, including invalid and unset roots.
+    Check(::SetEnvironmentVariableW(L"CYXWIZ_ACTIVE_RUNTIME_ROOT", L"relative-root") != FALSE,
+          "cannot set relative runtime root");
+    {
+        cyxwiz::ScopedArrayFireBackendDiscoveryIsolation isolation;
+        std::string error;
+        Check(!isolation.Apply(error) && error.find("absolute") != std::string::npos,
+              "a later relative runtime root must be rejected");
+        Check(EnvironmentValue(L"ProgramFiles") == marker, "invalid root must preserve Program Files");
+    }
+    Check(::SetEnvironmentVariableW(L"CYXWIZ_ACTIVE_RUNTIME_ROOT", nullptr) != FALSE,
+          "cannot clear runtime identity");
+    {
+        cyxwiz::ScopedArrayFireBackendDiscoveryIsolation isolation;
+        std::string error;
+        Check(isolation.Apply(error), error);
+        Check(EnvironmentValue(L"ProgramFiles") == marker, "an unset root must leave discovery unchanged");
+    }
 
     ::SetEnvironmentVariableW(
         L"CYXWIZ_ACTIVE_RUNTIME_ROOT",

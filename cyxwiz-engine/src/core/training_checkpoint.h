@@ -57,6 +57,12 @@ constexpr int kTrainingRuntimeSchemaVersion = 2;
 enum class CheckpointKind { Best, Resume };
 const char* CheckpointKindName(CheckpointKind kind);
 
+// What a manifest records of its writing: the time now in UTC
+// ("2026-12-26T19:04:11Z"), and the ArrayFire build the weights were computed
+// with ("arrayfire 3.10.0"; a resume is bitwise only on the same one)
+std::string CheckpointUtcNow();
+std::string CheckpointBackendVersion();
+
 // The plan the run trained under (the resume compares it with the run that
 // continues it: CheckResumePlan).
 struct TrainingRunPlan {

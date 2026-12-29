@@ -1,0 +1,17 @@
+{
+    "id": "com.cyxwiz.examples.motor-environment",
+    "name": "Example Motor Environment",
+    "version": "1.0.0",
+    "api_version": "1.9.0",
+    "description": "An environment for reinforcement learning: a DC motor turns a load to an angle",
+    "author": "CyxWiz Lab",
+    "license": "Apache-2.0",
+    "homepage": "https://github.com/CYXWIZ-Lab/CYXWIZ",
+    "capabilities": ["ProvidesTraining"],
+    "permissions": ["Training"],
+    "platforms": {
+        "windows": { "library": "bin/motor_environment.dll" },
+        "linux": { "library": "bin/libmotor_environment.so" },
+        "macos": { "library": "bin/libmotor_environment.dylib" }
+    }
+}

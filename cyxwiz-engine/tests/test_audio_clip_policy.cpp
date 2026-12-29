@@ -31,6 +31,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <limits>
 #include <vector>
 
 #include <arrayfire.h>
@@ -230,6 +231,9 @@ void TestSkipBatches(const fs::path& root) {
         over->BeginEpoch(11);
         over->SkipBatches(all.data.size() + 3);
         Check(over->IsEpochComplete() && over->GetNextBatch().size == 0, name + ": a skip past the end ends the pass");
+        over->BeginEpoch(11);
+        over->SkipBatches(std::numeric_limits<size_t>::max() / 4 + 1);
+        Check(over->IsEpochComplete() && !over->PreparedSet(), name + ": skip count cannot wrap or read a clip");
     }
     // A Validation pass (the centre of a Random set) is skipped the same way.
     const Entry entry = WriteVaried(root / "skip_random_val", AudioClipMode::Random);

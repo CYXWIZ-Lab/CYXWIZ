@@ -7,6 +7,8 @@
 // without it is an unfinished save and is not listed.
 
 #include "layer_capture.h"
+#include "training_run_scores.h"
+#include "sample_trace_presentation.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -59,6 +61,10 @@ struct TrainingEpochRecord {
     std::optional<float> train_metric{};
     std::optional<float> val_loss{};
     std::optional<float> val_metric{};
+    std::optional<float> train_rmse{}, val_rmse{};
+    bool train_no_pairs = false, val_no_pairs = false;
+    std::string train_detail{}, val_detail{};
+    std::string log_line{}; // Exact epoch message emitted by this run, without the sink prefix.
 };
 struct TrainingRunRecord {
     std::string run_id;
@@ -66,10 +72,6 @@ struct TrainingRunRecord {
     int total_epochs = 0;
     bool regression = false;  // the metric is the MAE, not accuracy
     std::vector<TrainingEpochRecord> epochs;
-    // The run has a metric beside its loss.
-    bool HasMetric() const {
-        return std::any_of(epochs.begin(), epochs.end(), [](const auto& e) { return e.train_metric.has_value(); });
-    }
     // The snapshots' items, for the layer views' status line.
     std::vector<std::string> item_names;   // empty when items have no name
     std::vector<std::string> class_names;  // empty when unknown
@@ -78,13 +80,35 @@ struct TrainingRunRecord {
     std::string studio_graph, checkpoint_id, checkpoint_folder;
     std::vector<int> module_nodes;
     std::string output_rule;               // layer_view::OutputRuleKey; empty when unknown
+    sample_trace::Facts trace;
+    TrainingRunScores scores;
+    RunMetric Metric() const { return regression ? RunMetric::Regression : scores.kind; }
 };
 bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error = nullptr);
 // nullopt when the run has none (a Local Debug run, or a snapshot saved before 6.3d).
 std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id);
 
-// Deletes the captures of all but the `keep_runs` runs saved last (a run's
-// session.json and traces stay). Returns the number of runs cleared.
-size_t PruneLayerCaptures(size_t keep_runs);
+// Protect live Local Debug results as well as captures opened from disk.
+// A weak reference releases protection when the last reader moves on.
+void ProtectOpenCapture(const std::string& run, const std::shared_ptr<const LayerCapture>& capture);
+
+struct CaptureFolder {
+    std::string run;
+    uintmax_t snapshot_bytes = 0, other_bytes = 0;
+    size_t snapshots = 0;
+    bool loaded = false;
+    std::string records;
+    std::filesystem::file_time_type latest{};
+};
+std::vector<CaptureFolder> ProjectCaptures(const std::string& project);
+// Only verified snapshot files from older runs of this project are eligible.
+// Keep the newest runs, live readers and all non-snapshot history.
+size_t PruneLayerCaptures(size_t keep_runs, const std::string& project, const std::string& current);
+struct CaptureTiming {
+    double evaluation_ms = -1, write_ms = -1;
+    uintmax_t payload = 0, files = 0;
+    size_t samples = 0, tensors = 0, missed = 0, priorities = 0, kept = 0;
+};
+std::optional<CaptureTiming> ReadCaptureTiming(const std::string& run, const std::string& label);
 
 }  // namespace cyxwiz

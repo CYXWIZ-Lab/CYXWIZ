@@ -1,4 +1,5 @@
 #include "plugin_loader.h"
+#include "environment_only_plugin.h"
 #include "security/file_hash.h"
 #include "../core/user_folders.h"
 #include "../../../redist/bootstrapper/backend_pack_path.h"
@@ -558,6 +559,38 @@ bool PluginLoader::CheckBuildFingerprint(void* handle, std::string& error_out) {
     return true;
 }
 
+bool PluginLoader::CreateInstance(LoadedPlugin& loaded, std::string& error_out) {
+    const auto create = reinterpret_cast<CreatePluginFunc>(GetSymbol(loaded.dll_handle, "CreatePlugin"));
+    const auto environments =
+        reinterpret_cast<CyxwizEnvironmentPluginFunction>(GetSymbol(loaded.dll_handle, CYXWIZ_ENVIRONMENT_PLUGIN_SYMBOL));
+    if (environments && !create) {
+        loaded.destroy_func = &DestroyEnvironmentOnlyPlugin;
+        loaded.instance = CreateEnvironmentOnlyPlugin(loaded.manifest, environments);
+        return true;
+    }
+
+    // Built the way this Engine was (TOFIX125 P5, decision D4): checked before any other plugin code runs
+    if (!CheckBuildFingerprint(loaded.dll_handle, error_out)) {
+        spdlog::error("Plugin {} refused: {}", loaded.manifest.id, error_out);
+        return false;
+    }
+    loaded.create_func = create;
+    loaded.destroy_func = reinterpret_cast<DestroyPluginFunc>(GetSymbol(loaded.dll_handle, "DestroyPlugin"));
+    if (!loaded.create_func || !loaded.destroy_func) {
+        error_out = "Missing required exports: CreatePlugin and/or DestroyPlugin";
+        return false;
+    }
+    try {
+        loaded.instance = loaded.create_func();
+        if (!loaded.instance) error_out = "CreatePlugin() returned nullptr";
+    } catch (const std::exception& e) {
+        error_out = "CreatePlugin() threw: " + std::string(e.what());
+    } catch (...) {
+        error_out = "CreatePlugin() threw unknown exception";
+    }
+    return loaded.instance != nullptr;
+}
+
 std::string PluginLoader::GetLastDLLError() {
 #ifdef _WIN32
     DWORD err = ::GetLastError();
@@ -804,59 +837,8 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
         return nullptr;
     }
 
-    // 4b. The plugin must be built the way this Engine was (TOFIX125 P5,
-    // decision D4): checked before any other plugin code runs.
-    if (!CheckBuildFingerprint(loaded->dll_handle, error_out)) {
-        spdlog::error("Plugin {} refused: {}", loaded->manifest.id, error_out);
-        UnloadDLL(loaded->dll_handle);
-        loaded->dll_handle = nullptr;
-        loaded->state = PluginState::Failed;
-        loaded->error_message = error_out;
-        return nullptr;
-    }
-
-    // 5. Resolve entry points
-    loaded->create_func = reinterpret_cast<CreatePluginFunc>(
-        GetSymbol(loaded->dll_handle, "CreatePlugin"));
-    loaded->destroy_func = reinterpret_cast<DestroyPluginFunc>(
-        GetSymbol(loaded->dll_handle, "DestroyPlugin"));
-
-    if (!loaded->create_func || !loaded->destroy_func) {
-        error_out = "Missing required exports: CreatePlugin and/or DestroyPlugin";
-        UnloadDLL(loaded->dll_handle);
-        loaded->dll_handle = nullptr;
-        loaded->state = PluginState::Failed;
-        loaded->error_message = error_out;
-        return nullptr;
-    }
-
-    // 6. Create plugin instance
-    try {
-        loaded->instance = loaded->create_func();
-    } catch (const std::exception& e) {
-        error_out = "CreatePlugin() threw: " + std::string(e.what());
-        UnloadDLL(loaded->dll_handle);
-        loaded->dll_handle = nullptr;
-        loaded->state = PluginState::Failed;
-        loaded->error_message = error_out;
-        return nullptr;
-    } catch (...) {
-        error_out = "CreatePlugin() threw unknown exception";
-        UnloadDLL(loaded->dll_handle);
-        loaded->dll_handle = nullptr;
-        loaded->state = PluginState::Failed;
-        loaded->error_message = error_out;
-        return nullptr;
-    }
-
-    if (!loaded->instance) {
-        error_out = "CreatePlugin() returned nullptr";
-        UnloadDLL(loaded->dll_handle);
-        loaded->dll_handle = nullptr;
-        loaded->state = PluginState::Failed;
-        loaded->error_message = error_out;
-        return nullptr;
-    }
+    // 5. Its object (its library is freed again when there is none)
+    if (!CreateInstance(*loaded, error_out)) return nullptr;
 
     loaded->state = PluginState::Loaded;
     if (pack) {
@@ -895,50 +877,7 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDLL(
         return nullptr;
     }
 
-    if (!CheckBuildFingerprint(loaded->dll_handle, error_out)) {
-        spdlog::error("Plugin {} refused: {}", dll_path.string(), error_out);
-        UnloadDLL(loaded->dll_handle);
-        loaded->dll_handle = nullptr;
-        loaded->state = PluginState::Failed;
-        loaded->error_message = error_out;
-        return nullptr;
-    }
-
-    // Resolve symbols
-    loaded->create_func = reinterpret_cast<CreatePluginFunc>(
-        GetSymbol(loaded->dll_handle, "CreatePlugin"));
-    loaded->destroy_func = reinterpret_cast<DestroyPluginFunc>(
-        GetSymbol(loaded->dll_handle, "DestroyPlugin"));
-
-    if (!loaded->create_func || !loaded->destroy_func) {
-        error_out = "Missing required exports";
-        UnloadDLL(loaded->dll_handle);
-        loaded->dll_handle = nullptr;
-        loaded->state = PluginState::Failed;
-        loaded->error_message = error_out;
-        return nullptr;
-    }
-
-    // Create instance
-    try {
-        loaded->instance = loaded->create_func();
-    } catch (...) {
-        error_out = "CreatePlugin() failed";
-        UnloadDLL(loaded->dll_handle);
-        loaded->dll_handle = nullptr;
-        loaded->state = PluginState::Failed;
-        loaded->error_message = error_out;
-        return nullptr;
-    }
-
-    if (!loaded->instance) {
-        error_out = "CreatePlugin() returned nullptr";
-        UnloadDLL(loaded->dll_handle);
-        loaded->dll_handle = nullptr;
-        loaded->state = PluginState::Failed;
-        loaded->error_message = error_out;
-        return nullptr;
-    }
+    if (!CreateInstance(*loaded, error_out)) return nullptr;
 
     // Use manifest from plugin instance if we didn't find plugin.json
     if (loaded->manifest.id.empty() && loaded->instance) {

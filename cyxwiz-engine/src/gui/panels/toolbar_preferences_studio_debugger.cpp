@@ -16,7 +16,6 @@ namespace cyxwiz {
 
 void ToolbarPanel::RenderStudioDebuggerPreferences() {
     using core::FeatureMapColour;
-    using core::LayerCaptureWhen;
     auto& engine_config = core::EngineConfig::Instance();
     const core::StudioDebuggerConfig saved = engine_config.GetStudioDebugger();
     core::StudioDebuggerConfig settings = saved;
@@ -28,20 +27,8 @@ void ToolbarPanel::RenderStudioDebuggerPreferences() {
 
     RenderLayerCaptureControls(settings);
 
-    ImGui::PushTextWrapPos(0.0f);
-    if (settings.capture_when != LayerCaptureWhen::Off) {
-        ImGui::Spacing();
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Keep the captures of the last");
-        ImGui::SameLine();
-        ui::NumberField("##keep_capture_runs", &settings.keep_capture_runs, 1, 1000, 1, 60.0f,
-                        "Older runs keep their report; their captures are deleted");
-        ImGui::SameLine();
-        ImGui::TextUnformatted("runs");
-        ImGui::TextDisabled("Kept on the compute device while a run is open; saved with the run in the debug run "
-                            "store.");
-    }
-    ImGui::PopTextWrapPos();
+    ImGui::TextWrapped("Only saved snapshots with a verified owner count toward this project's limit. "
+                       "Loaded recordings, training curves and preparation history stay available.");
 
     ImGui::Spacing();
     ImGui::Spacing();

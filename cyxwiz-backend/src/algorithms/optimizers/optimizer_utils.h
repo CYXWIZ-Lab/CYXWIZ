@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cyxwiz/optimizers/optimizer_limits.h>
+
 #include <string>
 
 #include <arrayfire.h>
@@ -9,6 +11,11 @@ namespace cyxwiz {
 class Tensor;
 
 namespace optimizer_detail {
+
+void ValidateNonNegative(double value, const char* optimizer, const char* field);
+void ValidateBeta(double value, const char* optimizer, const char* field);
+void ValidateStep(int step, double learning_rate, const char* operation);
+bool ValidateStateRate(double value, const char* optimizer, std::string& error);
 
 // One ArrayFire path (the CPU is ArrayFire's CPU backend): a device error is
 // reported, not hidden behind host loops.

@@ -1,6 +1,8 @@
 #include "cyxwiz/optimizers/lamb.h"
 #include "cyxwiz/tensor.h"
 #include "../arrayfire_backend_utils.h"
+#include "../arrayfire_eval.h"
+#include "optimizer_norm.h"
 #include "optimizer_utils.h"
 
 #include <cmath>
@@ -13,22 +15,6 @@
 namespace cyxwiz {
 
 namespace {
-
-void ValidateNonNegativeFinite(
-    double value,
-    const char* field_name) {
-    if (!std::isfinite(value) || value < 0.0) {
-        throw std::invalid_argument(
-            std::string("LAMB requires finite non-negative ") + field_name);
-    }
-}
-
-void ValidateBeta(double value, const char* field_name) {
-    if (!std::isfinite(value) || value < 0.0 || value >= 1.0) {
-        throw std::invalid_argument(
-            std::string("LAMB requires ") + field_name + " in [0, 1)");
-    }
-}
 
 void ValidateRuntimeStateTensor(
     const Tensor& state,
@@ -51,10 +37,7 @@ bool ValidateStateHeader(const OptimizerState& state, std::string& error) {
                 "' is incompatible with LAMB.";
         return false;
     }
-    if (!std::isfinite(state.learning_rate) || state.learning_rate < 0.0) {
-        error = "LAMB optimizer state has an invalid learning rate.";
-        return false;
-    }
+    if (!optimizer_detail::ValidateStateRate(state.learning_rate, "LAMB", error)) return false;
     if (state.step_count < 0) {
         error = "LAMB optimizer state has a negative step count.";
         return false;
@@ -71,13 +54,13 @@ bool ValidateStateHeader(const OptimizerState& state, std::string& error) {
 LAMBOptimizer::LAMBOptimizer(double learning_rate, double beta1, double beta2,
                              double epsilon, double weight_decay)
     : beta1_(beta1), beta2_(beta2), epsilon_(epsilon), weight_decay_(weight_decay) {
-    ValidateNonNegativeFinite(learning_rate, "learning rate");
-    ValidateBeta(beta1_, "beta1");
-    ValidateBeta(beta2_, "beta2");
-    if (!std::isfinite(epsilon_) || epsilon_ <= 0.0) {
+    optimizer_detail::ValidateNonNegative(learning_rate, "LAMB", "learning rate");
+    optimizer_detail::ValidateBeta(beta1_, "LAMB", "beta1");
+    optimizer_detail::ValidateBeta(beta2_, "LAMB", "beta2");
+    if (!optimizer_detail::ValidNonNegative(epsilon_) || epsilon_ == 0.0) {
         throw std::invalid_argument("LAMB requires finite positive epsilon");
     }
-    ValidateNonNegativeFinite(weight_decay_, "weight decay");
+    optimizer_detail::ValidateNonNegative(weight_decay_, "LAMB", "weight decay");
     learning_rate_ = learning_rate;
     step_count_ = 0;
 }
@@ -85,6 +68,7 @@ LAMBOptimizer::LAMBOptimizer(double learning_rate, double beta1, double beta2,
 void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
                          const std::map<std::string, Tensor>& gradients) {
     constexpr const char* kOperation = "LAMBOptimizer::Step";
+    optimizer_detail::ValidateStep(step_count_, learning_rate_, kOperation);
     for (const auto& [name, parameter] : parameters) {
         const auto gradient = gradients.find(name);
         if (gradient == gradients.end()) {
@@ -127,7 +111,6 @@ void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
         const Tensor& grad = grad_it->second;
 
-
         // Initialize moments only after fallback policy authorizes work.
         if (m_.find(name) == m_.end()) {
             m_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
@@ -140,39 +123,22 @@ void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
             af::array m_gpu = m_[name].GetSemanticArray();
             af::array v_gpu = v_[name].GetSemanticArray();
 
-            // Update moments (same as Adam)
             m_gpu = b1 * m_gpu + (1.0f - b1) * grad_gpu;
-            m_gpu.eval();
             v_gpu = b2 * v_gpu + (1.0f - b2) * grad_gpu * grad_gpu;
-            v_gpu.eval();
+            EvalArrays(m_gpu, v_gpu);
+            auto update = (m_gpu / bias_correction1) / (af::sqrt(v_gpu / bias_correction2) + eps);
+            if (wd > 0 && !no_decay_parameters_.count(name)) update = update + wd * param_gpu;
+            update.eval();
 
-            // Bias-corrected estimates
-            af::array m_hat = m_gpu / bias_correction1;
-            m_hat.eval();
-            af::array v_hat = v_gpu / bias_correction2;
-            v_hat.eval();
-
-            // Adam update direction: m_hat / (sqrt(v_hat) + eps)
-            af::array adam_update = m_hat / (af::sqrt(v_hat) + eps);
-            adam_update.eval();
-
-            // Add weight decay to update (LAMB uses decoupled weight decay)
-            if (wd > 0 && !no_decay_parameters_.count(name)) {
-                adam_update = adam_update + wd * param_gpu;
-                adam_update.eval();
-            }
-
-            // Compute trust ratio (layer-wise scaling)
-            float weight_norm = static_cast<float>(af::norm(param_gpu));
-            float update_norm = static_cast<float>(af::norm(adam_update));
-
-            float trust_ratio = 1.0f;
-            if (weight_norm > 0 && update_norm > 0) {
-                trust_ratio = weight_norm / update_norm;
-            }
-
-            // Apply scaled update
-            param_gpu = param_gpu - lr * trust_ratio * adam_update;
+            const auto weight = optimizer_detail::DeviceL2(param_gpu);
+            const auto change = optimizer_detail::DeviceL2(update);
+            // Normalize before multiplying by the weight norm. Their ratio
+            // can overflow even when the scaled direction is finite.
+            const auto use_trust = (weight > 0) && (change > 0);
+            const auto divisor = af::select(use_trust, change, 1.0);
+            const auto magnitude = af::select(use_trust, weight, 1.0);
+            const auto direction = update / af::tile(divisor, update.dims());
+            param_gpu = param_gpu - lr * (af::tile(magnitude, update.dims()) * direction);
             param_gpu.eval();
 
             param.SetFromSemanticArray(param_gpu, param.Shape());
@@ -193,6 +159,7 @@ void LAMBOptimizer::ZeroGrad() {
 bool LAMBOptimizer::ExportState(
     OptimizerState& state,
     std::string& error) const {
+    if (!optimizer_detail::ValidateStateRate(learning_rate_, "LAMB", error)) return false;
     OptimizerState exported;
     exported.optimizer_type = "LAMB";
     exported.learning_rate = learning_rate_;

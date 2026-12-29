@@ -37,6 +37,11 @@ inline constexpr const char* kEndingUnnamed = "another reason";
 
 class EpisodeTermLog {
 public:
+    struct Episode {
+        std::vector<float> terms;
+        int ending = 0;  // 0: the time limit; 1 + i: endings_[i]; 1 + endings_.size(): unnamed
+    };
+
     EpisodeTermLog(const plugin::PluginEnvironmentInfo& info, size_t copies, size_t window = 100);
 
     // For PluginEnvironmentStepBuffers::reward_terms and ended_by; null when the
@@ -53,12 +58,14 @@ public:
     std::vector<RewardTermPart> RewardTerms() const;
     std::vector<EpisodeEnding> Endings() const;
 
-private:
-    struct Episode {
-        std::vector<float> terms;
-        int ending = 0;  // 0: the time limit; 1 + i: endings_[i]; 1 + endings_.size(): unnamed
-    };
+    // For a run that goes on later: the last episodes, and each copy's sums so
+    // far [copies x terms] (empty: its episodes start again). False when they
+    // are not of this environment's terms and endings.
+    const std::deque<Episode>& Recent() const { return recent_; }
+    const std::vector<double>& Running() const { return running_; }
+    bool Restore(std::deque<Episode> recent, const std::vector<double>& running);
 
+private:
     std::vector<plugin::PluginEnvironmentRewardTerm> terms_;
     std::vector<std::string> endings_;
     size_t copies_ = 0;

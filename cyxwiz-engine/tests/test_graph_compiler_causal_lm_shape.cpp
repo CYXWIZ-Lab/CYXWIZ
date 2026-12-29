@@ -196,6 +196,26 @@ int main() {
     Check(nll_skip_pad.sequence_batch.target_ignore_index == 0,
           "an NLL Loss ignore_index of 0 is the language-model targets' ignore index too (got " +
               std::to_string(nll_skip_pad.sequence_batch.target_ignore_index) + ")");
+    for (const char* invalid : {"0.5", "1tag", "2147483648", "-2147483649", "  "}) {
+        auto bad = lm_nodes;
+        bad[4].parameters["ignore_index"] = invalid;
+        const auto rejected = compiler.Compile(bad, lm_links, true);
+        Check(!rejected.is_valid && HasErrorText(rejected, "ignore_index must be a signed 32-bit integer"),
+              std::string("invalid NLL padding ID must fail compilation: ") + invalid);
+    }
+    {
+        auto next = lm_nodes;
+        next[4].type = gui::NodeType::CrossEntropyLoss;
+        next[4].parameters.erase("ignore_index");
+        next.back().parameters["target_ignore_index"] = "-7token";
+        const auto bad = compiler.Compile(next, lm_links, true);
+        Check(!bad.is_valid && HasErrorText(bad, "target_ignore_index must be a signed 32-bit integer"),
+              "a partial Data Loader padding ID must fail compilation");
+        next.back().parameters["target_ignore_index"] = " -007 ";
+        const auto valid = compiler.Compile(next, lm_links, true);
+        Check(valid.is_valid && valid.sequence_batch.target_ignore_index == -7,
+              "a saved decimal padding ID keeps its value");
+    }
 
     // A Conv1D after the decoder (TOFIX251 251.20a): its window reads the
     // tokens after each one, so Compile warns; fewer steps than targets are

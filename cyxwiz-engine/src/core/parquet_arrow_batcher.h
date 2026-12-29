@@ -108,6 +108,7 @@ public:
 
     // IBatcher interface
     Batch GetNextBatch() override;
+    void SkipBatches(size_t batches) override;
     void Reset() override;
     bool BeginEpoch(uint64_t seed) override {
         pending_epoch_seed_ = seed;
@@ -129,6 +130,10 @@ public:
                           std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
+    bool SharesSource(const ParquetArrowBatcher& other) const {
+        return dataset_ && dataset_ == other.dataset_;
+    }
+    const ParquetRowSplit* RowSplit() const { return row_split_.get(); }
     // Not with a partition column (its values are not read here).
     std::optional<std::vector<size_t>> TrainSourceItems() const override;
 
@@ -155,6 +160,7 @@ public:
     void SetClassBalancing(const std::string& mode, const std::string& target, uint32_t seed);
 
 private:
+    Batch ReadBatch(bool skip);
     // Configuration
     std::shared_ptr<ParquetBackedDataset> dataset_;
     std::string label_column_;

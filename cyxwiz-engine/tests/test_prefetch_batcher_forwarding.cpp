@@ -6,6 +6,9 @@
 // worker is filling the queue, and leave the epoch's batches as they were.
 #include "oracle/training_oracle_test.h"
 #include "../src/core/prefetch_batcher.h"
+#include "../src/core/training_pass.h"
+#include <chrono>
+#include <thread>
 
 #include <iostream>
 #include <atomic>
@@ -31,7 +34,7 @@ void Check(bool condition, const std::string& what) {
 class KnownSource final : public cyxwiz::IBatcher {
 public:
     cyxwiz::Batch GetNextBatch() override {
-        ++reads;
+        if (++reads == fail_at) throw std::runtime_error("later source read failed");
         backend = af::getActiveBackend();
         device = af::getDevice();
         // Force execution on the worker, independently of the row-only batch.
@@ -53,7 +56,7 @@ public:
                                 cyxwiz::Tensor({2}, lengths.data(), cyxwiz::DataType::Int32)});
         batch.fields.push_back({"speaker", cyxwiz::Tensor({2}, speakers.data(), cyxwiz::DataType::Int64), {}});
         cursor_ += 2;
-        batch.last = cursor_ >= 4;
+        batch.last = cursor_ >= 4 && !fail_at;
         return batch;
     }
     void Reset() override { cursor_ = 0; }
@@ -110,6 +113,7 @@ public:
     }
     int prepared = 0;
 
+    int fail_at = 0;
     std::atomic<int> reads{0};
     std::atomic<int> backend{0};
     std::atomic<int> device{-1};
@@ -202,6 +206,55 @@ int main() {
     }
     Check(rows == std::vector<int64_t>({0, 1, 2, 3}), "a lookup mid-epoch leaves the epoch's batches as they were");
     Check(fields_kept, "each batch's named fields come through the queue as made: names, values, lengths");
+    Check(source->reads == 2, "the producer stops at the marked last batch without an extra source read");
+    prefetch.BeginEpoch(27);
+    prefetch.SkipBatches(1);
+    const auto tail = prefetch.GetNextBatch();
+    Check(tail.row_ids == std::vector<int64_t>({2, 3}) && FieldsAsMade(tail) && tail.last &&
+              prefetch.IsEpochComplete(), "resuming to the last batch finishes without a second consumer poll");
+    prefetch.BeginEpoch(27);
+    Check(prefetch.GetNextBatch().row_ids == std::vector<int64_t>({0, 1}), "new epoch discards previous state");
+    prefetch.SkipBatches(1);
+    Check(!prefetch.GetNextBatch().IsValid(), "skip while queued consumes the correct tail");
+
+    bool null_refused = false;
+    try {
+        cyxwiz::PrefetchBatcher invalid(std::shared_ptr<cyxwiz::IBatcher>{}, 1, "null");
+    } catch (const std::invalid_argument&) {
+        null_refused = true;
+    }
+    Check(null_refused, "a null prefetch source is refused at construction");
+
+    KnownSource replay;
+    cyxwiz::PrefetchBatcher wrapped(replay, 1, "replay stop");
+    cyxwiz::TrainingPassBatches pass(wrapped);
+    wrapped.BeginEpoch(13);
+    Check(!pass.Skip(2, [&] { return replay.reads.load() >= 1; }) && replay.reads == 1,
+          "stop during checkpoint replay leaves the next source draw untouched");
+    wrapped.BeginEpoch(13);
+    Check(pass.Skip(1, [] { return false; }) && FieldsAsMade(wrapped.GetNextBatch()),
+          "retry after cancellation replays a fresh epoch");
+    wrapped.BeginEpoch(13);
+    bool short_source = false;
+    try { (void)pass.Skip(3, [] { return false; }); } catch (const std::runtime_error&) { short_source = true; }
+    Check(short_source, "a checkpoint beyond the available data is refused");
+
+    KnownSource delayed;
+    delayed.fail_at = 3;
+    cyxwiz::PrefetchBatcher ahead(delayed, 2, "queued error");
+    const auto before = ahead.GetNextBatch();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (delayed.reads < 3 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto second = ahead.GetNextBatch();
+    bool late_error = false;
+    try { (void)ahead.GetNextBatch(); } catch (const std::runtime_error& e) {
+        late_error = std::string(e.what()) == "later source read failed";
+    }
+    Check(before.row_ids == std::vector<int64_t>({0, 1}) && second.row_ids == std::vector<int64_t>({2, 3}) && late_error,
+          "queued batches precede a later source failure");
+    ahead.Reset();
+    Check(ahead.GetNextBatch().row_ids == std::vector<int64_t>({0, 1}), "reset clears a late source error");
     Check(source->backend.load() == static_cast<int>(af::getActiveBackend()) &&
               source->device.load() == af::getDevice(),
           "worker source reads use the consumer's actual backend and device");

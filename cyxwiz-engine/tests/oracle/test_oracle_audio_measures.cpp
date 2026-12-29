@@ -132,6 +132,18 @@ void CheckPcen(const json& fixture, dim_t clips) {
     const af::array wanted(1, kFrames, expected.data());
     Compare("5000 frames against the recursion", audio::Pcen(af::array(1, kFrames, energies.data()), spec, pcen), wanted,
             kPcenTolerance);
+    // In the short-time limit every frame supplies its own level. A direct
+    // subtraction of 1 from sqrt(1+4t^2) instead froze the first level.
+    audio::PcenSpec fast;
+    fast.time_constant = 1e-13f;
+    const float varying[] = {0.125f, 1.0f, 0.0f, 100.0f};
+    float independent[4];
+    for (int i = 0; i < 4; ++i) {
+        const double e = varying[i];
+        independent[i] = static_cast<float>(std::sqrt(e / std::pow(1e-6 + e, 0.98) + 2.0) - std::sqrt(2.0));
+    }
+    Compare("very short time constant follows each frame", audio::Pcen(af::array(1, 4, varying), spec, fast),
+            af::array(1, 4, independent), kPcenTolerance);
 }
 
 void CheckRefusals(const af::array& sounds) {

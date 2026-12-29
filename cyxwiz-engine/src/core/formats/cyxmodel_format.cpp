@@ -217,6 +217,11 @@ nlohmann::json CyxModelFormat::ConfigToJson(const TrainingConfig& config) {
     j["optimizer"]["beta1"] = config.beta1;
     j["optimizer"]["beta2"] = config.beta2;
     j["optimizer"]["epsilon"] = config.epsilon;
+    for (const auto* key : {"momentum", "weight_decay", "beta1", "beta2", "epsilon"}) {
+        const auto value = config.optimizer_options.find(key);
+        if (value != config.optimizer_options.end()) j["optimizer"][key] = value->second;
+    }
+    if (!config.optimizer_options.empty()) j["optimizer"]["options"] = config.optimizer_options;
 
     j["training"]["batch_size"] = config.batch_size;
     j["training"]["epochs"] = config.epochs;
@@ -240,6 +245,7 @@ TrainingConfig CyxModelFormat::JsonToConfig(const nlohmann::json& j) {
         config.beta1 = j["optimizer"].value("beta1", 0.9f);
         config.beta2 = j["optimizer"].value("beta2", 0.999f);
         config.epsilon = j["optimizer"].value("epsilon", 1e-8f);
+        config.optimizer_options = j["optimizer"].value("options", std::map<std::string, double>{});
     }
 
     if (j.contains("training")) {

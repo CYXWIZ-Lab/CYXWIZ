@@ -131,6 +131,14 @@ void NodeEditor::ApplyUserNodeDefaults(MLNode& node) const {
     // A new SAC, TD3 or DQN node's replay buffer (Preferences > Simulation; Tuned for sets a task's own)
     if (cyxwiz::IsRLLearnerNode(node.type) && cyxwiz::IsOffPolicy(cyxwiz::RLAlgorithmOf(node.type)))
         node.parameters["buffer_size"] = std::to_string(cyxwiz::core::EngineConfig::Instance().ReplayBufferSize());
+    // A new learner's Checkpoints settings (Preferences > Training)
+    if (cyxwiz::IsRLLearnerNode(node.type)) {
+        const auto defaults = cyxwiz::core::EngineConfig::Instance().GetTrainingDefaults();
+        node.parameters[cyxwiz::rl_keeping::kSaveEveryMinutes] = std::to_string(defaults.rl_save_every_minutes);
+        node.parameters[cyxwiz::rl_keeping::kKeep] = std::to_string(defaults.rl_keep_resume_checkpoints);
+        node.parameters[cyxwiz::rl_keeping::kCompare] = defaults.rl_compare_best_last ? "true" : "false";
+        node.parameters[cyxwiz::rl_keeping::kCompareStarts] = std::to_string(defaults.rl_compare_starts);
+    }
 }
 
 void NodeEditor::RunFreezeCommand(const std::string& command) {

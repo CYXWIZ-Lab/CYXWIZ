@@ -1,5 +1,6 @@
 #include <cyxwiz/tensor.h>  // Must be before scheduler.h (optimizer.h uses Tensor in std::map)
 #include <cyxwiz/scheduler.h>
+#include "optimizers/optimizer_utils.h"
 #include <spdlog/spdlog.h>
 #include <cmath>
 #include <algorithm>
@@ -44,6 +45,17 @@ void RequireFinitePositive(
             std::string(scheduler_name) + " requires finite positive " +
             field_name);
     }
+}
+
+void RequireEpoch(int epoch) {
+    if (epoch < 0) throw std::out_of_range("Scheduler step cannot be negative");
+}
+
+// Validate before changing either cursor or rate. The optimizer consumes
+// Float32 even though scheduler calculations and checkpoints use double.
+double CheckedRate(double rate, const char* name) {
+    optimizer_detail::ValidateNonNegative(rate, name, "learning rate");
+    return rate;
 }
 
 SchedulerState MakeSchedulerState(
@@ -92,8 +104,7 @@ bool ValidateSchedulerState(
                 " scheduler state has an incompatible base learning rate.";
         return false;
     }
-    if (!std::isfinite(state.current_learning_rate) ||
-        state.current_learning_rate < 0.0) {
+    if (!optimizer_detail::ValidNonNegative(state.current_learning_rate)) {
         error = std::string(scheduler_type) +
                 " scheduler state has an invalid current learning rate.";
         return false;
@@ -137,7 +148,7 @@ StepLR::StepLR(Optimizer* optimizer, int step_size, double gamma)
     }
     RequireFiniteNonNegative(gamma_, "StepLR", "gamma");
     base_lr_ = optimizer_->GetLearningRate();
-    RequireFiniteNonNegative(base_lr_, "StepLR", "optimizer learning rate");
+    optimizer_detail::ValidateNonNegative(base_lr_, "StepLR", "optimizer learning rate");
     current_lr_ = base_lr_;
     spdlog::debug("StepLR: Created with step_size={}, gamma={}", step_size, gamma);
 }
@@ -145,9 +156,10 @@ StepLR::StepLR(Optimizer* optimizer, int step_size, double gamma)
 void StepLR::Step(int epoch, float /*metric*/) {
     if (!optimizer_) return;
 
+    RequireEpoch(epoch);
+    const int num_decays = epoch / step_size_;
+    current_lr_ = CheckedRate(base_lr_ * std::pow(gamma_, num_decays), "StepLR");
     last_epoch_ = epoch;
-    int num_decays = epoch / step_size_;
-    current_lr_ = base_lr_ * std::pow(gamma_, num_decays);
     optimizer_->SetLearningRate(current_lr_);
 
     spdlog::debug("StepLR: Epoch {} - LR = {:.6f}", epoch, current_lr_);
@@ -195,8 +207,7 @@ ExponentialLR::ExponentialLR(Optimizer* optimizer, double gamma)
     RequireOptimizer(optimizer_, "ExponentialLR");
     RequireFiniteNonNegative(gamma_, "ExponentialLR", "gamma");
     base_lr_ = optimizer_->GetLearningRate();
-    RequireFiniteNonNegative(
-        base_lr_, "ExponentialLR", "optimizer learning rate");
+    optimizer_detail::ValidateNonNegative(base_lr_, "ExponentialLR", "optimizer learning rate");
     current_lr_ = base_lr_;
     spdlog::debug("ExponentialLR: Created with gamma={}", gamma);
 }
@@ -204,8 +215,9 @@ ExponentialLR::ExponentialLR(Optimizer* optimizer, double gamma)
 void ExponentialLR::Step(int epoch, float /*metric*/) {
     if (!optimizer_) return;
 
+    RequireEpoch(epoch);
+    current_lr_ = CheckedRate(base_lr_ * std::pow(gamma_, epoch), "ExponentialLR");
     last_epoch_ = epoch;
-    current_lr_ = base_lr_ * std::pow(gamma_, epoch);
     optimizer_->SetLearningRate(current_lr_);
 
     spdlog::debug("ExponentialLR: Epoch {} - LR = {:.6f}", epoch, current_lr_);
@@ -263,10 +275,9 @@ CosineAnnealingLR::CosineAnnealingLR(Optimizer* optimizer, int T_max, double eta
         throw std::invalid_argument(
             "CosineAnnealingLR requires positive T_max");
     }
-    RequireFiniteNonNegative(eta_min_, "CosineAnnealingLR", "eta_min");
+    optimizer_detail::ValidateNonNegative(eta_min_, "CosineAnnealingLR", "eta_min");
     base_lr_ = optimizer_->GetLearningRate();
-    RequireFiniteNonNegative(
-        base_lr_, "CosineAnnealingLR", "optimizer learning rate");
+    optimizer_detail::ValidateNonNegative(base_lr_, "CosineAnnealingLR", "optimizer learning rate");
     current_lr_ = base_lr_;
     spdlog::debug("CosineAnnealingLR: Created with T_max={}, eta_min={}", T_max, eta_min);
 }
@@ -274,12 +285,14 @@ CosineAnnealingLR::CosineAnnealingLR(Optimizer* optimizer, int T_max, double eta
 void CosineAnnealingLR::Step(int epoch, float /*metric*/) {
     if (!optimizer_) return;
 
-    last_epoch_ = epoch;
+    RequireEpoch(epoch);
 
     // Cosine annealing formula
     // lr = eta_min + (base_lr - eta_min) * (1 + cos(pi * T_cur / T_max)) / 2
     const double progress = static_cast<double>(epoch) / T_max_;
-    current_lr_ = eta_min_ + (base_lr_ - eta_min_) * (1.0 + std::cos(M_PI * progress)) / 2.0;
+    current_lr_ = CheckedRate(eta_min_ + (base_lr_ - eta_min_) * (1.0 + std::cos(M_PI * progress)) / 2.0,
+                              "CosineAnnealingLR");
+    last_epoch_ = epoch;
 
     optimizer_->SetLearningRate(current_lr_);
     spdlog::debug("CosineAnnealingLR: Epoch {} - LR = {:.6f}", epoch, current_lr_);
@@ -357,10 +370,9 @@ ReduceLROnPlateau::ReduceLROnPlateau(
     }
     RequireFiniteNonNegative(
         threshold_, "ReduceLROnPlateau", "threshold");
-    RequireFiniteNonNegative(min_lr_, "ReduceLROnPlateau", "min_lr");
+    optimizer_detail::ValidateNonNegative(min_lr_, "ReduceLROnPlateau", "min_lr");
     base_lr_ = optimizer_->GetLearningRate();
-    RequireFiniteNonNegative(
-        base_lr_, "ReduceLROnPlateau", "optimizer learning rate");
+    optimizer_detail::ValidateNonNegative(base_lr_, "ReduceLROnPlateau", "optimizer learning rate");
     current_lr_ = base_lr_;
 
     // Initialize best metric based on mode
@@ -385,34 +397,29 @@ bool ReduceLROnPlateau::IsBetter(float current, double best) const {
 void ReduceLROnPlateau::Step(int epoch, float metric) {
     if (!optimizer_) return;
 
-    last_epoch_ = epoch;
-
+    RequireEpoch(epoch);
+    if (!std::isfinite(metric)) throw std::invalid_argument("ReduceLROnPlateau requires a finite metric");
     if (IsBetter(metric, best_metric_)) {
-        // Improvement detected
         best_metric_ = metric;
         num_bad_epochs_ = 0;
         spdlog::debug("ReduceLROnPlateau: Improvement detected at epoch {} (metric={:.4f})",
                       epoch, metric);
-    } else {
-        // No improvement
-        num_bad_epochs_++;
+    } else if (num_bad_epochs_ < patience_) {
+        ++num_bad_epochs_;
         spdlog::debug("ReduceLROnPlateau: No improvement for {} epochs (metric={:.4f}, best={:.4f})",
                       num_bad_epochs_, metric, best_metric_);
-
-        if (num_bad_epochs_ > patience_) {
-            // Reduce learning rate
-            double old_lr = current_lr_;
-            current_lr_ = std::max(current_lr_ * factor_, min_lr_);
-
-            if (current_lr_ < old_lr) {
-                optimizer_->SetLearningRate(current_lr_);
-                spdlog::info("ReduceLROnPlateau: Reducing LR from {:.6f} to {:.6f}",
-                             old_lr, current_lr_);
-            }
-
-            num_bad_epochs_ = 0;
+    } else {
+        // Test before incrementing, even when patience is INT_MAX.
+        const double next = (std::max)(current_lr_ * factor_, min_lr_);
+        if (next < current_lr_) {
+            const double previous = current_lr_;
+            current_lr_ = CheckedRate(next, "ReduceLROnPlateau");
+            optimizer_->SetLearningRate(current_lr_);
+            spdlog::info("ReduceLROnPlateau: Reducing LR from {:.6f} to {:.6f}", previous, current_lr_);
         }
+        num_bad_epochs_ = 0;
     }
+    last_epoch_ = epoch;
 }
 
 void ReduceLROnPlateau::Reset() {
@@ -470,7 +477,7 @@ bool ReduceLROnPlateau::ImportState(
     if (state.values.size() != 3 || has_best == state.values.end() ||
         best_metric == state.values.end() || bad_epochs == state.values.end() ||
         (has_best->second != 0.0 && has_best->second != 1.0) ||
-        bad_epochs->second < 0.0 ||
+        bad_epochs->second < 0.0 || bad_epochs->second > patience_ ||
         std::floor(bad_epochs->second) != bad_epochs->second) {
         error = "ReduceLROnPlateau scheduler state values are invalid.";
         return false;
@@ -507,8 +514,8 @@ LinearWarmupLR::LinearWarmupLR(
         throw std::invalid_argument(
             "LinearWarmupLR requires positive warmup_epochs");
     }
-    RequireFiniteNonNegative(base_lr, "LinearWarmupLR", "base_lr");
-    RequireFiniteNonNegative(start_lr_, "LinearWarmupLR", "start_lr");
+    optimizer_detail::ValidateNonNegative(base_lr, "LinearWarmupLR", "base_lr");
+    optimizer_detail::ValidateNonNegative(start_lr_, "LinearWarmupLR", "start_lr");
     base_lr_ = base_lr;
     current_lr_ = start_lr;
     optimizer_->SetLearningRate(current_lr_);
@@ -520,16 +527,12 @@ LinearWarmupLR::LinearWarmupLR(
 void LinearWarmupLR::Step(int epoch, float /*metric*/) {
     if (!optimizer_) return;
 
+    RequireEpoch(epoch);
+    const double progress = static_cast<double>(epoch) / warmup_epochs_;
+    current_lr_ = epoch < warmup_epochs_
+        ? CheckedRate(start_lr_ + (base_lr_ - start_lr_) * progress, "LinearWarmupLR")
+        : base_lr_;
     last_epoch_ = epoch;
-
-    if (epoch < warmup_epochs_) {
-        // Linear warmup: interpolate from start_lr to base_lr
-        double progress = static_cast<double>(epoch) / warmup_epochs_;
-        current_lr_ = start_lr_ + (base_lr_ - start_lr_) * progress;
-    } else {
-        // After warmup, maintain base_lr
-        current_lr_ = base_lr_;
-    }
 
     optimizer_->SetLearningRate(current_lr_);
     spdlog::debug("LinearWarmupLR: Epoch {} - LR = {:.6f}", epoch, current_lr_);
@@ -606,10 +609,11 @@ OneCycleLR::OneCycleLR(
     RequireFinitePositive(div_factor_, "OneCycleLR", "div_factor");
     RequireFinitePositive(
         final_div_factor_, "OneCycleLR", "final_div_factor");
-    initial_lr_ = max_lr / div_factor;
-    final_lr_ = initial_lr_ / final_div_factor;
-    base_lr_ = max_lr;
-    current_lr_ = RateAt(0);
+    base_lr_ = CheckedRate(max_lr, "OneCycleLR");
+    initial_lr_ = CheckedRate(max_lr / div_factor, "OneCycleLR");
+    final_lr_ = CheckedRate(initial_lr_ / final_div_factor, "OneCycleLR");
+    if (final_lr_ == 0.0) throw std::invalid_argument("OneCycleLR final rate underflow");
+    current_lr_ = CheckedRate(RateAt(0), "OneCycleLR");
 
     optimizer_->SetLearningRate(current_lr_);
 
@@ -624,8 +628,9 @@ void OneCycleLR::Step(int epoch, float /*metric*/) {
             "OneCycleLR step exceeds the configured total_steps");
     }
 
+    RequireEpoch(epoch);
+    current_lr_ = CheckedRate(RateAt(epoch), "OneCycleLR");
     current_step_ = epoch;
-    current_lr_ = RateAt(current_step_);
     optimizer_->SetLearningRate(current_lr_);
     spdlog::debug("OneCycleLR: Step {} - LR = {:.6f}", current_step_, current_lr_);
 }
@@ -647,7 +652,7 @@ double OneCycleLR::RateAt(int step) const {
         return cosine_anneal(initial_lr_, max_lr_, at / first_phase_end);
     }
     const double progress = second_phase_end > first_phase_end
-        ? std::max(0.0, at - first_phase_end) / (second_phase_end - first_phase_end)
+        ? (std::max)(0.0, at - first_phase_end) / (second_phase_end - first_phase_end)
         : 1.0;
     return cosine_anneal(max_lr_, final_lr_, progress);
 }
@@ -718,13 +723,13 @@ WarmupDecayLR::WarmupDecayLR(Optimizer* optimizer, double peak_lr, int warmup_st
     if (!std::isfinite(min_lr_ratio_) || min_lr_ratio_ < 0.0 || min_lr_ratio_ > 1.0) {
         throw std::invalid_argument("WarmupDecayLR min_lr_ratio must be in [0, 1]");
     }
-    base_lr_ = peak_lr_;
-    current_lr_ = RateForUpdate(1);
+    base_lr_ = CheckedRate(peak_lr_, "WarmupDecayLR");
+    current_lr_ = CheckedRate(RateForUpdate(1), "WarmupDecayLR");
     optimizer_->SetLearningRate(current_lr_);
 }
 
 double WarmupDecayLR::RateForUpdate(int update) const {
-    update = std::max(1, std::min(update, total_steps_));
+    update = (std::max)(1, (std::min)(update, total_steps_));
     if (update <= warmup_steps_) {
         return peak_lr_ * static_cast<double>(update) / static_cast<double>(warmup_steps_);
     }
@@ -741,11 +746,11 @@ double WarmupDecayLR::RateForUpdate(int update) const {
 }
 
 void WarmupDecayLR::Step(int completed_updates, float /*metric*/) {
-    if (completed_updates < 0) {
-        throw std::out_of_range("WarmupDecayLR completed update count cannot be negative");
-    }
+    RequireEpoch(completed_updates);
+    // The last update holds the terminal rate, including at INT_MAX.
+    const int next = completed_updates >= total_steps_ ? total_steps_ : completed_updates + 1;
+    current_lr_ = CheckedRate(RateForUpdate(next), "WarmupDecayLR");
     completed_ = completed_updates;
-    current_lr_ = RateForUpdate(completed_updates + 1);
     optimizer_->SetLearningRate(current_lr_);
 }
 
@@ -774,9 +779,12 @@ bool WarmupDecayLR::ImportState(const SchedulerState& state, std::string& error)
         if (error.empty()) error = "WarmupDecayLR scheduler state values are invalid.";
         return false;
     }
-    completed_ = state.last_step;
-    current_lr_ = RateForUpdate(completed_ + 1);
-    optimizer_->SetLearningRate(current_lr_);
+    try {
+        Step(state.last_step);
+    } catch (const std::invalid_argument& e) {
+        error = e.what();
+        return false;
+    }
     return true;
 }
 

@@ -1,9 +1,18 @@
 #include "graph_compiler.h"
+#include "optimizer_parameter.h"
+#include "dense_optimizer_node.h"
+#include <cyxwiz/optimizers/optimizer_limits.h>
+#include "attention_node_configuration.h"
+#include <cyxwiz/attention_dimensions.h>
+#include "graph_label_column.h"
 #include "loss_node_types.h"
+#include "loss_ignore_index.h"
 #include "matching_pairs.h"
 #include "noise_removal.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
+#include "column_role_exclusions.h"
+#include "time_series_window_dimensions.h"
 #include "fitted_state_link.h"
 #include <tuple>
 #include "normalize_from_training.h"
@@ -30,6 +39,7 @@
 #include "guarded_extension_module.h"
 #include "data_registry.h"
 #include "dense_activation_configuration_policy.h"
+#include "prelu_configuration.h"
 #include "upsampling_configuration_policy.h"
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
@@ -53,6 +63,7 @@
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
 #include "recurrent_configuration_policy.h"
+#include "sequence_layer_dimensions.h"
 #include "cyxwiz/recurrent_cuda_placement.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
@@ -60,6 +71,7 @@
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -74,6 +86,7 @@
 #include <set>
 #include <sstream>
 #include <stack>
+#include <string_view>
 #include <thread>
 #include <stdexcept>
 #include <unordered_map>
@@ -1042,15 +1055,6 @@ TargetContract InferTargetContract(
     return contract;
 }
 
-bool IsSupportedOptimizerNodeType(gui::NodeType type) {
-    return type == gui::NodeType::SGD ||
-           type == gui::NodeType::Adam ||
-           type == gui::NodeType::AdamW ||
-           type == gui::NodeType::RMSprop ||
-           type == gui::NodeType::Adagrad ||
-           type == gui::NodeType::NAdam;
-}
-
 const char* IssueLevelLabel(IssueLevel level) {
     switch (level) {
         case IssueLevel::Error:   return "ERROR";
@@ -1465,6 +1469,15 @@ bool LooksLikeGenerativeTrainingSketch(const gui::MLNode& node,
 void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                                           SequenceBatchConfig& sequence) {
     const auto& params = node.parameters;
+    if (node.type == gui::NodeType::NERSequenceBuilder || node.type == gui::NodeType::DataLoader) {
+        const auto read_index = [&](const char* key, int& value) {
+            const auto it = params.find(key);
+            if (it != params.end())
+                value = it->second.empty() ? -100 : ParseLossIgnoreIndex(it->second, key);
+        };
+        read_index("ignore_index", sequence.ignore_index);
+        read_index("target_ignore_index", sequence.target_ignore_index);
+    }
 
     if (node.type == gui::NodeType::DataInput) {
         auto copy_param = [&params](const char* from, std::string& to) {
@@ -1534,15 +1547,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         copy_param("sentence_id_column", sequence.sentence_id_column);
         copy_param("sequence_id_column", sequence.sentence_id_column);
 
-        auto ignore_it = params.find("ignore_index");
-        if (ignore_it != params.end()) {
-            try {
-                sequence.ignore_index = std::stoi(ignore_it->second);
-            } catch (...) {
-                sequence.ignore_index = -100;
-            }
-        }
-
         auto max_sequence_it = params.find("max_sequence_length");
         if (max_sequence_it != params.end()) {
             try {
@@ -1550,15 +1554,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                     std::max(0, std::stoi(max_sequence_it->second));
             } catch (...) {
                 sequence.max_sequence_length = 0;
-            }
-        }
-
-        auto target_ignore_it = params.find("target_ignore_index");
-        if (target_ignore_it != params.end()) {
-            try {
-                sequence.target_ignore_index = std::stoi(target_ignore_it->second);
-            } catch (...) {
-                sequence.target_ignore_index = -100;
             }
         }
     }
@@ -1587,15 +1582,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
             sequence.create_causal_lm_targets = true;
         }
 
-        auto ignore_it = params.find("ignore_index");
-        if (ignore_it != params.end()) {
-            try {
-                sequence.ignore_index = std::stoi(ignore_it->second);
-            } catch (...) {
-                sequence.ignore_index = -100;
-            }
-        }
-
         auto max_sequence_it = params.find("max_sequence_length");
         if (max_sequence_it == params.end()) {
             max_sequence_it = params.find("sequence_length");
@@ -1606,15 +1592,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                     std::max(0, std::stoi(max_sequence_it->second));
             } catch (...) {
                 sequence.max_sequence_length = 0;
-            }
-        }
-
-        auto target_ignore_it = params.find("target_ignore_index");
-        if (target_ignore_it != params.end()) {
-            try {
-                sequence.target_ignore_index = std::stoi(target_ignore_it->second);
-            } catch (...) {
-                sequence.target_ignore_index = -100;
             }
         }
     }
@@ -1648,7 +1625,11 @@ void ExtractSequenceBatchContract(
         if (training_path_ids.count(node.id) == 0) {
             continue;
         }
-        ExtractSequenceBatchContractFromNode(node, config.sequence_batch);
+        try {
+            ExtractSequenceBatchContractFromNode(node, config.sequence_batch);
+        } catch (const std::invalid_argument& error) {
+            AddIssue(config, IssueLevel::Error, error.what(), node.id, node.name, errors::Compiler::InvalidParameter);
+        }
     }
 }
 
@@ -2654,6 +2635,11 @@ void CheckSequencePaths(TrainingConfiguration& config) {
     const auto refuse = [&config](const CompiledLayer& layer, const std::string& message) {
         AddIssue(config, IssueLevel::Error, message, layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
     };
+    if (paths.invalid_window) {
+        const auto& layer = config.layers[*paths.invalid_window];
+        refuse(layer, "'" + layer.name + "' exceeds the sequence length rule range. Reduce the strides or padding");
+        return;
+    }
     if (RunHasSequenceLengths(config))
         for (const SequenceMergeDifference& difference : paths.differences) {
             if (StepsHaveOneLength(config, difference.first)) continue;
@@ -3094,8 +3080,16 @@ void ExtractRegularizationConfiguration(const std::vector<gui::MLNode>& nodes,
     double l1_ratio = node.type == gui::NodeType::L1Regularization ? 1.0 : 0.0;
     if (node.type == gui::NodeType::ElasticNet) l1_ratio = number("l1_ratio", "0.5", 0.0, 1.0, "0 to 1");
     if (!ok) return;
-    config.regularization_l1 = static_cast<float>(lambda * l1_ratio);
-    config.regularization_l2 = static_cast<float>(lambda * (1.0 - l1_ratio));
+    const double l1 = lambda * l1_ratio;
+    const double l2 = lambda * (1.0 - l1_ratio);
+    if (!optimizer_detail::ValidNonNegative(l1) || !optimizer_detail::ValidNonNegative(l2) ||
+        (lambda > 0.0 && ((l1_ratio > 0.0 && l1 == 0.0) || (l1_ratio < 1.0 && l2 == 0.0)))) {
+        AddIssue(config, IssueLevel::Error, "Regularization coefficient would round to zero in Float32",
+                 node.id, node.name, errors::Compiler::InvalidParameter);
+        return;
+    }
+    config.regularization_l1 = static_cast<float>(l1);
+    config.regularization_l2 = static_cast<float>(l2);
     config.regularization_node_id = node.id;
 }
 
@@ -3414,6 +3408,10 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     config.beta2 = 0.999f;
     config.epsilon = 1e-8f;
     config.rmsprop_alpha = 0.99f;
+    config.adadelta_rho = 0.9f;
+    config.dense_options.clear();
+    const auto dense = DenseOptimizerType(node.type);
+    if (dense) config.learning_rate = std::stof(GetDenseOptimizerSpec(*dense).rate);
     config.weight_decay = 0.0f;
     config.nesterov = false;
 
@@ -3421,6 +3419,14 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
         case gui::NodeType::SGD:
             config.learning_rate = 0.01f;
             config.momentum = 0.9f;
+            break;
+        case gui::NodeType::Adadelta:
+            config.learning_rate = 1.0f;
+            config.epsilon = 1e-6f;
+            break;
+        case gui::NodeType::LAMB:
+            config.epsilon = 1e-6f;
+            config.weight_decay = 0.01f;
             break;
         case gui::NodeType::AdamW:
             config.weight_decay = 0.01f;
@@ -3436,33 +3442,17 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
             break;
     }
 
-    const auto parse = [&](const std::string& key,
-                           float fallback,
-                           float minimum,
-                           bool minimum_inclusive,
-                           float maximum,
-                           bool maximum_inclusive,
-                           float& destination) {
+    const auto parse = [&](const std::string& key, float& destination) {
+        const auto it = node.parameters.find(key);
+        if (it == node.parameters.end() || it->second.empty()) return;
         std::string error;
-        float value = fallback;
-        if (!ParseFloatParam(node.parameters, key, fallback, value, error)) {
-            AddIssue(config, IssueLevel::Error,
-                     "Invalid optimizer parameter: " + error,
+        const auto value = ParseOptimizerParameter(key, it->second, error);
+        if (!value) {
+            AddIssue(config, IssueLevel::Error, "Invalid optimizer parameter: " + error,
                      node.id, node.name, errors::Compiler::InvalidParameter);
             return;
         }
-        const bool below = minimum_inclusive ? value < minimum
-                                             : value <= minimum;
-        const bool above = maximum_inclusive ? value > maximum
-                                             : value >= maximum;
-        if (below || above) {
-            AddIssue(config, IssueLevel::Error,
-                     "Invalid optimizer parameter '" + key +
-                         "': value is outside the supported range",
-                     node.id, node.name, errors::Compiler::InvalidParameter);
-            return;
-        }
-        destination = value;
+        destination = *value;
     };
 
     const auto canonical_lr = node.parameters.find("learning_rate");
@@ -3474,8 +3464,7 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     const std::string lr_key = has_canonical_lr ? "learning_rate"
                                                 : (has_legacy_lr ? "lr"
                                                                  : "learning_rate");
-    parse(lr_key, config.learning_rate, 0.0f, false,
-          std::numeric_limits<float>::max(), true, config.learning_rate);
+    parse(lr_key, config.learning_rate);
     if (has_canonical_lr && has_legacy_lr &&
         canonical_lr->second != legacy_lr->second) {
         AddIssue(config, IssueLevel::Warning,
@@ -3501,17 +3490,30 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     };
     parse_choice("lr_schedule", {"none", "warmup_cosine", "warmup_linear", "warmup_constant", "one_cycle"},
                  config.lr_schedule);
-    parse("warmup_ratio", config.warmup_ratio, 0.0f, true, 1.0f, false, config.warmup_ratio);
-    parse("min_lr_ratio", config.min_lr_ratio, 0.0f, true, 1.0f, true, config.min_lr_ratio);
-    parse("grad_clip_norm", config.grad_clip_norm, 0.0f, true,
-          std::numeric_limits<float>::max(), true, config.grad_clip_norm);
+    parse("warmup_ratio", config.warmup_ratio);
+    parse("min_lr_ratio", config.min_lr_ratio);
+    parse("grad_clip_norm", config.grad_clip_norm);
+
+    if (dense) {
+        DenseOptions options;
+        for (const auto& field : GetDenseOptimizerSpec(*dense).fields) {
+            float value = std::stof(field.initial);
+            parse(field.key, value);
+            options.emplace(field.key, value);
+        }
+        try {
+            config.dense_options = ResolveDenseOptions(*dense, config.learning_rate, options);
+        } catch (const std::invalid_argument& e) {
+            AddIssue(config, IssueLevel::Error, e.what(), node.id, node.name,
+                     errors::Compiler::InvalidParameter);
+        }
+        return;
+    }
 
     switch (node.type) {
         case gui::NodeType::SGD:
-            parse("momentum", config.momentum, 0.0f, true, 1.0f, false,
-                  config.momentum);
-            parse("weight_decay", config.weight_decay, 0.0f, true,
-                  std::numeric_limits<float>::max(), true, config.weight_decay);
+            parse("momentum", config.momentum);
+            parse("weight_decay", config.weight_decay);
             parse_choice("weight_decay_exclude", {"none", "norms_and_biases"}, config.weight_decay_exclude);
             if (const auto it = node.parameters.find("nesterov"); it != node.parameters.end() && !it->second.empty()) {
                 if (it->second != "true" && it->second != "false") {
@@ -3529,33 +3531,35 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
             break;
         case gui::NodeType::Adam:
         case gui::NodeType::AdamW:
+        case gui::NodeType::LAMB:
         case gui::NodeType::NAdam:
-            parse("beta1", config.beta1, 0.0f, true, 1.0f, false,
-                  config.beta1);
-            parse("beta2", config.beta2, 0.0f, true, 1.0f, false,
-                  config.beta2);
-            parse("epsilon", config.epsilon, 0.0f, false,
-                  std::numeric_limits<float>::max(), true, config.epsilon);
+            parse("beta1", config.beta1);
+            parse("beta2", config.beta2);
+            parse("epsilon", config.epsilon);
+            if (node.type == gui::NodeType::AdamW || node.type == gui::NodeType::LAMB)
+                parse("weight_decay", config.weight_decay);
             if (node.type == gui::NodeType::AdamW) {
-                parse("weight_decay", config.weight_decay, 0.0f, true,
-                      std::numeric_limits<float>::max(), true,
-                      config.weight_decay);
+                if (AdamWDecayOverflows(config.learning_rate, config.weight_decay)) {
+                    AddIssue(config, IssueLevel::Error,
+                             "AdamW learning_rate times weight_decay exceeds Float32 range",
+                             node.id, node.name, errors::Compiler::InvalidParameter);
+                }
                 parse_choice("weight_decay_exclude",
                              {"none", "norms_and_biases", "norms_biases_embeddings"},
                              config.weight_decay_exclude);
             }
             break;
         case gui::NodeType::RMSprop:
-            parse("alpha", config.rmsprop_alpha, 0.0f, true, 1.0f, false,
-                  config.rmsprop_alpha);
-            parse("epsilon", config.epsilon, 0.0f, false,
-                  std::numeric_limits<float>::max(), true, config.epsilon);
-            parse("momentum", config.momentum, 0.0f, true, 1.0f, false,
-                  config.momentum);
+            parse("alpha", config.rmsprop_alpha);
+            parse("epsilon", config.epsilon);
+            parse("momentum", config.momentum);
+            break;
+        case gui::NodeType::Adadelta:
+            parse("rho", config.adadelta_rho);
+            parse("epsilon", config.epsilon);
             break;
         case gui::NodeType::Adagrad:
-            parse("epsilon", config.epsilon, 0.0f, false,
-                  std::numeric_limits<float>::max(), true, config.epsilon);
+            parse("epsilon", config.epsilon);
             if (node.parameters.count("lr_decay")) {
                 AddIssue(config, IssueLevel::Warning,
                          "Adagrad lr_decay is not supported by the backend and "
@@ -3643,18 +3647,11 @@ std::unordered_set<int> TrainingPathIds(const gui::MLNode* dataset_node,
 // make or rename the label). `reachable`: what the Data Input reaches.
 std::string RequestedLabelColumn(const gui::MLNode& data_input, const std::vector<gui::MLNode>& nodes,
                                  const std::unordered_set<int>& reachable) {
-    const auto param = [&data_input](const char* key) {
-        const auto it = data_input.parameters.find(key);
-        return it == data_input.parameters.end() ? std::string() : it->second;
-    };
-    std::string label = param("label_column");
-    if (TrimAscii(label).empty() && param("file_category") == "text") label = TrimAscii(param("text_label_column"));
-    if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
-        const auto split_label = split->parameters.find("label_column");
-        if (split_label != split->parameters.end() && !TrimAscii(split_label->second).empty())
-            label = TrimAscii(split_label->second);
+    if (const auto* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
+        auto label = DeclaredColumn(*split, "label_column");
+        if (!label.empty()) return label;
     }
-    return label;
+    return DataInputLabelColumn(data_input);
 }
 
 // The Event column (TOFIX269 269.1) beside the label: a time-to-event loss
@@ -3664,30 +3661,6 @@ std::string RequestedEventColumn(const gui::MLNode& data_input, const std::vecto
                                  const std::unordered_set<int>& reachable) {
     return training_input::EventColumnOf(data_input,
                                          FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit));
-}
-
-// The columns a Data Input's roles keep out of the features (TOFIX129 D7a
-// G1, `column_roles` {"column": "id" | "group" | "weight" | "ignore" | ...}
-// written by Explore > Profile; dataset_contract.h IsFeatureRole), with
-// their role, the label never among them. *readable false when column_roles
-// is set but not a JSON object (then none are kept out).
-std::vector<std::pair<std::string, std::string>> RoleKeptOutColumns(const gui::MLNode& data_input,
-                                                                    const std::string& label, bool* readable) {
-    std::vector<std::pair<std::string, std::string>> kept_out;
-    if (readable) *readable = true;
-    const auto roles = data_input.parameters.find("column_roles");
-    if (roles == data_input.parameters.end() || roles->second.empty()) return kept_out;
-    const auto parsed = nlohmann::json::parse(roles->second, nullptr, false);
-    if (!parsed.is_object()) {
-        if (readable) *readable = false;
-        return kept_out;
-    }
-    for (const auto& [column, role] : parsed.items()) {
-        if (!role.is_string() || column == label) continue;
-        const std::string id = role.get<std::string>();
-        if (id == "id" || id == "group" || id == "weight" || id == "ignore") kept_out.emplace_back(column, id);
-    }
-    return kept_out;
 }
 
 const gui::MLNode* FindFirstOptimizerNodeInSet(
@@ -4491,6 +4464,32 @@ bool CheckedMultiplySize(size_t lhs, size_t rhs, size_t& out) {
     }
     out = lhs * rhs;
     return true;
+}
+
+// Data Input stores a list of unsigned dimensions. An empty list means
+// the dataset supplies the shape. Parse directly into size_t on every ABI.
+bool ParseDataInputShape(std::string_view text, std::vector<size_t>& shape) {
+    const auto trim = [](std::string_view s) {
+        const auto start = s.find_first_not_of(" \t\r\n");
+        if (start == std::string_view::npos) return std::string_view{};
+        return s.substr(start, s.find_last_not_of(" \t\r\n") - start + 1);
+    };
+    text = trim(text);
+    if (text.size() >= 2 && text.front() == '[' && text.back() == ']')
+        text = trim(text.substr(1, text.size() - 2));
+    if (text.empty()) return true;
+    for (;;) {
+        const auto comma = text.find(',');
+        const auto token = trim(text.substr(0, comma));
+        if (token.empty()) return false;
+        size_t dimension = 0;
+        const auto* end = token.data() + token.size();
+        const auto parsed = std::from_chars(token.data(), end, dimension);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
+        shape.push_back(dimension);
+        if (comma == std::string_view::npos) return true;
+        text.remove_prefix(comma + 1);
+    }
 }
 
 size_t ShapeElementCount(const std::vector<size_t>& shape) {
@@ -5921,6 +5920,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
     const gui::MLNode* optimizer_node = FindOptimizerNode(nodes);
     const std::unordered_set<int> training_path_ids =
         TrainingPathIds(dataset_node, dataset_reachable, loss_nodes, links);
+    // Ignore side branches of the same input when selecting the training
+    // split and loader. Incomplete graphs still need compiler diagnostics.
+    const auto& data_path = training_path_ids.empty() ? dataset_reachable : training_path_ids;
     timing("path_resolution");
     config.target = InferTargetContract(
         nodes, training_path_ids, loss_node);
@@ -5958,7 +5960,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
         }
         if (!optimizer_node) {
             AddIssue(config, IssueLevel::Error,
-                     "Graph must have an optimizer (SGD, Adam, AdamW, RMSprop, Adagrad, or NAdam)",
+                     "Graph must have an optimizer connected to its training loss",
                      -1,
                      "",
                      errors::Compiler::MissingTrainingPathNode);
@@ -6023,7 +6025,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             *dataset_node, /*externally_supplied=*/true);
 
         const gui::MLNode* role_split = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataSplit);
+            nodes, data_path, gui::NodeType::DataSplit);
         if (role_split) {
             bool train_has_connection = false;
             bool train_has_multiple_sources = false;
@@ -6239,7 +6241,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             ? cat_it_lbl->second : std::string();
         const bool labels_from_structure = GraphCategoryLabelsFromStructure(cat_str);
 
-        const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, dataset_reachable);
+        const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, data_path);
 
         std::shared_ptr<arrow::Schema> tabular_schema;
         if (auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
@@ -6264,7 +6266,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
         // loss reads the label as the time and this column as the event
         // (ResolveTimeToEventTarget). The Data Split's wins, as its Label
         // column does.
-        config.target.event_column = RequestedEventColumn(*dataset_node, nodes, dataset_reachable);
+        config.target.event_column = RequestedEventColumn(*dataset_node, nodes, data_path);
 
         // The Data Input's column roles (TOFIX129 D7a G1, written by Explore >
         // Profile as `column_roles`: {"column": "id" | "group" | "weight" |
@@ -6378,23 +6380,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          : "");
         }
 
-        // Extract input shape from dataset node
-        if (dataset_node->parameters.count("shape")) {
-            // Parse shape string like "[28, 28, 1]"
-            std::string shape_str = dataset_node->parameters.at("shape");
-            // Simple parsing - remove brackets and split by comma
-            shape_str.erase(std::remove(shape_str.begin(), shape_str.end(), '['), shape_str.end());
-            shape_str.erase(std::remove(shape_str.begin(), shape_str.end(), ']'), shape_str.end());
-            shape_str.erase(std::remove(shape_str.begin(), shape_str.end(), ' '), shape_str.end());
-
-            size_t pos = 0;
-            while ((pos = shape_str.find(',')) != std::string::npos) {
-                config.input_shape.push_back(std::stoul(shape_str.substr(0, pos)));
-                shape_str.erase(0, pos + 1);
-            }
-            if (!shape_str.empty()) {
-                config.input_shape.push_back(std::stoul(shape_str));
-            }
+        const auto shape_param = dataset_node->parameters.find("shape");
+        if (shape_param != dataset_node->parameters.end() &&
+            !ParseDataInputShape(shape_param->second, config.input_shape)) {
+            AddIssue(config, IssueLevel::Error, "Data Input shape requires non-negative integer dimensions in range",
+                     dataset_node->id, dataset_node->name, errors::Compiler::TensorShapeMismatch);
+            return config;
         }
 
         // Calculate input size. Plain datasets use flattened feature width.
@@ -6429,9 +6420,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 config.input_size = config.input_shape[0];
             }
         } else {
-            config.input_size = 1;
-            for (size_t dim : config.input_shape) {
-                config.input_size *= dim;
+            try {
+                config.input_size = ShapeElementCount(config.input_shape);
+            } catch (const std::overflow_error&) {
+                AddIssue(config, IssueLevel::Error, "Data Input shape element count overflows size_t",
+                         dataset_node->id, dataset_node->name, errors::Compiler::TensorShapeMismatch);
+                return config;
             }
         }
 
@@ -6484,7 +6478,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
 
     // Extract split ratios from the DataSplit node on the selected data path.
     if (const gui::MLNode* split_node = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataSplit)) {
+            nodes, data_path, gui::NodeType::DataSplit)) {
         config.has_data_split = true;
         config.data_split_node_id = split_node->id;
         AddIssue(config,
@@ -6531,7 +6525,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // DataLoader owns batch_size / epochs / shuffle / drop_last / num_workers —
     // all the "how do I iterate training" hyperparameters.
     if (const gui::MLNode* loader_node = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataLoader)) {
+            nodes, data_path, gui::NodeType::DataLoader)) {
         config.has_data_loader = true;
         if (const auto seed = loader_node->parameters.find("model_seed");
             seed != loader_node->parameters.end()) {
@@ -6676,7 +6670,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
         const auto it = loss_node->parameters.find("ignore_index");
         if (it != loss_node->parameters.end() && !it->second.empty()) {
             try {
-                const int loss_ignore = std::stoi(it->second);
+                const int loss_ignore = ParseLossIgnoreIndex(it->second);
                 auto& sequence = config.sequence_batch;
                 const int contract =
                     sequence.create_causal_lm_targets ? sequence.target_ignore_index : sequence.ignore_index;
@@ -6687,8 +6681,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 }
                 sequence.ignore_index = loss_ignore;
                 sequence.target_ignore_index = loss_ignore;
-            } catch (...) {
-                // An invalid ignore_index: the loss reports it and uses its default.
+            } catch (const std::invalid_argument& error) {
+                AddIssue(config, IssueLevel::Error, error.what(), loss_node->id, loss_node->name,
+                         errors::Compiler::InvalidParameter);
             }
         }
     }
@@ -6719,7 +6714,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // The binding, the plan, the shape walk and the unread feature node read
     // them there.
     const gui::MLNode* run_loader =
-        dataset_node ? FindFirstReachableNodeOfType(nodes, dataset_reachable, gui::NodeType::DataLoader) : nullptr;
+        dataset_node ? FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader) : nullptr;
     const gui::MLNode* field_node = dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && run_loader &&
                                             gui::IsPairedSpeechDataLoader(*run_loader)
                                         ? run_loader
@@ -6752,50 +6747,23 @@ TrainingConfiguration GraphCompiler::CompileRun(
         if (node.type == gui::NodeType::TimeSeriesWindow &&
             ContainsWhenFiltered(training_path_ids, node.id)) {
             config.is_time_series = true;
-            int input_width = 12;
-            auto iw_it = node.parameters.find("input_width");
-            if (iw_it != node.parameters.end() && !iw_it->second.empty()) {
-                try { input_width = std::stoi(iw_it->second); }
-                catch (...) { /* fall back to default */ }
+            const auto fc = node.parameters.find("feature_cols");
+            const size_t extra = fc == node.parameters.end() ? 0 : ParseColumnList(fc->second).size();
+            TimeSeriesWindowDimensions dims;
+            std::string error;
+            if (!ResolveTimeSeriesWindowDimensions(node.parameters, extra, dims, error)) {
+                AddIssue(config, IssueLevel::Error, error, node.id, node.name, errors::Compiler::InvalidParameter);
+                break;
             }
-            int label_width = 1;
-            auto lw_it = node.parameters.find("label_width");
-            if (lw_it != node.parameters.end() && !lw_it->second.empty()) {
-                try { label_width = std::stoi(lw_it->second); }
-                catch (...) { /* runtime parameter validation reports it */ }
-            }
-            if (label_width > 0) {
-                config.time_series_target_width =
-                    static_cast<size_t>(label_width);
-            }
-            // Multivariate: input_size = input_width * (1 + num_feature_cols).
-            // feature_cols is a column list; count its names.
-            // Single-variate (empty feature_cols) keeps input_size = input_width.
-            int num_features = 1;
-            auto fc_it = node.parameters.find("feature_cols");
-            if (fc_it != node.parameters.end() && !fc_it->second.empty()) {
-                num_features = 1 + static_cast<int>(ParseColumnList(fc_it->second).size());
-            }
-            const int total_input = input_width * num_features;
-            if (total_input > 0) {
-                config.input_size = static_cast<size_t>(total_input);
-                config.input_shape = {static_cast<size_t>(total_input)};
-                // Each row is one block of input_width values per feature
-                // (time_series_window_operator.h): torch [N, C, L].
-                config.sequence_input_shape = {static_cast<size_t>(input_width),
-                                               static_cast<size_t>(num_features)};
-            } else {
-                // The tabular width check is skipped for a windowed series, so
-                // a width that gives no features is reported here.
-                AddIssue(config, IssueLevel::Error,
-                         "Time Series Window '" + node.name + "' gives the model no inputs (input width " +
-                             std::to_string(input_width) + "); set an input width of at least 1",
-                         node.id, node.name, errors::Compiler::InvalidParameter);
-            }
+            config.time_series_target_width = static_cast<size_t>(dims.labels);
+            config.input_size = dims.features;
+            config.input_shape = {dims.features};
+            // TimeSeriesWindow emits one block per feature, torch [N, C, L].
+            config.sequence_input_shape = {static_cast<size_t>(dims.steps), 1 + extra};
             CYXWIZ_BUILDER_INFO("GraphCompiler: TimeSeriesWindow found - regression mode, "
                          "input_size={} (input_width={} x num_features={}), "
                          "target_width={}",
-                         config.input_size, input_width, num_features,
+                         config.input_size, dims.steps, 1 + extra,
                          config.time_series_target_width);
             break;
         }
@@ -6987,7 +6955,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // A branched graph (TOFIX140 A2): every node takes the sample shape of the
     // pin that feeds it, not of the node before it in sort order.
     const bool branched = config.RunsOnGraphRuntime();
-    std::unordered_map<int, std::vector<size_t>> pin_shapes;
+    auto& pin_shapes = config.output_pin_shapes;
     const auto source_shape = [&](const gui::MLNode& n, size_t input_index)
         -> const std::vector<size_t>* {
         if (n.inputs.size() <= input_index) return nullptr;
@@ -7054,8 +7022,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
             const char* names[] = {"Query", "Key", "Value"};
             const std::vector<size_t>* fed[3] = {source_shape(*node, 0), source_shape(*node, 1),
                                                  source_shape(*node, 2)};
-            const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
-            const int heads = spatial::ParseIntParam(node->parameters, "num_heads", 8);
+            int embed_dim = 0;
+            try {
+                embed_dim = ReadAttentionNodeConfiguration(node->type, node->parameters).width;
+            } catch (const std::invalid_argument& e) {
+                AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name, errors::Compiler::InvalidParameter);
+            }
             bool ok = true;
             for (int i = 0; i < 3 && ok; ++i) {
                 if (!fed[i]) {
@@ -7063,7 +7035,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                              std::string("Cross Attention needs its ") + names[i] + " input connected",
                              node->id, node->name, errors::Compiler::InvalidConnectivity);
                     ok = false;
-                } else if (fed[i]->size() != 2 || static_cast<int>(fed[i]->back()) != embed_dim) {
+                } else if (fed[i]->size() != 2 || fed[i]->back() != static_cast<size_t>(embed_dim)) {
                     AddIssue(config, IssueLevel::Error,
                              std::string("Cross Attention ") + names[i] + " must be a [length, " +
                                  std::to_string(embed_dim) + "] sequence (embed_dim), got [" +
@@ -7077,12 +7049,6 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          "Cross Attention Key and Value must have the same length, got " +
                              std::to_string((*fed[1])[0]) + " and " + std::to_string((*fed[2])[0]),
                          node->id, node->name, errors::Compiler::TensorShapeMismatch);
-            }
-            if (heads <= 0 || embed_dim <= 0 || embed_dim % heads != 0) {
-                AddIssue(config, IssueLevel::Error,
-                         "Cross Attention embed_dim " + std::to_string(embed_dim) +
-                             " must divide evenly into num_heads " + std::to_string(heads),
-                         node->id, node->name, errors::Compiler::InvalidParameter);
             }
         }
 
@@ -7371,36 +7337,45 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 layer.output_shape = CompilePairedEmbeddings(*node, links, pin_shapes, config);
             } else if (node->type == gui::NodeType::LinearAttention) {
                 // [length, embed_dim] in and out (TOFIX140 Group C).
-                const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
-                const int heads = spatial::ParseIntParam(node->parameters, "num_heads", 8);
                 const auto feature_map = node->parameters.find("feature_map");
-                const auto eps = node->parameters.find("eps");
                 if (feature_map != node->parameters.end() && feature_map->second != "elu" &&
                     feature_map->second != "relu") {
                     AddIssue(config, IssueLevel::Error,
                              "Linear Attention feature_map must be elu or relu, got '" + feature_map->second + "'",
                              node->id, node->name, errors::Compiler::InvalidParameter);
                 }
-                float eps_value = 1e-6f;
                 try {
-                    if (eps != node->parameters.end()) eps_value = std::stof(eps->second);
-                } catch (const std::exception&) {
-                    eps_value = -1.0f;
+                    const auto settings = ReadAttentionNodeConfiguration(node->type, node->parameters);
+                    if (current_shape.size() != 2 || current_shape.back() != static_cast<size_t>(settings.width)) {
+                        AddIssue(config, IssueLevel::Error,
+                                 "Linear Attention needs a [length, " + std::to_string(settings.width) +
+                                     "] sequence (embed_dim), got [" + ShapeListText(current_shape) + "]",
+                                 node->id, node->name, errors::Compiler::TensorShapeMismatch);
+                    }
+                } catch (const std::invalid_argument& e) {
+                    AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name, errors::Compiler::InvalidParameter);
                 }
-                if (!std::isfinite(eps_value) || eps_value <= 0.0f) {
-                    AddIssue(config, IssueLevel::Error, "Linear Attention eps must be a positive number",
-                             node->id, node->name, errors::Compiler::InvalidParameter);
+            }
+            if (layer.input_shape.size() == 2 && layer.input_shape.front() && layer.input_shape.back() &&
+                (node->type == gui::NodeType::TransformerEncoder || gui::IsDecoderBlockNode(node->type) ||
+                 node->type == gui::NodeType::MultiHeadAttention || node->type == gui::NodeType::LinearAttention ||
+                 node->type == gui::NodeType::CrossAttention)) {
+                try {
+                    attention_dimensions::Elements({layer.input_shape.front(), layer.input_shape.back()},
+                                                   "Attention sample");
+                } catch (const std::invalid_argument& e) {
+                    AddIssue(config, IssueLevel::Error, e.what(), node->id, node->name,
+                             errors::Compiler::TensorShapeMismatch);
                 }
-                if (heads <= 0 || embed_dim <= 0 || embed_dim % heads != 0) {
-                    AddIssue(config, IssueLevel::Error,
-                             "Linear Attention embed_dim " + std::to_string(embed_dim) +
-                                 " must divide evenly into num_heads " + std::to_string(heads),
-                             node->id, node->name, errors::Compiler::InvalidParameter);
-                }
-                if (current_shape.size() != 2 || static_cast<int>(current_shape.back()) != embed_dim) {
-                    AddIssue(config, IssueLevel::Error,
-                             "Linear Attention needs a [length, " + std::to_string(embed_dim) +
-                                 "] sequence (embed_dim), got [" + ShapeListText(current_shape) + "]",
+            }
+            if (node->type == gui::NodeType::PReLU) {
+                const auto prelu = ReadPReLUConfiguration(layer.parameters);
+                if (!prelu.error.empty()) {
+                    AddIssue(config, IssueLevel::Error, prelu.error, node->id, node->name,
+                             errors::Compiler::InvalidParameter);
+                } else if (prelu.slopes > 1 && layer.input_shape.size() == 1 && layer.input_shape[0] &&
+                           static_cast<size_t>(prelu.slopes) != layer.input_shape[0]) {
+                    AddIssue(config, IssueLevel::Error, "PReLU needs one slope or one per input feature",
                              node->id, node->name, errors::Compiler::TensorShapeMismatch);
                 }
             }
@@ -7425,7 +7400,10 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          node->id, node->name, errors::Compiler::TensorShapeMismatch);
             }
 
-            if (const auto reason =
+            if (const auto dimensions = InvalidRecurrentDimensions(node->type, layer.parameters)) {
+                AddIssue(config, IssueLevel::Error, *dimensions, node->id, node->name,
+                         errors::Compiler::InvalidParameter);
+            } else if (const auto reason =
                     ResolvePipelineUnsupportedSequentialModelConfigurationReason(
                         node->type, layer.parameters)) {
                 AddIssue(config, IssueLevel::Error, *reason, node->id,
@@ -7631,7 +7609,13 @@ TrainingConfiguration GraphCompiler::CompileRun(
                     layer.output_shape = InferOutputShape(layer, current_shape);
                 }
             } else {
-                layer.output_shape = InferOutputShape(layer, current_shape);
+                try {
+                    layer.output_shape = InferOutputShape(layer, current_shape);
+                } catch (const std::overflow_error& error) {
+                    AddIssue(config, IssueLevel::Error, layer.name + " " + error.what(),
+                             node->id, node->name, errors::Compiler::TensorShapeMismatch);
+                    return config;
+                }
             }
             current_shape = layer.output_shape;
             if (branched) record_outputs(*node, current_shape);
@@ -8044,10 +8028,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // above, so they live at the end of Compile().
 
     timing("data_and_layers");
-    AddBackendPlacementReports(config);
-    config.compiler_placement_fingerprint =
-        FingerprintPlacementEntries(config.backend_placements);
-    FinalizePinMemoryTransferStatus(config);
+    if (purpose != Purpose::CodeExport) {
+        AddBackendPlacementReports(config);
+        config.compiler_placement_fingerprint =
+            FingerprintPlacementEntries(config.backend_placements);
+        FinalizePinMemoryTransferStatus(config);
+    }
 
     // DataSplit ratios should sum to ~1.0. Drift > 0.05 is almost
     // certainly a typo or stale state from the user adjusting one
@@ -8098,7 +8084,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          -1,
                          "",
                          errors::Memory::BatchTooLarge);
-            } else if (config.batch_size > train_rows / 2) {
+            } else if (config.batch_size > train_rows / 2 && !LossComparesRows(config.loss_type)) {
                 AddIssue(config, IssueLevel::Warning,
                          "batch_size (" + std::to_string(config.batch_size) +
                          ") is more than half the train split (" +
@@ -8417,7 +8403,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // Import rebuilds weights/architecture; training previews require live data
     // only when compiling a training run. All training callers retain validation.
     if (const gui::MLNode* loader_node = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataLoader);
+            nodes, data_path, gui::NodeType::DataLoader);
         loader_node && purpose == Purpose::Training) {
         try {
             config.generation_preview = ParseTrainingGenerationPreview(loader_node->parameters);
@@ -8570,21 +8556,28 @@ TrainingConfiguration GraphCompiler::CompileRun(
     if (!config.HasErrors() && config.layers.size() >= 2 && (layer_stack || reads_data_rows(config.layers.front()))) {
         const CompiledLayer first = config.layers.front();
         const gui::NodeType next = config.layers[1].type;
-        const auto elements = [](const std::vector<size_t>& shape) {
-            size_t n = shape.empty() ? 0 : 1;
-            for (size_t d : shape) n *= d;
-            return n;
-        };
+        const bool reshape = first.type == gui::NodeType::Reshape || first.type == gui::NodeType::View;
+        size_t input_elements = 0, output_elements = 0;
+        if (reshape && first.output_shape.size() == 3) {
+            try {
+                if (!first.input_shape.empty()) input_elements = ShapeElementCount(first.input_shape);
+                output_elements = ShapeElementCount(first.output_shape);
+            } catch (const std::overflow_error& error) {
+                AddIssue(config, IssueLevel::Error, first.name + " " + error.what(),
+                         first.node_id, first.name, errors::Compiler::TensorShapeMismatch);
+                return config;
+            }
+        }
         // Before the data is loaded the rows' width is unknown; the data's
         // compile checks it.
         // Audio features, [frames, bins], are as many values in the same order.
         const bool rows_fit = first.input_shape.empty() ||
                               ((first.input_shape.size() == 1 || ReadsFrameSequences(config)) &&
-                               elements(first.input_shape) == elements(first.output_shape));
-        if ((first.type == gui::NodeType::Reshape || first.type == gui::NodeType::View) && rows_fit && first.output_shape.size() == 3 &&
+                               input_elements == output_elements);
+        if (reshape && rows_fit && first.output_shape.size() == 3 &&
             (spatial::IsSpatialLayer(next) || spatial::IsGlobalPoolLayer(next))) {
             config.input_shape = first.output_shape;
-            config.input_size = elements(first.output_shape);
+            config.input_size = output_elements;
             config.layers.erase(config.layers.begin());
             if (!layer_stack) {
                 auto& plan = config.graph_plan;
@@ -8601,7 +8594,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 }
             }
             AddIssue(config, IssueLevel::Info,
-                     first.name + " reads each row of " + std::to_string(elements(first.output_shape)) + " values as a [" +
+                     first.name + " reads each row of " + std::to_string(output_elements) + " values as a [" +
                          ShapeListText(first.output_shape) + "] image (height, width, channel order)",
                      first.node_id, first.name);
         }
@@ -8820,7 +8813,7 @@ bool GraphCompiler::ValidateGraph(
 
     // Check for optimizer
     if (!FindOptimizerNode(nodes)) {
-        error = "Graph must have an optimizer (SGD, Adam, AdamW, RMSprop, Adagrad, or NAdam)";
+        error = "Graph must have an optimizer connected to its training loss";
         return false;
     }
 
@@ -10506,17 +10499,12 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
             // Input shape is the sequence length (from text dataset
             // max_length). Output adds the embedding_dim channel so a
             // downstream Flatten produces seq_len * embedding_dim.
-            int embed_dim = 64;
-            auto it = layer.parameters.find("embedding_dim");
-            if (it != layer.parameters.end()) {
-                try { embed_dim = std::stoi(it->second); } catch (...) {}
-            }
-            if (!input_shape.empty()) {
-                output_shape = {input_shape[0],
-                                static_cast<size_t>(embed_dim)};
-            } else {
-                output_shape = {static_cast<size_t>(embed_dim)};
-            }
+            // Older graphs can omit the width. Match the editor and the built table.
+            const auto width = ParseSizeParam(layer.parameters, "embedding_dim", kDefaultEmbeddingWidth);
+            if (input_shape.empty())
+                output_shape = {width};
+            else
+                output_shape = {input_shape.front(), width};
             break;
         }
 
@@ -10524,7 +10512,7 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
         case gui::NodeType::GRU:
         case gui::NodeType::RNN: {
             const size_t hidden_size =
-                ParseSizeParam(layer.parameters, "hidden_size", 128);
+                ParseSizeParam(layer.parameters, "hidden_size", kDefaultRecurrentWidth);
             const bool bidirectional =
                 ParseBoolParam(layer.parameters, "bidirectional", false);
             const bool return_sequences =
@@ -10580,12 +10568,7 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
         }
 
         case gui::NodeType::Flatten:
-            // Flatten: [H, W, C] -> [H*W*C]
-            {
-                size_t flat_size = 1;
-                for (size_t dim : input_shape) flat_size *= dim;
-                output_shape = {flat_size};
-            }
+            output_shape = {ShapeElementCount(input_shape)};
             break;
 
         case gui::NodeType::Reshape:
@@ -11489,17 +11472,8 @@ void GraphCompiler::ValidateOptimizerReachesLoss(
     node_by_id.reserve(nodes.size());
     for (const auto& node : nodes) node_by_id[node.id] = &node;
 
-    auto is_optimizer = [](gui::NodeType t) {
-        return t == gui::NodeType::SGD ||
-               t == gui::NodeType::Adam ||
-               t == gui::NodeType::AdamW ||
-               t == gui::NodeType::RMSprop ||
-               t == gui::NodeType::Adagrad ||
-               t == gui::NodeType::NAdam;
-    };
-
     for (const auto& node : nodes) {
-        if (!is_optimizer(node.type)) continue;
+        if (!IsSupportedOptimizerNodeType(node.type)) continue;
 
         // Optimizer nodes have a single Loss-typed input pin. Match by
         // PinType first (cleanest) with a name fallback for older graphs.

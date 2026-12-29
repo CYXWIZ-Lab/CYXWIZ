@@ -1051,6 +1051,21 @@ void TestGradientHealthAnalyzerContract() {
         1.0, true, 0.5, false, false, false, true, 0.1));
 
     cyxwiz::DebugGradientHealthAnalyzer analyzer;
+    auto bias = make_gradient("risk", 1, "Risk", "layer0.bias", 0, true, 0, true, false, false, true, 0);
+    auto weight = make_gradient("risk", 1, "Risk", "layer0.weight", 1, true, 0.8, false, false, false, true, 0.1);
+    bias.payload["score_shift"] = true;
+    Check(analyzer.BuildTrace("risk", {bias, weight}).payload.at("healthy_layer_count") == 1,
+          "a shared output offset alone cannot diagnose a broken risk head");
+    weight.payload["gradient_l2_norm"] = 0;
+    weight.payload["is_zero"] = true;
+    weight.payload["penalty_only"] = true;
+    auto blocked = analyzer.BuildTrace("risk", {bias, weight});
+    Check(blocked.payload.at("attention_layer_count") == 1 &&
+          blocked.payload.at("layers")[0].at("penalty_update_count") == 1, "preserve a penalty-only update");
+    weight.payload["gradient_check_available"] = false;
+    weight.payload["gradient_check_reason"] = "No events";
+    Check(analyzer.BuildTrace("risk", {bias, weight}).payload.at("unobserved_layer_count") == 1,
+          "uninformative data gives no dead-layer diagnosis");
     const auto summary = analyzer.BuildTrace(
         "gradient-health-run", sources);
     const auto& payload = summary.payload;
@@ -2834,6 +2849,18 @@ void TestDataSplitTrace() {
                   payload.at("train_rows") == 7 && payload.at("validation_rows") == 2 &&
                   payload.at("test_rows") == 1, "trace the original partitions independently of preview and balancing");
 
+        // F6: missing operator detail must not erase independent membership
+        // observed by the real batcher on a row-preserving path.
+        auto fill = MakeNode(4, gui::NodeType::FillMissingValues, "Fill");
+        auto to_fill = in, to_split = in;
+        to_fill.to_node = to_split.from_node = fill.id;
+        const auto downstream = producer.TracePreprocessingGraph(
+            "split-run", {data, fill, split, loader}, {to_fill, to_split, out}, table,
+            name, row, 1, &*sample.table_split);
+        Check(downstream.size() == 2 && downstream.front().status == "warning" &&
+                  downstream.back().node_id == split.id && downstream.back().status == "ok" &&
+                  downstream.back().payload.at("selected_part") == names[parts[row]],
+              "F6: preserve observed membership after Fill even without a captured output");
         auto wrong = *sample.table_split;
         Check(trace(row, nullptr).status == "warning" && trace(row + 1, &wrong).status == "warning",
               "never infer an unobserved row");
@@ -3676,7 +3703,7 @@ void TestRecommendationContract() {
         "smoke_run",
         "SmokeRunExecutor",
         "cyxwiz-engine/src/core/smoke_run_executor.cpp",
-        "cyxwiz::SmokeRunExecutor::RunTextSmoke");
+        "cyxwiz::SmokeRunExecutor::Run");
     loss.payload["predictions_have_non_finite"] = true;
     loss.payload["loss"] = std::numeric_limits<double>::quiet_NaN();
     Check(cyxwiz::DebugNodeTraceContract::IsNodeTrace(loss),
@@ -3700,7 +3727,7 @@ void TestRecommendationContract() {
         "smoke_run",
         "SmokeRunExecutor",
         "cyxwiz-engine/src/core/smoke_run_executor.cpp",
-        "cyxwiz::SmokeRunExecutor::RunTextSmoke");
+        "cyxwiz::SmokeRunExecutor::Run");
     backward.payload["gradient_tensor_count"] = 0;
     backward.payload["zero_gradient_tensor_count"] = 0;
     Check(cyxwiz::DebugNodeTraceContract::IsNodeTrace(backward),
@@ -3726,7 +3753,7 @@ void TestRecommendationContract() {
         "smoke_run",
         "SmokeRunExecutor",
         "cyxwiz-engine/src/core/smoke_run_executor.cpp",
-        "cyxwiz::SmokeRunExecutor::RunTextSmoke");
+        "cyxwiz::SmokeRunExecutor::Run");
     zero_backward.payload["gradient_tensor_count"] = 3;
     zero_backward.payload["zero_gradient_tensor_count"] = 3;
     Check(cyxwiz::DebugNodeTraceContract::IsNodeTrace(zero_backward),
@@ -4108,6 +4135,10 @@ void TestRecommendationContract() {
           "local debug zero-gradient fixture should expose issue summary");
     Check(!local_zero_gradient.payload["success"].get<bool>(),
           "local debug zero-gradient fixture should mark trace unsuccessful");
+    auto expected_zero = local_zero_gradient;
+    expected_zero.payload["score_shift"] = true;
+    auto unavailable = local_zero_gradient;
+    unavailable.payload["gradient_check_available"] = false;
     traces.push_back(std::move(local_zero_gradient));
 
     cyxwiz::DebugExportCorrelationInput export_input;
@@ -4163,12 +4194,23 @@ void TestRecommendationContract() {
     cyxwiz::TrainingTraceSummary training_trace;
 
     cyxwiz::DebugRecommendationEngine engine;
+    Check(engine.Build({}, {}, {}, {}, {}).empty(), "a clean check must not create a placeholder fix");
     const auto recs = engine.Build(
         traces,
         {duplicate_issue},
         smoke,
         last_run,
         training_trace);
+
+    Check(!HasRecommendation(engine.Build({expected_zero, unavailable}, {}, smoke, last_run, training_trace),
+                             "Local Debug gradient is zero"), "exclude offset and unavailable gradient advice");
+    smoke.stopped = true;
+    Check(!HasRecommendation(engine.Build({}, {}, smoke, last_run, training_trace), "Smoke Run needs attention"),
+          "a cancelled batch check should not be diagnosed as a failed model");
+    smoke.stopped = false;
+    smoke.success = true;
+    Check(!HasRecommendation(engine.Build({}, {}, smoke, last_run, training_trace), "Low initial smoke accuracy"),
+          "an unmeasured accuracy should not be diagnosed as zero");
 
     Check(HasRecommendation(recs, "High unknown-token ratio"),
           "high unknown-token ratio should produce recommendation");
@@ -4256,7 +4298,7 @@ void TestSmokeRunResultValueContract() {
 
     result.supported = true;
     result.success = false;
-    result.summary = "Smoke Run currently supports text graphs in this slice.";
+    result.summary = "Sequence Batcher needs window and token masks that Smoke Run cannot verify.";
     result.issues.push_back({
         cyxwiz::IssueLevel::Error,
         -1,

@@ -182,10 +182,12 @@ if __name__ == '__main__':
     # Loss (from the graph's loss node) and optimizer (from its optimizer node)
     criterion = nn.CrossEntropyLoss(reduction='mean', ignore_index=-100, label_smoothing=0.0)
     optimizer = optim.AdamW(model.parameters(), lr=0.003, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.05)
-    # lr_schedule=warmup_cosine per optimizer update (CyxWiz WarmupDecayLR)
+    # lr_schedule=warmup_cosine per optimizer update
     total_updates = 1000  # TODO: epochs * ceil(batches_per_epoch / grad_accum_steps)
-    warmup = round(0.4 * total_updates)
-    min_ratio = 0.1
+    warmup_ratio = 0.4000000059604645
+    whole, fraction = divmod(warmup_ratio * total_updates, 1)
+    warmup = int(whole) + (fraction >= 0.5)  # CyxWiz rounds a half update up
+    min_ratio = 0.10000000149011612
     def lr_factor(done):  # done = completed updates; returns the factor for the next one
         u = min(max(done + 1, 1), total_updates)
         if u <= warmup:

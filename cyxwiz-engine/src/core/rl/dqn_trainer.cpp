@@ -161,6 +161,10 @@ bool DqnLearner::ExportOptimizers(std::map<std::string, OptimizerState>& out, st
     return true;
 }
 
+bool DqnLearner::ImportOptimizers(const std::map<std::string, OptimizerState>& states, std::string& error) {
+    return ImportOptimizerStates({{"q", optimizer_.get()}}, states, error);
+}
+
 // ---------------------------------------------------------------- DqnTrainer
 
 DqnTrainer::DqnTrainer(TrainingEnvironment environment, DqnNetworks networks, DqnConfig config)
@@ -185,7 +189,7 @@ bool DqnTrainer::CheckSetup(std::string& error) const {
 
 std::unique_ptr<DqnLearner> DqnTrainer::MakeLearner(DqnNetworks networks) {
     const auto& env = loop_.Environment();
-    return std::make_unique<DqnLearner>(std::move(networks), static_cast<size_t>(env.info.action_count), config_,
+    return std::make_unique<DqnLearner>(std::move(networks), static_cast<size_t>(env.info.ChoiceCount()), config_,
                                         env.count);
 }
 

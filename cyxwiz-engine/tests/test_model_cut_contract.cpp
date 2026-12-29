@@ -207,6 +207,14 @@ void CheckExamples() {
             const auto config = Compile(example.nodes, example.links);
             ModelCutContract contract;
             if (!DescribeModelCuts(config, contract, error)) {
+                // Standalone Cox fits (including blends) run in the pipeline without a neural loss.
+                if (config.HasErrors() && error.find("Graph must have a loss function") != std::string::npos &&
+                    std::any_of(example.nodes.begin(), example.nodes.end(), [](const auto& node) {
+                        return node.type == T::CoxModel;
+                    })) {
+                    outcome["Cox pipeline"].push_back(name);
+                    continue;
+                }
                 outcome[config.rl ? "reinforcement learning" : config.HasErrors() ? "does not compile" : "refused"]
                     .push_back(name + ": " + error);
                 continue;
@@ -241,9 +249,10 @@ void CheckExamples() {
           "every example loads, and one that compiles has a contract");
     // Three need the length of a loaded clip, one the word vectors file.
     Check(outcome["not built"].size() <= 4, "at most 4 examples compile and cannot be built without their data");
+    Check(outcome["Cox pipeline"].size() == 2, "both Cox pipeline examples have no neural loss");
     // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed,
     // four audio graphs whose clips are not loaded.
-    Check(outcome["does not compile"].size() <= 17, "at most 17 examples do not compile without their data");
+    Check(outcome["does not compile"].size() <= 16, "at most 16 examples do not compile without their data");
     std::cout << files.size() << " examples, " << tally.tensors << " tensors compared, " << tally.unknown_shapes
               << " of unknown shape\n";
 }
@@ -629,16 +638,10 @@ int main() {
     SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>&,
                               plugin::PluginEnvironmentInfo& info, std::string&) {
         info.id = info.name = key;
-        info.observation_size = 4;
+        info.observation = {{"State", 4}};
         info.max_episode_steps = 500;
-        info.discrete_actions = key.find("CartPole") != std::string::npos;
-        info.action_size = 1;
-        if (info.discrete_actions) {
-            info.action_count = 2;
-        } else {
-            info.action_low = {-1.0f};
-            info.action_high = {1.0f};
-        }
+        if (key.find("CartPole") != std::string::npos) info.actions = {{.choices = 2}};
+        else info.actions = {{.low = -1.0f, .high = 1.0f}};
         return true;
     });
     const auto run = [](const char* what, void (*check)()) {

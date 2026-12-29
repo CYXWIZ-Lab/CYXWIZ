@@ -742,6 +742,18 @@ enum class NodeType {
     // ===== Appended prediction blend (TOFIX274 274.4a) =====
     CombinePredictions,   // several prediction columns blended into one: rank average or mean, an SQL step
 
+    // Appended optimizers. Keep all earlier serialized node IDs stable.
+    Adadelta,
+    LAMB,
+    Lion,
+    Adamax,
+    RAdam,
+    Adafactor,
+    Muon,
+    ASGD,
+    Rprop,
+    LARS,
+
     // ===== Appended matching pairs (TOFIX222) =====
     PairedEmbeddings,     // the end of two encoders: both sides at length 1, with the learned scale (CLIP, SigLIP)
     MatchingPairsLoss,    // which rows of the batch belong together, every row against every other

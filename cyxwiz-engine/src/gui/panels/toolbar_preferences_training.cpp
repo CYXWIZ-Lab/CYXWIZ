@@ -6,6 +6,7 @@
 #include "../../core/audio_clip_mode.h"
 #include "../../core/audio_input_presentation.h"
 #include "../../core/engine_config.h"
+#include "../../core/rl/run_keeping.h"
 #include "../ui_buttons.h"
 #include "../ui_widgets.h"
 
@@ -54,6 +55,47 @@ void ToolbarPanel::RenderTrainingPreferences() {
                         "epoch end and keeps the newest this many; Train > Resume a run... lists each one kept and "
                         "continues the one you pick. 0 keeps none: a stopped run then cannot be continued. Each Data Loader can still "
                         "be set on its own in Properties.");
+    ImGui::PopTextWrapPos();
+
+    // A new learner's Checkpoints settings (rl/run_keeping.h), in short rows:
+    // none depends on the window's width
+    ImGui::Spacing();
+    ImGui::TextUnformatted("A new PPO, SAC, TD3 or DQN");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("saves every");
+    ImGui::SameLine();
+    ui::NumberField("##rl_save_every_minutes", &settings.rl_save_every_minutes, 0, rl_keeping::kMaxSaveEveryMinutes, 1,
+                    52.0f, "Minutes between two checkpoints of a run; 0 = only at Stop and at the end");
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("minutes");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("keeps");
+    ImGui::SameLine();
+    ui::NumberField("##rl_keep_resume_checkpoints", &settings.rl_keep_resume_checkpoints, 0, rl_keeping::kMaxKeep, 1,
+                    44.0f, "Resume checkpoints a run keeps in its folder; 0 = none");
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("per run");
+    ImGui::Checkbox("compares best and last on", &settings.rl_compare_best_last);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("At a run's end its best policy and its last one play the same starts, and the better one "
+                          "is kept. Off: the last one is kept.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!settings.rl_compare_best_last);
+    ui::NumberField("##rl_compare_starts", &settings.rl_compare_starts, rl_keeping::kMinCompareStarts,
+                    rl_keeping::kMaxCompareStarts, 10, 52.0f, "Starts each of the two policies plays");
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("starts");
+    ImGui::EndDisabled();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("What a new PPO, SAC, TD3 or DQN node's \"Checkpoints\" settings start as. A run writes a "
+                        "checkpoint this often while it trains, at Stop and at its end, and keeps the newest ones; a "
+                        "run that is cut off goes on from the last one. 0 minutes writes them only at Stop and at "
+                        "the end; keeping 0 writes none. At its end a run plays its best policy and its last one on "
+                        "the same starts and keeps the better one. Each node can still be set on its own in "
+                        "Properties.");
     ImGui::PopTextWrapPos();
 
     ImGui::Spacing();

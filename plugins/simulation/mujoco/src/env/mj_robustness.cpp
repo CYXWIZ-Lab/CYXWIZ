@@ -307,4 +307,13 @@ bool MjCurriculum::Finished(double episode_return) {
     return true;
 }
 
+bool MjCurriculum::ContinueFrom(double level, std::vector<double> recent) {
+    if (!std::isfinite(level) || level > to_ || recent.size() >= window_) return false;
+    for (const double value : recent)
+        if (!std::isfinite(value)) return false;
+    level_ = level;
+    recent_ = std::move(recent);
+    return true;
+}
+
 }  // namespace cyxwiz::plugin::mujoco

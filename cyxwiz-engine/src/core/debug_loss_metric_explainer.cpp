@@ -130,7 +130,7 @@ std::vector<size_t> ExpectedTargetShape(
             return {1};
         // A time and an event per row.
         case gui::NodeType::CoxLoss:
-            return {2};
+            return {prediction_shape.front(), 2};
         default:
             return prediction_shape;
     }
@@ -161,7 +161,14 @@ nlohmann::json SelectedLossRow(
     const gui::MLNode* node,
     const DebugTraceRecord* observed,
     const LabelPolicy* labels) {
-    const auto expected_prediction = ExpectedPredictionShape(config);
+    auto expected_prediction = ExpectedPredictionShape(config);
+    if (IsTimeToEventLossType(config.loss_type) && observed) {
+        const auto& shape = observed->payload.at("prediction_shape");
+        if (shape.is_array() && !shape.empty() && shape.front().is_number_integer() && shape.front().get<int64_t>() > 0) {
+            expected_prediction = {shape.front().get<size_t>()};
+            if (shape.size() != 1) expected_prediction.push_back(1);
+        }
+    }
     const auto expected_target = ExpectedTargetShape(
         config, expected_prediction);
     nlohmann::json row = {
@@ -196,6 +203,14 @@ nlohmann::json SelectedLossRow(
             : BoundedParameters(config.loss_params)},
         {"why_misleading", nlohmann::json::array()},
     };
+    if (IsTimeToEventLossType(config.loss_type)) {
+        row.erase("class_count");
+        const auto why = observed ? observed->payload.value("gradient_check_reason", std::string{}) : std::string{};
+        row["why_misleading"].push_back(why.empty()
+            ? "Rows share a risk set. At least one event needs another row still at risk to test the gradient. "
+              "A local batch can give a different loss from the full training set."
+            : "Gradient check unavailable. " + why);
+    }
     if (resolved.ignore_index_applicable) {
         row["ignore_index"] = resolved.ignore_index;
     }
@@ -289,6 +304,7 @@ nlohmann::json RuntimeMetricRow(const TrainingConfiguration& config) {
         })},
     };
     if (UsesTimeToEventTargets(config)) {
+        row.erase("class_count");
         row["metrics"] = nlohmann::json::array({"c_index"});
         row["decision_rule"] = "ranking: the earlier event should have the higher risk";
         row["why_misleading"][1] =
