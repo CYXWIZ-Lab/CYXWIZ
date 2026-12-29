@@ -442,6 +442,19 @@ void TestWaveformBatch() {
     const float* p = plain.waveform.ReadData<float>();
     Check(std::equal(tone.begin(), tone.end(), p + 1000) && p[1999] == 0.0f && plain.lengths.ReadData<int32_t>()[1] == 900,
           "clips at the batch's rate are their samples, padded with zeros");
+
+    // Reject before allocating the host staging area or narrowing an offset.
+    for (const bool offset : {false, true}) {
+        bool refused = false;
+        try {
+            const auto length = offset ? 2 : int64_t{1} << 30;
+            const auto skip = offset ? int64_t{1} << 31 : 0;
+            (void)cyxwiz::MakeWaveformBatch("test", {clips.back(), clips.back()}, {0, 1}, 16000, length, {0, skip});
+        } catch (const std::overflow_error&) {
+            refused = true;
+        }
+        Check(refused, offset ? "reject an oversized offset" : "reject an oversized waveform batch");
+    }
 }
 
 void TestWorkerPool() {

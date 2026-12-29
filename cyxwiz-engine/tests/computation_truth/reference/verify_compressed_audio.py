@@ -52,6 +52,38 @@ def check_windows(cx, path, decoded, retains_window):
     assert cache.bytes_used == 0
 
 
+def check_channel_mix(cx, folder):
+    # All files encode the same channel mean. The odd frame count crosses
+    # decoder block boundaries and does not evenly divide the rate ratio.
+    rate = 44100
+    mono = np.random.default_rng(67).integers(-12000, 12000, rate * 5 + 19, dtype="<i2")
+    spread = np.arange(len(mono), dtype=np.int32) % 8192
+    paths = []
+    audio = cx.AudioProcessing
+    for channels in (1, 2, 3):
+        path = folder / f"mix-{channels}.flac"
+        tracks = [mono] if channels == 1 else [mono + spread, mono - spread]
+        if channels == 3:
+            tracks.append(mono)
+        pcm = np.stack(tracks, axis=1).astype("<i2")
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le", "-ar", str(rate),
+                        "-ac", str(channels), "-channel_layout", {1: "mono", 2: "stereo", 3: "3.0"}[channels],
+                        "-i", "-", "-threads", "1", "-c:a", "flac", str(path)],
+                       input=pcm.tobytes(), check=True)
+        facts = audio.check_audio(path)
+        assert facts.valid and facts.channels == channels and facts.frames == len(mono)
+        np.testing.assert_array_equal(audio.read_audio(path).samples, mono / 32768)
+        paths.append(path)
+
+    options = dict(clip_mode="centre", max_samples=16001)
+    reference = audio.load_batch(paths[:1], 16000, **options)[0].to_numpy()
+    for cache in (None, cx.AudioClipCache(max_bytes=4 * 1024 * 1024)):
+        batch, lengths = audio.load_batch(paths, 16000, clip_cache=cache, **options)
+        assert lengths == [16001] * 3
+        np.testing.assert_allclose(batch.to_numpy(), np.repeat(reference, 3, axis=0), atol=2e-6, rtol=1e-5)
+    print("FLAC channel means and resampled crops match alone and in a batch")
+
+
 def check_estimated_length(cx, folder):
     # The short, quiet first frames give some decoders a very high duration
     # estimate when the VBR stream omits its Xing frame count.
@@ -102,6 +134,17 @@ def check(cx, folder, ext, encoder, rate):
     cache = cx.AudioClipCache(max_bytes=8 * 1024 * 1024)
     decoded = audio.load_batch([path], 16000)[0].to_numpy()[0, :, 0]
     check_windows(cx, path, decoded, ext != "flac")
+    # A probe past EOF or spare vector capacity must not turn a fitting
+    # recording into a cache miss on every change in crop position.
+    if header.frames == n:
+        tight = cx.AudioClipCache(max_bytes=n * 4)
+        for draw in (1, 2):
+            kwargs = dict(clip_mode="random", training=True, max_samples=16001,
+                          draw_round=draw, row_ids=[13])
+            actual = audio.load_batch([path], 16000, clip_cache=tight, **kwargs)[0]
+            plain = audio.load_batch([path], 16000, **kwargs)[0]
+            np.testing.assert_allclose(actual.to_numpy(), plain.to_numpy(), atol=2e-6, rtol=1e-5)
+            assert tight.bytes_used == n * 4
     first = (len(decoded) - 16000) // 2
     expected = decoded[first:first + 16000]
     medians = []
@@ -164,6 +207,7 @@ def main():
                                    ("mp3", "libmp3lame", 16000), ("opus", "libopus", 48000)):
             check(cx, Path(folder), ext, encoder, rate)
         check_estimated_length(cx, Path(folder))
+        check_channel_mix(cx, Path(folder))
     assert device.is_active()
     print("PASS")
 

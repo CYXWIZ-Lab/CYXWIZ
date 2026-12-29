@@ -376,6 +376,8 @@ int main(int argc, char** argv) {
         // packaged discovery isolation, but avoid probing every GPU driver
         // when no training, inference or package smoke test will run.
         if (IsExportCodeRequested(argc, argv)) return RunExportCode(argv[2], argv[3], argv[4]);
+        if (!cyxwiz::ConfigureEngineArrayFireGraphics())
+            spdlog::warn("Could not set the default ArrayFire graphics policy, using the current environment");
         if (!cyxwiz::Initialize()) {
             spdlog::error("Failed to initialize CyxWiz backend");
             return 1;

@@ -40,9 +40,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -74,7 +77,11 @@ bool Has(const std::string& text, const std::string& part) { return text.find(pa
 double Apart(const std::vector<float>& a, const std::vector<float>& b) {
     if (a.size() != b.size()) return 1e9;
     double most = 0.0;
-    for (size_t i = 0; i < a.size(); ++i) most = std::max(most, std::fabs(static_cast<double>(a[i]) - b[i]));
+    for (size_t i = 0; i < a.size(); ++i) {
+        const auto difference = std::fabs(static_cast<double>(a[i]) - b[i]);
+        if (!std::isfinite(difference)) return 1e9;
+        most = std::max(most, difference);
+    }
     return most;
 }
 
@@ -202,6 +209,116 @@ void TestNoiseLeft(const Files& files, const fs::path& root) {
               *against->comparison->after_db != *none->comparison->after_db,
           "another clean recording: the same sound, other figures");
     Check(!change({0.0f, {}})->comparison, "none: no figures");
+}
+
+// Optional paired benchmark. The reference reconstructs a whole sound
+// through the public independent-window API, as the original reader did.
+void CompareReaders(const fs::path& file, const cyxwiz::AudioFileFacts& facts, int rate,
+                    const std::vector<float>& expected) {
+    const auto windows = [&] {
+        std::vector<float> sound;
+        sound.reserve(expected.size());
+        const int64_t all = static_cast<int64_t>(expected.size());
+        const int64_t minute = int64_t{60} * rate;
+        for (int64_t first = 0; first < all; first += minute) {
+            const auto count = std::min(minute, all - first);
+            int64_t skip = 0;
+            const auto clip = cyxwiz::ReadClipWindow(file, facts.sample_rate, first, count, rate, skip);
+            if (!clip.valid) throw std::runtime_error(clip.error_message);
+            const auto batch = cyxwiz::MakeWaveformBatch("test", {clip}, {0}, rate, count, {skip});
+            const auto* p = batch.waveform.ReadData<float>();
+            sound.insert(sound.end(), p, p + count);
+        }
+        return sound;
+    };
+    const auto measure = [&](bool sequential) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto result = sequential ? cyxwiz::ReadWholeRecording("test", file, facts, rate) : windows();
+        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (Apart(expected, result) > 1e-6) throw std::runtime_error("recording benchmark mismatch");
+        return ms;
+    };
+    measure(false);
+    measure(true);
+    for (int i = 0; i < 6; ++i) {
+        const bool stream_first = i % 2 != 0;
+        const auto a = measure(stream_first);
+        const auto b = measure(!stream_first);
+        std::printf("paired channels=%d rate=%d windows_ms=%.3f sequential_ms=%.3f\n",
+                    facts.channels, rate, stream_first ? b : a, stream_first ? a : b);
+    }
+}
+
+// A different signal in each channel makes channel/stride errors visible.
+// Compressed seeks can lose decoder history, including at minute boundaries.
+void TestLongCompressed(const fs::path& root, bool benchmark) {
+    constexpr int hz = 16000;
+    for (const int format : {SF_FORMAT_OGG | SF_FORMAT_VORBIS, cyxwiz::test::kFlac}) {
+        const int channels = format == cyxwiz::test::kFlac ? 3 : 2;
+        const size_t frames = static_cast<size_t>(hz) * (channels == 3 ? 61 : 183) + 37;
+        SF_INFO info{};
+        info.channels = channels;
+        info.samplerate = hz;
+        info.format = format;
+        if (!sf_format_check(&info)) continue;
+        const auto file = root / (channels == 3 ? "three.flac" : "stereo.ogg");
+        std::vector<float> interleaved(frames * channels);
+        uint32_t state = 67;
+        for (auto& v : interleaved) {
+            state = 1664525u * state + 1013904223u;
+            v = (static_cast<float>(state >> 16) - 32768.0f) / 65536.0f;
+        }
+        cyxwiz::test::WriteAudio(file, format, hz, interleaved, channels);
+        const auto facts = AudioProcessing::CheckAudio(file);
+        const auto full = AudioProcessing::ReadAudio(file);
+        Check(facts.valid && facts.channels == channels && full.valid && full.samples.size() == frames,
+              "complete multichannel recording");
+        if (!facts.valid || !full.valid || full.samples.size() != frames) continue;
+        if (channels == 3) {
+            double error = 0;
+            for (size_t i = 0; i < frames; ++i) {
+                const float mean = (interleaved[i * 3] + interleaved[i * 3 + 1] + interleaved[i * 3 + 2]) / 3;
+                error = std::max(error, std::fabs(static_cast<double>(mean) - full.samples[i]));
+            }
+            Check(error <= 1.0 / 32768, "three-channel mean within one PCM step");
+        }
+        for (int rate : {hz, 8000}) {
+            const auto n = audio::ResampledLength(facts.frames, hz, rate);
+            const auto once = cyxwiz::MakeWaveformBatch("test", {full}, {0}, rate, n);
+            const auto* samples = once.waveform.ReadData<float>();
+            int calls = 0;
+            const auto start = std::chrono::steady_clock::now();
+            const auto parts = cyxwiz::ReadWholeRecording("test", file, facts, rate, [&](int done, int count) {
+                return done == calls++ && count == (channels == 3 ? 2 : 4);
+            });
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            const std::vector<float> reference(samples, samples + n);
+            const auto error = Apart(parts, reference);
+            if (benchmark) CompareReaders(file, facts, rate, reference);
+            std::printf("compressed channels=%d rate=%d ms=%.3f max_error=%.9g\n", channels, rate, ms, error);
+            Check(calls == (channels == 3 ? 2 : 4) && error <= 1e-6, "every minute matches one sequential read");
+        }
+        const auto rejected = [&](const cyxwiz::AudioFileFacts& stale) {
+            try {
+                (void)cyxwiz::ReadWholeRecording("test", file, stale, hz);
+            } catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
+        auto stale = facts;
+        ++stale.frames;
+        Check(rejected(stale), "a changed recording cannot be silently padded");
+        stale.frames = facts.frames - 1;
+        Check(rejected(stale), "a changed recording cannot be silently shortened");
+        stale.frames = std::numeric_limits<int64_t>::max();
+        Check(rejected(stale), "oversized frame count rejected before allocation");
+        stale = facts;
+        ++stale.channels;
+        Check(rejected(stale), "channel layout rechecked at open");
+        Check(cyxwiz::ReadWholeRecording("test", file, facts, hz, [](int part, int) { return part == 0; }).empty(),
+              "cancelled compressed read returns no partial audio");
+    }
 }
 
 void TestReading(const Files& files, const fs::path& root) {
@@ -390,8 +507,9 @@ void TestSave(const Files& files, const fs::path& root) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_clean_session")) return 1;
+    const bool benchmark = argc == 2 && std::string(argv[1]) == "--benchmark-recording";
     const fs::path root = fs::temp_directory_path() /
                           ("cyxwiz_clean_session_" +
                            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -407,6 +525,7 @@ int main() {
         TestCleans(files);
         TestNoiseLeft(files, root);
         TestReading(files, root);
+        TestLongCompressed(root, benchmark);
         TestCleanRecordings(files, root);
         TestCancel(files, root);
         TestSpectrum();

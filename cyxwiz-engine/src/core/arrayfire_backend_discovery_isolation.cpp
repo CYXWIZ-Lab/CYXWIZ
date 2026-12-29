@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <string_view>
 #include <utility>
 
 #ifdef _WIN32
@@ -52,6 +53,21 @@ bool ReadEnvironmentValue(
 #endif
 
 }  // namespace
+
+bool ConfigureEngineArrayFireGraphics() {
+#ifdef _WIN32
+    // Studio renders with its own graphics context. ArrayFire's optional
+    // Forge windows otherwise add graphics setup to unified discovery.
+    // ArrayFire 3.10 treats even "0" as disabled. Let an Engine plugin
+    // opt into Forge by leaving the variable absent before first use.
+    if (std::getenv("AF_DISABLE_GRAPHICS")) return true;
+    const auto* enable = std::getenv("CYXWIZ_ENABLE_ARRAYFIRE_GRAPHICS");
+    if (enable && std::string_view(enable) == "1") return true;
+    return _putenv_s("AF_DISABLE_GRAPHICS", "1") == 0;
+#else
+    return true;
+#endif
+}
 
 ScopedArrayFireBackendDiscoveryIsolation::
     ~ScopedArrayFireBackendDiscoveryIsolation() {

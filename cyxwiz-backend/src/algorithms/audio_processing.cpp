@@ -6,6 +6,7 @@
 #include "cyxwiz/audio_crop.h"
 #include "cyxwiz/audio_dsp.h"
 #include "arrayfire_host_materialization.h"
+#include "sequential_mono_reader.h"
 #include <arrayfire.h>
 #include <cmath>
 #include <algorithm>
@@ -62,7 +63,9 @@ Sndfile OpenForReading(const std::filesystem::path& path, SF_INFO& info) {
 template <typename Take>
 int64_t DecodeMono(SNDFILE* file, const SF_INFO& info, int64_t wanted, const Take& take) {
     const auto channels = static_cast<size_t>(info.channels);
-    const size_t block_frames = std::max<size_t>(1, 65536 / channels);
+    if (wanted <= 0) return 0;
+    const size_t block_frames = std::min<size_t>(std::max<size_t>(1, 65536 / channels),
+                                                static_cast<size_t>(std::min<int64_t>(wanted, 65536)));
     std::vector<float> block(block_frames * channels);
     int64_t decoded = 0;
     while (decoded < wanted) {
@@ -71,6 +74,12 @@ int64_t DecodeMono(SNDFILE* file, const SF_INFO& info, int64_t wanted, const Tak
         if (got <= 0) break;
         if (channels == 1) {
             for (sf_count_t i = 0; i < got; ++i) take(block[static_cast<size_t>(i)]);
+            decoded += got;
+            continue;
+        }
+        if (channels == 2) {
+            for (size_t i = 0; i < static_cast<size_t>(got) * 2; i += 2)
+                take((block[i] + block[i + 1]) * 0.5f);
             decoded += got;
             continue;
         }
@@ -246,6 +255,56 @@ std::filesystem::path TemporaryBeside(const std::filesystem::path& target) {
 #endif  // CYXWIZ_HAS_SNDFILE
 
 }  // namespace
+
+struct audio::SequentialMonoReader::State {
+#ifdef CYXWIZ_HAS_SNDFILE
+    SF_INFO info{};
+    Sndfile file;
+    int64_t remaining = 0;
+    std::string name;
+#endif
+};
+
+audio::SequentialMonoReader::SequentialMonoReader(const std::filesystem::path& path, const AudioFileFacts& facts)
+    : state_(std::make_unique<State>()) {
+#ifdef CYXWIZ_HAS_SNDFILE
+    auto& s = *state_;
+    s.name = Utf8(path);
+    s.file = OpenForReading(path, s.info);
+    if (!s.file) throw std::runtime_error("Cannot open " + s.name + ": " + SndfileError(nullptr));
+    if (!facts.valid || facts.frames <= 0 || facts.sample_rate <= 0 || facts.channels <= 0 ||
+        s.info.channels != facts.channels || s.info.samplerate != facts.sample_rate)
+        throw std::runtime_error("Audio format changed since verification: " + s.name);
+    s.remaining = facts.frames;
+#else
+    (void)path;
+    (void)facts;
+    throw std::runtime_error("Reading audio files requires libsndfile (not available in this build)");
+#endif
+}
+
+audio::SequentialMonoReader::~SequentialMonoReader() = default;
+
+void audio::SequentialMonoReader::Read(std::span<float> output) {
+#ifdef CYXWIZ_HAS_SNDFILE
+    auto& s = *state_;
+    if (output.empty()) return;
+    if (output.size() > static_cast<uint64_t>(s.remaining))
+        throw std::out_of_range("Audio read exceeds verified length: " + s.name);
+    const auto wanted = static_cast<int64_t>(output.size());
+    float* next = output.data();
+    const auto got = DecodeMono(s.file.get(), s.info, wanted, [&](float v) { *next++ = v; });
+    s.remaining -= got;
+    const bool extra = s.remaining == 0 && DecodeMono(s.file.get(), s.info, 1, [](float) {}) != 0;
+    if (sf_error(s.file.get()) != SF_ERR_NO_ERROR)
+        throw std::runtime_error("Cannot decode " + s.name + ": " + SndfileError(s.file.get()));
+    if (got != wanted || extra)
+        throw std::runtime_error("Audio length changed since verification: " + s.name);
+#else
+    (void)output;
+    throw std::runtime_error("Reading audio files requires libsndfile (not available in this build)");
+#endif
+}
 
 AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath) {
     AudioFileFacts facts;

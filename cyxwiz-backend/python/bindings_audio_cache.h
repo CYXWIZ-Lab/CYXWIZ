@@ -113,7 +113,13 @@ public:
         if (!std::all_of(clip->samples.begin(), clip->samples.end(), [](float v) { return std::isfinite(v); }))
             throw std::invalid_argument("Nonfinite audio in " + clip->filepath);
 
-        if (clip->samples.capacity() > budget_ / sizeof(float)) return range.frames ? clip : nullptr;
+        // Geometric growth and the extra EOF probe can put capacity above
+        // the budget even when the verified samples fit. Compact only
+        // on that first tight admission, then charge the actual capacity.
+        const size_t sample_limit = budget_ / sizeof(float);
+        if (clip->samples.size() <= sample_limit && clip->samples.capacity() > sample_limit)
+            clip->samples.shrink_to_fit();
+        if (clip->samples.capacity() > sample_limit) return range.frames ? clip : nullptr;
         const size_t bytes = clip->samples.capacity() * sizeof(float);
         while (used_ > budget_ - bytes || entries_.size() >= 4096) {
             // Do not pin a whole corpus in a batch of small crops.
