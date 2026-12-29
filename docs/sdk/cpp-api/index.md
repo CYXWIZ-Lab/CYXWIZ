@@ -57,6 +57,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/activation.h`](cyxwiz/activation.md) | Declares `Activation`, `ReLUActivation`, `LeakyReLUActivation`, `ELUActivation`, `GELUActivation`, `SwishActivation`, `SigmoidActivation`, `TanhActivation` and more. |
 | [`cyxwiz/api_export.h`](cyxwiz/api_export.md) | This header includes the CMake-generated export header and provides the CYXWIZ_API macro for backward compatibility |
 | [`cyxwiz/attention_dimensions.h`](cyxwiz/attention_dimensions.md) | Declares `Elements`. |
+| [`cyxwiz/audio_crop.h`](cyxwiz/audio_crop.md) | Declares `SourceRange`, `CropRequest`, `DecodedCrop`, `VorbisSeekIndex`, `ReadCrop`, `ReadCrops`, `ReadCachedCrops`. |
 | [`cyxwiz/audio_dsp.h`](cyxwiz/audio_dsp.md) | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN, chroma, energy and spectral values per frame, band-limited... |
 | [`cyxwiz/audio_layers.h`](cyxwiz/audio_layers.md) | Layers that work on sound inside a network, on the DSP core (cyxwiz/audio_dsp.h). |
 | [`cyxwiz/audio_processing.h`](cyxwiz/audio_processing.md) | Declares `AudioData`, `AudioFileFacts`, `AudioFileHeader`, `AudioWriteResult`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures` and more. |
@@ -97,7 +98,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/neural_provider.h`](cyxwiz/neural_provider.md) | Declares `NeuralDeviceTarget`, `ScopedNeuralRunTarget`, `NeuralOpRequest`, `NeuralOpBuffers`, `NeuralDeviceQueue`, `NeuralDeviceBuffer`, `NeuralDeviceOpBuffers`, `NeuralCapability` and more. |
 | [`cyxwiz/neural_provider_dispatch.h`](cyxwiz/neural_provider_dispatch.md) | How a layer reaches a native neural provider. - One request builder per op family. The layer builds its run-time request with it, and the Engine's placement builds the same request from the compiled shapes, so the placement and the run ask the same question. - One dispatch: find the... |
 | [`cyxwiz/optimization.h`](cyxwiz/optimization.md) | Linear and convex quadratic programs (HiGHS, the solver scipy uses) and the training optimizers' paths on a typed formula. The calculus of a formula is in calculus.h, the formula in expression.h. |
-| [`cyxwiz/optimizer.h`](cyxwiz/optimizer.md) | Includes `cyxwiz/optimizers/adaptive.h`, `cyxwiz/optimizers/adam.h`, `cyxwiz/optimizers/lamb.h`, `cyxwiz/optimizers/lr_warmup.h`, `cyxwiz/optimizers/gradient_clipping.h`, `cyxwiz/optimizers/optimizer_base.h`, `cyxwiz/optimizers/sgd.h`. |
+| [`cyxwiz/optimizer.h`](cyxwiz/optimizer.md) | Includes `cyxwiz/optimizers/adaptive.h`, `cyxwiz/optimizers/adam.h`, `cyxwiz/optimizers/lamb.h`, `cyxwiz/optimizers/dense.h`, `cyxwiz/optimizers/lr_warmup.h`, `cyxwiz/optimizers/gradient_clipping.h`, `cyxwiz/optimizers/optimizer_base.h`, `cyxwiz/optimizers/sgd.h`. |
 | [`cyxwiz/portable_random.h`](cyxwiz/portable_random.md) | Seeded draws that are the same on every compiler and OS. The standard fixes std::mt19937 / std::mt19937_64's raw output, but not std::shuffle or the std::\*_distribution classes: MSVC, libstdc++ and libc++ turn one seed into different orders and values. Every draw here is built only on... |
 | [`cyxwiz/portable_regex.h`](cyxwiz/portable_regex.md) | std::regex options that differ between standard libraries. |
 | [`cyxwiz/recurrent_cuda_placement.h`](cyxwiz/recurrent_cuda_placement.md) | Declares `RecurrentStagedArrayFirePlanName`. |
@@ -142,10 +143,12 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/losses/regression.h`](cyxwiz/losses/regression.md) | Declares `RegressionLoss`, `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss`. |
 | [`cyxwiz/optimizers/adam.h`](cyxwiz/optimizers/adam.md) | Declares `AdamOptimizer`, `Group`, `AdamWOptimizer`, `NAdamOptimizer`. |
 | [`cyxwiz/optimizers/adaptive.h`](cyxwiz/optimizers/adaptive.md) | Declares `RMSpropOptimizer`, `AdaGradOptimizer`, `AdadeltaOptimizer`. |
+| [`cyxwiz/optimizers/dense.h`](cyxwiz/optimizers/dense.md) | Declares `DenseOptimizerField`, `DenseOptimizerSpec`, `DenseOptimizer`, `History`, `DenseOptions`, `GetDenseOptimizerSpec`, `ResolveDenseOptions`. |
 | [`cyxwiz/optimizers/gradient_clipping.h`](cyxwiz/optimizers/gradient_clipping.md) | Declares `ClipGradientsByGlobalNorm`, `ClipGradientsByGlobalNormOnDevice`. |
 | [`cyxwiz/optimizers/lamb.h`](cyxwiz/optimizers/lamb.md) | Declares `LAMBOptimizer`. |
 | [`cyxwiz/optimizers/lr_warmup.h`](cyxwiz/optimizers/lr_warmup.md) | Declares `LRWarmupState`, `LRWarmup`, `WarmupType`. |
 | [`cyxwiz/optimizers/optimizer_base.h`](cyxwiz/optimizers/optimizer_base.md) | Declares `OptimizerState`, `Optimizer`, `OptimizerType`, `CreateOptimizer`. |
+| [`cyxwiz/optimizers/optimizer_limits.h`](cyxwiz/optimizers/optimizer_limits.md) | Declares `ValidNonNegative`. |
 | [`cyxwiz/optimizers/sgd.h`](cyxwiz/optimizers/sgd.md) | Declares `SGDOptimizer`. |
 | [`cyxwiz/rl/dqn.h`](cyxwiz/rl/dqn.md) | Deep Q-Network on the device, with hand-written gradients like every CyxWiz loss: the pieces of Stable-Baselines3 2.7's DQN.train between the networks. A trainer runs the Q network and its target and, for each gradient step, in SB3's order: y = DqnTarget(q_target(next_obs), r,... |
 | [`cyxwiz/rl/ppo.h`](cyxwiz/rl/ppo.md) | Proximal Policy Optimization on the device, with hand-written gradients like every CyxWiz loss. The policy network outputs the mean of a Gaussian (continuous actions, with a learned state-independent log standard deviation) or the logits of a categorical (discrete actions); the value network... |
