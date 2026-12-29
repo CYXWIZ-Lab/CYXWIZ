@@ -62,6 +62,8 @@ public:
 
 // Of this system and for this user; null where there is no such place
 std::unique_ptr<StartWithComputer> StartOfThisSystem();
+// When it starts the node by itself; an entry that cannot do it counts as none
+StartEntry::When StartsByItself();
 
 // The same at a place that a test gives. `run` is core::RunHidden: a program with
 // its arguments, never through a shell.

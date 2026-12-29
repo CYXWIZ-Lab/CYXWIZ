@@ -118,6 +118,7 @@ struct NodeWindow {
     std::string text;
     std::vector<WindowButton> actions;
     std::optional<WindowButton> start;  // in the navigation, so on every page: no node runs
+    std::string goes_on;  // where the node is when this window is closed; empty: none runs
     std::vector<WindowNotice> notices;
 
     std::string machine;       // its name; can be empty

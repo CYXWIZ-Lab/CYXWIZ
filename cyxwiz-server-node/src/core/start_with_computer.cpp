@@ -543,4 +543,10 @@ std::unique_ptr<StartWithComputer> StartOfThisSystem() {
 
 #endif
 
+StartEntry::When StartsByItself() {
+    const auto entry = StartOfThisSystem();
+    const auto now = entry ? entry->Now() : StartEntry{};
+    return now.problem.empty() ? now.when : StartEntry::When::ByHand;
+}
+
 }  // namespace cyxwiz::servernode::core

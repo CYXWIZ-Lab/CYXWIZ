@@ -204,6 +204,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
     started->set_folder(cyxwiz::PathText(start_.folder));
     started->mutable_arguments()->Add(start_.arguments.begin(), start_.arguments.end());
     started->mutable_environment()->insert(start_.environment.begin(), start_.environment.end());
+    response->set_has_icon(has_icon_);
     const auto status = Status();
     auto* node = response->mutable_node();
     // The message's states are these, after "unspecified"
@@ -744,26 +745,25 @@ grpc::Status DaemonServiceImpl::CheckDevices(grpc::ServerContext* /*context*/, c
 
 grpc::Status DaemonServiceImpl::SetOffline(grpc::ServerContext* /*context*/, const SetOfflineRequest* request,
                                            SetOfflineResponse* response) {
+    response->set_error_message(GoOffline(request->offline()));
+    response->set_success(response->error_message().empty());
+    return grpc::Status::OK;
+}
+
+std::string DaemonServiceImpl::GoOffline(bool offline) {
     std::lock_guard<std::mutex> lock(account_mutex_);
-    if (ending_) {
-        response->set_error_message(kNodeStopsRefusal);
-        return grpc::Status::OK;
-    }
-    if (request->offline() && !memory_.Get().takes_part) {
-        response->set_error_message("This node is not lent to others, so nobody can reserve it as it is.");
-        return grpc::Status::OK;
-    }
+    if (ending_) return kNodeStopsRefusal;
+    if (offline && !memory_.Get().takes_part) return "This node is not lent to others, so nobody can reserve it as it is.";
     auto& since = JobLimits().offline_since;
-    if (!request->offline()) {
+    if (!offline) {
         since = 0;
     } else if (since == 0) {  // told again: the first time counts
         since = static_cast<std::int64_t>(std::time(nullptr));
     }
     memory_.Change([&](core::NodeMemory& memory) { memory.offline_since = since; });
-    spdlog::info(request->offline() ? "Offline by its owner's choice: nobody new gets in" : "Online again");
+    spdlog::info(offline ? "Offline by its owner's choice: nobody new gets in" : "Online again");
     if (node_client_) node_client_->BeatNow();
-    response->set_success(true);
-    return grpc::Status::OK;
+    return {};
 }
 
 grpc::Status DaemonServiceImpl::AskServer(grpc::ServerContext* /*context*/, const AskServerRequest* /*request*/,

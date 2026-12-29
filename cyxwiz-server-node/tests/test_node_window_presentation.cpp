@@ -444,6 +444,18 @@ TEST_CASE("A machine that the account does not list yet says why", "[window]") {
     CHECK(Says(window.notices[0].text, "too many machines"));
 }
 
+TEST_CASE("The window says where the node is when it is closed", "[window]") {
+    auto answers = Laptop(Working());
+    CHECK(ShowNode(answers, kNow).goes_on == "You can close this window. The node goes on in the background.");
+    answers.status.set_has_icon(true);
+    CHECK(ShowNode(answers, kNow).goes_on ==
+          "You can close this window. The node goes on in the background: its icon is at the clock, among the hidden icons.");
+    answers.startable = false;  // of another computer, and so is its clock
+    CHECK_FALSE(Says(ShowNode(answers, kNow).goes_on, "clock"));
+    answers.node = NodeAnswers::Node::None;
+    CHECK(ShowNode(answers, kNow).goes_on.empty());
+}
+
 TEST_CASE("No node runs", "[window]") {
     NodeAnswers answers;
     CHECK(ShowNode(answers, kNow).title == "Asking the node");

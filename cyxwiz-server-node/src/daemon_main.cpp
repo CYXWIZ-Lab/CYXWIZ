@@ -35,6 +35,10 @@
 #include <nlohmann/json.hpp>
 
 #ifdef _WIN32
+#include "core/child_process.h"
+#include "core/node_icon.h"
+#include "core/node_questions.h"
+#include "core/one_window.h"
 #else
 #include <fcntl.h>
 #include <unistd.h>    // For execv
@@ -668,10 +672,11 @@ int main(int argc, char** argv) {
         for (const auto& option : cli_config.options) started.arguments.push_back(cyxwiz::PathText(option));
         daemon_service->SetStarted(std::move(started));
 
-        daemon_service->SetEndDaemon([](bool again) {
+        const auto end_node = [](bool again) {
             g_start_again = again;
             g_shutdown = true;
-        });
+        };
+        daemon_service->SetEndDaemon(end_node);
 
         // The owner's check of the devices, in programs of their own
         std::error_code no_temp;
@@ -839,9 +844,43 @@ int main(int argc, char** argv) {
             }
         };
 
+#ifdef _WIN32
+        // At the clock, also while no window is open
+        namespace core = cyxwiz::servernode::core;
+        const auto window_program = program.parent_path() / "cyxwiz-server-gui.exe";
+        core::NodeIcon::Choices choices;
+        if (std::filesystem::exists(window_program)) {
+            choices.open_window = [&] {
+                if (core::ShowNodeWindow(daemon_config.ipc_address)) return;
+                cyxwiz::core::ChildProgramStart window;
+                window.program = window_program;
+                window.arguments = {"--daemon=" + daemon_config.ipc_address};
+                window.ends_with_parent = false;
+                std::string error;
+                if (!cyxwiz::core::ChildProgram::Start(window, error)) throw std::runtime_error("The window did not start: " + error);
+            };
+        }
+        choices.go_offline = [&](bool offline) {
+            if (const auto problem = daemon_service->GoOffline(offline); !problem.empty()) throw std::runtime_error(problem);
+        };
+        choices.before_exit = [](const core::NodeStatus& node) { return core::AskBeforeStop(node, core::StartsByItself()); };
+        choices.exit = [&] {
+            spdlog::info("Exit was chosen at the node's icon");
+            core::CloseNodeWindow(daemon_config.ipc_address);
+            end_node(false);
+        };
+        core::NodeIcon icon(std::move(choices));
+#endif
+
         // Main loop - wait for shutdown signal
         for (int tenths = 1; !g_shutdown; ++tenths) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+#ifdef _WIN32
+            if (tenths % 10 == 0) {
+                icon.Show(daemon_service->Status());
+                daemon_service->SetHasIcon(icon.Shown());
+            }
+#endif
             if (tenths % 50 == 0) keep_awake();
             if (tenths % 600 == 0) p2p_service->DeleteModelsPastUse();  // every minute
             if (tenths % 36000 == 0) {                                  // every hour
@@ -852,6 +891,9 @@ int main(int argc, char** argv) {
 
         spdlog::info("Shutting down gracefully...");
         daemon_service->NodeEnds();
+#ifdef _WIN32
+        icon.NodeStops();
+#endif
         device_check.Stop();
 
         if (group_worker) {

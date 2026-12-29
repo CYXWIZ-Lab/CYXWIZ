@@ -210,6 +210,7 @@ message GetStatusResponse {
     NodeStart started = 14;
     string machine_name = 15;    // what the owner's account calls it
     string accounts_address = 16;  // the accounts service it signs in at, "https://cloud.example.com/api"
+    bool has_icon = 17;          // at the clock of the taskbar of its machine
 }
 
 // Jobs

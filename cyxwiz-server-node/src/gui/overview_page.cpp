@@ -74,10 +74,10 @@ OverviewPage::Asked OverviewPage::Render(const core::NodeWindow& node, bool* goe
         Gap(18.0f);
         Ended(node, asked);
     }
-    if (node.runs && goes_on && *goes_on) {
+    if (!node.goes_on.empty() && goes_on && *goes_on) {
         const auto& t = ui::CurrentTokens();
         Gap(16.0f);
-        Say(Face::Small, t.text_dim, "You can close this window. The node goes on in the background.");
+        Say(Face::Small, t.text_dim, node.goes_on);
         ImGui::SameLine(0.0f, Px(10.0f));
         if (Link(Face::Small, "Got it")) *goes_on = false;
     }

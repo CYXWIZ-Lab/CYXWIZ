@@ -51,7 +51,7 @@ A secret is never in the entry: the daemon takes it from
 
 | System | When the node starts | Where the entry is | After a crash |
 | --- | --- | --- | --- |
-| Windows | When you sign in, without a window | The value **CyxWiz Server Node** under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Task Manager lists it under **Startup apps** | At the next sign-in |
+| Windows | When you sign in, without a window; [its icon](run-a-server-node.md#the-icon-on-windows) is at the clock | The value **CyxWiz Server Node** under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Task Manager lists it under **Startup apps** | At the next sign-in |
 | Linux with systemd | With the computer, before anybody signs in | `~/.config/systemd/user/cyxwiz-server-node.service` | After 15 seconds; after five crashes in ten minutes it is left alone |
 | macOS | When you sign in | `~/Library/LaunchAgents/ai.cyxwiz.server-node.plist` | After 15 seconds |
 

@@ -135,11 +135,7 @@ int RunWindow(const std::string& daemon_address, const NodeConfig& settings) {
             const auto log = core::StartInBackground(cyxwiz::core::ExecutableDirectory(), entry.get());
             spdlog::info("The node was started; its log is {}", log.string());
         };
-        node.starts = [] {
-            const auto entry = core::StartOfThisSystem();
-            const auto now = entry ? entry->Now() : core::StartEntry{};
-            return now.problem.empty() ? now.when : core::StartEntry::When::ByHand;
-        };
+        node.starts = core::StartsByItself;
     }
     return cyxwiz::servernode::gui::ServerApplication(std::move(node)).Run();
 }

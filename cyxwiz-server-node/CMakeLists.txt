@@ -138,6 +138,9 @@ set(DAEMON_SOURCES
     # P2P Authentication
     src/auth/p2p_jwt_validator.cpp
 )
+if(WIN32)
+    list(APPEND DAEMON_SOURCES src/core/node_icon.cpp src/core/node_questions.cpp src/core/one_window.cpp)
+endif()
 
 # ========== GUI Client Sources ==========
 set(GUI_CLIENT_SOURCES
@@ -190,6 +193,9 @@ if(CYXWIZ_BUILD_GUI)
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_widgets.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/external/imnodes/imnodes.cpp
     )
+    if(WIN32)
+        list(APPEND GUI_SOURCES src/core/one_window.cpp)
+    endif()
 endif()
 
 # ========== TUI Source Files (Conditional) ==========
@@ -238,6 +244,7 @@ if(CYXWIZ_BUILD_DAEMON)
 
     # Platform-specific libraries for daemon
     if(WIN32)
+        cyxwiz_windows_resources(cyxwiz-server-daemon DESCRIPTION "CyxWiz Server Node" ICON)  # also at the clock
         target_link_libraries(cyxwiz-server-daemon PRIVATE ws2_32 pdh iphlpapi)
         target_compile_definitions(cyxwiz-server-daemon PRIVATE
             NOMINMAX
@@ -716,6 +723,18 @@ if(CYXWIZ_BUILD_TESTS)
         add_dependencies(test_start_with_computer cyxwiz-node-starter)
     endif()
     add_test(NAME test_start_with_computer COMMAND test_start_with_computer)
+
+    # Its icon at the clock of the taskbar, on a desktop of the test's own
+    if(WIN32)
+        add_executable(test_node_icon tests/test_node_icon.cpp
+            src/core/end_requests.cpp src/core/node_icon.cpp src/core/node_status.cpp src/core/one_window.cpp)
+        cyxwiz_windows_resources(test_node_icon DESCRIPTION "CyxWiz Server Node icon test" ICON)
+        target_include_directories(test_node_icon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_definitions(test_node_icon PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(test_node_icon PRIVATE gRPC::grpc++ spdlog::spdlog Catch2::Catch2)
+        target_compile_features(test_node_icon PRIVATE cxx_std_20)
+        add_test(NAME test_node_icon COMMAND test_node_icon)
+    endif()
 
     # That the computer does not go to sleep under a job
     add_executable(test_stay_awake tests/test_stay_awake.cpp src/core/stay_awake.cpp)

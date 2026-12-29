@@ -271,6 +271,8 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     const auto& status = answers.status;
     const NodeStatus node = ipc::ReadNodeStatus(status.node());
     window.runs = true;
+    window.goes_on = "You can close this window. The node goes on in the background";
+    window.goes_on += answers.startable && status.has_icon() ? ": its icon is at the clock, among the hidden icons." : ".";
     window.signed_out = node.state == NodeState::SignedOut;
     window.tone = ToneOf(node.state);
     window.title = node.title;

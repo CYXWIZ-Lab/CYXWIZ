@@ -64,6 +64,10 @@ public:
     }
     // Before Start. Without one the devices cannot be checked from here.
     void SetDeviceCheck(DeviceCheck& check) { device_check_ = &check; }
+    // Whether the node shows its icon now
+    void SetHasIcon(bool has_icon) { has_icon_ = has_icon; }
+    // The owner's choice, for every way to it. Returns why not; empty: done.
+    std::string GoOffline(bool offline);
     // Before Start: whether the owner's account lists this machine
     void SetMachineAccount(MachineAccount& account) { machine_account_ = &account; }
 
@@ -205,6 +209,7 @@ private:
     const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 
     EndDaemon end_daemon_;
+    std::atomic<bool> has_icon_{false};
     std::mutex callback_mutex_;
 
     // One at a time: signing in, registering and leaving the central server.

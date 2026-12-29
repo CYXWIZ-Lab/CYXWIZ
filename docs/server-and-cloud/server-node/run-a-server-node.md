@@ -159,6 +159,27 @@ foot of the navigation from every page. That starts it for now, without a window
 you want. It asks first, and says what is lost when
 [somebody uses the machine](#leaving-a-reservation-early).
 
+### The icon on Windows
+
+On Windows the node has an icon at the clock of the taskbar, among the hidden icons:
+the small arrow beside the clock opens them, and you can drag the icon out of there
+to keep it in sight. It belongs to the node and not to the window: while the node
+runs it is there, and when it is gone no node runs. It is grey while nobody can use
+the machine.
+
+| What you do | What happens |
+| --- | --- |
+| Point at it | It says how the node is doing, in the words of the **Overview** page |
+| Click it | The window opens. A node has one window: an open one comes to the front |
+| Right-click, **Go offline** or **Go online** | See [Online or offline](#online-or-offline) |
+| Right-click, **Exit** | The node ends, its window closes and the icon goes. It asks first, and says what is lost when [somebody uses the machine](#leaving-a-reservation-early) |
+
+A node that runs where there is no taskbar, such as in an ssh session, has no icon
+and works the same. On macOS and Linux there is none: the window and
+`cyxwiz-node status` say how the node is doing, and `cyxwiz-node stop` ends it.
+
+### What an open window costs
+
 A window asks only for what its page shows, and nothing while it is minimised.
 It draws when something changed, so a window that stays open costs next to nothing.
 A node that answers slowly does not hold it up: it shows the last answer and says

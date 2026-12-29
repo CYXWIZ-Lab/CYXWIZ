@@ -1,5 +1,6 @@
 #include "gui/server_application.h"
 
+#include "core/one_window.h"
 #include "gui/look.h"
 #include "gui/server_main_window.h"
 #include "gui/texture.h"
@@ -8,6 +9,10 @@
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
@@ -162,6 +167,10 @@ void ServerApplication::Draw() {
 }
 
 int ServerApplication::Run() {
+#ifdef _WIN32
+    const core::NodeWindowPlace place(start_.address);
+    if (place.Taken()) return 0;
+#endif
     if (!Open()) {
         spdlog::error("The window could not be opened");
         return 1;
@@ -174,6 +183,9 @@ int ServerApplication::Run() {
     main_window_ = std::make_unique<ServerMainWindow>(*node_, settings_);
     Draw();
     glfwShowWindow(window_);
+#ifdef _WIN32
+    place.Has(glfwGetWin32Window(window_));
+#endif
 
     UiWatchdog watchdog;  // says in the log what holds the window up
     watchdog.Start();

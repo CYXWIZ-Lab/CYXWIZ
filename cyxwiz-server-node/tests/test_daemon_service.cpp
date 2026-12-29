@@ -257,6 +257,10 @@ TEST_CASE("The window reads how the node is doing", "[daemon_service]") {
     status = daemon.Status();
     CHECK(status.node().state() == wire::NODE_STATE_TRAINING);
     CHECK(status.node().text().find("reserved until") != std::string::npos);
+
+    CHECK_FALSE(status.has_icon());
+    daemon.service.SetHasIcon(true);
+    CHECK(daemon.Status().has_icon());
 }
 
 TEST_CASE("The node hears of a reservation before its first job", "[daemon_service]") {
