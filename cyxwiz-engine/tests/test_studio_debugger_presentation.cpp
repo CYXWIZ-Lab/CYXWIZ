@@ -777,8 +777,14 @@ int main() {
             TrainingRunRecord legacy;
             legacy.run_id = "untyped";
             legacy.epochs = {{1, 1.25f, 0.f, .99f, 0.f}};
+            legacy.trace.available = true;
+            legacy.trace.assigned = {1, 1, 1};
+            legacy.trace.groups = {"Whole classes", 3, 3, 1, 0, {0, 0, 0}, {}, {{3, 0, 0}}};
+            legacy.trace.windows = {3, 4, 1, 0, {{0, 4, 5, 0}, {1, 6, 7, 0}, {2, 8, 9, 0}}};
             Check(SaveTrainingRunRecord(legacy), "save untyped metrics");
             const auto old = LoadTrainingRunRecord(legacy.run_id);
+            Check(old && old->trace.available && !old->trace.groups.Valid() && !old->trace.windows.total &&
+                  !old->trace.pairs.Available(), "contradictory assignments drop only optional evidence");
             Check(old && old->Metric() == RunMetric::Unknown && !old->epochs.front().train_metric &&
                   !old->epochs.front().val_metric && old->epochs.front().val_loss == .99f,
                   "ambiguous untyped zero keeps loss without inventing a score");
@@ -813,6 +819,11 @@ int main() {
             run.trace.after_split = 1;
             run.trace.excluded_before = {11};
             run.trace.excluded_after = {7};
+            run.trace.assigned = {1, 1, 1};
+            run.trace.pairs.validation.kind = sample_trace::PairCheck::IdentifierClear;
+            run.trace.pairs.test.kind = sample_trace::PairCheck::ExactLimit;
+            run.trace.groups = {"Manifest groups", 3, 3, 2, 1, {1, 0, 0}, {.5, .25, .25}, {{1, 1, 0}, {0, 0, 1}}};
+            run.trace.windows = {3, 4, 1, 0, {{0, 4, 6, 0}, {1, 5, 7, 1}, {2, 8, 10, 2}}};
             Check(SaveTrainingRunRecord(run), "save numerical difference run");
             const auto summary = LoadTrainingRunRecord(id, CaptureRead::History);
             Check(summary && summary->epochs.size() == run.epochs.size() &&
@@ -832,6 +843,11 @@ int main() {
                   restored->trace.excluded_before == run.trace.excluded_before &&
                   restored->trace.excluded_after == run.trace.excluded_after,
                   "preserve split sources and exclusions across restart");
+            Check(restored && restored->trace.groups.Complete() && restored->trace.groups.shared == 1 &&
+                  restored->trace.windows.Complete() && sample_trace::WindowPairs(restored->trace.windows).size() == 1 &&
+                  sample_trace::PairVerified(restored->trace.pairs.validation) &&
+                  restored->trace.pairs.test.kind == sample_trace::PairCheck::ExactLimit,
+                  "role checks, anonymous groups and target overlaps survive restart");
             for (int epoch : {1, 2}) {
                 std::vector<CapturedLayer> layers;
                 for (size_t call : {0, 1, 2}) {

@@ -1,5 +1,8 @@
 #include "core/sample_trace_presentation.h"
 #include "core/sample_origin_presentation.h"
+#include "core/split_fit_audit.h"
+#include "split_group_audit_cases.h"
+#include "split_window_audit_cases.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +12,33 @@ static void Check(bool ok, const char* name) {
     if (!ok) { std::fprintf(stderr, "Failed: %s\n", name); std::exit(1); }
 }
 int main() {
+    CheckSplitGroupAudit(Check);
+    TestSplitWindowAudit();
+    {
+        cyxwiz::debug_prep::History h;
+        h.whole=h.mapped=true;
+        h.fill=4; h.strategy="mean"; h.normalize=8;
+        h.total=4; h.width=1; h.fitted=h.train=3; h.validation=1;
+        h.rows={{0,{2},{false}},{0,{4},{true}},{0,{6},{false}},{1,{1000},{false}}};
+        h.columns.resize(1);
+        auto& c=h.columns.front();
+        c.normalized=c.observed_fill=true;
+        c.mean=c.fill=4; c.contributors=2; c.deviation=std::sqrt(8./3.);
+        auto f=CheckFit(h,0);
+        Check(f.complete && f.fill==FitResult::Consistent && f.scale==FitResult::Consistent &&
+              f.pooled.mean==336 && f.observed.count==2 && f.prepared.count==3,"train-only recomputation");
+        h.rows[1].values[0]=c.fill=336;
+        f=CheckFit(h,0);
+        Check(f.fill==FitResult::Different && f.scale==FitResult::Different,"held-out outlier changes arithmetic");
+        h.whole=false;
+        Check(CheckFit(h,0).scale==FitResult::Unknown,"partial history cannot prove fit membership");
+        h.whole=true; h.fitted=h.train=2; h.total=3;
+        h.rows={{0,{16777216},{false}},{0,{16777219},{false}},{1,{123},{false}}};
+        c.mean=16777218; c.deviation=2.;
+        Check(CheckFit(h,0).scale==FitResult::Consistent,"normalize measures float loader values");
+        h.rows.back().part=-1;
+        Check(!CheckFit(h,0).complete && !CheckFit(h,1).complete,"reject inconsistent counts and absent fields");
+    }
     using namespace cyxwiz::backward_history;
     BatchReceipt receipt;
     receipt.origin={ReaderKind::Image,64};

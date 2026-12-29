@@ -3,6 +3,7 @@
 #include "sample_transform_history.h"
 #include "sample_trace_presentation.h"
 #include "sample_trace_partition.h"
+#include "split_window_audit.h"
 #include "batch_uploads.h"
 #include "label_vocabulary.h"
 #include "label_policy.h"
@@ -24,7 +25,9 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <charconv>
 #include <limits>
+#include <optional>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -36,6 +39,31 @@
 namespace cyxwiz {
 
 namespace {
+
+std::optional<int64_t> WindowIndex(const std::shared_ptr<arrow::ChunkedArray>& col, int64_t row) {
+    if (!col || col->type()->id() != arrow::Type::INT64) return {};
+    const auto s = col->GetScalar(row);
+    if (!s.ok() || !(*s)->is_valid) return {};
+    return static_cast<const arrow::Int64Scalar&>(**s).value;
+}
+
+void ReadWindowGeometry(const arrow::Table& table, sample_trace::WindowAudit& audit) {
+    const auto metadata = table.schema()->metadata();
+    if (!metadata) return;
+    auto dimension = [&](const char* key) -> int64_t {
+        const auto text = metadata->Get(key).ValueOr("");
+        int64_t value = 0;
+        const auto end = text.data() + text.size();
+        const auto parsed = std::from_chars(text.data(), end, value);
+        return parsed.ec == std::errc{} && parsed.ptr == end && value > 0 ? value : 0;
+    };
+    const auto width = dimension("cyxwiz.input_width");
+    const auto shift = dimension("cyxwiz.shift");
+    if (width && shift) {
+        audit.width = width;
+        audit.shift = shift;
+    }
+}
 
 constexpr size_t kBatchInspectionColumnPreviewLimit = 32;
 // The copy budget's name for this batcher's uploads (batch_uploads.h).
@@ -423,7 +451,8 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     if (transform.normalize || token_lengths_.Active()) DropResidentFeatures();
 }
 
-void ArrowDatasetBatcher::DescribePartition(sample_trace::Facts& facts) const {
+void ArrowDatasetBatcher::DescribePartition(sample_trace::Facts& facts, bool whole_classes,
+                                             const std::vector<double>& requested) const {
     const auto table = dataset_ ? dataset_->GetArrowTable() : nullptr;
     if (!table || table->num_rows() > 4000000) return;
     const auto field = table->schema()->GetFieldByName(kSplitPartitionColumn);
@@ -440,6 +469,51 @@ void ArrowDatasetBatcher::DescribePartition(sample_trace::Facts& facts) const {
     for (auto part : parts) if (part >= 0 && part < 3) ++facts.assigned[part];
     // The ordered vector covers the whole prepared source, before rebalancing.
     sample_trace::RecordPartition(facts, parts.data(), parts.size());
+    // The already prepared, shared table owns the absolute source positions.
+    // Only the training reader that actually used this partition can attest to it.
+    if (partition_column_ == kSplitPartitionColumn && partition_value_ == 0 &&
+        static_cast<int64_t>(parts.size()) == table->num_rows()) {
+        const auto first = table->GetColumnByName("__target_start_index");
+        const auto last = table->GetColumnByName("__target_end_index");
+        if (first || last) {
+            facts.windows = sample_trace::CaptureWindows(parts, [&](int64_t i, int64_t& lo, int64_t& hi) {
+                const auto a = WindowIndex(first, i), b = WindowIndex(last, i);
+                if (!a || !b) return false;
+                lo = *a;
+                hi = *b;
+                return true;
+            });
+            ReadWindowGeometry(*table, facts.windows);
+        }
+        if (whole_classes) {
+            // The splitter uses the unencoded class column. Train-only label
+            // policies cannot number all held-out classes. Use the same class
+            // reader, on a bounded prefix of this in-memory table only.
+            sample_trace::GroupCounter groups;
+            constexpr int64_t kClassRows = 65536;
+            const auto rows = table->Slice(0, std::min(kClassRows, table->num_rows()));
+            const auto labels = rows->GetColumnByName(label_column_);
+            bool bounded = labels && labels->num_chunks() <= 4096;
+            if (bounded && (labels->type()->id() == arrow::Type::STRING ||
+                            labels->type()->id() == arrow::Type::LARGE_STRING)) {
+                int64_t remaining = 4 * 1024 * 1024;
+                for (const auto& chunk : labels->chunks()) {
+                    const auto& data = chunk->data()->buffers[2];
+                    if (data && data->size() > remaining) { bounded = false; break; }
+                    if (data) remaining -= data->size();
+                }
+            }
+            if (bounded) {
+                auto ids = WholeClassIdsOfColumn(rows, label_column_);
+                if (ids.ok() && static_cast<int64_t>(ids->size()) == rows->num_rows()) {
+                    for (size_t i = 0; i < ids->size(); ++i) groups.Add((*ids)[i], parts[i]);
+                }
+            }
+            facts.policy = "Whole classes";
+            facts.groups = groups.Finish(facts.policy, facts.assigned[0] + facts.assigned[1] + facts.assigned[2],
+                                         requested);
+        }
+    }
     std::string error;
     if (!label_policy_ || label_policy_->mode != LabelMode::ClassIndex ||
         !label_policy_->num_classes || label_policy_->num_classes > 128 || parts.size() > 250000) return;
@@ -721,24 +795,18 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
             const auto end=table->GetColumnByName("__target_end_index");
             const auto segment=table->GetColumnByName("__segment_id");
             if (start && end && start->type()->id()==arrow::Type::INT64 && end->type()->id()==arrow::Type::INT64) {
-                auto integer=[](const auto& col,int64_t row)->std::optional<int64_t> {
-                    if (!col || col->type()->id()!=arrow::Type::INT64) return {};
-                    const auto s=col->GetScalar(row);
-                    if (!s.ok() || !(*s)->is_valid) return {};
-                    return static_cast<const arrow::Int64Scalar&>(**s).value;
-                };
-                const auto metadata=table->schema()->metadata();
+                sample_trace::WindowAudit geometry;
+                ReadWindowGeometry(*table, geometry);
                 trace->Add("Forecast window","Source indices","Prepared window",[&](size_t i) {
                     const auto row=batch_rows[i];
-                    const auto a=integer(start,row), b=integer(end,row), seg=integer(segment,row);
+                    const auto a=WindowIndex(start,row), b=WindowIndex(end,row), seg=WindowIndex(segment,row);
                     if (!a || !b) return std::string("Target span unavailable");
                     std::string detail;
-                    if (metadata && metadata->Contains("cyxwiz.input_width") && metadata->Contains("cyxwiz.shift")) {
-                        const auto width=std::stoll(metadata->Get("cyxwiz.input_width").ValueOrDie());
-                        const auto shift=std::stoll(metadata->Get("cyxwiz.shift").ValueOrDie());
-                        if (shift>0 && width>0 && *a>=shift && *a-shift+1>=width)
-                            detail="Input "+std::to_string(*a-shift+1-width)+" to "+std::to_string(*a-shift)+"   ";
-                    }
+                    const sample_trace::WindowSpan span{row, *a, *b, -2};
+                    const auto history = sample_trace::HistoryStart(geometry, span);
+                    if (history >= 0)
+                        detail = "Input " + std::to_string(history) + " to " +
+                                 std::to_string(sample_trace::HistoryEnd(geometry, span)) + "   ";
                     return detail+"Target "+std::to_string(*a)+" to "+std::to_string(*b)+
                            (seg?"   Segment "+std::to_string(*seg):"");
                 });

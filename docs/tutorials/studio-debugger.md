@@ -412,6 +412,7 @@ Open [Visuals](studio-debugger-sample-trace.md#explore-a-recording-visually) to 
 Use [Trace this result](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs) to follow one saved value through a branch or inspect the class score behind a prediction.
 [Inspect training and validation samples](studio-debugger-sample-detail.md) to follow pin gradients, transformations and loss contributions across heads.
 Use [Split audit](studio-debugger-sample-trace.md#check-split-evidence) to compare recordings and check which source supplied an item.
+[Investigate a split](studio-debugger-sample-trace.md#investigate-a-split) to look for shared targets, check group separation and follow a feature back to its preprocessing history.
 To see how two loss heads contribute to one gradient, follow the
 [branching classifier tutorial](studio-debugger-backward.md).
 

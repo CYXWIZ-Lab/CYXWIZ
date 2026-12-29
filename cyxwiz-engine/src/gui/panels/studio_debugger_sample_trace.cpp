@@ -5,6 +5,7 @@
 #include "../../core/backward_history.h"
 #include "../../core/sample_origin_presentation.h"
 #include "../../core/debug_preparation.h"
+#include "../../core/split_fit_audit.h"
 #include "../../core/validation_trace_presentation.h"
 #include "../../core/layer_tensor_reader.h"
 #include "../../core/project_manager.h"
@@ -27,7 +28,16 @@ struct PinCursor {
 
 using ValidationTrend=std::vector<std::vector<bh::ValidationHead>>;
 
+struct SplitSelection {
+    int page = 0, transform = 0;
+    size_t pair = 0, window = SIZE_MAX, row = SIZE_MAX, column = 0, checked = SIZE_MAX;
+    std::optional<std::vector<st::WindowPair>> pairs;
+    st::FitAudit fit;
+};
+
 struct StudioDebuggerPanel::SampleTraceView {
+    SplitSelection split;
+    bool preview_reference = false;
     std::unique_ptr<result_trace::State> result;
     std::shared_ptr<studio_visuals::State> visuals;
     ValidationTrend trend;
@@ -42,7 +52,8 @@ struct StudioDebuggerPanel::SampleTraceView {
     bool loading = false;
     std::optional<bh::Pass> batch;
     st::Facts active;
-    std::shared_ptr<st::Reference> reference;
+    struct Reference : st::Reference { std::vector<std::string> class_names; };
+    std::shared_ptr<Reference> reference;
     std::string scope;
     int section = 0;
     int audit_source = -1;
@@ -121,10 +132,20 @@ void Result(const TrainingRunRecord& r, const st::Prediction& pred, bool show_sc
     }
 }
 
+std::string AuditMethod(const st::Facts& f) {
+    if (!f.windows.spans.empty()) return "Forecast windows";
+    return f.policy.empty() ? "Unverified" : f.policy;
+}
 void Policy(const st::Facts& f) {
     if (!f.available) { Note("Split evidence was not saved with this run."); return; }
+    if (!f.windows.spans.empty()) {
+        Fact("Recorded split",AuditMethod(f));
+        Fact("Excluded windows",std::to_string(f.windows.purged));
+        Tip("These windows have no assigned role. The exact configured boundary rule was not saved.");
+        return;
+    }
     Fact("Requested", f.stratified ? "Stratified" : "Unstratified");
-    Fact("Applied policy", f.policy.empty() ? "Unverified" : f.policy);
+    Fact("Applied policy", AuditMethod(f));
     if (f.stratified && (f.policy=="Shuffled" || f.policy=="Ordered"))
         Note("Stratification skipped. Check the source label column before preparation.", DebuggerWarning());
 }
@@ -155,11 +176,11 @@ void SplitComparison(const st::Facts& active, const std::string& run, const st::
             ImGui::TableNextColumn(); ImGui::TextWrapped("%s",a.c_str());
             ImGui::TableNextColumn(); ImGui::TextWrapped("%s",b.c_str());
         };
-        const auto method=[](const auto& f){return f.policy.empty()?std::string("Unverified"):f.policy;};
+        const auto seed=[](const auto& f){return f.windows.spans.empty()?std::to_string(f.seed):std::string("Not used");};
         const auto key=[](const auto& s){return s.empty()?std::string("Missing"):s.substr(0,10);};
         row("", "Active "+ShortId(run), "Reference "+ShortId(ref.run));
-        row("Applied method",method(active),method(other));
-        row("Split seed",std::to_string(active.seed),std::to_string(other.seed));
+        row("Recorded split",AuditMethod(active),AuditMethod(other));
+        row("Split seed",seed(active),seed(other));
         row("Loader counts",Sizes(active.counts),Sizes(other.counts));
         row("Fixed roles saved",st::Coverage(active),st::Coverage(other));
         row("Dataset key",key(active.dataset),key(other.dataset));
@@ -200,17 +221,17 @@ void Exclusions(const st::Facts& f) {
     group("Before assignment",f.before_split,f.excluded_before,"Excluded by source checks before splitting.");
     group("After assignment",f.after_split,f.excluded_after,"Decoding failed after assignment. Other items kept their roles.");
 }
-void Audit(const TrainingRunRecord& r) {
-    const auto& f=r.trace;
+void Audit(const st::Facts& f, const std::vector<std::string>& class_names) {
     if (!f.available) {
         Note("No split capture. Enable Record backward history in Layer capture before a supported run.",DebuggerWarning());
         return;
     }
-    Note(f.policy.empty()?"Split method unverified":f.policy=="By class"?"Rows were split by class":
-         f.policy=="Grouped"?"Groups stayed together":f.policy=="Separate sources"?"Roles use separate sources":"Split audit",
+    if (!f.windows.spans.empty()) CardHeading("Forecast boundaries");
+    else Note(f.policy.empty()?"Split method unverified":f.policy=="By class"?"Rows were split by class":
+         f.policy=="Grouped"?"Grouped split policy":f.policy=="Separate sources"?"Roles use separate sources":"Split audit",
          f.policy.empty()?DebuggerWarning():DebuggerBright());
     Policy(f);
-    Fact("Split seed",std::to_string(f.seed));
+    if (f.windows.spans.empty()) Fact("Split seed",std::to_string(f.seed));
     if (f.counts.size()==3) {
         const auto total=static_cast<double>(f.counts[0])+f.counts[1]+f.counts[2];
         CardHeading("Loader items");
@@ -241,6 +262,7 @@ void Audit(const TrainingRunRecord& r) {
         Note("The key summarizes the split. Only individually captured rows have a lookup.");
         ImGui::TreePop();
     }
+    if (!f.windows.spans.empty()) return;
     if (f.classes.size()!=3 || f.assigned.size()!=3 || f.classes[0].empty() ||
         f.classes[0].size()!=f.classes[1].size() || f.classes[0].size()!=f.classes[2].size() || f.classes[0].size()>128) {
         Note("Class counts unavailable. Totals cannot establish class balance.");
@@ -252,7 +274,7 @@ void Audit(const TrainingRunRecord& r) {
     if (ImGui::BeginTable("##classCounts",wide?4:1,ImGuiTableFlags_SizingStretchSame)) {
         for (size_t c=0;c<f.classes[0].size();++c) {
             ImGui::TableNextColumn();
-            Note(Class(r,static_cast<int>(c)),DebuggerAccentText());
+            Note(layer_view::ClassName(static_cast<int>(c),class_names),DebuggerAccentText());
             for (size_t part=0;part<3;++part) {
                 if (wide) ImGui::TableNextColumn();
                 const auto count=f.classes[part][c];
@@ -753,6 +775,7 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
     }
     if (end<s.width) Note("Only the first 128 positions can be displayed.");
 }
+#include "studio_debugger_split_audit.inl"
 #include "studio_validation_trace.inl"
 } // namespace
 
@@ -769,6 +792,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             view->audit_source=cursor.trace->audit_source;
             view->visuals=cursor.trace->visuals;
             view->section=cursor.trace->section;
+            view->split=std::move(cursor.trace->split);
             view->pin.section=cursor.trace->pin.section;
             view->last_pass=cursor.trace->last_pass;
             view->head=cursor.trace->head;
@@ -977,7 +1001,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
     }
     auto compare=[&]() {
         CardHeading("Compare splits");
-        if (!r.trace.available) { Note("Split evidence unavailable for this recording."); return; }
+        if (!r.trace.available) Note("The active run has no saved assignments. You can still inspect another recording.");
         const auto scope=RunScope();
         if (history_scope_!=scope || !history_loaded_) {
             if (!RecordingBusy() && !history_refresh_in_progress_) RequestRunHistoryRefresh();
@@ -1007,6 +1031,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
                 if (ImGui::Selectable(label(row).c_str(),selected(row))) {
                     id=row.run_id;
                     view.reference.reset();
+                    view.preview_reference=false;
                 }
                 ImGui::SetItemTooltip("%s\n%s",row.title.c_str(),row.detail.c_str());
                 ImGui::PopID();
@@ -1017,42 +1042,108 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
         if (std::none_of(first,training_run_rows_.end(),selected)) { view.reference.reset(); return; }
         if (!view.reference || view.reference->run!=id || view.scope!=scope) {
             view.scope=scope;
-            view.reference=std::make_shared<st::Reference>();
+            view.preview_reference=false;
+            view.reference=std::make_shared<SampleTraceView::Reference>();
             view.reference->run=id;
-            auto data=std::make_shared<st::Facts>();
+            auto data=std::make_shared<SampleTraceView::Reference>();
             AsyncTaskManager::Instance().RunAsync("Studio Debugger: compare splits",
                 [data,id,scope,epoch=view.epoch](LambdaTask&) {
                     const auto other=LoadTrainingRunRecord(id);
                     if (!other || other->run_id!=id ||
                         (!scope.empty() && StudioRecording::Decode(other->studio_graph).project!=scope))
                         throw std::runtime_error("Recording unavailable");
-                    *data=other->trace;
-                    if (data->available && data->dataset.empty() && epoch<=bh::kEpochs) {
+                    data->facts=other->trace;
+                    data->class_names=other->class_names;
+                    if (data->facts.available && data->facts.dataset.empty() && epoch<=bh::kEpochs) {
                         try {
-                            if (auto pass=bh::Load(id,epoch)) data->dataset=pass->dataset;
+                            if (auto pass=bh::Load(id,epoch)) data->facts.dataset=pass->dataset;
                         } catch (const std::exception&) { /* Keep saved roles even without a readable batch. */ }
                     }
-                },nullptr,[data,weak=std::weak_ptr<st::Reference>(view.reference)](bool ok,const std::string&) {
+                },nullptr,[data,weak=std::weak_ptr<SampleTraceView::Reference>(view.reference)](bool ok,const std::string&) {
                     if (auto result=weak.lock()) {
                         result->loading=false;
                         result->failed=!ok;
-                        if (ok) result->facts=std::move(*data);
+                        if (ok) {
+                            result->facts=std::move(data->facts);
+                            result->class_names=std::move(data->class_names);
+                        }
                     }
                 });
         }
         if (view.loading && r.trace.dataset.empty()) { Note("Reading active dataset key..."); return; }
-        SplitComparison(view.active,r.run_id,*view.reference);
+        const auto& ref=*view.reference;
+        if (view.preview_reference && !ref.failed && !ref.loading && ref.facts.available) {
+            if (ui::LinkButton(("Back to comparison "+ShortId(r.run_id)).c_str())) view.preview_reference=false;
+            CardHeading(("Reference "+ShortId(id)).c_str());
+            Note("Preview only. The sample inspector still follows the active recording.");
+            ImGui::PushID("referenceSummary");
+            Audit(ref.facts,ref.class_names);
+            ImGui::PopID();
+            return;
+        }
+        SplitComparison(view.active,r.run_id,ref);
+        if (!ref.failed && !ref.loading && ref.facts.available &&
+            ui::LinkButton(("Review split "+ShortId(id)).c_str())) view.preview_reference=true;
     };
     const bool compact=tab==3 && !inspector && !inspector_beside_workspace_;
-    if (compact) {
+    if (tab==3 && !inspector) {
         const char* const groups[]={"Audit","Compare","Inspector","Graph"};
-        SubViewSelector("##auditSections",groups,4,&view.section);
+        if (!compact && view.section>1) view.section=0;
+        SubViewSelector("##auditSections",groups,compact?4:2,&view.section);
+        Fact("Active recording",ShortId(r.run_id));
     }
     auto content=[&]() {
         if (tab==3) {
             if (!inspector) {
-                if (!compact || view.section==0) Audit(r);
-                if (!compact || view.section==1) compare();
+                if (view.section==1) { compare(); return; }
+                auto& s=view.split;
+                const char* const topics[]={"Overview","Leakage","Time","Groups","Fit history"};
+                SubViewSelector("##auditTopic",topics,5,&s.page);
+                const auto* h=training_preparation_.get();
+                ImGui::PushID(r.run_id.c_str());
+                ImGui::PushID(s.page);
+                if (s.page==0) {
+                    const auto& f=r.trace;
+                    if (f.available) {
+                        CardHeading("Evidence");
+                        if (f.pairs.Available()) {
+                            Fact("Train / Validation",st::PairTitle(f.pairs.validation));
+                            Fact("Train / Test",st::PairTitle(f.pairs.test));
+                        } else Fact("Source checks","Unavailable");
+                        const bool compare_roles=std::count_if(f.assigned.begin(),f.assigned.end(),
+                            [](auto n){return n>0;})>1;
+                        if (split_view::HasWindowPair(f.windows)) {
+                            if (!s.pairs) s.pairs=st::WindowPairs(f.windows);
+                            if (s.pairs->empty()) Fact("Shared target pairs",f.windows.Complete()?"0":"0 in retained windows");
+                            else {
+                                Note(std::to_string(s.pairs->size())+" overlapping forecast pairs"+
+                                     (f.windows.Complete()?"":" in retained windows"),DebuggerWarning());
+                                if (ui::LinkButton("Inspect shared targets")) s.page=2;
+                                Tip("Highlight the exact shared source positions in Time.");
+                            }
+                        }
+                        if (compare_roles && f.groups.checked && f.groups.Valid()) Fact("Shared groups",std::to_string(f.groups.shared)+
+                            (f.groups.Complete()?"":" in checked subset"));
+                        Fact("Fit evidence",h && h->vocabulary.Available()?"Vocabulary counts":
+                             h && h->mapped && !h->rows.empty()?"Row history":"Unavailable");
+                        ImGui::Separator();
+                    }
+                    Audit(f,r.class_names);
+                    if (ui::LinkButton("Compare saved runs")) view.section=1;
+                } else if (s.page==1) split_view::SourceChecks(r.trace,view.batch?&*view.batch:nullptr);
+                else if (s.page==2) split_view::Timeline(s,r.trace.windows);
+                else if (s.page==3) split_view::GroupMatrix(r.trace);
+                else if (split_view::FitHistory(s,h,r.trace) && h) {
+                    SelectSection(StudioDebuggerSection::Runtime);
+                    section_view_[int(StudioDebuggerSection::Runtime)]=2;
+                    preparation_run_=view.run+"/ready";
+                    preparation_filter_=-1;
+                    preparation_row_=h->first+s.row;
+                    preparation_column_=int(s.column);
+                    preparation_step_=s.transform?4:h->fill>=0?2:0;
+                }
+                ImGui::PopID();
+                ImGui::PopID();
                 return;
             }
             CardHeading("Sample inspector");

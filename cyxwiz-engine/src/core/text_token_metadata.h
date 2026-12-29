@@ -6,9 +6,12 @@
 // training_batcher_setup.h). The keys travel with the table through the
 // steps after the tokenizer (the split's partition column keeps them).
 
+#include "split_vocabulary_audit.h"
+
 #include <arrow/type.h>
 #include <arrow/util/key_value_metadata.h>
 
+#include <charconv>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -47,6 +50,58 @@ inline std::optional<TextTokenVocabulary> ReadTextTokenVocabulary(const arrow::S
         return std::nullopt;
     }
     return vocabulary;
+}
+
+namespace sample_trace {
+inline constexpr const char* kVocabularyAuditKey = "cyxwiz.text_tokens.fit_v1";
+
+inline std::string EncodeVocabularyAudit(const VocabularyAudit& audit) {
+    return std::to_string(audit.kind) + "/" + std::to_string(audit.fitted) + "/" + std::to_string(audit.applied);
+}
+
+inline VocabularyAudit DecodeVocabularyAudit(const std::string& value) {
+    if (value.empty() || value.size() > 42) return {};
+    VocabularyAudit audit;
+    const char* at = value.data();
+    const char* end = at + value.size();
+    auto read = [&](auto& number) {
+        const auto parsed = std::from_chars(at, end, number);
+        at = parsed.ptr;
+        return parsed.ec == std::errc{};
+    };
+    if (!read(audit.kind) || at == end || *at++ != '/' || !read(audit.fitted) ||
+        at == end || *at++ != '/' || !read(audit.applied) || at != end ||
+        !audit.Available() || EncodeVocabularyAudit(audit) != value)
+        return {};
+    return audit;
+}
+
+inline VocabularyAudit ReadVocabularyAudit(const arrow::Schema& schema, int64_t rows = -1) {
+    const auto metadata = schema.metadata();
+    if (!metadata || !metadata->Contains(kVocabularyAuditKey) || !ReadTextTokenVocabulary(schema)) return {};
+    int64_t index = -1;
+    for (int64_t i = 0; i < metadata->size(); ++i) {
+        if (metadata->key(i) != kVocabularyAuditKey) continue;
+        if (index >= 0) return {}; // conflicting records
+        index = i;
+    }
+    if (index < 0) return {};
+    const auto audit = DecodeVocabularyAudit(metadata->value(index));
+    // A later filter or append can invalidate the one-input-per-output count.
+    if (rows >= 0 && audit.applied >= 0 && audit.applied != rows) return {};
+    return audit;
+}
+} // namespace sample_trace
+
+// Audit metadata is observational. Preserve the exact legacy schema string
+// used by materialization and replay, including vocabulary size and pad id.
+inline std::string SchemaForTrainingIdentity(const arrow::Schema& schema) {
+    if (sample_trace::ReadVocabularyAudit(schema).Available()) {
+        auto metadata = schema.metadata()->Copy();
+        if (metadata->Delete(sample_trace::kVocabularyAuditKey).ok())
+            return schema.WithMetadata(metadata)->ToString(true);
+    }
+    return schema.ToString(true);
 }
 
 }  // namespace cyxwiz

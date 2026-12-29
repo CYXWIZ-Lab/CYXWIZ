@@ -14,6 +14,10 @@
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/training_input_preparation.h"
 #include "../src/core/data_registry.h"
+#include "../src/core/debug_preparation.h"
+#include "../src/core/debug_run_paths.h"
+#include "../src/core/materialization_cache.h"
+#include "../src/core/text_token_metadata.h"
 #include "../src/core/node_executors/count_vectorizer_operator.h"
 #include "../src/core/node_executors/feature_matrix_utils.h"
 #include "../src/core/node_executors/linear_algebra_operators.h"
@@ -34,6 +38,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -260,11 +265,79 @@ void CheckOperators() {
         TextTokenizerOperator marked, every;
         const std::map<std::string, std::string> params = {{"text_col", "text"}, {"label_col", ""}};
         auto out = Run(marked, params, table);
-        (void)Run(every, params, Table(false));
+        const auto unmarked = Run(every, params, Table(false));
         Check(marked.GetLastVocabSize() + 1 == every.GetLastVocabSize(),
               "Tokenizer: the vocabulary leaves out 'zebra' (only in validation / test rows): " +
                   std::to_string(marked.GetLastVocabSize()) + " vs " + std::to_string(every.GetLastVocabSize()));
         CheckPartitionCarried(out, "Tokenizer");
+        using Audit = sample_trace::VocabularyAudit;
+        const auto fit = sample_trace::ReadVocabularyAudit(*out->schema(), out->num_rows());
+        const auto all = sample_trace::ReadVocabularyAudit(*unmarked->schema(), unmarked->num_rows());
+        Check(fit.kind == Audit::Train && fit.fitted == 4 && fit.applied == 6, "Tokenizer: marked fit and apply");
+        Check(all.kind == Audit::Unmarked && all.fitted == 6 && all.applied == 6, "Tokenizer: no role assumption");
+        Check(!sample_trace::ReadVocabularyAudit(*out->schema(), 3).Available(), "Tokenizer: stale row count");
+        for (const auto* bad : {"1/7/6", "1/4/6x", "2/1/6", "3/1/-1", "4/1/2", "7/1/2", "4/9223372036854775808/-1"})
+            Check(!sample_trace::DecodeVocabularyAudit(bad).Available(), "Tokenizer: invalid counts are unavailable");
+
+        auto metadata = out->schema()->metadata()->Copy();
+        metadata->Append(sample_trace::kVocabularyAuditKey, "1/2/6");
+        Check(!sample_trace::ReadVocabularyAudit(*out->schema()->WithMetadata(metadata)).Available(),
+              "Tokenizer: conflicting evidence is unavailable");
+        metadata = out->schema()->metadata()->Copy();
+        Check(metadata->Delete(sample_trace::kVocabularyAuditKey).ok(), "Tokenizer: remove audit for legacy fixture");
+        const auto legacy = out->schema()->WithMetadata(metadata);
+        Check(!sample_trace::ReadVocabularyAudit(*legacy).Available() &&
+                  SchemaForTrainingIdentity(*out->schema()) == legacy->ToString(true) &&
+                  ComputeSchemaFingerprint(out->schema()) == ComputeSchemaFingerprint(legacy),
+              "Tokenizer: original token metadata and schema identity are unchanged");
+
+        Check(marked.BeginStream(table->schema()).ok(), "Tokenizer: begin stream");
+        for (int offset : {0, 3}) {
+            auto rows = TrainRowsOf(table->Slice(offset, 3));
+            Check(rows.ok() && marked.FitBatch(*rows).ok(), "Tokenizer: stream fit");
+        }
+        Check(marked.EndFit().ok(), "Tokenizer: stream end fit");
+        auto batch = marked.ApplyBatch(table->Slice(0, 3));
+        Check(batch.ok() && marked.EndStream().ok(), "Tokenizer: stream apply");
+        const auto stream = sample_trace::ReadVocabularyAudit(*(*batch)->schema(), (*batch)->num_rows());
+        Check(stream.kind == Audit::Stream && stream.fitted == 4 && stream.applied == -1,
+              "Tokenizer: streamed fit counts span batches, first batch size is not a total");
+
+        const auto temp = fs::temp_directory_path() /
+                          ("cyxwiz_fit_audit_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Check(fs::create_directory(temp), "Tokenizer: create temporary directory");
+        auto saved = params;
+        saved["vocab_file"] = (temp / "vocab.json").string();
+        saved["vocab_build_if_missing"] = "true";
+        const auto built = Run(marked, saved, table);
+        const auto loaded = Run(marked, saved, table);
+        const auto external = sample_trace::ReadVocabularyAudit(*loaded->schema(), loaded->num_rows());
+        Check(sample_trace::ReadVocabularyAudit(*built->schema()).kind == Audit::Train &&
+                  external.kind == Audit::External && external.fitted == 0 && external.applied == 6,
+              "Tokenizer: a newly built vocabulary differs from an external load");
+        Check(marked.BeginStream(table->schema()).ok() && marked.FitBatch(table).ok() && marked.EndFit().ok(),
+              "Tokenizer: begin external stream");
+        const auto replay = marked.ApplyBatch(table);
+        Check(replay.ok() && marked.EndStream().ok(), "Tokenizer: apply external stream");
+        const auto reused = sample_trace::ReadVocabularyAudit(*(*replay)->schema());
+        Check(reused.kind == Audit::External && reused.fitted == 0 && reused.applied == -1,
+              "Tokenizer: external stream resets previous fit count");
+        {
+            ScopedDebugRunRootOverrideForTesting root(temp);
+            debug_prep::History history;
+            history.origin = "Training input";
+            Check(debug_prep::Save(history, "legacy", 1), "Tokenizer: save pre-audit history");
+            const auto old = debug_prep::Load("legacy", 1);
+            Check(old && !old->vocabulary.Available() && !old->column_measured, "Tokenizer: read pre-audit history");
+            history.vocabulary = fit;
+            history.column_measured = true;
+            Check(debug_prep::Save(history, "captured", 2, true), "Tokenizer: save run-owned history");
+            const auto restored = debug_prep::Load("captured", 2, true);
+            Check(restored && restored->column_measured && restored->vocabulary.kind == Audit::Train &&
+                      restored->vocabulary.fitted == 4 && restored->vocabulary.applied == 6,
+                  "Tokenizer: fit evidence survives restart");
+        }
+        fs::remove_all(temp);
     }
 }
 

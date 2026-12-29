@@ -4,6 +4,7 @@
 #include "audio_clip_policy.h"
 #include "audio_dataset_batcher.h"
 #include "audio_features.h"
+#include "audio_manifest.h"
 #include "audio_shortest_clip.h"
 #include "image_batchers.h"
 #include "image_dataset_batcher.h"
@@ -32,8 +33,11 @@ namespace {
 // Run once when recording history. Read the actual, unshuffled parts after
 // filtering. Never decode media, change a phase or reconstruct a random split.
 template<class Reader>
-auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split, bool grouped = false) {
-    return [source, split, grouped](sample_trace::Facts& f) {
+auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split,
+                std::shared_ptr<const AudioManifest> manifest = {}) {
+    return [source, split, manifest](sample_trace::Facts& f) {
+        const bool grouped = manifest && !manifest->group_column.empty();
+        sample_trace::GroupCounter groups;
         const size_t n = source->SourceSampleCount();
         if (!n || n > 4000000) return;
         std::vector<int8_t> parts(n, -1);
@@ -51,13 +55,20 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split, bool 
             for (size_t row : rows) {
                 if (row >= n || parts[row] != -1) return;
                 parts[row] = static_cast<int8_t>(role);
+                if (grouped && !split.whole_classes && manifest->rows.size() == n) {
+                    const int id = manifest->rows[row].group;
+                    if (id >= 0 && static_cast<size_t>(id) < manifest->group_names.size())
+                        groups.Add(id, static_cast<int>(role));
+                }
             }
             if constexpr (!std::is_same_v<Reader, SpeechBatcher>) {
-                if (classes.empty()) continue;
+                if (classes.empty() && !(split.whole_classes && n <= 250000)) continue;
                 const auto labels = source->ClassesOf(phase);
                 if (labels.size() != rows.size()) { classes.clear(); continue; }
                 for (int c : labels) {
-                    if (c < 0 || static_cast<size_t>(c) >= classes[role].size()) { classes.clear(); break; }
+                    if (split.whole_classes) groups.Add(c, static_cast<int>(role));
+                    if (classes.empty()) continue;
+                    if (c < 0 || static_cast<size_t>(c) >= classes[role].size()) { classes.clear(); continue; }
                     ++classes[role][c];
                 }
             }
@@ -77,7 +88,13 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split, bool 
             auto& ids = before ? f.excluded_before : f.excluded_after;
             if (ids.size() < 64) ids.push_back(static_cast<int64_t>(row));
         }
-        f.policy = grouped ? "Grouped" : split.stratified ? "By class" : split.shuffle ? "Shuffled" : "Ordered";
+        f.policy = split.whole_classes ? "Whole classes" : grouped ? "Grouped" : split.stratified ? "By class"
+                                                                 : split.shuffle ? "Shuffled" : "Ordered";
+        if (grouped || split.whole_classes) {
+            const auto ratios = split_partition_detail::Normalize(split.train, split.val, split.test);
+            f.groups = groups.Finish(split.whole_classes ? "Whole classes" : "Manifest groups",
+                                     counts[0] + counts[1] + counts[2], {ratios.train, ratios.val, ratios.test});
+        }
         f.seed = static_cast<int>(split.seed);
         f.assigned = std::move(counts);
         f.classes = std::move(classes);
@@ -213,7 +230,7 @@ TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry
                 return std::map<std::string, std::string>{{name, manifest->fingerprint}};
             };
             batchers.train = batcher;
-            batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), !AudioGroupColumn(speech_entry).empty());
+            batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), speech_entry.manifest);
             if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batcher;
             if (batcher->SamplesIn(BatcherPhase::Test) > 0) batchers.test = batcher;
             return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Roles(std::move(batchers)));
@@ -426,7 +443,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry, 
                 return files;
             };
             batchers.train = batcher;
-            batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), !AudioGroupColumn(audio_entry).empty());
+            batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), audio_entry.manifest);
             if (wired_dev) batchers.dev = wired_dev;
             else if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batcher;
             if (wired_test) batchers.test = wired_test;

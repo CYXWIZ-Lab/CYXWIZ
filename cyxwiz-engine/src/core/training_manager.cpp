@@ -9,6 +9,7 @@
 #include "studio_replay_scope.h"
 #include "studio_restart.h"
 #include "arrow_dataset.h"
+#include "text_token_metadata.h"
 #include "parquet_backed_dataset.h"
 #include "data_budget.h"
 #include <map>
@@ -775,7 +776,7 @@ std::string IdentifyReplayInputs(RunIdentity& identity, const TrainingRecipe& re
             hash.Add(recipe.replay_sequence);
             const auto schema = input.table ? input.table->GetSchema() : input.stream->GetSchema();
             if (!schema) return "Token reader schema is unavailable.";
-            hash.Add(schema->ToString(true));
+            hash.Add(SchemaForTrainingIdentity(*schema));
             entry["replay_windows"] = hash.Finish();
         }
         if (input.table) {

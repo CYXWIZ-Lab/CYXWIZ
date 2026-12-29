@@ -26,9 +26,78 @@
 
 namespace cyxwiz {
 namespace sample_trace {
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(PairCheck, kind)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(PairAudit, validation, test)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GroupAudit, basis, assigned, checked, distinct, shared, crossings, requested, examples)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(WindowSpan, row, first, last, part)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(WindowAudit, total, width, shift, purged, spans)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Facts, available, stratified, shuffled, seed,
     policy, membership, objective, counts, assigned, evaluation_rows, evaluation_parts, classes,
     dataset, source_nodes, evaluation_source, source_parts, indexed, before_split, after_split, excluded_before, excluded_after)
+
+// Isolate optional evidence. Damaged diagnostics must not invalidate the base
+// sample trace or cause the reader to report an empty, successful scan.
+static nlohmann::json EncodeFacts(const Facts& facts) {
+    nlohmann::json doc = facts;
+    if (facts.available) {
+        if (facts.pairs.Available()) doc["pairs"] = facts.pairs;
+        if (facts.groups.Valid()) doc["groups"] = facts.groups;
+        if (facts.windows.total && facts.windows.Valid()) doc["windows"] = facts.windows;
+    }
+    return doc;
+}
+template<class T>
+static void ReadAudit(const nlohmann::json& doc, const char* key, T& out) {
+    const auto it = doc.find(key);
+    if (it == doc.end() || !it->is_object()) return;
+    try {
+        auto audit = it->get<T>();
+        // Reject narrowing conversions such as role 0.7 becoming Train.
+        if (audit.Valid() && nlohmann::json(audit) == *it) out = std::move(audit);
+    } catch (const nlohmann::json::exception&) {
+        // Unsupported or incomplete extensions remain unavailable.
+    }
+}
+static Facts DecodeFacts(const nlohmann::json& doc) {
+    auto facts = doc.get<Facts>();
+    if (!facts.available) return facts;
+    ReadAudit(doc, "pairs", facts.pairs);
+    const auto groups = doc.find("groups");
+    if (groups != doc.end() && groups->contains("examples") &&
+        groups->at("examples").size() <= GroupAudit::kExamples)
+        ReadAudit(doc, "groups", facts.groups);
+    const auto matches = [&](int64_t total) {
+        if (facts.assigned.size() != 3) return false;
+        for (auto n : facts.assigned) {
+            if (n < 0 || n > total) return false;
+            total -= n;
+        }
+        return total == 0;
+    };
+    if (!facts.groups.basis.empty()) {
+        auto left = facts.assigned;
+        bool ok = matches(facts.groups.assigned);
+        if (ok) {
+            for (const auto& counts : facts.groups.examples)
+                for (size_t i = 0; i < 3; ++i)
+                    if ((left[i] -= counts[i]) < 0) ok = false;
+        }
+        if (!ok) facts.groups = {};
+    }
+    const auto windows = doc.find("windows");
+    if (windows != doc.end() && windows->contains("spans") && windows->at("spans").size() <= kWindowLimit)
+        ReadAudit(doc, "windows", facts.windows);
+    if (facts.windows.total) {
+        auto left = facts.assigned;
+        bool ok = matches(facts.windows.total - facts.windows.purged);
+        if (ok) {
+            for (const auto& span : facts.windows.spans)
+                if (span.part >= 0 && --left[span.part] < 0) ok = false;
+        }
+        if (!ok) facts.windows = {};
+    }
+    return facts;
+}
 } // namespace sample_trace
 
 namespace fs = std::filesystem;
@@ -402,7 +471,7 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
         }
         const nlohmann::json json = {{"schema", kTrainingSchema},
                                      {"graph_name", record.graph_name},
-                                     {"sample_trace", record.trace},
+                                     {"sample_trace", sample_trace::EncodeFacts(record.trace)},
                                      {"studio_graph", record.studio_graph},
                                      {"checkpoint_id", record.checkpoint_id},
                                      {"module_nodes", record.module_nodes},
@@ -454,7 +523,7 @@ std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id
         record.checkpoint_folder = json.value("checkpoint_folder", "");
         record.graph_name = json.value("graph_name", std::string{});
         if (json.contains("sample_trace")) {
-            try { record.trace = json.at("sample_trace").get<sample_trace::Facts>(); }
+            try { record.trace = sample_trace::DecodeFacts(json.at("sample_trace")); }
             catch (const nlohmann::json::exception&) { record.trace = {}; }
         }
         record.total_epochs = json.value("total_epochs", 0);

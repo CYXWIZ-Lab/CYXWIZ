@@ -377,6 +377,7 @@ struct OverlapScan {
     std::unordered_set<std::string> training;
     std::optional<std::string> match;
     bool missing_id = false;
+    bool limit_exceeded = false;
 
     void Accept(std::string key, bool building) {
         if (building) training.insert(std::move(key));
@@ -444,6 +445,7 @@ bool ScanDatasetKeys(const std::string& dataset, const std::string& id,
     };
     const auto too_many = [&](int64_t count) {
         if (count <= limit) return false;
+        scan.limit_exceeded = true;
         reason = id.empty() ? "row count exceeds bounded exact-row scan limit"
                             : "row count exceeds bounded identifier scan limit";
         return true;
@@ -495,16 +497,18 @@ bool ValidateSuppliedRoleLeakage(
     const char* role_name,
     LaunchBlock& launch_result,
     cyxwiz::PartitionLeakageStatus& status,
-    std::string& status_reason) {
+    std::string& status_reason,
+    sample_trace::PairCheck& check) {
+    using sample_trace::PairCheck;
+    using sample_trace::kMaxExactRowScanRows;
+    using sample_trace::kMaxIdentifierScanRows;
     status_reason.clear();
     if (!role.IsSupplied()) {
         status = cyxwiz::PartitionLeakageStatus::Passed;
+        check.kind = PairCheck::Derived;
         status_reason = "derived from Training Dataset by partition policy";
         return true;
     }
-
-    constexpr int64_t kMaxIdentifierScanRows = 1000000;
-    constexpr int64_t kMaxExactRowScanRows = 20000;
 
     auto train_schema = FindGraphDatasetSchema(train_role.dataset_name);
     auto role_schema = FindGraphDatasetSchema(role.dataset_name);
@@ -512,6 +516,7 @@ bool ValidateSuppliedRoleLeakage(
     auto role_label = ResolveRoleLabelField(role_schema, role.label_column);
     if (!train_schema || !role_schema || !train_label || !role_label) {
         status = cyxwiz::PartitionLeakageStatus::Unavailable;
+        check.kind = PairCheck::NoSchema;
         status_reason = "schema or label metadata was unavailable";
         return true;
     }
@@ -531,6 +536,7 @@ bool ValidateSuppliedRoleLeakage(
             spdlog::warn("Track70: skipped exact-row {} overlap check for '{}' ({} training, {} supplied rows)",
                          role_name, role.dataset_name, train_rows, role_rows);
             status = cyxwiz::PartitionLeakageStatus::Unavailable;
+            check.kind = PairCheck::ExactLimit;
             status_reason = "no shared stable identifier and exact-row scan limit exceeded";
             return true;
         }
@@ -544,6 +550,8 @@ bool ValidateSuppliedRoleLeakage(
     const auto limit = id_column.empty() ? kMaxExactRowScanRows : kMaxIdentifierScanRows;
     if (!ScanDatasetKeys(train_role.dataset_name, id_column, train_columns, limit, scan, true, status_reason) ||
         !ScanDatasetKeys(role.dataset_name, id_column, role_columns, limit, scan, false, status_reason)) {
+        check.kind = scan.limit_exceeded ? (id_column.empty() ? PairCheck::ExactLimit : PairCheck::IdentifierLimit)
+                                         : PairCheck::Unreadable;
         spdlog::warn("Track70: skipped {} overlap check for '{}' against '{}': {}",
                      role_name, role.dataset_name, train_role.dataset_name, status_reason);
         status = cyxwiz::PartitionLeakageStatus::Unavailable;
@@ -551,6 +559,7 @@ bool ValidateSuppliedRoleLeakage(
     }
 
     if (scan.match) {
+        check.kind = id_column.empty() ? PairCheck::ExactHit : PairCheck::IdentifierHit;
         const std::string overlap = id_column.empty()
             ? "contains an exact row also present in Training Dataset '" + train_role.dataset_name + "'"
             : "overlaps Training Dataset '" + train_role.dataset_name + "' on identifier column '" +
@@ -564,11 +573,13 @@ bool ValidateSuppliedRoleLeakage(
         return false;
     }
     if (scan.missing_id) {
+        check.kind = PairCheck::MissingId;
         status = cyxwiz::PartitionLeakageStatus::Unavailable;
         status_reason = "identifier column '" + id_column + "' contains null values";
         return true;
     }
     status = cyxwiz::PartitionLeakageStatus::Passed;
+    check.kind = id_column.empty() ? PairCheck::ExactClear : PairCheck::IdentifierClear;
     status_reason = id_column.empty() ? "bounded exact-row comparison found no overlap"
                                       : "no overlap found on identifier column '" + id_column + "'";
     return true;
@@ -715,6 +726,11 @@ bool ValidateSuppliedRolePreflight(
     cyxwiz::ResolvedDatasetRoles& roles,
     const cyxwiz::TrainingConfiguration& config,
     LaunchBlock& launch_result) {
+    // Prepared inputs can differ from the initial GUI preflight. Capture
+    // only this pass, without re-reading any source for the debugger.
+    using sample_trace::PairCheck;
+    auto& pairs = roles.pair_audit;
+    pairs = {};
     ResolveSuppliedRoleInputs(roles);
     auto& manifest = roles.manifest;
     if (config.sequence_batch.enabled) {
@@ -732,6 +748,8 @@ bool ValidateSuppliedRolePreflight(
             }
         }
         // Do not report tabular label/row checks as sequence compatibility proof.
+        if (roles.dev.IsSupplied()) pairs.validation.kind = PairCheck::Sequence;
+        if (roles.test.IsSupplied()) pairs.test.kind = PairCheck::Sequence;
         manifest.dev_compatibility = cyxwiz::PartitionCompatibility::Unknown;
         manifest.test_compatibility = cyxwiz::PartitionCompatibility::Unknown;
         manifest.dev_leakage = cyxwiz::PartitionLeakageStatus::NotChecked;
@@ -754,6 +772,8 @@ bool ValidateSuppliedRolePreflight(
         joined(roles.dev, manifest.dev_compatibility, manifest.dev_leakage, manifest.dev_status_reason);
     const bool test_joined =
         joined(roles.test, manifest.test_compatibility, manifest.test_leakage, manifest.test_status_reason);
+    if (dev_joined) pairs.validation.kind = PairCheck::Joined;
+    if (test_joined) pairs.test.kind = PairCheck::Joined;
     if (!dev_joined) {
         if (!ValidateSuppliedRoleSchema(
                 roles.train, roles.dev, "Dev", launch_result)) {
@@ -776,12 +796,12 @@ bool ValidateSuppliedRolePreflight(
     }
     if (!dev_joined && !ValidateSuppliedRoleLeakage(
             roles.train, roles.dev, "Dev", launch_result,
-            manifest.dev_leakage, manifest.dev_status_reason)) {
+            manifest.dev_leakage, manifest.dev_status_reason, pairs.validation)) {
         return false;
     }
     return test_joined || ValidateSuppliedRoleLeakage(
         roles.train, roles.test, "Test", launch_result,
-        manifest.test_leakage, manifest.test_status_reason);
+        manifest.test_leakage, manifest.test_status_reason, pairs.test);
 }
 
 bool ValidateSequenceLaunchColumns(

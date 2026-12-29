@@ -1357,6 +1357,7 @@ void TrainingExecutor::Train(
         trace_facts.stratified = config_.stratified;
         trace_facts.shuffled = config_.shuffle;
         trace_facts.objective = config_.GetLossName();
+        trace_facts.pairs = config_.dataset_roles.pair_audit;
         try {
             if (active_train_ibatcher) snapshot_run_record_.class_names = active_train_ibatcher->ClassNames();
             const auto& bindings = config_.dataset_roles;
@@ -1371,7 +1372,8 @@ void TrainingExecutor::Train(
             };
             if (shares(roles.dev.get()) && shares(roles.test.get())) {
                 if (const auto* arrow = dynamic_cast<const ArrowDatasetBatcher*>(first))
-                    arrow->DescribePartition(trace_facts);
+                    arrow->DescribePartition(trace_facts, config_.dataset_roles.policy.whole_classes,
+                                             {config_.train_ratio, config_.val_ratio, config_.test_ratio});
                 else if (const auto* disk = dynamic_cast<const ParquetArrowBatcher*>(first)) {
                     if (const auto* split = disk->RowSplit()) {
                         trace_facts.assigned.assign(split->counts.begin(), split->counts.end());

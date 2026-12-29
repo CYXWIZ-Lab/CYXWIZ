@@ -145,9 +145,10 @@ predictions will depend on the run.
    | Validation | 150 | 150 | 300 |
    | Test | 150 | 150 | 300 |
 
-3. Under **Compare splits**, select a reference by time and run ID.
+3. Choose **Compare** and select a reference by time and run ID.
    Hover over a choice for the graph name. Your active epoch and item stay
-   selected. In a narrow dock, choose **Compare**.
+   selected. Use **Review split** to preview that recording and **Back to
+   comparison** to return. The inspector stays on the active run.
 4. Read the verdict before comparing totals. **Rows cannot be aligned**
    means a dataset key is missing or different. Even matching ordered
    roles cannot identify the same sample across these runs.
@@ -165,7 +166,7 @@ predictions will depend on the run.
 6. Choose **Training batch**. Select a slot and check the recorded values
    under **Loss input gradient**. When the selected row occurs more than
    once, **Slots in this batch** lists up to 16 occurrences.
-7. In **Audit**, open **What was recorded?**. For supported single-source
+7. In **Audit**, choose **Overview** and open **What was recorded?**. For supported single-source
    image and audio runs, check the indexed total and exclusions. A quality
    check can exclude an image before assignment. Decoding can fail after
    assignment. For example, if the index accepts a truncated image and
@@ -176,6 +177,98 @@ predictions will depend on the run.
    loss when its backward call is available.
 8. Return to **Node replay** to inspect saved calls. Clear **Record
    backward history** in **Layer capture** when finished.
+
+## Investigate a split
+
+Open **Replay**, select **Sample Trace**, then choose **Split audit**.
+**Audit** starts with the active recording. If space is tight, use the
+drop-down to change the view. Check the run ID before reading the results.
+A missing check means the recording cannot answer that question.
+
+### Check for leakage
+
+In **Leakage**, look at **Train / Validation** and **Train / Test**
+separately. When a graph supplies separate tables, the launcher can check
+a common ID column, up to one million rows per source. Without one, it
+can check exact matches of features and label up to 20,000 rows combined.
+A detected match can block launch before an epoch exists. In that case,
+read the launch message. There is no new epoch to replay.
+
+A missing ID, an incomplete scan or a size limit leaves the result open.
+Validation and Test have no independent comparison. A successful ID check
+says nothing about similar content under different IDs. Repeated draws
+within the same training batch are a sampling question. Inspect their
+slots in **Inspector** before changing the split.
+
+### Find overlapping forecast targets
+
+1. Open `examples/cyxgraph/timeseries/airline_passengers_dense.cyxgraph`.
+   Enable **Record backward history** in **Layer capture** and train.
+2. Open the saved run and choose **Time**. Select a window near the
+   boundary. Window numbers and source positions start at zero. The input
+   history can be shared even when each target belongs to just one role.
+3. For a multi-step forecast, match the final Dense width to the number of
+   targets. If two roles predict the same source row, use **Next** and
+   **Previous** to step through the pairs. Choose a partner to highlight
+   the exact shared interval on both windows. **Inspect other window**
+   changes which side you are reading.
+4. Check the excluded count. A boundary rule can drop a window whose
+   targets straddle two roles. The comparison ignores excluded windows.
+   It uses inclusive source positions, without assuming calendar dates.
+
+To reproduce a boundary case, work in a copy of the airline graph. Set
+the input width to 14, label width to 3, shift to 1 and final Dense width
+to 3. Keep the 80/10/10 split. Train once with the **Window boundary
+policy** set to `targets_within_partition` and once with `window_rows`.
+With the 144 monthly values, the first policy excludes four windows.
+The second keeps all 128 and shows six overlapping pairs. For example,
+W101 and W102 share target positions 116 and 117.
+
+The recording keeps up to 128 spans, favoring changes of role. A shared
+target in that subset is evidence of overlap. Zero matches in a subset
+cannot establish that the whole series is separated.
+
+### Check whether a speaker crosses roles
+
+Open `examples/cyxgraph/noise_removal/noise_removal.cyxgraph` and inspect
+the **Voices** input. Its manifest groups clips by speaker. In a recorded
+run, open **Groups**. Read the number of checked assignments first, then
+compare the requested shares with the achieved shares. Keeping one person
+in one role can change the row proportions. For example, with four speakers
+and 100 clips each, assigning two speakers to Train and one to each
+held-out role gives 50/25/25 even if you requested 80/10/10.
+
+Each matrix row represents one anonymous group. Counts in two columns
+mean the group crossed roles. Shared groups appear first. The matrix
+shows up to 24 examples. The totals summarize all checked keys. Whole-class
+splits can also report group counts. Missing keys or partial coverage
+leave separation unverified.
+
+### Check how a transform was fitted
+
+1. Use the [numeric preparation example](studio-debugger.md#follow-a-missing-value-through-a-table)
+   and record training. In **Fit history**, select the affected column.
+2. Choose **Fill missing** and expand **Verify calculation**. The observed
+   Train mean leaves out missing inputs. The mean across all observed
+   roles shows how including held-out data could change the result.
+3. Choose **Normalize**. The prepared Train count can be higher because
+   the filled values reach the loader. Compare the measured coefficients
+   with the recomputed mean and population standard deviation. This check
+   requires a complete row mapping and supported per-feature statistics.
+   Agreement alone cannot prove which rows contributed.
+4. Expand **Row map**. Choose a cell or step through the rows. An outline
+   marks an input missing at the source. Use **Open row history** to see
+   the same feature and row in **Runtime**. Choose **Split audit** to return.
+   The map selects a preparation row independently of the prediction in
+   **Sample inspector**. A prepared row may have no recorded prediction.
+
+The numeric history retains up to 2,048 rows, 128 fields and 8,192 values
+in total. With a partial history, read the summaries as a sample. For
+supported wide tokenizer output, **Fit history** shows the vocabulary
+source and available record counts. If fitting used all input rows,
+check whether the graph held any of them out later. A loaded vocabulary
+does not reveal its original fit rows. No words or individual fit IDs are
+stored in this audit.
 
 If preparation cannot find the requested label, inspect the connected
 **Data Input** and **Data Split**. A split label overrides the input label.

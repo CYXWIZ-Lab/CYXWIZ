@@ -551,7 +551,8 @@ arrow::Status TextTokenizerOperator::SaveBuiltVocabulary(const Tokenizer& tokeni
 
 arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTable(
     const std::vector<std::string>& texts, Tokenizer& tokenizer, const std::vector<int>& labels,
-    const std::vector<std::string>& class_names, const WideProgress& report_progress) {
+    const std::vector<std::string>& class_names, const sample_trace::VocabularyAudit& audit,
+    const WideProgress& report_progress) {
     const auto report = [&](const std::string& stage, const std::string& message, double progress,
                             uint64_t processed, uint64_t total) {
         if (report_progress) report_progress(stage, message, progress, processed, total);
@@ -677,6 +678,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTab
     // The vocabulary the ids come from (TOFIX242 2.7e, TXT-19): the run and
     // the compile check the Embedding's rows against it.
     const auto metadata = TextTokenVocabularyMetadata(tokenizer.GetVocabulary().Size(), pad_value_);
+    if (audit.Available()) metadata->Append(sample_trace::kVocabularyAuditKey, sample_trace::EncodeVocabularyAudit(audit));
     return arrow::Table::Make(arrow::schema(fields, metadata), arrays, static_cast<int64_t>(n));
 }
 
@@ -711,6 +713,9 @@ arrow::Status TextTokenizerOperator::BeginStream(const std::shared_ptr<arrow::Sc
     stream_label_ids_.clear();
     stream_class_names_.clear();
     stream_vocab_ready_ = false;
+    // Every output batch must carry the same schema. The final number
+    // encoded is unknown when the first batch is written.
+    stream_audit_ = {sample_trace::VocabularyAudit::Stream, 0, -1};
     if (!vocab_file_.empty() && std::filesystem::exists(vocab_file_)) {
         if (!stream_tokenizer_->GetVocabulary().LoadFromFile(vocab_file_)) {
             return arrow::Status::Invalid("TextTokenizer: failed to load vocab_file '" + vocab_file_ + "'");
@@ -721,6 +726,7 @@ arrow::Status TextTokenizerOperator::BeginStream(const std::shared_ptr<arrow::Sc
             return arrow::Status::Invalid("TextTokenizer: ", e.what());
         }
         stream_vocab_ready_ = true;
+        stream_audit_ = {sample_trace::VocabularyAudit::External, 0, -1};
     } else if (!vocab_file_.empty() && !vocab_build_if_missing_) {
         return arrow::Status::Invalid(
             "TextTokenizer: vocab_file '" + vocab_file_ +
@@ -741,6 +747,12 @@ arrow::Status TextTokenizerOperator::FitBatch(const std::shared_ptr<arrow::Table
         }
         try {
             stream_tokenizer_->CountTokens(texts, stream_counts_);
+            if (stream_audit_.kind == sample_trace::VocabularyAudit::Stream) {
+                if (batch->num_rows() > (std::numeric_limits<int64_t>::max)() - stream_audit_.fitted)
+                    stream_audit_ = {};
+                else
+                    stream_audit_.fitted += batch->num_rows();
+            }
         } catch (const std::exception& e) {
             return arrow::Status::Invalid("TextTokenizer: ", e.what());
         }
@@ -818,7 +830,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::ApplyBatch(
     }
     std::vector<int> labels;
     ARROW_RETURN_NOT_OK(StreamLabels(batch, labels));
-    return BuildWideTable(texts, *stream_tokenizer_, labels, stream_class_names_, {});
+    return BuildWideTable(texts, *stream_tokenizer_, labels, stream_class_names_, stream_audit_, {});
 }
 
 arrow::Status TextTokenizerOperator::EndStream() {
@@ -972,6 +984,9 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
         tokenizer.SetTruncation(false);
     }
 
+    using Audit = sample_trace::VocabularyAudit;
+    Audit audit{fit_row.empty() ? Audit::Unmarked : Audit::Train, static_cast<int64_t>(vocab_texts.size()),
+                static_cast<int64_t>(texts.size())};
     try {
     if (!vocab_file_.empty() && std::filesystem::exists(vocab_file_)) {
         report_progress("Loading vocabulary",
@@ -984,6 +999,8 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
             return arrow::Status::Invalid(
                 "TextTokenizer: failed to load vocab_file '" + vocab_file_ + "'");
         }
+        audit.kind = Audit::External;
+        audit.fitted = 0;
     } else if (!vocab_file_.empty() && vocab_build_if_missing_) {
         report_progress("Training vocabulary",
                         "Training tokenizer vocabulary before saving",
@@ -1073,7 +1090,7 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
                 ") differs from text count (" + std::to_string(texts.size()) + ")");
         }
     }
-    ARROW_ASSIGN_OR_RAISE(auto out_table, BuildWideTable(texts, tokenizer, labels, class_names,
+    ARROW_ASSIGN_OR_RAISE(auto out_table, BuildWideTable(texts, tokenizer, labels, class_names, audit,
         [&](const std::string& stage, const std::string& message, double progress, uint64_t processed,
             uint64_t total) {
             report_progress(stage, message, progress, processed, total, estimated_token_matrix_bytes);

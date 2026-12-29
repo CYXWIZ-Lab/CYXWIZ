@@ -225,13 +225,21 @@ void CheckLaunchInputs() {
 
 void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
     using Status = cyxwiz::PartitionLeakageStatus;
+    using Pair = cyxwiz::sample_trace::PairCheck;
+    using cyxwiz::sample_trace::PairVerified;
+    Check(!cyxwiz::sample_trace::PairAudit{}.Available() && !Pair{99}.Valid(), "no evidence or unknown scan code");
     const std::string train = "preflight_keys_train", test = "preflight_keys_test";
-    const auto verify = [&](Status expected, const std::string& detail) {
+    const auto verify = [&](Status expected, const std::string& detail, Pair::Kind kind) {
         auto config = MakeRoleConfig(train, test);
         config.dataset_roles.train.label_column = "label";
         cyxwiz::LaunchBlock block;
         const bool allowed = cyxwiz::ValidateSuppliedRolePreflight(config.dataset_roles, config, block);
         const auto& manifest = config.dataset_roles.manifest;
+        const auto& audit = config.dataset_roles.pair_audit;
+        Check(audit.Available() && audit.test.kind == kind && PairVerified(audit.test) == (expected == Status::Passed),
+              "record the outcome of the actual test scan: " + detail);
+        Check(audit.validation.kind == Pair::Derived && !PairVerified(audit.validation),
+              "a derived validation split never claims a source comparison");
         Check(allowed == (expected != Status::Failed) && manifest.test_leakage == expected &&
                   manifest.test_status_reason.find(detail) != std::string::npos,
               detail + " / " + manifest.test_status_reason + " / " + block.error_message);
@@ -255,9 +263,15 @@ void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
     };
     add(train, rows(true));
     add(test, rows(false)->Slice(1, 1));
-    verify(Status::Passed, "no overlap");
+    verify(Status::Passed, "no overlap", Pair::ExactClear);
     add(test, rows(true)->Slice(1, 1));
-    verify(Status::Failed, "exact duplicate row");
+    verify(Status::Failed, "exact duplicate row", Pair::ExactHit);
+
+    // The combined row limit is evaluated before reading any matching key.
+    auto feature = FinishDoubleArray(std::vector<double>(20000, 2.0));
+    auto label = FinishStringArray(std::vector<std::string>(20000, "first"));
+    add(test, arrow::Table::Make(rows(true)->schema(), {feature, label}));
+    verify(Status::Unavailable, "scan limit", Pair::ExactLimit);
 
     add(train, MakeRoleTableWithSampleIds({100, 200, 300}));
     auto ids = MakeRoleTableWithSampleIds({400, 500, 600});
@@ -268,9 +282,9 @@ void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
     auto with_null = ids->SetColumn(0, ids->field(0), std::make_shared<arrow::ChunkedArray>(*values));
     Check(with_null.ok(), "replace sample IDs");
     add(test, *with_null);
-    verify(Status::Unavailable, "null values");
+    verify(Status::Unavailable, "null values", Pair::MissingId);
     add(train, MakeRoleTableWithSampleIds({100, 200, 600}));
-    verify(Status::Failed, "identifier column");
+    verify(Status::Failed, "identifier column", Pair::IdentifierHit);
 
     // Check the final row group as well as the no-overlap path.
     registry.UnregisterTabularDataset(test);
@@ -287,9 +301,23 @@ void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
         auto data = cyxwiz::ParquetBackedDataset::Open(path.string(), test);
         Check(data && data->GetNumRowGroups() == 3, "open three test row groups");
         registry.RegisterParquetBacked(test, data);
-        verify(Status::Failed, "identifier column");
+        verify(Status::Failed, "identifier column", Pair::IdentifierHit);
         add(train, MakeRoleTableWithSampleIds({100, 200, 300}));
-        verify(Status::Passed, "no overlap");
+        verify(Status::Passed, "no overlap", Pair::IdentifierClear);
+
+        auto config = MakeRoleConfig(train, test);
+        auto& roles = config.dataset_roles;
+        roles.train.label_column = "label";
+        roles.dev = roles.test;
+        roles.test = {};
+        cyxwiz::LaunchBlock block;
+        Check(cyxwiz::ValidateSuppliedRolePreflight(roles, config, block) &&
+                  roles.pair_audit.validation.kind == Pair::IdentifierClear && roles.pair_audit.test.kind == Pair::Derived,
+              "the validation scan has its own result");
+        roles.dev = {};
+        config.sequence_batch.enabled = true;
+        Check(cyxwiz::ValidateSuppliedRolePreflight(roles, config, block) && !roles.pair_audit.Available(),
+              "a later sequence preflight does not inherit a tabular scan");
         registry.UnregisterTabularDataset(test);
     }
     registry.UnregisterTabularDataset(train);
