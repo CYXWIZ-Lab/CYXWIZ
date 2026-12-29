@@ -58,6 +58,9 @@ Engine runs the server in its own process; it stops when the Engine quits.
 
 6. To stop, click **Stop** in **Active Deployments**, or quit the Engine.
 
+The server answers at full speed with the Engine's window covered or
+minimised, on macOS too. It does not keep the computer awake.
+
 ## Generate text
 
 `POST /v1/generate` takes `input` (the prompt, required) and, all optional:

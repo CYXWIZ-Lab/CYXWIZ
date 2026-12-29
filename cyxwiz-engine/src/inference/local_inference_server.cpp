@@ -3,6 +3,7 @@
 #include "metric_learning_inference_input.h"
 #include "numeric_inference_input.h"
 #include "text_inference_input.h"
+#include "../core/app_activity.h"
 #include "../core/bert_encoder_contract.h"
 #include "../core/language_model_generation.h"
 #include "../core/model_importer.h"
@@ -509,6 +510,9 @@ void LocalInferenceServer::ServerThread() {
             : server_->bind_to_port("0.0.0.0", port_);
         if (bound) {
             running_ = true;
+            // Its requests come from other programs, with this window covered
+            AppActivity serving;
+            serving.Begin(AppActivity::Kind::Serving, "The Engine is serving a model");
             if (!server_->listen_after_bind()) {
                 spdlog::error("Embedded inference listener failed on port {}", port_);
             }
