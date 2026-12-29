@@ -1,6 +1,7 @@
 // MetricAccumulator (TOFIX242 2.2a): a pass's loss and metrics summed on the
 // device and read once, against the same sums worked by hand.
 #include "../src/core/metric_accumulator.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/losses/regression.h>
@@ -13,6 +14,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -50,13 +52,19 @@ float MaskedLoss(cyxwiz::RegressionLoss& loss, const cyxwiz::Tensor& predictions
 }
 
 int g_host_reads = 0;
-void CountHostRead(const cyxwiz::ArrayFireHostSyncEvent&) { ++g_host_reads; }
+uint64_t g_last_read_bytes = 0;
+void CountHostRead(const cyxwiz::ArrayFireHostSyncEvent& event) {
+    ++g_host_reads;
+    g_last_read_bytes = event.bytes;
+}
 
 }  // namespace
 
 int main() {
-    const auto activation = cyxwiz::Device(cyxwiz::DeviceType::CPU, 0).ActivateExact(true);
-    Check(activation.success, "the ArrayFire CPU device activates");
+    std::optional<cyxwiz::test::RequestedTestDevice> request;
+    if (!cyxwiz::test::ReadRequestedTestDevice(request)) return 1;
+    const cyxwiz::test::RequestedTestDevice cpu{cyxwiz::DeviceType::CPU, 0, "cpu"};
+    if (!cyxwiz::test::ActivateTestDevice(request.value_or(cpu))) return 1;
 
     // A Mean loss weighted by its device denominator: (2 * 1 + 4 * 3) / (1 + 3)
     {
@@ -101,13 +109,29 @@ int main() {
     }
     // Decision counts, as [correct, total] or with the two refusal counts
     {
+        cyxwiz::MetricAccumulator classifier;
+        g_host_reads = 0;
+        {
+            const cyxwiz::ScopedArrayFireHostSyncObserver observer(&CountHostRead);
+            classifier.AddCounts(Counts({3, 4}));
+            classifier.AddCounts(Counts({2, 3}));
+            Check(g_host_reads == 0, "decision counts stay on the device until the report");
+            const auto result = classifier.Read("test", "test");
+            Check(result.correct == 5 && result.total == 7 && g_host_reads == 1 &&
+                      g_last_read_bytes == 2 * sizeof(int64_t),
+                  "a classification report reads only two exact counters");
+        }
         cyxwiz::MetricAccumulator sums;
         sums.AddCounts(Counts({3, 4}));
         sums.AddCounts(Counts({1, 4, 0, 0}));
         sums.AddHostCounts(2, 2);
         const auto totals = sums.Read("test", "test");
         Check(totals.correct == 6 && totals.total == 10 && Near(totals.Accuracy(), 0.6), "counts add up");
+        sums.AddCounts(Counts({1, 2}));
+        const auto mixed = sums.Read("test", "test");
+        Check(mixed.correct == 7 && mixed.total == 12, "two counters can follow four counters");
         cyxwiz::MetricAccumulator outside;
+        outside.AddCounts(Counts({2, 3}));
         outside.AddCounts(Counts({1, 2, 1, 0}));
         bool refused = false;
         try {
@@ -118,6 +142,7 @@ int main() {
         Check(refused, "a target outside the classes is refused at the read");
         cyxwiz::MetricAccumulator nonfinite;
         nonfinite.AddCounts(Counts({1, 2, 0, 3}));
+        nonfinite.AddCounts(Counts({2, 3}));
         refused = false;
         try {
             (void)nonfinite.Read("test", "test");
@@ -150,6 +175,32 @@ int main() {
         Check(totals.regression_values == 6 && Near(totals.Mae(), 42.0 / 6.0) &&
                   Near(totals.Rmse(), std::sqrt(604.0 / 6.0)),
               "a shorter last batch reuses both target scales");
+
+        cyxwiz::MetricAccumulator flattened;
+        flattened.AddRegression(Values({1, 2, 3, 4}, {4}), Values({0, 2, 5, 4}, {2, 2}), 2, 2, scaled);
+        const auto reshaped = flattened.Read("test", "test");
+        Check(Near(reshaped.Mae(), 30.0 / 4.0) && Near(reshaped.Rmse(), std::sqrt(500.0 / 4.0)),
+              "a flat prediction and matrix target keep their row order");
+
+        const auto pair = Values({1, 2}, {1, 2});
+        bool refused = false;
+        try {
+            // Without the guard the product wraps to the two values in pair.
+            sums.AddRegression(pair, pair, (std::numeric_limits<size_t>::max)() / 2 + 2, 2, none);
+        } catch (const std::overflow_error&) {
+            refused = true;
+        }
+        Check(refused, "an overflowing regression shape is refused before reshaping");
+        if constexpr (sizeof(size_t) > sizeof(unsigned)) {
+            refused = false;
+            try {
+                const auto rows = static_cast<size_t>((std::numeric_limits<unsigned>::max)()) + 1;
+                sums.AddRegression(pair, pair, rows, 2, scaled);
+            } catch (const std::overflow_error&) {
+                refused = true;
+            }
+            Check(refused, "a regression scale repeat count cannot narrow to unsigned");
+        }
     }
     // A padded target (TOFIX251 251.14): only each row's real steps count.
     // MAE and RMSE are the masked L1 and the root of the masked MSE over the
@@ -206,6 +257,35 @@ int main() {
             refused = true;
         }
         Check(refused, "lengths of another batch are refused");
+    }
+    // Pads can contain invalid features or a finite value whose square overflows.
+    // Real steps still contribute both their errors and their gradients.
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        const auto pred = Values({3, nan, 1e25f, -1, 2, 4}, {2, 3});
+        const auto target = Values({1, 0, 0, 0, 0, inf}, {2, 3});
+        const auto lengths = Lengths({1, 2}, 3);
+        cyxwiz::MetricAccumulator sums;
+        sums.AddMaskedRegression(pred, target, *lengths);
+        const auto totals = sums.Read("test", "test");
+        Check(totals.regression_values == 3 && Near(totals.Mae(), 5.0 / 3.0) && Near(totals.Rmse(), std::sqrt(3.0)),
+              "invalid padded values do not contaminate the regression metrics");
+        cyxwiz::MSELoss mean(cyxwiz::Reduction::Mean);
+        Check(Near(MaskedLoss(mean, pred, target, lengths), 3.0), "masked MSE sums only real squared errors");
+        const auto gradient = mean.Backward(pred, target);
+        const auto* g = gradient.ReadData<float>();
+        Check(Near(g[0], 4.0 / 3.0) && g[1] == 0 && g[2] == 0 && Near(g[3], -2.0 / 3.0) &&
+                  Near(g[4], 4.0 / 3.0) && g[5] == 0,
+              "masked MSE keeps the real gradients and zeros every padded gradient");
+        cyxwiz::MSELoss per_element(cyxwiz::Reduction::None);
+        per_element.SetSequenceLengths(lengths);
+        const auto losses = per_element.Forward(pred, target);
+        const auto* loss = losses.ReadData<float>();
+        Check(loss[0] == 4 && loss[1] == 0 && loss[2] == 0 && loss[3] == 1 && loss[4] == 4 && loss[5] == 0,
+              "unreduced MSE zeros even an overflowing padded square");
+        Check(!std::isfinite(MaskedLoss(mean, pred, target, Lengths({2, 2}, 3))),
+              "a NaN on a real step still reaches the loss");
     }
     // A pass resumed from saved totals continues them
     {

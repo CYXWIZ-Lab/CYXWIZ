@@ -204,9 +204,17 @@ size_t CountValidTargetTokens(const Tensor& targets, int64_t ignore_index) {
     } else if (targets.GetDataType() == DataType::Int32) {
         const int32_t* ids = targets.ReadData<int32_t>();
         for (size_t i = 0; i < count; ++i) valid += static_cast<int64_t>(ids[i]) != ignore_index ? 1 : 0;
-    } else {
+    } else if (targets.GetDataType() == DataType::Float32) {
         const float* ids = targets.ReadData<float>();
-        for (size_t i = 0; i < count; ++i) valid += static_cast<int64_t>(ids[i]) != ignore_index ? 1 : 0;
+        for (size_t i = 0; i < count; ++i) {
+            // INT64_MAX rounds up to 2^63 in Float32. The upper bound is exclusive.
+            const float id = ids[i];
+            if (!std::isfinite(id) || id < -0x1p63f || id >= 0x1p63f || std::trunc(id) != id)
+                throw std::invalid_argument("Token targets must be finite integer IDs in the Int64 range");
+            valid += static_cast<int64_t>(id) != ignore_index ? 1 : 0;
+        }
+    } else {
+        throw std::invalid_argument("Token targets require Int32, Int64 or integral Float32 IDs");
     }
     return valid;
 }

@@ -28,6 +28,7 @@
 #include "algorithms/arrayfire_host_materialization.h"
 #include "training_profile_fence.h"
 #include <cyxwiz/debug_hooks.h>
+#include <cyxwiz/linear_execution.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/utilities.h>
@@ -2129,6 +2130,13 @@ void TrainingExecutor::Train(
                 : config_.learning_rate;
             cyxwiz::plugin::PluginTrainingHookManager::Instance().NotifyEpochStart(ctx);
         }
+
+        // Keep BLAS for sustained training. For short OpenCL jobs the first
+        // BLAS dispatch alone can take longer than the entire Dense run.
+        const ScopedLinearExecution linear_execution(
+            bound_platform == DeviceType::OPENCL && !round_run_ && !active_sequence_batcher &&
+            active_train_ibatcher && ScopedLinearExecution::ShortRun(active_train_ibatcher->GetNumBatches(),
+                                                                     training_epochs_));
 
         // One epoch loop for every kind of batch (TOFIX242 2.2c)
         size_t pass_samples = 0;

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -89,6 +90,10 @@ struct StepMask {
 };
 
 StepMask MakeStepMask(const SequenceLengths& lengths, const af::array& like) {
+    if (like.dims(2) > (std::numeric_limits<unsigned>::max)() ||
+        like.dims(3) > (std::numeric_limits<unsigned>::max)()) {
+        throw std::overflow_error("Masked regression feature dimension exceeds the ArrayFire tile limit");
+    }
     const af::array valid = lengths.Valid().GetSemanticArray();
     StepMask out;
     out.mask = af::tile(valid, 1, 1, static_cast<unsigned>(like.dims(2)), static_cast<unsigned>(like.dims(3)));
@@ -108,7 +113,9 @@ Tensor MaskedForward(const Loss* owner, const char* kind, const af::array& per_e
                      const std::vector<size_t>& shape, const SequenceLengths& lengths,
                      Reduction reduction, Tensor& denominator, bool& has_denominator) {
     const StepMask step = MakeStepMask(lengths, per_element);
-    af::array masked = per_element * step.mask;
+    // A padded loss may have overflowed even for finite inputs. Multiplying
+    // it by zero would turn an ignored element into a NaN in the reduction.
+    af::array masked = af::select(step.mask > 0.5f, per_element, 0.0);
     masked.eval();
     if (reduction == Reduction::None) {
         return loss_detail::AfToTensor(masked, shape);
@@ -132,7 +139,7 @@ Tensor MaskedForward(const Loss* owner, const char* kind, const af::array& per_e
 Tensor MaskedBackward(const af::array& per_element_gradient, const std::vector<size_t>& shape,
                       const SequenceLengths& lengths, Reduction reduction) {
     const StepMask step = MakeStepMask(lengths, per_element_gradient);
-    af::array gradient = per_element_gradient * step.mask;
+    af::array gradient = af::select(step.mask > 0.5f, per_element_gradient, 0.0);
     if (reduction == Reduction::Mean) {
         gradient = gradient / af::tile(step.divisor, per_element_gradient.dims());
     }

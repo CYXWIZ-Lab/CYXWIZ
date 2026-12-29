@@ -267,6 +267,39 @@ std::vector<float> Scaled(std::vector<float> values, float by) {
     return values;
 }
 
+// Adding a common offset to logits must leave both the loss and its
+// derivative unchanged. At 1e8, a Float32 cannot represent 1e8 + log(2).
+void CheckCrossEntropyOffsets() {
+    const auto ids = Ids({3}, {0, -100, 1});
+    for (float offset : {1e8f, -1e8f}) {
+        const auto logits = FloatTensor({3, 2}, std::vector<float>(6, offset));
+        for (const Reduction reduction : {Reduction::Mean, Reduction::Sum}) {
+            CrossEntropyLoss loss(reduction);
+            const float count = reduction == Reduction::Mean ? 1.0f : 2.0f;
+            const float value = HostOf(loss.Forward(logits, ids)).at(0);
+            Expect(std::abs(value - count * std::log(2.0f)) < 1e-5f, "cross entropy retains the log denominator");
+            const auto gradient = HostOf(loss.Backward(logits, ids));
+            const auto expected = Scaled({-0.25f, 0.25f, 0, 0, 0.25f, -0.25f}, count);
+            Expect(gradient.size() == expected.size(), "class-index gradient shape");
+            for (size_t i = 0; i < expected.size(); ++i)
+                Expect(std::abs(gradient[i] - expected[i]) < 1e-6f, "shifted class-index gradient or ignore mask");
+        }
+    }
+    CrossEntropyLoss loss(Reduction::Mean);
+    const auto logits = FloatTensor({1, 2}, {1.f, 2.f});
+    const auto invalid = Ids({1}, {16777217});
+    for (bool backward : {false, true}) {
+        bool exact = false;
+        try {
+            if (backward) loss.Backward(logits, invalid);
+            else loss.Forward(logits, invalid);
+        } catch (const std::exception& error) {
+            exact = std::string(error.what()).find("16777217") != std::string::npos;
+        }
+        Expect(exact, "a bad class index keeps its integer precision even without a preceding forward");
+    }
+}
+
 // What holds between the margin loss and cross entropy, and at the ends of the cosine.
 void CheckMarginRules() {
     std::cout << "Margin 0, a growing margin, and the ends of the cosine\n";
@@ -546,6 +579,7 @@ int main() {
         std::cout << "Angular margin\n";
         for (const json& c : fixture.at("margin")) CheckMargin(c);
         CheckMarginRules();
+        CheckCrossEntropyOffsets();
         CheckChain(fixture.at("chain"));
         CheckRules();
         CheckMade();

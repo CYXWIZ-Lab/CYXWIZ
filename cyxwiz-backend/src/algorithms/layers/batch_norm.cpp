@@ -42,7 +42,8 @@ af::array ChannelRow(const Tensor& vector) {
 
 BatchNorm2DLayer::BatchNorm2DLayer(int num_features, float eps, float momentum)
     : num_features_(num_features), eps_(eps), momentum_(momentum) {
-    if (num_features_ <= 0 || eps_ <= 0.0f || momentum_ < 0.0f || momentum_ > 1.0f) {
+    if (num_features_ <= 0 || !std::isfinite(eps_) || eps_ <= 0.0f || !std::isfinite(momentum_) ||
+        momentum_ < 0.0f || momentum_ > 1.0f) {
         throw std::invalid_argument("BatchNorm2D requires positive features/eps and momentum in [0, 1]");
     }
 
@@ -62,7 +63,9 @@ BatchNorm2DLayer::BatchNorm2DLayer(int num_features, float eps, float momentum)
 }
 
 Tensor BatchNorm2DLayer::Forward(const Tensor& input) {
-    cached_input_ = input;
+    // A failed forward must not leave the previous batch available to backward.
+    normalized_ = Tensor();
+    std_inv_ = Tensor();
 
     ValidateSpatial4DInput(input, "BatchNorm2D");
     if (gamma_.GetDataType() != DataType::Float32 || beta_.GetDataType() != DataType::Float32 ||
@@ -84,12 +87,14 @@ Tensor BatchNorm2DLayer::Forward(const Tensor& input) {
         const af::array x4 = input.GetSemanticArray();
         const af::array x = ChannelColumns(x4);
         const af::dim4 down(x.dims(0));
-        af::array mean = ChannelRow(running_mean_);
-        af::array var = ChannelRow(running_var_);
+        af::array mean, var;
         if (training_) {
             mean = af::mean(x, 0);
             const af::array centered = x - af::tile(mean, down);
             var = af::mean(centered * centered, 0);
+        } else {
+            mean = ChannelRow(running_mean_);
+            var = ChannelRow(running_var_);
         }
         const af::array inverse = 1.0f / af::sqrt(var + eps_);
         const af::array normalized = (x - af::tile(mean, down)) * af::tile(inverse, down);
@@ -97,6 +102,7 @@ Tensor BatchNorm2DLayer::Forward(const Tensor& input) {
         const af::array y4 = FromChannelColumns(y, x4.dims());
         const af::array normalized4 = FromChannelColumns(normalized, x4.dims());
         EvalArrays(y4, normalized4);
+        Tensor output = Tensor::FromSemanticArray(y4, input.Shape());
         // Publish state only once every device result exists.
         if (training_) {
             const af::array next_mean = af::flat((1.0f - momentum_) * ChannelRow(running_mean_) + momentum_ * mean);
@@ -114,25 +120,26 @@ Tensor BatchNorm2DLayer::Forward(const Tensor& input) {
         std_inv_ = Tensor::FromSemanticArray(af::flat(inverse), channel_shape);
         normalized_ = Tensor::FromSemanticArray(normalized4, input.Shape());
         forward_training_ = training_;
-        return Tensor::FromSemanticArray(y4, input.Shape());
+        return output;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("BatchNorm2DLayer::Forward", e));
     }
 }
 
 Tensor BatchNorm2DLayer::Backward(const Tensor& grad_output) {
-    ValidateSpatial4DInput(cached_input_, "BatchNorm2D");
+    if (normalized_.Shape().size() != 4)
+        throw std::logic_error("BatchNorm2DLayer::Backward requires a successful Forward call");
     if (grad_output.GetDataType() != DataType::Float32 ||
         normalized_.GetDataType() != DataType::Float32 ||
         std_inv_.GetDataType() != DataType::Float32 ||
         gamma_.GetDataType() != DataType::Float32) {
         throw std::runtime_error("BatchNorm2D backward requires Float32 tensors");
     }
-    if (grad_output.Shape() != cached_input_.Shape() || normalized_.Shape() != cached_input_.Shape()) {
+    if (grad_output.Shape() != normalized_.Shape()) {
         throw std::runtime_error("BatchNorm2D backward gradient/cache shape mismatch");
     }
 
-    const size_t channels = cached_input_.Shape()[2];
+    const size_t channels = normalized_.Shape()[2];
     const std::vector<size_t> channel_shape{channels};
     if (channels != static_cast<size_t>(num_features_) ||
         gamma_.Shape() != channel_shape || std_inv_.Shape() != channel_shape) {
@@ -176,17 +183,24 @@ std::map<std::string, Tensor> BatchNorm2DLayer::GetParameters() {
 }
 
 void BatchNorm2DLayer::SetParameters(const std::map<std::string, Tensor>& params) {
-    if (params.count("gamma")) {
-        gamma_ = params.at("gamma");
+    const std::pair<const char*, Tensor*> targets[] = {
+        {"gamma", &gamma_}, {"beta", &beta_}, {"running_mean", &running_mean_}, {"running_var", &running_var_}};
+    const std::vector<size_t> channels{static_cast<size_t>(num_features_)};
+    bool changed = false;
+    for (const auto& entry : targets) {
+        const auto it = params.find(entry.first);
+        if (it == params.end()) continue;
+        if (it->second.GetDataType() != DataType::Float32 || it->second.Shape() != channels)
+            throw std::invalid_argument(std::string("BatchNorm2D: ") + entry.first + " must be Float32 [" +
+                                        std::to_string(num_features_) + "]");
+        changed = true;
     }
-    if (params.count("beta")) {
-        beta_ = params.at("beta");
-    }
-    if (params.count("running_mean")) {
-        running_mean_ = params.at("running_mean");
-    }
-    if (params.count("running_var")) {
-        running_var_ = params.at("running_var");
+    if (!changed) return;
+    normalized_ = Tensor();
+    std_inv_ = Tensor();
+    for (const auto& [key, target] : targets) {
+        const auto it = params.find(key);
+        if (it != params.end()) *target = it->second;
     }
 }
 

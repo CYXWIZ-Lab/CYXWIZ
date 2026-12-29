@@ -2875,23 +2875,12 @@ bool MainWindow::OpenGraphInNodeEditor(const std::string& path, std::function<vo
         return false;
     }
 
-    // A graph with unsaved changes asks first; Save or Don't save opens this
-    // one from here again, Keep working leaves it.
-    if (!node_editor_->ConfirmReplaceUnsaved(std::filesystem::path(path).filename().string(),
-                                             [this, path, then]() { OpenGraphInNodeEditor(path, then); }))
-        return true;
-
-    // LoadGraph reports the reason itself. A busy editor can decline the
-    // switch before opening the file, which is not a file error.
-    if (!node_editor_->LoadGraph(path)) return false;
-
-    node_editor_->Show();
-    // The graph just opened is what the user looks at next, even when another
-    // tab of the Studio's dock (the Script Editor) was in front.
-    ::gui::BringToFront(gui::NodeEditor::kWindowId);
-    spdlog::info("Opened graph in Node Editor: {}", std::filesystem::path(path).filename().string());
-    if (then) then();
-    return true;
+    return node_editor_->RequestGraphOpen(path, [this, path, then = std::move(then)]() {
+        node_editor_->Show();
+        ::gui::BringToFront(gui::NodeEditor::kWindowId);
+        spdlog::info("Opened graph in Node Editor: {}", std::filesystem::path(path).filename().string());
+        if (then) then();
+    });
 }
 
 void MainWindow::SetNetworkComponents(network::GRPCClient* client, network::JobManager* job_manager) {

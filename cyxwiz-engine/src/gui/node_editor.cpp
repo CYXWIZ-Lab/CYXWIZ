@@ -40,6 +40,7 @@
 #include "separate_windows.h"
 #include "../core/pipeline_executor.h"  // Unified Canvas Phase 2
 #include "../core/pipeline_execution_task.h"
+#include "../core/pipeline_data_steps.h"
 #include "../core/word_embeddings_presentation.h"
 #include "../core/preparation_recipe.h"
 #include "../core/sql_step_contract.h"
@@ -416,17 +417,10 @@ void NodeEditor::Render() {
     if (!pending_example_path_.empty()) {
         const std::string path = std::move(pending_example_path_);
         pending_example_path_.clear();
-        const auto open_example = [this, path]() {
-            if (!LoadGraph(path)) return;
-            // A copy to work on: Save asks for a name instead of
-            // overwriting the example next to the Engine, and its data paths
-            // keep working wherever it is saved.
+        RequestGraphOpen(path, [this, path]() {
             DetachFromExample();
             spdlog::info("Opened the example graph {}", path);
-        };
-        // Picked on the empty canvas, so nothing unsaved is replaced; the
-        // rule every opening follows all the same.
-        if (ConfirmReplaceUnsaved(std::filesystem::path(path).filename().string(), open_example)) open_example();
+        });
     }
 
     // Handle full context reset (after ClearGraph)
@@ -5080,32 +5074,17 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
     pipeline_run_start_ = cyxwiz::TrainingInputRunStartOf(nodes_, links_);
     // A run of part of the graph replaces files only the rest may name.
     KeepNamedStateFiles();
-    // A training graph's data steps run; its Data Split, Data Loader, model,
-    // loss and optimizer belong to training (the executor refused the whole
-    // graph: "Node 'Split' has unsupported node type 'Unknown'").
-    {
-        std::set<int> training_only;
-        nlohmann::json kept_nodes = nlohmann::json::array();
-        for (auto& node : pipeline_json.at("nodes")) {
-            const MLNode* editor_node = FindNodeById(node.at("id").get<int>());
-            if (editor_node && cyxwiz::IsTrainingOnlyNode(editor_node->type)) {
-                training_only.insert(editor_node->id);
-                continue;
-            }
-            kept_nodes.push_back(std::move(node));
+    const auto training_only = cyxwiz::LeaveTrainingNodesOut(nodes_, pipeline_json);
+    if (!training_only.empty()) {
+        // Reconnecting a failed transform to a loader moves it out of this
+        // run. Retire its failure even when all data steps are cache hits.
+        std::set<int> obsolete_errors;
+        for (int id : training_only) {
+            const auto old = node_run_facts_.find(id);
+            if (old != node_run_facts_.end() && !old->second.error.empty()) obsolete_errors.insert(id);
         }
-        pipeline_json["nodes"] = std::move(kept_nodes);
-        if (!training_only.empty()) {
-            nlohmann::json kept_links = nlohmann::json::array();
-            for (auto& link : pipeline_json.at("links")) {
-                if (training_only.count(link.at("start_node").get<int>()) ||
-                    training_only.count(link.at("end_node").get<int>()))
-                    continue;
-                kept_links.push_back(std::move(link));
-            }
-            pipeline_json["links"] = std::move(kept_links);
-            spdlog::info("Pipeline: the data steps run; {} training node(s) are left to training", training_only.size());
-        }
+        if (!obsolete_errors.empty()) ReleaseRunData(obsolete_errors);
+        spdlog::info("Pipeline: the data steps run; {} training node(s) are left to training", training_only.size());
     }
     std::vector<int> submitted;
     submitted.reserve(pipeline_json.at("nodes").size());
@@ -5145,7 +5124,7 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
     if (pipeline_execution_active_) {
         for (const auto& node : nodes_) {
             // A partial run (Run step) leaves the steps it does not run idle.
-            if (only && !only->count(node.id)) continue;
+            if (training_only.contains(node.id) || (only && !only->count(node.id))) continue;
             SetNodeExecutionState(node.id, NodeExecutionState::Pending);
         }
     }

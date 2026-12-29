@@ -1,5 +1,7 @@
 #include "graph_document.h"
 
+#include <unordered_map>
+
 #include "data_input_parameters.h"
 #include "extension_node_document.h"
 #include "fitted_state_link.h"
@@ -477,10 +479,14 @@ bool BuildGraphDocument(const nlohmann::json& document, const nlohmann::json& co
 
         if (options.restore_extra_pins) options.restore_extra_pins(out.nodes, next_pin_id);
 
-        const auto find_loaded_node = [&out](int node_id) -> const MLNode* {
-            const auto it = std::find_if(out.nodes.begin(), out.nodes.end(),
-                                         [node_id](const MLNode& node) { return node.id == node_id; });
-            return it == out.nodes.end() ? nullptr : &*it;
+        // Index after pin restoration, which can change the vector. Keep
+        // the first match for each saved ID, like the former linear scan.
+        std::unordered_map<int, const MLNode*> by_id;
+        by_id.reserve(out.nodes.size());
+        for (const auto& node : out.nodes) by_id.emplace(node.id, &node);
+        const auto find_loaded_node = [&by_id](int node_id) -> const MLNode* {
+            const auto it = by_id.find(node_id);
+            return it == by_id.end() ? nullptr : it->second;
         };
 
         out.links.reserve(content["links"].size());
