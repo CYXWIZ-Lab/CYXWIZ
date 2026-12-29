@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-29
 related:
   - ../user-guide/training/train-and-watch.md
   - ../user-guide/training/checkpoints-and-early-stopping.md
@@ -92,6 +92,18 @@ The first card says what the run is doing, in plain words.
     regression run shows the loss and the mean absolute error. A run with
     the **Preference Loss (DPO)** adds the test pairs' margin and reward
     accuracy ("..., margin 1.2500, reward accuracy 75.00%").
+
+### If the training device needs verification
+
+If **Preparation failed** says the selected device needs verification,
+open **Preferences > Devices**. Find the device you want to train on and
+choose **Verify** or **Verify again**. Wait for **Verified**. If you also
+want CPU recovery under the compatibility policy, verify the CPU separately.
+
+When the device was the only blocker, the dashboard clears the failure
+once the selected device is ready. Press **Train** to try again. Verification
+never starts a run on its own. If the message also lists a graph or data
+problem, correct it and use **Compile** to check again.
 
 ## Run details
 

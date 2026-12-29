@@ -248,6 +248,26 @@ int main(int argc, char** argv) {
     const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_root(
         work_dir / "debug_runs");
     {
+        cyxwiz::TrainingPlotPanel panel;
+        panel.SetPreparationState(true);
+        panel.SetPreparationFailed("Route check", true);
+        Check(panel.GetStatusSnapshot().preparation_failed && panel.ClearVerifiedDeviceFailure(),
+              "an authorized route releases a device-only preparation refusal");
+        const auto idle = panel.GetStatusSnapshot();
+        Check(!idle.preparation_failed && !idle.is_preparing && !idle.is_training &&
+              idle.terminal_status.empty() && idle.status_message.empty() &&
+              idle.terminal_reason.empty() && !panel.ClearVerifiedDeviceFailure(),
+              "verification clears the dashboard and viewport without starting a run");
+        panel.SetPreparationFailed("Route check", true);
+        panel.SetPreparationFailed("Missing column");
+        Check(!panel.ClearVerifiedDeviceFailure() && panel.GetStatusSnapshot().status_message=="Missing column",
+              "late verification cannot erase a newer data error");
+        panel.SetPreparationFailed("Route check", true);
+        panel.SetPreparationState(true, "Loading");
+        Check(!panel.ClearVerifiedDeviceFailure() && panel.GetStatusSnapshot().is_preparing,
+              "a new preparation owns its status");
+    }
+    {
         namespace bh=cyxwiz::backward_history;
         bh::Pass pass;
         pass.run="sample-origin";

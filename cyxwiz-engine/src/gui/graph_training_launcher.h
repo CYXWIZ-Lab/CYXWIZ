@@ -107,12 +107,14 @@ cyxwiz::MaterializationCachePruneResult ClearGraphMaterializationCache(
 //  - a Data Input max_rows limit that training does not apply.
 // `route` is the device decision previewed by the caller (Compile uses
 // PreviewRequestedRouteTrainingReadiness, the run preflight's own route
-// resolution); null skips the device check.
+// resolution); null skips the device check. A sole device refusal can be
+// retired after verification. Other findings can share its error code.
 std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
     const std::vector<MLNode>& nodes,
     const cyxwiz::TrainingConfiguration& config,
     cyxwiz::DataRegistry& registry,
-    const cyxwiz::RequestedRouteTrainingReadiness* route = nullptr);
+    const cyxwiz::RequestedRouteTrainingReadiness* route = nullptr,
+    bool* device_only_blocker = nullptr);
 
 GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     const std::vector<MLNode>& nodes,

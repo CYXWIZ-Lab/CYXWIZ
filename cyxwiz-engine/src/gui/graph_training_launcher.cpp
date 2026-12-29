@@ -414,7 +414,8 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
     const std::vector<MLNode>& nodes,
     const cyxwiz::TrainingConfiguration& config,
     cyxwiz::DataRegistry& registry,
-    const cyxwiz::RequestedRouteTrainingReadiness* route) {
+    const cyxwiz::RequestedRouteTrainingReadiness* route,
+    bool* device_only_blocker) {
     std::vector<cyxwiz::ValidationIssue> issues;
     const auto node_name = [&nodes](int node_id) {
         for (const auto& node : nodes) {
@@ -464,6 +465,7 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
     }
 
     // 2. Device route qualification (only graphs that train a model).
+    const auto device_issue = issues.size();
     if (!config.layers.empty() && route != nullptr) {
         const cyxwiz::RequestedRouteTrainingReadiness& preview = *route;
         if (preview.route_available && preview.route_unresolved) {
@@ -481,13 +483,13 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
             if (can_fall_back) {
                 issues.push_back({cyxwiz::IssueLevel::Warning, -1, "",
                     "Training device " + device + " is not qualified for training (" +
-                        preview.message + "); the run would fall back to ArrayFire CPU. "
-                        "Run Preferences > Devices > Verify Selected to train on it.",
+                        preview.message + "). The run would fall back to ArrayFire CPU. "
+                        "Open Preferences > Devices and choose Verify for this device.",
                     cyxwiz::errors::Training::InvalidTrainingSetup});
             } else {
                 issues.push_back({cyxwiz::IssueLevel::Error, -1, "",
                     "Training device " + device + " is not qualified for training on this machine (" +
-                        preview.message + "). Run Preferences > Devices > Verify Selected before training.",
+                        preview.message + "). Open Preferences > Devices and choose Verify for this device.",
                     cyxwiz::errors::Training::InvalidTrainingSetup});
             }
         } else if (preview.route_available && preview.authorized &&
@@ -496,12 +498,15 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
             const std::string device = preview.route_name.empty()
                 ? std::string("the selected device") : "'" + preview.route_name + "'";
             issues.push_back({cyxwiz::IssueLevel::Info, -1, "",
-                "CPU recovery is not verified on this machine: if " + device +
+                "CPU recovery is not verified on this machine. If " + device +
                     " fails its launch check, the run stops instead of falling back to ArrayFire CPU. "
-                    "Preferences > Devices > Verify Selected now verifies the CPU route with the device.",
+                    "To enable recovery, open Preferences > Devices and choose Verify for the CPU.",
                 cyxwiz::errors::Training::InvalidTrainingSetup});
         }
     }
+
+    const bool refused_device = issues.size() > device_issue &&
+        issues[device_issue].level == cyxwiz::IssueLevel::Error;
 
     // 3. Data Input row limits that training does not apply.
     for (const auto& node : nodes) {
@@ -520,6 +525,12 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
                     std::to_string(table->num_rows()) + " rows and training uses all of them.",
                 cyxwiz::errors::Training::InvalidTrainingSetup});
         }
+    }
+    if (device_only_blocker) {
+        *device_only_blocker = refused_device &&
+            std::count_if(issues.begin(), issues.end(), [](const auto& i) {
+                return i.level == cyxwiz::IssueLevel::Error;
+            }) == 1;
     }
     return issues;
 }

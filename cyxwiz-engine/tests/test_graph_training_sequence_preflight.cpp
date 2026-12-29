@@ -437,6 +437,12 @@ void CheckLaunchReadinessAtCompile(cyxwiz::DataRegistry& registry) {
     Check(count(issues,cyxwiz::IssueLevel::Error,"sentence id column 'document_id'")==1 &&
           issues.front().node_id==20 && issues.front().message.rfind("Training data:",0)==0,
           "Compile names the training input missing the sentence id column");
+    bool device_only = true;
+    auto missing_evidence = qualified;
+    missing_evidence.authorized = false;
+    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&missing_evidence,&device_only);
+    Check(!device_only && count(issues,cyxwiz::IssueLevel::Error,"")==2,
+          "a device check cannot retire a simultaneous column error");
     registry.UnregisterTabularDataset(train);
     Check(registry.RegisterArrowTable(windows->Slice(0,2),train)!=nullptr,"re-register Train");
 
@@ -445,12 +451,14 @@ void CheckLaunchReadinessAtCompile(cyxwiz::DataRegistry& registry) {
     unqualified.route_available=true;unqualified.authorized=false;unqualified.route_name="GTX 1050 Ti";
     unqualified.message="No isolated route qualification snapshot is installed";
     config.strict_execution=true;
-    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unqualified);
-    Check(count(issues,cyxwiz::IssueLevel::Error,"Verify Selected")==1 &&
+    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unqualified,&device_only);
+    Check(device_only,"only the selected device blocks a strict run");
+    Check(count(issues,cyxwiz::IssueLevel::Error,"choose Verify for this device")==1 &&
           count(issues,cyxwiz::IssueLevel::Error,"No isolated route qualification")==1,
           "an unqualified device with fallback forbidden is a Compile error with the action");
     config.strict_execution=false;unqualified.cpu_recovery_qualified=true;
-    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unqualified);
+    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unqualified,&device_only);
+    Check(!device_only,"a permitted recovery warning cannot be mistaken for a refusal");
     Check(count(issues,cyxwiz::IssueLevel::Warning,"fall back to ArrayFire CPU")==1 &&
           count(issues,cyxwiz::IssueLevel::Error,"")==0,"a qualified CPU fallback is a warning");
     // The saved device is gone: choosing it again is the fix, not Verify.
@@ -462,7 +470,7 @@ void CheckLaunchReadinessAtCompile(cyxwiz::DataRegistry& registry) {
     issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unresolved);
     Check(issues.size()==1 && count(issues,cyxwiz::IssueLevel::Warning,"choose the device again")==1 &&
           count(issues,cyxwiz::IssueLevel::Warning,"falls back to ArrayFire CPU")==1 &&
-          issues.front().message.find("Verify Selected")==std::string::npos,
+          issues.front().message.find("choose Verify")==std::string::npos,
           "a saved device that is gone is a warning that says to choose it again");
     config.strict_execution=true;
     issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unresolved);
@@ -475,6 +483,7 @@ void CheckLaunchReadinessAtCompile(cyxwiz::DataRegistry& registry) {
     no_recovery.cpu_recovery_qualified=false;
     issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&no_recovery);
     Check(count(issues,cyxwiz::IssueLevel::Info,"CPU recovery is not verified")==1 &&
+          count(issues,cyxwiz::IssueLevel::Info,"choose Verify for the CPU")==1 &&
           count(issues,cyxwiz::IssueLevel::Error,"")==0 && count(issues,cyxwiz::IssueLevel::Warning,"")==0,
           "an unverified CPU recovery route is reported as information, not an error");
     no_recovery.cpu_recovery_qualified=true;
