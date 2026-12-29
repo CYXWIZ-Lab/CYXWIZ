@@ -190,8 +190,9 @@ void ValidateClassIndexRange(const Tensor& targets, size_t classes, const char* 
         if (!af::anyTrue<bool>(outside)) return;
     }
     const af::array bad = af::where(outside);
-    const Tensor first = Tensor::FromSemanticArray(ids(bad).as(f32), {static_cast<size_t>(bad.elements())});
-    const long long value = static_cast<long long>(first.ReadData<float>()[0]);
+    const af::array first_index = bad(0);
+    const Tensor first = Tensor::FromSemanticArray(af::lookup(ids, first_index), {1});
+    const int64_t value = first.ReadData<int64_t>()[0];
     throw std::runtime_error(std::string(name) + ": target class " + std::to_string(value) + " is outside the " +
                              std::to_string(classes) + " classes 0.." + std::to_string(classes - 1) +
                              (ignore_index ? " (ignore_index " + std::to_string(*ignore_index) + ")" : std::string()));
@@ -376,7 +377,10 @@ ArrayFireCrossEntropyTargets BuildArrayFireCrossEntropyTargets(
 // reads the logits twice. Used when targets are class ids, no class weights,
 // no label smoothing, reduction Mean or Sum.
 struct ClassIndexCrossEntropy {
-    af::array log_sum_exp;   // per position, shaped like the logits minus the class axis
+    // Keep the maximum separate. Adding a small log denominator to a large
+    // offset would erase it in Float32 before subtracting the target logit.
+    af::array row_max;
+    af::array log_sum_exp;   // log sum of the exponentials after centering
     af::array linear_target; // flat index of each position's target logit
     af::array valid;         // f32 1/0 per position (ignore_index -> 0)
     af::array denominator;   // valid position count (Mean)
@@ -389,13 +393,15 @@ ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, co
     ClassIndexCrossEntropy prepared;
     prepared.class_axis = static_cast<int>(rank) - 1;
     prepared.classes = logits.dims(prepared.class_axis);
+    if (prepared.classes <= 0 || logits.elements() > std::numeric_limits<int32_t>::max())
+        throw std::runtime_error("CrossEntropy: class-index lookup requires a positive class count and Int32 offsets");
     const dim_t positions = logits.elements() / prepared.classes;
     af::dim4 tile_dims(1, 1, 1, 1);
     tile_dims[prepared.class_axis] = static_cast<dim_t>(prepared.classes);
 
-    const af::array row_max = af::max(logits, prepared.class_axis);
-    prepared.log_sum_exp =
-        row_max + af::log(af::sum(af::exp(logits - af::tile(row_max, tile_dims)), prepared.class_axis));
+    prepared.row_max = af::max(logits, prepared.class_axis);
+    const af::array shifted = logits - af::tile(prepared.row_max, tile_dims);
+    prepared.log_sum_exp = af::log(af::sum(af::exp(shifted), prepared.class_axis));
 
     const af::array ids = af::flat(targets).as(s32);
     const af::array valid_mask = ids != ignore_index;
@@ -417,13 +423,12 @@ bool SameDeviceBuffer(const af::array& a, const af::array& b) {
 // Each position's loss, 0 where it is ignored: a column, in the targets' order.
 af::array ClassIndexCrossEntropyPerPosition(const af::array& logits, const ClassIndexCrossEntropy& prepared) {
     const af::array target_logit = af::lookup(af::flat(logits), prepared.linear_target);
-    return (af::flat(prepared.log_sum_exp) - target_logit) * prepared.valid;
+    return (af::flat(prepared.log_sum_exp) - (target_logit - af::flat(prepared.row_max))) * prepared.valid;
 }
 
 af::array ClassIndexCrossEntropyLoss(const af::array& logits, const ClassIndexCrossEntropy& prepared,
                                      bool mean, const Loss* traced = nullptr) {
-    const af::array target_logit = af::lookup(af::flat(logits), prepared.linear_target);
-    const af::array per_position = (af::flat(prepared.log_sum_exp) - target_logit) * prepared.valid;
+    const af::array per_position = ClassIndexCrossEntropyPerPosition(logits, prepared);
     const af::array total = af::sum(per_position);
     af::array result = mean ? total / prepared.denominator : total;
     if (traced) loss_trace->OnCrossEntropy(traced, per_position, prepared.valid, prepared.valid,
@@ -443,8 +448,18 @@ af::array ClassIndexCrossEntropyGradient(const af::array& logits, const ClassInd
         : af::constant(1.0f, 1, f32);
     const af::array position_scale = af::moddims(prepared.valid, position_dims) *
                                      af::tile(scale, position_dims);
-    af::array gradient = af::exp(logits - af::tile(prepared.log_sum_exp, tile_dims)) *
-                         af::tile(position_scale, tile_dims);
+    const af::array shifted = logits - af::tile(prepared.row_max, tile_dims);
+    const af::array probability = af::exp(shifted - af::tile(prepared.log_sum_exp, tile_dims));
+    // A bounded mask lets ArrayFire fuse the target subtraction into the
+    // gradient. Avoid compiling a gather and an indexed write on first use.
+    // Keep sparse indexing for token batches and large classification heads.
+    if (prepared.class_axis == 1 && logits.elements() <= 4096 &&
+        af::getActiveBackend() == AF_BACKEND_OPENCL) {
+        const af::array offsets = af::moddims(af::range(af::dim4(logits.elements()), 0, s32), logits.dims());
+        const af::array target = offsets == af::tile(prepared.linear_target, tile_dims);
+        return (probability - target.as(f32)) * af::tile(position_scale, tile_dims);
+    }
+    af::array gradient = probability * af::tile(position_scale, tile_dims);
     af::array flat_gradient = af::flat(gradient);
     flat_gradient(prepared.linear_target) =
         flat_gradient(prepared.linear_target) - af::flat(position_scale);
@@ -593,6 +608,7 @@ Tensor CrossEntropyLoss::Backward(const Tensor& predictions, const Tensor& targe
             const auto cache = std::move(class_index_cache_);
             const bool reuse = cache && SameDeviceBuffer(cache->logits, logits) &&
                                SameDeviceBuffer(cache->target_ids, target_ids);
+            if (!reuse) ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_);
             const auto prepared = reuse ? cache->prepared
                                         : PrepareClassIndexCrossEntropy(logits, target_ids,
                                                                         predictions.Shape().size(), ignore_index_);
@@ -967,8 +983,7 @@ SequenceTargetLogProb SequenceTargetLogProbSums(const Tensor& logits, const Tens
     const ClassIndexCrossEntropy prepared =
         PrepareClassIndexCrossEntropy(logit_array, target_ids, 3, ignore_index);
     // Flat position p is b + batch * t (column-major over [batch, seq]).
-    const af::array target_logit = af::lookup(af::flat(logit_array), prepared.linear_target);
-    const af::array per_position = (target_logit - af::flat(prepared.log_sum_exp)) * prepared.valid;
+    const af::array per_position = -ClassIndexCrossEntropyPerPosition(logit_array, prepared);
     af::array sums = af::sum(af::moddims(per_position, batch, sequence), 1);
     af::array counts = af::sum(af::moddims(prepared.valid, batch, sequence), 1);
     sums.eval();
@@ -999,7 +1014,8 @@ Tensor ScaledTokenLogProbGradient(const Tensor& logits, const Tensor& targets,
     const af::array scale = af::flat(TensorToAf(sequence_scale)).as(f32);
     const af::array position_scale =
         af::moddims(prepared.valid * af::flat(af::tile(scale, 1, static_cast<unsigned>(sequence))), position_dims);
-    af::array gradient = -af::exp(logit_array - af::tile(prepared.log_sum_exp, tile_dims)) *
+    const af::array shifted = logit_array - af::tile(prepared.row_max, tile_dims);
+    af::array gradient = -af::exp(shifted - af::tile(prepared.log_sum_exp, tile_dims)) *
                          af::tile(position_scale, tile_dims);
     af::array flat_gradient = af::flat(gradient);
     flat_gradient(prepared.linear_target) = flat_gradient(prepared.linear_target) + af::flat(position_scale);
