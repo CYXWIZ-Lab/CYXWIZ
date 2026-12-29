@@ -193,6 +193,7 @@ LanguageModelReply GenerateLanguageModelReply(
     config.should_cancel = cancel;
     config.use_kv_cache = options.use_kv_cache;
     config.reuse_cache = options.reuse_cache;
+    config.candidates_kept = 5;  // what the token inspector shows
     ApplyGenerationDecoding(s, config);
     const auto stops = tokenizer.Stops(options.ignore_stops ? std::vector<std::string>() : GenerationPreviewStopTexts(s));
     std::vector<int64_t> so_far;
@@ -219,18 +220,6 @@ LanguageModelReply GenerateLanguageModelReply(
     reply.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     reply.new_token_ids = std::move(result.new_token_ids);
     reply.steps = std::move(result.steps);
-    // Each step keeps its five most likely candidates (the token inspector);
-    // the full distribution is the whole vocabulary.
-    for (auto& step : reply.steps) {
-        auto& candidates = step.candidates;
-        const size_t keep = std::min<size_t>(5, candidates.size());
-        std::partial_sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(keep), candidates.end(),
-                          [](const NextTokenCandidate& a, const NextTokenCandidate& b) {
-                              return a.probability > b.probability;
-                          });
-        candidates.resize(keep);
-        candidates.shrink_to_fit();
-    }
     reply.stop_reason = result.stop_reason;
     reply.text = tokenizer.Decode(reply.new_token_ids);
     if (reply.stop_reason == LanguageModelGenerationStopReason::StopText && !reply.stop_text.empty())

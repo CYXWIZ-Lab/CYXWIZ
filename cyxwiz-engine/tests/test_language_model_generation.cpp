@@ -5,6 +5,8 @@
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/layers/transformer.h>
 
+#include <arrayfire.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -682,6 +684,46 @@ void TestKvCacheMatchesFullRecompute() {
         Check(cached_report.token_ids == full_report.token_ids,
               variant.label + ": greedy tokens must match with and without the KV cache");
 
+        // The prompt read in parts of every size gives the same reply. Without
+        // learned or sinusoidal positions (64 at most here) the reply is long
+        // enough for the cache to outgrow its first size.
+        {
+            const std::vector<int64_t> prompt = {1, 4, 7, 2, 9, 3, 3, 5, 10};
+            cyxwiz::LanguageModelGenerationConfig parts;
+            parts.max_new_tokens = variant.positions == 0 ? 70 : 10;
+            parts.use_kv_cache = false;
+            const auto whole = cyxwiz::GenerateTokenIdsWithReport(model, prompt, parts, 52);
+            parts.use_kv_cache = true;
+            for (const size_t at_once : {size_t(0), size_t(1), size_t(4), size_t(8), size_t(9), size_t(20)}) {
+                parts.prompt_tokens_at_once = at_once;
+                Check(cyxwiz::GenerateTokenIdsWithReport(model, prompt, parts, 52).token_ids == whole.token_ids,
+                      variant.label + ": a prompt read " + std::to_string(at_once) + " tokens at a time");
+            }
+            // The steps can keep the most likely candidates alone
+            parts.candidates_kept = 3;
+            const auto few = cyxwiz::GenerateTokenIdsWithReport(model, prompt, parts, 52);
+            parts.candidates_kept = 0;
+            const auto all = cyxwiz::GenerateTokenIdsWithReport(model, prompt, parts, 52);
+            bool same = few.token_ids == whole.token_ids && few.steps.size() == all.steps.size();
+            for (size_t i = 0; same && i < few.steps.size(); ++i) {
+                same = few.steps[i].candidates.size() == 3 && all.steps[i].candidates.size() == kVocab;
+                for (size_t c = 0; same && c < 3; ++c)
+                    same = few.steps[i].candidates[c].token_id == all.steps[i].candidates[c].token_id &&
+                           (c == 0 || all.steps[i].candidates[c].probability <= all.steps[i].candidates[c - 1].probability);
+            }
+            Check(same, variant.label + ": the three most likely candidates of every step");
+            // Stopped between two parts: no reply, and no half-read prompt kept
+            parts.prompt_tokens_at_once = 4;
+            std::vector<int64_t> half;
+            parts.reuse_cache = &half;
+            int asked = 0;
+            parts.should_cancel = [&asked] { return ++asked == 2; };
+            const auto stopped = cyxwiz::GenerateTokenIdsWithReport(model, prompt, parts, 52);
+            Check(asked == 2 && stopped.new_token_ids.empty() && half.empty() &&
+                      stopped.stop_reason == cyxwiz::LanguageModelGenerationStopReason::UserCancelled,
+                  variant.label + ": stopped while the prompt was read");
+        }
+
         // A chat's next turn: the cache kept from the first reply, only the
         // new part fed, gives the tokens a fresh run gives.
         std::vector<int64_t> kept;
@@ -738,6 +780,64 @@ void TestKvCacheMatchesFullRecompute() {
           "unsupported models must use full recomputation");
 }
 
+// A reply's memory: the cache is written in place, so the device does not hold
+// a few arrays more after every token, and a long prompt's values are those of
+// one part of it.
+void TestCachedReplyMemory() {
+    constexpr int kWide = 256;
+    cyxwiz::TransformerBlockOptions rope;
+    rope.position_encoding = cyxwiz::TransformerPositionEncoding::Rope;
+    cyxwiz::SequentialModel model;
+    model.Add<cyxwiz::EmbeddingModule>(11, kWide);
+    for (int block = 0; block < 2; ++block)
+        model.Add<cyxwiz::TransformerDecoderModule>(kWide, 4, 256, 0.0f, true, 0.0f, rope);
+    model.Add<cyxwiz::TimeDistributedDenseModule>(kWide, 11);
+    model.SetTraining(false);
+    struct Memory { size_t held = 0, used = 0; };
+    const auto memory = [] {
+        size_t buffers = 0, used_buffers = 0;
+        Memory now;
+        af::sync();
+        af::deviceMemInfo(&now.held, &buffers, &now.used, &used_buffers);
+        return now;
+    };
+    const auto feed = [&](size_t count, size_t offset) {
+        const std::vector<int64_t> tokens(count, 3);
+        model.ForwardIncremental(cyxwiz::Tensor({1, count}, tokens.data(), cyxwiz::DataType::Int64), offset)
+            .GetSemanticArray().eval();
+    };
+    // Past the first tokens, inside one size of the cache (128 positions)
+    feed(66, 0);
+    for (size_t at = 66; at < 74; ++at) feed(1, at);
+    af::deviceGC();
+    feed(1, 74);
+    const Memory before = memory();
+    for (size_t at = 75; at < 125; ++at) feed(1, at);
+    const Memory after = memory();
+    std::cout << "50 tokens: held " << before.held / 1024 << " KB, then " << after.held / 1024 << " KB; in use "
+              << before.used / 1024 << " KB, then " << after.used / 1024 << " KB\n";
+    // One set of new arrays for every token would be 2 x 2 x 100 KB each
+    Check(after.held < before.held + 2 * 1024 * 1024, "the memory held grows with every token of a reply");
+    Check(after.used < before.used + 256 * 1024, "the memory in use grows with every token of a reply");
+    model.ResetIncrementalState();
+
+    Memory prompt[2];
+    for (const size_t at_once : {size_t(0), size_t(64)}) {
+        af::deviceGC();
+        cyxwiz::LanguageModelGenerationConfig config;
+        config.max_new_tokens = 1;
+        config.prompt_tokens_at_once = at_once;
+        (void)cyxwiz::GenerateTokenIdsWithReport(model, std::vector<int64_t>(640, 3), config);
+        prompt[at_once ? 1 : 0] = memory();
+    }
+    std::cout << "a prompt of 640 tokens: in use " << prompt[0].used / 1024 << " KB at once, " << prompt[1].used / 1024
+              << " KB in parts; held " << prompt[0].held / 1024 << " KB, " << prompt[1].held / 1024 << " KB\n";
+    // The model's own weights are in both; the rest is what the layers keep of the prompt
+    const size_t weights = before.used - before.used / 8;
+    Check(prompt[1].used - weights < (prompt[0].used - weights) / 2,
+          "the layers keep as much of a prompt read in parts as of one read at once");
+}
+
 void TestTrainingGenerationPreview();
 
 int main(int argc, char** argv) {
@@ -757,6 +857,7 @@ int main(int argc, char** argv) {
     TestInvalidModelOutput();
     TestTrainingGenerationPreview();
     TestKvCacheMatchesFullRecompute();
+    TestCachedReplyMemory();
     TestConfigValidation();
     TestStopReasonNames();
     TestGreedyTopKDistribution();

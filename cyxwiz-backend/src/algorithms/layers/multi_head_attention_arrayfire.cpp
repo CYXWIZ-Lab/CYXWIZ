@@ -504,6 +504,41 @@ Tensor MultiHeadAttentionLayer::BackwardArrayFire(const Tensor& grad_output) {
     return result;
 }
 
+namespace {
+
+// A cached step works on whole steps of positions, so its arrays have the same
+// sizes for 64 tokens. Arrays one position longer for every token would fit no
+// buffer that came free, and all of them would be kept.
+constexpr dim_t kKvCacheStep = 64;
+
+// The key or value cache [positions, head_dim, batch, heads] with `fresh`
+// written after its first `held` positions. It has room for more than it holds,
+// zeros, and doubles when that is used up.
+Tensor ExtendKvCache(Tensor& cache, const af::array& fresh, dim_t held) {
+    af::array room = held > 0 ? cache.GetSemanticArray() : af::array();
+    cache = Tensor();  // the only owner now, so the write below is in place
+    const dim_t total = held + fresh.dims(0);
+    if (held == 0 || room.dims(0) < total) {
+        dim_t positions = kKvCacheStep;
+        while (positions < total) positions *= 2;
+        af::array larger = af::constant(0.0f, af::dim4(positions, fresh.dims(1), fresh.dims(2), fresh.dims(3)), f32);
+        larger.eval();
+        if (held > 0) larger(af::seq(static_cast<double>(held)), af::span, af::span, af::span) =
+            room(af::seq(static_cast<double>(held)), af::span, af::span, af::span);
+        room = larger;
+    }
+    room(af::seq(static_cast<double>(held), static_cast<double>(total - 1)), af::span, af::span, af::span) = fresh;
+    room.eval();
+    return Tensor::FromSemanticArray(room, {static_cast<size_t>(room.dims(0)), static_cast<size_t>(room.dims(1)),
+                                            static_cast<size_t>(room.dims(2)), static_cast<size_t>(room.dims(3))});
+}
+
+af::array FirstPositions(const Tensor& cache, dim_t count) {
+    return cache.GetSemanticArray()(af::seq(static_cast<double>(count)), af::span, af::span, af::span);
+}
+
+}  // namespace
+
 Tensor MultiHeadAttentionLayer::ForwardIncrementalArrayFire(const Tensor& input) {
     const auto project = [this](const Tensor& x_tensor, const Tensor& weight, const Tensor& bias) {
         const af::array x = x_tensor.GetSemanticArray();
@@ -535,29 +570,24 @@ Tensor MultiHeadAttentionLayer::ForwardIncrementalArrayFire(const Tensor& input)
         qh = ApplyRotary(qh, rope_base_, 1.0f, RotaryDims(), offset);
         kh = ApplyRotary(kh, rope_base_, 1.0f, RotaryDims(), offset);
     }
-    af::array keys = kh, values = vh;
-    if (offset > 0) {
-        if (cache_k_.GetSemanticArray().dims(2) != kh.dims(2)) {
-            throw std::runtime_error("MultiHeadAttention incremental batch size changed within a sequence");
-        }
-        keys = af::join(0, cache_k_.GetSemanticArray(), kh);
-        values = af::join(0, cache_v_.GetSemanticArray(), vh);
+    if (offset > 0 && cache_k_.GetSemanticArray().dims(2) != kh.dims(2)) {
+        throw std::runtime_error("MultiHeadAttention incremental batch size changed within a sequence");
     }
-    const dim_t total = keys.dims(0);
+    const dim_t total = offset + new_positions;
+    cache_positions_ = 0;  // nothing valid is held if a write fails
+    cache_k_ = ExtendKvCache(cache_k_, kh, offset);
+    cache_v_ = ExtendKvCache(cache_v_, vh, offset);
+    cache_positions_ = static_cast<size_t>(total);
+    // The causal rule hides the room after the last position
+    const dim_t read = (total + kKvCacheStep - 1) / kKvCacheStep * kKvCacheStep;
+    const af::array keys = FirstPositions(cache_k_, read), values = FirstPositions(cache_v_, read);
     af::array fused_context;
     if (fused_declared_ &&
         TryFusedAttention(&qh, &keys, &values, shape[0], static_cast<size_t>(new_positions),
-                          static_cast<size_t>(total), static_cast<size_t>(offset), true, incremental_window_,
+                          static_cast<size_t>(read), static_cast<size_t>(offset), true, incremental_window_,
                           nullptr, &fused_context)) {
         const af::array output = project(Tensor::FromSemanticArray(JoinHeads(fused_context), shape), W_o_, b_o_);
         output.eval();
-        keys.eval();
-        values.eval();
-        cache_k_ = Tensor::FromSemanticArray(keys, {static_cast<size_t>(total), static_cast<size_t>(head_dim_),
-                                                    shape[0], static_cast<size_t>(num_kv_heads_)});
-        cache_v_ = Tensor::FromSemanticArray(values, {static_cast<size_t>(total), static_cast<size_t>(head_dim_),
-                                                      shape[0], static_cast<size_t>(num_kv_heads_)});
-        cache_positions_ = static_cast<size_t>(total);
         return Tensor::FromSemanticArray(output, shape);
     }
     const af::array k_all = ExpandKvHeads(keys, groups);
@@ -567,24 +597,17 @@ Tensor MultiHeadAttentionLayer::ForwardIncrementalArrayFire(const Tensor& input)
         scores = logit_softcap_ * af::tanh(scores / logit_softcap_);
     }
     if (alibi_) {
-        scores = scores + af::tile(AlibiBias(AlibiSlopes(), new_positions, total, offset), af::dim4(1, 1, qh.dims(2), 1));
+        scores = scores + af::tile(AlibiBias(AlibiSlopes(), new_positions, read, offset), af::dim4(1, 1, qh.dims(2), 1));
     }
-    const af::array hidden = attention_detail::CausalExclusions(new_positions, total, offset, incremental_window_);
+    const af::array hidden = attention_detail::CausalExclusions(new_positions, read, offset, incremental_window_);
     scores = af::select(af::tile(hidden, af::dim4(1, 1, qh.dims(2), num_heads_)),
                         -std::numeric_limits<float>::infinity(), scores);
     const af::array row_max = af::max(scores, 1);
-    const af::array exps = af::exp(scores - af::tile(row_max, af::dim4(1, total)));
-    const af::array attention = exps / af::tile(af::sum(exps, 1), af::dim4(1, total));
+    const af::array exps = af::exp(scores - af::tile(row_max, af::dim4(1, read)));
+    const af::array attention = exps / af::tile(af::sum(exps, 1), af::dim4(1, read));
     const af::array context = JoinHeads(cyxwiz::DeviceMatMul(attention, v_all));
     const af::array output = project(Tensor::FromSemanticArray(context, shape), W_o_, b_o_);
     output.eval();
-    keys.eval();
-    values.eval();
-    cache_k_ = Tensor::FromSemanticArray(keys, {static_cast<size_t>(total), static_cast<size_t>(head_dim_),
-                                                shape[0], static_cast<size_t>(num_kv_heads_)});
-    cache_v_ = Tensor::FromSemanticArray(values, {static_cast<size_t>(total), static_cast<size_t>(head_dim_),
-                                                  shape[0], static_cast<size_t>(num_kv_heads_)});
-    cache_positions_ = static_cast<size_t>(total);
     return Tensor::FromSemanticArray(output, shape);
 }
 

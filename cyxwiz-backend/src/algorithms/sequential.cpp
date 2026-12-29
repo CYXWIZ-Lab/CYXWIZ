@@ -137,6 +137,7 @@ Tensor SequentialModel::ForwardIncremental(const Tensor& input, size_t position_
         current = module->GetIncrementalDecoding() == Module::IncrementalDecoding::Stateful
             ? module->ForwardIncremental(current, position_offset)
             : module->Forward(current);
+        BoundKeptDeviceMemory();
     }
     return current;
 }

@@ -11,6 +11,7 @@
 #include "../inference/language_model_inference_contract.h"
 #include "../inference/text_inference_input.h"
 
+#include <cyxwiz/device_memory.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
@@ -352,6 +353,7 @@ LoadedLanguageModel LoadLanguageModel(const LanguageModelLoadRequest& request, c
         case LanguageModelLoadRequest::Source::Package: loaded = LoadFromPackage(request, cancel); break;
     }
     loaded.settings.enabled = true;
+    FreeUnusedDeviceMemory();  // what reading the weights left; a chat needs other sizes
     spdlog::info("LM Generation: loaded {} ({}) on {}", loaded.name, loaded.subtitle, loaded.device_label);
     return loaded;
 }

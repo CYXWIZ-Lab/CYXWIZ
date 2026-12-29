@@ -397,7 +397,19 @@ LanguageModelGenerationResult GenerateWithForward(
         // Cached path: the prompt once (from `start_offset` when the cache
         // already holds its beginning), then only the newest token.
         const bool incremental_step = use_cache && step > 0;
-        const size_t fed = incremental_step ? 1 : generated.size() - start_offset;
+        size_t fed = incremental_step ? 1 : generated.size() - start_offset;
+        const size_t part = config.prompt_tokens_at_once;
+        bool cancelled = false;
+        while (use_cache && part > 0 && fed > part && !cancelled) {
+            Tensor input({1, part}, generated.data() + (generated.size() - fed), DataType::Int64);
+            (void)forward(input, generated.size() - fed);
+            fed -= part;
+            cancelled = config.should_cancel && config.should_cancel();
+        }
+        if (cancelled) {
+            result.stop_reason = LanguageModelGenerationStopReason::UserCancelled;
+            break;
+        }
         Tensor input({1, fed}, generated.data() + (generated.size() - fed), DataType::Int64);
         Tensor logits = forward(input, generated.size() - fed);
         std::vector<float> logits_values = LastLogits(logits, fed, config.token_count, "GenerateTokenIdsWithReport");
@@ -411,6 +423,11 @@ LanguageModelGenerationResult GenerateWithForward(
             config,
             rng,
             0);
+
+        if (config.candidates_kept > 0 && selection.candidates.size() > config.candidates_kept) {
+            selection.candidates.resize(config.candidates_kept);
+            selection.candidates.shrink_to_fit();
+        }
 
         // The IDs-only caller may stream the current distribution, but it
         // does not need the previous tokens' vocabulary-sized distributions.

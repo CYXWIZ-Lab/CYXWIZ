@@ -67,8 +67,8 @@ the last reply.
 1. Type a message and press **Send** (Enter; Ctrl+Enter for a new line).
    The message is sent as the user's turn in the model's chat template,
    with the system prompt once at the start and the earlier turns.
-2. The reply streams in. **Stop** ends it early; what was generated is
-   kept.
+2. The reply streams in. **Stop** ends it early, also while a long prompt
+   is still being read; what was generated is kept.
 3. Under each reply: how it ended (*Stopped by itself*, *Hit the 128-token
    limit*, *Stopped at "</answer>"*), its speed (*128 tokens · 3.4 s · 37
    tokens/s*) and a *Repeats "..."* note when a phrase of 3 or more words
@@ -148,8 +148,8 @@ callback can inspect the current candidates. Copy any details you need
 after the callback returns. Use `GenerateTokenIdsWithReport` to keep
 the full step history, including candidate probabilities.
 
-Cancelling before the model reads the prompt clears the reusable KV
-cache. The next call processes the full prompt, even if the cancelled
+Cancelling before the model has read the whole prompt clears the reusable
+KV cache. The next call processes the full prompt, even if the cancelled
 request shared a prefix with the preceding turn.
 
 ## Related

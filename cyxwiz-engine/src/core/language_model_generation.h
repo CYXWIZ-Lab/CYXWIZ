@@ -71,6 +71,14 @@ struct LanguageModelGenerationConfig {
     // Reuse attention keys/values between tokens when every module supports
     // incremental decoding (same tokens as full recomputation, much faster).
     bool use_kv_cache = true;
+    // With the cache, a prompt is read this many tokens at a time (0 = all at
+    // once): the layers hold the values of one part, not of the whole prompt,
+    // and should_cancel is asked before each part.
+    size_t prompt_tokens_at_once = 128;
+    // How many candidates each step reports, the most likely first (0 = all):
+    // all of them is an entry for every token of the vocabulary, kept until
+    // the reply is done.
+    size_t candidates_kept = 0;
     // The tokenizer's size when the model gives more scores than that (some
     // published models are wider): an id without a token is never chosen. 0 = all.
     size_t token_count = 0;
