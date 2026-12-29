@@ -305,7 +305,8 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             ApplyAudioInputShape(source->FeatureShape(), config);
             source->PrepareData(request.stop);
             config.fitted_steps = source->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), request.stop);
-            return Take(*source, {source.get()}, request, "recording", config.dataset_name);
+            return Take(*source, {source.get()}, request, "recording", config.dataset_name, std::nullopt,
+                        !request.spread && LossComparesRows(config.loss_type));
         }
         if (const auto found = registry.CopyImageDatasetEntry(config.dataset_name)) {
             const auto& entry = *found;

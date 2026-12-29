@@ -3668,6 +3668,7 @@ std::string GraphCodeExporter::PyTorchOptimizerSetup() const {
         params = groups;
     };
     if (selected_optimizer_) {
+        decay_groups(nlohmann::json(selected_optimizer_->options.value("weight_decay", 0.0)).dump());
         code += "    optimizer = optim." + selected_optimizer_->name + "(" + params + ", lr=" + lr +
                 ", **" + selected_optimizer_->options.dump() + ")\n";
     } else switch (node->type) {

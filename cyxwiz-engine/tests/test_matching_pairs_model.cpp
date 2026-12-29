@@ -22,6 +22,7 @@
 #include "../src/core/cross_validation_runner.h"
 #include "../src/core/debug_executor.h"
 #include "../src/core/debug_sample_source.h"
+#include "../src/core/dense_optimizer_node.h"
 #include "../src/core/frozen_layers.h"
 #include "../src/core/graph_executable_model.h"
 #include "../src/core/layer_capture.h"
@@ -128,11 +129,20 @@ void TestNoDecay(const Entry& entry, const fs::path& work) {
                                                {"SGD but not biases", T::SGD, 0.5f, 0.0f, 0.0f, "norms_and_biases"},
                                                {"SGD and L1", T::SGD, 0.0f, 0.1f},
                                                {"SGD and L2", T::SGD, 0.0f, 0.0f, 0.1f},
-                                               {"SGD, L1 and L2", T::SGD, 0.0f, 0.1f, 0.1f}}) {
+                                               {"SGD, L1 and L2", T::SGD, 0.0f, 0.1f, 0.1f},
+                                               {"LAMB", T::LAMB, 0.5f},
+                                               {"Lion", T::Lion, 0.5f},
+                                               {"Adamax", T::Adamax, 0.5f},
+                                               {"RAdam", T::RAdam, 0.5f},
+                                               {"Adafactor", T::Adafactor, 0.5f},
+                                               {"Muon", T::Muon, 0.5f},
+                                               {"ASGD", T::ASGD, 0.5f},
+                                               {"LARS", T::LARS, 0.5f}}) {
             const auto stepped = [&](bool decays) {
                 cyxwiz::TrainingConfiguration config = plain;
                 config.optimizer_type = c.optimizer;
                 config.weight_decay = decays ? c.decay : 0.0f;
+                if (cyxwiz::DenseOptimizerType(c.optimizer)) config.dense_options = {{"weight_decay", config.weight_decay}};
                 config.weight_decay_exclude = decays ? c.exclude : "none";
                 config.regularization_l1 = decays ? c.l1 : 0.0f;
                 config.regularization_l2 = decays ? c.l2 : 0.0f;
@@ -437,9 +447,14 @@ void TestLocalDebug() {
         const paired::MatchingPairs m = runs::PairsGraph(form, 1, 8);
         auto config = Compiled(m);
         cyxwiz::test::PinTrainingDevice();
+        // One recording picked: the loss compares rows, so others of its part come with it.
         cyxwiz::DebugSampleRequest request;
-        request.count = 4;
+        request.index = 3;
         const auto sample = cyxwiz::MakeDebugSample(config, request);
+        const size_t rows = sample.item_indices.size();
+        Check(rows > 1 && rows <= cyxwiz::kDebugComparisonRows && sample.item_indices.front() == 3 &&
+                  std::set<size_t>(sample.item_indices.begin(), sample.item_indices.end()).size() == rows,
+              form + ": the picked recording first, then others of its part: " + sample.description);
         if (!sample.ok() || !sample.named_sample) {
             Check(false, form + ": Local Debug finds rows of the set " + sample.unavailable);
             continue;
@@ -453,11 +468,11 @@ void TestLocalDebug() {
             for (const auto& layer : result.layer_capture->Layers()) {
                 if (layer.node_name != "Pairs") continue;
                 const auto* made = layer.Find(cyxwiz::CapturedTensorRole::Output);
-                output = made && made->tensor.Shape() == std::vector<size_t>{4, 2, form == "sigmoid" ? 7u : 6u};
+                output = made && made->tensor.Shape() == std::vector<size_t>{rows, 2, form == "sigmoid" ? 7u : 6u};
                 gradient = layer.Find(cyxwiz::CapturedTensorRole::Gradient, "log_scale") != nullptr;
             }
         Check(result.success && result.loss_finite && output && gradient,
-              form + ": one step on 4 rows, with both sides and the scale's gradient captured " + result.failure_summary);
+              form + ": one step on them, with both sides and the scale's gradient captured " + result.failure_summary);
     }
 }
 

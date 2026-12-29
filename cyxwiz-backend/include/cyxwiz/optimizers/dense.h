@@ -46,7 +46,7 @@ private:
         Tensor first;
         Tensor second;
     };
-    void Update(Tensor& parameter, const Tensor& gradient, History& history) const;
+    void Update(Tensor& parameter, const Tensor& gradient, History& history, bool decays) const;
 
     OptimizerType type_;
     DenseOptions options_;

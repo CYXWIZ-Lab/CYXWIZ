@@ -593,6 +593,12 @@ void CheckExport() {
         holds(code, "optim." + std::string(name) +
                         "([{'params': decay, 'weight_decay': 0.05}, {'params': no_decay, 'weight_decay': 0.0}]");
     }
+    // An optimizer whose settings the compile resolves writes its groups too.
+    const std::string adamax = written(with_optimizer(T::Adamax, {{"weight_decay", "0.0625"}}).g);
+    holds(adamax, own_group);
+    holds(adamax, "optim.Adamax([{'params': decay, 'weight_decay': 0.0625}, {'params': no_decay, 'weight_decay': 0.0}]");
+    holds(written(with_optimizer(T::Adamax, {{"weight_decay", "0"}}).g), "optim.Adamax(model.parameters()");
+    holds(written(with_optimizer(T::Rprop, {}).g), "optim.Rprop(model.parameters()");
     holds(written(with_optimizer(T::SGD, {{"weight_decay", "0"}}).g), "optim.SGD(model.parameters()");
     const std::string excluded =
         written(with_optimizer(T::AdamW, {{"weight_decay", "0.05"}, {"weight_decay_exclude", "norms_and_biases"}}).g);
