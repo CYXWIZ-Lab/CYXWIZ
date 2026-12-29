@@ -6599,6 +6599,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
             if (loader_node->parameters.count("keep_resume_checkpoints"))
                 config.keep_resume_checkpoints =
                     std::clamp(std::stoi(loader_node->parameters.at("keep_resume_checkpoints")), 0, 100);
+            if (loader_node->parameters.count("resume_checkpoint_every_minutes"))
+                config.resume_checkpoint_every_minutes =
+                    std::clamp(std::stoi(loader_node->parameters.at("resume_checkpoint_every_minutes")), 0, 1440);
             if (loader_node->parameters.count("initialize_from_checkpoint"))
                 config.initialize_from_checkpoint = loader_node->parameters.at("initialize_from_checkpoint");
             if (loader_node->parameters.count("initialize_from_weights_file"))

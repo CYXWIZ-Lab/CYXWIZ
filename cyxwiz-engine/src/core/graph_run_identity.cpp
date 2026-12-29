@@ -21,8 +21,8 @@ bool IsRunControl(const std::string& key) {
     static const std::set<std::string> kKeys = {
         "epochs", "batch_size", training_contract::kGradientAccumulationStepsKey, "validation_freq",
         "early_stopping_patience", "log_interval", "num_workers", "prefetch_factor", "pin_memory",
-        "save_best_checkpoint", "checkpoint_dir", "keep_resume_checkpoints", "initialize_from_checkpoint",
-        "initialize_from_weights_file"};
+        "save_best_checkpoint", "checkpoint_dir", "keep_resume_checkpoints", "resume_checkpoint_every_minutes",
+        "initialize_from_checkpoint", "initialize_from_weights_file"};
     return kKeys.count(key) > 0 || key.rfind("generation_preview", 0) == 0;
 }
 
