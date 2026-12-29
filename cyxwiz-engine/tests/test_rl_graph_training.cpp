@@ -182,6 +182,13 @@ void CheckSaveAndLoad(cyxwiz::rl::TrainedPolicy& trained, const std::filesystem:
     if (loaded) {
         const size_t width = trained.config.observation_size;
         const auto obs = SampleObservations(32, width);
+        bool rejected = false;
+        try {
+            (void)cyxwiz::rl::PolicyActions(trained, obs, 33, true, 0);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        Check(rejected, "reject incomplete observation rows before reading the input tensor");
         Check(cyxwiz::rl::PolicyActions(trained, obs, 32, true, 0) == cyxwiz::rl::PolicyActions(*loaded, obs, 32, true, 0),
               "the loaded policy takes the same best actions");
         Check(cyxwiz::rl::PolicyActions(trained, obs, 32, false, 9) == cyxwiz::rl::PolicyActions(*loaded, obs, 32, false, 9),

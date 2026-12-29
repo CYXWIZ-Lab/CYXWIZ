@@ -547,16 +547,20 @@ std::unique_ptr<TrainedPolicy> MakeDqnTrainedPolicy(const RLTrainingConfiguratio
     return out;
 }
 
-std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observations, size_t rows, bool best,
+std::vector<float> PolicyActions(TrainedPolicy& p, const std::vector<float>& observations, size_t rows, bool best,
                                  uint64_t seed) {
     const std::lock_guard<std::mutex> lock(p.in_use);
     const PolicyDeviceScope on_its_device(p);
     const auto& info = p.config.environment;
     const size_t obs_size = p.config.observation_size;
-    if (p.normalizer) p.normalizer->NormalizeObservations(observations.data(), rows);
+    if (!rows || !obs_size || observations.size() / obs_size != rows || observations.size() % obs_size)
+        throw std::invalid_argument("Policy observation batch does not match the configured row count and width.");
+    // Tensor owns a copy. Normalize that buffer, leaving the environment's raw rows untouched.
+    Tensor input({rows, obs_size}, observations.data());
+    if (p.normalizer) p.normalizer->NormalizeObservations(input.MutableData<float>(), rows);
     if (p.IsDqn()) {  // the highest Q; sampled: epsilon-greedy at the run's final epsilon
         p.policy->SetTraining(false);
-        const Tensor greedy = DqnGreedyActions(p.policy->Forward(Tensor({rows, obs_size}, observations.data())));
+        const Tensor greedy = DqnGreedyActions(p.policy->Forward(input));
         const float* data = greedy.ReadData<float>();
         std::vector<float> actions(data, data + rows);
         if (!best) {
@@ -568,7 +572,6 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
     }
     if (p.IsOffPolicy()) {  // [-1, 1] from the actor, then the bounds, as the trainers step them
         const size_t act = static_cast<size_t>(info.ActionSize());
-        const Tensor input({rows, obs_size}, observations.data());
         Tensor chosen;
         if (p.IsTd3()) {  // its own action; sampled: plus its exploration noise
             p.policy->SetTraining(false);
@@ -590,7 +593,7 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
         return actions;
     }
     p.policy->SetTraining(false);
-    const Tensor head = p.policy->Forward(Tensor({rows, obs_size}, observations.data()));
+    Tensor head = p.policy->Forward(input);
     const size_t outputs = p.config.policy_outputs;
     std::vector<float> actions;
     if (info.OneChoice()) {
@@ -608,8 +611,9 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
         }
         return actions;
     }
-    const Tensor chosen = best ? head : SampleGaussian(head, p.log_std, seed);
-    const float* data = chosen.ReadData<float>();
+    // For deterministic PPO the head already holds the desired means.
+    if (!best) head = SampleGaussian(head, p.log_std, seed);
+    const float* data = head.ReadData<float>();
     const size_t act = static_cast<size_t>(info.ActionSize());
     actions.assign(data, data + rows * act);
     for (size_t i = 0; i < actions.size(); ++i)

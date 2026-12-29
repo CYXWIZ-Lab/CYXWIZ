@@ -284,7 +284,7 @@ public:
         std::vector<float> actions;
         if (rows > 0) {
             py::gil_scoped_release release;
-            actions = rl::PolicyActions(*policy_, std::move(values), static_cast<size_t>(rows), best, seed);
+            actions = rl::PolicyActions(*policy_, values, static_cast<size_t>(rows), best, seed);
         }
         const auto& environment = policy_->config.environment;
         if (environment.OneChoice()) {
