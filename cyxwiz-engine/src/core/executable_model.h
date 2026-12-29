@@ -198,6 +198,11 @@ public:
     void SetLayerBackwardObserver(LayerBackwardObserver observer) {
         layer_backward_observer_ = std::move(observer);
     }
+    // Whether Backward's caller uses the gradient it returns, the input's. A
+    // training step does not: the pass then ends at the lowest layer that
+    // trains, and the tensor returned may be empty. An observer sees every
+    // layer, so with one the whole pass runs.
+    bool ExchangeInputGradientWanted(bool wanted) { return std::exchange(input_gradient_wanted_, wanted); }
     BackwardObserver* ExchangeHistory(BackwardObserver* observer) {
         return std::exchange(history_, observer);
     }
@@ -217,6 +222,9 @@ protected:
         lengths_given_ = false;
     }
 
+    bool MayStopEarly() const { return !input_gradient_wanted_ && !layer_backward_observer_ && !history_; }
+
+    bool input_gradient_wanted_ = true;
     LayerForwardObserver layer_forward_observer_;
     LayerBackwardObserver layer_backward_observer_;
     BackwardObserver* history_ = nullptr;
@@ -224,6 +232,23 @@ protected:
     std::optional<int64_t> token_pad_id_;
     bool lengths_given_ = false;
 };
+
+// For a training step: the input's gradient is not wanted while it lives
+class InputGradientUnwanted {
+public:
+    explicit InputGradientUnwanted(IExecutableModel& model)
+        : model_(model), before_(model.ExchangeInputGradientWanted(false)) {}
+    ~InputGradientUnwanted() { model_.ExchangeInputGradientWanted(before_); }
+    InputGradientUnwanted(const InputGradientUnwanted&) = delete;
+    InputGradientUnwanted& operator=(const InputGradientUnwanted&) = delete;
+
+private:
+    IExecutableModel& model_;
+    bool before_;
+};
+
+// Whether a step changes the module's weights
+inline bool Trains(const Module& module) { return module.HasParameters() && module.IsTrainable(); }
 
 class DenseChainRunner;
 

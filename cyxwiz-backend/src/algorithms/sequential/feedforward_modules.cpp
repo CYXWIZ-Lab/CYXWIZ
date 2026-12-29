@@ -534,16 +534,19 @@ Tensor TiedOutputProjectionModule::Backward(const Tensor& grad_output) {
         const af::array dy = af::moddims(grad_output.GetSemanticArray(), rows, static_cast<dim_t>(vocab));
         const af::array x = af::moddims(cached_input_.GetSemanticArray(), rows, static_cast<dim_t>(width));
         const af::array weight = embedding_.GetLayer().GetWeight().GetSemanticArray();
-        af::array dweight = cyxwiz::DeviceMatMul(dy, x, AF_MAT_TRANS);  // [vocab, width]
         af::array dx = af::moddims(cyxwiz::DeviceMatMul(dy, weight), cached_input_.GetSemanticArray().dims());
-        dweight.eval();
         dx.eval();
         if (use_bias_) {
             af::array db = af::flat(af::sum(dy, 0));
             db.eval();
             grad_bias_ = Tensor::FromSemanticArray(db, {vocab});
         }
-        embedding_.GetLayer().AddPendingWeightGradient(Tensor::FromSemanticArray(dweight, {vocab, width}));
+        // A frozen table uses none, and a pass that stops above it would leave it waiting
+        if (embedding_.IsTrainable()) {
+            af::array dweight = cyxwiz::DeviceMatMul(dy, x, AF_MAT_TRANS);  // [vocab, width]
+            dweight.eval();
+            embedding_.GetLayer().AddPendingWeightGradient(Tensor::FromSemanticArray(dweight, {vocab, width}));
+        }
         return Tensor::FromSemanticArray(dx, shape);
     } catch (const af::exception& e) {
         throw std::runtime_error(std::string("TiedOutputProjectionModule::Backward failed on the ArrayFire device: ") + e.what());

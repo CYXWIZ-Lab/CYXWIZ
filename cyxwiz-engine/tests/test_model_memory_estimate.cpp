@@ -23,8 +23,10 @@
 #include "../src/core/optimizer_step.h"
 #include "../src/core/provider_placement.h"
 #include "../src/core/weight_start.h"
+#include "../../cyxwiz-backend/src/algorithms/arrayfire_backend_utils.h"
 
 #include <arrayfire.h>
+#include <cyxwiz/debug_hooks.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -354,6 +356,75 @@ void CheckModuleReleases() {
     CheckComeBack("a decoder with a memory", first, released, pass());
 }
 
+// A training step runs backward through the modules in `expected` alone, and
+// they get the gradients of a whole pass.
+void CheckStopsEarly(const std::string& name, IExecutableModel& model, const Tensor& input, const std::set<size_t>& expected) {
+    std::set<size_t> ran;
+    const auto pass = [&] {
+        SeedCurrentArrayFireRandomEngine(11);
+        const Tensor output = model.Forward(input);
+        ran.clear();
+        BackendDebugHooks::SetDebugEventCallback([&](const std::string& stage, const std::string& message) {
+            if (stage == "ModelBackward") ran.insert(std::stoul(message.substr(message.find('=') + 1)));
+        });
+        model.Backward(Tensor::RandomSeeded(output.Shape(), 6));
+        BackendDebugHooks::SetDebugEventCallback({});
+        return ValuesOf(model.GetGradients());
+    };
+    const auto whole = pass();
+    Check(ran.size() == model.LayerCount(), name + ": a whole pass runs every layer");
+    GradientValues step;
+    {
+        const InputGradientUnwanted weights_only(model);
+        step = pass();
+    }
+    std::string layers;
+    for (const size_t layer : ran) layers += " " + std::to_string(layer);
+    Check(ran == expected, name + ": a step whose first layers are frozen ran backward through" + layers);
+    double furthest = whole.size() == step.size() ? 0.0 : 1.0;
+    for (const auto& [key, values] : whole)
+        for (size_t i = 0; step.count(key) && i < values.size(); ++i)
+            furthest = (std::max)(furthest, std::abs(double(values[i]) - step.at(key).at(i)) / (1.0 + std::abs(values[i])));
+    Check(furthest < 1e-5, name + ": a step that ends early gives other gradients, off by " + std::to_string(furthest));
+}
+
+// Two branches from one frozen layer: the step reaches the one that trains
+void CheckBranchStops() {
+    using test::cross_attention_graph::Pin;
+    test::paired_graph::Graph g;
+    gui::MLNode data;
+    data.id = g.next_node++;
+    data.type = T::DataInput;
+    data.name = "Data";
+    data.outputs = {Pin(9001, gui::PinType::Tensor, "Data", false), Pin(9002, gui::PinType::Labels, "Labels", false)};
+    data.parameters = {{"dataset_name", "rows"}, {"shape", "[8]"}};
+    g.nodes.push_back(data);
+    const auto dense = [&](const char* name, const char* units) { return g.Add(T::Dense, name, {{"units", units}}); };
+    const int first = dense("First", "8"), still = dense("Still", "6"), learns = dense("Learns", "6"), head = dense("Head", "2");
+    const int sum = g.Add(T::Add, "Sum"), loss = g.Add(T::MSELoss, "MSE");
+    g.Link(data.id, first);
+    g.Link(first, still);
+    g.Link(first, learns);
+    g.LinkPins(still, g.Node(still).outputs.at(0).id, sum, g.Node(sum).inputs.at(0).id);
+    g.LinkPins(learns, g.Node(learns).outputs.at(0).id, sum, g.Node(sum).inputs.at(1).id);
+    g.Link(sum, head);
+    g.Link(head, loss);
+    g.LinkPins(data.id, 9002, loss, g.Node(loss).inputs.at(1).id);
+    g.Link(loss, g.Add(T::SGD, "SGD"));
+    auto built = BuildExecutableFromConfig(Compile(g.nodes, g.links));
+    Check(built.ok(), "the branched graph builds: " + built.error_message);
+    if (!built.ok()) return;
+    std::set<size_t> expected;
+    for (const auto& entry : built.module_provenance) {
+        if (!entry.created()) continue;
+        const bool frozen = entry.node_name == "First" || entry.node_name == "Still";
+        built.model->LayerModule(*entry.module_index)->SetTrainable(!frozen);
+        if (!frozen) expected.insert(*entry.module_index);
+    }
+    Check(expected.size() == 2 && built.model->LayerCount() == 4, "two of four layers train");
+    CheckStopsEarly("two branches", *built.model, Tensor::RandomSeeded({3, 8}, 5), expected);
+}
+
 // Every layer's gradients can go and come back: zeros of the same shape after
 // a release, and the same values from the next backward pass. A frozen layer's
 // are gone when the pass is over.
@@ -373,7 +444,7 @@ void CheckReleases(const std::string& name, const TrainingConfiguration& config)
     }
     model.SetTraining(true);
     const auto pass = [&] {
-        af::setSeed(11);  // the same dropout each time
+        SeedCurrentArrayFireRandomEngine(11);  // the same dropout each time
         const Tensor output = model.Forward(input);
         model.Backward(Tensor::RandomSeeded(output.Shape(), 6));
         return Gradients(model);
@@ -394,6 +465,15 @@ void CheckReleases(const std::string& name, const TrainingConfiguration& config)
     Check(with_values > 0, name + ": no layer had a gradient");
     const auto released = Gradients(model);
     CheckComeBack(name, first, released, pass());
+
+    // The first half frozen, as in fine-tuning
+    std::vector<size_t> weights;
+    for (size_t i = 0; i < model.LayerCount(); ++i)
+        if (Trains(*model.LayerModule(i))) weights.push_back(i);
+    for (size_t i = 0; i < weights.size() / 2; ++i) model.LayerModule(weights[i])->SetTrainable(false);
+    std::set<size_t> expected;
+    for (size_t i = weights[weights.size() / 2]; i < model.LayerCount(); ++i) expected.insert(i);
+    CheckStopsEarly(name, model, input, expected);
 }
 
 void CheckFamilies() {
@@ -402,6 +482,7 @@ void CheckFamilies() {
         CheckReleases(name, config);
     }
     CheckModuleReleases();
+    CheckBranchStops();
     auto rows = Chain("[16]", {{T::LSTM, {{"hidden_size", "5"}, {"return_sequences", "false"}}}, {T::Dense, {{"units", "2"}}}});
     rows.sequence_input_shape = {8, 2};
     CheckAgrees("an LSTM on rows of 8 steps", rows);
@@ -414,6 +495,7 @@ void CheckFamilies() {
     tied.Node("Character logits 256").parameters["tie_embedding"] = "true";
     const auto tied_config = Compile(tied.nodes, tied.links);
     CheckAgrees("a tied output projection", tied_config);
+    CheckReleases("a tied output projection", tied_config);
     const auto tied_estimate = EstimateTrainingMemory(tied_config);
     Check(untied_estimate.trained_elements - tied_estimate.trained_elements == 256 * 192 + 256 &&
               tied_estimate.backward_bytes == untied_estimate.backward_bytes + 256 * 192 * 4,

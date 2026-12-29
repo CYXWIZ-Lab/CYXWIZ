@@ -95,6 +95,7 @@ PreferenceStepResult RunPreferenceBatch(IExecutableModel& policy, IExecutableMod
     const Tensor rejected_scale = Tensor::FromSemanticArray(weight, {pairs});
     const Tensor chosen_scale = Tensor::FromSemanticArray(-weight, {pairs});
 
+    const InputGradientUnwanted weights_only(policy);
     policy.Backward(ScaledTokenLogProbGradient(rejected_logits, batch.paired_labels, rejected_scale, ignore_index));
     // The next backward replaces the layers' gradients: keep a copy of these.
     result.gradients = DeepCopyTensors(policy.GetGradients());

@@ -51,7 +51,9 @@ public:
 
     // The model's forward / backward with the fused chains
     Tensor Forward(const Tensor& input);
-    Tensor Backward(const Tensor& grad_output);
+    // `lowest`: the first module that needs its Backward. Above 0 the input's
+    // gradient is not made and the tensor returned is empty.
+    Tensor Backward(const Tensor& grad_output, size_t lowest = 0);
     // Whether the last Forward ran a chain fused (its Backward must come here)
     bool Pending() const;
     // The forward runs every layer elsewhere: a layer observer is set on the

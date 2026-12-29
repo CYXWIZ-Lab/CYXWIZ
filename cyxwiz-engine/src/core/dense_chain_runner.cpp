@@ -177,14 +177,21 @@ Tensor DenseChainRunner::Forward(const Tensor& input) {
     return x == &input ? input : current;
 }
 
-Tensor DenseChainRunner::Backward(const Tensor& grad_output) {
-    if (!Pending()) return model_.Backward(grad_output);
+Tensor DenseChainRunner::Backward(const Tensor& grad_output, size_t lowest) {
+    if (!Pending()) {
+        Tensor grad = model_.BackwardModules(grad_output, lowest, model_.Size());
+        return lowest == 0 ? grad : Tensor();
+    }
     const Tensor* g = &grad_output;
     Tensor current;
     size_t position = model_.Size();
     for (auto it = chains_.rbegin(); it != chains_.rend(); ++it) {
         Chain& c = *it;
         if (!c.ran) continue;  // its modules ran: they go back with the others
+        if (c.end <= lowest) {  // nothing in it, or before it, trains
+            c.ran = false;
+            continue;
+        }
         if (c.end < position) {
             current = model_.BackwardModules(*g, c.end, position);
             g = &current;
@@ -204,6 +211,10 @@ Tensor DenseChainRunner::Backward(const Tensor& grad_output) {
         (void)model_.ForwardModules(c.fused->KeptInput(), c.first, c.end);
         current = model_.BackwardModules(*g, c.first, c.end);
         g = &current;
+    }
+    if (lowest > 0) {
+        if (position > lowest) (void)model_.BackwardModules(*g, lowest, position);
+        return Tensor();
     }
     if (position > 0) return model_.BackwardModules(*g, 0, position);
     return g == &grad_output ? grad_output : current;

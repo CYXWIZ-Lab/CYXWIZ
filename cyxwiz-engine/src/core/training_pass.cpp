@@ -552,6 +552,7 @@ std::vector<Tensor> RunObjective::Predictions(IExecutableModel& model, Tensor fi
 
 void RunObjective::Backward(IExecutableModel& model, const std::vector<Tensor>& predictions,
                             const TrainingStepInput& step) const {
+    const InputGradientUnwanted weights_only(model);
     if (Count() == 1) {
         BackwardStep(model, LossAt(0), predictions.front(), step, compiled_.front().weight);
         return;

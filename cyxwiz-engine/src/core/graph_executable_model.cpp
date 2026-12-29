@@ -951,6 +951,19 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
     std::optional<Tensor> steps_grad;
     backward_ran_ = true;
     backward_reached_.clear();
+    // The nodes with a layer that trains at them or before them: a gradient
+    // for any other ends unused when the input's is not wanted.
+    const bool stops_early = MayStopEarly();
+    std::set<int> needed;
+    for (size_t pos = 0; stops_early && pos < plan_.nodes.size(); ++pos) {
+        const int id = plan_.nodes[pos].node_id;
+        size_t layer = 0;
+        const bool trains = IsLayerNode(id, &layer) && model_->GetModule(layer) && Trains(*model_->GetModule(layer));
+        const auto& incoming = node_edges_[pos].incoming;
+        if (trains || std::any_of(incoming.begin(), incoming.end(),
+                                  [&](const auto& edge) { return needed.count(edge.from_node_id) > 0; }))
+            needed.insert(id);
+    }
 
     for (size_t pos = plan_.nodes.size(); pos > 0; --pos) {
         const auto& node = plan_.nodes[pos - 1];
@@ -962,13 +975,14 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         if (first == pin_grads.end() || first->first.first != node.node_id) {
             continue;
         }
+        if (stops_early && needed.count(node.node_id) == 0) continue;  // a head on frozen layers alone
 
         const auto& incoming = node_edges_[pos - 1].incoming;
         auto returned = [&](size_t slot, const Tensor* value, int axis = -1, const char* note = "") {
             const auto& edge = incoming[slot];
             if (history_) history_->Graph(node.node_id, edge.to_pin_id, static_cast<int>(slot), true,
                                           edge.from_node_id, edge.from_pin_id, value, axis, note);
-            if (!value) return;
+            if (!value || (stops_early && needed.count(edge.from_node_id) == 0)) return;
             if (edge.rows_as_steps.empty())
                 AccumulatePinGrad(pin_grads, edge.from_node_id, edge.from_pin_id, *value);
             else
@@ -1097,6 +1111,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         }
     }
 
+    if (stops_early) return Tensor();
     // The input gradient: what reached the data node's pins (its Data pin, or
     // the Dataset pin of a Data Input built in the Engine).
     auto data_grad = pin_grads.find({plan_.data_node_id, plan_.data_pin_id});

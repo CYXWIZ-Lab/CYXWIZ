@@ -644,6 +644,36 @@ void TestRunnerParity() {
         fused.model->Forward(x);
         Check(fused.model->Backward(dy).Shape().empty(), "a chain at the model's input returns no dX");
     }
+    // The first chain frozen: a training step ends above it, with the same
+    // gradients, and leaves no chain waiting for its backward
+    {
+        const auto freeze = [&](bool frozen) {
+            for (size_t i = 0; i < 4; ++i) {
+                fused.model->LayerModule(i)->SetTrainable(!frozen);
+                reference.model->LayerModule(i)->SetTrainable(!frozen);
+            }
+        };
+        freeze(true);
+        const auto x = Random({64, 20}, 34), dy = Random({64, 3}, 35);
+        reference.model->Forward(x);
+        reference.model->Backward(dy);
+        fused.model->Forward(x);
+        Check(runner->Pending(), "a frozen chain's forward runs fused");
+        std::vector<std::string> spans;
+        cyxwiz::BackendDebugHooks::SetDebugEventCallback([&spans](const std::string& stage, const std::string& message) {
+            if (stage == "ModelBackward") spans.push_back(message);
+        });
+        {
+            const cyxwiz::InputGradientUnwanted weights_only(*fused.model);
+            Check(fused.model->Backward(dy).Shape().empty(), "a step that ends early returns no dX");
+        }
+        cyxwiz::BackendDebugHooks::SetDebugEventCallback({});
+        Check(spans.size() == 1, "only the chain that trains runs backward (" + std::to_string(spans.size()) + " events)");
+        Check(!runner->Pending(), "no chain waits after a step that ended early");
+        const double off = GradientDifference(*fused.model, *reference.model);
+        Check(off < 1e-4, "a frozen first chain: gradients differ by " + std::to_string(off));
+        freeze(false);
+    }
     // The per-layer trace: one event per fused span, the other modules each their own
     {
         std::vector<std::string> names;
