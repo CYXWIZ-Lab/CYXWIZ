@@ -42,8 +42,11 @@ Download these files from the model's page into one folder:
 3. In **Save as**, keep the path or type another. The package goes into your
    project's `exports` folder, or beside the model when no project is open.
 4. Choose **Context (tokens)**, the longest text the model reads at once. A
-   longer context takes more memory in a long chat; the line below shows how
-   much.
+   longer context takes more memory in a long chat. **Chat** and **Train** below
+   say whether the selected device has enough for either: a chat takes the
+   weights and its context, training at least the weights, their gradients and
+   the optimizer's values, with the batch on top. They only warn. You can import
+   a model for another PC.
 5. Click **Import**. The Engine stays usable while it runs.
 
 When it is done, the window shows the package and a **Quick check**: how the

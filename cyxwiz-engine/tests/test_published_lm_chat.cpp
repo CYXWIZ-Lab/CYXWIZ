@@ -298,6 +298,34 @@ void CheckImport(const fs::path& fixture) {
               model.cache_bytes_per_token == 2 * 2 * 4 * 2 * 4,
           "the small model's numbers: " + std::to_string(model.tensors) + ", " + std::to_string(model.longest_context) + ", " +
               std::to_string(model.parameters) + ", " + std::to_string(model.cache_bytes_per_token));
+    // What a chat and a training run take, against the device it would run on
+    Check(model.device.bytes > 0 && model.train_bytes >= 16 * model.parameters,
+          "the device's memory and the least training takes: " + std::to_string(model.device.bytes) + ", " +
+              std::to_string(model.train_bytes));
+    {
+        cyxwiz::PublishedModel large;
+        large.parameters = uint64_t{1} << 29;            // 2 GB in Float32
+        large.cache_bytes_per_token = uint64_t{1} << 18;  // 256 MB at 1,024 tokens, 8 GB at 32,768
+        large.train_bytes = uint64_t{8} << 30;
+        large.device = {"a card", uint64_t{4} << 30};
+        const auto lines = cyxwiz::MemoryLines(large, 1024);
+        Check(lines.size() == 2 && lines[0].what == "Chat" && lines[0].fits &&
+                  lines[0].text == "about 2.25 GB of this device's 4.00 GB. Fits.", "a chat that fits: " + lines[0].text);
+        Check(lines[1].what == "Train" && !lines[1].fits &&
+                  lines[1].text == "at least 8.00 GB, more than this device has. Freeze layers or use a larger device.",
+              "a training run that does not: " + lines[1].text);
+        large.train_bytes = uint64_t{2} << 30;
+        Check(cyxwiz::MemoryLines(large, 1024)[1].text == "at least 2.00 GB of this device's 4.00 GB. The batch comes on top.",
+              "training that may fit promises nothing: " + cyxwiz::MemoryLines(large, 1024)[1].text);
+        large.train_bytes = uint64_t{8} << 30;
+        const auto longer = cyxwiz::MemoryLines(large, 32768);
+        Check(!longer[0].fits && longer[0].text.find("about 10.00 GB, more than this device has. Choose a shorter context") == 0,
+              "the chat follows the context: " + longer[0].text);
+        large.device = {};
+        const auto unknown = cyxwiz::MemoryLines(large, 1024);
+        Check(unknown[0].fits && unknown[0].text == "about 2.25 GB." && unknown[1].text == "at least 8.00 GB.",
+              "a device that does not say: " + unknown[0].text);
+    }
     Check(fact(model.facts, "Family") == "llama" && fact(model.facts, "Blocks") == "2, 16 wide, 4 heads (2 key/value)" &&
               fact(model.facts, "Vocabulary") == "448 tokens" && fact(model.facts, "Chat format") == "ChatML, with its own system prompt",
           "its facts: " + fact(model.facts, "Blocks") + "; " + fact(model.facts, "Chat format"));

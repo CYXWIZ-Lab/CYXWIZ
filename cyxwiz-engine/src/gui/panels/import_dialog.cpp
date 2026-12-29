@@ -281,6 +281,11 @@ void ImportDialog::RenderPublished() {
     ImGui::TextColored(t.text_dim, "Memory when loaded: %s for the weights, up to %s for a full chat. The package is about %s on disk.",
                        weights.c_str(), FormatCompiledBytes(published_.cache_bytes_per_token * context_).c_str(),
                        FormatCompiledBytes(published_.PackageBytes()).c_str());
+    for (const auto& line : MemoryLines(published_, context_)) {
+        ImGui::TextColored(line.fits ? t.success : t.warning, "%s", line.fits ? ICON_FA_CHECK : ICON_FA_TRIANGLE_EXCLAMATION);
+        ImGui::SameLine();
+        ImGui::TextColored(t.text, "%s: %s", line.what.c_str(), line.text.c_str());
+    }
     for (const auto& note : published_.notes) ImGui::TextColored(t.warning, "%s", note.c_str());
     std::error_code ec;
     if (std::filesystem::exists(PackagePath(), ec))

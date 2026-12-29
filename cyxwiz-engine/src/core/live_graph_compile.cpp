@@ -189,13 +189,9 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                     result->layer_parameters = CountParametersPerLayer(named, CompiledLayerOfModule(layers.provenance));
                     result->weight_slots = ::cyxwiz::WeightSlots(ParameterShapes(layers), layers.provenance);
                     result->memory = EstimateTrainingMemory(buildable, layers);
-                    if (const auto selected = Device::GetProcessDevice()) {
-                        const DeviceInfo device = Device(selected->type, selected->device_id).GetInfo();
-                        if (device.memory_total_known) {
-                            result->memory.device_name = device.name;
-                            result->memory.device_memory_bytes = device.memory_total;
-                        }
-                    }
+                    const DeviceMemory device = SelectedDeviceMemory();
+                    result->memory.device_name = device.name;
+                    result->memory.device_memory_bytes = device.bytes;
                     result->parameters_counted = true;
                 } else {
                     spdlog::debug("Live graph compile: parameter count skipped: {}", error);

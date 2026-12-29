@@ -176,7 +176,11 @@ void Look(PublishedModel& model, uint64_t most_parameters) {
     }
 
     ModelLayers layers;
-    if (!ReadModelLayers(Compiled(graph), layers, error)) throw std::runtime_error("The model does not build: " + error);
+    const TrainingConfiguration config = Compiled(graph);
+    if (!ReadModelLayers(config, layers, error)) throw std::runtime_error("The model does not build: " + error);
+    if (const auto estimate = EstimateTrainingMemory(config, layers); estimate.available)
+        model.train_bytes = estimate.BytesWithoutBatch();
+    model.device = SelectedDeviceMemory();
     const auto slots = WeightSlots(ParameterShapes(layers), layers.provenance);
     if (const auto why = Unmatched(weight_match::Match(file, slots)); !why.empty()) throw std::runtime_error(why);
 }
@@ -245,6 +249,23 @@ PublishedModel LookAtPublishedModel(const fs::path& weights, uint64_t most_param
         model.remedy = reason.what();
     }
     return model;
+}
+
+std::vector<MemoryLine> MemoryLines(const PublishedModel& model, size_t context) {
+    const auto line = [&](const char* what, const char* about, uint64_t bytes, const char* advice, const char* fits) {
+        MemoryLine made{what, about + FormatCompiledBytes(bytes)};
+        made.fits = model.device.bytes == 0 || bytes <= model.device.bytes;
+        if (!made.fits) made.text += ", more than this device has. " + std::string(advice);
+        else if (model.device.bytes > 0) made.text += " of this device's " + FormatCompiledBytes(model.device.bytes) + ". " + fits;
+        else made.text += ".";
+        return made;
+    };
+    std::vector<MemoryLine> lines{line("Chat", "about ", model.WeightBytes() + model.cache_bytes_per_token * context,
+                                       "Choose a shorter context, a smaller model or a larger device.", "Fits.")};
+    if (model.train_bytes > 0)
+        lines.push_back(line("Train", "at least ", model.train_bytes, "Freeze layers or use a larger device.",
+                             "The batch comes on top."));
+    return lines;
 }
 
 std::vector<size_t> ContextChoices(size_t longest) {

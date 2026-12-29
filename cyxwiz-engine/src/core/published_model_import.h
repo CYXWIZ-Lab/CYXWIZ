@@ -5,6 +5,7 @@
 // settings. What the Open Model File window shows and starts; no ImGui.
 
 #include "model_format.h"
+#include "model_memory_estimate.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +38,9 @@ struct PublishedModel {
 
     size_t bytes_a_weight = sizeof(float);  // in a package: 2 when the file is in one 16-bit type
 
+    uint64_t train_bytes = 0;               // the least a training run holds; 0: not known
+    DeviceMemory device;                    // the one it would run on
+
     uint64_t WeightBytes() const { return parameters * sizeof(float); }  // once loaded
     uint64_t PackageBytes() const { return parameters * bytes_a_weight; }
 };
@@ -46,6 +50,15 @@ struct PublishedModel {
 // no more parameters than a package counts.
 PublishedModel LookAtPublishedModel(const std::filesystem::path& weights,
                                     uint64_t most_parameters = kMostPackageParameters);
+
+// Whether the device holds a chat of `context` tokens, and training. Nothing is
+// refused for it: the package may be meant for another PC.
+struct MemoryLine {
+    std::string what;  // "Chat", "Train"
+    std::string text;
+    bool fits = true;
+};
+std::vector<MemoryLine> MemoryLines(const PublishedModel& model, size_t context);
 
 // 1,024, 2,048, ... up to the longest, and the longest itself.
 std::vector<size_t> ContextChoices(size_t longest);

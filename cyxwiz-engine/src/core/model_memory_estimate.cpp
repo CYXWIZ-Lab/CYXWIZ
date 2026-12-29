@@ -1,5 +1,7 @@
 #include "model_memory_estimate.h"
 
+#include "materialization_memory_guard.h"
+
 #include "model_builder.h"
 #include "optimizer_step.h"
 #include "provider_placement.h"
@@ -255,6 +257,15 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
             }
         },
         error);
+}
+
+DeviceMemory SelectedDeviceMemory() {
+    const auto selected = Device::GetProcessDevice();
+    if (!selected) return {};
+    const DeviceInfo device = Device(selected->type, selected->device_id).GetInfo();
+    if (device.memory_total_known) return {device.name, device.memory_total};
+    if (selected->type == DeviceType::CPU) return {device.name, DetectMaterializationMemorySnapshot().total_bytes};
+    return {device.name, 0};
 }
 
 uint64_t LayerByLayerStepBytes(const std::map<std::string, uint64_t>& trained, size_t state_tensors, bool in_turn,

@@ -43,6 +43,14 @@ class Optimizer;
 struct BuiltModuleProvenance;
 struct TrainingConfiguration;
 
+// The device this process computes on and its whole memory: a GPU's own, this
+// PC's for the CPU. 0 bytes: the device does not say.
+struct DeviceMemory {
+    std::string name;
+    uint64_t bytes = 0;
+};
+DeviceMemory SelectedDeviceMemory();
+
 struct ModelMemoryEstimate {
     bool available = false;
     std::string unavailable_reason;
@@ -72,6 +80,8 @@ struct ModelMemoryEstimate {
     uint64_t backward_bytes = 0;
     uint64_t optimizer_step_bytes = 0;
     uint64_t total_bytes = 0;            // the peak
+    // Without the batch, whatever its size: the least a training run needs
+    uint64_t BytesWithoutBatch() const { return parameter_bytes + gradient_bytes + optimizer_bytes + state_bytes; }
     bool PeaksInOptimizerStep() const { return optimizer_step_bytes > backward_bytes; }
 
     // The device training would run on, when its memory size is known.
