@@ -12,6 +12,9 @@
 #include "paired_speech_graph_test_util.h"
 
 #include <cyxwiz/audio_training_draws.h>
+#include <cyxwiz/optimizers/dense.h>
+#include <cyxwiz/scheduler.h>
+#include <cmath>
 #include <nlohmann/json.hpp>
 #include <random>
 #include <algorithm>
@@ -354,6 +357,84 @@ void CheckOptimizerExports(bool dump) {
     plain.Connect(loss, second);
     Check(cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options).empty() &&
               Contains(error, "second optimizer"), "a second optimizer must not disappear during export");
+}
+
+void CheckOptimizerSchedules(bool dump) {
+    using cyxwiz::CodeFramework;
+    using gui::NodeType;
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    std::string error;
+    const auto export_torch = [&](const Graph& graph) {
+        return cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, CodeFramework::PyTorch, error, options);
+    };
+
+    // With lambda=0, unit gradients and StepLR(1, 0.1), CyxWiz goes
+    // 1 -> 0.9 -> 0.89. Stock ASGD uses the previous eta and reaches 0.8.
+    auto graph = Mlp();
+    auto& optimizer = graph.nodes.back();
+    optimizer.type = NodeType::ASGD;
+    optimizer.name = "ASGD";
+    optimizer.parameters = {{"learning_rate", "0.1"}, {"lambd", "0"}, {"lr_schedule", "warmup_linear"}};
+    Check(export_torch(graph).empty() && Contains(error, "scheduled ASGD"),
+          "decline ASGD with an update schedule");
+    optimizer.parameters.erase("lr_schedule");
+    const int id = optimizer.id;
+    const int step = graph.Add(NodeType::StepLR, "StepLR", {{"step_size", "1"}, {"gamma", "0.1"}});
+    graph.Connect(id, step);
+    Check(export_torch(graph).empty() && Contains(error, "scheduled ASGD"),
+          "decline ASGD with an epoch scheduler");
+
+    // Run the emitted setup with 20, 4 and 4 total updates respectively.
+    const auto schedule = [&](const char* tag, const char* kind, const char* ratio) {
+        auto model = Mlp();
+        auto& node = model.nodes.back();
+        node.type = NodeType::Adamax;
+        node.name = "Adamax";
+        node.parameters = {{"learning_rate", "0.125"}, {"lr_schedule", kind},
+                           {"warmup_ratio", ratio}, {"min_lr_ratio", "0.5"}};
+        const auto source = export_torch(model);
+        Check(error.empty() && Contains(source, "optim.Adamax("), std::string(tag) + " setup: " + error);
+        if (dump) {
+            std::cout << "BEGIN " << tag << '\n' << source << "\nEND " << tag << '\n';
+            // Include the rate before each update and after the last step.
+            // The companion Python test executes the emitted scheduler.
+            cyxwiz::DenseOptimizer native(cyxwiz::OptimizerType::Adamax, 0.125);
+            std::vector<double> rates;
+            auto record = [&](cyxwiz::LRScheduler& schedule, int count) {
+                rates.push_back(native.GetLearningRate());
+                for (int i = 1; i <= count; ++i) {
+                    schedule.Step(i);
+                    rates.push_back(native.GetLearningRate());
+                }
+            };
+            const float share = std::stof(ratio);
+            if (std::string(kind) == "one_cycle") {
+                cyxwiz::OneCycleLR cycle(&native, 0.125, 4, share);
+                record(cycle, 4);
+            } else {
+                cyxwiz::WarmupDecayLR linear(&native, 0.125, static_cast<int>(std::llround(20.0 * share)),
+                                              20, "linear", 0.5);
+                record(linear, 20);
+            }
+            std::cout << "RATES " << tag << " " << nlohmann::json(rates).dump() << '\n' << std::flush;
+        }
+        return source;
+    };
+    const auto warmup = schedule("warmup_half", "warmup_linear", "0.125");
+    Check(Contains(warmup, "warmup_ratio = 0.125") && Contains(warmup, "fraction >= 0.5") &&
+              !Contains(warmup, "warmup = round("), "warmup rounds 2.5 updates up to three");
+    Check(Contains(schedule("cycle_zero", "one_cycle", "0"), "warmup_ratio = 0.0"),
+          "zero is a float for PyTorch OneCycleLR");
+    const auto peak = schedule("cycle_peak", "one_cycle", "0.25");
+    Check(Contains(peak, "warmup_ratio * total_updates == 1.0") &&
+              Contains(peak, "CosineAnnealingLR(optimizer, T_max=total_updates - 1") &&
+              Contains(peak, "pct_start=warmup_ratio"), "one rising update starts at the peak without dividing by zero");
+    if (!dump) {
+        const auto precise = schedule("cycle_float32", "one_cycle", "0.001");
+        Check(Contains(precise, "warmup_ratio = " + nlohmann::json(0.001f).dump()),
+              "use the compiler's Float32 ratio before determining cycle boundaries");
+    }
 }
 
 void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false,
@@ -3002,6 +3083,10 @@ void CheckSpeakerExport() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dump-optimizer-schedules") {
+        CheckOptimizerSchedules(true);
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--dump-optimizers") {
         CheckOptimizerExports(true);
         return g_failures == 0 ? 0 : 1;
@@ -3039,6 +3124,7 @@ int main(int argc, char** argv) {
     std::cout << "test_code_export\n";
     try {
         CheckOptimizerExports(false);
+        CheckOptimizerSchedules(false);
         CheckCsvClassifier(false);
         CheckCsvClassifier(false, true);
         CheckCsvClassifier(false, false, true);

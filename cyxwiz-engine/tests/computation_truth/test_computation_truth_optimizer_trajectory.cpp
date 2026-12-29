@@ -113,8 +113,56 @@ void CheckDenseOptimizers() {
     }
 }
 
+void CheckDenseBoundaries() {
+    using Type = cyxwiz::OptimizerType;
+    using cyxwiz::DenseOptimizer;
+    // The true result fits Float32 even though intermediate products can overflow.
+    const auto first = [](cyxwiz::Optimizer& opt, float p, float g, double expected, const char* what) {
+        const float start[] = {p, 0};
+        const float gradient[] = {g, 0};
+        Params weights{{"w", Tensor({1, 2}, start)}};
+        opt.Step(weights, {{"w", Tensor({1, 2}, gradient)}});
+        const auto* result = weights.at("w").ReadData<float>();
+        Check(std::abs(result[0] - expected) <= 1e-7 + 3e-6 * std::abs(expected) && result[1] == 0, what);
+    };
+    DenseOptimizer adamax(Type::Adamax, 2, {{"beta1", 0.5}});
+    first(adamax, 0, 2e38f, -2, "Adamax divides before scaling a large first moment");
+    DenseOptimizer muon(Type::Muon, 1, {{"ns_steps", 1}});
+    first(muon, 0, 1e22f, -(3.4445 - 4.775 + 2.0315), "Muon normalizes a large row");
+    DenseOptimizer lars(Type::LARS, 1, {{"trust_coefficient", 0.1}});
+    first(lars, 1, 2e19f, 0.9, "LARS large norm");
+    cyxwiz::LAMBOptimizer lamb(0.1, 0.9, 0.999, 1e-6, 0);
+    first(lamb, 2e19f, 1, 1.8e19, "LAMB large norm");
+
+    // The first parameter is new and the second has already stepped. A rate
+    // that underflows only on the second must leave both parameters untouched.
+    DenseOptimizer asgd(Type::ASGD, 1, {{"lambd", 1}, {"power", 200}});
+    Params params{{"a", Tensor::Ones({1})}, {"b", Tensor::Ones({1})}};
+    const Params grads{{"a", Tensor::Ones({1})}, {"b", Tensor::Ones({1})}};
+    asgd.Step(params, {{"b", grads.at("b")}});
+    bool rejected = false;
+    try {
+        asgd.Step(params, grads);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    cyxwiz::OptimizerState state;
+    std::string error;
+    Check(rejected && asgd.GetStepCount() == 1 && asgd.ExportState(state, error) &&
+          !state.tensors.count("updates/a") && params.at("a").ReadData<float>()[0] == 1 &&
+          params.at("b").ReadData<float>()[0] == -1, "ASGD refuses an underflowing eta before the first write");
+    DenseOptimizer large(Type::ASGD, 1e-21, {{"lambd", 1e20}});
+    Check(large.ExportState(state, error), "ASGD valid state");
+    state.learning_rate = 1e20;
+    Check(!large.ImportState(state, error) && large.GetLearningRate() == 1e-21,
+          "ASGD rejects a restored rate whose shrinkage would overflow");
+    large.SetLearningRate(0);
+    first(large, 2e19f, 1, 2e19, "ASGD preserves weights at zero rate");
+}
+
 void CheckBoundaries() {
     CheckDenseOptimizers();
+    CheckDenseBoundaries();
     using namespace cyxwiz;
     constexpr int last = (std::numeric_limits<int>::max)();
     const float one = 1, quarter = 0.25f;
@@ -298,7 +346,19 @@ std::unique_ptr<cyxwiz::Optimizer> MakeOptimizer(const std::string& name, const 
         optimizer->SetLearningRate(get("learning_rate"));
         return optimizer;
     }
-    return nullptr;
+    if (name == "lamb")
+        return std::make_unique<cyxwiz::LAMBOptimizer>(get("learning_rate"), get("beta1"), get("beta2"),
+                                                       get("epsilon") * epsilon_scale, get("weight_decay"));
+    using Type = cyxwiz::OptimizerType;
+    static const std::map<std::string, Type> dense{
+        {"lion", Type::Lion}, {"adamax", Type::Adamax}, {"radam", Type::RAdam}, {"adafactor", Type::Adafactor},
+        {"muon", Type::Muon}, {"asgd", Type::ASGD}, {"rprop", Type::Rprop}, {"lars", Type::LARS}};
+    const auto kind = dense.find(name);
+    if (kind == dense.end()) return nullptr;
+    auto options = h.get<cyxwiz::DenseOptions>();
+    options.erase("learning_rate");
+    if (options.count("epsilon")) options.at("epsilon") *= epsilon_scale;
+    return std::make_unique<cyxwiz::DenseOptimizer>(kind->second, get("learning_rate"), options);
 }
 
 Tensor MakeTensor(const std::vector<size_t>& shape, const std::vector<double>& values, bool float64) {
@@ -333,6 +393,7 @@ double Excess(const std::vector<double>& actual, const std::vector<double>& expe
 
 struct Trajectory {
     double worst = 0.0;    // over every checkpoint, in tolerances
+    double max_abs = 0.0;
     int worst_step = 0;
     std::string error;
 };
@@ -366,11 +427,35 @@ Trajectory Run(const json& c, const json& stream, double epsilon_scale, int resu
         }
         const std::string key = std::to_string(step);
         if (expected.contains(key)) {
-            const double excess = Excess(Read(weight), expected.at(key).get<std::vector<double>>(), atol, rtol);
-            if (excess > result.worst) {
-                result.worst = excess;
-                result.worst_step = step;
+            auto compare = [&](const Tensor& value, const json& reference, const std::string& label) {
+                const auto actual = Read(value);
+                const auto target = reference.get<std::vector<double>>();
+                if (value.Shape() != shape || target.size() != actual.size()) {
+                    result.error = label + " shape mismatch at step " + key;
+                    return;
+                }
+                for (size_t i = 0; i < actual.size(); ++i) {
+                    if (!std::isfinite(actual[i]) || !std::isfinite(target[i])) {
+                        result.error = label + " nonfinite at step " + key;
+                        return;
+                    }
+                    result.max_abs = std::max(result.max_abs, std::abs(actual[i] - target[i]));
+                }
+                const double excess = Excess(actual, target, atol, rtol);
+                if (excess > result.worst) {
+                    result.worst = excess;
+                    result.worst_step = step;
+                }
+            };
+            compare(weight, expected.at(key), "weight");
+            if (name == "asgd") {
+                // ASGD's public parameters are live weights. Check the
+                // separate average against torch's ax across the restart.
+                cyxwiz::OptimizerState state;
+                if (!optimizer->ExportState(state, result.error)) return result;
+                compare(state.tensors.at("first_moment/weight"), c.at("expected_average").at(key), "average");
             }
+            if (!result.error.empty()) return result;
         }
         if (step == resume_after) {
             cyxwiz::OptimizerState state;
@@ -445,7 +530,8 @@ int RunAll(int argc, char** argv) {
         }
         Check(run.worst <= 1.0, case_name + ": step " + std::to_string(run.worst_step) + " is " +
                                     std::to_string(run.worst) + " tolerances from PyTorch");
-        std::printf("  %-36s worst %.3g tolerances (step %d)\n", case_name.c_str(), run.worst, run.worst_step);
+        std::printf("  %-36s worst %.3g tolerances (step %d), max abs %.9g\n",
+                    case_name.c_str(), run.worst, run.worst_step, run.max_abs);
         std::fflush(stdout);
         ++checked;
         if (c.contains("epsilon_x10_tolerances")) {

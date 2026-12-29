@@ -691,6 +691,11 @@ csv_export::OptimizerSettings OptimizerForTarget(const TrainingConfiguration& co
                                {"d", p.at("clip_threshold")}, {"weight_decay", p.at("weight_decay")}};
                 break;
             case NodeType::ASGD:
+                // Stock ASGD saves the next eta before the scheduler advances.
+                // The Engine computes eta from the rate of the current update.
+                if (scheduled)
+                    throw std::invalid_argument("PyTorch cannot reproduce scheduled ASGD. Use a constant rate "
+                                                "or train in Studio");
                 out.options = {{"lambd", p.at("lambd")}, {"alpha", p.at("power")}, {"t0", p.at("t0")},
                                {"weight_decay", p.at("weight_decay")}};
                 break;
@@ -910,6 +915,8 @@ private:
     const CodeExportOptions& options_;
     csv_export::Recipe csv_;
     std::optional<csv_export::OptimizerSettings> selected_optimizer_;
+    float warmup_ratio_ = 0.0f;
+    float min_lr_ratio_ = 0.0f;
     std::string& error_;
     std::string BlockedCodegenConfiguration(const char* framework, const std::string& reason) const {
         error_ = std::string(framework) + ": " + reason;
@@ -1228,10 +1235,16 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
             if (layer.node_id == id && layer.units > 0) counted_classes_[id] = layer.units;
     }
     ReadSequenceLayers(compiled);
-    if (std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return UsesCompiledOptimizer(n.type); })) {
+    const bool compiled_optimizer = std::any_of(nodes_.begin(), nodes_.end(),
+                                               [](const MLNode& n) { return UsesCompiledOptimizer(n.type); });
+    // All per-update schedules use the compiler's Float32 ratios. Rounding
+    // the original text instead can select a different first learning rate.
+    const auto* legacy = !compiled_optimizer && framework == CodeFramework::PyTorch ? FindExportOptimizerNode() : nullptr;
+    if (compiled_optimizer || (legacy && GetParamOrDefault(*legacy, "lr_schedule", "none") != "none")) {
         const auto& config = compiled();
         const auto* selected = FindNodeById(config.optimizer_node_id);
-        if (!selected || !UsesCompiledOptimizer(selected->type) || config.optimizer_type != selected->type) {
+        if (!selected || config.optimizer_type != selected->type ||
+            (compiled_optimizer ? !UsesCompiledOptimizer(selected->type) : selected != legacy)) {
             out.code = BlockedCodegenConfiguration("Optimizer", "Connect one supported optimizer to the training loss");
             return out;
         }
@@ -1248,11 +1261,15 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
                 return out;
             }
         }
-        try {
-            selected_optimizer_ = OptimizerForTarget(config, framework);
-        } catch (const std::invalid_argument& error) {
-            out.code = BlockedCodegenConfiguration("Optimizer", error.what());
-            return out;
+        warmup_ratio_ = config.warmup_ratio;
+        min_lr_ratio_ = config.min_lr_ratio;
+        if (compiled_optimizer) {
+            try {
+                selected_optimizer_ = OptimizerForTarget(config, framework);
+            } catch (const std::invalid_argument& error) {
+                out.code = BlockedCodegenConfiguration("Optimizer", error.what());
+                return out;
+            }
         }
     }
     if (sorted_ids.size() >= 6 && left_out_node_id_ < 0) {
@@ -3565,18 +3582,25 @@ std::string GraphCodeExporter::PyTorchOptimizerSetup() const {
             break;
     }
     const std::string schedule = GetParamOrDefault(*node, "lr_schedule", "none");
-    if (schedule == "one_cycle") {
-        code += "    # lr_schedule=one_cycle per optimizer update: lr is the peak, warmup_ratio the rising share\n";
+    if (schedule != "none") {
+        code += "    # lr_schedule=" + schedule + " per optimizer update\n";
         code += "    total_updates = 1000  # TODO: epochs * ceil(batches_per_epoch / grad_accum_steps)\n";
-        code += "    scheduler = optim.lr_scheduler.OneCycleLR(optimizer, max_lr=" + lr + ", total_steps=total_updates, pct_start=" +
-                GetParamOrDefault(*node, "warmup_ratio", "0.02") + ", cycle_momentum=False)\n";
+        code += "    warmup_ratio = " + nlohmann::json(warmup_ratio_).dump() + "\n";
+    }
+    if (schedule == "one_cycle") {
+        code += "    if warmup_ratio * total_updates == 1.0:\n";
+        code += "        # A single rising update starts at the peak. OneCycleLR would divide by zero.\n";
+        code += "        scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=total_updates - 1, eta_min=" +
+                lr + " / 250000)\n";
+        code += "    else:\n";
+        code += "        scheduler = optim.lr_scheduler.OneCycleLR(optimizer, max_lr=" + lr +
+                ", total_steps=total_updates, pct_start=warmup_ratio, cycle_momentum=False)\n";
     } else if (schedule != "none") {
         const std::string decay = schedule == "warmup_linear" ? "linear"
                                 : schedule == "warmup_constant" ? "constant" : "cosine";
-        code += "    # lr_schedule=" + schedule + " per optimizer update (CyxWiz WarmupDecayLR)\n";
-        code += "    total_updates = 1000  # TODO: epochs * ceil(batches_per_epoch / grad_accum_steps)\n";
-        code += "    warmup = round(" + GetParamOrDefault(*node, "warmup_ratio", "0.02") + " * total_updates)\n";
-        code += "    min_ratio = " + GetParamOrDefault(*node, "min_lr_ratio", "0.1") + "\n";
+        code += "    whole, fraction = divmod(warmup_ratio * total_updates, 1)\n";
+        code += "    warmup = int(whole) + (fraction >= 0.5)  # CyxWiz rounds a half update up\n";
+        code += "    min_ratio = " + nlohmann::json(min_lr_ratio_).dump() + "\n";
         code += "    def lr_factor(done):  # done = completed updates; returns the factor for the next one\n";
         code += "        u = min(max(done + 1, 1), total_updates)\n";
         code += "        if u <= warmup:\n";

@@ -90,6 +90,35 @@ GPUs configures `-DCYXWIZ_ORACLE_DEVICES="cpu;cuda;opencl"`. GPU entries run
 one at a time per device. `test_transformer_dropout` gets its device and an
 output file (`<build>/oracle/transformer_dropout_<device>.json`) as arguments.
 
+## Optimizer trajectories and schedule exports
+
+`test_computation_truth_optimizer_trajectory` checks the 16 optimizer types
+available on the training canvas. It runs the two SGD configurations and the
+other 15 types on tiny gradients and on a stream with exact zeros. Each
+Float32 case compares a 4 × 5 parameter at updates 1, 5, 10, 25 and 50 against
+a CPU PyTorch reference. The test restores the optimizer into a fresh instance
+after update 25. ASGD also checks the running average against PyTorch's
+`ax`. The absolute and relative tolerances are 2e-6 and 2e-5. Float64 cases
+check the Engine's type refusal when the device supports Float64.
+
+The references use `torch.optim` where the algorithms agree. Lion, LAMB,
+LARS and the Float32 matrix variant of Muon use separate tensor equations.
+For the 12 configurations with epsilon, the test also requires one stream
+to miss by more than ten tolerances after multiplying epsilon by ten.
+
+To regenerate or exercise these checks from the repository root, use the
+same torch version recorded in the fixture. The last command uses the
+built `test_code_export` to compare PyTorch and native rates at every update,
+including warmup ties and zero or one rising update in a one-cycle schedule.
+Add `--dll-dir` for dependency directories if needed.
+
+```
+python cyxwiz-engine/tests/computation_truth/reference/generate_optimizer_trajectory_fixtures.py
+python scripts/checks/check_oracle_fixtures.py . --update optimizer_trajectory_pytorch.json
+python scripts/checks/check_oracle_coverage.py .
+python cyxwiz-engine/tests/computation_truth/reference/verify_optimizer_schedules.py --runtime build/bin/Release
+```
+
 ## Level 2: a model trained against its own PyTorch export
 
 `test_oracle_train` (`tests/oracle/test_oracle_train.cpp`, ctest
