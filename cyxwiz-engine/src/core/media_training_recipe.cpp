@@ -1,4 +1,5 @@
 #include "media_training_recipe.h"
+#include "media_replay_identity.h"
 
 #include "audio_clip_policy.h"
 #include "audio_dataset_batcher.h"
@@ -95,8 +96,9 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split, bool 
 std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSourceRef& role, const std::string& part,
                                                                const DataRegistry::AudioDatasetEntry& training,
                                                                const TrainingConfiguration& config,
-                                                               std::string& error) {
-    const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(role.dataset_name);
+                                                               std::string& error,
+                                                               const media_replay::Roles<media_replay::Audio>* held = nullptr) {
+    const auto entry = held ? held->Get(role.dataset_name) : DataRegistry::Instance().CopyAudioDatasetEntry(role.dataset_name);
     if (!entry) {
         error = "'" + role.dataset_name + "' is wired as " + part + " but is not a loaded audio dataset";
         return std::nullopt;
@@ -242,17 +244,19 @@ TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry
 
 }  // namespace
 
-TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) {
-    return MakeTrainingRecipe(
+TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry, const TrainingConfiguration* run_config) {
+    media_replay::Roles<media_replay::Images> held(run_config, image_entry, "image", &DataRegistry::CopyImageDatasetEntry);
+    auto inputs = std::move(held.inputs);
+    auto recipe = MakeTrainingRecipe(
         "Training Model (Image)", "Training from Image Dataset",
-        [image_entry](TrainingConfiguration config, int, std::string& error) -> std::unique_ptr<TrainingExecutor> {
+        [image_entry, held](TrainingConfiguration config, int, std::string& error) -> std::unique_ptr<TrainingExecutor> {
             // A Validation or Test image dataset wired to the Data Split (TOFIX178
             // 1.5): read in full as that part, through the same image steps.
             std::optional<DataRegistry::ImageDatasetEntry> dev_entry, test_entry;
             for (auto [role, entry] : {std::pair{&config.dataset_roles.dev, &dev_entry},
                                        std::pair{&config.dataset_roles.test, &test_entry}}) {
                 if (!role->IsSupplied() || role->joined_to_training) continue;
-                *entry = DataRegistry::Instance().CopyImageDatasetEntry(role->dataset_name);
+                *entry = held.Get(role->dataset_name);
                 if (!*entry) {
                     error = "'" + role->dataset_name + "' is wired as " +
                             (role == &config.dataset_roles.dev ? "validation" : "test") +
@@ -326,14 +330,22 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
             return executor;
         },
         ImageTestRole(image_entry));
+    recipe.replay_inputs = std::move(inputs);
+    return recipe;
 }
 
-TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) {
+TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry, const TrainingConfiguration* run_config) {
     // Recordings with their text train through the Data Loader's named pins.
     if (audio_entry.paired) return SpeechTrainingRecipe(std::move(audio_entry));
-    return MakeTrainingRecipe(
+    media_replay::Roles<media_replay::Audio> held(run_config, audio_entry, "audio", &DataRegistry::CopyAudioDatasetEntry);
+    auto inputs = std::move(held.inputs);
+    if (run_config && run_config->audio_preprocessing.has_augmentation) {
+        const auto& spec = run_config->audio_preprocessing.augmentation;
+        if (spec.RecordedNoise() || (spec.Room() && spec.rooms == AudioRooms::Recorded)) inputs.clear();
+    }
+    auto recipe = MakeTrainingRecipe(
         "Training Model (Audio)", "Training from Audio Dataset",
-        [audio_entry](TrainingConfiguration config, int batch_size,
+        [audio_entry, held](TrainingConfiguration config, int batch_size,
                       std::string& error) -> std::unique_ptr<TrainingExecutor> {
             // AudioDatasetBatcher loads with the entry's settings and computes
             // the features config.audio_preprocessing describes (Spectrogram /
@@ -379,7 +391,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 if (!role->IsSupplied() || role->joined_to_training) continue;
                 const bool dev = role == &config.dataset_roles.dev;
                 const std::string part = dev ? "validation" : "test";
-                const auto entry = WiredAudioEntry(*role, part, audio_entry, config, error);
+                const auto entry = WiredAudioEntry(*role, part, audio_entry, config, error, &held);
                 if (!entry) return nullptr;
                 std::shared_ptr<AudioDatasetBatcher> set;
                 try {
@@ -476,6 +488,8 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             role.rows = std::move(batcher);
             return role;
         });
+    recipe.replay_inputs = std::move(inputs);
+    return recipe;
 }
 
 }  // namespace cyxwiz

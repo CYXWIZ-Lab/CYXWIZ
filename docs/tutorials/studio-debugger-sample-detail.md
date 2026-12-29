@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 related:
   - studio-debugger.md
   - studio-debugger-sample-trace.md
@@ -165,7 +165,46 @@ total. No raw text, audio or images are added to this history.
 For a local table, verification checks the file, prepared rows and schema.
 A stream also needs matching Parquet bytes, row groups and reader budget.
 With separate files, every supplied role needs its own unambiguous binding.
-Keep browsing the saved evidence if a reader has no restart recipe.
+
+### Check what a reopened reader can verify
+
+A window or sparse row number starts at one. **Reader index** starts at
+zero. For example, window 5 has reader index 4. A tokenizer can produce
+several windows from one document. Use the source link only when the
+recording retained that mapping.
+
+| Reader | What has to agree with the recording |
+| --- | --- |
+| Image folders | Ordered files and contents, class order and labels, graph settings and prepared image cache |
+| Audio clips | Recording bytes, clip order, groups, labels, exclusions, sample rate, clipping settings and prepared audio cache |
+| Sparse features | Ordered columns and feature names, row offsets, stored values, labels and partition assignments |
+| Token windows | Prepared data, vocabulary, target and mask columns, padding and ignored targets |
+| Streamed token windows | The window checks plus the physical Parquet file, row groups, schema and memory budget |
+
+In **Replay > Node replay**, scroll past the curves to **Optimizer state**.
+Choose a later **Resume** point, then scroll below the parameter values to
+**Replay verification**. In a narrow panel, the **Checkpoint** result
+appears below **Local inputs** and **Saved recipe**.
+
+After a restart, all three checks begin at **Pending**. Matching inputs
+and a rebuilt recipe let you run **Verify replay**. Only that step compares
+the private training result with the retained checkpoint. Switching
+samples or epochs clears the result. If the first **Resume** point has
+no earlier checkpoint, choose a later point.
+
+If the graph needs a prepared table or sparse features, restore the matching
+cache or open the same prepared result on the canvas. The debugger reads
+the result privately. It cannot infer missing features from the raw file.
+For images and audio, keep the prepared cache with the original source.
+Replay checks the prepared bytes on the recorded device. A missing set
+keeps the checkpoint read-only. Replaying a sparse run on CUDA groups
+weight gradients by feature in a repeatable order. The NVIDIA Dense
+provider also combines partial gradient sums at higher precision.
+Older recordings can differ when the order or precision of additions changes.
+
+Older recordings without reader evidence, paired speech, preference pairs
+and separate augmentation recordings remain available for inspection.
+A read-only message leaves the saved observations intact.
 
 ### Reopen a run that uses separate files
 
@@ -181,7 +220,9 @@ Keep browsing the saved evidence if a reader has no restart recipe.
 4. Choose **Rebuild recipe**, then **Verify replay**. For example, with
    11 updates per epoch, the engine can start from step 22 and compare
    its private result with step 33. A match covers model parameters,
-   optimizer state, scheduler and training cursor.
+   optimizer state and training cursor. A run with a scheduler also
+   compares its saved state. **Reset check** clears the result without
+   changing the recording.
 
 If the check reports a changed input, compare each file with the version
 used for training. Matching row counts and file sizes are insufficient.

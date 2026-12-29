@@ -6277,7 +6277,7 @@ configure_training_executor_harness(test_training_scheduler_lifecycle)
 add_executable(test_training_manager_session
     tests/test_training_manager_session.cpp
 )
-target_link_libraries(test_training_manager_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_training_manager_session PRIVATE cyxwiz-engine-lib SndFile::sndfile)
 configure_training_executor_harness(test_training_manager_session)
 target_link_libraries(test_training_manager_session PRIVATE
     cyxwiz-implot3d

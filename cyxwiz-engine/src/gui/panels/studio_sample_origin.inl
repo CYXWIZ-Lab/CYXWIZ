@@ -2,7 +2,7 @@
 void DrawChooser(const std::vector<int64_t>& rows,size_t& slot) {
     ImGui::PushID("batchNavigator");
     Pager(slot,rows.size());
-    ImGui::TextWrapped("Slot %zu of %zu    Reader row %lld",slot+1,rows.size(),static_cast<long long>(rows[slot]));
+    ImGui::TextWrapped("Slot %zu of %zu    Reader index %lld",slot+1,rows.size(),static_cast<long long>(rows[slot]));
     const auto row=rows[slot];
     if (std::count(rows.begin(),rows.end(),row)>1) {
         Note("Same row, different draws");
@@ -30,7 +30,8 @@ void DrawOrigin(const Batch& batch,size_t slot) {
     const auto detail=OriginFor(batch,slot);
     CardHeading("Sample origin");
     if (!detail.available) { Note("No reader index for this slot."); return; }
-    Fact(detail.reader.c_str(),detail.local_index);
+    if (!detail.position.empty()) Fact(detail.reader.c_str(),detail.position);
+    Fact(detail.position.empty() ? detail.reader.c_str() : "Reader index",detail.local_index);
     Tip("Zero-based index in this reader. Earlier preparation may have changed the row order.");
     Fact("Draw in pass",detail.draw);
     Tip("Position in the recorded reader order, starting at one. The same row can be drawn more than once.");

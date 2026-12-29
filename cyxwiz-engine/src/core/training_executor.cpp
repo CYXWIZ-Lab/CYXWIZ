@@ -1720,6 +1720,7 @@ void TrainingExecutor::Train(
         if (p.module_index && *p.module_index < snapshot_run_record_.module_nodes.size())
             snapshot_run_record_.module_nodes[*p.module_index] = p.node_id;
     snapshot_run_record_.checkpoint_folder = run_folder_.string();
+    if (auto check = std::move(prepared_reader_check_); check) check(resume_identity_);
     if (roles.folder_fingerprints && !resume_identity_.dataset_manifest_json.empty() &&
         (resume_enabled_ || !resume_from_.empty())) {
         try {

@@ -5,7 +5,7 @@
 
 namespace cyxwiz::sample_trace {
 struct OriginView {
-    std::string reader, local_index, draw, coverage, restart;
+    std::string reader, local_index, draw, coverage, restart, position;
     size_t occurrence=0, repeats=0;
     bool omitted=false, available=false;
 };
@@ -29,8 +29,10 @@ inline OriginView DescribeOrigin(const backward_history::BatchOrigin& origin, co
         case K::Parquet: out.reader="Parquet file row"; break;
         case K::Image: out.reader="Prepared image index"; break;
         case K::Audio: out.reader="Manifest clip"; break;
-        case K::Sequence: out.reader="Sequence reader row"; break;
-        case K::Sparse: out.reader="Sparse reader row"; break;
+        case K::Sequence: out.reader="Window";
+            out.position=std::to_string(static_cast<uint64_t>(row)+1); break;
+        case K::Sparse: out.reader="Sparse row";
+            out.position=std::to_string(static_cast<uint64_t>(row)+1); break;
         default: out.reader="Reader row"; break;
     }
     if (!has_decision || !retained) out.coverage="No decisions retained for this slot";
@@ -46,8 +48,10 @@ inline OriginView DescribeOrigin(const backward_history::BatchOrigin& origin, co
     switch (origin.reader) {
         case K::Parquet: out.restart="Check source and stream bytes, row groups, schema and shuffle budget."; break;
         case K::Table: out.restart="Check source bytes, prepared rows and schema for every bound role."; break;
-        case K::Image: case K::Audio: case K::Sequence: case K::Sparse:
-            out.restart="This reader has no restart recipe. A retained session may still have its original inputs."; break;
+        case K::Image: out.restart="Check image contents, order, labels and preparation settings."; break;
+        case K::Audio: out.restart="Check clip contents, manifest, groups and decode settings."; break;
+        case K::Sequence: out.restart="Check windows, targets, masks, vocabulary and any Parquet layout."; break;
+        case K::Sparse: out.restart="Check CSR values, column order, vocabulary, labels and split."; break;
         default: out.restart="Reader details unavailable. Check checkpoint eligibility separately."; break;
     }
     return out;

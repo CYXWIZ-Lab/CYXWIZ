@@ -1,4 +1,12 @@
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/audio_manifest.h"
+#include "../src/core/node_executors/text_tokenizer_operator.h"
+#include "../src/core/sparse_feature_dataset.h"
+#include "../src/core/sparse_feature_dataset_cache.h"
+#include "../src/core/sha256_digest.h"
+#include "../src/gui/engine_graph_training_dispatch.h"
+#include "audio_file_test_util.h"
+#include <opencv2/imgcodecs.hpp>
 #include "../src/core/data_registry.h"
 #include "../src/core/graph_training_prep.h"
 #include <fstream>
@@ -126,6 +134,8 @@ cyxwiz::TrainingConfiguration MakeConfig(
     return config;
 }
 
+#include "studio_reader_restart.inl"
+
 bool WaitFor(const std::function<bool()>& predicate,
              std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -211,6 +221,25 @@ void CheckTerminalTrace(const cyxwiz::TrainingMetrics& metrics,
 
 int main(int argc, char** argv) {
     namespace fs = std::filesystem;
+
+    if (argc == 4) {
+        const std::string backend = argv[1], action = argv[2], kind = argv[3];
+        Check(backend == "cpu" || backend == "cuda" || backend == "opencl", "backend");
+        Check(action == "record" || action == "verify", "mode");
+        Check(kind == "image" || kind == "audio" || kind == "sequence" || kind == "stream" || kind == "sparse", "reader");
+        auto root = fs::temp_directory_path() / ("cyxwiz_reader_restart_" + backend + "_" + kind);
+        if (action == "record") fs::remove_all(root);
+        fs::create_directories(root / "private");
+        const cyxwiz::ScopedDebugRunRootOverrideForTesting isolated(root / "private");
+        cyxwiz::test::InstallQualifiedRouteSnapshot();
+        const auto type = backend == "cpu" ? cyxwiz::DeviceType::CPU :
+            backend == "cuda" ? cyxwiz::DeviceType::CUDA : cyxwiz::DeviceType::OPENCL;
+        const auto active = cyxwiz::Device(type,0).ActivateExact(true);
+        Check(active.success && active.execution_validated,"activate replay device");
+        cyxwiz::CommitExecutionDeviceSelectionState({type,0,{}});
+        TestReaderRestart(root,kind,action == "record");
+        return 0;
+    }
 
     const auto work_dir = fs::temp_directory_path() /
         "cyxwiz_training_manager_session";
@@ -321,6 +350,17 @@ int main(int argc, char** argv) {
         cyxwiz::RunIdentity pair;
         pair.dataset_manifest_json=cyxwiz::DataFilesManifestJson({{"table",path},{"held",other}});
         auto changed=pair;
+        auto prepared_pair = pair;
+        auto window_recipe = recipe;
+        window_recipe.replay_sequence = "window-reader-settings";
+        for (auto& input : window_recipe.replay_inputs) input.kind = "sequence";
+        window_recipe.replay_inputs.front().name = "prepared_train";
+        Check(cyxwiz::IdentifyReplayInputs(prepared_pair, window_recipe).empty(),
+              "match prepared training data and a named supplied file");
+        auto ambiguous = pair;
+        window_recipe.replay_inputs.back().name = "unknown";
+        Check(!cyxwiz::IdentifyReplayInputs(ambiguous, window_recipe).empty(),
+              "unknown supplied input cannot authorize a guessed train source");
         Check(cyxwiz::IdentifyReplayInputs(pair,recipe).empty(),"bind a different reader to each supplied role");
         recipe.replay_inputs.back().role="test";
         Check(cyxwiz::IdentifyReplayInputs(changed,recipe).empty() && pair.dataset_fingerprint!=changed.dataset_fingerprint,

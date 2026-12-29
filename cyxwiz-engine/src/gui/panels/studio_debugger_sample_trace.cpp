@@ -865,7 +865,11 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
         }
         CardHeading("Recorded sample");
         Note(draw.title,DebuggerBright());
-        Fact(draw.detail.available?draw.detail.reader.c_str():"Source index",std::to_string(draw.row));
+        if (!draw.detail.position.empty()) {
+            Fact(draw.detail.reader.c_str(),draw.detail.position);
+            Fact("Reader index",draw.detail.local_index);
+            Tip("The reader counts from zero. A window can span several source tokens.");
+        } else Fact(draw.detail.available?draw.detail.reader.c_str():"Source index",std::to_string(draw.row));
         rowLink(draw);
         if (draw.detail.available) {
             Fact("Draw in pass",draw.detail.draw);

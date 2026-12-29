@@ -962,7 +962,9 @@ extern "C" __global__ void cyxwiz_mlp_param_grads(MlpNets P, const float* __rest
   __shared__ float dt[MLP_GR][MLP_GT + 1];
   __shared__ float at[MLP_GR][MLP_GT + 1];
   const int tu = threadIdx.x % MLP_GT, ti = threadIdx.x / MLP_GT;
-  float acc = 0.0f;
+  // Bound the float dot product to a single tile. Repeated small gradients
+  // otherwise lose precision against the running total on long batches.
+  double acc = 0.0;
   for (int r0 = 0; r0 < rows; r0 += MLP_GR) {
     const int nr = min(MLP_GR, rows - r0);
     for (int k = threadIdx.x; k < MLP_GR * MLP_GT; k += blockDim.x) {
@@ -981,7 +983,9 @@ extern "C" __global__ void cyxwiz_mlp_param_grads(MlpNets P, const float* __rest
       at[rr][ii] = a;
     }
     __syncthreads();
-    for (int rr = 0; rr < nr; ++rr) acc += dt[rr][tu] * at[rr][ti];
+    float partial = 0.0f;
+    for (int rr = 0; rr < nr; ++rr) partial += dt[rr][tu] * at[rr][ti];
+    acc += partial;
     __syncthreads();
   }
   const int u = u0 + tu, i = i0 + ti;

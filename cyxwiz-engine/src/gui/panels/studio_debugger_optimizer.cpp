@@ -9,6 +9,7 @@
 #include "../../core/project_manager.h"
 #include "../../core/training_manager.h"
 #include "../../core/studio_restart.h"
+#include "../../core/execution_device_preferences.h"
 #include <algorithm>
 #include "../../core/studio_optimizer_presentation.h"
 #include <cstdio>
@@ -32,6 +33,7 @@ struct VerifiedPoint {
     std::shared_ptr<CheckpointPreview> page, earlier;
     std::string page_error, graph;
     bool has_digest = false;
+    std::string reader;
 };
 
 std::vector<RetainedPoint> DiscoverPoints(const fs::path& root, const std::string& id, std::string& error) {
@@ -62,7 +64,14 @@ void LoadVerified(const RetainedPoint& point, VerifiedPoint& result) {
         return;
     }
     result.graph = view->Identity().graph_json;
-    result.has_digest = view->Identity().dataset_manifest_json.find("\"replay_sha256\"") != std::string::npos;
+    const auto& manifest_text = view->Identity().dataset_manifest_json;
+    if (manifest_text.find("image-v1") != std::string::npos) result.reader = "Images · Files, order and class labels";
+    else if (manifest_text.find("audio-v1") != std::string::npos) result.reader = "Audio · Clip manifest, groups and decode settings";
+    else if (manifest_text.find("sparse-v1") != std::string::npos) result.reader = "Sparse · CSR values, vocabulary, labels and split";
+    else if (manifest_text.find("sequence-v1") != std::string::npos)
+        result.reader = manifest_text.find("replay_groups") == std::string::npos
+            ? "Sequence · Windows, masks and vocabulary" : "Sequence · Windows, masks and Parquet layout";
+    result.has_digest = manifest_text.find("\"replay_sha256\"") != std::string::npos;
     if (ReadCheckpointPreview(point.path, *manifest, result.archive, error)) result.manifest = *manifest;
 }
 
@@ -108,7 +117,9 @@ struct StudioOptimizerView {
     int quantity = 0;
     bool precision = false;
     std::string navigation;
-    bool checking = false, checked = false;
+    bool checking = false, checked = false, rebuilding = false, discard = false;
+    int owner_id = -1;
+    std::optional<PendingExecutionDeviceSelection> device;
     std::shared_ptr<StudioRestart> restart;
     std::shared_ptr<ReplayDifference> difference;
     uint64_t task = 0;
@@ -139,9 +150,18 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
             });
     }
     auto& state = *optimizer_;
+    const auto device = GetSavedExecutionDeviceSelection();
+    const bool changed_device = !SameExecutionDeviceSelection(device, state.device);
     // A different draw or head must never inherit the result of a previous check.
-    // Allow an in-flight private verification to finish before clearing its result.
-    if (!state.busy && state.sample_scope != sample_scope) {
+    if (state.busy && !state.discard && (changed_device || state.sample_scope != sample_scope ||
+        state.points[state.selected].summary.completed_epoch != replay_.epoch ||
+        !current_graph || !MatchStudioGraph(Recording(), current_graph(), state.owner_id).allowed)) {
+        state.discard = true;
+        AsyncTaskManager::Instance().Cancel(state.task);
+    }
+    if (!state.busy && (changed_device || state.discard || state.sample_scope != sample_scope)) {
+        state.device = device;
+        state.discard = false;
         state.sample_scope = sample_scope;
         state.previous = -1;
         state.result.clear();
@@ -192,9 +212,13 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
     }
     if (state.reading) { ImGui::TextDisabled("Checking saved files..."); return; }
     if (state.busy) {
-        ImGui::TextWrapped("%s",state.checking ? "Checking saved state and local inputs..." :
+        ImGui::TextWrapped("%s",state.discard ? "Selection changed. Cancelling the old check..." :
+                           state.rebuilding ? "Rebuilding the saved reader in private..." : state.checking ? "Checking saved state and local inputs..." :
                            "Replaying a private copy of the earlier state...");
-        if (ui::DangerButton("Cancel verification")) AsyncTaskManager::Instance().Cancel(state.task);
+        if (ui::DangerButton("Cancel verification")) {
+            state.discard = true;
+            AsyncTaskManager::Instance().Cancel(state.task);
+        }
         return;
     }
     if (state.selected < 0 || state.points[state.selected].summary.completed_epoch != replay_.epoch) {
@@ -367,6 +391,35 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
     if (step != data.state.end() && step->second.step) ImGui::TextDisabled("Parameter step %d", *step->second.step);
     auto& manager = TrainingManager::Instance();
     const bool cold = !manager.CanReplay(record.run_id);
+    const bool completed = state.result.starts_with("Replay matched") || state.result.starts_with("Replay diverged");
+    if (((!state.result.empty() || state.previous >= 0) && state.owner_id != owner) ||
+        (completed && (!current_graph || !MatchStudioGraph(Recording(), current_graph(), owner).allowed))) {
+        state.result.clear();
+        state.previous = -1;
+        state.checked = false;
+        state.restart.reset();
+        state.difference.reset();
+    }
+    state.owner_id = owner;
+    ImGui::Separator();
+    ImGui::TextColored(DebuggerBright(), "Replay verification");
+    if (!loaded->reader.empty()) ImGui::TextWrapped("%s", loaded->reader.c_str());
+    if (cold && loaded->has_digest) {
+        const bool verified = state.result.starts_with("Replay matched");
+        const bool different = state.result.starts_with("Replay diverged");
+        const bool rebuilt = verified || different || bool(state.restart);
+        const bool checked = rebuilt || state.checked;
+        const int columns = std::clamp(int(ImGui::GetContentRegionAvail().x / (ImGui::GetFontSize()*8.f)), 1, 3);
+        if (ImGui::BeginTable("##restartSteps", columns, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
+            ImGui::TableNextColumn();
+            OptimizerFact("Local inputs", checked ? "Matched" : "Pending");
+            ImGui::TableNextColumn();
+            OptimizerFact("Saved recipe", rebuilt ? "Rebuilt" : "Pending");
+            ImGui::TableNextColumn();
+            OptimizerFact("Checkpoint", verified ? "Matched" : different ? "Different" : "Pending");
+            ImGui::EndTable();
+        }
+    }
     if (cold && state.result.empty())
         ImGui::TextWrapped("%s",loaded->has_digest ? "Verify local inputs before replaying this saved run." :
                            "Read only. This run has no saved input digest.");
@@ -412,7 +465,8 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
             state.checking = state.busy = true;
             state.task = AsyncTaskManager::Instance().RunAsync("Studio Debugger: check retained inputs",
                 [message,input,from,target=point.path,id=point.summary.run_id](LambdaTask& task) {
-                    if (!task.IsCancelRequested()) *message = CheckStudioRestart(id,from,target,*input);
+                    if (!task.IsCancelRequested()) input->Prepare();
+                    if (!task.IsCancelRequested()) *message = CheckStudioRestart(id,from,target,*input, [&task] { return task.IsCancelRequested(); });
                     if (task.IsCancelRequested()) *message = "Cancelled";
                 }, nullptr, [keep=optimizer_,message](bool ok,const std::string& why) {
                     keep->checking = keep->busy = false;
@@ -443,11 +497,26 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
         if (cold && state.checked && !state.restart && restart_recipe) {
             if (ui::PrimaryButton("Rebuild recipe",same,"Return to the matching project and graph")) {
                 auto rebuilt = restart_recipe(loaded->graph,true);
-                if (!rebuilt->error.empty() || !rebuilt->recipe) state.result = "Cannot rebuild. " + rebuilt->error;
-                else {
-                    state.restart = rebuilt;
-                    state.result = "Saved graph compiled. Verification rechecks inputs and uses a private copy.";
-                }
+                const auto from = state.points[state.previous].path;
+                state.busy = state.rebuilding = true;
+                state.task = AsyncTaskManager::Instance().RunAsync("Studio Debugger: rebuild saved recipe",
+                    [rebuilt,from,target=point.path,id=point.summary.run_id](LambdaTask& task) {
+                        if (!task.IsCancelRequested()) rebuilt->Prepare();
+                        if (!task.IsCancelRequested())
+                            rebuilt->error = CheckStudioRestart(id,from,target,*rebuilt,[&] { return task.IsCancelRequested(); });
+                        if (task.IsCancelRequested()) rebuilt->error = "Cancelled";
+                    }, nullptr, [keep=optimizer_,rebuilt](bool ok, const std::string& why) {
+                        keep->busy = keep->rebuilding = false;
+                        if (ok && rebuilt->error.empty()) {
+                            keep->restart = rebuilt;
+                            keep->result = "Saved recipe rebuilt. Verify compares a private copy with the retained step.";
+                        } else {
+                            keep->previous = -1;
+                            keep->checked = false;
+                            keep->result = ok ? "Cannot rebuild. " + rebuilt->error : why.empty() ? "Cancelled" : why;
+                        }
+                        keep->reveal = true;
+                    });
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Compile the saved graph against the loaded data without starting training");
         } else if ((!cold || state.restart) && ui::PrimaryButton("Verify replay", same,
@@ -455,9 +524,15 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
             const auto from = state.points[state.previous].path;
             auto message = std::make_shared<std::string>();
             auto diff = std::make_shared<ReplayDifference>();
+            // Reload the current bindings. A new Data Input or a changed cache
+            // must not inherit the successful check on the previous handles.
+            auto fresh = cold ? restart_recipe(loaded->graph,true) : nullptr;
+            state.restart.reset();
             state.busy = true;
             state.task = AsyncTaskManager::Instance().RunAsync("Studio Debugger: verify optimizer replay",
-                [message,from,target=point.path,id=point.summary.run_id,input=state.restart,diff](LambdaTask& task) {
+                [message,from,target=point.path,id=point.summary.run_id,input=fresh,diff](LambdaTask& task) {
+                    if (input && !task.IsCancelRequested()) input->Prepare();
+                    if (task.IsCancelRequested()) { *message = "Cancelled"; return; }
                     *message = TrainingManager::Instance().VerifyReplay(id, from, target,
                         [&] {return task.IsCancelRequested();},input.get(),diff.get());
                 }, nullptr, [keep=optimizer_,message,diff](bool ok, const std::string& why) {
@@ -465,6 +540,7 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
                     keep->previous = -1;
                     keep->restart.reset();
                     keep->result = ok ? *message : why.empty() ? "Cancelled" : why;
+                    keep->checked = ok && message->starts_with("Replay matched");
                     if (ok && !diff->parameter.empty() && message->find("Replay diverged") == 0) keep->difference = diff;
                     keep->reveal = true;
                 });
@@ -490,6 +566,13 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
     }
     if (!state.result.empty()) {
         ImGui::TextWrapped("%s", state.result.c_str());
+        if (!state.busy && ui::GhostButton("Reset check")) {
+            state.previous = -1;
+            state.result.clear();
+            state.checked = false;
+            state.restart.reset();
+            state.difference.reset();
+        }
         if (state.reveal) { ImGui::SetScrollHereY(.8f); state.reveal = false; }
     }
 }

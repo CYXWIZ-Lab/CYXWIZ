@@ -1319,8 +1319,16 @@ MainWindow::MainWindow()
                 cyxwiz::ResolveProjectRelativePaths(config,project.GetProjectRoot());
                 if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied())
                     cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
-                input->recipe = GraphTrainingRecipe(cyxwiz::DataRegistry::Instance(),config,true);
-                if (!input->recipe) input->error = input->recipe.error;
+                const int feeder = cyxwiz::TrainingInputFeeder(nodes, links);
+                const auto canvas = feeder < 0 ? std::string{} : node_editor_->CurrentRunResult(feeder).value_or(std::string{});
+                const auto root = project.GetProjectRoot();
+                const auto cache = GraphMaterializationCacheConfig(root);
+                input->prepare = [nodes, links, feeder, canvas, root, cache](cyxwiz::StudioRestart& attempt) {
+                    cyxwiz::PreparedDataKey key;
+                    if (feeder >= 0)
+                        key = cyxwiz::ComputePreparedDataKey(nodes, links, feeder, cyxwiz::DataRegistry::Instance(), root);
+                    BindRestartReaders(attempt, key, cache, canvas);
+                };
             } catch (const std::exception& e) { input->error = e.what(); }
             return input;
         };

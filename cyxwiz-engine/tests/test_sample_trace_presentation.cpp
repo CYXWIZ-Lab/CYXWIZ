@@ -15,6 +15,11 @@ int main() {
     receipt.rows={15,22,15};
     for (int i=0;i<35;++i)
         receipt.Add("Crop","Image","Image",[](size_t j) {return std::to_string(j);});
+    for (auto kind : {ReaderKind::Sparse,ReaderKind::Sequence}) {
+        const auto item=DescribeOrigin({kind,0,0},{4},0,0,false);
+        Check(item.position=="5" && item.local_index=="4" && item.restart.starts_with("Check"),
+              "one-based reader position and separate zero-based index");
+    }
     const auto o=DescribeOrigin(receipt.origin,receipt.rows,2,receipt.steps.size(),true);
     Check(receipt.steps.size()==32 && receipt.origin.stages==35 && o.omitted &&
           o.coverage.find("33 to 35")!=std::string::npos, "bounded receipts count omitted stages");

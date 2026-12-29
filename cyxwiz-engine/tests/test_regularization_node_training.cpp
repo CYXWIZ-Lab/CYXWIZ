@@ -75,10 +75,21 @@ std::shared_ptr<arrow::Array> Floats(const std::vector<float>& values) {
     return array;
 }
 
-std::shared_ptr<cyxwiz::ArrowDataset> MakeDataset(const json& fixture) {
-    const auto x0 = fixture.at("x0").get<std::vector<float>>();
-    const auto x1 = fixture.at("x1").get<std::vector<float>>();
-    const auto label = fixture.at("label").get<std::vector<float>>();
+std::shared_ptr<cyxwiz::ArrowDataset> MakeDataset(const json& fixture, int repeats = 1) {
+    const auto column = [&](const char* name) {
+        auto values = fixture.at(name).get<std::vector<float>>();
+        if (repeats == 1) return values;
+        const size_t batch = fixture.at("batch_size").get<size_t>();
+        Check(repeats > 0 && batch && values.size() % batch == 0, "repeat complete batches");
+        std::vector<float> expanded;
+        for (size_t i = 0; i < values.size(); i += batch)
+            for (int j = 0; j < repeats; ++j)
+                expanded.insert(expanded.end(), values.begin() + i, values.begin() + i + batch);
+        return expanded;
+    };
+    const auto x0 = column("x0");
+    const auto x1 = column("x1");
+    const auto label = column("label");
     auto schema = arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("x1", arrow::float32()),
                                  arrow::field("label", arrow::float32())});
     auto table = arrow::Table::Make(schema, {Floats(x0), Floats(x1), Floats(label)},
@@ -294,7 +305,7 @@ void CheckParameters(const Parameters& actual, const json& expected, double tole
             break;
         }
         for (size_t i = 0; i < values.size(); ++i) {
-            if (std::abs(values[i] - reference[i]) > tolerance) same = false;
+            if (!std::isfinite(values[i]) || std::abs(values[i] - reference[i]) > tolerance) same = false;
         }
     }
     if (!same) {
@@ -703,8 +714,10 @@ int main(int argc, char** argv) {
                 if (node.type == gui::NodeType::SGD)
                     for (const auto& [key, value] : c.at("optimizer").get<std::map<std::string, std::string>>())
                         node.parameters[key] = value;
-        const auto config = CompileValid(graph, batch_size, name);
-        CheckParameters(TrainAndRead(config, dataset, epochs, name), c.at("parameters_after"), tolerance,
+        const int repeats = c.value("batch_repeats", 1);
+        const auto data = repeats == 1 ? dataset : MakeDataset(fixture, repeats);
+        const auto config = CompileValid(graph, batch_size * repeats, name);
+        CheckParameters(TrainAndRead(config, data, epochs, name), c.at("parameters_after"), tolerance,
                         name + ": trained parameters match torch");
     }
 

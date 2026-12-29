@@ -289,6 +289,11 @@ int main() {
             Check(static_cast<bool>(recipe) && recipe.task_name == "Training Model (Resolved Roles)",
                   "a sparse set resolves to its own batchers: " + recipe.task_name + recipe.error);
             Check(Makes(recipe, config, error), "the recipe builds a run " + error);
+            const auto bound = cyxwiz::ResolveRun(config,with_sparse,true);
+            registry.sparse.erase("tfidf");
+            Check(bound.replay_inputs.size()==1 && bound.replay_inputs.front().sparse &&
+                  Makes(bound,config,error), "recording retains the original sparse source");
+            Check(!Makes(recipe,config,error), "unbound search still checks the active registry");
             // The job holds no sparse sets: it refuses the name.
             const auto headless = cyxwiz::ResolveRun(config, job);
             Check(!headless && Contains(headless.error, "tfidf"),
@@ -373,6 +378,14 @@ int main() {
             Check(static_cast<bool>(streamed) && streamed.task_name == "Training Model (Sequence)",
                   "a training file on disk resolves with a role in memory: " + streamed.error);
 
+            const auto bound = cyxwiz::ResolveRun(on_disk,engine,true);
+            Check(!bound.replay_sequence.empty() && bound.replay_inputs.size()==2 &&
+                  bound.replay_inputs[0].stream && bound.replay_inputs[1].table &&
+                  bound.replay_inputs[1].role=="validation","bind both window readers");
+            auto pair = on_disk;
+            pair.loss_type = gui::NodeType::PreferencePairLoss;
+            Check(cyxwiz::ResolveRun(pair,engine,true).replay_inputs.empty(),
+                  "a preference pair cannot be verified as one sequence");
             on_disk.dataset_roles.dev.dataset_name = "never_loaded";
             const auto missing = cyxwiz::ResolveRun(on_disk, engine);
             Check(!missing && Contains(missing.error, "never_loaded"),
