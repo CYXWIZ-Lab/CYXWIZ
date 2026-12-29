@@ -283,6 +283,14 @@ window larger than the budget and oversized WAV or FLAC clips are read
 without retention. Clear the cache after replacing files, especially
 when an edit preserves both file size and modification time.
 
+For a large, seekable Ogg Vorbis file, builds with OpenSSL can record
+a checksum for each 4,096 source frames during the first full decode.
+On a later single-window miss the reader checks every block it seeks to,
+including both edges. A mismatch triggers a fresh sequential read.
+The checksums are shared between windows and released with them. Each
+index is limited to 1 MiB and one sixteenth of the cache budget. Total
+retained checksum storage is at most a quarter of retained sample bytes.
+
 When a batch requests centre or random crops from the same compressed
 path, the loader collects missing windows in source order and returns
 them in the original row order. The first read verifies the recording.

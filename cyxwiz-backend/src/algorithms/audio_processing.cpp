@@ -19,6 +19,9 @@
 
 #ifdef CYXWIZ_HAS_SNDFILE
 #include <sndfile.h>
+#ifdef CYXWIZ_HAS_OPENSSL
+#include <openssl/evp.h>
+#endif
 #endif
 
 namespace cyxwiz {
@@ -244,6 +247,89 @@ AudioData ReadOpened(const Sndfile& file, const SF_INFO& info, AudioData result,
     return result;
 }
 
+using audio::training::VorbisSeekIndex;
+constexpr int64_t kSeekFrames = 4096;
+
+bool SeekableVorbis(const SF_INFO& info) {
+    return info.seekable && info.sections == 1 && (info.format & SF_FORMAT_TYPEMASK) == SF_FORMAT_OGG &&
+           (info.format & SF_FORMAT_SUBMASK) == SF_FORMAT_VORBIS && info.frames > 0 &&
+           info.frames <= std::numeric_limits<int32_t>::max();
+}
+
+bool DigestMono(const float* samples, size_t count, VorbisSeekIndex::Digest& digest) {
+#ifdef CYXWIZ_HAS_OPENSSL
+    unsigned int length = 0;
+    return EVP_Digest(samples, count * sizeof(float), digest.data(), &length, EVP_sha256(), nullptr) == 1 &&
+           length == digest.size();
+#else
+    (void)samples;
+    (void)count;
+    (void)digest;
+    return false;
+#endif
+}
+
+// The decoder can report a successful seek and still return a different
+// Ogg page. Check every covered mono block, including both partial edges,
+// before publishing any of the requested samples.
+bool ReadVerifiedBlocks(SNDFILE* file, const SF_INFO& info, const VorbisSeekIndex& index,
+                        audio::training::DecodedCrop& crop) {
+    const auto& range = crop.range;
+    const int64_t start = range.first / kSeekFrames * kSeekFrames;
+    const int64_t end = range.first + range.count;
+    if (index.frames != range.frames || info.frames != index.frames || info.samplerate != index.rate ||
+        index.blocks.size() != static_cast<size_t>(1 + (index.frames - 1) / kSeekFrames) ||
+        sf_seek(file, start, SEEK_SET) != start)
+        return false;
+    std::array<float, kSeekFrames> block;
+    auto& samples = crop.audio.samples;
+    samples.reserve(static_cast<size_t>(std::min<int64_t>(range.count, 1 << 20)));
+    for (int64_t first = start; first < end; first += kSeekFrames) {
+        const auto count = std::min(kSeekFrames, index.frames - first);
+        size_t used = 0;
+        VorbisSeekIndex::Digest digest;
+        if (DecodeMono(file, info, count, [&](float v) { block[used++] = v; }) != count ||
+            sf_error(file) != SF_ERR_NO_ERROR || !DigestMono(block.data(), used, digest) ||
+            digest != index.blocks[static_cast<size_t>(first / kSeekFrames)])
+            return false;
+        const auto lo = std::max<int64_t>(0, range.first - first);
+        const auto hi = std::min(count, end - first);
+        samples.insert(samples.end(), block.data() + lo, block.data() + hi);
+    }
+    return true;
+}
+
+template <typename Consume>
+AudioFileFacts ScanWithIndex(const Sndfile& file, const SF_INFO& info, const Consume& collect, size_t budget,
+                             std::shared_ptr<const VorbisSeekIndex>& index) {
+    if (!budget || !SeekableVorbis(info)) return Scan(file, info, collect);
+    const auto blocks = static_cast<size_t>(1 + (info.frames - 1) / kSeekFrames);
+    if (blocks > std::min<size_t>(budget, 1 << 20) / sizeof(VorbisSeekIndex::Digest))
+        return Scan(file, info, collect);
+
+    auto building = std::make_shared<VorbisSeekIndex>();
+    building->frames = info.frames;
+    building->rate = info.samplerate;
+    building->blocks.resize(blocks);
+    std::array<float, kSeekFrames> block;
+    size_t used = 0, next = 0;
+    const auto flush = [&] {
+        if (next >= blocks || !DigestMono(block.data(), used, building->blocks[next])) building.reset();
+        ++next;
+        used = 0;
+    };
+    const auto facts = Scan(file, info, [&](float v) {
+        collect(v);
+        if (building) {
+            block[used++] = v;
+            if (used == block.size()) flush();
+        }
+    });
+    if (building && used) flush();
+    if (building && facts.valid && facts.frames == info.frames && next == blocks) index = std::move(building);
+    return facts;
+}
+
 // A name beside `target` that no other write uses.
 std::filesystem::path TemporaryBeside(const std::filesystem::path& target) {
     static std::atomic<unsigned> count{0};
@@ -403,6 +489,15 @@ AudioData audio::training::ReadCrop(const std::filesystem::path& path, const Cro
 
 std::vector<audio::training::DecodedCrop> audio::training::ReadCrops(
     const std::filesystem::path& path, const std::vector<CropRequest>& crops, int64_t verified_frames) {
+    std::shared_ptr<const VorbisSeekIndex> unused;
+    return ReadCachedCrops(path, crops, verified_frames, 0, unused);
+}
+
+std::vector<audio::training::DecodedCrop> audio::training::ReadCachedCrops(
+    const std::filesystem::path& path, const std::vector<CropRequest>& crops, int64_t verified_frames,
+    size_t max_index_bytes, std::shared_ptr<const VorbisSeekIndex>& index, bool* used_seek) {
+    if (used_seek) *used_seek = false;
+    if (!verified_frames) index.reset();
     if (crops.empty()) return {};
     if (verified_frames < 0) throw std::invalid_argument("Negative verified recording length");
 #ifdef CYXWIZ_HAS_SNDFILE
@@ -472,7 +567,7 @@ std::vector<audio::training::DecodedCrop> audio::training::ReadCrops(
         ++position;
     };
     if (!verified_frames) {
-        const auto facts = Scan(file, info, collect);
+        const auto facts = ScanWithIndex(file, info, collect, max_index_bytes, index);
         if (!facts.valid) throw std::invalid_argument(name + ": " + facts.error_message);
         if (facts.frames != frames) {
             // Unknown duration or a bad VBR estimate. Discard provisional
@@ -483,7 +578,16 @@ std::vector<audio::training::DecodedCrop> audio::training::ReadCrops(
         }
     } else {
         if (order.empty()) throw std::overflow_error("Recording exceeds the window index range");
-        if (DecodeMono(file.get(), info, end, collect) != end || sf_error(file.get()) != SF_ERR_NO_ERROR)
+        if (index && crops.size() == 1 && result.front().range.first >= 4 * kSeekFrames && SeekableVorbis(info)) {
+            auto& item = result.front();
+            if (ReadVerifiedBlocks(file.get(), info, *index, item)) {
+                if (used_seek) *used_seek = true;
+            } else {
+                file.reset();
+                item.audio = AudioProcessing::ReadAudio(path, item.range.first, item.range.count, hz);
+                if (!item.audio.valid) throw std::invalid_argument(item.audio.error_message);
+            }
+        } else if (DecodeMono(file.get(), info, end, collect) != end || sf_error(file.get()) != SF_ERR_NO_ERROR)
             throw std::invalid_argument("Cannot decode requested audio ranges in " + name);
     }
     for (auto& [range, clip] : result) {
@@ -494,6 +598,7 @@ std::vector<audio::training::DecodedCrop> audio::training::ReadCrops(
     return result;
 #else
     (void)path;
+    (void)max_index_bytes;
     throw std::invalid_argument("Reading audio files requires libsndfile (not available in this build)");
 #endif
 }

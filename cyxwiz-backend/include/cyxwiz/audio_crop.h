@@ -5,6 +5,8 @@
 #include "audio_training_draws.h"
 
 #include <algorithm>
+#include <array>
+#include <memory>
 #include <limits>
 #include <stdexcept>
 
@@ -54,5 +56,19 @@ struct DecodedCrop {
 CYXWIZ_API std::vector<DecodedCrop> ReadCrops(const std::filesystem::path& path,
                                              const std::vector<CropRequest>& crops,
                                              int64_t verified_frames = 0);
+
+// Optional metadata for repeated, single-position reads from a large Ogg
+// Vorbis recording. Keep it only while the file stamp and decoded length
+// are unchanged. A failed verification always replays from a fresh decoder.
+struct VorbisSeekIndex {
+    using Digest = std::array<unsigned char, 32>;
+    int64_t frames;
+    int rate;
+    std::vector<Digest> blocks;
+};
+
+CYXWIZ_API std::vector<DecodedCrop> ReadCachedCrops(
+    const std::filesystem::path& path, const std::vector<CropRequest>& crops, int64_t verified_frames,
+    size_t max_index_bytes, std::shared_ptr<const VorbisSeekIndex>& index, bool* used_seek = nullptr);
 
 }  // namespace cyxwiz::audio::training

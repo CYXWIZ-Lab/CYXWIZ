@@ -244,6 +244,40 @@ void TestCompressedWindows(const fs::path& root) {
             {16000, 1601, true, 41, 13}, {rate, 3, false, 0, 0}, {rate, 40001, false, 0, 0},
             {16000, 1601, true, 41, 13}, {rate, 1, true, 3, 778}, {8000, 117, true, 19, 35},
             {rate, static_cast<int>(n), false, 0, 1}, {rate, 99, false, 0, 2}};
+        std::shared_ptr<const training::VorbisSeekIndex> index;
+        training::ReadCachedCrops(file, requests, 0, 1, index);
+        Check(!index, "no index beyond the metadata budget");
+        const training::CropRequest middle{rate, 16001, false, 0, 0};
+        training::ReadCachedCrops(file, {middle}, 0, 65536, index);
+        if (index) {
+            Check(format == (SF_FORMAT_OGG | SF_FORMAT_VORBIS) && index->frames == n && index->rate == rate,
+                  "index only for verified Vorbis");
+            const auto compare = [&](const training::CropRequest& draw) {
+                bool sought = false;
+                const auto values = training::ReadCachedCrops(file, {draw}, n, 65536, index, &sought);
+                const auto expected = draw.Range(n, rate);
+                const auto& [range, clip] = values.at(0);
+                Check(clip.valid && range.first == expected.first && range.skip == expected.skip &&
+                          static_cast<int64_t>(clip.samples.size()) == expected.count &&
+                          std::equal(clip.samples.begin(), clip.samples.end(), whole.samples.begin() + range.first),
+                      "indexed crop agrees with sequential audio through the last sample");
+                return sought;
+            };
+            const bool verified = compare(middle);
+            std::cout << "Centre Vorbis crop used verified seek: " << verified << '\n';
+            training::CropRequest tail{rate, 239, true, 41, 0};
+            while (tail.row < 100000 && tail.Range(n, rate).first < n - 512) ++tail.row;
+            Check(tail.row < 100000, "found near-EOF Vorbis draw");
+            compare(tail);
+            compare({8000, 2175, true, 213, 9});
+            // Reject a mismatch in the last block even if all earlier blocks
+            // were good. No provisional samples may survive the retry.
+            auto stale = std::make_shared<training::VorbisSeekIndex>(*index);
+            const auto window = middle.Range(n, rate);
+            stale->blocks.at(static_cast<size_t>((window.first + window.count - 1) / 4096))[0] ^= 1;
+            index = stale;
+            Check(!compare(middle), "mismatched Vorbis block forces sequential replay");
+        }
         for (const auto verified : {int64_t{0}, n}) {
             const auto crops = training::ReadCrops(file, requests, verified);
             bool exact = crops.size() == requests.size();

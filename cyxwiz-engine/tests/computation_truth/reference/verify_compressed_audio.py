@@ -104,6 +104,13 @@ def check_grouped_draws(cx, path, decoded, retains_window):
     for base in range(0, 20, 4):
         run(list(range(base, base + 4)), cache)
     run(rows, cache)
+    if path.suffix == ".ogg":
+        # Each miss must match the complete decode, including the last
+        # partial Vorbis block and positions following an eviction.
+        tail = max(range(4096), key=start)
+        assert start(tail) + count > len(decoded) - 512
+        for row in (913, 101, tail, 712, tail):
+            run([row], cache)
     cache.clear()
     assert cache.bytes_used == 0
 
@@ -190,6 +197,8 @@ def check_mixed_draws(cx, folder):
         np.testing.assert_allclose(x.to_numpy(), expected, atol=3e-5, rtol=2e-5)
     assert 0 < cache.bytes_used <= 512 * 1024
     bad = folder / "corrupt.ogg"
+    bad.write_bytes((folder / "source.ogg").read_bytes())
+    audio.load_batch([bad], 16000, row_ids=[1], clip_cache=cache, **opts)
     bad.write_bytes(b"not a recording")
     try:
         audio.load_batch([bad, bad], 16000, row_ids=[1, 2], clip_cache=cache, **opts)

@@ -28,6 +28,7 @@ class AudioClipCache {
         bool operator==(const Stamp&) const = default;
     };
 
+    using Index = cyxwiz::audio::training::VorbisSeekIndex;
     using Range = cyxwiz::audio::training::SourceRange;
     using Request = cyxwiz::audio::training::CropRequest;
     struct Key {
@@ -40,6 +41,7 @@ class AudioClipCache {
         Audio audio;
         int64_t frames;
         std::list<Key>::iterator position;
+        std::shared_ptr<const Index> index;
     };
 
     static Stamp Inspect(const Path& path) {
@@ -63,7 +65,8 @@ class AudioClipCache {
         return entry.audio;
     }
 
-    bool Admit(const Path& path, Stamp stamp, const Range& range, const std::shared_ptr<cyxwiz::AudioData>& clip) {
+    bool Admit(const Path& path, Stamp stamp, const Range& range, const std::shared_ptr<cyxwiz::AudioData>& clip,
+               std::shared_ptr<const Index> index = {}) {
         // A spare EOF probe or vector growth must not exclude an exact fit.
         const size_t limit = budget_ / sizeof(float);
         if (clip->samples.size() <= limit && clip->samples.capacity() > limit) clip->samples.shrink_to_fit();
@@ -79,7 +82,10 @@ class AudioClipCache {
         }
         order_.push_front(key);
         try {
-            entries_.emplace(key, Entry{stamp, clip, range.frames, order_.begin()});
+            // One shared index per recording, bounded even if only a tiny
+            // window remains. Limit digests to one byte per retained float.
+            if (index && index->blocks.capacity() > clip->samples.size() / sizeof(Index::Digest)) index.reset();
+            entries_.emplace(key, Entry{stamp, clip, range.frames, order_.begin(), std::move(index)});
         } catch (...) {
             order_.pop_front();
             throw;
@@ -122,10 +128,12 @@ public:
         const auto limit = static_cast<int64_t>(budget_ / sizeof(float));
         int64_t frames = 0;
         int hz = 0;
+        std::shared_ptr<const Index> index;
         if (found != entries_.end() && found->first.path == path) {
             if (!found->second.frames) return std::vector<View>(rows, View{Hit(found->second), {}});
             frames = found->second.frames;
             hz = found->second.audio->sample_rate;
+            index = found->second.index;
         } else {
             const auto header = cyxwiz::AudioProcessing::ReadAudioHeader(path);
             if (!header.valid) return {};
@@ -163,13 +171,12 @@ public:
         if (missing.empty()) return views;
 
         std::vector<cyxwiz::audio::training::DecodedCrop> decoded;
-        if (pending.size() == 1) {
+        if (pending.size() == 1 && frames && !index) {
             auto& item = decoded.emplace_back();
             item.range = views[missing.front()].range;
-            item.audio = frames ? cyxwiz::AudioProcessing::ReadAudio(path, item.range.first, item.range.count, hz)
-                                : cyxwiz::audio::training::ReadCrop(path, pending.front(), item.range);
+            item.audio = cyxwiz::AudioProcessing::ReadAudio(path, item.range.first, item.range.count, hz);
         } else {
-            decoded = cyxwiz::audio::training::ReadCrops(path, pending, frames);
+            decoded = cyxwiz::audio::training::ReadCachedCrops(path, pending, frames, budget_ / 16, index);
         }
         if (!(Inspect(path) == stamp))
             throw std::invalid_argument("Audio changed during decode: " + decoded.front().audio.filepath);
@@ -181,7 +188,7 @@ public:
         for (size_t j = 0; j < missing.size(); ++j) {
             auto& [range, data] = decoded[j];
             auto clip = std::make_shared<cyxwiz::AudioData>(std::move(data));
-            Admit(path, stamp, range, clip);
+            Admit(path, stamp, range, clip, index);
             views[missing[j]] = {clip, range};
         }
         return views;
