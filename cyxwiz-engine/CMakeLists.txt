@@ -1464,6 +1464,14 @@ add_custom_target(cyxwiz-node-templates
 )
 add_dependencies(cyxwiz-engine cyxwiz-node-templates)
 
+# The neural provider modules are loaded at run time, so nothing links them:
+# without this, a build of the Engine alone kept an older module beside it.
+foreach(_cyxwiz_provider cyxwiz-opencl-provider cyxwiz-nvidia-provider)
+    if(TARGET ${_cyxwiz_provider})
+        add_dependencies(cyxwiz-engine ${_cyxwiz_provider})
+    endif()
+endforeach()
+
 # Copy resources to build directory (use cyxwiz-engine's resources, not root)
 add_custom_command(TARGET cyxwiz-engine POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
