@@ -112,6 +112,14 @@ what it does:
     `nn.LazyLinear` does for Dense. PyCyxWiz has no lazy LayerNorm and stops
     with that reason. A recurrent layer then uses its own `input_size`, or
     512, so set `input_size` to the number of features.
+  - Generated PyCyxWiz models keep the active ArrayFire device when
+    `AF_BACKEND` is unset or matches the selected backend. For example,
+    after selecting OpenCL device 1 with
+    `cx.Device(cx.DeviceType.OPENCL, 1).activate_exact(True)`, check the
+    result before creating the model. A different explicit `AF_BACKEND`
+    requests that backend's default device. If verification fails, model
+    creation stops. A Dense layer uses the graph's input width when known
+    and otherwise initializes once from the first batch.
   - A line under the bar says what was written where, for example
     "Generated 118 lines of PyTorch code into Script Editor tab
     mnist_mlp_pytorch.py · 14:32". **Hide** removes it.

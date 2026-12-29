@@ -106,7 +106,7 @@ void CheckSequenceSoftmax(bool dump) {
              {CodeFramework::Keras, "keras", "layers.Softmax(axis=-1)"},
              {CodeFramework::PyCyxWiz, "cx", "cx.softmax(x, dim=-1)"}}) {
         const auto script = cyxwiz::ExportGraphCode(graph.nodes, graph.links, target, options).code;
-        if (dump) std::cout << "BEGIN " << name << '\n' << script << "\nEND " << name << '\n';
+        if (dump) std::cout << "BEGIN " << name << '\n' << script << "\nEND " << name << '\n' << std::flush;
         Check(Contains(script, expression), name + " normalizes the final feature dimension");
         Check(!Contains(script, "model.build(") && !Contains(script, "model.compile(") &&
                   !Contains(script, "# Training setup"),
@@ -120,6 +120,11 @@ void CheckSequenceSoftmax(bool dump) {
     Check(Contains(cx, "def forward(self, x, training=False)") &&
               Contains(cx, "p=0.25, training=training)") && Contains(cx, "self.forward(x_train, training=True)"),
           "PyCyxWiz enables dropout only for training");
+    Check(Contains(cx, "cx.Dense(in_features=8, out_features=16)") &&
+              Contains(cx, "cx.Dense(in_features=16, out_features=3)") &&
+              Contains(cx, "active.get_device_id()") && !Contains(cx, "cx.cuda_available()") &&
+              !Contains(cx, "cx.set_device("),
+          "PyCyxWiz uses graph widths and preserves the selected ArrayFire device");
 }
 
 void CheckPReLUProperties() {
@@ -288,6 +293,7 @@ void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false,
               name + " imports each CSV dependency once");
         if (framework == CodeFramework::PyCyxWiz)
             Check(Contains(source, "device.activate_exact(True)") && Contains(source, "cx.initialize()") &&
+                      Contains(source, "active.get_device_id()") && Contains(source, "result.effective_device_id == index") &&
                       Contains(source, "_prepare_device()\n    model = cx.Sequential()"),
                   "PyCyxWiz activates a device before allocating weights");
         if (framework == CodeFramework::TensorFlow)
@@ -2915,6 +2921,12 @@ int main(int argc, char** argv) {
         }
     }
     if (argc == 2 && std::string(argv[1]) == "--dump-sequence") {
+        auto plain = WithLastActivation(gui::NodeType::Softmax, gui::NodeType::CrossEntropyLoss, "3", false);
+        for (const std::string name : {"plain", "lazy"}) {
+            if (name == "lazy") plain.nodes.front().parameters.erase("shape");
+            const auto py = cyxwiz::ExportGraphCode(plain.nodes, plain.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+            std::cout << "BEGIN " << name << "\n" << py << "\nEND " << name << "\n" << std::flush;
+        }
         CheckAudioAndTokenExport(true);
         CheckSequenceTrainingExport(true);
         return g_failures == 0 ? 0 : 1;

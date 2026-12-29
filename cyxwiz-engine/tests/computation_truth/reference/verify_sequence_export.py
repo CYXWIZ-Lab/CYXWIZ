@@ -1,6 +1,6 @@
-"""Run generated sequence and speaker models against packed PyTorch on CPU or CUDA.
+"""Compare generated sequence and speaker models with packed PyTorch.
 
-Use --runtime <build>/bin/Release, --backend cpu or cuda, and --dll-dir for
+Use --runtime <build>/bin/Release, --backend BACKEND, --device N and --dll-dir for
 each required DLL folder. Only run the output of a trusted local build.
 """
 import argparse
@@ -8,11 +8,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from arrayfire_test_device import activate_device, add_device_arguments
 import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--runtime", required=True, type=Path)
-parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+add_device_arguments(parser)
 parser.add_argument("--dll-dir", action="append", type=Path, default=[])
 args = parser.parse_args()
 runtime = args.runtime.resolve()
@@ -29,13 +30,11 @@ import pycyxwiz as cx
 
 torch.set_num_threads(1)
 exe = "test_code_export.exe" if os.name == "nt" else "test_code_export"
-device = cx.Device(getattr(cx.DeviceType, args.backend.upper()), 0)
-result = device.activate_exact(True)
-if not (result.success and result.execution_validated and device.is_active()):
-    raise RuntimeError(result.message)
-print("Validated device", device.get_type(), device.get_info().name)
+device = activate_device(cx, args)
 
-dump = subprocess.check_output([runtime / exe, "--dump-sequence"], text=True, stderr=subprocess.STDOUT)
+# Keep compiler diagnostics out of the Python source, including when
+# the parent has redirected its standard handles.
+dump = subprocess.check_output([runtime / exe, "--dump-sequence"], text=True, stdin=subprocess.DEVNULL)
 torch.manual_seed(60)
 lengths = [5, 2, 3]
 mask = np.arange(5)[None, :] >= np.asarray(lengths)[:, None]
@@ -131,7 +130,38 @@ def generated(name):
     src = dump.split("BEGIN " + name + "\n", 1)[1].split("\nEND " + name, 1)[0]
     scope = {"__name__": "generated"}
     exec(compile(src, name, "exec"), scope)
-    return scope["GeneratedModel"]()
+    model = scope["GeneratedModel"]()
+    assert device.is_active(), f"{name} changed the active device during construction"
+    return model
+
+
+def check_plain():
+    # Also execute the entry point in an embedded interpreter where the
+    # application has already chosen a device and AF_BACKEND may be unset.
+    x = tensor(np.ones((2, 8), dtype=np.float32))
+    for explicit in (True, False):
+        if explicit:
+            model = generated("plain")
+        else:
+            backend_name = os.environ.pop("AF_BACKEND")
+            try:
+                src = dump.split("BEGIN plain\n", 1)[1].split("\nEND plain", 1)[0]
+                scope = {"__name__": "__main__"}
+                exec(compile(src, "plain", "exec"), scope)
+                model = scope["model"]
+            finally:
+                os.environ["AF_BACKEND"] = backend_name
+        assert device.is_active(), "plain model changed the selected device"
+        y = model.forward(x).to_numpy()
+        assert y.shape == (2, 3) and np.isfinite(y).all() and device.is_active()
+    lazy = generated("lazy")
+    assert lazy.layer0 is None
+    first = lazy.forward(x).to_numpy()
+    layer = lazy.layer0
+    assert layer is not None and first.shape == (2, 3)
+    np.testing.assert_allclose(lazy.forward(x).to_numpy(), first, atol=1e-6)
+    assert lazy.layer0 is layer and device.is_active()
+    print("Dense forward kept the selected device with and without AF_BACKEND", flush=True)
 
 
 def check_dtypes():
@@ -741,6 +771,7 @@ def check_acoustics(folder):
     print("Recorded and generated rooms trained, clean reload and failed replacement passed", flush=True)
 
 
+check_plain()
 check_dtypes()
 check_tokens()
 with tempfile.TemporaryDirectory() as tmp:
@@ -751,4 +782,5 @@ with tempfile.TemporaryDirectory() as tmp:
 for cell in ("rnn", "gru", "lstm"):
     for speaker_head in (False, True):
         check(cell, speaker_head)
+assert device.is_active(), "generated model changed the active ArrayFire device"
 print("PASS")

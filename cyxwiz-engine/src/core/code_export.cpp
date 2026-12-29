@@ -3937,8 +3937,10 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     }
 
     // Model class using pycyxwiz
+    code += code_export::kPrepareDevice;
     code += "class GeneratedModel:\n";
     code += "    def __init__(self):\n";
+    code += "        _prepare_device()\n";
 
     // Generate layer definitions
     int layer_idx = 0;
@@ -4051,10 +4053,19 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         switch (node->type) {
 
             case NodeType::Dense:
-            case NodeType::PReLU:
-                code += "        " + out + " = self.layer" + std::to_string(layer_idx++) + ".forward(" + input_expr(*node, 0) + ")\n";
+            case NodeType::PReLU: {
+                const std::string layer = "self.layer" + std::to_string(layer_idx++);
+                const std::string input = input_expr(*node, 0);
+                if (node->type == NodeType::Dense && InferredInputWidth(*node).empty()) {
+                    // A data-dependent width becomes known on the first batch.
+                    code += "        if " + layer + " is None:\n";
+                    code += "            " + layer + " = cx.Dense(in_features=" + input +
+                            ".shape()[-1], out_features=" + GetParamOrDefault(*node, "units", "64") + ")\n";
+                }
+                code += "        " + out + " = " + layer + ".forward(" + input + ")\n";
                 record_output(out);
                 break;
+            }
 
             case NodeType::Dropout:
                 code += "        " + out + " = cx.dropout(" +
@@ -4351,15 +4362,10 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     // Training setup
     code += "# Training setup\n";
     code += "if __name__ == '__main__':\n";
-    code += "    # Initialize CyxWiz backend\n";
-    code += "    cx.initialize()\n\n";
-    code += "    # Select device (GPU if available)\n";
-    code += "    device = cx.get_device(cx.DeviceType.CUDA if cx.cuda_available() else cx.DeviceType.CPU)\n";
-    code += "    cx.set_device(device)\n";
-    code += "    print(f'Using device: {device.name()}')\n\n";
 
     code += "    # Create model\n";
-    code += "    model = GeneratedModel()\n\n";
+    code += "    model = GeneratedModel()\n";
+    code += "    print('Using device', cx.Device.get_current_device().get_info().name)\n\n";
 
     code += "    # TODO: Load your training data here\n";
     code += "    # x_train = cx.Tensor(your_data)\n";
@@ -5132,13 +5138,9 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
 
     switch (node.type) {
         case NodeType::Dense: {
-            std::string units = "64";
-            auto it = node.parameters.find("units");
-            if (it != node.parameters.end()) {
-                units = it->second;
-            }
-            // Note: pycyxwiz Dense layer requires input size determination from graph
-            code = "cx.Dense(in_features=AUTO, out_features=" + units + ")";
+            const std::string width = InferredInputWidth(node);
+            code = width.empty() ? "None" : "cx.Dense(in_features=" + width +
+                   ", out_features=" + GetParamOrDefault(node, "units", "64") + ")";
             break;
         }
 

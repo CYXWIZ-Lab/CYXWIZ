@@ -1,6 +1,6 @@
 """Exercise CSV training and inference from test_code_export and test_normalize_from_training.
 
-Run with --runtime <build>/bin/Release --backend cpu or cuda and --dll-dir for
+Run with --runtime <build>/bin/Release, --backend BACKEND, --device N and --dll-dir for
 each dependency. Install TensorFlow to also run TensorFlow and Keras.
 """
 import argparse
@@ -8,10 +8,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from arrayfire_test_device import activate_device, add_device_arguments
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--runtime", required=True, type=Path)
-parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+add_device_arguments(parser)
 parser.add_argument("--dll-dir", action="append", type=Path, default=[])
 args = parser.parse_args()
 runtime = args.runtime.resolve()
@@ -30,11 +31,7 @@ import pycyxwiz as cx
 torch.set_num_threads(1)
 exe = "test_code_export.exe" if os.name == "nt" else "test_code_export"
 dump = subprocess.check_output([runtime / exe, "--dump-csv"], text=True, stderr=subprocess.STDOUT)
-device = cx.Device(getattr(cx.DeviceType, args.backend.upper()), 0)
-result = device.activate_exact(True)
-if not (result.success and result.execution_validated and device.is_active()):
-    raise RuntimeError(result.message)
-print("Validated device", device.get_type(), device.get_info().name)
+device = activate_device(cx, args)
 
 
 def check_sdk_regression():

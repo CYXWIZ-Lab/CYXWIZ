@@ -5,12 +5,14 @@ files or corpus are required. The default backend is ArrayFire CPU.
 """
 import argparse,ctypes,hashlib,json,os,sys
 from pathlib import Path
+from arrayfire_test_device import activate_device, add_device_arguments
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--runtime',required=True,type=Path)
 parser.add_argument('--output',required=True,type=Path)
-parser.add_argument('--backend',choices=['cpu','cuda','opencl'],default='cpu')
+add_device_arguments(parser)
 parser.add_argument('--dll-dir',action='append',type=Path,default=[])
 args=parser.parse_args()
+os.environ['AF_BACKEND']=args.backend
 if os.name!='nt':parser.error('This runtime loader currently supports Windows only')
 BIN=args.runtime.resolve()
 HANDLES=[os.add_dll_directory(str(p.resolve())) for p in [BIN]+args.dll_dir]
@@ -21,8 +23,7 @@ backend_handle=ctypes.WinDLL(str(BIN/'cyxwiz-backend.dll'))
 import pycyxwiz as cx
 torch.set_num_threads(1)
 backend=args.backend
-activation=cx.Device(getattr(cx.DeviceType,backend.upper()),0).activate_exact(True)
-assert activation.success and activation.execution_validated,activation.message
+device = activate_device(cx, args)
 
 
 def tensor(a):
@@ -148,5 +149,8 @@ print('OBSERVED fully masked row:', results['fully_masked_row'], flush=True)
 assert results['fully_masked_row']['finite'], 'Fully blocked row must remain finite'
 results['hashes']={str(p):hashlib.sha256(p.read_bytes()).hexdigest()
     for p in [BIN/'cyxwiz-backend.dll',Path(cx.__file__),Path(__file__)]}
+assert device.is_active(), "Transformer checks changed the active device"
+results.update(device_id=args.device, device_name=device.get_info().name)
 args.output.mkdir(parents=True,exist_ok=True)
-(args.output/f'parity_{backend}.json').write_text(json.dumps(results,indent=2)+'\n',encoding='utf-8')
+suffix = f'_{args.device}' if args.device else ''
+(args.output/f'parity_{backend}{suffix}.json').write_text(json.dumps(results,indent=2)+'\n',encoding='utf-8')

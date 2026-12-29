@@ -1,4 +1,4 @@
-"""Check exact decoded windows and cached audio batches on CPU or CUDA.
+"""Check exact decoded windows and cached audio batches on the selected ArrayFire device.
 
 Pass --runtime <build>/bin/Release, --backend and any --dll-dir arguments.
 FFmpeg with FLAC, Vorbis, LAME and Opus encoders creates the test fixtures.
@@ -10,6 +10,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+from arrayfire_test_device import activate_device, add_device_arguments
 import tempfile
 import time
 import wave
@@ -296,7 +297,7 @@ def check(cx, folder, ext, encoder, rate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", required=True, type=Path)
-    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    add_device_arguments(parser)
     parser.add_argument("--dll-dir", action="append", type=Path, default=[])
     args = parser.parse_args()
     dirs = [str(p.resolve()) for p in (args.runtime, *args.dll_dir)]
@@ -307,11 +308,7 @@ def main():
     sys.path.insert(0, dirs[0])
     import pycyxwiz as cx
 
-    device = cx.Device(getattr(cx.DeviceType, args.backend.upper()), 0)
-    activation = device.activate_exact(True)
-    if not (activation.success and activation.execution_validated and device.is_active()):
-        raise RuntimeError(activation.message)
-    print("Validated device", device.get_type(), device.get_info().name, cx.__file__)
+    device = activate_device(cx, args)
     with tempfile.TemporaryDirectory() as folder:
         for ext, encoder, rate in (("flac", "flac", 16000), ("ogg", "libvorbis", 16000),
                                    ("mp3", "libmp3lame", 16000), ("opus", "libopus", 48000)):

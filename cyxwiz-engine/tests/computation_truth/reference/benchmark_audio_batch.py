@@ -1,6 +1,6 @@
 """Measure WAV decoding through synchronized host-visible Mel features.
 
-Use --runtime <build>/bin/Release and --backend cpu or cuda. Add --dll-dir
+Use --runtime <build>/bin/Release, --backend BACKEND and --device N. Add --dll-dir
 for each DLL search folder. To compare compatible extension builds, run
 once with --save-dir and then again with --compare-dir in a fresh process.
 Compare --bank-storage device and stream separately from unaugmented runs.
@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import statistics
 import sys
+from arrayfire_test_device import activate_device, add_device_arguments
 import tempfile
 import time
 import wave
@@ -101,7 +102,8 @@ def measure(cx, device, args, folder, rate):
         times.append(elapsed)
     assert device.is_active()
     median = statistics.median(times)
-    result = dict(rate=rate, first_ms=first, median_ms=median, clips_per_second=6000/median,
+    result = dict(backend=args.backend, device_id=args.device, rate=rate,
+                  first_ms=first, median_ms=median, clips_per_second=6000/median,
                   samples_ms=times, memory_after_batch=cx.system.device_memory_held())
     result.update(bank)
     if args.clip_cache:
@@ -109,7 +111,8 @@ def measure(cx, device, args, folder, rate):
     if args.sample_memory:
         result["live_samples"] = sample_memory(cx, run)
     prefix = "noise" if args.bank_storage else "mel"
-    name = f"{prefix}-{args.backend}-{rate}.npy"
+    suffix = f"-{args.device}" if args.device else ""
+    name = f"{prefix}-{args.backend}{suffix}-{rate}.npy"
     if args.save_dir:
         args.save_dir.mkdir(exist_ok=True, parents=True)
         np.save(args.save_dir / name, expected)
@@ -124,7 +127,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", required=True, type=Path)
     parser.add_argument("--module-dir", type=Path, help="Optional directory of a compatible PyCyxWiz extension")
-    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    add_device_arguments(parser)
     parser.add_argument("--dll-dir", action="append", type=Path, default=[])
     parser.add_argument("--first-rate", type=int, choices=(44100, 16000), default=44100)
     parser.add_argument("--repetitions", type=int, default=9)
@@ -151,13 +154,11 @@ def main():
     if not cx.initialize():
         raise RuntimeError("Could not initialize PyCyxWiz")
     initialized = time.perf_counter()
-    device = cx.Device(getattr(cx.DeviceType, args.backend.upper()), 0)
-    result = device.activate_exact(True)
-    if not (result.success and result.execution_validated and device.is_active()):
-        raise RuntimeError(result.message)
+    device = activate_device(cx, args, verbose=False)
+    activated = time.perf_counter()
     print(json.dumps(dict(import_ms=1000*(imported-start), initialize_ms=1000*(initialized-init),
-                          activate_ms=1000*(time.perf_counter()-initialized))))
-    print("Validated device", device.get_type(), device.get_info().name, cx.__file__)
+                          activate_ms=1000*(activated-initialized))))
+    print("Validated device", device.get_type(), device.get_device_id(), device.get_info().name, cx.__file__)
     with tempfile.TemporaryDirectory() as folder:
         for rate in (args.first_rate, 16000 if args.first_rate == 44100 else 44100):
             measure(cx, device, args, Path(folder), rate)

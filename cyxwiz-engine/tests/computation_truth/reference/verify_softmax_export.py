@@ -1,6 +1,6 @@
 """Compare the fixed graph emitted by test_code_export --dump-softmax to PyTorch.
 
-Run with --runtime <build>/bin/Release --backend cpu (or cuda). Add --dll-dir
+Run with --runtime <build>/bin/Release --backend BACKEND and --device N. Add --dll-dir
 for each dependency directory on Windows. Only run a trusted local build.
 """
 import argparse
@@ -9,10 +9,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from arrayfire_test_device import activate_device, add_device_arguments
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--runtime", required=True, type=Path)
-parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+add_device_arguments(parser)
 parser.add_argument("--dll-dir", action="append", type=Path, default=[])
 args = parser.parse_args()
 runtime = args.runtime.resolve()
@@ -35,11 +36,7 @@ import torch
 import pycyxwiz as cx
 
 torch.set_num_threads(1)
-device = cx.Device(getattr(cx.DeviceType, args.backend.upper()), 0)
-activation = device.activate_exact(True)
-if not (activation.success and activation.execution_validated and device.is_active()):
-    raise RuntimeError(activation.message)
-print("Validated device", device.get_type(), device.get_device_id(), device.get_info().name)
+device = activate_device(cx, args)
 
 
 def model(target):
