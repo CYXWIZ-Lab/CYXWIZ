@@ -1,4 +1,5 @@
 #include <cyxwiz/cyxwiz.h>
+#include "support/test_device_switch.h"
 
 #include <cstdlib>
 #include <exception>
@@ -13,6 +14,37 @@ void Check(bool condition, const std::string& message) {
         std::cerr << "FAIL: " << message << "\n";
         std::exit(1);
     }
+}
+
+// Parse only. Even a CPU-only machine must catch accidental selection of
+// device zero on multi-GPU systems. Run last, after the runtime shuts down.
+void CheckDeviceIndices() {
+    auto set = [](const char* key, const char* value) {
+#ifdef _WIN32
+        Check(_putenv_s(key, value) == 0, "set test environment");
+#else
+        Check(setenv(key, value, 1) == 0, "set test environment");
+#endif
+    };
+    auto check_backend = [&](const char* backend, const char* key) {
+        set("CYXWIZ_TEST_ARRAYFIRE_BACKEND", backend);
+        cyxwiz::test::TestDeviceRequest request;
+        std::string error;
+        set(key, "2");
+        Check(cyxwiz::test::ReadTestDeviceSwitch(request, error) && request.id == 2,
+              std::string(key) + " should select device 2");
+        for (const char* bad : {"-1", "1x", " 2", "2147483648"}) {
+            set(key, bad);
+            Check(!cyxwiz::test::ReadTestDeviceSwitch(request, error) && error.find(key) != std::string::npos,
+                  std::string(key) + " should reject " + bad);
+        }
+        set(key, "");
+        Check(cyxwiz::test::ReadTestDeviceSwitch(request, error) && request.id == 0,
+              std::string(key) + " should default to zero");
+    };
+    check_backend("cuda", "CYXWIZ_CUDA_TEST_DEVICE");
+    check_backend("oneapi", "CYXWIZ_ONEAPI_TEST_DEVICE");
+    check_backend("opencl", "CYXWIZ_OPENCL_TEST_DEVICE");
 }
 
 }  // namespace
@@ -79,6 +111,7 @@ int main() {
         if (initialized_here) {
             cyxwiz::Shutdown();
         }
+        CheckDeviceIndices();
         std::cout << "Device runtime truth contract passed\n";
         return 0;
     } catch (const std::exception& error) {

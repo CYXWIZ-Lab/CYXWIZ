@@ -9778,6 +9778,8 @@ set_target_properties(test_device_runtime_truth PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+add_test(NAME device_runtime_truth COMMAND test_device_runtime_truth)
+
 # ===== Test: Prepared Data Cache (TOFIX178 S0-e2) =====
 add_executable(test_prepared_data_cache
     tests/test_prepared_data_cache.cpp

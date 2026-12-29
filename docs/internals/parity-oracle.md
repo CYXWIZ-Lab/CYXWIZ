@@ -105,7 +105,8 @@ device: cpu 0 (float64)
 - `commit` is the commit the binary was built from, so a result from an old
   build tree shows as such.
 - `CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu|cuda|opencl|oneapi` picks the device;
-  `CYXWIZ_OPENCL_TEST_DEVICE=N` picks the OpenCL device. The test runs on
+  `CYXWIZ_CUDA_TEST_DEVICE`, `CYXWIZ_OPENCL_TEST_DEVICE` or
+  `CYXWIZ_ONEAPI_TEST_DEVICE` sets its index (default 0). The test runs on
   exactly that device or fails. Unset, it runs on the CPU; `default` leaves
   the choice to ArrayFire and says so. It is the switch every test obeys
   ([Tests and checks](testing.md#devices)).
