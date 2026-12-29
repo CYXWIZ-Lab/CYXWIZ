@@ -23,7 +23,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 
 ## Enumerations
 
-- `Reduction`: `None`, `Mean`, `Sum`
+- `Reduction`: `None`, `Mean`, `Sum`, `None_`
 - `TripletDistanceType`: `Euclidean`, `Cosine`
 
 ## Classes
@@ -80,7 +80,7 @@ Derives from `Loss`.
 
 | Member | What it does |
 |---|---|
-| `FocalLoss(self: FocalLoss, alpha: float = 0.25, gamma: float = 2.0) -> None` | Create Focal Loss: FL(p_t) = -alpha * (1-p_t)^gamma * log(p_t) |
+| `FocalLoss(self: FocalLoss, alpha: float = 0.25, gamma: float = 2.0, reduction: Reduction = Reduction.Mean) -> None` | Focal loss for class-last logits and Int32 or Int64 class IDs. Use Reduction.None_ for per-position losses. |
 | `alpha` (property) | Class balance weight (default: 0.25) |
 | `backward(self: FocalLoss, predictions: Tensor, targets: Tensor) -> Tensor` | Backward: gradient w.r.t logits |
 | `forward(self: FocalLoss, predictions: Tensor, targets: Tensor) -> Tensor` | Forward: compute focal loss (predictions are logits) |
@@ -134,6 +134,14 @@ Derives from `Loss`.
 | `MSELoss(self: MSELoss, reduction: Reduction = Reduction.Mean) -> None` | Squared error with mean, sum or no reduction |
 | `backward(self: MSELoss, predictions: Tensor, targets: Tensor) -> Tensor` | Gradient of squared error with the selected reduction |
 | `forward(self: MSELoss, predictions: Tensor, targets: Tensor) -> Tensor` | Forward: compute MSE loss |
+
+### `NLLLoss`
+
+Derives from `Loss`.
+
+| Member | What it does |
+|---|---|
+| `NLLLoss(self: NLLLoss, reduction: Reduction = Reduction.Mean, ignore_index: int = -100) -> None` | Negative log likelihood for class-last log probabilities and Int32 or Int64 class IDs. The mean excludes ignored positions. Use Reduction.None_ for per-position losses. |
 
 ### `SmoothL1Loss`
 

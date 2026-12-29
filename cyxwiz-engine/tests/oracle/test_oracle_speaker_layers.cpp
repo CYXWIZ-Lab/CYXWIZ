@@ -405,6 +405,38 @@ void CheckMarginRules() {
            "a cosine of 1 or -1 has a finite loss and gradient");
 }
 
+void CheckWideMargin(size_t steps, size_t classes) {
+    constexpr float margin = 0.3f;
+    std::vector<int64_t> labels(2 * steps);
+    for (size_t i = 0; i < labels.size(); ++i) labels[i] = static_cast<int64_t>((i * 821) % classes);
+    labels[1] = static_cast<int64_t>(classes - 1);
+    labels[2] = -100;
+    const double valid = static_cast<double>(labels.size() - 1);
+    std::vector<float> input(labels.size() * classes, 0.f);
+    for (size_t i = 0; i < labels.size(); ++i) {
+        if (labels[i] >= 0) input[i * classes + labels[i]] = 5.f;
+    }
+    const Tensor scores = FloatTensor({2, steps, classes}, input);
+    const Tensor ids = Ids({2, steps}, labels);
+    AngularMarginLoss loss(10.f, margin);
+    const double c = std::cos(static_cast<double>(margin)), s = std::sin(static_cast<double>(margin));
+    const double moved = 5. * (c - std::sqrt(3.) * s);
+    const double denominator = std::exp(moved) + static_cast<double>(classes - 1);
+    const double target = (std::exp(moved) / denominator - 1.) * (c + s / std::sqrt(3.)) / valid;
+    const auto value = HostOf(loss.Forward(scores, ids));
+    const auto gradient = HostOf(loss.Backward(scores, ids));
+    Expect(std::abs(value.at(0) - (std::log(denominator) - moved)) < 2e-5, "wide angular margin mean");
+    double worst = 0.;
+    for (size_t i = 0; i < gradient.size(); ++i) {
+        const auto id = labels[i / classes];
+        const double want = id < 0 ? 0. : static_cast<size_t>(id) == i % classes ? target : 1. / (valid * denominator);
+        if (!std::isfinite(gradient[i])) { worst = 1.; break; }
+        worst = std::max(worst, std::abs(gradient[i] - want) / std::max(1e-8, std::abs(want)));
+    }
+    Expect(gradient.size() == input.size() && worst < 2e-5, "wide angular margin every derivative and ignored row");
+    Expect(HostOf(scores) == input, "wide angular margin does not mutate predictions");
+}
+
 void CheckMarginRange() {
     // The sine at cosine 1/2 is sqrt(3)/2. The binary loss and its
     // derivative are known even when a Float32 squared scale is zero or Inf.
@@ -724,6 +756,8 @@ int main() {
         for (const json& c : fixture.at("margin")) CheckMargin(c);
         CheckMarginRules();
         CheckMarginRange();
+        CheckWideMargin(3, 12289);   // partial sum tail, small GPU path
+        CheckWideMargin(16, 32768);  // joint threshold, every device
         CheckCrossEntropyState();
         CheckCrossEntropyOffsets();
         CheckChain(fixture.at("chain"));

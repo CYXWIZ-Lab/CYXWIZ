@@ -186,6 +186,77 @@ int main() {
     const auto lm_default = compiler.Compile(lm_nodes, lm_links, true);
     Check(lm_default.sequence_batch.create_causal_lm_targets && lm_default.sequence_batch.target_ignore_index == -100,
           "causal LM targets default to ignore index -100");
+    Check(lm_default.sequence_batch.max_sequence_length == 7, "an unset loader inherits the input length");
+    {
+        auto saved = lm_nodes;
+        saved.front().parameters.erase("max_sequence_length");
+        saved.front().parameters["sequence_max_sequence_length"] = " +0007 ";
+        const auto legacy = compiler.Compile(saved, lm_links, true);
+        Check(legacy.is_valid && legacy.input_shape == std::vector<size_t>{7, 4} &&
+                  legacy.sequence_batch.max_sequence_length == 7,
+              "legacy decimal length drives both the causal shape and batch contract");
+        saved.front().parameters["sequence_max_sequence_length"] = "7steps";
+        const auto rejected = compiler.Compile(saved, lm_links, true);
+        Check(!rejected.is_valid && HasErrorText(rejected, "sequence_max_sequence_length must be an integer"),
+              "a partial saved input length is rejected before shape inference");
+    }
+    for (const char* bad : {"-1", "7.5", "7steps", "2147483648", "999999999999999999999", "  ", "+"}) {
+        auto invalid = lm_nodes;
+        invalid.front().parameters["max_sequence_length"] = bad;
+        const auto input = compiler.Compile(invalid, lm_links, true);
+        Check(!input.is_valid && HasErrorText(input, "max_sequence_length must be an integer from 0"),
+              std::string("reject invalid Data Input length: ") + bad);
+        invalid = lm_nodes;
+        invalid.back().parameters["sequence_length"] = bad;
+        const auto loader = compiler.Compile(invalid, lm_links, true);
+        Check(!loader.is_valid && HasErrorText(loader, "sequence_length must be an integer from 0"),
+              std::string("reject invalid Data Loader alias: ") + bad);
+    }
+    for (const char* key : {"max_sequence_length", "sequence_length"}) {
+        auto saved = lm_nodes;
+        for (const char* inferred : {"0", ""}) {
+            saved.back().parameters[key] = inferred;
+            const auto configured = compiler.Compile(saved, lm_links, true);
+            Check(configured.is_valid && configured.sequence_batch.max_sequence_length == 0,
+                  "a loader can explicitly infer the length");
+        }
+        saved.back().parameters[key] = " +0005 ";
+        const auto five = compiler.Compile(saved, lm_links, true);
+        Check(five.is_valid && five.sequence_batch.max_sequence_length == 5,
+              "explicit saved loader lengths preserve whitespace, plus and leading zeros");
+    }
+    {
+        auto builder = lm_nodes;
+        builder.back().type = gui::NodeType::NERSequenceBuilder;
+        builder.back().parameters["max_sequence_length"] = "5tokens";
+        const auto invalid = compiler.Compile(builder, lm_links, true);
+        Check(!invalid.is_valid && HasErrorText(invalid, "max_sequence_length must be an integer from 0"),
+              "a malformed NER sequence maximum cannot silently switch to inferred length");
+    }
+    {
+        auto padded = lm_nodes;
+        auto padding = Node(92, gui::NodeType::TextPadding, "Padding",
+                            {Pin(921, gui::PinType::Tensor, "Tokens", true)},
+                            {Pin(922, gui::PinType::Tensor, "Padded", false)});
+        padding.parameters["max_length"] = "11";
+        padded.push_back(padding);
+        const auto off_path = compiler.Compile(padded, lm_links, true);
+        Check(off_path.sequence_batch.max_sequence_length == 7,
+              "disconnected padding does not resize the training sequence");
+        auto connected = lm_links;
+        connected[0] = Link(1, 1, 101, 92, 921);
+        connected.push_back(Link(92, 92, 922, 91, 911));
+        const auto active = compiler.Compile(padded, connected, true);
+        Check(active.sequence_batch.max_sequence_length == 11, "active padding applies its length");
+        for (const char* value : {"0", "11x", "2147483648"}) {
+            padded.back().parameters["max_length"] = value;
+            const auto invalid = compiler.Compile(padded, connected, true);
+            Check(!invalid.is_valid && HasErrorText(invalid, "max_length must be an integer from 1"),
+                  "active TextPadding requires a positive length");
+            Check(!HasErrorText(compiler.Compile(padded, lm_links, true), "max_length must be an integer"),
+                  "a disconnected padding setting cannot reject the training contract");
+        }
+    }
     lm_nodes[4].parameters["ignore_index"] = "0";
     const auto skip_pad = compiler.Compile(lm_nodes, lm_links, true);
     Check(skip_pad.sequence_batch.target_ignore_index == 0,
@@ -320,6 +391,24 @@ int main() {
         });
         Check(!HasErrorText(deferred, "Generation preview") && told,
               "previews wait for the windows an in-graph causal_windows Tokenizer makes, and say so");
+        for (const char* length : {"0", "7junk", "2147483648"}) {
+            windowed_nodes.back().parameters["max_length"] = length;
+            const auto invalid = compiler.Compile(windowed_nodes, windowed_links, true);
+            Check(!invalid.is_valid && HasErrorText(invalid, "max_length must be an integer from 1"),
+                  "a malformed tokenizer context cannot match the training length by prefix");
+        }
+        for (bool empty : {false, true}) {
+            windowed_nodes.back().parameters.erase("max_length");
+            if (empty) windowed_nodes.back().parameters["max_length"] = "";
+            const auto defaults = compiler.Compile(windowed_nodes, windowed_links, true);
+            Check(defaults.text_preprocessing.max_length == 256 &&
+                      HasErrorText(defaults, "'Characters' makes windows of 256 tokens"),
+                  "missing and empty tokenizer lengths use the runtime default in preflight and previews");
+        }
+        windowed_nodes.back().parameters["max_length"] = " +0007 ";
+        const auto saved = compiler.Compile(windowed_nodes, windowed_links, true);
+        Check(saved.text_preprocessing.max_length == 7 && !HasErrorText(saved, "Generation preview context"),
+              "saved tokenizer lengths use the same decimal grammar for shape and previews");
         windowed_nodes.back().parameters["max_length"] = "5";
         const auto short_windows = compiler.Compile(windowed_nodes, windowed_links, true);
         Check(!short_windows.is_valid &&
@@ -329,6 +418,12 @@ int main() {
         windowed_nodes.back().parameters["max_length"] = "7";
         Check(HasErrorText(compiler.Compile(windowed_nodes, windowed_links, true), "vocabulary metadata"),
               "a Tokenizer that makes no causal windows does not stand in for the vocabulary");
+        windowed_nodes.back().parameters["output_mode"] = "wide";
+        windowed_nodes.back().parameters["label_col"] = "label";
+        windowed_nodes.back().parameters["max_length"] = "2147483647";
+        const auto overflow = compiler.Compile(windowed_nodes, windowed_links, true);
+        Check(!overflow.is_valid && HasErrorText(overflow, "max_length plus label_col"),
+              "a labelled tokenizer table must fit Arrow's column index range");
     }
     RunGraphCompileTaskTests();
     std::cout << "Graph compiler causal LM shape test passed\n";

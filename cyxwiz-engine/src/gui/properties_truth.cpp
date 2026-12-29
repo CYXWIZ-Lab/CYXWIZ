@@ -1416,7 +1416,7 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
         node.type == NodeType::HuberLoss) {
         auto beta = ResolveFloatProperty(
             node, "Beta", "beta", "1.0", TruthOwner::Runtime, true, false);
-        RequireFloatAtLeast(beta, "beta", 0.0, false);
+        RequireFloatAtLeast(beta, "beta", 0.0, node.type == NodeType::SmoothL1Loss);
         report.properties.push_back(std::move(beta));
         return;
     }

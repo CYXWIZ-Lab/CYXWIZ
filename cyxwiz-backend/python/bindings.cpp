@@ -1196,7 +1196,10 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .value("None", cyxwiz::Reduction::None)
         .value("Mean", cyxwiz::Reduction::Mean)
         .value("Sum", cyxwiz::Reduction::Sum)
-        .export_values();
+        .export_values()
+        // Python reserves None. Keep getattr(Reduction, "None") working and
+        // scope the alias to Reduction so the module's WarmupType.None_ survives.
+        .value("None_", cyxwiz::Reduction::None);
 
     // Base Loss class, subclassable in Python (TOFIX125 P7).
     pycyxwiz_bindings::BindLossBase(m);
@@ -1260,6 +1263,13 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_property_readonly("label_smoothing",
              &cyxwiz::CrossEntropyLoss::GetLabelSmoothing,
              "Label smoothing factor");
+
+    py::class_<cyxwiz::NLLLoss, cyxwiz::Loss>(m, "NLLLoss")
+        .def(py::init<cyxwiz::Reduction, int>(),
+             py::arg("reduction") = cyxwiz::Reduction::Mean,
+             py::arg("ignore_index") = -100,
+             "Negative log likelihood for class-last log probabilities and Int32 or Int64 class IDs. "
+             "The mean excludes ignored positions. Use Reduction.None_ for per-position losses.");
 
     // BCEWithLogits Loss (for binary / multi-label classification)
     py::class_<cyxwiz::BCEWithLogitsLoss, cyxwiz::Loss>(m, "BCEWithLogitsLoss")
@@ -1346,10 +1356,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Focal Loss (for class imbalance)
     py::class_<cyxwiz::FocalLoss, cyxwiz::Loss>(m, "FocalLoss")
-        .def(py::init<float, float>(),
+        .def(py::init<float, float, cyxwiz::Reduction>(),
              py::arg("alpha") = 0.25f,
              py::arg("gamma") = 2.0f,
-             "Create Focal Loss: FL(p_t) = -alpha * (1-p_t)^gamma * log(p_t)")
+             py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Focal loss for class-last logits and Int32 or Int64 class IDs. "
+             "Use Reduction.None_ for per-position losses.")
         .def("forward", &cyxwiz::FocalLoss::Forward,
              py::arg("predictions"),
              py::arg("targets"),
