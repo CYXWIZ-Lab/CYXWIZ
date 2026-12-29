@@ -538,8 +538,9 @@ void CheckRefusals() {
     no_clip.max_grad_norm = 0.0f;
     refused(Pick(1), no_clip, "largest gradient norm must be above 0");
     rl::DqnConfig huge = PickConfig();
+    // The uint32 replay index limit is checked before any device allocation.
     huge.buffer_size = 2'000'000'000'000;  // 40 TB
-    refused(Pick(1), huge, "does not fit on the training device");
+    refused(Pick(1), huge, "The replay buffer exceeds the supported row, column or byte range.");
 }
 
 // ------------------------------------------------------- numbers that are not finite

@@ -443,8 +443,9 @@ void CheckRefusals() {
     no_noise.action_noise_std = 0.0f;
     refused(Reach(1), no_noise, "noise std must be above 0");
     rl::Td3Config huge = ReachConfig();
+    // The uint32 replay index limit is checked before any device allocation.
     huge.buffer_size = 2'000'000'000'000;  // 64 TB
-    refused(Reach(1), huge, "does not fit on the training device");
+    refused(Reach(1), huge, "The replay buffer exceeds the supported row, column or byte range.");
 }
 
 // ------------------------------------------------------- numbers that are not finite

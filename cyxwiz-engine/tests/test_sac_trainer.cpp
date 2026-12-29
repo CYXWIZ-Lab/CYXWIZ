@@ -411,8 +411,9 @@ void CheckRefusals() {
     no_batch.batch_size = 0;
     refused(Reach(1), no_batch, "at least 1");
     rl::SacConfig huge = ReachConfig();
+    // The uint32 replay index limit is checked before any device allocation.
     huge.buffer_size = 2'000'000'000'000;  // 64 TB
-    refused(Reach(1), huge, "does not fit on the training device");
+    refused(Reach(1), huge, "The replay buffer exceeds the supported row, column or byte range.");
     // The refusal leaves the device working: on OpenCL a failed ArrayFire
     // evaluation would break every later one on this thread
     Check(Host(Tensor::Ones({3}))[2] == 1.0f, "the device still computes after the refusal");
