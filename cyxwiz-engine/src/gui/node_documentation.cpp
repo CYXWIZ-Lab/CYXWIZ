@@ -1,4 +1,5 @@
 #include "node_documentation.h"
+#include "../core/dense_optimizer_node.h"
 #include "../core/node_metadata_registry.h"
 #include "../core/parameter_visibility.h"
 #include "ui_tokens.h"
@@ -145,6 +146,7 @@ void NodeDocumentationManager::RenderCompactTooltip(NodeType type) {
 }
 
 const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
+    if (cyxwiz::IsSupportedOptimizerNodeType(type)) return "Optimizers";
     switch (type) {
         // Core Layers
         case NodeType::Dense:
@@ -282,15 +284,6 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
             return "Loss Functions";
-
-        // Optimizers
-        case NodeType::SGD:
-        case NodeType::Adam:
-        case NodeType::AdamW:
-        case NodeType::RMSprop:
-        case NodeType::Adagrad:
-        case NodeType::NAdam:
-            return "Optimizers";
 
         // LR Schedulers
         case NodeType::StepLR:
@@ -1905,6 +1898,21 @@ void NodeDocumentationManager::InitializeDocumentation() {
         },
         "Optimizers"
     };
+
+    // Keep compact tooltips and the help panel aligned with each optimizer's settings.
+    auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
+    registry.Initialize();
+    for (const auto* metadata : registry.GetByCategory(cyxwiz::NodeCategory::Training)) {
+        if (!cyxwiz::IsSupportedOptimizerNodeType(metadata->type) || docs_.count(metadata->type)) continue;
+        auto& doc = docs_[metadata->type];
+        doc.title = metadata->name + " Optimizer";
+        doc.category = "Optimizers";
+        doc.description = metadata->brief_description;
+        doc.usage = "Connect Loss inputs and optionally link the State output to a learning-rate scheduler.";
+        for (const auto& param : metadata->parameters) {
+            doc.parameters.emplace_back(param.name, param.description);
+        }
+    }
 
     // ===== LR Schedulers =====
     docs_[NodeType::StepLR] = {

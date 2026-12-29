@@ -1,6 +1,7 @@
 #include "extension_node_registry.h"
 #include "guarded_extension_module.h"
 #include "model_builder.h"
+#include "dense_optimizer_node.h"
 #include "label_policy.h"
 #include "noise_removal.h"
 #include "frozen_layers.h"
@@ -2067,6 +2068,8 @@ ResolvedOptimizerConfiguration ResolveOptimizerConfigurationImpl(
     ResolvedOptimizerConfiguration out;
     out.optimizer_type = config.optimizer_type;
     out.optimizer_name = config.GetOptimizerName();
+    if (const auto type = DenseOptimizerType(config.optimizer_type))
+        out.dense_options = ResolveDenseOptions(*type, config.learning_rate, config.dense_options);
     out.learning_rate = config.learning_rate;
 
     switch (config.optimizer_type) {
@@ -2081,6 +2084,11 @@ ResolvedOptimizerConfiguration ResolveOptimizerConfigurationImpl(
             out.beta2 = config.beta2;
             out.epsilon = config.epsilon;
             break;
+        case gui::NodeType::Adadelta:
+            out.adadelta_rho = config.adadelta_rho;
+            out.epsilon = config.epsilon;
+            break;
+        case gui::NodeType::LAMB:
         case gui::NodeType::AdamW:
             out.beta1 = config.beta1;
             out.beta2 = config.beta2;
@@ -2105,6 +2113,8 @@ std::unique_ptr<Optimizer> BuildOptimizerFromConfigImpl(
     const TrainingConfiguration& config) {
     const ResolvedOptimizerConfiguration resolved =
         ResolveOptimizerConfigurationImpl(config);
+    if (const auto type = DenseOptimizerType(config.optimizer_type))
+        return std::make_unique<DenseOptimizer>(*type, resolved.learning_rate, resolved.dense_options);
 
     switch (config.optimizer_type) {
         case gui::NodeType::SGD:
@@ -2127,6 +2137,15 @@ std::unique_ptr<Optimizer> BuildOptimizerFromConfigImpl(
         case gui::NodeType::Adagrad:
             return std::make_unique<AdaGradOptimizer>(
                 resolved.learning_rate, resolved.epsilon.value());
+        case gui::NodeType::Adadelta: {
+            auto opt = std::make_unique<AdadeltaOptimizer>(resolved.adadelta_rho.value(), resolved.epsilon.value());
+            opt->SetLearningRate(resolved.learning_rate);
+            return opt;
+        }
+        case gui::NodeType::LAMB:
+            return std::make_unique<LAMBOptimizer>(
+                resolved.learning_rate, resolved.beta1.value(), resolved.beta2.value(),
+                resolved.epsilon.value(), resolved.weight_decay.value());
         case gui::NodeType::NAdam:
             return std::make_unique<NAdamOptimizer>(
                 resolved.learning_rate, resolved.beta1.value(),

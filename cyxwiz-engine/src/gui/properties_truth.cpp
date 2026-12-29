@@ -9,6 +9,7 @@
 #include "../core/frozen_layers.h"
 #include "../core/loss_node_types.h"
 #include "../core/optimizer_parameter.h"
+#include "../core/dense_optimizer_node.h"
 #include "../core/noise_removal.h"
 #include "../core/audio_features.h"
 #include "../core/audio_input_presentation.h"
@@ -1065,11 +1066,14 @@ void AddUnsupportedOptimizerParameterTruth(NodeTruthReport& report,
 }
 
 void AddOptimizerTruth(NodeTruthReport& report, const MLNode& node) {
-    std::string default_lr = "0.001";
+    const auto dense = cyxwiz::DenseOptimizerType(node.type);
+    std::string default_lr = dense ? cyxwiz::GetDenseOptimizerSpec(*dense).rate : "0.001";
     if (node.type == NodeType::SGD || node.type == NodeType::Adagrad) {
         default_lr = "0.01";
     } else if (node.type == NodeType::NAdam) {
         default_lr = "0.002";
+    } else if (node.type == NodeType::Adadelta) {
+        default_lr = "1.0";
     }
     // Preserve aliases and entered text, but validate exactly what training reads.
     const auto validate = [](PropertyTruth& truth) {
@@ -1098,6 +1102,7 @@ void AddOptimizerTruth(NodeTruthReport& report, const MLNode& node) {
             truth.message = "AdamW learning_rate times weight_decay exceeds Float32 range";
         }
         report.properties.push_back(std::move(truth));
+        return value;
     };
 
     // Training recipe (every optimizer).
@@ -1112,6 +1117,40 @@ void AddOptimizerTruth(NodeTruthReport& report, const MLNode& node) {
             TruthOwner::Runtime, true, false, false));
     }
 
+    if (dense) {
+        const auto& fields = cyxwiz::GetDenseOptimizerSpec(*dense).fields;
+        const size_t first = report.properties.size();
+        cyxwiz::DenseOptions options;
+        for (const auto& field : fields) {
+            if (const auto value = add_number(field.key, field.label, field.initial))
+                options.emplace(field.key, *value);
+        }
+        if (learning_rate && options.size() == fields.size()) {
+            try {
+                cyxwiz::ResolveDenseOptions(*dense, *learning_rate, options);
+            } catch (const std::invalid_argument& error) {
+                // Combined constraints (e.g. Rprop step bounds) affect more than one field.
+                const std::string message = error.what();
+                bool marked = false;
+                for (size_t i = first; i < report.properties.size(); ++i) {
+                    auto& field = report.properties[i];
+                    if (message.find(field.canonical_key) == std::string::npos) continue;
+                    field.statuses.clear();
+                    AddStatus(field, TruthStatus::Missing);
+                    field.message = message;
+                    marked = true;
+                }
+                if (!marked && first < report.properties.size()) {
+                    auto& field = report.properties[first];
+                    field.statuses.clear();
+                    AddStatus(field, TruthStatus::Missing);
+                    field.message = message;
+                }
+            }
+        }
+        return;
+    }
+
     switch (node.type) {
         case NodeType::SGD:
             add_number("momentum", "Momentum", "0.9");
@@ -1119,13 +1158,19 @@ void AddOptimizerTruth(NodeTruthReport& report, const MLNode& node) {
             report.properties.push_back(ResolveBoolProperty(
                 node, "Nesterov", "nesterov", false, TruthOwner::Runtime, true, false));
             break;
+        case NodeType::Adadelta:
+            add_number("rho", "Rho", "0.9");
+            add_number("epsilon", "Epsilon", "1e-6");
+            break;
         case NodeType::Adam:
         case NodeType::NAdam:
+        case NodeType::LAMB:
         case NodeType::AdamW:
             add_number("beta1", "Beta1", "0.9");
             add_number("beta2", "Beta2", "0.999");
-            add_number("epsilon", "Epsilon", "1e-8");
-            if (node.type == NodeType::AdamW) add_number("weight_decay", "Weight decay", "0.01");
+            add_number("epsilon", "Epsilon", node.type == NodeType::LAMB ? "1e-6" : "1e-8");
+            if (node.type == NodeType::AdamW || node.type == NodeType::LAMB)
+                add_number("weight_decay", "Weight decay", "0.01");
             break;
         case NodeType::RMSprop:
             add_number("alpha", "RMSprop alpha", "0.99");
@@ -3034,6 +3079,16 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::RMSprop,
         NodeType::Adagrad,
         NodeType::NAdam,
+        NodeType::Adadelta,
+        NodeType::LAMB,
+        NodeType::Lion,
+        NodeType::Adamax,
+        NodeType::RAdam,
+        NodeType::Adafactor,
+        NodeType::Muon,
+        NodeType::ASGD,
+        NodeType::Rprop,
+        NodeType::LARS,
         NodeType::Output,
         NodeType::CrossEntropyLoss,
         NodeType::ExportCSV,
@@ -3717,12 +3772,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
         }
     }
 
-    if (node.type == NodeType::Adam ||
-        node.type == NodeType::SGD ||
-        node.type == NodeType::AdamW ||
-        node.type == NodeType::RMSprop ||
-        node.type == NodeType::Adagrad ||
-        node.type == NodeType::NAdam) {
+    if (cyxwiz::IsSupportedOptimizerNodeType(node.type)) {
         AddOptimizerTruth(report, node);
     }
 

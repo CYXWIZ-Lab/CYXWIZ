@@ -4,6 +4,7 @@
 // view is rebuilt only when the node, the graph, the compile or an edit
 // changes; every other frame draws the cached one.
 #include "properties.h"
+#include "../core/dense_optimizer_node.h"
 #include "../core/label_vocabulary.h"
 #include "properties_contract.h"
 #include "properties_node_editors.h"
@@ -1098,6 +1099,21 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         if (ImGui::InputInt("##value", &int_val, step_buttons ? 1 : 0)) {
             if (range.has_range) int_val = std::clamp(int_val, static_cast<int>(range.min_value), static_cast<int>(range.max_value));
             value = std::to_string(int_val);
+            changed = true;
+        }
+    } else if (param.type == "float" && cyxwiz::IsSupportedOptimizerNodeType(node.type)) {
+        // Preserve scientific notation and values outside Float32 until the
+        // optimizer parser can diagnose them, including a rate below 1e-45.
+        double number = 0.0;
+        if (!properties_rules::TryParseDoubleStrict(value, number)) number = 0.0;
+        double step = step_buttons ? 0.01 : 0.0;
+        const double magnitude = std::abs(number);
+        if (magnitude > 0.0 && magnitude < step)
+            step = std::pow(10.0, std::floor(std::log10(magnitude)));
+        ImGui::SetNextItemWidth(editor_width);
+        if (ImGui::InputDouble("##value", &number, step, step * 10.0, "%.15g")) {
+            if (range.has_range) number = std::clamp(number, range.min_value, range.max_value);
+            value = properties_rules::FormatOptimizerSetting(number);
             changed = true;
         }
     } else if (param.type == "float") {

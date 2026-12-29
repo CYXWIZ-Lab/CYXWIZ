@@ -1,5 +1,7 @@
 #include "graph_compiler.h"
 #include "optimizer_parameter.h"
+#include "dense_optimizer_node.h"
+#include <cyxwiz/optimizers/optimizer_limits.h>
 #include "attention_node_configuration.h"
 #include <cyxwiz/attention_dimensions.h>
 #include "graph_label_column.h"
@@ -1047,15 +1049,6 @@ TargetContract InferTargetContract(
     }
 
     return contract;
-}
-
-bool IsSupportedOptimizerNodeType(gui::NodeType type) {
-    return type == gui::NodeType::SGD ||
-           type == gui::NodeType::Adam ||
-           type == gui::NodeType::AdamW ||
-           type == gui::NodeType::RMSprop ||
-           type == gui::NodeType::Adagrad ||
-           type == gui::NodeType::NAdam;
 }
 
 const char* IssueLevelLabel(IssueLevel level) {
@@ -3099,8 +3092,16 @@ void ExtractRegularizationConfiguration(const std::vector<gui::MLNode>& nodes,
     double l1_ratio = node.type == gui::NodeType::L1Regularization ? 1.0 : 0.0;
     if (node.type == gui::NodeType::ElasticNet) l1_ratio = number("l1_ratio", "0.5", 0.0, 1.0, "0 to 1");
     if (!ok) return;
-    config.regularization_l1 = static_cast<float>(lambda * l1_ratio);
-    config.regularization_l2 = static_cast<float>(lambda * (1.0 - l1_ratio));
+    const double l1 = lambda * l1_ratio;
+    const double l2 = lambda * (1.0 - l1_ratio);
+    if (!optimizer_detail::ValidNonNegative(l1) || !optimizer_detail::ValidNonNegative(l2) ||
+        (lambda > 0.0 && ((l1_ratio > 0.0 && l1 == 0.0) || (l1_ratio < 1.0 && l2 == 0.0)))) {
+        AddIssue(config, IssueLevel::Error, "Regularization coefficient would round to zero in Float32",
+                 node.id, node.name, errors::Compiler::InvalidParameter);
+        return;
+    }
+    config.regularization_l1 = static_cast<float>(l1);
+    config.regularization_l2 = static_cast<float>(l2);
     config.regularization_node_id = node.id;
 }
 
@@ -3419,6 +3420,10 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     config.beta2 = 0.999f;
     config.epsilon = 1e-8f;
     config.rmsprop_alpha = 0.99f;
+    config.adadelta_rho = 0.9f;
+    config.dense_options.clear();
+    const auto dense = DenseOptimizerType(node.type);
+    if (dense) config.learning_rate = std::stof(GetDenseOptimizerSpec(*dense).rate);
     config.weight_decay = 0.0f;
     config.nesterov = false;
 
@@ -3426,6 +3431,14 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
         case gui::NodeType::SGD:
             config.learning_rate = 0.01f;
             config.momentum = 0.9f;
+            break;
+        case gui::NodeType::Adadelta:
+            config.learning_rate = 1.0f;
+            config.epsilon = 1e-6f;
+            break;
+        case gui::NodeType::LAMB:
+            config.epsilon = 1e-6f;
+            config.weight_decay = 0.01f;
             break;
         case gui::NodeType::AdamW:
             config.weight_decay = 0.01f;
@@ -3493,6 +3506,22 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
     parse("min_lr_ratio", config.min_lr_ratio);
     parse("grad_clip_norm", config.grad_clip_norm);
 
+    if (dense) {
+        DenseOptions options;
+        for (const auto& field : GetDenseOptimizerSpec(*dense).fields) {
+            float value = std::stof(field.initial);
+            parse(field.key, value);
+            options.emplace(field.key, value);
+        }
+        try {
+            config.dense_options = ResolveDenseOptions(*dense, config.learning_rate, options);
+        } catch (const std::invalid_argument& e) {
+            AddIssue(config, IssueLevel::Error, e.what(), node.id, node.name,
+                     errors::Compiler::InvalidParameter);
+        }
+        return;
+    }
+
     switch (node.type) {
         case gui::NodeType::SGD:
             parse("momentum", config.momentum);
@@ -3514,12 +3543,14 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
             break;
         case gui::NodeType::Adam:
         case gui::NodeType::AdamW:
+        case gui::NodeType::LAMB:
         case gui::NodeType::NAdam:
             parse("beta1", config.beta1);
             parse("beta2", config.beta2);
             parse("epsilon", config.epsilon);
-            if (node.type == gui::NodeType::AdamW) {
+            if (node.type == gui::NodeType::AdamW || node.type == gui::NodeType::LAMB)
                 parse("weight_decay", config.weight_decay);
+            if (node.type == gui::NodeType::AdamW) {
                 if (AdamWDecayOverflows(config.learning_rate, config.weight_decay)) {
                     AddIssue(config, IssueLevel::Error,
                              "AdamW learning_rate times weight_decay exceeds Float32 range",
@@ -3534,6 +3565,10 @@ void ExtractOptimizerConfiguration(const gui::MLNode& node,
             parse("alpha", config.rmsprop_alpha);
             parse("epsilon", config.epsilon);
             parse("momentum", config.momentum);
+            break;
+        case gui::NodeType::Adadelta:
+            parse("rho", config.adadelta_rho);
+            parse("epsilon", config.epsilon);
             break;
         case gui::NodeType::Adagrad:
             parse("epsilon", config.epsilon);
@@ -5921,7 +5956,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
         }
         if (!optimizer_node) {
             AddIssue(config, IssueLevel::Error,
-                     "Graph must have an optimizer (SGD, Adam, AdamW, RMSprop, Adagrad, or NAdam)",
+                     "Graph must have an optimizer connected to its training loss",
                      -1,
                      "",
                      errors::Compiler::MissingTrainingPathNode);
@@ -8744,7 +8779,7 @@ bool GraphCompiler::ValidateGraph(
 
     // Check for optimizer
     if (!FindOptimizerNode(nodes)) {
-        error = "Graph must have an optimizer (SGD, Adam, AdamW, RMSprop, Adagrad, or NAdam)";
+        error = "Graph must have an optimizer connected to its training loss";
         return false;
     }
 
@@ -11384,17 +11419,8 @@ void GraphCompiler::ValidateOptimizerReachesLoss(
     node_by_id.reserve(nodes.size());
     for (const auto& node : nodes) node_by_id[node.id] = &node;
 
-    auto is_optimizer = [](gui::NodeType t) {
-        return t == gui::NodeType::SGD ||
-               t == gui::NodeType::Adam ||
-               t == gui::NodeType::AdamW ||
-               t == gui::NodeType::RMSprop ||
-               t == gui::NodeType::Adagrad ||
-               t == gui::NodeType::NAdam;
-    };
-
     for (const auto& node : nodes) {
-        if (!is_optimizer(node.type)) continue;
+        if (!IsSupportedOptimizerNodeType(node.type)) continue;
 
         // Optimizer nodes have a single Loss-typed input pin. Match by
         // PinType first (cleanest) with a name fallback for older graphs.

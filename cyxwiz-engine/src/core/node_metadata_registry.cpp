@@ -1,5 +1,6 @@
 #include "node_metadata_registry.h"
 #include "audio_features.h"
+#include "dense_optimizer_node.h"
 #include "global_pool_statistics.h"
 #include "user_folders.h"
 #include "frozen_layers.h"
@@ -4886,15 +4887,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
           "Gradient Clip Norm", "Schedule", false, false}},
         NodeImplementationStatus::Implemented});
 
-    RegisterNode({NodeType::NAdam, NodeCategory::Training, "NAdam", ICON_FA_GRADUATION_CAP,
-        {"nadam", "nesterov adam", "adam", "optimizer", "optimization", "training"},
-        0, false, "Nesterov-accelerated Adam optimizer", "", "",
-        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
-        {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
-        {{"learning_rate", "float", "0.002", "Positive parameter-update step size", {}, ""},
-         {"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)", {}, ""},
-         {"beta2", "float", "0.999", "Second-moment decay coefficient in [0, 1)", {}, ""},
-         {"epsilon", "float", "1e-8", "Positive denominator stability constant", {}, ""},
+    const std::vector<ParameterDefinition> optimizer_schedule = {
          {"lr_schedule", "enum", "none", "Learning-rate schedule over optimizer updates. none: constant learning_rate. warmup_cosine (the usual LLM recipe): rise linearly from 0 to learning_rate over warmup_ratio of the updates, then follow a cosine down to min_lr_ratio x learning_rate. warmup_linear: linear decay instead. warmup_constant: warmup, then constant. one_cycle (torch OneCycleLR, the usual CNN recipe with SGD): a cosine from learning_rate / 25 up to learning_rate over warmup_ratio of the updates (0.3 is usual), then a cosine down to learning_rate / 250,000; min_lr_ratio is not used.", {"none", "warmup_cosine", "warmup_linear", "warmup_constant", "one_cycle"}, "",
           "LR Schedule", "Schedule", false, false},
          {"warmup_ratio", "float", "0.02", "Fraction of all optimizer updates used for linear warmup (0.01-0.05 is typical). With one_cycle: the share of the updates the rate rises over (0.3 is usual).", {}, "0.0-0.99",
@@ -4902,8 +4895,50 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"min_lr_ratio", "float", "0.1", "Where the decay ends, as a fraction of learning_rate (0.1 is common).", {}, "0.0-1.0",
           "Minimum LR Ratio", "Schedule", false, false},
          {"grad_clip_norm", "float", "0", "Clip gradients by their global L2 norm before each update (1.0 is the usual LLM value); 0 = off. Language-model (sequence) training shows the norm in its training log.", {}, "0.0-1000000.0",
-          "Gradient Clip Norm", "Schedule", false, false}},
-        NodeImplementationStatus::Implemented});
+          "Gradient Clip Norm", "Schedule", false, false}
+    };
+    const auto add_optimizer = [&](NodeType type, const char* name, const char* description,
+                                   const char* rate, std::vector<ParameterDefinition> settings,
+                                   std::vector<std::string> keywords = {}) {
+        keywords.insert(keywords.end(), {name, "optimizer", "optimization", "training"});
+        settings.insert(settings.begin(), ParameterDefinition{
+            "learning_rate", "float", rate, "Positive parameter-update step size"});
+        settings.insert(settings.end(), optimizer_schedule.begin(), optimizer_schedule.end());
+        RegisterNode({type, NodeCategory::Training, name, ICON_FA_GRADUATION_CAP,
+            std::move(keywords), 0, false, description, "", "",
+            {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
+            {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
+            std::move(settings), NodeImplementationStatus::Implemented});
+    };
+    add_optimizer(NodeType::NAdam, "NAdam", "Nesterov-accelerated Adam optimizer", "0.002",
+        {{"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)"},
+         {"beta2", "float", "0.999", "Second-moment decay coefficient in [0, 1)"},
+         {"epsilon", "float", "1e-8", "Positive denominator stability constant"}},
+        {"nesterov adam", "adam"});
+    add_optimizer(NodeType::Adadelta, "Adadelta",
+        "Scale updates using running averages of squared gradients and squared updates.", "1.0",
+        {{"rho", "float", "0.9", "Decay of both running averages in [0, 1)"},
+         {"epsilon", "float", "1e-6", "Positive stability constant added before taking square roots"}},
+        {"adaptive delta"});
+    add_optimizer(NodeType::LAMB, "LAMB",
+        "Scale Adam updates by the ratio of each parameter tensor's norm to its update norm.", "0.001",
+        {{"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)"},
+         {"beta2", "float", "0.999", "Second-moment decay coefficient in [0, 1)"},
+         {"epsilon", "float", "1e-6", "Positive denominator stability constant"},
+         {"weight_decay", "float", "0.01", "Nonnegative weight decay applied before trust scaling"}},
+        {"layer-wise adaptive moments", "large batch"});
+    for (const auto type : {NodeType::Lion, NodeType::Adamax, NodeType::RAdam, NodeType::Adafactor,
+                            NodeType::Muon, NodeType::ASGD, NodeType::Rprop, NodeType::LARS}) {
+        const auto& spec = GetDenseOptimizerSpec(DenseOptimizerType(type).value());
+        std::vector<ParameterDefinition> settings;
+        settings.reserve(spec.fields.size() + 1 + optimizer_schedule.size());
+        for (const auto& field : spec.fields) {
+            const bool steps = std::string_view(field.key) == "ns_steps";
+            settings.push_back({field.key, steps ? "int" : "float", field.initial, field.help, {},
+                                steps ? "1-10" : "", field.label});
+        }
+        add_optimizer(type, spec.name, spec.description, spec.rate, std::move(settings));
+    }
 
     // Learning-rate schedulers (TOFIX140 A3): fed by the optimizer's State
     // output; GraphCompiler turns the one on the training optimizer into

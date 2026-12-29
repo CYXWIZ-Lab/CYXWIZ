@@ -203,6 +203,8 @@ DebugReplayCompiledConfigSummary CompiledConfigSummaryFromJson(
     config.beta2 = j.value("beta2", 0.0f);
     config.epsilon = j.value("epsilon", 0.0f);
     config.rmsprop_alpha = j.value("rmsprop_alpha", 0.0f);
+    config.adadelta_rho = j.value("adadelta_rho", 0.0f);
+    config.dense_options = j.value("dense_options", std::map<std::string, double>{});
     config.weight_decay = j.value("weight_decay", 0.0f);
     config.weight_decay_exclude = j.value("weight_decay_exclude", "");
     config.nesterov = j.value("nesterov", false);
@@ -416,6 +418,8 @@ DebugRunReplayCapsule MakeDebugRunReplayCapsule(
         compiled.beta2 = config->beta2;
         compiled.epsilon = config->epsilon;
         compiled.rmsprop_alpha = config->rmsprop_alpha;
+        compiled.adadelta_rho = config->adadelta_rho;
+        compiled.dense_options = config->dense_options;
         compiled.weight_decay = config->weight_decay;
         compiled.weight_decay_exclude = config->weight_decay_exclude;
         compiled.nesterov = config->nesterov;
@@ -489,6 +493,8 @@ nlohmann::json DebugRunReplayCapsuleToJson(
             {"beta2", config.beta2},
             {"epsilon", config.epsilon},
             {"rmsprop_alpha", config.rmsprop_alpha},
+            {"adadelta_rho", config.adadelta_rho},
+            {"dense_options", config.dense_options},
             {"weight_decay", config.weight_decay},
             {"weight_decay_exclude", config.weight_decay_exclude},
             {"nesterov", config.nesterov},

@@ -69,6 +69,18 @@ void CheckMap() {
 void CheckMinimize() {
     MinimizeRequest request;
     request.optimizers = OfferedOptimizers();  // momentum, Adam, RMSprop, SGD 0.01 on; the rest off
+    auto all = request;
+    all.formula = "x^2 + y^2";
+    all.steps = 3;
+    for (auto& choice : all.optimizers) choice.on = true;
+    const auto paths = RunMinimize(all);
+    Check(paths.ok() && paths.rows.size() == 17, "every optimizer including both SGD paths: " + paths.error);
+    auto overflow = all;
+    overflow.formula = "1e40*x + y";
+    const auto stopped_at_first = RunMinimize(overflow);
+    Check(stopped_at_first.ok() && stopped_at_first.rows.size() == all.optimizers.size() &&
+          stopped_at_first.rows[0].word == "Diverged at step 1",
+          "an unrepresentable gradient reports divergence without aborting the comparison");
     const auto answer = RunMinimize(request);
     Check(answer.ok() && answer.rows.size() == 4, "four optimizers on: " + answer.error);
     const auto& momentum = answer.rows[0];

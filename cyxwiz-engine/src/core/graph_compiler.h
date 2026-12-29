@@ -856,6 +856,8 @@ struct TrainingConfiguration {
     float beta2 = 0.999f;
     float epsilon = 1e-8f;
     float rmsprop_alpha = 0.99f;
+    float adadelta_rho = 0.9f;
+    std::map<std::string, double> dense_options;
     float weight_decay = 0.0f;
     // Training recipe (optimizer node, all optimizers): per-update learning-rate
     // schedule, global-norm gradient clipping, AdamW weight-decay exclusions.
@@ -1011,6 +1013,16 @@ struct TrainingConfiguration {
             case gui::NodeType::RMSprop: return OptimizerType::RMSprop;
             case gui::NodeType::Adagrad: return OptimizerType::AdaGrad;
             case gui::NodeType::NAdam: return OptimizerType::NAdam;
+            case gui::NodeType::Adadelta: return OptimizerType::Adadelta;
+            case gui::NodeType::LAMB: return OptimizerType::LAMB;
+            case gui::NodeType::Lion: return OptimizerType::Lion;
+            case gui::NodeType::Adamax: return OptimizerType::Adamax;
+            case gui::NodeType::RAdam: return OptimizerType::RAdam;
+            case gui::NodeType::Adafactor: return OptimizerType::Adafactor;
+            case gui::NodeType::Muon: return OptimizerType::Muon;
+            case gui::NodeType::ASGD: return OptimizerType::ASGD;
+            case gui::NodeType::Rprop: return OptimizerType::Rprop;
+            case gui::NodeType::LARS: return OptimizerType::LARS;
             default: return OptimizerType::Adam;
         }
     }
@@ -1053,6 +1065,16 @@ struct TrainingConfiguration {
             case gui::NodeType::RMSprop: return "RMSprop";
             case gui::NodeType::Adagrad: return "Adagrad";
             case gui::NodeType::NAdam: return "NAdam";
+            case gui::NodeType::Adadelta: return "Adadelta";
+            case gui::NodeType::LAMB: return "LAMB";
+            case gui::NodeType::Lion: return "Lion";
+            case gui::NodeType::Adamax: return "Adamax";
+            case gui::NodeType::RAdam: return "RAdam";
+            case gui::NodeType::Adafactor: return "Adafactor";
+            case gui::NodeType::Muon: return "Muon";
+            case gui::NodeType::ASGD: return "ASGD";
+            case gui::NodeType::Rprop: return "Rprop";
+            case gui::NodeType::LARS: return "LARS";
             default: return "Adam";
         }
     }

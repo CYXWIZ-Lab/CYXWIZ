@@ -241,6 +241,16 @@ std::string OptimizerName(const OptimizerChoice& c) {
         case OptimizerType::NAdam: return "NAdam";
         case OptimizerType::RMSprop: return c.momentum > 0 ? "RMSprop + momentum " + Number(c.momentum, 3) : "RMSprop";
         case OptimizerType::AdaGrad: return "AdaGrad";
+        case OptimizerType::Adadelta: return "Adadelta";
+        case OptimizerType::LAMB: return "LAMB";
+        case OptimizerType::Lion: return "Lion";
+        case OptimizerType::Adamax: return "Adamax";
+        case OptimizerType::RAdam: return "RAdam";
+        case OptimizerType::Adafactor: return "Adafactor";
+        case OptimizerType::Muon: return "Muon (AdamW on vectors)";
+        case OptimizerType::ASGD: return "ASGD";
+        case OptimizerType::Rprop: return "Rprop";
+        case OptimizerType::LARS: return "LARS";
         default: return "Optimizer";
     }
 }
@@ -249,7 +259,17 @@ std::vector<OptimizerChoice> OfferedOptimizers() {
     return {{OptimizerType::SGD, 0.001, 0.9, true}, {OptimizerType::Adam, 0.01, 0.0, true},
             {OptimizerType::RMSprop, 0.01, 0.0, true}, {OptimizerType::SGD, 0.01, 0.0, true},
             {OptimizerType::AdamW, 0.01, 0.0, false}, {OptimizerType::NAdam, 0.01, 0.0, false},
-            {OptimizerType::AdaGrad, 0.1, 0.0, false}};
+            {OptimizerType::AdaGrad, 0.1, 0.0, false},
+            {OptimizerType::Adadelta, 1.0, 0.0, false},
+            {OptimizerType::LAMB, 0.001, 0.0, false},
+            {OptimizerType::Lion, 0.0001, 0.0, false},
+            {OptimizerType::Adamax, 0.002, 0.0, false},
+            {OptimizerType::RAdam, 0.001, 0.0, false},
+            {OptimizerType::Adafactor, 0.01, 0.0, false},
+            {OptimizerType::Muon, 0.02, 0.0, false},
+            {OptimizerType::ASGD, 0.01, 0.0, false},
+            {OptimizerType::Rprop, 0.01, 0.0, false},
+            {OptimizerType::LARS, 0.1, 0.0, false}};
 }
 
 MinimizeAnswer RunMinimize(const MinimizeRequest& request, const std::function<bool()>& stop) {

@@ -38,7 +38,17 @@ struct Recipe {
     std::string error;
 };
 
-inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vector<gui::NodeLink>& links) {
+// The selected optimizer and target-specific keyword arguments, already
+// validated and resolved by the graph compiler and code exporter.
+struct OptimizerSettings {
+    int node_id = -1;
+    std::string name;
+    float rate = 0;
+    nlohmann::json options;
+};
+
+inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vector<gui::NodeLink>& links,
+                   const OptimizerSettings* selected = nullptr) {
     using gui::NodeType;
     using Node = gui::MLNode;
     const auto param = [](const Node& node, const char* key, const char* fallback) -> std::string {
@@ -49,7 +59,8 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     if (end && order.back()->type == NodeType::Output) --end;
     if (end < 6 || order[0]->type != NodeType::DataInput || order[1]->type != NodeType::DataSplit ||
         order[2]->type != NodeType::DataLoader || order[end - 3]->type != NodeType::Dense ||
-        (order[end - 1]->type != NodeType::Adam && order[end - 1]->type != NodeType::SGD)) return {};
+        (selected ? order[end - 1]->id != selected->node_id
+                  : order[end - 1]->type != NodeType::Adam && order[end - 1]->type != NodeType::SGD)) return {};
     const auto& loss = *order[end - 2];
     const char* objective = nullptr;
     switch (loss.type) {
@@ -157,9 +168,10 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         param(optimizer, "lr_schedule", "none") != "none" || param(loss, "reduction", "mean") != "mean" ||
         param(loss, "class_weight", "none") != "none" || param(loss, "ignore_index", "-100") != "-100" ||
         !zero(loss, "label_smoothing") || LossWeightOf(loss.parameters).value_or(0.0f) != 1.0f ||
-        !zero(optimizer, "grad_clip_norm") || !zero(optimizer, "weight_decay"))
+        !zero(optimizer, "grad_clip_norm") || (!zero(optimizer, "weight_decay") &&
+                                               (!selected || !selected->options.contains("weight_decay"))))
         return {{}, "CSV training requires a comma-separated header, row split, one batch per optimizer update, "
-                    "constant learning rate, zero weight decay, no gradient clipping and an unweighted mean loss."};
+                    "constant learning rate, supported weight decay, no gradient clipping and an unweighted mean loss."};
 
     // Most graph fields are strings, even numeric fields. JSON quoting keeps paths
     // and column names data, even with quotes, backslashes or newlines.
@@ -175,12 +187,21 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         {"split_seed", param(split, "seed", "42")}, {"seed", param(loader, "seed", "42")},
         {"batch_size", param(loader, "batch_size", "32")}, {"epochs", param(loader, "epochs", "10")},
         {"validation_freq", param(loader, "validation_freq", "1")},
-        {"shuffle", param(loader, "shuffle", "true")}, {"drop_last", param(loader, "drop_last", "false")},
-        {"optimizer", sgd ? "sgd" : "adam"}, {"lr", param(optimizer, "learning_rate", sgd ? "0.01" : "0.001")},
-        {"momentum", param(optimizer, "momentum", "0.9")}, {"nesterov", param(optimizer, "nesterov", "false")},
-        {"beta1", param(optimizer, "beta1", "0.9")}, {"beta2", param(optimizer, "beta2", "0.999")},
-        {"epsilon", param(optimizer, "epsilon", "1e-8")}
+        {"shuffle", param(loader, "shuffle", "true")}, {"drop_last", param(loader, "drop_last", "false")}
     };
+    if (selected) {
+        settings["optimizer"] = selected->name;
+        settings["lr"] = selected->rate;
+        settings["optimizer_options"] = selected->options;
+    } else {
+        settings["optimizer"] = sgd ? "sgd" : "adam";
+        settings["lr"] = param(optimizer, "learning_rate", sgd ? "0.01" : "0.001");
+        settings["momentum"] = param(optimizer, "momentum", "0.9");
+        settings["nesterov"] = param(optimizer, "nesterov", "false");
+        settings["beta1"] = param(optimizer, "beta1", "0.9");
+        settings["beta2"] = param(optimizer, "beta2", "0.999");
+        settings["epsilon"] = param(optimizer, "epsilon", "1e-8");
+    }
     return {"\n# Numeric CSV training settings from the canvas\nCONFIG = " + settings.dump(4, ' ', true) + "\n", {}};
 }
 
@@ -354,9 +375,12 @@ def make_model(width):
     if CONFIG["optimizer"] == "sgd":
         optimizer = optim.SGD(model.parameters(), lr=float(CONFIG["lr"]), momentum=float(CONFIG["momentum"]),
                               nesterov=CONFIG["nesterov"] == "true")
-    else:
+    elif CONFIG["optimizer"] == "adam":
         optimizer = optim.Adam(model.parameters(), lr=float(CONFIG["lr"]),
                                betas=(float(CONFIG["beta1"]), float(CONFIG["beta2"])), eps=float(CONFIG["epsilon"]))
+    else:
+        optimizer = getattr(optim, CONFIG["optimizer"])(model.parameters(), lr=CONFIG["lr"],
+                                                       **CONFIG["optimizer_options"])
     return model, optimizer
 
 
@@ -418,9 +442,17 @@ def make_model(width):
     if CONFIG["optimizer"] == "sgd":
         optimizer = cx.SGD(float(CONFIG["lr"]), momentum=float(CONFIG["momentum"]),
                            nesterov=CONFIG["nesterov"] == "true")
-    else:
+    elif CONFIG["optimizer"] == "adam":
         optimizer = cx.Adam(float(CONFIG["lr"]), float(CONFIG["beta1"]),
                             float(CONFIG["beta2"]), float(CONFIG["epsilon"]))
+    elif CONFIG["optimizer"] == "Adadelta":
+        optimizer = cx.Adadelta(**CONFIG["optimizer_options"])
+        optimizer.set_learning_rate(CONFIG["lr"])
+    elif CONFIG["optimizer"] == "LAMB":
+        optimizer = cx.LAMB(CONFIG["lr"], **CONFIG["optimizer_options"])
+    else:
+        optimizer = cx.DenseOptimizer(getattr(cx.OptimizerType, CONFIG["optimizer"]),
+                                      CONFIG["lr"], CONFIG["optimizer_options"])
     return model, optimizer
 
 
@@ -460,9 +492,12 @@ inline constexpr char kTensorFlow[] = R"PY(
     if CONFIG["optimizer"] == "sgd":
         optimizer = tf.keras.optimizers.SGD(learning_rate=float(CONFIG["lr"]), momentum=float(CONFIG["momentum"]),
                                             nesterov=CONFIG["nesterov"] == "true")
-    else:
+    elif CONFIG["optimizer"] == "adam":
         optimizer = tf.keras.optimizers.Adam(learning_rate=float(CONFIG["lr"]), beta_1=float(CONFIG["beta1"]),
                                              beta_2=float(CONFIG["beta2"]), epsilon=float(CONFIG["epsilon"]))
+    else:
+        optimizer = getattr(tf.keras.optimizers, CONFIG["optimizer"])(learning_rate=CONFIG["lr"],
+                                                                      **CONFIG["optimizer_options"])
     return network, optimizer
 
 

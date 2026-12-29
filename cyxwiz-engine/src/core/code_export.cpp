@@ -2,6 +2,7 @@
 // Editor): see code_export.h.
 #include "code_export_checked.h"
 #include "csv_classifier_export.h"
+#include "dense_optimizer_node.h"
 #include "sequence_classifier_export.h"
 
 #include "activation_codegen_contract.h"
@@ -40,6 +41,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -649,9 +651,67 @@ std::string StepsHelperText(const StepsHelpers& uses) {
     return code;
 }
 
+// These training nodes share the backend's resolved Float32 settings across
+// the full CSV recipe and the standalone model templates.
+bool UsesCompiledOptimizer(NodeType type) {
+    return type == NodeType::Adadelta || type == NodeType::LAMB || DenseOptimizerType(type).has_value();
+}
+
+csv_export::OptimizerSettings OptimizerForTarget(const TrainingConfiguration& config, CodeFramework framework) {
+    const auto type = config.optimizer_type;
+    const auto& p = config.dense_options;
+    csv_export::OptimizerSettings out{config.optimizer_node_id, config.GetOptimizerName(), config.learning_rate, {}};
+    const bool torch = framework == CodeFramework::PyTorch;
+    const bool scheduled = config.lr_schedule != "none" || config.scheduler.has_value();
+    if (!torch && (scheduled || config.grad_clip_norm != 0))
+        throw std::invalid_argument(out.name + " export to this target requires a constant rate and no gradient clipping");
+    if (type == NodeType::Adadelta) {
+        out.options = {{"rho", config.adadelta_rho}, {torch ? "eps" : "epsilon", config.epsilon}};
+    } else if (framework == CodeFramework::PyCyxWiz) {
+        if (type == NodeType::LAMB) {
+            out.options = {{"beta1", config.beta1}, {"beta2", config.beta2}, {"epsilon", config.epsilon},
+                           {"weight_decay", config.weight_decay}};
+        } else {
+            out.options = p;
+        }
+    } else if (!torch) {
+        throw std::invalid_argument(out.name + " has no matching TensorFlow/Keras export. Train in Studio or export "
+                                               "a supported CSV graph to PyCyxWiz");
+    } else {
+        switch (type) {
+            case NodeType::Adamax:
+            case NodeType::RAdam:
+                out.options = {{"betas", {p.at("beta1"), p.at("beta2")}}, {"eps", p.at("epsilon")},
+                               {"weight_decay", p.at("weight_decay")}};
+                break;
+            case NodeType::Adafactor:
+                if (p.at("clip_threshold") < 1.0)
+                    throw std::invalid_argument("PyTorch Adafactor requires clip_threshold >= 1");
+                out.options = {{"beta2_decay", -p.at("decay_rate")}, {"eps", {p.at("epsilon"), p.at("eps2")}},
+                               {"d", p.at("clip_threshold")}, {"weight_decay", p.at("weight_decay")}};
+                break;
+            case NodeType::ASGD:
+                out.options = {{"lambd", p.at("lambd")}, {"alpha", p.at("power")}, {"t0", p.at("t0")},
+                               {"weight_decay", p.at("weight_decay")}};
+                break;
+            case NodeType::Rprop:
+                if (scheduled)
+                    throw std::invalid_argument("PyTorch Rprop cannot reproduce the canvas's scheduled step scaling");
+                out.options = {{"etas", {p.at("eta_minus"), p.at("eta_plus")}},
+                               {"step_sizes", {p.at("min_step"), p.at("max_step")}}};
+                break;
+            default:
+                throw std::invalid_argument(out.name + " has no matching PyTorch export. Train in Studio or export "
+                                                       "a supported CSV graph to PyCyxWiz");
+        }
+    }
+    return out;
+}
+
 // A node the model's forward runs: not the loss, the Output, an optimizer, a
 // scheduler or a penalty
 bool IsForwardModelNode(const MLNode& n) {
+    if (UsesCompiledOptimizer(n.type)) return false;
     if (IsBuiltInLossNodeType(n.type) || n.type == NodeType::Output || n.type == NodeType::SequenceTagOutput) return false;
     switch (n.type) {
         case NodeType::SGD: case NodeType::Adam: case NodeType::AdamW: case NodeType::RMSprop:
@@ -849,6 +909,7 @@ private:
     const std::vector<NodeLink>& links_;
     const CodeExportOptions& options_;
     csv_export::Recipe csv_;
+    std::optional<csv_export::OptimizerSettings> selected_optimizer_;
     std::string& error_;
     std::string BlockedCodegenConfiguration(const char* framework, const std::string& reason) const {
         error_ = std::string(framework) + ": " + reason;
@@ -1167,6 +1228,33 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
             if (layer.node_id == id && layer.units > 0) counted_classes_[id] = layer.units;
     }
     ReadSequenceLayers(compiled);
+    if (std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return UsesCompiledOptimizer(n.type); })) {
+        const auto& config = compiled();
+        const auto* selected = FindNodeById(config.optimizer_node_id);
+        if (!selected || !UsesCompiledOptimizer(selected->type) || config.optimizer_type != selected->type) {
+            out.code = BlockedCodegenConfiguration("Optimizer", "Connect one supported optimizer to the training loss");
+            return out;
+        }
+        for (const auto& issue : config.issues) {
+            if (issue.level != IssueLevel::Error) continue;
+            // A second optimizer or scheduler carries its own diagnostic,
+            // even when the selected optimizer itself is valid.
+            const auto* failed = FindNodeById(issue.node_id);
+            const auto state_pin = [](const NodePin& pin) { return pin.type == PinType::Optimizer; };
+            if (issue.node_id == selected->id ||
+                (failed && (std::any_of(failed->inputs.begin(), failed->inputs.end(), state_pin) ||
+                            std::any_of(failed->outputs.begin(), failed->outputs.end(), state_pin)))) {
+                out.code = BlockedCodegenConfiguration("Optimizer", config.GetOptimizerName() + ": " + issue.message);
+                return out;
+            }
+        }
+        try {
+            selected_optimizer_ = OptimizerForTarget(config, framework);
+        } catch (const std::invalid_argument& error) {
+            out.code = BlockedCodegenConfiguration("Optimizer", error.what());
+            return out;
+        }
+    }
     if (sorted_ids.size() >= 6 && left_out_node_id_ < 0) {
         const auto* first = FindNodeById(sorted_ids.front());
         if (first && first->type == NodeType::DataInput && GetParamOrDefault(*first, "file_type", "") == "csv") {
@@ -1180,12 +1268,17 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
                 }
                 order.push_back(node);
             }
-            csv_ = csv_export::Read(order, links_);
+            csv_ = csv_export::Read(order, links_, selected_optimizer_ ? &*selected_optimizer_ : nullptr);
             if (!csv_.error.empty()) {
                 out.code = BlockedCodegenConfiguration("CSV training", csv_.error);
                 return out;
             }
         }
+    }
+    if (selected_optimizer_ && framework == CodeFramework::PyCyxWiz && csv_.settings.empty()) {
+        out.code = BlockedCodegenConfiguration("PyCyxWiz", selected_optimizer_->name +
+                                                " training export requires a supported dense CSV graph");
+        return out;
     }
     switch (framework) {
         case CodeFramework::PyTorch: out.code = GeneratePyTorchCode(sorted_ids); break;
@@ -3372,6 +3465,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
 }
 
 const MLNode* GraphCodeExporter::FindExportOptimizerNode() const {
+    if (selected_optimizer_) return FindNodeById(selected_optimizer_->node_id);
     for (const auto& node : nodes_) {
         switch (node.type) {
             case NodeType::SGD: case NodeType::Adam: case NodeType::AdamW:
@@ -3413,7 +3507,8 @@ std::string GraphCodeExporter::PyTorchOptimizerSetup() const {
     if (!node) {
         return "    optimizer = optim.Adam(model.parameters(), lr=0.001)  # no optimizer node in the graph\n\n";
     }
-    const std::string lr = GetParamOrAliases(*node, {"learning_rate", "lr"}, "0.001");
+    const std::string lr = selected_optimizer_ ? nlohmann::json(selected_optimizer_->rate).dump()
+                                               : GetParamOrAliases(*node, {"learning_rate", "lr"}, "0.001");
     const std::string betas = "(" + GetParamOrDefault(*node, "beta1", "0.9") + ", " +
                               GetParamOrDefault(*node, "beta2", "0.999") + ")";
     const std::string eps = GetParamOrDefault(*node, "epsilon", "1e-8");
@@ -3435,7 +3530,10 @@ std::string GraphCodeExporter::PyTorchOptimizerSetup() const {
         code += "    decay = [p for p in model.parameters() if all(p is not q for q in no_decay)]\n";
         params = "[{'params': decay, 'weight_decay': " + decay + "}, {'params': no_decay, 'weight_decay': 0.0}]";
     };
-    switch (node->type) {
+    if (selected_optimizer_) {
+        code += "    optimizer = optim." + selected_optimizer_->name + "(" + params + ", lr=" + lr +
+                ", **" + selected_optimizer_->options.dump() + ")\n";
+    } else switch (node->type) {
         case NodeType::SGD:
             decay_groups(GetParamOrDefault(*node, "weight_decay", "0"));
             code += "    optimizer = optim.SGD(" + params + ", lr=" + lr + ", momentum=" +
@@ -3723,7 +3821,11 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     code += "    # Compile model\n";
     code += UnexportedLossNote(ExportLosses(), "    ");
     code += "    model.compile(\n";
-    code += "        optimizer='adam',\n";
+    if (selected_optimizer_)
+        code += "        optimizer=tf.keras.optimizers." + selected_optimizer_->name + "(learning_rate=" +
+                nlohmann::json(selected_optimizer_->rate).dump() + ", **" + selected_optimizer_->options.dump() + "),\n";
+    else
+        code += "        optimizer='adam',\n";
     // The model ends in raw scores, as the Engine trains it: a last Softmax
     // before the cross-entropy is left out, the loss applies it (TOFIX242 2.7b).
     code += "        loss=tf.keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
@@ -3839,7 +3941,11 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     code += "# Compile model\n";
     code += UnexportedLossNote(ExportLosses(), "");
     code += "model.compile(\n";
-    code += "    optimizer='adam',\n";
+    if (selected_optimizer_)
+        code += "    optimizer=keras.optimizers." + selected_optimizer_->name + "(learning_rate=" +
+                nlohmann::json(selected_optimizer_->rate).dump() + ", **" + selected_optimizer_->options.dump() + "),\n";
+    else
+        code += "    optimizer='adam',\n";
     code += "    loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
     if (const std::string weight = OneLossWeight(); !weight.empty())
         code += "    loss_weights=[" + weight + "],  # the loss node's Weight\n";

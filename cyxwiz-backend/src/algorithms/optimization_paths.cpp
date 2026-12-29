@@ -6,7 +6,7 @@
 #include "cyxwiz/optimization.h"
 
 #include "cyxwiz/optimizers/optimizer_limits.h"
-#include <stdexcept>
+#include <limits>
 #include "cyxwiz/optimizers/adaptive.h"
 #include "cyxwiz/optimizers/sgd.h"
 
@@ -38,11 +38,8 @@ std::vector<double> ReadPoint(const Tensor& t, size_t n) {
 
 Tensor FloatTensor(const std::vector<double>& values) {
     std::vector<float> narrow(values.size());
-    std::transform(values.begin(), values.end(), narrow.begin(), [](double v) {
-        if (!optimizer_detail::ValidNonNegative(std::abs(v)))
-            throw std::invalid_argument("Point or gradient is outside the Float32 range");
-        return static_cast<float>(v);
-    });
+    // Start values and gradients have their own range checks below.
+    std::transform(values.begin(), values.end(), narrow.begin(), [](double v) { return static_cast<float>(v); });
     return Tensor({values.size()}, narrow.data(), DataType::Float32);
 }
 
@@ -67,8 +64,10 @@ OptimizerPath Optimization::FollowOptimizer(const Expression& f, const std::vect
         path.error_message = "The start needs one value per variable";
         return path;
     }
-    if (!Finite(start)) {
-        path.error_message = "The start must be numbers";
+    if (!std::all_of(start.begin(), start.end(), [](double v) {
+            return optimizer_detail::ValidNonNegative(std::abs(v));
+        })) {
+        path.error_message = "The start must be numbers representable in Float32";
         return path;
     }
     if (steps < 0) {
@@ -123,6 +122,16 @@ OptimizerPath Optimization::FollowOptimizer(const Expression& f, const std::vect
             if (step == steps) break;
             if (stop && stop()) {
                 path.stopped = true;
+                break;
+            }
+            // One trajectory can leave the Float32 range while the other
+            // optimizers in the same comparison remain perfectly usable.
+            // Keep the last finite point and report the attempted step.
+            if (std::any_of(g.begin(), g.end(), [](double v) {
+                    return std::abs(v) > (std::numeric_limits<float>::max)();
+                })) {
+                path.diverged = true;
+                path.diverged_at = step + 1;
                 break;
             }
             std::map<std::string, Tensor> gradients{{"x", FloatTensor(g)}};

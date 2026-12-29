@@ -1115,6 +1115,16 @@ int main() {
         {gui::NodeType::RMSprop, cyxwiz::OptimizerType::RMSprop, "RMSprop"},
         {gui::NodeType::Adagrad, cyxwiz::OptimizerType::AdaGrad, "Adagrad"},
         {gui::NodeType::NAdam, cyxwiz::OptimizerType::NAdam, "NAdam"},
+        {gui::NodeType::Adadelta, cyxwiz::OptimizerType::Adadelta, "Adadelta"},
+        {gui::NodeType::LAMB, cyxwiz::OptimizerType::LAMB, "LAMB"},
+        {gui::NodeType::Lion, cyxwiz::OptimizerType::Lion, "Lion"},
+        {gui::NodeType::Adamax, cyxwiz::OptimizerType::Adamax, "Adamax"},
+        {gui::NodeType::RAdam, cyxwiz::OptimizerType::RAdam, "RAdam"},
+        {gui::NodeType::Adafactor, cyxwiz::OptimizerType::Adafactor, "Adafactor"},
+        {gui::NodeType::Muon, cyxwiz::OptimizerType::Muon, "Muon"},
+        {gui::NodeType::ASGD, cyxwiz::OptimizerType::ASGD, "ASGD"},
+        {gui::NodeType::Rprop, cyxwiz::OptimizerType::Rprop, "Rprop"},
+        {gui::NodeType::LARS, cyxwiz::OptimizerType::LARS, "LARS"},
     };
 
     for (const auto& optimizer_case : optimizer_cases) {

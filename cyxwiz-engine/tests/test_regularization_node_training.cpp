@@ -324,6 +324,11 @@ void CheckCompiledCoefficients() {
 }
 
 void CheckRefusals() {
+    CheckRefused(BuildGraph({Penalty(gui::NodeType::L1Regularization, 11, {{"lambda", "1e-100"}})}, 0.0625),
+                 "round to zero in Float32", "underflowing penalty");
+    CheckRefused(BuildGraph({Penalty(gui::NodeType::ElasticNet, 11,
+                                    {{"lambda", "1e-30"}, {"l1_ratio", "1e-25"}})}, 0.0625),
+                 "round to zero in Float32", "underflowing L1 component");
     CheckRefused(BuildGraph({Penalty(gui::NodeType::L2Regularization, 11, {})}, 0.0625, true),
                  "must sit between the training loss and the optimizer", "a penalty off the loss-optimizer wire");
     CheckRefused(BuildGraph({Penalty(gui::NodeType::L1Regularization, 11, {}),

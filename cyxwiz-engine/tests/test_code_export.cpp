@@ -259,6 +259,103 @@ Graph CsvClassifier(bool regression, bool sgd, gui::NodeType objective) {
     return g;
 }
 
+// An asymmetric 2-input, 2-class dense classifier. The optimizer is linked
+// only to Loss and must never become a model layer or a default Adam update.
+void CheckOptimizerExports(bool dump) {
+    using cyxwiz::CodeFramework;
+    using gui::NodeType;
+    struct Case {
+        NodeType type;
+        const char* name;
+        const char* option;
+        const char* value;
+        const char* torch_option;
+    };
+    const std::vector<Case> cases = {
+        {NodeType::Adadelta, "Adadelta", "rho", "0.75", "rho"},
+        {NodeType::LAMB, "LAMB", "weight_decay", "0.125", nullptr},
+        {NodeType::Lion, "Lion", "beta2", "0.875", nullptr},
+        {NodeType::Adamax, "Adamax", "beta1", "0.625", "betas"},
+        {NodeType::RAdam, "RAdam", "epsilon", "0.0005", "eps"},
+        {NodeType::Adafactor, "Adafactor", "decay_rate", "0.75", "beta2_decay"},
+        {NodeType::Muon, "Muon", "ns_steps", "3", nullptr},
+        {NodeType::ASGD, "ASGD", "power", "0.5", "alpha"},
+        {NodeType::Rprop, "Rprop", "eta_minus", "0.25", "etas"},
+        {NodeType::LARS, "LARS", "trust_coefficient", "0.125", nullptr},
+    };
+    const std::vector<std::pair<CodeFramework, std::string>> targets = {
+        {CodeFramework::PyTorch, "torch"}, {CodeFramework::TensorFlow, "tf"},
+        {CodeFramework::Keras, "keras"}, {CodeFramework::PyCyxWiz, "cx"}};
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    for (const auto& test : cases) {
+        // The loss and state pins are common to optimizer nodes.
+        const auto select = [&](Graph& graph) {
+            auto& node = graph.nodes.back();
+            node.type = test.type;
+            node.name = test.name;
+            node.parameters = {{"lr", "0.015625"}, {test.option, test.value}};
+        };
+        Graph graph = CsvClassifier(false, false, NodeType::MSELoss);
+        select(graph);
+        std::string error;
+        for (const auto& [target, label] : targets) {
+            const auto text = cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, target, error, options);
+            const std::string tag = label + "_" + test.name;
+            if (target != CodeFramework::PyCyxWiz && test.type != NodeType::Adadelta &&
+                !(target == CodeFramework::PyTorch && test.torch_option)) {
+                Check(text.empty() && Contains(error, test.name), tag + " explicit refusal: " + error);
+                continue;
+            }
+            const auto start = text.find("CONFIG = ");
+            const auto finish = text.find("\n}\n", start);
+            Check(error.empty() && start != std::string::npos && finish != std::string::npos &&
+                      Contains(text, "def train_csv("), tag + " runnable CSV export: " + error);
+            if (start == std::string::npos || finish == std::string::npos) continue;
+            const auto config = nlohmann::json::parse(text.substr(start + 9, finish + 2 - (start + 9)));
+            const auto& settings = config.at("optimizer_options");
+            const bool torch = target == CodeFramework::PyTorch;
+            const auto& value = settings.at(torch ? test.torch_option : test.option);
+            const double expected = std::stof(test.value) * (torch && test.type == NodeType::Adafactor ? -1 : 1);
+            Check(config.at("optimizer") == test.name && config.at("lr") == 0.015625 &&
+                      (value.is_array() ? value.at(0) : value) == expected,
+                  tag + " uses the canvas's legacy lr and explicit setting");
+            if (dump) std::cout << "BEGIN " << tag << '\n' << text << "\nEND " << tag << '\n' << std::flush;
+        }
+        auto plain = Mlp();
+        select(plain);
+        const auto source = cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options);
+        Check(test.torch_option ? Contains(source, std::string("optimizer = optim.") + test.name + "(")
+                                : source.empty() && Contains(error, test.name),
+              std::string(test.name) + " standalone PyTorch support or explicit refusal: " + error);
+        Check(cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyCyxWiz, error, options).empty() &&
+                  Contains(error, test.name), std::string(test.name) + " no placeholder SDK trainer");
+        graph.nodes.back().parameters[test.option] = "0.9bad";
+        Check(cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, CodeFramework::PyCyxWiz, error, options).empty() &&
+                  Contains(error, test.option), std::string(test.name) + " invalid property blocks export: " + error);
+    }
+    auto plain = Mlp();
+    plain.nodes.back().type = NodeType::Rprop;
+    plain.nodes.back().parameters = {{"lr_schedule", "warmup_cosine"}};
+    std::string error;
+    Check(cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options).empty() &&
+              Contains(error, "Rprop"), "decline incompatible Rprop rate scaling");
+    plain.nodes.back().type = NodeType::Adafactor;
+    plain.nodes.back().parameters = {{"clip_threshold", "0.5"}};
+    Check(cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options).empty() &&
+              Contains(error, "clip_threshold"), "decline unsupported Adafactor clipping threshold");
+    plain.nodes.back().type = NodeType::Adadelta;
+    plain.nodes.back().parameters.clear();
+    const auto source = cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options);
+    Check(Contains(source, "optim.Adadelta(model.parameters(), lr=1.0,") && Contains(source, "\"eps\""),
+          "Adadelta without serialized properties keeps the canvas rate and epsilon");
+    const int loss = plain.nodes.at(plain.nodes.size() - 2).id;
+    const int second = plain.Add(NodeType::Lion, "Second optimizer");
+    plain.Connect(loss, second);
+    Check(cyxwiz::ExportGraphCodeChecked(plain.nodes, plain.links, CodeFramework::PyTorch, error, options).empty() &&
+              Contains(error, "second optimizer"), "a second optimizer must not disappear during export");
+}
+
 void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false,
                         gui::NodeType objective = gui::NodeType::MSELoss) {
     using cyxwiz::CodeFramework;
@@ -2905,6 +3002,10 @@ void CheckSpeakerExport() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dump-optimizers") {
+        CheckOptimizerExports(true);
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && (std::string(argv[1]) == "--dump-csv" || std::string(argv[1]) == "--dump-regression" ||
                       std::string(argv[1]) == "--dump-sgd")) {
         CheckCsvClassifier(true, std::string(argv[1]) == "--dump-regression", std::string(argv[1]) == "--dump-sgd");
@@ -2937,6 +3038,7 @@ int main(int argc, char** argv) {
     }
     std::cout << "test_code_export\n";
     try {
+        CheckOptimizerExports(false);
         CheckCsvClassifier(false);
         CheckCsvClassifier(false, true);
         CheckCsvClassifier(false, false, true);
