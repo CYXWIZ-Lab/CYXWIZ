@@ -66,7 +66,7 @@ namespace {
 // node that says no; who has it reserved keeps it.
 bool TakesNewJobs() {
     const auto& limits = JobLimits();
-    return limits.takes_jobs && !limits.checking_devices && limits.paused_since == 0 && core::LentProblem().empty();
+    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty();
 }
 
 }  // namespace
@@ -481,7 +481,7 @@ void NodeClient::Wish(bool takes_part) {
     if (!memory_) return;
     memory_->Change([&](core::NodeMemory& memory) {
         memory.takes_part = takes_part;
-        if (!takes_part) memory.paused_since = 0;
+        if (!takes_part) memory.offline_since = 0;
     });
 }
 
@@ -701,7 +701,7 @@ void NodeClient::Disconnect() {
         session_token_.clear();
         SetLink(core::ServerLink::State::NotJoined);
     }
-    JobLimits().paused_since = 0;
+    JobLimits().offline_since = 0;
     Wish(false);
     if (took_part) spdlog::info("This node takes no part any more");
 }
@@ -849,7 +849,7 @@ void NodeClient::SignInEnded(const std::string& token, const std::string& reason
             memory.signed_out = reason;
         });
     }
-    spdlog::error("The accounts service ended this node's sign-in ({}). The node is offline until you sign in again.",
+    spdlog::error("The accounts service ended this node's sign-in ({}). Nobody can reserve this machine until you sign in again.",
                   reason);
 }
 
@@ -861,7 +861,7 @@ void NodeClient::SignInRefused(const std::string& token, const std::string& reas
         needs_sign_in_ = true;
         StoreLink(core::ServerLink::State::SignInNeeded, reason);
     }
-    spdlog::error("The sign-in is no longer valid ({}). The node is offline until you sign in again.",
+    spdlog::error("The sign-in is no longer valid ({}). Nobody can reserve this machine until you sign in again.",
                   reason.empty() ? "it ran out" : reason);
 }
 

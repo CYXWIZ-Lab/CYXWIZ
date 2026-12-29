@@ -460,7 +460,7 @@ TEST_CASE("JobExecutionService - ConnectToNode", "[p2p][connect]") {
 struct RestoreJobLimits {
     ~RestoreJobLimits() {
         cyxwiz::servernode::SetJobLimits(true, 2);
-        cyxwiz::servernode::JobLimits().paused_since = 0;
+        cyxwiz::servernode::JobLimits().offline_since = 0;
         cyxwiz::servernode::JobLimits().checking_devices = false;
     }
 };
@@ -518,12 +518,12 @@ TEST_CASE("The owner's limits decide which jobs a node takes", "[p2p][job]") {
     CHECK(send("limit_c").rejection_reason() == cyxwiz::servernode::kNodeChecksDevicesRefusal);
     limits.checking_devices = false;
 
-    // Paused ten minutes ago: this reservation is newer. A minute ago: the two
+    // Offline since ten minutes ago: this reservation is newer. A minute ago: the two
     // clocks may be that far apart, so it may have been there first
     const auto now = static_cast<std::int64_t>(std::time(nullptr));
-    limits.paused_since = now - 600;
-    CHECK(send("limit_c").rejection_reason() == cyxwiz::servernode::kNodePausedRefusal);
-    limits.paused_since = now - 60;
+    limits.offline_since = now - 600;
+    CHECK(send("limit_c").rejection_reason() == cyxwiz::servernode::kNodeOfflineRefusal);
+    limits.offline_since = now - 60;
     CHECK(send("limit_c").accepted());
 }
 
@@ -1266,6 +1266,78 @@ TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
     }
 }
 
+TEST_CASE("A job that trains goes on whatever else its node's owner chooses", "[p2p][resume]") {
+    namespace core = cyxwiz::servernode::core;
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    RestoreJobLimits restore;
+    LendAll lend_all;
+    const auto node = central.RegisteredNode();
+    test.service->SetNodeClient(node);
+    RemoteGraphJob files;
+    REQUIRE(SendJobAs(test, FreshRemoteJob("owner_leaves", 500, files)) == "");
+    EngineStream engine(test, "owner_leaves");
+    REQUIRE(engine.Until(files, Progress));
+    REQUIRE(ListedState("owner_leaves") == "training");
+    const int epoch = engine.update.progress().current_epoch();
+
+    SECTION("offline") { cyxwiz::servernode::JobLimits().offline_since = static_cast<std::int64_t>(std::time(nullptr)); }
+    SECTION("its device is not lent any more") {
+        const auto route = cyxwiz::servernode::NodeJobRoute();
+        REQUIRE(route);
+        const bool cpu = route->type == cyxwiz::DeviceType::CPU;
+        core::SetLentPaths({{cpu ? cyxwiz::DeviceType::OPENCL : cyxwiz::DeviceType::CPU, 0, cpu}});
+    }
+    SECTION("nothing is lent any more") { node->Disconnect(); }
+    SECTION("signed out") { node->SignOut(); }
+
+    REQUIRE(engine.Until(files, [&](const TrainingUpdate& update) {
+        return Ended(update) || (Progress(update) && update.progress().current_epoch() > epoch + 5);
+    }));
+    INFO(engine.update.error().error_message());
+    REQUIRE(Progress(engine.update));
+    CHECK(ListedState("owner_leaves") == "training");
+    // It is its sender's to end
+    REQUIRE(engine.Stop());
+    REQUIRE(engine.Until(files, Ended));
+    CHECK(ListedState("owner_leaves") == "stopped: Its Engine stopped it.");
+    CloseStream(engine.stream.get());
+    while (engine.stream->Read(&engine.update)) {
+    }
+}
+
+TEST_CASE("Whoever has the machine can extend after its owner went offline too", "[p2p][resume]") {
+    JobExecutionServiceTest test;
+    RestoreJobLimits restore;
+    RemoteGraphJob files;
+    REQUIRE(SendJobAs(test, FreshRemoteJob("extends", 500, files)) == "");
+    EngineStream engine(test, "extends");
+    REQUIRE(engine.Until(files, Progress));
+    const auto until = test.service->ReservedUntil(true);
+    REQUIRE(until > 0);
+    cyxwiz::servernode::JobLimits().offline_since = static_cast<std::int64_t>(std::time(nullptr));
+
+    const auto extend = [&](const std::string& reservation, int seconds) {
+        TrainingCommand command;
+        command.set_reservation_extension_token(GenerateTestJwt(reservation, TEST_NODE_ID, seconds));
+        return engine.stream->Write(command);
+    };
+    REQUIRE(extend("another_one", 20000));  // is not this machine's time
+    REQUIRE(extend("extends", 10000));
+    REQUIRE(engine.Until(files, [&](const TrainingUpdate& update) {
+        return Ended(update) || test.service->ReservedUntil(true) > until;
+    }));
+    REQUIRE_FALSE(Ended(engine.update));
+    const auto left = test.service->ReservedUntil(true) - static_cast<std::int64_t>(std::time(nullptr));
+    CHECK(left > 9000);
+    CHECK(left <= 10000);
+    REQUIRE(engine.Stop());
+    REQUIRE(engine.Until(files, Ended));
+    CloseStream(engine.stream.get());
+    while (engine.stream->Read(&engine.update)) {
+    }
+}
+
 TEST_CASE("Every job counts from the moment it is accepted", "[p2p][job]") {
     namespace core = cyxwiz::servernode::core;
     JobExecutionServiceTest test;
@@ -1411,9 +1483,9 @@ TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][
     REQUIRE(update.has_error());
     CHECK(update.error().error_message().find("lent by its owner") != std::string::npos);
 
-    // The reservation goes on, and takes the job once the owner allows it. A
-    // pause is for others: this Engine has its place.
-    cyxwiz::servernode::JobLimits().paused_since = 1;
+    // The reservation goes on, and takes the job once the owner allows it.
+    // Offline is for others: this Engine has its place.
+    cyxwiz::servernode::JobLimits().offline_since = 1;
     core::SetLentPaths({{route->type, route->device_id, false}});
     REQUIRE(send_next());
     REQUIRE(end_of("next_job_2"));

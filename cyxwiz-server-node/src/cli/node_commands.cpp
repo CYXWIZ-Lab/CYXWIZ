@@ -53,12 +53,12 @@ What it lends
   lend DEVICE [--memory MB | --threads N]
   lend DEVICE off [--now]     DEVICE: cpu, gpu, its number in the list, or part of its name.
                               The last one, while somebody uses it, only with --now
-  pause, resume               Nobody new gets in while it is paused
+  offline, online             Nobody new gets in while it is offline; whoever has the
+                              machine now keeps it to the end
   check-devices [--stop]      Checks which devices train correctly, and how fast
 
 What it does
-  stop-job [ID]               Stops the job that runs, which lowers the node's
-                              reputation score
+  stop-job [ID] [--now]       Stops the job that runs, only if you add --now
   stop [--now]                Stops the node; while somebody uses it only if you add --now
   service [on | off]          Starts the node with this computer, or no more. Alone it
                               says how that is
@@ -87,8 +87,8 @@ struct Command {
 const std::vector<Command> kCommands = {
     {"status", {}},  {"devices", {}},   {"lend", {"--memory", "--threads", "--now"}},
     {"jobs", {"--last"}}, {"logs", {"--last", "--level", "--follow"}},
-    {"pause", {}},   {"resume", {}},    {"check-devices", {"--stop"}},
-    {"sign-in", {"--password"}}, {"sign-out", {"--now"}}, {"stop-job", {}},
+    {"offline", {}}, {"online", {}},    {"check-devices", {"--stop"}},
+    {"sign-in", {"--password"}}, {"sign-out", {"--now"}}, {"stop-job", {"--now"}},
     {"stop", {"--now"}}, {"service", {}}};
 
 // A mistake of the person who typed: said once, with exit code 2
@@ -396,11 +396,11 @@ public:
         Follow(&Stub::StreamLogs, from_now, [&](const pb::LogEntry& entry) { Print(entry); });
     }
 
-    void Pause(bool paused) {
+    void SetOffline(bool offline) {
         NoWords();
-        pb::PauseRequest request;
-        request.set_paused(paused);
-        const auto answer = Call(&Stub::Pause, request);
+        pb::SetOfflineRequest request;
+        request.set_offline(offline);
+        const auto answer = Call(&Stub::SetOffline, request);
         if (!answer.success()) throw Refused{answer.error_message()};
         if (options_.json) return Json(answer);
         const auto status = Call(&Stub::GetStatus, pb::GetStatusRequest());
@@ -512,12 +512,15 @@ public:
             }
             id = running.jobs(0).id();
         }
+        if (!options_.now) {
+            throw Refused{core::ReputationCost("Stopping somebody's job") + "\nStop it anyway with: cyxwiz-node stop-job " + id + " --now"};
+        }
         pb::CancelJobRequest request;
         request.set_job_id(id);
         const auto answer = Call(&Stub::CancelJob, request);
         if (!answer.success()) throw Refused{answer.error_message()};
         if (options_.json) return Json(answer);
-        out_ << "The job stops; the person who sent it is told. " << core::ReputationCost("Stopping somebody's job") << "\n";
+        out_ << "The job stops; the person who sent it is told.\n";
     }
 
     void Stop() {
@@ -625,7 +628,8 @@ private:
         if (options_.now) return;
         const auto node = Call(&Stub::GetStatus, pb::GetStatusRequest()).node();
         if (node.state() != pb::NODE_STATE_TRAINING) return;
-        throw Refused{node.text() + "\n" + cost + "\n" + how};
+        throw Refused{node.text() + "\n" + cost + "\n" +
+                      (node.offline() ? "" : "To let nobody new in, and them go on to the end: cyxwiz-node offline\n") + how};
     }
 
     bool OnThisMachine() const {
@@ -796,8 +800,8 @@ int Run(const std::vector<std::string>& arguments, const Terminal& terminal) {
         else if (command == "lend") commands.Lend();
         else if (command == "jobs") commands.Jobs();
         else if (command == "logs") commands.Logs();
-        else if (command == "pause") commands.Pause(true);
-        else if (command == "resume") commands.Pause(false);
+        else if (command == "offline") commands.SetOffline(true);
+        else if (command == "online") commands.SetOffline(false);
         else if (command == "check-devices") commands.CheckDevices();
         else if (command == "sign-in") commands.SignIn();
         else if (command == "sign-out") commands.SignOut();

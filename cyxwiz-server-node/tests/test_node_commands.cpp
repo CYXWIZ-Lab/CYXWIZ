@@ -120,8 +120,8 @@ struct Node final : daemon::DaemonService::Service {
         check_stopped += in->stop();
         return Answer(out);
     }
-    grpc::Status Pause(grpc::ServerContext*, const daemon::PauseRequest* in, daemon::PauseResponse* out) override {
-        if (refusal.empty()) status.mutable_node()->set_title(in->paused() ? "Paused by you" : "Online and free");
+    grpc::Status SetOffline(grpc::ServerContext*, const daemon::SetOfflineRequest* in, daemon::SetOfflineResponse* out) override {
+        if (refusal.empty()) status.mutable_node()->set_title(in->offline() ? "Offline, by your choice" : "Online and free");
         return Answer(out);
     }
     grpc::Status SetAllocations(grpc::ServerContext*, const daemon::SetAllocationsRequest* in,
@@ -438,12 +438,12 @@ TEST_CASE("logs prints the last lines, and follows until Ctrl+C", "[commands]") 
     CHECK(nlohmann::json::parse(followed.out.substr(followed.out.find('\n')))["message"] == "and now it is full");
 }
 
-TEST_CASE("pause and resume show the state they led to", "[commands]") {
+TEST_CASE("offline and online show the state they led to", "[commands]") {
     Node node;
-    Has(Ran(&node, {"pause"}).out, "Paused by you\n");
-    Has(Ran(&node, {"resume"}).out, "Online and free\n");
-    node.refusal = "There is nothing to pause.";
-    CHECK(Ran(&node, {"pause"}).code == cli::kRefused);
+    Has(Ran(&node, {"offline"}).out, "Offline, by your choice\n");
+    Has(Ran(&node, {"online"}).out, "Online and free\n");
+    node.refusal = "Nobody can reserve it as it is.";
+    CHECK(Ran(&node, {"offline"}).code == cli::kRefused);
 }
 
 TEST_CASE("check-devices waits for the result", "[commands]") {
@@ -557,9 +557,12 @@ TEST_CASE("stop-job takes the one that runs, and asks when there are two", "[com
     CHECK(Ran(&node, {"stop-job"}).err == "No job runs here.\n");
     node.AddJob("Earlier", daemon::JOB_STATUS_COMPLETED);
     node.AddJob("Digits", daemon::JOB_STATUS_RUNNING);
-    const auto done = Ran(&node, {"stop-job"});
-    CHECK(done.code == cli::kDone);
-    Has(done.out, "Stopping somebody's job lowers this machine's reputation score");
+    const auto refused = Ran(&node, {"stop-job"});
+    CHECK(refused.code == cli::kRefused);
+    Has(refused.err, "Stopping somebody's job lowers this machine's reputation score");
+    Has(refused.err, "cyxwiz-node stop-job job-2 --now\n");
+    CHECK(node.stopped_job.empty());
+    CHECK(Ran(&node, {"stop-job", "--now"}).code == cli::kDone);
     CHECK(node.stopped_job == "job-2");
     node.AddJob("Second", daemon::JOB_STATUS_RUNNING);
     node.stopped_job.clear();
@@ -567,7 +570,7 @@ TEST_CASE("stop-job takes the one that runs, and asks when there are two", "[com
     CHECK(which.code == cli::kWrongUse);
     Has(which.err, "job-3  Second");
     CHECK(node.stopped_job.empty());
-    CHECK(Ran(&node, {"stop-job", "job-3"}).code == cli::kDone);
+    CHECK(Ran(&node, {"stop-job", "job-3", "--now"}).code == cli::kDone);
     CHECK(node.stopped_job == "job-3");
 }
 
@@ -582,10 +585,13 @@ TEST_CASE("Nobody loses the machine by a command without --now", "[commands]") {
         CHECK(refused.code == cli::kRefused);
         Has(refused.err, "This machine is reserved until 21:40.\n");
         Has(refused.err, "Leaving a reservation early lowers this machine's reputation score");
+        Has(refused.err, "cyxwiz-node offline\n");  // the way that costs nobody anything
         Has(refused.err, "--now\n");
     }
     CHECK_FALSE(node.gone);
     CHECK(node.signed_out + node.left == 0);
+    node.status.mutable_node()->set_offline(true);
+    CHECK(Ran(&node, {"stop"}).err.find("cyxwiz-node offline") == std::string::npos);
     // Another device stays: whoever is here keeps the machine
     CHECK(Ran(&node, {"lend", "cpu", "--threads", "4"}).code == cli::kDone);
     CHECK(Ran(&node, {"lend", "gpu", "off"}).code == cli::kDone);
@@ -600,7 +606,7 @@ TEST_CASE("Nobody loses the machine by a command without --now", "[commands]") {
 }
 
 TEST_CASE("Without a node every command ends with 3", "[commands]") {
-    for (const char* command : {"status", "devices", "jobs", "logs", "pause", "stop", "check-devices"}) {
+    for (const char* command : {"status", "devices", "jobs", "logs", "offline", "stop", "check-devices"}) {
         const auto result = Ran(nullptr, {command, "--node", "127.0.0.1:1"});
         INFO(command << ": " << result.err);
         CHECK(result.code == cli::kNoNode);

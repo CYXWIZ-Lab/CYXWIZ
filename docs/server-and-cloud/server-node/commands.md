@@ -56,10 +56,10 @@ The node remembers all of it: after a restart it goes online by itself.
 | `lend DEVICE` | Lends a device; the others stay as they are. `DEVICE` is its number, `cpu`, `gpu`, or a part of its name. `--memory MB` lends some of a card's memory, `--threads N` some of the processor's threads. Without them the node keeps your last choice, or lends all but a part that it leaves to you. |
 | `lend DEVICE off` | Does not lend it any more. After the last one the node is not offered to others; while somebody uses the machine that one needs `--now`. |
 | `check-devices` | Checks every device: each trains small tests, and the results are compared with known answers. Then it measures the speed of those that passed. It takes some minutes, and the node takes no job meanwhile. It does not begin while a job is there or somebody has the machine reserved. `check-devices --stop` ends it; what it has not finished keeps its earlier result. |
-| `pause` | Nobody new gets in. Whoever has the machine reserved goes on to the end of the reservation. The pause survives a restart. |
-| `resume` | Ends the pause. |
+| `offline` | Nobody new gets in, and the server is told at once. Whoever has the machine reserved keeps it to the end of the reservation, also when they extend it. It counts over a restart. |
+| `online` | Others can reserve the machine again. |
 | `jobs` | The last ten jobs, how each ended and why. `--last N` shows as many as you say. |
-| `stop-job [ID]` | Stops the job that runs, with a checkpoint. With several jobs, give the id it prints. It [lowers the machine's reputation score](run-a-server-node.md#leaving-a-reservation-early). |
+| `stop-job [ID] --now` | Stops the job that runs, with a checkpoint. With several jobs, give the id it prints. Without `--now` it only says that this [lowers the machine's reputation score](run-a-server-node.md#leaving-a-reservation-early). |
 | `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors; also `debug`, `info`, `error`), `--follow` (goes on until Ctrl+C). |
 | `sign-in` | Shows an address and a code, and waits until you have entered the code there and allowed the machine. See [Sign in with a code](sign-in.md#sign-in-with-a-code). Your account then lists the machine under [Devices](sign-in.md#your-machines-on-the-website). It works without a terminal, and with `--node` for another machine: nothing secret passes through it. |
 | `sign-in --password` | Asks for the email and password instead. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Only on the node's own machine. |
@@ -89,11 +89,11 @@ An option takes its value after a space or `=`: `--threads 4`, `--threads=4`.
 | 3 | No node runs at that address |
 
 ```bash
-# Nobody new gets in while the backup runs. A node that lends nothing has
-# nothing to pause: it says so and ends with 1, and the backup runs all the same.
-./cyxwiz-node pause
+# Nobody new gets in while the backup runs. A node that lends nothing says that
+# nobody can reserve it and ends with 1, and the backup runs all the same.
+./cyxwiz-node offline
 ./backup.sh
-./cyxwiz-node resume
+./cyxwiz-node online
 ```
 
 ## Lending some of the processor

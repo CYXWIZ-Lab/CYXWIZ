@@ -27,7 +27,7 @@ nlohmann::json ToJson(const NodeMemory& memory) {
             {"node_id", memory.node_id},
             {"sign_in", memory.sign_in},
             {"takes_part", memory.takes_part},
-            {"paused_since", memory.paused_since},
+            {"offline_since", memory.offline_since},
             {"devices", std::move(devices)},
             {"machine_id", memory.machine_id},
             {"machine_key", memory.machine_key},
@@ -42,7 +42,7 @@ NodeMemory FromJson(const nlohmann::json& json) {
     memory.node_id = json.value("node_id", "");
     memory.sign_in = json.value("sign_in", "");
     memory.takes_part = json.value("takes_part", false);
-    memory.paused_since = json.value("paused_since", std::int64_t{0});
+    memory.offline_since = json.value("offline_since", std::int64_t{0});
     for (const auto& item : json.value("devices", nlohmann::json::array())) {
         ChosenDevice device;
         device.gpu = item.value("gpu", false);

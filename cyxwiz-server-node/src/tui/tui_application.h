@@ -146,6 +146,7 @@ private:
 
     Shown shown_;  // the screen's thread only, as all below
     int selected_job_ = 0;
+    std::string asked_to_stop_;  // the job whose end needs one more press
     std::int64_t cleared_at_ = 0;  // log lines up to then are not shown any more
     int log_level_filter_ = 0;     // 0=All, 1=Error, 2=Warn, 3=Info, 4=Debug
 

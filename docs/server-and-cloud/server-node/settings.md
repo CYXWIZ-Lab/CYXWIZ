@@ -51,8 +51,8 @@ click **Apply**:
 A change on the page counts once you click **Apply**: the central server then
 shows the new devices. A job that is running goes on where it is; one that has
 not started yet, and the next ones, follow the change. To stop lending, untick
-every **Lend it** and click **Apply**, which asks first while somebody uses the machine; for a while only, **Pause** on the
-**Overview** page is enough. The choice counts over a restart. When a device you lent no
+every **Lend it** and click **Apply**, which asks first while somebody uses the
+machine; for a while only, **Go offline** on the **Overview** page is enough. The choice counts over a restart. When a device you lent no
 longer passes its check then, the node says so and takes no job until you
 check the device or choose again.
 

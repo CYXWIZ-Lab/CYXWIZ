@@ -349,12 +349,12 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
         if (cyxwiz::servernode::NodeInGroup().load()) return refuse(cyxwiz::servernode::kNodeInGroupRefusal);
         if (!limits.takes_jobs) return refuse(cyxwiz::servernode::kNodeTakesNoJobsRefusal);
         if (limits.checking_devices) return refuse(cyxwiz::servernode::kNodeChecksDevicesRefusal);
-        if (const auto since = limits.paused_since.load(); since > 0) {
+        if (const auto since = limits.offline_since.load(); since > 0) {
             const auto known = reservations_.find(reservation_id);
             const bool has_its_place = known != reservations_.end() && !known->second.expired();
             constexpr std::int64_t kClocksApart = 120;  // the server's clock wrote the one, this machine's the other
             if (!has_its_place && (reserved_at == 0 || reserved_at > since + kClocksApart)) {
-                return refuse(cyxwiz::servernode::kNodePausedRefusal);
+                return refuse(cyxwiz::servernode::kNodeOfflineRefusal);
             }
         }
         if (const auto problem = cyxwiz::servernode::core::LentProblem(); !problem.empty()) {

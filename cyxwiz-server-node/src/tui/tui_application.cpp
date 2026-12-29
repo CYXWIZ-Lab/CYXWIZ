@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <sstream>
 #include <ctime>
+#include <utility>
 
 namespace cyxwiz::servernode::tui {
 
@@ -213,10 +214,16 @@ void TUIApplication::CancelSelectedJob() {
         error_message_ = "No job selected";
         return;
     }
-    Ask([this, id = shown_.jobs[selected_job_].id] {
+    const std::string id = shown_.jobs[selected_job_].id;
+    if (std::exchange(asked_to_stop_, id) != id) {
+        error_message_ = core::ReputationCost("Stopping somebody's job") + " Once more, and it stops.";
+        return;
+    }
+    asked_to_stop_.clear();
+    Ask([this, id] {
         std::string error;
         const bool stopped = daemon_client_ && daemon_client_->CancelJob(id, error);
-        Say(stopped, stopped         ? "Job " + id.substr(0, 8) + " is stopped. " + core::ReputationCost("Stopping somebody's job")
+        Say(stopped, stopped         ? "Job " + id.substr(0, 8) + " is stopped"
                      : error.empty() ? "The node did not stop the job"
                                      : error);
     });
@@ -766,6 +773,8 @@ bool TUIApplication::HandleGlobalInput(Event event) {
         status_message_.clear();
         error_message_.clear();
     }
+    // The same press once more stops the job; any other takes the question back
+    if (event != Event::Return && event != Event::Character('c') && event != Event::Character('C')) asked_to_stop_.clear();
 
     // Quit
     if (event == Event::Character('q') || event == Event::Character('Q')) {

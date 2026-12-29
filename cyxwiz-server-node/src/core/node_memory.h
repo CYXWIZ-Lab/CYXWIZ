@@ -36,7 +36,7 @@ struct NodeMemory {
     std::string node_id;  // empty until a server gave it one
     std::string sign_in;  // the owner's token
     bool takes_part = false;
-    std::int64_t paused_since = 0;  // by its owner, who still lends it (Unix time); 0: not
+    std::int64_t offline_since = 0;  // by its owner's choice, who still lends it (Unix time); 0: not
     std::vector<ChosenDevice> devices;  // in the order the owner sees them
     // This machine in its owner's account, at the accounts service
     std::string machine_id;

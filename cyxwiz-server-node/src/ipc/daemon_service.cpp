@@ -160,7 +160,7 @@ core::NodeStatus DaemonServiceImpl::Status() const {
     if (memory_.Get().takes_part) facts.devices_problem = core::LentProblem();  // else nobody wants them lent
     facts.jobs = static_cast<int>(core::JobsOfThisNode().List(false).size());
     facts.reserved_until = HeldUntil(false);
-    facts.paused = JobLimits().paused_since > 0;
+    facts.offline = JobLimits().offline_since > 0;
     facts.on_battery = core::OnBattery();
     if (device_check_) {
         const auto check = device_check_->Now();
@@ -217,7 +217,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
     node->set_since(status.since);
     node->set_step(static_cast<NodeStep>(status.step));
     node->set_reserved_until(status.reserved_until);
-    node->set_paused(status.paused);
+    node->set_offline(status.offline);
 
     response->set_uptime_seconds(
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_).count());
@@ -742,25 +742,25 @@ grpc::Status DaemonServiceImpl::CheckDevices(grpc::ServerContext* /*context*/, c
     return grpc::Status::OK;
 }
 
-grpc::Status DaemonServiceImpl::Pause(grpc::ServerContext* /*context*/, const PauseRequest* request,
-                                      PauseResponse* response) {
+grpc::Status DaemonServiceImpl::SetOffline(grpc::ServerContext* /*context*/, const SetOfflineRequest* request,
+                                           SetOfflineResponse* response) {
     std::lock_guard<std::mutex> lock(account_mutex_);
     if (ending_) {
         response->set_error_message(kNodeStopsRefusal);
         return grpc::Status::OK;
     }
-    if (request->paused() && !memory_.Get().takes_part) {
-        response->set_error_message("This node is not lent to others, so there is nothing to pause.");
+    if (request->offline() && !memory_.Get().takes_part) {
+        response->set_error_message("This node is not lent to others, so nobody can reserve it as it is.");
         return grpc::Status::OK;
     }
-    auto& since = JobLimits().paused_since;
-    if (!request->paused()) {
+    auto& since = JobLimits().offline_since;
+    if (!request->offline()) {
         since = 0;
-    } else if (since == 0) {  // paused again: the first time counts
+    } else if (since == 0) {  // told again: the first time counts
         since = static_cast<std::int64_t>(std::time(nullptr));
     }
-    memory_.Change([&](core::NodeMemory& memory) { memory.paused_since = since; });
-    spdlog::info(request->paused() ? "Paused: nobody new gets in" : "Resumed");
+    memory_.Change([&](core::NodeMemory& memory) { memory.offline_since = since; });
+    spdlog::info(request->offline() ? "Offline by its owner's choice: nobody new gets in" : "Online again");
     if (node_client_) node_client_->BeatNow();
     response->set_success(true);
     return grpc::Status::OK;
@@ -827,7 +827,7 @@ std::string DaemonServiceImpl::Lend(const std::vector<core::ChosenDevice>& chose
 void DaemonServiceImpl::GoOn() {
     std::lock_guard<std::mutex> lock(account_mutex_);
     const auto before = memory_.Get();
-    JobLimits().paused_since = before.paused_since;
+    JobLimits().offline_since = before.offline_since;
     if (std::none_of(before.devices.begin(), before.devices.end(), [](const auto& device) { return device.lent; })) return;
     std::vector<DeviceAllocation> in_service;
     if (const auto problem = Lend(before.devices, in_service); !problem.empty()) {
@@ -857,7 +857,7 @@ grpc::Status DaemonServiceImpl::SetAllocations(
     const SetAllocationsRequest* request,
     SetAllocationsResponse* response) {
 
-    // Before the lock: an accounts service that hangs must not hold up a pause or a sign-out
+    // Before the lock: an accounts service that hangs must not hold up going offline or a sign-out
     if (node_client_ && node_client_->HasAuthToken()) node_client_->RefreshAuthTokenIfDue();
     std::lock_guard<std::mutex> lock(account_mutex_);
     const auto answer = [&] {

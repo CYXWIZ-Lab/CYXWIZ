@@ -56,7 +56,7 @@ void Set(NodeAnswers& answers, const NodeFacts& facts) {
     node.set_since(status.since);
     node.set_step(static_cast<daemon::NodeStep>(status.step));
     node.set_reserved_until(status.reserved_until);
-    node.set_paused(status.paused);
+    node.set_offline(status.offline);
     answers.status.set_active_jobs(facts.jobs);
 }
 
@@ -154,7 +154,7 @@ TEST_CASE("Online and free", "[window]") {
     CHECK(window.title == "Online and free");
     CHECK(window.tone == WindowTone::Good);
     CHECK(Says(window.text, "Ready for the next job."));
-    CHECK(Labels(window) == Strings{"Pause"});
+    CHECK(Labels(window) == Strings{"Go offline"});
     CHECK(window.machine == "Office laptop");
     CHECK(window.jobs_mark.empty());
     CHECK(window.devices_mark.empty());
@@ -226,7 +226,7 @@ TEST_CASE("Training for someone", "[window]") {
     CHECK(window.title == "Training for someone");
     CHECK(window.tone == WindowTone::Running);
     CHECK(window.text == "This machine is reserved until 21:40 and has one job.");
-    CHECK(Labels(window) == Strings{"Pause after this job"});
+    CHECK(Labels(window) == Strings{"Go offline"});
     CHECK(window.jobs_mark == "1");
     CHECK(window.ended.size() == 3);
     REQUIRE(window.jobs.size() == 1);
@@ -237,19 +237,19 @@ TEST_CASE("Training for someone", "[window]") {
     CHECK(Fact(job, "Time left") == "about 11 min");
     CHECK(Fact(job, "Runs on") == "Intel Iris Xe Graphics");
     CHECK(Fact(job, "Validation accuracy") == "97.8%");
-    CHECK(Fact(job, "Reservation ends") == "21:40, in 42 min");
+    CHECK(Fact(job, "Reserved until") == "21:40, in 42 min");
     CHECK(job.loss == "0.071");
     REQUIRE(job.curve.size() == 7);
     CHECK(job.curve.front().height == 1.0f);
     CHECK(job.curve.back().epoch == 7);
     CHECK(std::abs(job.curve.back().height - 0.071f / 2.3f) < 0.001f);  // from 0 up, not from the lowest
 
-    // Its owner paused: the button takes that back
-    facts.paused = true;
+    // Its owner went offline: the button takes that back
+    facts.offline = true;
     Set(answers, facts);
     window = ShowNode(answers, kNow);
-    CHECK(Labels(window) == Strings{"Resume"});
-    CHECK(window.actions[0].action == NodeAction::Resume);
+    CHECK(Labels(window) == Strings{"Go online"});
+    CHECK(window.actions[0].action == NodeAction::GoOnline);
 }
 
 TEST_CASE("What a job does not say yet is left out", "[window]") {
@@ -314,18 +314,18 @@ TEST_CASE("Reserved, and no job yet", "[window]") {
     CHECK(window.title == "Reserved for someone");
     CHECK(window.tone == WindowTone::Running);
     CHECK(window.text == "This machine is reserved until 21:40 and waits for a job.");
-    CHECK(Labels(window) == Strings{"Pause afterwards"});
+    CHECK(Labels(window) == Strings{"Go offline"});
     CHECK(window.jobs.empty());
     CHECK(window.jobs_mark.empty());
 }
 
-TEST_CASE("Paused", "[window]") {
+TEST_CASE("Offline by choice", "[window]") {
     auto facts = Working();
-    facts.paused = true;
+    facts.offline = true;
     const auto window = ShowNode(Laptop(facts), kNow);
-    CHECK(window.title == "Paused by you");
+    CHECK(window.title == "Offline, by your choice");
     CHECK(window.tone == WindowTone::Waiting);
-    CHECK(Labels(window) == Strings{"*Resume"});
+    CHECK(Labels(window) == Strings{"*Go online"});
 }
 
 TEST_CASE("Needs attention: a button for each thing its owner can do, and no command", "[window]") {
@@ -402,11 +402,11 @@ TEST_CASE("Checking the devices", "[window]") {
     CHECK(ShowNode(answers, kNow).check->text == "Checking the devices");
 }
 
-TEST_CASE("Offline, and connecting", "[window]") {
+TEST_CASE("No connection, and connecting", "[window]") {
     auto facts = Working();
     facts.link = {ServerLink::State::NotAnswering, "Deadline Exceeded", kNow - 360};
     auto window = ShowNode(Laptop(facts), kNow);
-    CHECK(window.title == "Offline");
+    CHECK(window.title == "No connection");
     CHECK(window.tone == WindowTone::Caution);
     CHECK(Says(window.text, "cloud.example.com does not answer since 20:52."));
     CHECK(Labels(window) == Strings{"Server settings", "*Try now"});
@@ -629,11 +629,16 @@ TEST_CASE("Nobody loses a job, a reservation or a sign-in without a question", "
             INFO(question);
             CHECK(Says(question, "Somebody uses this machine now"));
             CHECK(Says(question, cost));
+            // The way that costs nobody anything, unless it is taken already
+            CHECK(Says(question, "go offline instead") == (!facts.offline && question != server));
         }
         return Says(AskBeforeRestart(status(), false), "Somebody uses this machine now");
     };
     facts.jobs = 1;
     CHECK(lost());
+    facts.offline = true;
+    CHECK(lost());
+    facts.offline = false;
     facts.jobs = 0;
     facts.reserved_until = kNow + 600;  // the job is still to come
     CHECK(lost());
@@ -679,7 +684,7 @@ TEST_CASE("A sign-in that ended says why", "[window]") {
     Set(answers, facts);
     const auto window = ShowNode(answers, kNow);
     CHECK_FALSE(window.signed_out);
-    CHECK(Labels(window) == Strings{"Pause after this job", "*Sign in"});
+    CHECK(Labels(window) == Strings{"Go offline", "*Sign in"});
 }
 
 TEST_CASE("Numbers and times read as a person writes them", "[words]") {

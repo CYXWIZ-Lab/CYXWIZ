@@ -137,10 +137,10 @@ struct Daemon {
         return Ask(&Calls::SignIn, request);
     }
     // Why not; empty: it did
-    std::string Pause(bool paused) {
-        wire::PauseRequest request;
-        request.set_paused(paused);
-        return Ask(&Calls::Pause, request).error_message();
+    std::string SetOffline(bool offline) {
+        wire::SetOfflineRequest request;
+        request.set_offline(offline);
+        return Ask(&Calls::SetOffline, request).error_message();
     }
     std::string CheckDevices(bool stop = false) {
         wire::CheckDevicesRequest request;
@@ -156,7 +156,7 @@ struct Daemon {
     ~Daemon() {
         service.Stop();
         core::JobsOfThisNode().NodeStops();  // the list is the process's: the next case starts without a running job
-        JobLimits().paused_since = 0;        // and so is this
+        JobLimits().offline_since = 0;        // and so is this
     }
 };
 
@@ -406,7 +406,7 @@ TEST_CASE("Everybody hears the same number of the memory that is lent", "[daemon
     CHECK(lend(8600) == 8000);
 }
 
-TEST_CASE("A paused node is offered to nobody, also after a restart", "[daemon_service]") {
+TEST_CASE("A node that its owner took offline is offered to nobody, also after a restart", "[daemon_service]") {
     Checked machine(true);
     Central central;
     TempDir dir;
@@ -414,25 +414,25 @@ TEST_CASE("A paused node is offered to nobody, also after a restart", "[daemon_s
     {
         core::NodeMemoryFile memory(file);
         Daemon daemon(central.Address(), memory);
-        CHECK(daemon.Pause(true) == "This node is not lent to others, so there is nothing to pause.");
+        CHECK(daemon.SetOffline(true) == "This node is not lent to others, so nobody can reserve it as it is.");
         REQUIRE(daemon.Lend(TheCard(), Token()).success());
-        daemon.server.StartHeartbeat(60);  // only a pause itself makes it speak before that
+        daemon.server.StartHeartbeat(60);  // only the choice itself makes it speak before that
         CHECK(Within(std::chrono::seconds(10), [&] { return central.offered.load(); }));
-        CHECK(daemon.Pause(true) == "");
+        CHECK(daemon.SetOffline(true) == "");
         CHECK(Within(std::chrono::seconds(10), [&] { return !central.offered; }));
-        const auto since = memory.Get().paused_since;
+        const auto since = memory.Get().offline_since;
         CHECK(since > 0);
         std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-        CHECK(daemon.Pause(true) == "");
-        CHECK(memory.Get().paused_since == since);  // who came after the first word stays out
+        CHECK(daemon.SetOffline(true) == "");
+        CHECK(memory.Get().offline_since == since);  // who came after the first word stays out
         auto status = daemon.Status();
-        CHECK(status.node().state() == wire::NODE_STATE_PAUSED);
+        CHECK(status.node().state() == wire::NODE_STATE_OFFLINE);
         CHECK(daemon.TakesPart());
         CHECK(status.uptime_seconds() >= 1);  // the second above
         CHECK(status.uptime_seconds() < 120);
     }
     core::SetLentPaths({});
-    CHECK(JobLimits().paused_since == 0);
+    CHECK(JobLimits().offline_since == 0);
 
     core::NodeMemoryFile memory(file);
     Daemon daemon(central.Address(), memory);
@@ -441,14 +441,14 @@ TEST_CASE("A paused node is offered to nobody, also after a restart", "[daemon_s
     daemon.service.GoOn();
     daemon.server.StartHeartbeat(60);
     CHECK(Within(std::chrono::seconds(10), [&] { return central.registered == 1 && !central.offered; }));
-    CHECK(daemon.Pause(false) == "");
+    CHECK(daemon.SetOffline(false) == "");
     CHECK(Within(std::chrono::seconds(10), [&] { return central.offered.load(); }));
-    CHECK(memory.Get().paused_since == 0);
+    CHECK(memory.Get().offline_since == 0);
 
-    CHECK(daemon.Pause(true) == "");
-    daemon.Ask(&Calls::DisconnectFromCentral);  // taken out: the next time it is lent it is not paused
-    CHECK(memory.Get().paused_since == 0);
-    CHECK(JobLimits().paused_since == 0);
+    CHECK(daemon.SetOffline(true) == "");
+    daemon.Ask(&Calls::DisconnectFromCentral);  // taken out: the next time it is lent it is online
+    CHECK(memory.Get().offline_since == 0);
+    CHECK(JobLimits().offline_since == 0);
 }
 
 TEST_CASE("A machine taken out keeps its choice, unless its last device was switched off", "[daemon_service]") {
@@ -563,7 +563,7 @@ TEST_CASE("A node that ends answers, and changes nothing any more", "[daemon_ser
     daemon.Status();  // it still says how it is doing
     CHECK(daemon.Lend(TheCard(), Token()).error_message() == "This node is stopping.");
     CHECK(daemon.Ask(&Calls::DisconnectFromCentral).error_message() == "This node is stopping.");
-    CHECK(daemon.Pause(true) == "This node is stopping.");
+    CHECK(daemon.SetOffline(true) == "This node is stopping.");
     CHECK(memory.Get() == before);
 }
 

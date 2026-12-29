@@ -16,7 +16,7 @@ namespace pb = cyxwiz::daemon;
 namespace {
 
 constexpr std::size_t kEndedJobs = 3;
-constexpr const char* kPauseHint = "Whoever has this machine now goes on to the end. Nobody else gets in until you resume.";
+constexpr const char* kOfflineHint = "Nobody new gets in until you go online again. Whoever has this machine now keeps it to the end.";
 
 template <typename... Values>
 std::string Text(const char* format, Values... values) {
@@ -35,36 +35,31 @@ WindowTone ToneOf(NodeState state) {
         case NodeState::Training:
         case NodeState::Checking: return WindowTone::Running;
         case NodeState::NeedsAttention: return WindowTone::Warning;
-        case NodeState::Offline: return WindowTone::Caution;
+        case NodeState::NoConnection: return WindowTone::Caution;
         case NodeState::SignedOut:
         case NodeState::NotSetUp:
-        case NodeState::Paused:
+        case NodeState::Offline:
         case NodeState::Connecting: break;
     }
     return WindowTone::Waiting;
 }
 
-std::vector<WindowButton> ActionsOf(const NodeStatus& node, bool has_jobs) {
-    const auto pause = [&](const char* label) {
-        return node.paused ? Button(NodeAction::Resume, "Resume") : Button(NodeAction::Pause, label, false, kPauseHint);
-    };
+std::vector<WindowButton> ActionsOf(const NodeStatus& node) {
     std::vector<WindowButton> actions;
+    if (const auto offline = OfflineChoice(node)) {
+        actions = {*offline ? Button(NodeAction::GoOffline, OfflineLabel(true), false, kOfflineHint)
+                            : Button(NodeAction::GoOnline, OfflineLabel(false), node.state == NodeState::Offline)};
+    }
     switch (node.state) {
-        case NodeState::Online:
-            actions = {pause("Pause")};
-            break;
-        case NodeState::Training:
-            actions = {pause(has_jobs ? "Pause after this job" : "Pause afterwards")};
-            break;
-        case NodeState::Paused:
-            actions = {Button(NodeAction::Resume, "Resume", true)};
-            break;
-        case NodeState::Offline:
+        case NodeState::NoConnection:
             actions = {Button(NodeAction::OpenSettings, "Server settings"), Button(NodeAction::TryNow, "Try now", true)};
             break;
         case NodeState::Checking:
             actions = {Button(NodeAction::StopCheck, "Stop", false, "What it has not finished keeps its earlier result.")};
             break;
+        case NodeState::Online:
+        case NodeState::Training:
+        case NodeState::Offline:
         case NodeState::NotSetUp:
         case NodeState::NeedsAttention:
         case NodeState::SignedOut:
@@ -92,7 +87,7 @@ std::vector<WindowButton> ActionsOf(const NodeStatus& node, bool has_jobs) {
             actions.push_back(Button(NodeAction::SignIn, "Use another account"));
             actions.push_back(Button(NodeAction::TryNow, "Try now", true));
             break;
-        case NodeStep::Resume:
+        case NodeStep::GoOnline:
         case NodeStep::None:
             break;
     }
@@ -104,8 +99,8 @@ const char* Doing(NodeAction action) {
         case NodeAction::StartNode: return "Starting...";
         case NodeAction::CheckDevices: return "Starting the check...";
         case NodeAction::StopCheck: return "Stopping...";
-        case NodeAction::Pause: return "Pausing...";
-        case NodeAction::Resume: return "Resuming...";
+        case NodeAction::GoOffline: return "Going offline...";
+        case NodeAction::GoOnline: return "Going online...";
         case NodeAction::TryNow: return "Asking...";
         case NodeAction::StopNode:  // the settings page says it
         case NodeAction::SignIn:
@@ -210,7 +205,7 @@ JobNow ShowJob(const NodeJob& job, std::int64_t reserved_until, std::int64_t now
         shown.facts.push_back({"Validation loss", LossText(job.last.validation_loss)});
     }
     if (reserved_until > now) {
-        shown.facts.push_back({"Reservation ends", ClockTime(reserved_until, now) + ", in " + Took(reserved_until - now)});
+        shown.facts.push_back({"Reserved until", ClockTime(reserved_until, now) + ", in " + Took(reserved_until - now)});
     }
     if (Runs(job.phase) && job.last.epoch > 0 && std::isfinite(job.last.loss)) shown.loss = LossText(job.last.loss);
     shown.curve = Curve(job);
@@ -302,7 +297,7 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     window.jobs_known = answers.jobs.has_value();
     if (status.active_jobs() > 0) window.jobs_mark = std::to_string(status.active_jobs());
     if (node.step == NodeStep::CheckDevices || node.step == NodeStep::CheckOrChoose) window.devices_mark = "!";
-    window.actions = ActionsOf(node, status.active_jobs() > 0);
+    window.actions = ActionsOf(node);
 
     if (answers.devices) {
         const bool offered = node.state != NodeState::NotSetUp && node.state != NodeState::SignedOut;

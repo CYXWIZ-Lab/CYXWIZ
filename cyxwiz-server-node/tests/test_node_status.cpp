@@ -48,7 +48,7 @@ TEST_CASE("A server that does not answer is said, with its name and the time", "
     auto facts = Working();
     facts.link = {Link::NotAnswering, "Deadline Exceeded", kNow - 60};
     const auto status = StatusOf(facts, kNow);
-    CHECK(status.state == NodeState::Offline);
+    CHECK(status.state == NodeState::NoConnection);
     CHECK(Says(status.text, "cloud.example.com does not answer since " + ClockTime(kNow - 60, kNow)));
     CHECK(Says(status.text, "tries again by itself"));
     CHECK(status.next_step.empty());
@@ -108,7 +108,7 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
     }
     SECTION("nobody renews the sign-in now") {
         facts.link = {Link::NoSignInService, "Could not establish connection", kNow};
-        title = "Offline";
+        title = "No connection";
         text = "the CyxWiz sign-in service does not answer since";
     }
     SECTION("nothing is lent yet") {
@@ -143,16 +143,16 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
     CHECK(status.step == kind);
 }
 
-TEST_CASE("A paused node says so, also while its server is away", "[node_status]") {
+TEST_CASE("Offline by choice is no missing server, and says so while that is away too", "[node_status]") {
     auto facts = Working();
-    facts.paused = true;
+    facts.offline = true;
     auto status = StatusOf(facts, kNow);
-    CHECK(status.state == NodeState::Paused);
-    CHECK(status.title == "Paused by you");
-    CHECK(status.text == "Nobody can reserve this machine until you resume.");
+    CHECK(status.state == NodeState::Offline);
+    CHECK(status.title == "Offline, by your choice");
+    CHECK(status.text == "Nobody can reserve this machine until you go online again.");
     facts.link = {Link::NotAnswering, "", kNow - 60};
     status = StatusOf(facts, kNow);
-    CHECK(status.state == NodeState::Paused);
+    CHECK(status.state == NodeState::Offline);
     CHECK(Says(status.text, "does not answer since"));
 
     facts.link = {Link::Refused, "This node is not registered", kNow};
@@ -160,11 +160,44 @@ TEST_CASE("A paused node says so, also while its server is away", "[node_status]
     facts.link = {};
     CHECK(StatusOf(facts, kNow).title == "Not set up");
     facts = Working();
-    facts.paused = true;
+    facts.offline = true;
     facts.jobs = 1;
     status = StatusOf(facts, kNow);
     CHECK(status.state == NodeState::Training);
-    CHECK(Says(status.text, "nobody else gets in afterwards"));
+    CHECK(status.title == "Training for someone");
+    CHECK(status.text == "One job is on this machine. You are offline for everybody else. This goes on to its end.");
+    // The renter can get more time also now: the end that is said is no promise, and it moves
+    facts.reserved_until = kNow + 600;
+    CHECK(StatusOf(facts, kNow).text == "One job is on this machine. You are offline for everybody else. The reservation goes on until " +
+                                            ClockTime(kNow + 600, kNow) + ", or longer if the renter extends it.");
+    facts.reserved_until = kNow + 3600;
+    CHECK(Says(StatusOf(facts, kNow).text, "until " + ClockTime(kNow + 3600, kNow) + ", or longer"));
+    facts.jobs = 0;
+    CHECK(StatusOf(facts, kNow).title == "Reserved for someone");
+    CHECK(Says(StatusOf(facts, kNow).text, "This machine waits for a job of whoever reserved it. You are offline for everybody else."));
+    facts.reserved_until = kNow - 1;
+    CHECK(StatusOf(facts, kNow).title == "Offline, by your choice");
+    facts.in_group = true;
+    CHECK(Says(StatusOf(facts, kNow).text, "You are offline for everybody else."));
+}
+
+TEST_CASE("Online or offline is the owner's choice while others can have the machine", "[node_status]") {
+    auto facts = Working();
+    const auto choice = [&] { return OfflineChoice(StatusOf(facts, kNow)); };
+    CHECK(choice() == true);
+    facts.jobs = 1;
+    CHECK(choice() == true);
+    facts.offline = true;
+    CHECK(choice() == false);
+    facts.jobs = 0;
+    CHECK(choice() == false);
+    facts.device_verified = false;  // needs attention: nobody can have it either way
+    CHECK_FALSE(choice().has_value());
+    facts = Working();
+    facts.link = {Link::NotAnswering, "", kNow};
+    CHECK_FALSE(choice().has_value());
+    CHECK(std::string(OfflineLabel(true)) == "Go offline");
+    CHECK(std::string(OfflineLabel(false)) == "Go online");
 }
 
 TEST_CASE("A server that was asked and has not answered yet is not called away", "[node_status]") {
@@ -221,10 +254,10 @@ TEST_CASE("Someone's job comes first", "[node_status]") {
     facts.link = {Link::NotAnswering, "", kNow - 60};
     CHECK_FALSE(Says(StatusOf(facts, kNow).text, "The job goes on"));  // there is none
     facts.link = Working().link;
-    CHECK_FALSE(StatusOf(facts, kNow).paused);
-    facts.paused = true;
-    CHECK(StatusOf(facts, kNow).paused);
-    facts.paused = false;
+    CHECK_FALSE(StatusOf(facts, kNow).offline);
+    facts.offline = true;
+    CHECK(StatusOf(facts, kNow).offline);
+    facts.offline = false;
     facts.reserved_until = kNow - 1;  // over
     CHECK(StatusOf(facts, kNow).state == NodeState::Online);
     CHECK(StatusOf(facts, kNow).reserved_until == 0);
@@ -257,9 +290,9 @@ TEST_CASE("A computer that others may use has to stay awake", "[node_status]") {
     CHECK(HasToStayAwake(StatusOf(facts, kNow).state));
 
     facts = Working();
-    facts.paused = true;
+    facts.offline = true;
     CHECK_FALSE(HasToStayAwake(StatusOf(facts, kNow).state));
-    facts.jobs = 1;  // somebody's, from before the pause
+    facts.jobs = 1;  // somebody's, from before the choice
     CHECK(HasToStayAwake(StatusOf(facts, kNow).state));
 
     facts = Working();
@@ -280,7 +313,7 @@ TEST_CASE("A lent computer on its battery asks for the cable", "[node_status]") 
     CHECK(StatusOf(facts, kNow).next_step == "Sign in again.");
 
     facts = Working();
-    facts.on_battery = facts.paused = true;
+    facts.on_battery = facts.offline = true;
     CHECK_FALSE(Says(StatusOf(facts, kNow).next_step, "Plug"));
 }
 

@@ -39,7 +39,7 @@ service DaemonService {
     rpc SignOut(SignOutRequest) returns (SignOutResponse);
     rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
     rpc CheckDevices(CheckDevicesRequest) returns (CheckDevicesResponse);
-    rpc Pause(PauseRequest) returns (PauseResponse);
+    rpc SetOffline(SetOfflineRequest) returns (SetOfflineResponse);
     rpc AskServer(AskServerRequest) returns (AskServerResponse);
     rpc SetAllocations(SetAllocationsRequest) returns (SetAllocationsResponse);
     rpc DisconnectFromCentral(DisconnectFromCentralRequest) returns (DisconnectFromCentralResponse);
@@ -154,10 +154,10 @@ enum NodeState {
     NODE_STATE_SIGNED_OUT = 1;
     NODE_STATE_NOT_SET_UP = 2;       // signed in, and nothing lent yet
     NODE_STATE_NEEDS_ATTENTION = 3;  // only its owner can go on
-    NODE_STATE_OFFLINE = 4;          // the server does not answer; goes on by itself
+    NODE_STATE_NO_CONNECTION = 4;    // the server does not answer; goes on by itself
     NODE_STATE_ONLINE = 5;           // and free
     NODE_STATE_TRAINING = 6;         // for someone, or reserved by them
-    NODE_STATE_PAUSED = 7;           // by its owner
+    NODE_STATE_OFFLINE = 7;          // by its owner's choice
     NODE_STATE_CHECKING = 8;         // its devices
     NODE_STATE_CONNECTING = 9;       // asked the server, and has no answer yet
 }
@@ -170,7 +170,7 @@ enum NodeStep {
     NODE_STEP_CHECK_DEVICES = 3;
     NODE_STEP_CHECK_OR_CHOOSE = 4;   // either of the two before
     NODE_STEP_ALLOW_TRAINING = 5;    // in the settings
-    NODE_STEP_RESUME = 6;
+    NODE_STEP_GO_ONLINE = 6;
     NODE_STEP_OTHER_ACCOUNT = 7;     // sign in with the one that has this machine
 }
 
@@ -182,7 +182,7 @@ message NodeStatus {
     int64 since = 5;        // Unix seconds; 0: not known
     NodeStep step = 6;
     int64 reserved_until = 7;  // Unix seconds; 0: nobody has this machine
-    bool paused = 8;        // by its owner, also while someone's job goes on
+    bool offline = 8;       // by its owner's choice, also while someone's job goes on
 }
 
 // How the running node was started, so that its next start can be the same
@@ -446,13 +446,13 @@ message CheckDevicesResponse {
     string error_message = 2;
 }
 
-// Nobody new gets in until the owner resumes, also over a restart. Whoever has
-// the machine reserved goes on to the end.
-message PauseRequest {
-    bool paused = 1;                 // False: resume
+// Nobody new gets in until the owner goes online again, also over a restart.
+// Whoever has the machine reserved goes on to the end.
+message SetOfflineRequest {
+    bool offline = 1;                // False: online again
 }
 
-message PauseResponse {
+message SetOfflineResponse {
     bool success = 1;
     string error_message = 2;
 }

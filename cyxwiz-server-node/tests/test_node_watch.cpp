@@ -52,9 +52,9 @@ struct FakeNode final : daemon::DaemonService::Service {
         ++statuses;
         Wait(context, slow.load());
         response->mutable_node()->set_state(signed_out ? daemon::NODE_STATE_SIGNED_OUT
-                                            : paused   ? daemon::NODE_STATE_PAUSED
+                                            : offline  ? daemon::NODE_STATE_OFFLINE
                                                        : daemon::NODE_STATE_ONLINE);
-        response->mutable_node()->set_title(paused ? "Paused by you" : "Online, free");
+        response->mutable_node()->set_title(offline ? "Offline, by your choice" : "Online, free");
         response->set_uptime_seconds(uptime);
         return grpc::Status::OK;
     }
@@ -69,13 +69,13 @@ struct FakeNode final : daemon::DaemonService::Service {
         if (request->include_completed()) response->add_jobs()->set_id("one");
         return grpc::Status::OK;
     }
-    grpc::Status Pause(grpc::ServerContext* context, const daemon::PauseRequest* request, daemon::PauseResponse* response) override {
-        Wait(context, slow_pause.load());
+    grpc::Status SetOffline(grpc::ServerContext* context, const daemon::SetOfflineRequest* request, daemon::SetOfflineResponse* response) override {
+        Wait(context, slow_offline.load());
         if (!refusal.empty()) {
             response->set_error_message(refusal);
             return grpc::Status::OK;
         }
-        paused = request->paused();
+        offline = request->offline();
         response->set_success(true);
         return grpc::Status::OK;
     }
@@ -143,8 +143,8 @@ struct FakeNode final : daemon::DaemonService::Service {
     std::unique_ptr<grpc::Server> server;
     std::atomic<int> statuses{0}, devices{0}, jobs{0}, jobs_limit{-1}, passwords{0}, left{0}, restarts{0}, stops{0};
     std::atomic<std::int64_t> uptime{100};
-    std::atomic<bool> paused{false}, signed_out{false}, allowed{false}, no_codes{false}, ends{false};
-    std::atomic<std::chrono::milliseconds> slow{0ms}, slow_pause{0ms};
+    std::atomic<bool> offline{false}, signed_out{false}, allowed{false}, no_codes{false}, ends{false};
+    std::atomic<std::chrono::milliseconds> slow{0ms}, slow_offline{0ms};
     std::string refusal;  // set before it is asked, as the next
     std::string sign_out_problem;
     std::string code_page = "https://cloud.example.com/device";
@@ -191,7 +191,7 @@ TEST_CASE("A slow node holds no frame up, and closing does not wait for it", "[n
     REQUIRE(window.Until([&] { return window.watch->Answers().node == Node::Late; }));
     CHECK(window.watch->Answers().answered_at >= answered);  // what it said before is still there
     CHECK(window.watch->Answers().status.node().title() == "Online, free");
-    window.watch->Do(NodeAction::Pause);
+    window.watch->Do(NodeAction::GoOffline);
     window.For(300ms);
     CHECK(window.longest < 200ms);
 
@@ -258,7 +258,7 @@ TEST_CASE("A new state comes with its devices and its jobs", "[node_watch]") {
     window.needs.jobs = ipc::NodeWatch::Jobs::Last;
     REQUIRE(window.Until([&] { return node.devices == 1 && node.jobs == 1; }));
     window.For(300ms);
-    node.paused = true;
+    node.offline = true;
     // The next round of both is seconds away; the next status is not
     CHECK(window.Until([&] { return node.devices >= 2 && node.jobs >= 2; }, 2s));
 }
@@ -267,25 +267,25 @@ TEST_CASE("A button is busy until the node shows what changed", "[node_watch]") 
     FakeNode node;
     Window window(node.Address());
     REQUIRE(window.Until([&] { return window.watch->Runs(); }));
-    node.slow_pause = 300ms;
-    window.watch->Do(NodeAction::Pause);
-    CHECK(window.watch->Answers().doing == NodeAction::Pause);
-    window.watch->Do(NodeAction::Resume);  // one thing at a time
+    node.slow_offline = 300ms;
+    window.watch->Do(NodeAction::GoOffline);
+    CHECK(window.watch->Answers().doing == NodeAction::GoOffline);
+    window.watch->Do(NodeAction::GoOnline);  // one thing at a time
     bool gap = false;
     REQUIRE(window.Until([&] {
         const auto& answers = window.watch->Answers();
-        const bool shown = answers.status.node().state() == daemon::NODE_STATE_PAUSED;
+        const bool shown = answers.status.node().state() == daemon::NODE_STATE_OFFLINE;
         gap = gap || (!answers.doing && !shown);
         return !answers.doing && shown;
     }));
     CHECK_FALSE(gap);
-    CHECK(node.paused);
+    CHECK(node.offline);
 
     node.refusal = "Not now.";
-    window.watch->Do(NodeAction::Resume);
+    window.watch->Do(NodeAction::GoOnline);
     REQUIRE(window.Until([&] { return !window.watch->Answers().doing; }));
     CHECK(window.watch->Answers().refusal == "Not now.");
-    CHECK(node.paused);
+    CHECK(node.offline);
 }
 
 TEST_CASE("The window starts the node, and says why when it cannot", "[node_watch]") {
@@ -379,10 +379,10 @@ TEST_CASE("A restart ends with the node that is new", "[node_watch]") {
         CHECK(window.watch->Meetings() == 2);
     }
     SECTION("another question ends meanwhile") {
-        node->slow_pause = 500ms;
-        window.watch->Do(NodeAction::Pause);
+        node->slow_offline = 500ms;
+        window.watch->Do(NodeAction::GoOffline);
         window.watch->Restart();
-        REQUIRE(window.Until([&] { return node->paused.load() && !answers.doing; }));
+        REQUIRE(window.Until([&] { return node->offline.load() && !answers.doing; }));
         window.For(200ms);
         CHECK(answers.restarting);
         CHECK(answers.refusal.empty());

@@ -117,7 +117,7 @@ core::NodeStatus ReadNodeStatus(const cyxwiz::daemon::NodeStatus& message) {
     status.since = message.since();
     status.step = static_cast<core::NodeStep>(message.step());
     status.reserved_until = message.reserved_until();
-    status.paused = message.paused();
+    status.offline = message.offline();
     return status;
 }
 

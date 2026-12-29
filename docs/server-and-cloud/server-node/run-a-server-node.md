@@ -108,8 +108,7 @@ node also
 [keeps the computer awake](start-with-the-computer.md#the-computer-stays-awake)
 while it is on its cable.
 
-To use the machine yourself for a while, click **Pause** on the **Overview**
-page, or type `cyxwiz-node pause`: new jobs stay out until you resume. To take
+To use the machine yourself for a while, [go offline](#online-or-offline). To take
 it off the network for longer, lend none of its devices.
 
 `cyxwiz-node service on` starts the node with the computer from then on: see
@@ -202,14 +201,15 @@ shows the reason under it, and a button for what you can do.
 | Online and free | The central server answers; anyone with an account can reserve the machine | Nothing |
 | Training for someone, Reserved for someone | A job is here, or someone has the machine reserved, with the time it ends. The node hears of a reservation within some seconds, before its first job | Nothing; the job goes on also while the server is away |
 | Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
-| Paused by you | You paused it: nobody can reserve it, and it stays yours to resume | **Resume**, or `cyxwiz-node resume`, when others may use it again |
+| Offline, by your choice | You took it offline: nobody can reserve it | **Go online**, or `cyxwiz-node online`, when others may use it again |
 | Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; it takes some minutes |
-| Offline | The central server does not answer, with the time since when; or the sign-in is due for renewal and the sign-in service does not answer | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet. **Try now** asks at once |
+| No connection | The central server does not answer, with the time since when; or the sign-in is due for renewal and the sign-in service does not answer | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet. **Try now** asks at once |
 | Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices (**Check devices**, or `cyxwiz-node check-devices`), change the setting, or sign in with the account the machine belongs to |
 | Not set up | Signed in, and the machine is not offered to others: nothing is lent | On a new machine check the devices first (**Check devices**, or `cyxwiz-node check-devices`); then choose what you lend and **Apply** |
 | Signed out | Nobody signed in, or the sign-in ended, with the reason: the machine was removed from its account on the website, the password was changed, or the account is suspended | [Sign in](sign-in.md) |
 
-"Online" is the server's last answer, at most 10 seconds old. While the server
+"Offline" is always your own choice; a server or a network that does not answer is
+"No connection". "Online" is the server's last answer, at most 10 seconds old. While the server
 is away the log says so once, and then once an hour.
 
 ## How a reserved job runs
@@ -247,8 +247,8 @@ you signed out, or the computer shut down), a running job stops with a
 checkpoint too, and the Engine shows "The node was stopped".
 The checkpoint stays on the node. Windows gives a program only
 [about 5 seconds](start-with-the-computer.md#when-the-computer-shuts-down)
-when a console closes or the computer shuts down. The node does not end the reservation: the
-central server ends it at its time.
+when a console closes or the computer shuts down. For the central server
+the node has then [left the reservation early](#leaving-a-reservation-early).
 
 A Parquet file larger than a quarter of the node's data budget stays on
 disk and is read one row group at a time, as in the Engine. See
@@ -272,12 +272,30 @@ stopping this job". The list is the file `jobs.jsonl` in the node's user folder,
 beside its log; delete the file while the node is stopped to forget the old
 jobs.
 
+## Online or offline
+
+You decide whether others can have the machine: **Go offline** and **Go online** on
+the **Overview** page, or `cyxwiz-node offline` and `cyxwiz-node online`. The server
+is told at once. Offline, the node takes no new jobs, also after a restart, until you
+go online again.
+
+Whoever has the machine when you go offline keeps it. The node says until when their
+reservation goes on, and that this can move: they can still extend it.
+
+| What | Who can do it |
+| --- | --- |
+| Go offline, go online | You, at any time. A job that runs goes on |
+| Pause and resume a training | Only the person who sent it, from their Engine |
+| Extend the reservation | The person who has it, also after you went offline |
+| Stop a job, stop the node, sign out | You, at any time. While somebody has the machine this [lowers its reputation score](#leaving-a-reservation-early). The person who sent the job can stop it too |
+
 ### Leaving a reservation early
 
 A reservation is a promise to the person who made it. You can break it: it is your
-machine. But the central server keeps a reputation score for each machine, people see
-it when they choose one, and it goes down when the node leaves them early. The
-window asks before each of these, and `cyxwiz-node` wants `--now`:
+machine. But the central server keeps a reputation score for each machine, people
+see it when they choose one, and it goes down when the node leaves them early. The
+window asks before each of these; the commands `stop`, `sign-out`, `stop-job` and
+`lend DEVICE off` (the last device) want `--now`:
 
 | What you do | The job that runs | The reservation |
 | --- | --- | --- |
@@ -286,13 +304,14 @@ window asks before each of these, and `cyxwiz-node` wants `--now`:
 | Restart the node | Ends with a checkpoint, and the sender is told | Goes on when the node is back before the server missed it, and ends early otherwise |
 | Stop a job | Ends with a checkpoint, and the sender is told | Goes on; the server counts the job as one that did not finish |
 
-These cost nothing, because whoever has the machine keeps it: lending another
-device less, and every change that only counts for the next job. The devices cannot
-be checked before the reservation is over.
+These cost nothing, because whoever has the machine keeps it: going offline, lending
+another device less, and every change that only counts for the next job. The
+devices cannot be checked before the reservation is over.
 
-**Stop this job** on the **Jobs** page (or `cyxwiz-node stop-job`) stops a job at any point, also while it still
-fetches its data. A job that trained keeps a checkpoint, the reservation goes
-on, and the Engine shows "The node's owner stopped this job".
+**Stop this job** on the **Jobs** page (or `cyxwiz-node stop-job`) stops a job at
+any point, also while it still fetches its data. A job that trained keeps a
+checkpoint, the reservation goes on, and the Engine shows "The node's owner
+stopped this job".
 
 ## If something goes wrong
 
@@ -302,16 +321,16 @@ on, and the Engine shows "The node's owner stopped this job".
 | The node is not in the Engine's list | Its state says why: see [How the node is doing](#how-the-node-is-doing). |
 | `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-node check-devices` while the node runs, `cyxwiz-server-daemon --verify-devices` while it does not (or Engine **Preferences > Devices**, or the installer: a node that runs counts their results after a restart). After a graphics driver update the evidence is out of date: verify again. |
 | A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: check the devices (`cyxwiz-node check-devices`), or choose again what you lend. |
-| A job is refused "This node's owner has paused it" | Nobody new gets in while the node is paused. Its owner ends that with `cyxwiz-node resume`. |
+| A job is refused "This node is offline by its owner's choice" | Nobody new gets in until its owner [goes online](#online-or-offline) again. |
 | A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |
 | `cyxwiz-node` says "No node runs" | The daemon is not started: start it, or let `cyxwiz-node service on` do it now and with the computer. Or it listens at another address: give it with `--node ADDRESS`. |
 | A job is refused "Device problem" or "Out of memory" | The node's admission check: the job needs more memory than you lend, or its route is not verified. |
 | **Apply** says that a device "has not passed this machine's checks" | Check it with `cyxwiz-node check-devices`, or switch the device off. |
 | A deployed model is not loaded: "the Server Node cannot run extension nodes yet" | The model uses a plugin or Python node the node does not have. Serve it from the Engine instead. |
 | The daemon exits: "... cannot be read, for the reason above" | The settings file has a fault; the line before names the place. The node does not start with other settings than yours. |
-| The node goes offline when nobody uses the computer | The computer went to sleep. The node [keeps it awake](start-with-the-computer.md#the-computer-stays-awake) on its cable only; a closed lid still sends it to sleep. |
+| Nobody reaches the node when nobody uses the computer | The computer went to sleep. The node [keeps it awake](start-with-the-computer.md#the-computer-stays-awake) on its cable only; a closed lid still sends it to sleep. |
 | The node should start with the computer and does not | `cyxwiz-node service` says what is wrong with the entry; the [log](start-with-the-computer.md#when-the-node-cannot-start) says why a node ended. |
 | The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |
 | The daemon exits: "--p2p-secret= puts the secret where every user ... can read it" | Write the secret to a file and pass `--p2p-secret-file=PATH`. |
 | The daemon exits: "Failed to start the job service on 0.0.0.0:50052; is the port in use (another cyxwiz-server-daemon already running)?" | Another daemon owns the node's ports. One daemon per machine: stop the old one by its process id, or keep using it. |
-| **Apply** says "The node is not online yet", or the daemon log says "No route to host" | The machine cannot reach the server side (often right after waking from sleep). Your choice is saved, and the node goes online by itself when the server answers. If it stays offline, check the network and the server address. |
+| **Apply** says "The node is not online yet", or the daemon log says "No route to host" | The machine cannot reach the server side (often right after waking from sleep). Your choice is saved, and the node goes online by itself when the server answers. If it stays without a connection, check the network and the server address. |

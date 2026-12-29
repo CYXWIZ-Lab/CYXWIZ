@@ -237,12 +237,12 @@ void NodeWatch::Do(NodeAction action) {
         End(status.error_code() == grpc::StatusCode::UNAVAILABLE ? "" : Refusal(status, response));
     };
     switch (action) {
-        case NodeAction::Pause:
-        case NodeAction::Resume: {
-            pb::PauseRequest request;
-            request.set_paused(action == NodeAction::Pause);
+        case NodeAction::GoOffline:
+        case NodeAction::GoOnline: {
+            pb::SetOfflineRequest request;
+            request.set_offline(action == NodeAction::GoOffline);
             Begin(action);
-            Ask(&Methods::Pause, request, 10s, done);
+            Ask(&Methods::SetOffline, request, 10s, done);
             return;
         }
         case NodeAction::CheckDevices:

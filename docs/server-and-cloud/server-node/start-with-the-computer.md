@@ -106,10 +106,10 @@ last lines too.
 
 ## The computer stays awake
 
-A node on a sleeping computer is offline, and a job on it stops. So while
+Nobody reaches a node on a sleeping computer, and a job on it stops. So while
 others may use the computer, the node asks the system not to go to sleep by
 itself. That holds with or without the node's window, from the moment it is
-online until you pause it, sign it out or stop it. After that your own sleep
+online until you take it offline, sign it out or stop it. After that your own sleep
 setting counts again.
 
 - **The screen** goes dark as you set it. Only sleep is held off.

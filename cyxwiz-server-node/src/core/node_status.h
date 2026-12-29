@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace cyxwiz::servernode::core {
@@ -36,21 +37,21 @@ struct NodeFacts {
     std::string devices_problem;  // why what was lent before the start cannot be lent now
     int jobs = 0;                 // that wait, load their data or train
     std::int64_t reserved_until = 0;  // 0: nobody has it reserved
-    bool paused = false;          // by its owner
+    bool offline = false;         // by its owner's choice
     bool checking = false;        // its devices, on its owner's word
     std::string check_step;       // what the check does now
     bool on_battery = false;      // this computer, and so it may go to sleep
-    std::int64_t not_free_until = 0;  // the last moment it was known to be in use, paused or offline; 0: never
+    std::int64_t not_free_until = 0;  // the last moment it was known to be in use, offline or without its server; 0: never
 };
 
 enum class NodeState {
     SignedOut,
     NotSetUp,        // signed in, and nothing lent yet
     NeedsAttention,  // only its owner can go on
-    Offline,         // goes on by itself
+    NoConnection,    // the server does not answer; goes on by itself
     Online,          // and free
     Training,        // for someone, or reserved by them
-    Paused,          // by its owner
+    Offline,         // by its owner's choice
     Checking,        // its devices
     Connecting,      // to its server: nobody knows yet
 };
@@ -63,7 +64,7 @@ enum class NodeStep {
     CheckDevices,
     CheckOrChoose,  // either of the two before
     AllowTraining,  // in the settings
-    Resume,
+    GoOnline,
     OtherAccount,   // sign in with the one that has this machine
 };
 
@@ -75,14 +76,19 @@ struct NodeStatus {
     std::int64_t since = 0;
     NodeStep step = NodeStep::None;
     std::int64_t reserved_until = 0;  // 0: nobody has it
-    bool paused = false;    // by its owner, also while someone's job goes on
+    bool offline = false;   // by its owner's choice, also while someone's job goes on
 };
 
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now);
 
-// "Resume when others may use it again: cyxwiz-node resume": the step with the
+// "Go online when others may use it again: cyxwiz-node online": the step with the
 // command that does it, for who reads it in a terminal
 std::string StepInTerminal(NodeStep step, std::string words);
+
+// Online or offline is the owner's choice. What they can choose now: offline (true),
+// online again (false), or neither
+std::optional<bool> OfflineChoice(const NodeStatus& node);
+inline const char* OfflineLabel(bool offline) { return offline ? "Go offline" : "Go online"; }
 
 // Others may use this computer now, or are about to: it must not go to sleep by itself
 bool HasToStayAwake(NodeState state);

@@ -385,11 +385,11 @@ TEST_CASE("The account sees what is lent now", "[machine_account]") {
     CHECK(net.accounts.updated == updates);  // no news, no call
     CHECK(net.accounts.registered == 1);
 
-    // Its owner pauses it, then takes it out
+    // Its owner goes offline, then takes it out
     REQUIRE(Within(seconds(10), [&] { return net.accounts.Machines().begin()->second.online; }));
-    cyxwiz::servernode::JobLimits().paused_since = 1;
+    cyxwiz::servernode::JobLimits().offline_since = 1;
     CHECK(Within(seconds(10), [&] { return !net.accounts.Machines().begin()->second.online; }));
-    cyxwiz::servernode::JobLimits().paused_since = 0;
+    cyxwiz::servernode::JobLimits().offline_since = 0;
     CHECK(Within(seconds(10), [&] { return net.accounts.Machines().begin()->second.online; }));
     node.client.Disconnect();
     CHECK(Within(seconds(10), [&] { return lent().empty() && !net.accounts.Machines().begin()->second.online; }));

@@ -160,9 +160,9 @@ public:
         const daemon::CheckDevicesRequest* request,
         daemon::CheckDevicesResponse* response) override;
 
-    grpc::Status Pause(grpc::ServerContext* context,
-        const daemon::PauseRequest* request,
-        daemon::PauseResponse* response) override;
+    grpc::Status SetOffline(grpc::ServerContext* context,
+        const daemon::SetOfflineRequest* request,
+        daemon::SetOfflineResponse* response) override;
 
     grpc::Status AskServer(grpc::ServerContext* context,
         const daemon::AskServerRequest* request,

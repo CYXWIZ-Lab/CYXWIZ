@@ -126,7 +126,7 @@ TEST_CASE("A file of the version before the machine's key and the accounts servi
      "name": "Processor", "priority": 1}
   ],
   "node_id": "node-1",
-  "paused_since": 0,
+  "offline_since": 0,
   "server": "https://one.example",
   "sign_in": "a token",
   "takes_part": true

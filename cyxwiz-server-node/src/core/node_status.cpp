@@ -40,8 +40,10 @@ std::string NotAnswering(const NodeFacts& facts, std::int64_t now) {
     return text + ".";
 }
 
+const std::string kOfflineForOthers = " You are offline for everybody else.";
+const std::string kToItsEnd = " This goes on to its end.";
 // The computer is not kept awake on its battery
-constexpr const char* kPlugIn = "Plug this computer in: on its battery it may go to sleep, and the node is then offline.";
+constexpr const char* kPlugIn = "Plug this computer in: on its battery it may go to sleep, and nobody reaches the node then.";
 
 }  // namespace
 
@@ -70,7 +72,7 @@ std::string StepInTerminal(NodeStep step, std::string words) {
         case NodeStep::ChooseDevices: command = "cyxwiz-node lend DEVICE"; break;
         case NodeStep::CheckDevices: command = "cyxwiz-node check-devices"; break;
         case NodeStep::CheckOrChoose: command = "cyxwiz-node check-devices, cyxwiz-node lend DEVICE"; break;
-        case NodeStep::Resume: command = "cyxwiz-node resume"; break;
+        case NodeStep::GoOnline: command = "cyxwiz-node online"; break;
         case NodeStep::AllowTraining:
         case NodeStep::OtherAccount:
         case NodeStep::None: return words;
@@ -80,9 +82,14 @@ std::string StepInTerminal(NodeStep step, std::string words) {
 }
 
 bool HasToStayAwake(NodeState state) {
-    // Offline: asleep it would not notice that the server answers again
-    return state == NodeState::Online || state == NodeState::Training || state == NodeState::Offline ||
+    // Without its server: asleep it would not notice that the server answers again
+    return state == NodeState::Online || state == NodeState::Training || state == NodeState::NoConnection ||
            state == NodeState::Checking || state == NodeState::Connecting;
+}
+
+std::optional<bool> OfflineChoice(const NodeStatus& node) {
+    if (node.state != NodeState::Online && node.state != NodeState::Training && node.state != NodeState::Offline) return {};
+    return !node.offline;
 }
 
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
@@ -91,12 +98,13 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     NodeStatus status;
     status.since = link.since;
     status.reserved_until = facts.reserved_until > now ? facts.reserved_until : 0;
-    status.paused = facts.paused && link.state != Link::NotJoined;
+    status.offline = facts.offline && link.state != Link::NotJoined;
 
     if (facts.in_group) {
         status.state = NodeState::Training;
         status.title = "Training in a group";
         status.text = "This machine belongs to a training group and takes no other jobs until the group ends.";
+        if (status.offline) status.text += kOfflineForOthers + kToItsEnd;
         status.since = 0;
         if (facts.on_battery) status.next_step = kPlugIn;
         return status;
@@ -106,14 +114,15 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         status.state = NodeState::Training;
         status.title = facts.jobs > 0 ? "Training for someone" : "Reserved for someone";
         status.since = 0;
-        if (facts.reserved_until > now) {
+        if (facts.reserved_until > now && !status.offline) {
             status.text = "This machine is reserved until " + ClockTime(facts.reserved_until, now) + " and " +
                           (facts.jobs == 0   ? "waits for a job."
                            : facts.jobs == 1 ? "has one job."
                                              : "has " + std::to_string(facts.jobs) + " jobs.");
         } else {
-            status.text = facts.jobs == 1 ? "One job is on this machine."
-                                          : std::to_string(facts.jobs) + " jobs are on this machine.";
+            status.text = facts.jobs == 0   ? "This machine waits for a job of whoever reserved it."
+                          : facts.jobs == 1 ? "One job is on this machine."
+                                            : std::to_string(facts.jobs) + " jobs are on this machine.";
         }
         if (link.state == Link::NotAnswering || link.state == Link::NoSignInService) {
             status.text += " " + NotAnswering(facts, now) + (facts.jobs > 0 ? " The job goes on." : "");
@@ -122,7 +131,13 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.next_step = "Sign in again.";
             status.step = NodeStep::SignIn;
         }
-        if (facts.paused) status.text += " You paused this node: nobody else gets in afterwards.";
+        // Whoever has it can still get more time
+        if (status.offline) {
+            status.text += kOfflineForOthers +
+                           (status.reserved_until > 0 ? " The reservation goes on until " + ClockTime(facts.reserved_until, now) +
+                                                            ", or longer if the renter extends it."
+                                                      : kToItsEnd);
+        }
         if (facts.on_battery && status.next_step.empty()) status.next_step = kPlugIn;
         return status;
     }
@@ -192,15 +207,15 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         return status;
     }
 
-    if (facts.paused && link.state != Link::NotJoined) {
-        status.state = NodeState::Paused;
-        status.title = "Paused by you";
-        status.text = "Nobody can reserve this machine until you resume.";
+    if (status.offline) {
+        status.state = NodeState::Offline;
+        status.title = "Offline, by your choice";
+        status.text = "Nobody can reserve this machine until you go online again.";
         if (link.state == Link::NotAnswering || link.state == Link::NoSignInService) {
             status.text += " " + NotAnswering(facts, now);
         }
-        status.next_step = "Resume when others may use it again.";
-        status.step = NodeStep::Resume;
+        status.next_step = "Go online when others may use it again.";
+        status.step = NodeStep::GoOnline;
         status.since = 0;
         return status;
     }
@@ -215,8 +230,8 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             break;
         case Link::NotAnswering:
         case Link::NoSignInService:
-            status.state = NodeState::Offline;
-            status.title = "Offline";
+            status.state = NodeState::NoConnection;
+            status.title = "No connection";
             status.text = NotAnswering(facts, now) +
                           " The node tries again by itself. Nobody can reserve this machine until it answers.";
             break;

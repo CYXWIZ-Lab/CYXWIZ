@@ -26,8 +26,8 @@ enum class NodeAction {
     ChooseDevices,  // goes to the devices
     CheckDevices,
     StopCheck,
-    Pause,
-    Resume,
+    GoOffline,
+    GoOnline,
     TryNow,         // asks the server now
     OpenSettings,
 };
@@ -55,7 +55,7 @@ struct NodeAnswers {
 };
 
 struct WindowButton {
-    NodeAction action = NodeAction::Pause;
+    NodeAction action = NodeAction::GoOffline;
     std::string label;
     std::string hint;
     bool primary = false;

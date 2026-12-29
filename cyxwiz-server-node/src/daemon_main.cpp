@@ -817,7 +817,7 @@ int main(int argc, char** argv) {
 
         spdlog::info("Press Ctrl+C to shutdown");
 
-        // Awake while others may use it, on the cable only; a paused node may sleep
+        // Awake while others may use it, on the cable only; a node that is offline by choice may sleep
         cyxwiz::servernode::core::StayAwake stay_awake;
         auto keep_awake = [&, refused = false, last = std::chrono::system_clock::now()]() mutable {
             using namespace cyxwiz::servernode::core;
@@ -832,8 +832,8 @@ int main(int argc, char** argv) {
             if (needed == stay_awake.On() || (needed && refused)) return;
             refused = !stay_awake.Set(needed);
             if (refused) {
-                spdlog::warn("This system does not let the node keep the computer awake. A node on a sleeping computer is "
-                             "offline: switch automatic sleep off in the system's settings.");
+                spdlog::warn("This system does not let the node keep the computer awake. Nobody reaches a node on a "
+                             "sleeping computer: switch automatic sleep off in the system's settings.");
             } else {
                 spdlog::info(needed ? "This computer stays awake while it is lent" : "This computer may go to sleep again");
             }

@@ -7,6 +7,11 @@ namespace {
 const std::string kSomebody = "Somebody uses this machine now: a job runs, or it is reserved for one. ";
 const std::string kThatEnds = "That ends, and the person who sent the job is told. ";
 
+// The way out that costs nobody anything; whoever is offline already knows it
+std::string Instead(const NodeStatus& node) {
+    return node.offline ? "" : " When you go offline instead, nobody new gets in, and they keep it to the end.";
+}
+
 }  // namespace
 
 std::string StartsWhen(StartEntry::When when) {
@@ -31,7 +36,7 @@ std::string CostOfLeaving() { return "A job that runs goes on to the end, and th
 
 std::string AskBeforeStop(const NodeStatus& node, std::optional<StartEntry::When> starts) {
     std::string words = node.state == NodeState::Training
-                            ? kSomebody + kThatEnds + ReputationCost()
+                            ? kSomebody + kThatEnds + ReputationCost() + Instead(node)
                             : "Nobody can reserve this machine until the node is started again.";
     if (!starts) words += " It runs on another computer, and only that one can start it again.";
     else if (*starts != StartEntry::When::ByHand) words += " The node also starts by itself " + StartsWhen(*starts) + ".";
@@ -53,13 +58,13 @@ std::string AskBeforeOtherServer(const NodeStatus& node, const std::string& serv
 }
 
 std::string AskBeforeSignOut(const NodeStatus& node) {
-    return (node.state == NodeState::Training ? kSomebody + CostOfLeaving() + " " : "") +
+    return (node.state == NodeState::Training ? kSomebody + CostOfLeaving() + Instead(node) + " " : "") +
            "Nobody can reserve this machine any more, and it leaves the devices of your account. What you lend stays chosen "
            "for the next sign-in.";
 }
 
 std::string AskBeforeLendingNothing(const NodeStatus& node) {
-    return node.state == NodeState::Training ? kSomebody + CostOfLeaving() : "";
+    return node.state == NodeState::Training ? kSomebody + CostOfLeaving() + Instead(node) : "";
 }
 
 std::string AskBeforeStopJob(const std::string& job) {
