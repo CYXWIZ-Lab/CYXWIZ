@@ -29,7 +29,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
-#include <unordered_map>
 #include <utility>
 
 namespace cyxwiz {
@@ -849,8 +848,9 @@ void ArrowDatasetBatcher::Reset() {
         balance_rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_ ^ 0x9E3779B97F4A7C15ull));
         pending_epoch_seed_.reset();
     }
-    indices_ = base_indices_;
+    indices_.clear();
     RebuildBalancedIndices();
+    if (indices_.empty()) indices_ = base_indices_;
     if (shuffle_) {
         ShuffleIndices();
     }
@@ -1018,7 +1018,11 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
         return;
     }
 
-    std::map<int64_t, std::vector<int64_t>> by_label;
+    struct Bucket {
+        std::vector<int64_t> rows;
+        size_t served = 0;
+    };
+    std::map<int64_t, Bucket> by_label;
     if (label_policy_) {
         // The rows' classes through the run's label policy (a text label
         // too); a missing label is refused at the first batch.
@@ -1027,7 +1031,7 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
         ClassesOfRows(*label_policy_, *column, base_indices_.data(), base_indices_.size(), classes.data(),
                       BatcherPhaseName(split_phase_));
         for (size_t i = 0; i < base_indices_.size(); ++i)
-            if (classes[i] >= 0) by_label[classes[i]].push_back(base_indices_[i]);
+            if (classes[i] >= 0) by_label[classes[i]].rows.push_back(base_indices_[i]);
     } else {
         auto labels_result = ReadNumericLabelColumn(
             dataset_->GetArrowTable(), label_column_);
@@ -1040,7 +1044,7 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
         const auto& labels = labels_result.ValueOrDie();
         for (int64_t row : base_indices_) {
             if (row >= 0 && static_cast<size_t>(row) < labels.size()) {
-                by_label[labels[static_cast<size_t>(row)]].push_back(row);
+                by_label[labels[static_cast<size_t>(row)]].rows.push_back(row);
             }
         }
     }
@@ -1054,10 +1058,10 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
     std::vector<size_t> class_counts;
     class_counts.reserve(by_label.size());
     for (const auto& entry : by_label) {
-        class_counts.push_back(entry.second.size());
+        class_counts.push_back(entry.second.rows.size());
     }
 
-    const size_t target_count = BalanceTargetCount(class_counts, balance_target_);
+    const size_t target_count = BalanceTargetCount(std::move(class_counts), balance_target_);
     if (target_count == 0) {
         return;
     }
@@ -1070,66 +1074,53 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
     bool first = true;
     for (const auto& entry : by_label) {
         if (!first) original_dist << ", ";
-        original_dist << entry.first << ":" << entry.second.size();
+        original_dist << entry.first << ":" << entry.second.rows.size();
         first = false;
     }
 
-    std::vector<int64_t> balanced;
+    // Reuse the previous epoch's index allocation. The buckets are local
+    // to this rebuild, so they can be shuffled in place. Count draws as
+    // they happen instead of building a second row-to-label table for logs.
+    indices_.clear();
     if (balance_mode_ == "undersample") {
-        for (auto& entry : by_label) {
-            auto rows = entry.second;
+        for (auto& [label, bucket] : by_label) {
+            auto& rows = bucket.rows;
             cyxwiz::portable::Shuffle(rows.begin(), rows.end(), balance_rng_);
-            const size_t keep = std::min(target_count, rows.size());
-            balanced.insert(balanced.end(), rows.begin(), rows.begin() + keep);
+            bucket.served = std::min(target_count, rows.size());
+            indices_.insert(indices_.end(), rows.begin(), rows.begin() + bucket.served);
         }
     } else if (balance_mode_ == "weighted_sampler") {
-        // Match PyTorch WeightedRandomSampler's usual training contract:
-        // replacement changes which rows are drawn, not the configured epoch
-        // length. This preserves batch and optimizer-update counts.
-        const size_t total_samples = base_indices_.size();
-        std::vector<int64_t> labels_order;
-        labels_order.reserve(by_label.size());
-        for (const auto& entry : by_label) {
-            labels_order.push_back(entry.first);
-        }
-        balanced.reserve(total_samples);
-        for (size_t i = 0; i < total_samples; ++i) {
-            auto& rows = by_label[labels_order[cyxwiz::portable::Below(balance_rng_, labels_order.size())]];
-            balanced.push_back(rows[cyxwiz::portable::Below(balance_rng_, rows.size())]);
+        // Keep the sorted label order and both random draws per row.
+        // Sampling with replacement preserves the original epoch length.
+        std::vector<Bucket*> choices;
+        choices.reserve(by_label.size());
+        for (auto& entry : by_label) choices.push_back(&entry.second);
+        indices_.reserve(base_indices_.size());
+        for (size_t i = 0; i < base_indices_.size(); ++i) {
+            auto& bucket = *choices[cyxwiz::portable::Below(balance_rng_, choices.size())];
+            indices_.push_back(bucket.rows[cyxwiz::portable::Below(balance_rng_, bucket.rows.size())]);
+            ++bucket.served;
         }
     } else {
         if (balance_mode_ != "oversample") {
             spdlog::warn("ArrowDatasetBatcher: unsupported balance_mode='{}'; "
                          "using oversample", balance_mode_);
         }
-        for (auto& entry : by_label) {
-            auto rows = entry.second;
+        indices_.reserve(OversampledRowCount(by_label.size(), target_count, indices_.max_size()));
+        for (auto& [label, bucket] : by_label) {
+            auto& rows = bucket.rows;
             cyxwiz::portable::Shuffle(rows.begin(), rows.end(), balance_rng_);
-            for (size_t i = 0; i < target_count; ++i) {
-                balanced.push_back(rows[i % rows.size()]);
-            }
+            for (size_t i = 0; i < target_count; ++i) indices_.push_back(rows[i % rows.size()]);
+            bucket.served = target_count;
         }
     }
 
-    if (balanced.empty()) {
-        return;
-    }
-
-    indices_ = std::move(balanced);
-
-    std::unordered_map<int64_t, int64_t> class_of_row;
-    for (const auto& [label, rows] : by_label)
-        for (const int64_t row : rows) class_of_row.emplace(row, label);
-    std::map<int64_t, size_t> effective_counts;
-    for (int64_t row : indices_) {
-        const auto it = class_of_row.find(row);
-        if (it != class_of_row.end()) ++effective_counts[it->second];
-    }
     std::ostringstream effective_dist;
     first = true;
-    for (const auto& entry : effective_counts) {
+    for (const auto& [label, bucket] : by_label) {
+        if (!bucket.served) continue;
         if (!first) effective_dist << ", ";
-        effective_dist << entry.first << ":" << entry.second;
+        effective_dist << label << ":" << bucket.served;
         first = false;
     }
 

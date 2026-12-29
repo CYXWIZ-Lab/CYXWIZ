@@ -9,6 +9,8 @@
 #include "core/arrow_dataset.h"
 #include "role_transform_test_util.h"
 #include "core/dataset_batcher.h"
+#include "core/parquet_arrow_batcher.h"
+#include "core/parquet_backed_dataset.h"
 #include "core/prefetch_batcher.h"
 #include "oracle/oracle_test.h"
 
@@ -18,8 +20,11 @@
 #include <arrayfire.h>
 #include <arrow/api.h>
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
@@ -120,13 +125,91 @@ void CompareRuns(const std::shared_ptr<cyxwiz::ArrowDataset>& dataset, bool trai
     }
 }
 
+void CheckBalanceLimits() {
+    auto dataset = std::make_shared<cyxwiz::ArrowDataset>(MakeTable(21), "balance_limits");
+    const auto file = std::filesystem::temp_directory_path() /
+                      ("balance_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".parquet");
+    if (!dataset->ExportParquet(file.string(), false)) {
+        Check(false, "write the balance fixture");
+        return;
+    }
+    {
+        auto disk = cyxwiz::ParquetBackedDataset::Open(file.string(), "balance_on_disk");
+        Check(disk != nullptr, "open balance fixture");
+        if (disk) {
+            cyxwiz::ParquetArrowBatcher source(disk, "label", 8, false, 1.0f);
+            source.SetClassBalancing("oversample", "12", 99u);
+            Check(source.GetNumSamples() == 36, "Parquet counts 12 draws per class");
+            const auto limit = std::to_string(std::numeric_limits<size_t>::max());
+            for (const auto& target : {limit, limit + "0"}) {
+                bool rejected = false;
+                try {
+                    cyxwiz::ArrowDatasetBatcher bad(dataset, "label", 8, false, 1.0f, true, "", 0, 0,
+                                                    cyxwiz::BatcherPhase::Train, 0.0f, 1234u, true, "oversample",
+                                                    target, 99u);
+                } catch (const std::overflow_error&) {
+                    rejected = true;
+                }
+                Check(rejected, "Arrow refuses an overflowing balance target or epoch");
+                rejected = false;
+                try {
+                    source.SetClassBalancing("oversample", target, 99u);
+                } catch (const std::overflow_error&) {
+                    rejected = true;
+                }
+                Check(rejected, "Parquet refuses an overflowing balance target or epoch");
+            }
+        }
+    }
+    std::filesystem::remove(file);
+}
+
+void CheckBalance(bool benchmark) {
+    auto dataset = std::make_shared<cyxwiz::ArrowDataset>(MakeTable(benchmark ? 250000 : 21), "balance_test");
+    for (const std::string mode : {"oversample", "undersample", "weighted_sampler"}) {
+        cyxwiz::ArrowDatasetBatcher source(dataset, "label", 8, false, 1.0f, true, "", 0, 0,
+                                          cyxwiz::BatcherPhase::Train, 0.0f, 1234u, true, mode,
+                                          mode == "undersample" ? "min" : "max", 99u);
+        source.SetDeviceResidentFeatures(false);
+        source.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+        if (benchmark) {
+            source.BeginEpoch(33);
+            for (int i = 0; i < 7; ++i) {
+                const auto start = std::chrono::steady_clock::now();
+                source.BeginEpoch(34 + i);
+                const auto elapsed = std::chrono::steady_clock::now() - start;
+                std::printf("balance mode=%s samples=%zu ms=%.3f\n", mode.c_str(), source.GetNumSamples(),
+                            std::chrono::duration<double, std::milli>(elapsed).count());
+            }
+            continue;
+        }
+        const auto order = [&](uint64_t seed) {
+            source.BeginEpoch(seed);
+            std::vector<int64_t> ids;
+            while (!source.IsEpochComplete()) {
+                const auto batch = source.GetNextBatch();
+                ids.insert(ids.end(), batch.row_ids.begin(), batch.row_ids.end());
+            }
+            return ids;
+        };
+        const auto ids = order(34);
+        Check(ids.size() == (mode == "oversample" ? 36 : mode == "undersample" ? 9 : 21), mode + " epoch size");
+        Check(ids != order(35) && ids == order(34), mode + " must replay the same epoch after another draw");
+        std::cout << "replay " << mode;
+        for (auto row : ids) std::cout << ' ' << row;
+        std::cout << '\n';
+    }
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_arrow_batcher_resident")) {
         std::cerr << "the requested device could not be activated\n";
         return 1;
     }
+    CheckBalanceLimits();
+    CheckBalance(argc == 2 && std::string(argv[1]) == "--benchmark-balance");
     auto dataset = std::make_shared<cyxwiz::ArrowDataset>(MakeTable(1000), "resident_test");
     CompareRuns(dataset, true, 0.0f, false, "train");
     CompareRuns(dataset, true, 0.15f, false, "train with a validation share");

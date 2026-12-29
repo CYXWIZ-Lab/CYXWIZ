@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -22,12 +24,20 @@ inline size_t BalanceTargetCount(std::vector<size_t> class_counts, const std::st
     if (target == "median") return class_counts[class_counts.size() / 2];
     if (!target.empty() &&
         std::all_of(target.begin(), target.end(), [](unsigned char ch) { return std::isdigit(ch) != 0; })) {
-        try {
-            return std::max<size_t>(1, static_cast<size_t>(std::stoull(target)));
-        } catch (...) {
-        }
+        size_t count = 0;
+        const auto result = std::from_chars(target.data(), target.data() + target.size(), count);
+        if (result.ec != std::errc{}) throw std::overflow_error("Class balance target exceeds the row index range");
+        return std::max<size_t>(1, count);
     }
     return class_counts.back();
+}
+
+// A disk-backed epoch counts rows, while the in-memory batcher also
+// needs one representable vector of row indices. Check before multiplying.
+inline size_t OversampledRowCount(size_t classes, size_t per_class, size_t limit) {
+    if (classes && per_class > limit / classes)
+        throw std::overflow_error("Oversampled epoch exceeds the row index range");
+    return classes * per_class;
 }
 
 }  // namespace cyxwiz

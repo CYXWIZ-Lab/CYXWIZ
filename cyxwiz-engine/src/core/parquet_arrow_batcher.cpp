@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <unordered_map>
@@ -524,7 +525,9 @@ void ParquetArrowBatcher::StartBalancedEpoch() {
         rows += entry.rows;
         ++present;
     }
-    const uint64_t target = BalanceTargetCount(counts, balance_target_);
+    const size_t target = BalanceTargetCount(std::move(counts), balance_target_);
+    if (balance_mode_ == "oversample")
+        OversampledRowCount(present, target, std::numeric_limits<size_t>::max());
     uint64_t served = 0;
     uint64_t draws_left = rows;  // weighted_sampler: the epoch keeps its length
     size_t classes_left = present;
