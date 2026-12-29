@@ -1,6 +1,7 @@
 #include "scripting_engine.h"
 #include "python_environment.h"
 #include "../core/project_manager.h"
+#include "../core/execution_device_preferences.h"
 #include "../core/engine_config.h"
 #include "../data/data_table.h"
 #include <Python.h>  // For PyThreadState_SetAsyncExc, PyThread_get_thread_ident
@@ -21,6 +22,40 @@
 namespace py = pybind11;
 
 namespace scripting {
+
+namespace {
+
+// Preferences and startup resolve physical identities when reading the device
+// inventory. Snapshot only the committed route, never a pending training override.
+// The caller may be a Python thread, whose ArrayFire defaults are independent.
+std::optional<cyxwiz::ProcessDeviceSelection> ScriptDevice() {
+    using namespace cyxwiz;
+    std::lock_guard<std::mutex> lock(PendingExecutionDeviceSelectionMutex());
+    const auto& saved = SavedExecutionDeviceSelectionSlot();
+    if (!saved) return Device::GetProcessDevice();
+    if (saved->physical_fingerprint.empty()) return ProcessDeviceSelection{saved->type, saved->device_id};
+
+    const auto& resolved = ExecutionRouteResolutionSlot();
+    if (!resolved || !SameExecutionDeviceSelection(resolved->selection, saved))
+        throw std::runtime_error("The saved script device has not been resolved. Recheck Preferences > Devices.");
+    if (!resolved->resolved) throw std::runtime_error(resolved->error);
+    return ProcessDeviceSelection{resolved->type, resolved->device_id};
+}
+
+void BindScriptDevice() {
+    const auto selected = ScriptDevice();
+    if (!selected) return;
+    const cyxwiz::Device device(selected->type, selected->device_id);
+    if (device.IsActive()) return;
+    const auto activation = device.ActivateExact(false);
+    if (!activation.success) {
+        throw std::runtime_error("Cannot activate " + cyxwiz::ExecutionDeviceSelectionBackendName(selected->type) +
+                                 " device " + std::to_string(selected->device_id) +
+                                 " for Python. Check Preferences > Devices. " + activation.message);
+    }
+}
+
+}  // namespace
 
 // Define the static cancellation flag
 std::atomic<int> ScriptingEngine::shared_cancel_flag_{0};
@@ -416,9 +451,15 @@ ExecutionResult ScriptingEngine::ExecuteCommand(const std::string& command) {
         return result;
     }
 
-    // The session's start (imports, startup scripts) before its first command
+    // Startup scripts run on this thread, even when the command itself uses a Python worker.
     if (!session_prepared_) {
-        PrepareSession();
+        try {
+            BindScriptDevice();
+            PrepareSession();
+        } catch (const std::exception& e) {
+            result.error_message = e.what();
+            return result;
+        }
     }
 
     // Internal Variable Explorer commands skip the timeout below.
@@ -447,6 +488,7 @@ ExecutionResult ScriptingEngine::ExecuteCommandDirect(const std::string& command
     }
 
     try {
+        if (!suppress_output_callback) BindScriptDevice();
         // Acquire GIL for this execution
         py::gil_scoped_acquire acquire;
 
@@ -539,6 +581,9 @@ ExecutionResult ScriptingEngine::ExecuteCommandWithPythonTimeout(const std::stri
     try {
         py::gil_scoped_acquire acquire;
 
+        py::globals()["_cyxwiz_bind_device"] =
+            py::cpp_function(&BindScriptDevice, py::call_guard<py::gil_scoped_release>());
+
         // Escape the command for embedding in Python triple-quoted string
         std::string escaped_command = command;
         // Replace backslashes first
@@ -578,6 +623,7 @@ def _run_command():
     sys.stderr = io.StringIO()
     sys.settrace(_cmd_trace)
     try:
+        __import__('__main__').__dict__.pop('_cyxwiz_bind_device')()
         exec(''')" + escaped_command + R"(''', __import__('__main__').__dict__)
         _cmd_result['success'] = True
     except KeyboardInterrupt:
@@ -844,11 +890,6 @@ void ScriptingEngine::CommandAsyncWorker(const std::string& command) {
     // Mark Python as busy before any GIL operations
     python_busy_ = true;
 
-    // The session's start, once (takes the GIL itself)
-    if (!session_prepared_) {
-        PrepareSession();
-    }
-
     // Reset cancel flag
     shared_cancel_flag_.store(0);
 
@@ -856,9 +897,17 @@ void ScriptingEngine::CommandAsyncWorker(const std::string& command) {
     result.success = false;
 
     try {
+        // The session's startup scripts run here. The actual command runs on
+        // a second thread and must bind there as well.
+        if (!session_prepared_) {
+            BindScriptDevice();
+            PrepareSession();
+        }
         py::gil_scoped_acquire acquire;
 
         // The source reaches Python as a value, never spliced into code.
+        py::globals()["_cyxwiz_bind_device"] =
+            py::cpp_function(&BindScriptDevice, py::call_guard<py::gil_scoped_release>());
         py::module_::import("__main__").attr("_cyxwiz_repl_source") = command;
         // Polled while the command runs, so Interrupt stops it at the next
         // Python line (a blocking C call finishes first).
@@ -893,6 +942,7 @@ def _run_command():
     sys.stderr = io.StringIO()
     sys.settrace(_cmd_trace)
     try:
+        ns.pop('_cyxwiz_bind_device')()
         tree = ast.parse(src, '<console>', 'exec')
         last = None
         if tree.body and isinstance(tree.body[-1], ast.Expr):
@@ -1666,13 +1716,6 @@ ExecutionResult ScriptingEngine::ExecuteWithStreaming(const std::string& script,
         return result;
     }
 
-    // The session's start runs once per session, like the console does;
-    // re-running it before every script overwrote the user's own
-    // svd/norm/zeros... (TOFIX133 P0 item 11).
-    if (!session_prepared_) {
-        PrepareSession();
-    }
-
     // Reset the cancellation flag at start
     shared_cancel_flag_.store(0);
     python_thread_id_.store(0);
@@ -1684,7 +1727,8 @@ ExecutionResult ScriptingEngine::ExecuteWithStreaming(const std::string& script,
     }
 
     try {
-        // Acquire GIL for this thread
+        BindScriptDevice();
+        if (!session_prepared_) PrepareSession();
         py::gil_scoped_acquire acquire;
 
         // Store the Python thread ID for async exception injection

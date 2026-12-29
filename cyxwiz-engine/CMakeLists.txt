@@ -10662,6 +10662,16 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
         CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}")
     add_test(NAME python_environment_switch COMMAND test_python_environment_switch)
 
+    add_executable(test_script_device tests/test_script_device.cpp)
+    target_link_libraries(test_script_device PRIVATE cyxwiz-engine-lib cyxwiz-training-core pybind11::embed)
+    target_compile_definitions(test_script_device PRIVATE
+        CYXWIZ_HAS_PYTHON
+        CYXWIZ_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}"
+        CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:test_script_device>"
+        CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
+    add_dependencies(test_script_device pycyxwiz)
+    add_test(NAME script_device COMMAND test_script_device)
+
     # An installed Engine's Python and the Pythons it starts keep bytecode in
     # the user's cache folder, never beside the .py files (the base is read-only).
     add_executable(test_python_pycache_prefix tests/test_python_pycache_prefix.cpp)

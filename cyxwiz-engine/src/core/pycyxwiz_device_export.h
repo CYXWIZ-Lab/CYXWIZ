@@ -8,7 +8,11 @@ def _prepare_device():
     # A fresh interpreter has no Studio device. ArrayFire allocates weights
     # during add_linear, before the first forward or training step.
     import os
-    backend = os.environ.get("AF_BACKEND", "").strip().upper()
+    import sys
+    # Studio binds the execution thread to the device from Preferences.
+    # An inherited environment variable may predate the latest selection.
+    embedded = getattr(sys, "cyxwiz_engine", False)
+    backend = "" if embedded else os.environ.get("AF_BACKEND", "").strip().upper()
     if backend and backend not in ("CPU", "CUDA", "OPENCL", "ONEAPI"):
         raise ValueError(f"Unsupported AF_BACKEND {backend!r}")
     # Preserve Studio's selection within a backend, including a nonzero GPU.

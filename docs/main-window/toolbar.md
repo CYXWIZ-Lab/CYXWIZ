@@ -112,8 +112,14 @@ what it does:
     `nn.LazyLinear` does for Dense. PyCyxWiz has no lazy LayerNorm and stops
     with that reason. A recurrent layer then uses its own `input_size`, or
     512, so set `input_size` to the number of features.
-  - Generated PyCyxWiz models keep the active ArrayFire device when
-    `AF_BACKEND` is unset or matches the selected backend. For example,
+  - In Studio, the Script Editor and Console use the device selected in
+    **Preferences > Devices** when the next run starts. Generated PyCyxWiz
+    models keep the active device even if the launcher set `AF_BACKEND`.
+    If the saved device cannot be resolved, check the device in Preferences
+    before retrying. Recreate models after changing devices so their weights
+    are allocated on the selected device.
+  - In standalone Python, generated PyCyxWiz models keep the active device
+    when `AF_BACKEND` is unset or matches the selected backend. For example,
     after selecting OpenCL device 1 with
     `cx.Device(cx.DeviceType.OPENCL, 1).activate_exact(True)`, check the
     result before creating the model. A different explicit `AF_BACKEND`
