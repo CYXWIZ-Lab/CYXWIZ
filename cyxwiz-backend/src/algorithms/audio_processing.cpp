@@ -401,6 +401,103 @@ AudioData audio::training::ReadCrop(const std::filesystem::path& path, const Cro
     return data;
 }
 
+std::vector<audio::training::DecodedCrop> audio::training::ReadCrops(
+    const std::filesystem::path& path, const std::vector<CropRequest>& crops, int64_t verified_frames) {
+    if (crops.empty()) return {};
+    if (verified_frames < 0) throw std::invalid_argument("Negative verified recording length");
+#ifdef CYXWIZ_HAS_SNDFILE
+    SF_INFO info;
+    Sndfile file = OpenForReading(path, info);
+    const auto name = Utf8(path);
+    if (!file) throw std::invalid_argument("Cannot open " + name + ": " + SndfileError(nullptr));
+    const auto hz = info.samplerate;
+    std::vector<DecodedCrop> result(crops.size());
+    if (info.frames > 0 && info.frames != SF_COUNT_MAX && !SampleFormatWord(info.format).empty()) {
+        // PCM and FLAC have accurate seeks. Avoid streaming a long gap.
+        for (size_t i = 0; i < crops.size(); ++i) {
+            auto& [range, clip] = result[i];
+            range = crops[i].Range(info.frames, hz);
+            if (i && !range.first && sf_seek(file.get(), 0, SEEK_SET) != 0)
+                throw std::invalid_argument("Cannot rewind " + name);
+            AudioData data;
+            data.filepath = name;
+            clip = ReadOpened(file, info, std::move(data), range.first, range.count, hz);
+            if (!clip.valid) throw std::invalid_argument(clip.error_message);
+            if (static_cast<int64_t>(clip.samples.size()) != range.count)
+                throw std::invalid_argument("Incorrect audio range in " + name);
+        }
+        return result;
+    }
+
+    // Keep the public row order. Walk source intervals in start order, so
+    // gaps cost only a decoder pass and overlaps feed every requesting row.
+    const int64_t frames = verified_frames ? verified_frames : info.frames;
+    std::vector<size_t> order;
+    int64_t end = 0;
+    if (frames > 0 && frames <= std::numeric_limits<int32_t>::max()) {
+        order.reserve(crops.size());
+        for (size_t i = 0; i < crops.size(); ++i) {
+            auto& [range, clip] = result[i];
+            range = crops[i].Range(frames, hz);
+            clip.filepath = name;
+            end = std::max(end, range.first + range.count);
+            order.push_back(i);
+        }
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return result[a].range.first < result[b].range.first;
+        });
+    }
+    size_t next = 0;
+    std::vector<size_t> active;
+    int64_t position = 0;
+    const auto collect = [&](float v) {
+        while (next < order.size() && result[order[next]].range.first == position) {
+            const auto i = order[next++];
+            const auto hint = std::min<int64_t>(result[i].range.count, 65536);
+            result[i].audio.samples.reserve(static_cast<size_t>(hint));
+            active.push_back(i);
+        }
+        // Retire short crops even when nested in much longer ones. Each
+        // visit to this loop contributes exactly one requested sample.
+        for (size_t j = 0; j < active.size();) {
+            auto& [range, clip] = result[active[j]];
+            clip.samples.push_back(v);
+            if (position + 1 == range.first + range.count) {
+                active[j] = active.back();
+                active.pop_back();
+            } else {
+                ++j;
+            }
+        }
+        ++position;
+    };
+    if (!verified_frames) {
+        const auto facts = Scan(file, info, collect);
+        if (!facts.valid) throw std::invalid_argument(name + ": " + facts.error_message);
+        if (facts.frames != frames) {
+            // Unknown duration or a bad VBR estimate. Discard provisional
+            // samples before replaying all draws with the measured length.
+            file.reset();
+            result.clear();
+            return ReadCrops(path, crops, facts.frames);
+        }
+    } else {
+        if (order.empty()) throw std::overflow_error("Recording exceeds the window index range");
+        if (DecodeMono(file.get(), info, end, collect) != end || sf_error(file.get()) != SF_ERR_NO_ERROR)
+            throw std::invalid_argument("Cannot decode requested audio ranges in " + name);
+    }
+    for (auto& [range, clip] : result) {
+        if (static_cast<int64_t>(clip.samples.size()) != range.count)
+            throw std::invalid_argument("Incorrect audio range in " + name);
+        FinishRead(clip, info);
+    }
+    return result;
+#else
+    (void)path;
+    throw std::invalid_argument("Reading audio files requires libsndfile (not available in this build)");
+#endif
+}
+
 AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int64_t first_frame,
                                      int64_t samples, int sample_rate) {
     AudioData result;

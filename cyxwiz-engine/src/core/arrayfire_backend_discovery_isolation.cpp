@@ -86,9 +86,13 @@ bool ScopedArrayFireBackendDiscoveryIsolation::Apply(std::string& error) {
     error.clear();
 #ifdef _WIN32
     if (applied_) return true;
-    const wchar_t* configured_root =
-        ::_wgetenv(L"CYXWIZ_ACTIVE_RUNTIME_ROOT");
-    if (!configured_root || *configured_root == L'\0') return true;
+    // A previous lookup may have initialized the CRT's environment
+    // snapshot. Read the live process value on each new discovery scope,
+    // using the same API as the ProgramFiles redirect and restoration.
+    std::wstring configured_root;
+    bool present = false;
+    if (!ReadEnvironmentValue(L"CYXWIZ_ACTIVE_RUNTIME_ROOT", configured_root, present, error)) return false;
+    if (!present || configured_root.empty()) return true;
 
     const std::filesystem::path runtime_root(configured_root);
     if (!runtime_root.is_absolute()) {

@@ -237,6 +237,27 @@ void TestCompressedWindows(const fs::path& root) {
                       std::equal(crop.samples.begin(), crop.samples.end(), whole.samples.begin() + first),
                   std::to_string(format) + (random ? " random" : " centre") + " crop matches sequential decode");
         }
+        // Mixed lengths, repeated and nested intervals, and a different output
+        // rate ratio. A cached frame count must give the same row order.
+        namespace training = cyxwiz::audio::training;
+        const std::vector<training::CropRequest> requests{
+            {16000, 1601, true, 41, 13}, {rate, 3, false, 0, 0}, {rate, 40001, false, 0, 0},
+            {16000, 1601, true, 41, 13}, {rate, 1, true, 3, 778}, {8000, 117, true, 19, 35},
+            {rate, static_cast<int>(n), false, 0, 1}, {rate, 99, false, 0, 2}};
+        for (const auto verified : {int64_t{0}, n}) {
+            const auto crops = training::ReadCrops(file, requests, verified);
+            bool exact = crops.size() == requests.size();
+            for (size_t i = 0; exact && i < requests.size(); ++i) {
+                const auto expected = requests[i].Range(n, rate);
+                const auto& [range, audio] = crops[i];
+                exact = audio.valid && audio.sample_rate == rate && range.frames == n &&
+                        range.first == expected.first && range.count == expected.count && range.skip == expected.skip &&
+                        static_cast<int64_t>(audio.samples.size()) == range.count &&
+                        std::equal(audio.samples.begin(), audio.samples.end(), whole.samples.begin() + range.first);
+            }
+            Check(exact, std::to_string(format) + " grouped crops in row order, known frames " +
+                         std::to_string(verified));
+        }
         Check(!AudioProcessing::ReadAudio(file, n + 1, 1, rate).valid, "reject a read past the last frame");
     }
 }

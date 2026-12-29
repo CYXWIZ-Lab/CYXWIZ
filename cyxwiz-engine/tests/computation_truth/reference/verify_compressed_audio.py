@@ -52,6 +52,62 @@ def check_windows(cx, path, decoded, retains_window):
     assert cache.bytes_used == 0
 
 
+def check_grouped_draws(cx, path, decoded, retains_window):
+    # Distinct draws of the same file used to pin just the first range.
+    # Revisit them in another order with partial hits and force eviction.
+    audio = cx.AudioProcessing
+    budget = 512 * 1024
+    cache = cx.AudioClipCache(max_bytes=budget)
+    count = 8123
+
+    def start(row):
+        def counter(value):
+            mask = (1 << 64) - 1
+            value = (value + 0x9e3779b97f4a7c15) & mask
+            value = ((value ^ (value >> 30)) * 0xbf58476d1ce4e5b9) & mask
+            value = ((value ^ (value >> 27)) * 0x94d049bb133111eb) & mask
+            return value ^ (value >> 31)
+        return counter(35 ^ counter(row)) % (len(decoded) - count + 1)
+
+    def run(rows, current):
+        x, lengths = audio.load_batch([path] * len(rows), 16000, clip_mode="random", training=True,
+                                      draw_round=35, row_ids=rows, max_samples=count, clip_cache=current)
+        actual = x.to_numpy()
+        assert actual.shape == (len(rows), count, 1) and actual.dtype == np.float32
+        assert lengths == [count] * len(rows)
+        expected = np.stack([decoded[start(row):start(row) + count] for row in rows])
+        np.testing.assert_allclose(actual[:, :, 0], expected, atol=2e-6, rtol=1e-5)
+        if current is not None:
+            assert current.bytes_used <= budget
+
+    rows = [309, 778, 13, 309]
+    run(rows, None)
+    for current in (None, cache):
+        # A single shared source interval must still produce every row.
+        centre = audio.load_batch([path] * 3, 16000, clip_mode="centre", max_samples=count,
+                                  clip_cache=current)[0].to_numpy()
+        first = (len(decoded) - count) // 2
+        expected = np.repeat(decoded[None, first:first + count], 3, axis=0)
+        np.testing.assert_allclose(centre[:, :, 0], expected, atol=2e-6, rtol=1e-5)
+    cache.clear()
+    run(rows[:1], cache)
+    one = cache.bytes_used
+    run(rows, cache)
+    if retains_window:
+        assert 0 < one < cache.bytes_used <= budget, (one, cache.bytes_used)
+    else:
+        assert cache.bytes_used == 0
+    used = cache.bytes_used
+    run(rows[::-1], cache)
+    assert cache.bytes_used == used
+    run([13, 312, 776, 778], cache)
+    for base in range(0, 20, 4):
+        run(list(range(base, base + 4)), cache)
+    run(rows, cache)
+    cache.clear()
+    assert cache.bytes_used == 0
+
+
 def check_channel_mix(cx, folder):
     # All files encode the same channel mean. The odd frame count crosses
     # decoder block boundaries and does not evenly divide the rate ratio.
@@ -106,6 +162,50 @@ def check_estimated_length(cx, folder):
                                           clip_cache=current)
             assert lengths == [16000]
             np.testing.assert_array_equal(x.to_numpy()[0, :, 0], whole.samples[first:first + 16000])
+        # An inaccurate MPEG length must redraw every requested interval.
+        for current in (None, cache):
+            options = dict(clip_mode="random", max_samples=16000, training=True, draw_round=21)
+            rows = [51, 19, 51, 290]
+            samples = audio.load_batch([path] * len(rows), 16000, row_ids=rows, clip_cache=current, **options)[0]
+            for i, row in enumerate(rows):
+                expected = audio.load_batch([path], 16000, row_ids=[row], **options)[0]
+                np.testing.assert_array_equal(samples.to_numpy()[i], expected.to_numpy()[0])
+
+
+def check_mixed_draws(cx, folder):
+    audio = cx.AudioProcessing
+    # Nonconsecutive equal paths must preserve their original row IDs. A
+    # single malformed source still fails the entire batch.
+    paths = [folder / "source.opus", folder / "source.ogg", folder / "source.opus",
+             folder / "source.flac", folder / "source.ogg"]
+    rows = [88, 700, 503, 1, 42]
+    opts = dict(clip_mode="random", max_samples=8301, training=True, draw_round=11, feature="mel",
+                n_fft=256, hop_length=80, n_mels=24, scale="log")
+    reference = [audio.load_batch([p], 16000, row_ids=[r], **opts) for p, r in zip(paths, rows)]
+    cache = cx.AudioClipCache(max_bytes=512 * 1024)
+    for current in (None, cache, cache):
+        x, lengths = audio.load_batch(paths, 16000, row_ids=rows, clip_cache=current, **opts)
+        assert lengths == [item[1][0] for item in reference]
+        expected = np.concatenate([item[0].to_numpy() for item in reference])
+        np.testing.assert_allclose(x.to_numpy(), expected, atol=3e-5, rtol=2e-5)
+    assert 0 < cache.bytes_used <= 512 * 1024
+    bad = folder / "corrupt.ogg"
+    bad.write_bytes(b"not a recording")
+    try:
+        audio.load_batch([bad, bad], 16000, row_ids=[1, 2], clip_cache=cache, **opts)
+    except (ValueError, RuntimeError) as error:
+        assert bad.name in str(error), str(error)
+    else:
+        raise AssertionError("corrupt repeated file was accepted")
+    # The capped output alone exceeds signed device indices. No decode
+    # should be attempted, even if the first repeated path is invalid.
+    try:
+        audio.load_batch([bad, bad], 16000, clip_mode="centre", max_samples=1 << 30)
+    except OverflowError as error:
+        assert "device index" in str(error), str(error)
+    else:
+        raise AssertionError("oversized repeated crop was accepted")
+    print("Mixed nonadjacent paths, Mel, invalidation, corrupt rows and overflow passed")
 
 
 def check(cx, folder, ext, encoder, rate):
@@ -134,6 +234,7 @@ def check(cx, folder, ext, encoder, rate):
     cache = cx.AudioClipCache(max_bytes=8 * 1024 * 1024)
     decoded = audio.load_batch([path], 16000)[0].to_numpy()[0, :, 0]
     check_windows(cx, path, decoded, ext != "flac")
+    check_grouped_draws(cx, path, decoded, ext != "flac")
     # A probe past EOF or spare vector capacity must not turn a fitting
     # recording into a cache miss on every change in crop position.
     if header.frames == n:
@@ -208,6 +309,7 @@ def main():
             check(cx, Path(folder), ext, encoder, rate)
         check_estimated_length(cx, Path(folder))
         check_channel_mix(cx, Path(folder))
+        check_mixed_draws(cx, Path(folder))
     assert device.is_active()
     print("PASS")
 

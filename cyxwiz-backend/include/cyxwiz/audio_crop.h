@@ -43,4 +43,16 @@ struct CropRequest {
 // while collecting the predicted range. No resampling or padding on host.
 CYXWIZ_API AudioData ReadCrop(const std::filesystem::path& path, const CropRequest& crop, SourceRange& range);
 
+// Source-rate audio for one row, including the resampler's filter context.
+struct DecodedCrop {
+    SourceRange range;
+    AudioData audio;
+};
+
+// Group draws from one file in caller order. A nonzero verified_frames
+// must come from a previous decode of the unchanged file, never its header.
+CYXWIZ_API std::vector<DecodedCrop> ReadCrops(const std::filesystem::path& path,
+                                             const std::vector<CropRequest>& crops,
+                                             int64_t verified_frames = 0);
+
 }  // namespace cyxwiz::audio::training

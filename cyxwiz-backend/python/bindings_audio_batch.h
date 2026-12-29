@@ -172,16 +172,18 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
     if (cap && cap < minimum) throw std::invalid_argument("max_samples is shorter than one audio frame");
     const auto count = static_cast<int64_t>(paths.size());
     int64_t longest = cap ? steps(cap) : 0;
+    // Reject an impossible capped output before reading even the first
+    // member of a repeated-path group.
+    if (longest > limit / count / bins) throw std::overflow_error("Audio batch exceeds the device index range");
     std::vector<int32_t> lengths;
     struct Clip {
         cyxwiz::AudioData decoded;
-        std::shared_ptr<const cyxwiz::AudioData> cached;
+        AudioClipCache::View view;
         size_t first = 0, size = 0;
-        const cyxwiz::AudioData& Audio() const { return cached ? *cached : decoded; }
+        const cyxwiz::AudioData& Audio() const { return view.audio ? *view.audio : decoded; }
         const float* Data() const { return Audio().samples.data() + first; }
     };
-    std::vector<Clip> audio;
-    audio.reserve(paths.size());
+    std::vector<Clip> audio(paths.size());
     // On CPU the extra gather and larger working set cost more than the
     // saved launches. Bound the merged CUDA inputs and framing workspace.
     const bool merge_crops = cap && af::getActiveBackend() == AF_BACKEND_CUDA &&
@@ -190,30 +192,72 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
     std::vector<int64_t> offsets;
     std::map<std::tuple<int, size_t, int64_t>, std::vector<size_t>> groups;
     const bool cropped = options.clip_mode == "centre" || options.clip_mode == "random";
-    for (const auto& path : paths) {
-        const dsp::training::CropRequest request{rate, cap, options.clip_mode == "random" && options.training,
-                                                 options.round, options.Row(audio.size())};
-        dsp::training::SourceRange range;
-        Clip clip;
-        if (cache) clip.cached = cache->Get(path, cropped ? &request : nullptr, range);
-        if (!clip.cached) {
-            clip.decoded = cropped ? dsp::training::ReadCrop(path, request, range)
+    // Group only crop requests for identical paths. Keep the original
+    // row index for draws, feature packing, augmentation and output.
+    std::map<std::filesystem::path, std::vector<size_t>> by_file;
+    if (cropped && paths.size() > 1) {
+        for (size_t i = 0; i < paths.size(); ++i) by_file[paths[i]].push_back(i);
+    }
+    const auto request = [&](size_t i) {
+        return dsp::training::CropRequest{rate, cap, options.clip_mode == "random" && options.training,
+                                          options.round, options.Row(i)};
+    };
+    const auto prepare = [&](size_t index, const std::vector<size_t>* rows) {
+        const auto& path = paths[index];
+        const size_t n = rows ? rows->size() : 1;
+        if (!cache && n == 1) return;
+        const auto row = [&](size_t j) { return rows ? (*rows)[j] : index; };
+        std::vector<dsp::training::CropRequest> draws;
+        std::vector<size_t> slots;
+        if (cropped && n == 1) {
+            draws.push_back(request(index));
+        } else if (cropped) {
+            // Centre crops and repeated random IDs share immutable PCM.
+            // Augmentation still runs once per row after transfer.
+            std::map<int64_t, size_t> ids;
+            slots.reserve(n);
+            for (size_t j = 0; j < n; ++j) {
+                const auto draw = request(row(j));
+                const auto [it, added] = ids.emplace(draw.random ? draw.row : 0, draws.size());
+                if (added) draws.push_back(draw);
+                slots.push_back(it->second);
+            }
+        }
+        std::vector<AudioClipCache::View> views;
+        if (cache) views = cache->Get(path, draws);
+        if (views.empty()) {
+            if (n == 1) return;
+            auto crops = dsp::training::ReadCrops(path, draws);
+            views.reserve(crops.size());
+            for (auto& [range, data] : crops)
+                views.push_back({std::make_shared<cyxwiz::AudioData>(std::move(data)), range});
+        }
+        for (size_t j = 0; j < n; ++j) audio[row(j)].view = views[n == 1 ? 0 : slots[j]];
+    };
+    for (size_t index = 0; index < paths.size(); ++index) {
+        const auto& path = paths[index];
+        auto& clip = audio[index];
+        if (!clip.view.audio) prepare(index, by_file.empty() ? nullptr : &by_file.at(path));
+        auto range = clip.view.range;
+        if (!clip.view.audio) {
+            clip.decoded = cropped ? dsp::training::ReadCrop(path, request(index), range)
                                    : cyxwiz::AudioProcessing::ReadAudio(path, 0, cap, rate);
         }
         const auto& data = clip.Audio();
         if (!data.valid || data.samples.empty())
-            throw std::invalid_argument("Audio row " + std::to_string(audio.size()) + ": " + data.error_message);
+            throw std::invalid_argument("Audio row " + std::to_string(index) + ": " + data.error_message);
         const int hz = data.sample_rate;
         if (auto error = dsp::ValidateResample(hz, rate); !error.empty()) throw std::invalid_argument(error);
         if (data.samples.size() > limit) throw std::overflow_error("Audio input exceeds the device index range");
-        if (!clip.cached && std::any_of(data.samples.begin(), data.samples.end(), [](float v) { return !std::isfinite(v); }))
+        if ((!clip.view.audio || range.frames) &&
+            std::any_of(data.samples.begin(), data.samples.end(), [](float v) { return !std::isfinite(v); }))
             throw std::invalid_argument("Nonfinite audio in " + data.filepath);
         // A whole cached recording needs a fresh range on every draw.
         // Otherwise the decoder already supplied the selected samples.
         clip.size = data.samples.size();
-        if (clip.cached && range.frames == 0 && (cropped || cap)) {
+        if (clip.view.audio && range.frames == 0 && (cropped || cap)) {
             if (cropped) {
-                range = request.Range(static_cast<int64_t>(clip.size), hz);
+                range = request(index).Range(static_cast<int64_t>(clip.size), hz);
                 clip.first = static_cast<size_t>(range.first);
                 clip.size = static_cast<size_t>(range.count);
             } else {
@@ -236,8 +280,7 @@ inline std::pair<cyxwiz::Tensor, std::vector<int32_t>> Load(
         // window for each column before augmentation or framing.
         const bool full = merge_crops && samples == cap &&
                           clip.size <= static_cast<size_t>((int64_t{1} << 22) / count);
-        groups[{hz, full ? 0 : clip.size, full ? 0 : range.skip}].push_back(audio.size());
-        audio.push_back(std::move(clip));
+        groups[{hz, full ? 0 : clip.size, full ? 0 : range.skip}].push_back(index);
     }
     af::array output, means, deviations;
     if (options.statistics == "per_bin") {

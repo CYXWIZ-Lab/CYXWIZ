@@ -277,12 +277,18 @@ cached samples. Omit the argument for one-off reads.
 The default cache budget is 32 MiB. `cache.bytes_used` reports retained
 sample buffers. Metadata, temporary decoded clips and active batches have
 separate costs. For MP3, Vorbis and Opus files larger than the budget,
-a centre or random crop can retain one source window per file and its
-verified frame count. The first crop scans the recording. A different
-window can still require decoding from the beginning. Windows that exceed
-the budget and oversized WAV or FLAC clips are read without retention.
-The cache checks file size and modification time. Clear it after replacing
-files, especially if an edit preserves both values.
+the cache can keep multiple recent source windows and a verified frame
+count. All files share the same byte budget and 4,096-entry limit. A
+window larger than the budget and oversized WAV or FLAC clips are read
+without retention. Clear the cache after replacing files, especially
+when an edit preserves both file size and modification time.
+
+When a batch requests centre or random crops from the same compressed
+path, the loader collects missing windows in source order and returns
+them in the original row order. The first read verifies the recording.
+An inaccurate duration can require a second pass. A new offset outside
+the cache may still require decoding from the beginning to preserve
+codec history. No decoder stays open between calls.
 
 Use `cx.AudioProcessing.read_audio_header(path)` for a quick inspection.
 Header frame counts can be approximate or unknown. Use

@@ -4,17 +4,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <compare>
 #include <filesystem>
 #include <list>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <vector>
 
 namespace pycyxwiz_bindings::audio_batch {
 
-// Host-only original mono samples. Long compressed files may retain a
-// single source range and verified frame count. Each call makes a new
+// Host-only original mono samples. Long compressed files may retain several
+// source ranges with the same verified frame count. Each call makes a new
 // draw before deciding whether those samples can be reused.
 class AudioClipCache {
     using Path = std::filesystem::path;
@@ -27,11 +29,17 @@ class AudioClipCache {
     };
 
     using Range = cyxwiz::audio::training::SourceRange;
+    using Request = cyxwiz::audio::training::CropRequest;
+    struct Key {
+        Path path;
+        int64_t first = 0, count = 0;  // zero count for a complete clip
+        auto operator<=>(const Key&) const = default;
+    };
     struct Entry {
         Stamp stamp;
         Audio audio;
-        Range range;  // zero frames for a complete clip
-        std::list<Path>::iterator position;
+        int64_t frames;
+        std::list<Key>::iterator position;
     };
 
     static Stamp Inspect(const Path& path) {
@@ -43,98 +51,140 @@ class AudioClipCache {
         return {size, time};
     }
 
-    void Drop(const Path& path) {
-        auto it = entries_.find(path);
+    using Entries = std::map<Key, Entry>;
+    Entries::iterator Drop(Entries::iterator it) {
         used_ -= it->second.audio->samples.capacity() * sizeof(float);
         order_.erase(it->second.position);
-        entries_.erase(it);
+        return entries_.erase(it);
+    }
+
+    Audio Hit(const Entry& entry) {
+        order_.splice(order_.begin(), order_, entry.position);
+        return entry.audio;
+    }
+
+    bool Admit(const Path& path, Stamp stamp, const Range& range, const std::shared_ptr<cyxwiz::AudioData>& clip) {
+        // A spare EOF probe or vector growth must not exclude an exact fit.
+        const size_t limit = budget_ / sizeof(float);
+        if (clip->samples.size() <= limit && clip->samples.capacity() > limit) clip->samples.shrink_to_fit();
+        if (clip->samples.capacity() > limit) return false;
+        const Key key{path, range.first, range.count};
+        if (entries_.contains(key)) return true;  // duplicate draw in this batch
+        const size_t bytes = clip->samples.capacity() * sizeof(float);
+        while (used_ > budget_ - bytes || entries_.size() >= 4096) {
+            const auto last = entries_.find(order_.back());
+            // Do not pin a whole corpus in a batch of small crops.
+            if (last->second.audio.use_count() > 1) return false;
+            Drop(last);
+        }
+        order_.push_front(key);
+        try {
+            entries_.emplace(key, Entry{stamp, clip, range.frames, order_.begin()});
+        } catch (...) {
+            order_.pop_front();
+            throw;
+        }
+        used_ += bytes;
+        return true;
+    }
+
+    static void Validate(const cyxwiz::AudioData& clip) {
+        if (!clip.valid) throw std::invalid_argument(clip.error_message);
+        if (!std::all_of(clip.samples.begin(), clip.samples.end(), [](float v) { return std::isfinite(v); }))
+            throw std::invalid_argument("Nonfinite audio in " + clip.filepath);
     }
 
 public:
+    struct View {
+        Audio audio;
+        Range range;
+    };
+
     explicit AudioClipCache(int64_t max_bytes) {
         if (max_bytes < 4 || max_bytes > (int64_t{1} << 32) || static_cast<uint64_t>(max_bytes) > SIZE_MAX)
             throw std::invalid_argument("AudioClipCache max_bytes must be in [4, 4294967296]");
         budget_ = static_cast<size_t>(max_bytes);
     }
 
-    Audio Get(const Path& source, const cyxwiz::audio::training::CropRequest* crop, Range& range) {
+    // Empty requests mean a whole file or head crop. Return no views when
+    // the caller should use its normal uncached path.
+    std::vector<View> Get(const Path& source, const std::vector<Request>& requests) {
         const auto path = std::filesystem::absolute(source);
         const std::lock_guard<std::mutex> lock(mutex_);
         const auto stamp = Inspect(path);
-        auto found = entries_.find(path);
-        range = {};
-        int previous_rate = 0;
-        if (found != entries_.end()) {
-            const auto& entry = found->second;
-            if (entry.stamp == stamp) {
-                if (entry.range.frames) {
-                    if (!crop) return {};
-                    previous_rate = entry.audio->sample_rate;
-                    range = crop->Range(entry.range.frames, previous_rate);
-                }
-                if (range.first == entry.range.first && range.count == entry.range.count) {
-                    order_.splice(order_.begin(), order_, entry.position);
-                    return entry.audio;
-                }
-                // A previous row still uses this range. Avoid retaining a
-                // series of different crops of the same file in the cache.
-                if (entry.audio.use_count() > 1) {
-                    range = {};
-                    return {};
-                }
-            }
-            Drop(path);
+        auto found = entries_.lower_bound(Key{path});
+        if (found != entries_.end() && found->first.path == path && !(found->second.stamp == stamp)) {
+            do {
+                found = Drop(found);
+            } while (found != entries_.end() && found->first.path == path);
         }
-
+        const auto rows = std::max<size_t>(1, requests.size());
         const auto limit = static_cast<int64_t>(budget_ / sizeof(float));
-        auto clip = std::make_shared<cyxwiz::AudioData>();
-        if (previous_rate) {
-            // Same file, new draw. We already verified the frame count.
-            *clip = cyxwiz::AudioProcessing::ReadAudio(path, range.first, range.count, previous_rate);
+        int64_t frames = 0;
+        int hz = 0;
+        if (found != entries_.end() && found->first.path == path) {
+            if (!found->second.frames) return std::vector<View>(rows, View{Hit(found->second), {}});
+            frames = found->second.frames;
+            hz = found->second.audio->sample_rate;
         } else {
             const auto header = cyxwiz::AudioProcessing::ReadAudioHeader(path);
             if (!header.valid) return {};
-            if (header.frames <= 0 || header.frames > limit) {
-                if (!crop || !header.sample_format.empty()) return {};
-                *clip = cyxwiz::audio::training::ReadCrop(path, *crop, range);
-            } else {
-                // A header is not a memory bound. Request one extra sample
-                // to distinguish an underestimated file from a complete one.
-                *clip = cyxwiz::AudioProcessing::ReadAudio(path, 0, limit + 1);
+            if (header.frames > 0 && header.frames <= limit) {
+                // A header is not a memory bound. Probe one extra sample.
+                auto clip = std::make_shared<cyxwiz::AudioData>(cyxwiz::AudioProcessing::ReadAudio(path, 0, limit + 1));
                 if (static_cast<int64_t>(clip->samples.size()) > limit) return {};
+                Validate(*clip);
+                if (!(Inspect(path) == stamp)) throw std::invalid_argument("Audio changed during decode: " + clip->filepath);
+                if (!Admit(path, stamp, {}, clip)) return {};
+                return std::vector<View>(rows, View{clip, {}});
             }
+            if (!header.sample_format.empty()) return {};
         }
-        if (!clip->valid) throw std::invalid_argument(clip->error_message);
-        if (range.frames && (static_cast<int64_t>(clip->samples.size()) != range.count ||
-                             (previous_rate && clip->sample_rate != previous_rate)))
-            throw std::invalid_argument("Incorrect audio range: " + clip->filepath);
-        if (!(Inspect(path) == stamp))
-            throw std::invalid_argument("Audio changed during decode: " + clip->filepath);
-        if (!std::all_of(clip->samples.begin(), clip->samples.end(), [](float v) { return std::isfinite(v); }))
-            throw std::invalid_argument("Nonfinite audio in " + clip->filepath);
+        if (requests.empty()) return {};
 
-        // Geometric growth and the extra EOF probe can put capacity above
-        // the budget even when the verified samples fit. Compact only
-        // on that first tight admission, then charge the actual capacity.
-        const size_t sample_limit = budget_ / sizeof(float);
-        if (clip->samples.size() <= sample_limit && clip->samples.capacity() > sample_limit)
-            clip->samples.shrink_to_fit();
-        if (clip->samples.capacity() > sample_limit) return range.frames ? clip : nullptr;
-        const size_t bytes = clip->samples.capacity() * sizeof(float);
-        while (used_ > budget_ - bytes || entries_.size() >= 4096) {
-            // Do not pin a whole corpus in a batch of small crops.
-            if (entries_.at(order_.back()).audio.use_count() > 1) return {};
-            Drop(order_.back());
+        std::vector<View> views(rows);
+        std::vector<size_t> missing;
+        std::vector<Request> pending;
+        for (size_t i = 0; i < rows; ++i) {
+            if (frames) {
+                // Different resampling phases can use identical source PCM.
+                // Recompute skip for this draw even on a cache hit.
+                auto& range = views[i].range;
+                range = requests[i].Range(frames, hz);
+                const auto it = entries_.find(Key{path, range.first, range.count});
+                if (it != entries_.end()) {
+                    views[i].audio = Hit(it->second);
+                    continue;
+                }
+            }
+            missing.push_back(i);
+            pending.push_back(requests[i]);
         }
-        order_.push_front(path);
-        try {
-            entries_.emplace(path, Entry{stamp, clip, range, order_.begin()});
-        } catch (...) {
-            order_.pop_front();
-            throw;
+        if (missing.empty()) return views;
+
+        std::vector<cyxwiz::audio::training::DecodedCrop> decoded;
+        if (pending.size() == 1) {
+            auto& item = decoded.emplace_back();
+            item.range = views[missing.front()].range;
+            item.audio = frames ? cyxwiz::AudioProcessing::ReadAudio(path, item.range.first, item.range.count, hz)
+                                : cyxwiz::audio::training::ReadCrop(path, pending.front(), item.range);
+        } else {
+            decoded = cyxwiz::audio::training::ReadCrops(path, pending, frames);
         }
-        used_ += bytes;
-        return clip;
+        if (!(Inspect(path) == stamp))
+            throw std::invalid_argument("Audio changed during decode: " + decoded.front().audio.filepath);
+        for (const auto& [range, clip] : decoded) {
+            Validate(clip);
+            if (static_cast<int64_t>(clip.samples.size()) != range.count || (hz && clip.sample_rate != hz))
+                throw std::invalid_argument("Incorrect audio range: " + clip.filepath);
+        }
+        for (size_t j = 0; j < missing.size(); ++j) {
+            auto& [range, data] = decoded[j];
+            auto clip = std::make_shared<cyxwiz::AudioData>(std::move(data));
+            Admit(path, stamp, range, clip);
+            views[missing[j]] = {clip, range};
+        }
+        return views;
     }
 
     size_t Bytes() const {
@@ -152,8 +202,8 @@ public:
 private:
     mutable std::mutex mutex_;
     size_t budget_, used_ = 0;
-    std::list<Path> order_;
-    std::map<Path, Entry> entries_;
+    std::list<Key> order_;
+    Entries entries_;
 };
 
 }  // namespace pycyxwiz_bindings::audio_batch
