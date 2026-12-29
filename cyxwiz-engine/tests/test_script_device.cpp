@@ -13,15 +13,17 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace {
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 
-scripting::ExecutionResult Run(scripting::ScriptingEngine& engine, const std::string& code, bool console = false) {
+scripting::ExecutionResult Run(scripting::ScriptingEngine& engine, const std::string& code, bool console = false,
+                               scripting::ScriptingEngine::RunCallbacks callbacks = {}) {
     if (console) {
         engine.ExecuteCommandAsync(code);
-    } else if (!engine.ExecuteScriptAsync(code)) {
+    } else if (!engine.ExecuteScriptAsync(code, std::move(callbacks))) {
         throw std::runtime_error("Editor worker did not start");
     }
     const auto deadline = std::chrono::steady_clock::now() + 120s;
@@ -82,6 +84,18 @@ finally:
         os.environ["AF_BACKEND"] = old_backend
 )PY";
     Check("editor model", Run(engine, probe));
+    scripting::ScriptingEngine::RunCallbacks cell;
+    cell.notebook_namespace = "device_selection";
+    cell.cell_filename = "Cell In[1]";
+    cell.execution_count = 1;
+    Check("notebook model", Run(engine, probe, false, cell));
+    cell.debug = true;
+    cell.stop_on_error = false;
+    cell.execution_count = 2;
+    cell.cell_filename = "Cell In[2]";
+    Check("debugged notebook model", Run(engine, probe, false, cell));
+    cell.notebook_namespace.clear();
+    Check("debugged editor model", Run(engine, probe, false, cell));
     Check("async console", Run(engine, check, true));
     Check("timed command", engine.ExecuteCommand(check));
     engine.SetConsoleTimeout(0.0);
