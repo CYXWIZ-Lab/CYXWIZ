@@ -101,3 +101,21 @@ for value in (0.9, 0.85, 0.75):
 assert device.is_active()
 print("PASS alias and shape refusal, recovery, LAMB and warmup")
 
+# Conversion and overflow checks must also preserve the caller's Tensor
+# when a Python scheduler changes a previously valid optimizer.
+with np.testing.assert_raises(ValueError):
+    cx.Adam(lr, beta1=1.0 - 1e-10)
+with np.testing.assert_raises(ValueError):
+    cx.Adam(lr, epsilon=1e-100)
+decay = cx.AdamW(lr, weight_decay=1e20)
+weight = cx.Tensor.ones([1])
+zeros = {"weight": cx.Tensor.zeros([1])}
+decay.set_learning_rate(1e20)
+with np.testing.assert_raises(ValueError):
+    decay.step({"weight": weight}, zeros)
+np.testing.assert_array_equal(weight.to_numpy(), [1.0])
+decay.set_learning_rate(1e-21)
+decay.step({"weight": weight}, zeros)
+np.testing.assert_allclose(weight.to_numpy(), [0.9], atol=1e-6)
+assert device.is_active()
+print("PASS Float32 boundaries and recovery after scheduled AdamW overflow")
