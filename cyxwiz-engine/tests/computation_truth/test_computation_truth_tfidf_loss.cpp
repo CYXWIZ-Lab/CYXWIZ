@@ -51,6 +51,12 @@ void RecordHostSyncEvent(const cyxwiz::ArrayFireHostSyncEvent& event) {
     }
 }
 
+bool IsClassValidationScalar(const cyxwiz::ArrayFireHostSyncEvent& event) {
+    return event.selected_backend == "opencl" && event.attribution_category == "loss_input_validation" &&
+           event.attribution_operation == "CrossEntropy" && event.reason_code == "class_index_validation" &&
+           event.tensor_layout == "scalar" && event.tensor_dtype == "float32" && event.bytes == sizeof(float);
+}
+
 bool IsDeclaredMetricReadback(
     const cyxwiz::ArrayFireHostSyncEvent& event) {
     if (event.attribution_category == "metric_input_validation") {
@@ -1257,13 +1263,23 @@ void TestCrossEntropyMatrixParity(const json& cases) {
             test_case.at("ignore_index").get<int>(),
             test_case.at("class_weights").get<std::vector<float>>(),
             test_case.at("label_smoothing").get<float>());
-        const size_t host_sync_count_before =
-            g_host_sync_events == nullptr ? 0 : g_host_sync_events->size();
+        // The small OpenCL head reports the range check and valid count
+        // together. No logits, label tensors or backward reads are allowed.
+        const bool scalar = cyxwiz::CurrentArrayFireBackendName() == "opencl" && target_form == "index" &&
+                            predictions.Shape().size() == 2 && predictions.NumElements() <= 4096 &&
+                            test_case.at("class_weights").empty() && test_case.at("label_smoothing").get<float>() == 0.f &&
+                            loss.GetReduction() != cyxwiz::Reduction::None;
+        const size_t before = g_host_sync_events == nullptr ? 0 : g_host_sync_events->size();
         const auto actual_loss = loss.Forward(predictions, targets);
+        if (g_host_sync_events) {
+            Check(g_host_sync_events->size() == before + (scalar ? 1 : 0),
+                  name + " unexpected number of forward readbacks");
+            if (scalar) Check(IsClassValidationScalar(g_host_sync_events->at(before)),
+                              name + " expected one attributed Float32 validation scalar");
+        }
         const auto actual_gradient = loss.Backward(predictions, targets);
-        Check(g_host_sync_events == nullptr ||
-                  g_host_sync_events->size() == host_sync_count_before,
-              name + " materialized a tensor during compute");
+        Check(g_host_sync_events == nullptr || g_host_sync_events->size() == before + (scalar ? 1 : 0),
+              name + " materialized a tensor during backward");
 
         const auto& expected_loss = test_case.at("expected").at("loss");
         if (expected_loss.value("non_finite", "") == "nan") {
@@ -2547,7 +2563,7 @@ void TestInstalledAcceleratorTrainingCoreTruth(
                       route);
             Check((event.attribution_category == "debug_sample_dump" &&
                        event.bytes <= 4096) ||
-                      IsDeclaredMetricReadback(event),
+                      IsDeclaredMetricReadback(event) || IsClassValidationScalar(event),
                   "accelerator training-core performed an undeclared host sync for " +
                       route + ": " + event.attribution_category +
                       " operation=" + event.operation_name);

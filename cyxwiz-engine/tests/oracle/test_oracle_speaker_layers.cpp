@@ -29,6 +29,7 @@
 #include <cyxwiz/model_cost.h>
 #include <cyxwiz/sequential.h>
 
+#include <limits>
 #include <map>
 
 using namespace cyxwiz::test::audio_oracle;
@@ -269,6 +270,73 @@ std::vector<float> Scaled(std::vector<float> values, float by) {
 
 // Adding a common offset to logits must leave both the loss and its
 // derivative unchanged. At 1e8, a Float32 cannot represent 1e8 + log(2).
+void CheckCrossEntropyState() {
+    const auto logits = FloatTensor({1, 2}, {0.f, 0.f});
+    const auto other = FloatTensor({1, 2}, {2.f, 0.f});
+    const auto target = FloatTensor({1, 2}, {1.f, 0.f});
+    CrossEntropyLoss dense(Reduction::Mean);
+    (void)dense.Forward(logits, target);
+    const float p = 1.f / (1.f + std::exp(2.f));
+    const auto changed = HostOf(dense.Backward(other, target));
+    Expect(std::abs(changed[0] + p) < 1e-6f && std::abs(changed[1] - p) < 1e-6f,
+           "a matching shape cannot reuse another batch's probabilities");
+
+    const auto labels = Ids({1}, {1});
+    const float cells[] = {0.f, 2.f, 0.f, 0.f};
+    const af::array rows(2, 2, cells);
+    const auto first = Tensor::FromSemanticArray(rows.row(0), {1, 2});
+    const auto second = Tensor::FromSemanticArray(rows.row(1), {1, 2});
+    (void)dense.Forward(first, labels);
+    const auto from_view = HostOf(dense.Backward(second, labels));
+    Expect(std::abs(from_view[0] - (1.f - p)) < 1e-6f && std::abs(from_view[1] + 1.f - p) < 1e-6f,
+           "two slices of the same allocation have different logit caches");
+
+    CrossEntropyLoss weighted(Reduction::Mean, -100, {1.f, 2.f});
+    (void)weighted.Forward(logits, labels);
+    bool refused = false;
+    try {
+        (void)weighted.Backward(logits, Ids({1}, {(int64_t{1} << 32) + 1}));
+    } catch (const std::runtime_error& e) {
+        refused = std::string(e.what()).find("4294967297") != std::string::npos;
+    }
+    Expect(refused, "weighted backward validates the actual Int64 labels before narrowing");
+
+    const auto extremes = FloatTensor({1, 2}, {3.e38f, -3.e38f});
+    const auto best = Ids({1}, {0});
+    Expect(HostOf(weighted.Forward(extremes, best)).at(0) == 0.f,
+           "an unweighted term with log probability minus infinity contributes zero");
+
+    CrossEntropyLoss narrower(Reduction::Mean, -100, {}, 0.2f);
+    const auto last_class = Ids({1}, {3});
+    (void)narrower.Forward(FloatTensor({1, 4}, {0.f, 0.f, 0.f, 0.f}), last_class);
+    refused = false;
+    try {
+        (void)narrower.Backward(logits, last_class);
+    } catch (const std::runtime_error& e) {
+        refused = std::string(e.what()).find("target class 3") != std::string::npos;
+    }
+    Expect(refused, "a smaller head revalidates the same target buffer");
+
+    const auto padded = FloatTensor({2, 2}, {0.f, 0.f, std::numeric_limits<float>::quiet_NaN(), 0.f});
+    const auto ids = Ids({2}, {1, 0});
+    for (bool general : {false, true}) {
+        CrossEntropyLoss masked(Reduction::Mean, 0, {}, general ? 0.2f : 0.f);
+        const auto value = HostOf(masked.Forward(padded, ids));
+        const auto gradient = HostOf(masked.Backward(padded, ids));
+        Expect(std::abs(value[0] - std::log(2.f)) < 1e-6f, "an ignored row contributes zero loss");
+        Expect(gradient[2] == 0.f && gradient[3] == 0.f, "an ignored row contributes zero gradient");
+    }
+
+    CrossEntropyLoss smoothed(Reduction::Mean, -100, {}, 0.1f);
+    const auto scores = FloatTensor({2, 1024}, std::vector<float>(2048, 0.f));
+    const auto indices = Ids({2}, {1023, -100});
+    Expect(std::abs(HostOf(smoothed.Forward(scores, indices))[0] - std::log(1024.f)) < 2e-5f,
+           "smoothed wide classification loss");
+    const auto dx = HostOf(smoothed.Backward(scores, indices));
+    Expect(std::abs(dx[1023] + 0.9f * (1.f - 1.f / 1024.f)) < 1e-5f && dx.back() == 0.f,
+           "wide one-hot targets preserve the class and ignore positions");
+}
+
 void CheckCrossEntropyOffsets() {
     const auto ids = Ids({3}, {0, -100, 1});
     for (float offset : {1e8f, -1e8f}) {
@@ -579,6 +647,7 @@ int main() {
         std::cout << "Angular margin\n";
         for (const json& c : fixture.at("margin")) CheckMargin(c);
         CheckMarginRules();
+        CheckCrossEntropyState();
         CheckCrossEntropyOffsets();
         CheckChain(fixture.at("chain"));
         CheckRules();

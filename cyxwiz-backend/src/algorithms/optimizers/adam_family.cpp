@@ -288,6 +288,10 @@ void AdamOptimizer::StepImpl(
 bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_grad_norm, std::string& why,
                                  Tensor* global_norm) {
     why.clear();
+    if (!std::isfinite(max_grad_norm)) {
+        why = "Adam gradient clip limit must be finite";
+        return false;
+    }
     if (groups.empty() || !groups.front().optimizer) {
         why = groups.empty() ? "no optimizers" : "an empty group";
         return false;
@@ -324,9 +328,28 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
             why = "update count overflow";
             return false;
         }
+        size_t matched = 0;
         for (auto& [name, parameter] : *group.parameters) {
             const auto g = group.gradients->find(name);
+            if (max_grad_norm > 0.f && global_norm &&
+                (global_norm == &parameter || (g != group.gradients->end() && global_norm == &g->second))) {
+                why = "Adam global norm output cannot alias a parameter or gradient";
+                return false;
+            }
             if (g == group.gradients->end()) continue;
+            ++matched;
+            // Multiple groups may share an optimizer only for disjoint keys.
+            // Otherwise a second update overwrites the first one's moments.
+            if (groups.size() > 1 && std::any_of(items.begin(), items.end(), [&](const Item& item) {
+                    return item.parameter == &parameter || (item.optimizer == o && item.name == name);
+                })) {
+                why = "duplicate Adam parameter or optimizer state for '" + name + "'";
+                return false;
+            }
+            if (items.size() == NeuralOpRequest::kMaxAdamTensors) {
+                why = "more than " + std::to_string(NeuralOpRequest::kMaxAdamTensors) + " tensors";
+                return false;
+            }
             if (parameter.GetDataType() != DataType::Float32 || g->second.GetDataType() != DataType::Float32 ||
                 parameter.NumElements() == 0) {
                 why = "parameter '" + name + "' and its gradient do not match as Float32 tensors";
@@ -364,13 +387,15 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
             step = at;
             items.push_back({o, name, &parameter, &g->second});
         }
+        // A provider only sees paired gradients. Dropping an unpaired one
+        // would change the global norm and therefore every update.
+        if (max_grad_norm > 0.f && matched != group.gradients->size()) {
+            why = "gradient without a matching Adam parameter";
+            return false;
+        }
     }
     if (items.empty()) {
         why = "no gradients";
-        return false;
-    }
-    if (items.size() > NeuralOpRequest::kMaxAdamTensors) {
-        why = "more than " + std::to_string(NeuralOpRequest::kMaxAdamTensors) + " tensors";
         return false;
     }
     NeuralOpRequest r;

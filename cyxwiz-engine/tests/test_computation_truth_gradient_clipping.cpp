@@ -18,6 +18,7 @@
 #include <cyxwiz/tensor.h>
 
 #include "oracle/oracle_test.h"
+#include "algorithms/optimizers/gradient_clipping_internal.h"
 
 #include <nlohmann/json.hpp>
 
@@ -153,6 +154,47 @@ void CheckClips(const json& cases) {
     }
 }
 
+// Force the same production fallback even on a device with Float64.
+void CheckPrecisionPaths() {
+    for (const bool wide : {false, true}) {
+        for (const bool device : {false, true}) {
+            const auto clip = [=](Params& g, float limit) {
+                using namespace cyxwiz::optimizer_detail;
+                return device ? Values(ClipGlobalNormOnDevice(g, limit, wide)).at(0)
+                              : ClipGlobalNorm(g, limit, wide);
+            };
+            for (float factor : {1e-30f, 1e20f, 8e37f}) {
+                for (float limit : {1.f, 1e-10f}) {
+                    const float x = 3.f * factor, y = -4.f * factor;
+                    Params g{{"x", Tensor({1}, &x)}, {"y", Tensor({1}, &y)}};
+                    const float norm = clip(g, limit);
+                    const double expected = 5.0 * factor;
+                    const double unit = factor * std::min(1.0, limit / (expected + 1e-6));
+                    Check(expected > std::numeric_limits<float>::max() ? norm == std::numeric_limits<float>::infinity()
+                                                                       : std::abs(norm / expected - 1.) < 1e-5,
+                          "the reported norm reflects the original gradients");
+                    Check(std::abs(Values(g.at("x"))[0] / unit - 3.) < 1e-5 &&
+                              std::abs(Values(g.at("y"))[0] / unit + 4.) < 1e-5,
+                          "a tiny coefficient preserves representable clipped gradients");
+                }
+            }
+            const float inf = std::numeric_limits<float>::infinity();
+            const float nan = std::numeric_limits<float>::quiet_NaN();
+            if (wide && cyxwiz::test::DeviceComputesInDouble()) {
+                const float edge[] = {std::numeric_limits<float>::max(), 1.e34f};
+                Params g{{"edge", Tensor({2}, edge)}};
+                Check(clip(g, 1.f) == inf && std::abs(Values(g.at("edge"))[0] - 1.f) < 1e-5f,
+                      "wide clipping reports overflow even just past the Float32 boundary");
+            }
+            Params mixed{{"inf", Tensor({1}, &inf)}, {"nan", Tensor({1}, &nan)}, {"finite", Tensor::Ones({2})}};
+            Check(std::isnan(clip(mixed, 1.f)) && std::isnan(Values(mixed.at("finite"))[0]),
+                  "NaN wins over infinity across parameter groups");
+            Params zeros{{"z", Tensor::Zeros({4})}};
+            Check(clip(zeros, 1.f) == 0.f && Values(zeros.at("z"))[0] == 0.f, "zero norm keeps exact zeros");
+        }
+    }
+}
+
 // Three ways to take the Adam steps: the host clip then Step, the device clip
 // then Step, and the fused StepTogether (where a provider runs it)
 enum class Way { HostClip, DeviceClip, Fused };
@@ -254,6 +296,7 @@ int main(int, char** argv) {
                   "clipping must name the invalid tensor and leave gradients untouched");
         }
     }
+    CheckPrecisionPaths();
     CheckClips(fixture.at("clip"));
     CheckAdam(fixture.at("adam"), fused);
     if (failures == 0)
