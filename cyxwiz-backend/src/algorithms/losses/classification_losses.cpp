@@ -1,6 +1,7 @@
 #include "cyxwiz/losses/classification.h"
 #include "cyxwiz/training_trace.h"
 #include "../arrayfire_backend_utils.h"
+#include "../arrayfire_host_materialization.h"
 #include "loss_utils.h"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -138,6 +140,10 @@ ClassAxisShape ValidateClassAxisPredictions(const Tensor& predictions, const cha
         throw std::runtime_error(std::string(name) + " only supports Float32 predictions");
     }
     const std::vector<size_t>& shape = predictions.Shape();
+    if (!shape.empty() && (shape.back() == 0 || shape.back() > static_cast<size_t>(std::numeric_limits<int32_t>::max())))
+        throw std::invalid_argument(std::string(name) + " requires a positive Int32 class count");
+    if (shape.size() == 3 && shape[1] && shape[0] > std::numeric_limits<size_t>::max() / shape[1])
+        throw std::overflow_error(std::string(name) + " batch x sequence length overflows");
     if (shape.size() == 1) {
         return {1, shape[0], false, {}, {1}};
     }
@@ -181,13 +187,27 @@ void ValidateClassIndexTargets(const Tensor& targets, const ClassAxisShape& shap
 // while the run went on). Checked on the device: one scalar (any target
 // outside?) comes back per step, attributed as loss input validation; the
 // first bad value is read only when there is one.
-void ValidateClassIndexRange(const Tensor& targets, size_t classes, const char* name, const int* ignore_index) {
+// Small OpenCL heads can collect the valid count in that same read.
+// Each invalid ID contributes -N, which cannot be cancelled by the other
+// N-1 positions. All sums are exact in Float32 for N <= 4096.
+std::optional<dim_t> ValidateClassIndexRange(const Tensor& targets, size_t classes, const char* name,
+                                             const int* ignore_index, bool count_valid = false) {
     const af::array ids = af::flat(TensorToAf(targets)).as(s64);
     af::array outside = ids < 0 || ids >= static_cast<long long>(classes);
     if (ignore_index) outside = outside && ids != static_cast<long long>(*ignore_index);
     {
         const ScopedArrayFireHostSyncAttribution validation(ArrayFireHostSyncCategory::LossInputValidation, name);
-        if (!af::anyTrue<bool>(outside)) return;
+        if (count_valid && ignore_index && ids.elements() > 0 && ids.elements() <= 4096 &&
+            af::getActiveBackend() == AF_BACKEND_OPENCL) {
+            const af::array valid = (ids != static_cast<long long>(*ignore_index)).as(f32);
+            const af::array scores = af::select(outside, -static_cast<double>(ids.elements()), valid);
+            float count = 0.0f;
+            MaterializeArrayFireToHost(af::sum(scores, 0), &count, ArrayFireHostSyncCategory::LossInputValidation,
+                                       name, "scalar", "class_index_validation");
+            if (count >= 0) return static_cast<dim_t>(count);
+        } else if (!af::anyTrue<bool>(outside)) {
+            return std::nullopt;
+        }
     }
     const af::array bad = af::where(outside);
     const af::array first_index = bad(0);
@@ -318,11 +338,10 @@ ArrayFireCrossEntropyTargets BuildArrayFireCrossEntropyTargets(
     if (targets_are_class_indices) {
         const af::array target_indices = af::flat(targets.as(s32));
         valid_rows = (target_indices != ignore_index).as(f32);
-        const af::array safe_target_indices =
-            target_indices * valid_rows.as(s32);
-        const af::array identity = af::identity(classes, classes, f32);
-        target_distribution =
-            af::transpose(identity(af::span, safe_target_indices));
+        // Build only the batch x classes mask. An identity matrix would
+        // require classes squared elements even for a single target.
+        const af::array columns = af::range(predictions.dims(), 1, s32);
+        target_distribution = (columns == af::tile(target_indices, 1, static_cast<unsigned>(classes))).as(f32);
     } else {
         target_distribution = targets.as(f32);
     }
@@ -371,10 +390,9 @@ ArrayFireCrossEntropyTargets BuildArrayFireCrossEntropyTargets(
 }
 
 // Class-index cross entropy along the class axis, in the tensor's own
-// layout (TOFIX118 P8). The general path reorders the logits into rows and
-// back (full copies) and builds one-hot targets from a classes x classes
-// identity matrix (8192^2 floats per call for a Berean vocabulary); this one
-// reads the logits twice. Used when targets are class ids, no class weights,
+// layout (TOFIX118 P8). Avoid reordering sequence logits into rows and
+// materializing dense class targets. The sparse path reads the logits twice.
+// Used when targets are class ids, no class weights,
 // no label smoothing, reduction Mean or Sum.
 struct ClassIndexCrossEntropy {
     // Keep the maximum separate. Adding a small log denominator to a large
@@ -384,12 +402,14 @@ struct ClassIndexCrossEntropy {
     af::array linear_target; // flat index of each position's target logit
     af::array valid;         // f32 1/0 per position (ignore_index -> 0)
     af::array denominator;   // valid position count (Mean)
+    bool all_valid = false;
     int class_axis = 0;
     dim_t classes = 0;
 };
 
 ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, const af::array& targets,
-                                                     size_t rank, int ignore_index) {
+                                                     size_t rank, int ignore_index,
+                                                     std::optional<dim_t> valid_count = std::nullopt) {
     ClassIndexCrossEntropy prepared;
     prepared.class_axis = static_cast<int>(rank) - 1;
     prepared.classes = logits.dims(prepared.class_axis);
@@ -404,12 +424,19 @@ ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, co
     prepared.log_sum_exp = af::log(af::sum(af::exp(shifted), prepared.class_axis));
 
     const af::array ids = af::flat(targets).as(s32);
-    const af::array valid_mask = ids != ignore_index;
-    prepared.valid = valid_mask.as(f32);
-    const af::array safe_ids = af::select(valid_mask, ids, 0.0).as(s32);
+    prepared.all_valid = valid_count && *valid_count == positions;
+    af::array safe_ids = ids;
+    if (prepared.all_valid) {
+        prepared.valid = af::constant(1.f, positions, f32);
+    } else {
+        const af::array valid_mask = ids != ignore_index;
+        prepared.valid = valid_mask.as(f32);
+        safe_ids = af::select(valid_mask, ids, 0.0).as(s32);
+    }
     // Column-major: position p's class c sits at p + c * positions.
     prepared.linear_target = af::range(af::dim4(positions), 0, s32) + safe_ids * static_cast<int>(positions);
-    prepared.denominator = af::sum(prepared.valid);
+    prepared.denominator = valid_count ? af::constant(static_cast<float>(*valid_count), 1, f32)
+                                       : af::sum(prepared.valid);
     return prepared;
 }
 
@@ -417,13 +444,17 @@ ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, co
 // log-sum-exp only for the logits and targets it was computed from. The
 // cache holds both arrays, so their buffers cannot be recycled meanwhile.
 bool SameDeviceBuffer(const af::array& a, const af::array& b) {
-    return a.dims() == b.dims() && a.type() == b.type() && af::getRawPtr(a) == af::getRawPtr(b);
+    // Views can have the same backing allocation and shape while addressing
+    // different rows. Include the view's starting element and layout.
+    return a.dims() == b.dims() && a.type() == b.type() && af::getRawPtr(a) == af::getRawPtr(b) &&
+           af::getOffset(a) == af::getOffset(b) && af::getStrides(a) == af::getStrides(b);
 }
 
 // Each position's loss, 0 where it is ignored: a column, in the targets' order.
 af::array ClassIndexCrossEntropyPerPosition(const af::array& logits, const ClassIndexCrossEntropy& prepared) {
     const af::array target_logit = af::lookup(af::flat(logits), prepared.linear_target);
-    return (af::flat(prepared.log_sum_exp) - (target_logit - af::flat(prepared.row_max))) * prepared.valid;
+    const af::array loss = af::flat(prepared.log_sum_exp) - (target_logit - af::flat(prepared.row_max));
+    return prepared.all_valid ? loss : af::select(prepared.valid > 0.f, loss, 0.0);
 }
 
 af::array ClassIndexCrossEntropyLoss(const af::array& logits, const ClassIndexCrossEntropy& prepared,
@@ -449,7 +480,11 @@ af::array ClassIndexCrossEntropyGradient(const af::array& logits, const ClassInd
     const af::array position_scale = af::moddims(prepared.valid, position_dims) *
                                      af::tile(scale, position_dims);
     const af::array shifted = logits - af::tile(prepared.row_max, tile_dims);
-    const af::array probability = af::exp(shifted - af::tile(prepared.log_sum_exp, tile_dims));
+    af::array probability = af::exp(shifted - af::tile(prepared.log_sum_exp, tile_dims));
+    if (!prepared.all_valid) {
+        const af::array valid = af::moddims(prepared.valid, position_dims) > 0.f;
+        probability = af::select(af::tile(valid, tile_dims), probability, 0.0);
+    }
     // A bounded mask lets ArrayFire fuse the target subtraction into the
     // gradient. Avoid compiling a gather and an indexed write on first use.
     // Keep sparse indexing for token batches and large classification heads.
@@ -498,11 +533,15 @@ af::array ApplyWeightedCrossEntropyReduction(
 struct CrossEntropyLoss::ClassIndexForwardCache {
     af::array logits;
     af::array target_ids;
-    ClassIndexCrossEntropy prepared;
+    // Only the sparse path needs the prepared statistics. The general
+    // path uses the same input identity checks for cached probabilities.
+    std::optional<ClassIndexCrossEntropy> prepared;
 };
 
 Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& targets) {
     has_cached_mean_denominator_ = false;
+    class_index_cache_.reset();
+    cached_softmax_ = Tensor();
     const ClassAxisShape shape =
         ValidateClassAxisPredictions(predictions, "CrossEntropy");
     ValidateClassWeights(class_weights_, shape.classes, "CrossEntropy");
@@ -513,13 +552,14 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
         ValidateFloat32Pair(predictions, targets, "CrossEntropy");
     }
     try {
-        if (class_indices) ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_);
         if (class_indices && class_weights_.empty() && label_smoothing_ == 0.0f &&
             (reduction_ == Reduction::Mean || reduction_ == Reduction::Sum)) {
             const af::array logits = TensorToAf(predictions);
             const af::array target_ids = TensorToAf(targets);
+            const auto count = ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_,
+                                                       predictions.Shape().size() == 2 && logits.elements() <= 4096);
             auto prepared = PrepareClassIndexCrossEntropy(
-                logits, target_ids, predictions.Shape().size(), ignore_index_);
+                logits, target_ids, predictions.Shape().size(), ignore_index_, count);
             af::array loss = ClassIndexCrossEntropyLoss(logits, prepared, reduction_ == Reduction::Mean,
                 loss_trace && predictions.Shape().size()==2 ? this : nullptr);
             // One eval per array: af::eval of several arrays requires equal
@@ -527,8 +567,7 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
             loss.eval();
             prepared.log_sum_exp.eval();
             prepared.linear_target.eval();
-            prepared.valid.eval();
-            cached_softmax_ = Tensor();  // the fast path does not store probabilities
+            if (!prepared.all_valid) prepared.valid.eval();
             class_index_cache_ = std::make_shared<ClassIndexForwardCache>(
                 ClassIndexForwardCache{logits, target_ids, prepared});
             if (reduction_ == Reduction::Mean) {
@@ -539,11 +578,13 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
             }
             return Tensor::FromSemanticArray(loss, {1});
         }
-        const af::array prediction_rows = ToCrossEntropyRows(
-            TensorToAf(predictions), predictions.Shape());
+        if (class_indices) ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_);
+        const af::array logits = TensorToAf(predictions);
+        const af::array target_values = TensorToAf(targets);
+        const af::array prediction_rows = ToCrossEntropyRows(logits, predictions.Shape());
         const af::array target_rows = class_indices
-            ? ToCrossEntropyIndexRows(TensorToAf(targets), predictions.Shape())
-            : ToCrossEntropyRows(TensorToAf(targets), targets.Shape());
+            ? ToCrossEntropyIndexRows(target_values, predictions.Shape())
+            : ToCrossEntropyRows(target_values, targets.Shape());
         const auto normalized = StableLogSoftmaxRows(prediction_rows);
         const af::array semantic_softmax = RestoreCrossEntropyClassLast(
             normalized.probabilities, predictions.Shape());
@@ -558,8 +599,11 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
             label_smoothing_,
             ignore_index_,
             cached_class_weights_);
-        af::array per_sample_loss = -af::sum(
-            weighted.weighted_targets * normalized.log_probabilities, 1);
+        // Centering opposite finite Float32 extremes can yield -infinity.
+        // A zero target mass contributes exactly zero in that column.
+        const af::array terms = weighted.weighted_targets * normalized.log_probabilities;
+        af::array per_sample_loss = -af::sum(af::select(weighted.weighted_targets != 0.f, terms, 0.0), 1);
+        if (class_indices) per_sample_loss = af::select(weighted.valid > 0.f, per_sample_loss, 0.0);
         per_sample_loss.eval();
         af::array mean_denominator;
         af::array loss = ApplyWeightedCrossEntropyReduction(
@@ -576,6 +620,8 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
                 mean_denominator, {1});
             has_cached_mean_denominator_ = true;
         }
+        class_index_cache_ = std::make_shared<ClassIndexForwardCache>(
+            ClassIndexForwardCache{logits, class_indices ? target_values : af::array(), std::nullopt});
         if (reduction_ == Reduction::None) {
             const af::array semantic_loss = RestoreCrossEntropyUnreduced(
                 loss, predictions.Shape());
@@ -606,28 +652,31 @@ Tensor CrossEntropyLoss::Backward(const Tensor& predictions, const Tensor& targe
             const af::array logits = TensorToAf(predictions);
             const af::array target_ids = TensorToAf(targets);
             const auto cache = std::move(class_index_cache_);
-            const bool reuse = cache && SameDeviceBuffer(cache->logits, logits) &&
+            const bool reuse = cache && cache->prepared && SameDeviceBuffer(cache->logits, logits) &&
                                SameDeviceBuffer(cache->target_ids, target_ids);
             if (!reuse) ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_);
-            const auto prepared = reuse ? cache->prepared
+            const auto prepared = reuse ? *cache->prepared
                                         : PrepareClassIndexCrossEntropy(logits, target_ids,
                                                                         predictions.Shape().size(), ignore_index_);
             af::array gradient = ClassIndexCrossEntropyGradient(logits, prepared, reduction_ == Reduction::Mean);
             gradient.eval();
             return Tensor::FromSemanticArray(gradient, predictions.Shape());
         }
-        const af::array prediction_rows = ToCrossEntropyRows(
-            TensorToAf(predictions), predictions.Shape());
-        af::array softmax_rows;
-        if (cached_softmax_.Shape() == predictions.Shape()) {
-            softmax_rows = ToCrossEntropyRows(
-                TensorToAf(cached_softmax_), predictions.Shape());
-        } else {
-            softmax_rows = StableLogSoftmaxRows(prediction_rows).probabilities;
-        }
+        const auto cache = std::move(class_index_cache_);
+        const af::array logits = TensorToAf(predictions);
+        const af::array target_values = TensorToAf(targets);
+        const bool general = cache && !cache->prepared && cached_softmax_.Shape() == predictions.Shape();
+        if (class_indices && !(general && SameDeviceBuffer(cache->target_ids, target_values)))
+            ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_);
+        const af::array prediction_rows = ToCrossEntropyRows(logits, predictions.Shape());
+        const bool reuse = general && SameDeviceBuffer(cache->logits, logits);
+        const af::array softmax_rows = reuse
+            ? ToCrossEntropyRows(TensorToAf(cached_softmax_), predictions.Shape())
+            : StableLogSoftmaxRows(prediction_rows).probabilities;
+        cached_softmax_ = Tensor();
         const af::array target_rows = class_indices
-            ? ToCrossEntropyIndexRows(TensorToAf(targets), predictions.Shape())
-            : ToCrossEntropyRows(TensorToAf(targets), targets.Shape());
+            ? ToCrossEntropyIndexRows(target_values, predictions.Shape())
+            : ToCrossEntropyRows(target_values, targets.Shape());
         const auto weighted = BuildArrayFireCrossEntropyTargets(
             prediction_rows,
             target_rows,
@@ -649,6 +698,10 @@ Tensor CrossEntropyLoss::Backward(const Tensor& predictions, const Tensor& targe
             denominator = denominator + (denominator == 0.0f).as(f32);
             denominator.eval();
             grad_rows = grad_rows / denominator;
+        }
+        if (class_indices) {
+            const af::array valid = af::tile(weighted.valid > 0.f, 1, static_cast<unsigned>(prediction_rows.dims(1)));
+            grad_rows = af::select(valid, grad_rows, 0.0);
         }
         grad_rows.eval();
         const af::array semantic_gradient = RestoreCrossEntropyClassLast(
