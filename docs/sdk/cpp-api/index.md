@@ -89,6 +89,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layer.h`](cyxwiz/layer.md) | Includes `cyxwiz/layers/attention.h`, `cyxwiz/layers/convolution.h`, `cyxwiz/layers/dense.h`, `cyxwiz/layers/dropout.h`, `cyxwiz/layers/embedding.h`, `cyxwiz/layers/flatten.h`, `cyxwiz/layers/layer_base.h`, `cyxwiz/layers/linear.h`, `cyxwiz/layers/normalization.h`, `cyxwiz/layers/pooling.h`, `cyxwiz/layers/recurrent.h`, `cyxwiz/layers/transformer.h`, `cyxwiz/layers/upsampling.h`. |
 | [`cyxwiz/learning_rate_range.h`](cyxwiz/learning_rate_range.md) | The learning rate range test (Smith, "Cyclical Learning Rates", 2017; fastai's lr_find): a model trains while the learning rate rises exponentially every optimizer step; the smoothed loss shows where training works and where it breaks. This header holds the test's rules, apart from... |
 | [`cyxwiz/linear_algebra.h`](cyxwiz/linear_algebra.md) | Declares `MatrixResult`, `ScalarResult`, `TensorResult`, `EigenResult`, `SVDResult`, `QRResult`, `CholeskyResult`, `CsrView` and more. |
+| [`cyxwiz/linear_execution.h`](cyxwiz/linear_execution.md) | Declares `ScopedLinearExecution`. |
 | [`cyxwiz/loss.h`](cyxwiz/loss.md) | Includes `cyxwiz/losses/audio.h`, `cyxwiz/losses/classification.h`, `cyxwiz/losses/loss_base.h`, `cyxwiz/losses/metric_learning.h`, `cyxwiz/losses/probability.h`, `cyxwiz/losses/regression.h`. |
 | [`cyxwiz/memory_manager.h`](cyxwiz/memory_manager.md) | Declares `MemoryManager`. |
 | [`cyxwiz/model.h`](cyxwiz/model.md) | Declares `Model`. |
