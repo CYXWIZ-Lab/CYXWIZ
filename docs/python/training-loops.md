@@ -69,6 +69,16 @@ print(loss.shape())                           # [1]
 | `Adam` | `learning_rate=0.001, beta1=0.9, beta2=0.999, epsilon=1e-8` |
 | `AdamW` | as Adam, `weight_decay=0.01` |
 | `RMSprop`, `AdaGrad`, `NAdam`, `Adadelta`, `LAMB` | See [Optimizers](reference/optimizers.md) |
+| `DenseOptimizer` | Choose Lion, Adamax, RAdam, Adafactor, Muon, ASGD, Rprop or LARS by type. Supply the rate explicitly. |
+
+Use a dictionary to override the defaults. Read `optimizer.options` to
+inspect the resolved settings. The [optimizer table](../troubleshooting/compile-and-training.md#choose-the-optimizer-on-the-canvas)
+describes the matrix and vector rules.
+
+```python
+optimizer = cx.DenseOptimizer(cx.OptimizerType.Lion, 1e-4,
+                              {"beta1": 0.9, "beta2": 0.99, "weight_decay": 0.01})
+```
 
 `cx.create_optimizer(cx.OptimizerType.AdamW, 0.001)` makes one by type.
 `get_learning_rate()` and `set_learning_rate(lr)` read and change the rate.

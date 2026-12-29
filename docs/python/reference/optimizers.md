@@ -24,7 +24,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 
 ## Enumerations
 
-- `OptimizerType`: `SGD`, `Adam`, `AdamW`, `RMSprop`, `AdaGrad`, `NAdam`, `Adadelta`, `LAMB`
+- `OptimizerType`: `SGD`, `Adam`, `AdamW`, `RMSprop`, `AdaGrad`, `NAdam`, `Adadelta`, `LAMB`, `Lion`, `Adamax`, `RAdam`, `Adafactor`, `Muon`, `ASGD`, `Rprop`, `LARS`
 - `WarmupType`: `None_`, `Linear`, `Cosine`
 
 ## Classes
@@ -64,6 +64,15 @@ Derives from `Adam`.
 | Member | What it does |
 |---|---|
 | `AdamW(self: AdamW, learning_rate: float = 0.001, beta1: float = 0.9, beta2: float = 0.999, epsilon: float = 1e-08, weight_decay: float = 0.01) -> None` | AdamW optimizer (Adam with decoupled weight decay) |
+
+### `DenseOptimizer`
+
+Derives from `Optimizer`.
+
+| Member | What it does |
+|---|---|
+| `DenseOptimizer(self: DenseOptimizer, type: OptimizerType, learning_rate: float, options: Mapping[str, float] = {}) -> None` |  |
+| `options` (property) |  |
 
 ### `LAMB`
 

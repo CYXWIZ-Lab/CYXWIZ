@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 106,
+  "covered": 107,
   "gap": 30,
   "partial": 73
  },
@@ -1086,6 +1086,19 @@
       "cases/linear_forward_backward_f32",
       "cases/linear_multibatch_sgd_f32"
      ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "DenseOptimizer",
+   "kind": "optimizer",
+   "header": "cyxwiz-backend/include/cyxwiz/optimizers/dense.h",
+   "status": "covered",
+   "checks": "All eight dense optimizers: shape and missing-gradient checks, transactionality and next-step continuation, Adafactor factor shapes, ASGD initial average. Multi-step PyTorch and independent equation checks in reference/verify_optimizer_steps.py on the selected device.",
+   "evidence": [
+    {
+     "test": "test_computation_truth_optimizer_trajectory"
     }
    ],
    "gap": ""

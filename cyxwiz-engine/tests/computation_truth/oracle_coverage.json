@@ -712,6 +712,14 @@
     }
    ]
   },
+  "DenseOptimizer": {
+   "checks": "All eight dense optimizers: shape and missing-gradient checks, transactionality and next-step continuation, Adafactor factor shapes, ASGD initial average. Multi-step PyTorch and independent equation checks in reference/verify_optimizer_steps.py on the selected device.",
+   "evidence": [
+    {
+     "test": "test_computation_truth_optimizer_trajectory"
+    }
+   ]
+  },
   "DenseLayer": {
    "checks": "forward and backward (3 cases) and 2-batch SGD update vs PyTorch nn.Linear; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
    "evidence": [

@@ -53,6 +53,8 @@ CARRIED = [
      'RMSprop / AdaGrad / Adadelta state'),
     ('cyxwiz-backend/src/algorithms/optimizers/lamb.cpp',
      r'\b(m_|v_)\[name\]\.SetFromSemanticArray\b', 'LAMB moments'),
+    ('cyxwiz-backend/src/algorithms/optimizers/dense.cpp',
+     r'\b(state\.(first|second)|parameter)\.SetFromSemanticArray\b', 'dense optimizer state and weights'),
     ('cyxwiz-backend/src/algorithms/optimizers/sgd.cpp',
      r'\bvelocity->second\.SetFromSemanticArray\b', 'SGD momentum'),
     ('cyxwiz-backend/src/algorithms/optimizers',

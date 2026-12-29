@@ -119,7 +119,17 @@ cyxwiz::OptimizerType OptimizerOf(const std::string& name) {
     if (n == "nadam") return cyxwiz::OptimizerType::NAdam;
     if (n == "rmsprop") return cyxwiz::OptimizerType::RMSprop;
     if (n == "adagrad") return cyxwiz::OptimizerType::AdaGrad;
-    throw py::value_error("optimizer is one of sgd, adam, adamw, nadam, rmsprop, adagrad ('" + name + "' given)");
+    if (n == "adadelta") return cyxwiz::OptimizerType::Adadelta;
+    if (n == "lamb") return cyxwiz::OptimizerType::LAMB;
+    if (n == "lion") return cyxwiz::OptimizerType::Lion;
+    if (n == "adamax") return cyxwiz::OptimizerType::Adamax;
+    if (n == "radam") return cyxwiz::OptimizerType::RAdam;
+    if (n == "adafactor") return cyxwiz::OptimizerType::Adafactor;
+    if (n == "muon") return cyxwiz::OptimizerType::Muon;
+    if (n == "asgd") return cyxwiz::OptimizerType::ASGD;
+    if (n == "rprop") return cyxwiz::OptimizerType::Rprop;
+    if (n == "lars") return cyxwiz::OptimizerType::LARS;
+    throw py::value_error("Unknown training optimizer '" + name + "'. See OptimizerType for supported names.");
 }
 
 cyxwiz::QuadratureRule RuleOf(const std::string& name) {

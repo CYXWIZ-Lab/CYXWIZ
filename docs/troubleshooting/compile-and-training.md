@@ -57,10 +57,36 @@ Code `[CW-C-0101]`.
 
 **Cause:** the training path misses one of the nodes every training needs:
 a Data Input, a loss (MSELoss, CrossEntropyLoss and others), an optimizer
-(SGD, Adam, AdamW, RMSprop, Adagrad or NAdam) and at least one layer.
+(for example SGD or Adam) and at least one layer.
 
 **Fix:** add the missing node and connect it. See
 [Connect nodes](../user-guide/graph-editor/connect-nodes.md).
+
+### Choose the optimizer on the canvas
+
+Connect the loss to one optimizer and select it to edit its learning rate,
+schedule and gradient clipping in Properties. To train a model on the sum
+of weighted losses, connect each loss to the same optimizer. A scheduler
+can also connect to State. Use a single source for the schedule.
+
+| Optimizer | Settings and behavior |
+| --- | --- |
+| SGD | Momentum, Nesterov and weight decay. For full-batch gradient descent, disable momentum and Nesterov and use all training examples per update. |
+| Adam, AdamW, NAdam | First and second moment decays and epsilon. AdamW also has decoupled weight decay. |
+| RMSprop, Adagrad | Adjust epsilon, plus alpha and momentum for RMSprop. |
+| Adadelta | Rho and epsilon. The initial learning rate on the canvas is 1. |
+| LAMB | Moment decays, epsilon and weight decay. Scales each tensor update by its trust ratio. |
+| Lion | Two betas and decoupled decay. Stores one momentum tensor. |
+| Adamax, RAdam | Betas, epsilon and coupled decay. Adamax uses an infinity norm. RAdam rectifies the update after its initial steps. |
+| Adafactor | Decay exponent, variance and scale floors, RMS clipping and decay. Factors the last two axes for tensors of rank two or greater. |
+| Muon | Momentum, Newton–Schulz steps, epsilon and weight decay. All matrices use Float32 Muon, including embeddings. Other ranks use AdamW with the specified betas. |
+| ASGD | Rate decay, power, averaging start and weight decay. Training uses current weights and the optimizer checkpoint includes the running average. |
+| Rprop | Increase and decrease factors and step bounds. A learning rate schedule scales the adaptive steps relative to the initial rate. |
+| LARS | Momentum, trust coefficient, epsilon and coupled decay. Applies scaling to each parameter tensor. |
+
+Model export records the selected optimizer. Use a training checkpoint to
+continue with the saved moments and scheduler position. Generated code
+reports an error when the target cannot represent the requested optimizer.
 
 ## "Graph contains a cycle - remove circular connections"
 

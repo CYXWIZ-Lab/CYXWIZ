@@ -74,6 +74,112 @@ compare("AdaGrad", cx.AdaGrad(lr), lambda p: torch.optim.Adagrad(p, lr))
 compare("Adadelta factory", cx.create_optimizer(cx.OptimizerType.Adadelta, lr),
         lambda p: torch.optim.Adadelta(p, lr))
 
+def dense(name, **options):
+    return cx.DenseOptimizer(getattr(cx.OptimizerType, name), lr, options)
+
+
+compare("Adamax", dense("Adamax", weight_decay=0.02),
+        lambda p: torch.optim.Adamax(p, lr, weight_decay=0.02))
+compare("RAdam", dense("RAdam", weight_decay=0.02),
+        lambda p: torch.optim.RAdam(p, lr, weight_decay=0.02))
+compare("Adafactor", dense("Adafactor", weight_decay=0.02),
+        lambda p: torch.optim.Adafactor(p, lr, weight_decay=0.02))
+compare("ASGD", dense("ASGD", weight_decay=0.02, t0=2),
+        lambda p: torch.optim.ASGD(p, lr, weight_decay=0.02, t0=2))
+compare("Rprop", dense("Rprop", eta_plus=1.35),
+        lambda p: torch.optim.Rprop(p, lr, etas=(0.5, 1.35)))
+
+
+def compare_tensor_equations(name, native):
+    # Independent torch equations for algorithms without a stock optimizer
+    # or with a deliberate CyxWiz variant. Include tall, wide, zero and
+    # convolutional tensors, plus a bias skipped for the first two steps.
+    rng = np.random.default_rng(319)
+    shapes = [(7, 3), (3, 7), (3, 2, 4, 5), (5,), (2, 1, 3)]
+    weights = [torch.tensor(rng.standard_normal(s), dtype=torch.float32) for s in shapes]
+    weights[-1].zero_()
+    params = {str(i): cx.Tensor.from_numpy(x.numpy().copy()) for i, x in enumerate(weights)}
+    m, v = ([torch.zeros_like(w) for w in weights] for _ in range(2))
+    counts = [0] * len(weights)
+    worst = 0
+    for step in range(9):
+        gradients = {}
+        for i, x in enumerate(weights):
+            if x.ndim == 1 and step < 2:
+                continue
+            counts[i] += 1
+            grad = torch.tensor(rng.standard_normal(x.shape), dtype=torch.float32)
+            if step in (0, 5):
+                grad.zero_()
+            gradients[str(i)] = cx.Tensor.from_numpy(grad.numpy().copy())
+            if name == "Lion":
+                direction = torch.sign(m[i].lerp(grad, 0.1))
+                m[i].lerp_(grad, 0.01)
+                x.mul_(1 - lr * 0.02).add_(direction, alpha=-lr)
+            elif name == "LARS":
+                ratio = 1.0
+                if x.norm() and grad.norm():
+                    ratio = 0.015 * x.norm() / (grad.norm() + 0.02 * x.norm() + 1e-8)
+                m[i].mul_(0.9).add_(ratio * (grad + 0.02 * x))
+                x.add_(m[i], alpha=-lr)
+            elif name == "Muon" and x.ndim == 2:
+                m[i].lerp_(grad, 0.05)
+                y = grad.lerp(m[i], 0.95)
+                tall = x.size(0) > x.size(1)
+                if tall:
+                    y = y.T
+                y = y / y.norm().clamp(min=1e-7)
+                for _ in range(5):
+                    gram = y @ y.T
+                    y = 3.4445 * y + (2.0315 * (gram @ gram) - 4.775 * gram) @ y
+                scale = max(1, x.size(0) / x.size(1)) ** 0.5
+                x.mul_(1 - lr * 0.1).add_(y.T if tall else y, alpha=-lr * scale)
+            elif name == "Adafactor":
+                # Exercise last-two-axis factoring for tensors above rank 2.
+                if not isinstance(v[i], torch.optim.Adafactor):
+                    m[i] = torch.nn.Parameter(x.clone())
+                    v[i] = torch.optim.Adafactor([m[i]], lr, weight_decay=0.02)
+                m[i].grad = grad
+                v[i].step()
+                x.copy_(m[i].detach())
+            else:
+                # LAMB uses the global step. Muon's non-matrices use AdamW
+                # with individual counters when a gradient is absent.
+                t = step + 1 if name == "LAMB" else counts[i]
+                b1, b2 = float(np.float32(0.9)), float(np.float32(0.999))
+                m[i].lerp_(grad, 1 - b1)
+                v[i].lerp_(grad.square(), 1 - b2)
+                eps = 1e-6 if name == "LAMB" else 1e-7
+                direction = (m[i] / (1 - b1**t)) / ((v[i] / (1 - b2**t)).sqrt() + eps)
+                if name == "LAMB":
+                    direction += 0.02 * x
+                    ratio = x.norm() / direction.norm() if x.norm() and direction.norm() else 1.0
+                    x.sub_(lr * ratio * direction)
+                else:
+                    x.mul_(1 - lr * 0.1).sub_(lr * direction)
+        native.step(params, gradients)
+        for key, param in params.items():
+            actual, ref = param.to_numpy(), weights[int(key)].numpy()
+            tol = 1e-5 if name == "Muon" else 3e-6
+            np.testing.assert_allclose(actual, ref, atol=tol, rtol=2e-5,
+                                       err_msg=f"{name} tensor {key} step {step + 1}")
+            worst = max(worst, np.max(abs(actual - ref)))
+        assert device.is_active()
+    print(name, "9 mixed-rank steps, max abs error", float(worst), flush=True)
+
+
+compare_tensor_equations("Lion", dense("Lion", weight_decay=0.02))
+compare_tensor_equations("LARS", dense("LARS", weight_decay=0.02, trust_coefficient=0.015))
+compare_tensor_equations("Adafactor", dense("Adafactor", weight_decay=0.02))
+compare_tensor_equations("Muon", dense("Muon"))
+compare_tensor_equations("LAMB", cx.LAMB(lr, 0.9, 0.999, 1e-6, 0.02))
+
+for kind, key, bad in [("Adafactor", "epsilon", 1e-30), ("Muon", "ns_steps", 1.00000001),
+                       ("Lion", "beta2", 0.999999999), ("Rprop", "eta_minus", 1.0),
+                       ("LARS", "typo", 0.2), ("Adamax", "weight_decay", float("nan"))]:
+    with np.testing.assert_raises(ValueError):
+        dense(kind, **{key: bad})
+
 # Invalid calls must leave every Python tensor usable, and no partial update.
 weight, bias = cx.Tensor.ones([2]), cx.Tensor.ones([1])
 params = {"a": weight, "z": bias}
@@ -119,3 +225,8 @@ decay.step({"weight": weight}, zeros)
 np.testing.assert_allclose(weight.to_numpy(), [0.9], atol=1e-6)
 assert device.is_active()
 print("PASS Float32 boundaries and recovery after scheduled AdamW overflow")
+
+for name in ("Adadelta", "LAMB", "Lion", "Adamax", "RAdam", "Adafactor", "Muon", "ASGD", "Rprop", "LARS"):
+    path = cx.optimize.follow("x^2 + y^2", [1.0, -2.0], name, lr=0.01, steps=2)
+    assert len(path["values"]) == 3 and path["values"][-1] < path["values"][0], name
+print("PASS optimizer paths on a two-variable formula")

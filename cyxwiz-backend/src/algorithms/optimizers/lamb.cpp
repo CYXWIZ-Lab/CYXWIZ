@@ -1,6 +1,7 @@
 #include "cyxwiz/optimizers/lamb.h"
 #include "cyxwiz/tensor.h"
 #include "../arrayfire_backend_utils.h"
+#include "../arrayfire_eval.h"
 #include "optimizer_utils.h"
 
 #include <cmath>
@@ -121,39 +122,22 @@ void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
             af::array m_gpu = m_[name].GetSemanticArray();
             af::array v_gpu = v_[name].GetSemanticArray();
 
-            // Update moments (same as Adam)
             m_gpu = b1 * m_gpu + (1.0f - b1) * grad_gpu;
-            m_gpu.eval();
             v_gpu = b2 * v_gpu + (1.0f - b2) * grad_gpu * grad_gpu;
-            v_gpu.eval();
+            EvalArrays(m_gpu, v_gpu);
+            auto update = (m_gpu / bias_correction1) / (af::sqrt(v_gpu / bias_correction2) + eps);
+            if (wd > 0) update = update + wd * param_gpu;
+            update.eval();
 
-            // Bias-corrected estimates
-            af::array m_hat = m_gpu / bias_correction1;
-            m_hat.eval();
-            af::array v_hat = v_gpu / bias_correction2;
-            v_hat.eval();
-
-            // Adam update direction: m_hat / (sqrt(v_hat) + eps)
-            af::array adam_update = m_hat / (af::sqrt(v_hat) + eps);
-            adam_update.eval();
-
-            // Add weight decay to update (LAMB uses decoupled weight decay)
-            if (wd > 0) {
-                adam_update = adam_update + wd * param_gpu;
-                adam_update.eval();
-            }
-
-            // Compute trust ratio (layer-wise scaling)
-            float weight_norm = static_cast<float>(af::norm(param_gpu));
-            float update_norm = static_cast<float>(af::norm(adam_update));
-
-            float trust_ratio = 1.0f;
-            if (weight_norm > 0 && update_norm > 0) {
-                trust_ratio = weight_norm / update_norm;
-            }
-
-            // Apply scaled update
-            param_gpu = param_gpu - lr * trust_ratio * adam_update;
+            // One norm over every axis. Scalar af::norm would synchronize
+            // twice per tensor and does not support higher-rank filters.
+            const auto norm = [](const af::array& x) {
+                return af::sqrt(af::sum(af::flat(x * x), 0));
+            };
+            const auto weight = norm(param_gpu), change = norm(update);
+            const auto safe_change = af::select(change > 0, change, 1.0);
+            const auto trust = af::select((weight > 0) && (change > 0), weight / safe_change, 1.0);
+            param_gpu = param_gpu - af::tile(lr * trust, param_gpu.dims()) * update;
             param_gpu.eval();
 
             param.SetFromSemanticArray(param_gpu, param.Shape());

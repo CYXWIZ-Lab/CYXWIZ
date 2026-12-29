@@ -5,7 +5,8 @@
 
 #include "cyxwiz/optimization.h"
 
-#include "cyxwiz/optimizers/adam.h"
+#include "cyxwiz/optimizers/optimizer_limits.h"
+#include <stdexcept>
 #include "cyxwiz/optimizers/adaptive.h"
 #include "cyxwiz/optimizers/sgd.h"
 
@@ -22,14 +23,11 @@ namespace {
 std::unique_ptr<Optimizer> Make(const OptimizerSetting& s, std::string& error) {
     switch (s.type) {
         case OptimizerType::SGD: return std::make_unique<SGDOptimizer>(s.learning_rate, s.momentum);
-        case OptimizerType::Adam: return std::make_unique<AdamOptimizer>(s.learning_rate);
-        case OptimizerType::AdamW: return std::make_unique<AdamWOptimizer>(s.learning_rate);
-        case OptimizerType::NAdam: return std::make_unique<NAdamOptimizer>(s.learning_rate);
         case OptimizerType::RMSprop: return std::make_unique<RMSpropOptimizer>(s.learning_rate, 0.99, 1e-8, s.momentum);
-        case OptimizerType::AdaGrad: return std::make_unique<AdaGradOptimizer>(s.learning_rate);
-        default: break;
+        default:
+            if (auto optimizer = CreateOptimizer(s.type, s.learning_rate)) return optimizer;
     }
-    error = "This optimizer is not offered for paths (SGD, Adam, AdamW, NAdam, RMSprop, AdaGrad are)";
+    error = "Unknown optimizer type";
     return nullptr;
 }
 
@@ -40,7 +38,11 @@ std::vector<double> ReadPoint(const Tensor& t, size_t n) {
 
 Tensor FloatTensor(const std::vector<double>& values) {
     std::vector<float> narrow(values.size());
-    std::transform(values.begin(), values.end(), narrow.begin(), [](double v) { return static_cast<float>(v); });
+    std::transform(values.begin(), values.end(), narrow.begin(), [](double v) {
+        if (!optimizer_detail::ValidNonNegative(std::abs(v)))
+            throw std::invalid_argument("Point or gradient is outside the Float32 range");
+        return static_cast<float>(v);
+    });
     return Tensor({values.size()}, narrow.data(), DataType::Float32);
 }
 

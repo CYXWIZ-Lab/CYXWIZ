@@ -379,7 +379,15 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .value("AdaGrad", cyxwiz::OptimizerType::AdaGrad)
         .value("NAdam", cyxwiz::OptimizerType::NAdam)
         .value("Adadelta", cyxwiz::OptimizerType::Adadelta)
-        .value("LAMB", cyxwiz::OptimizerType::LAMB);
+        .value("LAMB", cyxwiz::OptimizerType::LAMB)
+        .value("Lion", cyxwiz::OptimizerType::Lion)
+        .value("Adamax", cyxwiz::OptimizerType::Adamax)
+        .value("RAdam", cyxwiz::OptimizerType::RAdam)
+        .value("Adafactor", cyxwiz::OptimizerType::Adafactor)
+        .value("Muon", cyxwiz::OptimizerType::Muon)
+        .value("ASGD", cyxwiz::OptimizerType::ASGD)
+        .value("Rprop", cyxwiz::OptimizerType::Rprop)
+        .value("LARS", cyxwiz::OptimizerType::LARS);
 
     // WarmupType enum for learning rate warmup
     py::enum_<cyxwiz::WarmupType>(m, "WarmupType")
@@ -405,6 +413,11 @@ PYBIND11_MODULE(pycyxwiz, m) {
     m.def("create_optimizer", &cyxwiz::CreateOptimizer,
           py::arg("type"), py::arg("learning_rate") = 0.001,
           "Create an optimizer instance");
+
+    py::class_<cyxwiz::DenseOptimizer, cyxwiz::Optimizer>(m, "DenseOptimizer")
+        .def(py::init<cyxwiz::OptimizerType, double, const cyxwiz::DenseOptions&>(),
+             py::arg("type"), py::arg("learning_rate"), py::arg("options") = cyxwiz::DenseOptions{})
+        .def_property_readonly("options", &cyxwiz::DenseOptimizer::Options);
 
     // SGD Optimizer
     py::class_<cyxwiz::SGDOptimizer, cyxwiz::Optimizer>(m, "SGD")

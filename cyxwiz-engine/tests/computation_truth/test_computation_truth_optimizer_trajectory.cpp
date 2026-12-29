@@ -15,6 +15,7 @@
 // (reference/generate_optimizer_trajectory_fixtures.py).
 
 #include <cyxwiz/optimizers/adam.h>
+#include <cyxwiz/optimizers/dense.h>
 #include <cyxwiz/optimizers/adaptive.h>
 #include <cyxwiz/optimizers/sgd.h>
 #include <cyxwiz/tensor.h>
@@ -54,7 +55,66 @@ void Check(bool ok, const std::string& what) {
     ++failures;
 }
 
+void CheckDenseOptimizers() {
+    using Type = cyxwiz::OptimizerType;
+    const std::vector<Type> kinds = {Type::Lion, Type::Adamax, Type::RAdam, Type::Adafactor,
+                                     Type::Muon, Type::ASGD, Type::Rprop, Type::LARS};
+    const float data[] = {0, 1, -0.25f, 0.5f, 2, -3};
+    for (const auto type : kinds) {
+        const std::string name = cyxwiz::GetDenseOptimizerSpec(type).name;
+        auto optimizer = cyxwiz::CreateOptimizer(type, 0.02);
+        Params params{{"w", Tensor({2, 3}, data)}, {"bias", Tensor::Ones({3})}};
+        Params grads{{"w", Tensor::Ones({2, 3})}};
+        optimizer->Step(params, grads);
+        const float first = params.at("w").ReadData<float>()[0];
+        if (type == Type::Lion || type == Type::Rprop || type == Type::RAdam)
+            Check(std::abs(first + 0.02f) < 1e-6f, name + " first update");
+        cyxwiz::OptimizerState state;
+        std::string error;
+        Check(optimizer->ExportState(state, error), name + " exports state");
+        Check(state.optimizer_type == name && state.step_count == 1 && !state.tensors.count("updates/bias"),
+              name + " skips absent gradients");
+        if (type == Type::Adafactor) {
+            Check(state.tensors.at("first_moment/w").Shape() == std::vector<size_t>{2, 1} &&
+                  state.tensors.at("second_moment/w").Shape() == std::vector<size_t>{1, 3},
+                  "Adafactor saves only row and column statistics");
+        }
+        if (type == Type::ASGD)
+            Check(state.tensors.at("first_moment/w").ReadData<float>()[0] == first, "ASGD initializes the average");
+        auto resumed = cyxwiz::CreateOptimizer(type, 0.02);
+        Check(resumed->ImportState(state, error), name + " imports state");
+        Params copy = params;
+        auto invalid = state;
+        invalid.tensors.erase("first_moment/w");
+        Check(!resumed->ImportState(invalid, error), name + " refuses incomplete state");
+        invalid = state;
+        const int steps = 2;
+        invalid.tensors.at("updates/w") = Tensor({1}, &steps, cyxwiz::DataType::Int32);
+        Check(!resumed->ImportState(invalid, error), name + " refuses a parameter count past the global step");
+        grads["w"] = Tensor({2, 3}, data);
+        grads["bias"] = Tensor::Ones({3});
+        optimizer->Step(params, grads);
+        resumed->Step(copy, grads);
+        for (const auto& [key, value] : params) {
+            const auto* actual = copy.at(key).ReadData<float>();
+            const auto* expected = value.ReadData<float>();
+            for (size_t i = 0; i < value.NumElements(); ++i)
+                Check(std::isfinite(actual[i]) && std::abs(actual[i] - expected[i]) < 1e-6f,
+                      name + " failed import is transactional, resumed " + key);
+        }
+        grads["w"] = Tensor::Ones({3, 2});
+        bool refused = false;
+        try {
+            resumed->Step(copy, grads);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        Check(refused && resumed->GetStepCount() == 2, name + " rejects mismatched shapes before updates");
+    }
+}
+
 void CheckBoundaries() {
+    CheckDenseOptimizers();
     using namespace cyxwiz;
     constexpr int last = (std::numeric_limits<int>::max)();
     const float one = 1, quarter = 0.25f;

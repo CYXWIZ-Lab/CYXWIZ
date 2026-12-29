@@ -143,10 +143,12 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/losses/regression.h` |  | `RegressionLoss`, `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss` |
 | `cyxwiz/optimizers/adam.h` |  | `AdamOptimizer`, `Group`, `AdamWOptimizer`, `NAdamOptimizer` |
 | `cyxwiz/optimizers/adaptive.h` |  | `RMSpropOptimizer`, `AdaGradOptimizer`, `AdadeltaOptimizer` |
+| `cyxwiz/optimizers/dense.h` |  | `DenseOptimizerField`, `DenseOptimizerSpec`, `DenseOptimizer`, `History` |
 | `cyxwiz/optimizers/gradient_clipping.h` |  |  |
 | `cyxwiz/optimizers/lamb.h` |  | `LAMBOptimizer` |
 | `cyxwiz/optimizers/lr_warmup.h` |  | `LRWarmupState`, `LRWarmup`, `WarmupType` |
 | `cyxwiz/optimizers/optimizer_base.h` |  | `OptimizerState`, `Optimizer`, `OptimizerType` |
+| `cyxwiz/optimizers/optimizer_limits.h` |  |  |
 | `cyxwiz/optimizers/sgd.h` |  | `SGDOptimizer` |
 | `cyxwiz/rl/dqn.h` | Deep Q-Network on the device, with hand-written gradients like every CyxWiz loss: the pieces of Stable-Baselines3 2.7's DQN.train between the networks. A trainer runs the Q network and its target and, for each gradient step, in SB3's order: y = DqnTarget(q_target(next_obs), r,... | `DqnLoss` |
 | `cyxwiz/rl/ppo.h` | Proximal Policy Optimization on the device, with hand-written gradients like every CyxWiz loss. The policy network outputs the mean of a Gaussian (continuous actions, with a learned state-independent log standard deviation) or the logits of a categorical (discrete actions); the value network... | `PpoLossSettings`, `PpoLossStatistics`, `PpoLossResult`, `PpoBatch`, `ScopedPpoProviderRun`, `PpoProviderCounts` |
