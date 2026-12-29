@@ -1,6 +1,6 @@
 #include "cyxwiz/optimizers/adaptive.h"
 #include "cyxwiz/tensor.h"
-#include "../arrayfire_backend_utils.h"
+#include "../arrayfire_eval.h"
 #include "optimizer_utils.h"
 
 #include <cmath>
@@ -13,22 +13,12 @@ namespace cyxwiz {
 
 namespace {
 
-void ValidateNonNegativeFinite(
-    double value,
-    const char* optimizer_name,
-    const char* field_name) {
-    if (!std::isfinite(value) || value < 0.0) {
-        throw std::invalid_argument(
-            std::string(optimizer_name) + " requires finite non-negative " +
-            field_name);
-    }
-}
-
 void ValidateUnitInterval(
     double value,
     const char* optimizer_name,
     const char* field_name) {
-    if (!std::isfinite(value) || value < 0.0 || value > 1.0) {
+    if (!optimizer_detail::ValidNonNegative(value) || value > 1.0 ||
+        (value < 1.0 && static_cast<float>(value) == 1.0f)) {
         throw std::invalid_argument(
             std::string(optimizer_name) + " requires " + field_name +
             " in [0, 1]");
@@ -50,11 +40,7 @@ bool ValidateAdaptiveStateHeader(
                 "' is incompatible with " + optimizer_type + ".";
         return false;
     }
-    if (!std::isfinite(state.learning_rate) || state.learning_rate < 0.0) {
-        error = std::string(optimizer_type) +
-                " optimizer state has an invalid learning rate.";
-        return false;
-    }
+    if (!optimizer_detail::ValidateStateRate(state.learning_rate, optimizer_type, error)) return false;
     if (state.step_count < 0) {
         error = std::string(optimizer_type) +
                 " optimizer state has a negative step count.";
@@ -145,10 +131,10 @@ void ValidateAdaptiveRuntimeStateTensor(
 
 RMSpropOptimizer::RMSpropOptimizer(double learning_rate, double alpha, double epsilon, double momentum)
     : alpha_(alpha), epsilon_(epsilon), momentum_(momentum) {
-    ValidateNonNegativeFinite(learning_rate, "RMSprop", "learning rate");
+    optimizer_detail::ValidateNonNegative(learning_rate, "RMSprop", "learning rate");
     ValidateUnitInterval(alpha_, "RMSprop", "alpha");
-    ValidateNonNegativeFinite(epsilon_, "RMSprop", "epsilon");
-    ValidateNonNegativeFinite(momentum_, "RMSprop", "momentum");
+    optimizer_detail::ValidateNonNegative(epsilon_, "RMSprop", "epsilon");
+    optimizer_detail::ValidateNonNegative(momentum_, "RMSprop", "momentum");
     learning_rate_ = learning_rate;
     step_count_ = 0;
 }
@@ -156,6 +142,7 @@ RMSpropOptimizer::RMSpropOptimizer(double learning_rate, double alpha, double ep
 void RMSpropOptimizer::Step(std::map<std::string, Tensor>& parameters,
                             const std::map<std::string, Tensor>& gradients) {
     constexpr const char* kOperation = "RMSpropOptimizer::Step";
+    optimizer_detail::ValidateStep(step_count_, learning_rate_, kOperation);
     for (const auto& [name, param] : parameters) {
         const auto grad_it = gradients.find(name);
         if (grad_it == gradients.end()) {
@@ -200,7 +187,6 @@ void RMSpropOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
         const Tensor& grad = grad_it->second;
 
-
         // Initialize running average only after fallback policy authorizes work.
         if (v_.find(name) == v_.end()) {
             v_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
@@ -216,19 +202,17 @@ void RMSpropOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
             // v = alpha * v + (1 - alpha) * grad^2
             v_gpu = alpha * v_gpu + (1.0f - alpha) * grad_gpu * grad_gpu;
-            v_gpu.eval();
 
             if (momentum_ > 0) {
                 af::array buf_gpu = buffer_[name].GetSemanticArray();
-                // buf = mom * buf + grad / sqrt(v + eps)
+                // buf = mom * buf + grad / (sqrt(v) + eps)
                 buf_gpu = mom * buf_gpu + grad_gpu / (af::sqrt(v_gpu) + eps);
-                buf_gpu.eval();
                 param_gpu = param_gpu - lr * buf_gpu;
-                param_gpu.eval();
+                EvalArrays(v_gpu, buf_gpu, param_gpu);
                 buffer_[name].SetFromSemanticArray(buf_gpu, buffer_[name].Shape());
             } else {
                 param_gpu = param_gpu - lr * grad_gpu / (af::sqrt(v_gpu) + eps);
-                param_gpu.eval();
+                EvalArrays(v_gpu, param_gpu);
             }
 
             param.SetFromSemanticArray(param_gpu, param.Shape());
@@ -249,6 +233,7 @@ void RMSpropOptimizer::ZeroGrad() {
 bool RMSpropOptimizer::ExportState(
     OptimizerState& state,
     std::string& error) const {
+    if (!optimizer_detail::ValidateStateRate(learning_rate_, "RMSprop", error)) return false;
     OptimizerState exported;
     exported.optimizer_type = "RMSprop";
     exported.learning_rate = learning_rate_;
@@ -307,8 +292,8 @@ bool RMSpropOptimizer::ImportState(
 
 AdaGradOptimizer::AdaGradOptimizer(double learning_rate, double epsilon)
     : epsilon_(epsilon) {
-    ValidateNonNegativeFinite(learning_rate, "AdaGrad", "learning rate");
-    ValidateNonNegativeFinite(epsilon_, "AdaGrad", "epsilon");
+    optimizer_detail::ValidateNonNegative(learning_rate, "AdaGrad", "learning rate");
+    optimizer_detail::ValidateNonNegative(epsilon_, "AdaGrad", "epsilon");
     learning_rate_ = learning_rate;
     step_count_ = 0;
 }
@@ -316,6 +301,7 @@ AdaGradOptimizer::AdaGradOptimizer(double learning_rate, double epsilon)
 void AdaGradOptimizer::Step(std::map<std::string, Tensor>& parameters,
                             const std::map<std::string, Tensor>& gradients) {
     constexpr const char* kOperation = "AdaGradOptimizer::Step";
+    optimizer_detail::ValidateStep(step_count_, learning_rate_, kOperation);
     for (const auto& [name, param] : parameters) {
         const auto grad_it = gradients.find(name);
         if (grad_it == gradients.end()) {
@@ -342,7 +328,6 @@ void AdaGradOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
         const Tensor& grad = grad_it->second;
 
-
         // Initialize cache only after fallback policy authorizes work.
         if (cache_.find(name) == cache_.end()) {
             cache_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
@@ -355,10 +340,9 @@ void AdaGradOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
             // cache += grad^2
             cache_gpu = cache_gpu + grad_gpu * grad_gpu;
-            cache_gpu.eval();
-            // param -= lr * grad / sqrt(cache + eps)
+            // param -= lr * grad / (sqrt(cache) + eps)
             param_gpu = param_gpu - lr * grad_gpu / (af::sqrt(cache_gpu) + eps);
-            param_gpu.eval();
+            EvalArrays(cache_gpu, param_gpu);
 
             param.SetFromSemanticArray(param_gpu, param.Shape());
             cache_[name].SetFromSemanticArray(cache_gpu, cache_[name].Shape());
@@ -377,6 +361,7 @@ void AdaGradOptimizer::ZeroGrad() {
 bool AdaGradOptimizer::ExportState(
     OptimizerState& state,
     std::string& error) const {
+    if (!optimizer_detail::ValidateStateRate(learning_rate_, "AdaGrad", error)) return false;
     OptimizerState exported;
     exported.optimizer_type = "AdaGrad";
     exported.learning_rate = learning_rate_;
@@ -428,7 +413,7 @@ bool AdaGradOptimizer::ImportState(
 AdadeltaOptimizer::AdadeltaOptimizer(double rho, double epsilon)
     : rho_(rho), epsilon_(epsilon) {
     ValidateUnitInterval(rho_, "Adadelta", "rho");
-    ValidateNonNegativeFinite(epsilon_, "Adadelta", "epsilon");
+    optimizer_detail::ValidateNonNegative(epsilon_, "Adadelta", "epsilon");
     // Preserve the public constructor's historical default while honoring the
     // inherited learning-rate contract during updates and checkpoint resume.
     learning_rate_ = 1.0;
@@ -438,6 +423,7 @@ AdadeltaOptimizer::AdadeltaOptimizer(double rho, double epsilon)
 void AdadeltaOptimizer::Step(std::map<std::string, Tensor>& parameters,
                               const std::map<std::string, Tensor>& gradients) {
     constexpr const char* kOperation = "AdadeltaOptimizer::Step";
+    optimizer_detail::ValidateStep(step_count_, learning_rate_, kOperation);
     for (const auto& [name, param] : parameters) {
         const auto grad_it = gradients.find(name);
         if (grad_it == gradients.end()) {
@@ -472,7 +458,6 @@ void AdadeltaOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
         const Tensor& grad = grad_it->second;
 
-
         // Initialize accumulators only after fallback policy authorizes work.
         if (acc_grad_.find(name) == acc_grad_.end()) {
             acc_grad_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
@@ -487,19 +472,16 @@ void AdadeltaOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
             // Accumulate squared gradient.
             acc_grad_gpu = rho * acc_grad_gpu + (1.0f - rho) * grad_gpu * grad_gpu;
-            acc_grad_gpu.eval();
 
             // Compute update.
             af::array delta = -af::sqrt(acc_delta_gpu + eps) / af::sqrt(acc_grad_gpu + eps) * grad_gpu;
-            delta.eval();
 
             // Accumulate squared update.
             acc_delta_gpu = rho * acc_delta_gpu + (1.0f - rho) * delta * delta;
-            acc_delta_gpu.eval();
 
             // Apply update.
             param_gpu = param_gpu + lr * delta;
-            param_gpu.eval();
+            EvalArrays(acc_grad_gpu, acc_delta_gpu, param_gpu);
 
             param.SetFromSemanticArray(param_gpu, param.Shape());
             acc_grad_[name].SetFromSemanticArray(acc_grad_gpu, acc_grad_[name].Shape());
@@ -519,6 +501,7 @@ void AdadeltaOptimizer::ZeroGrad() {
 bool AdadeltaOptimizer::ExportState(
     OptimizerState& state,
     std::string& error) const {
+    if (!optimizer_detail::ValidateStateRate(learning_rate_, "Adadelta", error)) return false;
     OptimizerState exported;
     exported.optimizer_type = "Adadelta";
     exported.learning_rate = learning_rate_;

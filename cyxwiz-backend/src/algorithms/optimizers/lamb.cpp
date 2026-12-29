@@ -14,22 +14,6 @@ namespace cyxwiz {
 
 namespace {
 
-void ValidateNonNegativeFinite(
-    double value,
-    const char* field_name) {
-    if (!std::isfinite(value) || value < 0.0) {
-        throw std::invalid_argument(
-            std::string("LAMB requires finite non-negative ") + field_name);
-    }
-}
-
-void ValidateBeta(double value, const char* field_name) {
-    if (!std::isfinite(value) || value < 0.0 || value >= 1.0) {
-        throw std::invalid_argument(
-            std::string("LAMB requires ") + field_name + " in [0, 1)");
-    }
-}
-
 void ValidateRuntimeStateTensor(
     const Tensor& state,
     const Tensor& parameter,
@@ -51,10 +35,7 @@ bool ValidateStateHeader(const OptimizerState& state, std::string& error) {
                 "' is incompatible with LAMB.";
         return false;
     }
-    if (!std::isfinite(state.learning_rate) || state.learning_rate < 0.0) {
-        error = "LAMB optimizer state has an invalid learning rate.";
-        return false;
-    }
+    if (!optimizer_detail::ValidateStateRate(state.learning_rate, "LAMB", error)) return false;
     if (state.step_count < 0) {
         error = "LAMB optimizer state has a negative step count.";
         return false;
@@ -71,13 +52,13 @@ bool ValidateStateHeader(const OptimizerState& state, std::string& error) {
 LAMBOptimizer::LAMBOptimizer(double learning_rate, double beta1, double beta2,
                              double epsilon, double weight_decay)
     : beta1_(beta1), beta2_(beta2), epsilon_(epsilon), weight_decay_(weight_decay) {
-    ValidateNonNegativeFinite(learning_rate, "learning rate");
-    ValidateBeta(beta1_, "beta1");
-    ValidateBeta(beta2_, "beta2");
-    if (!std::isfinite(epsilon_) || epsilon_ <= 0.0) {
+    optimizer_detail::ValidateNonNegative(learning_rate, "LAMB", "learning rate");
+    optimizer_detail::ValidateBeta(beta1_, "LAMB", "beta1");
+    optimizer_detail::ValidateBeta(beta2_, "LAMB", "beta2");
+    if (!optimizer_detail::ValidNonNegative(epsilon_) || epsilon_ == 0.0) {
         throw std::invalid_argument("LAMB requires finite positive epsilon");
     }
-    ValidateNonNegativeFinite(weight_decay_, "weight decay");
+    optimizer_detail::ValidateNonNegative(weight_decay_, "LAMB", "weight decay");
     learning_rate_ = learning_rate;
     step_count_ = 0;
 }
@@ -85,6 +66,7 @@ LAMBOptimizer::LAMBOptimizer(double learning_rate, double beta1, double beta2,
 void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
                          const std::map<std::string, Tensor>& gradients) {
     constexpr const char* kOperation = "LAMBOptimizer::Step";
+    optimizer_detail::ValidateStep(step_count_, learning_rate_, kOperation);
     for (const auto& [name, parameter] : parameters) {
         const auto gradient = gradients.find(name);
         if (gradient == gradients.end()) {
@@ -126,7 +108,6 @@ void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
         if (grad_it == gradients.end()) continue;
 
         const Tensor& grad = grad_it->second;
-
 
         // Initialize moments only after fallback policy authorizes work.
         if (m_.find(name) == m_.end()) {
@@ -193,6 +174,7 @@ void LAMBOptimizer::ZeroGrad() {
 bool LAMBOptimizer::ExportState(
     OptimizerState& state,
     std::string& error) const {
+    if (!optimizer_detail::ValidateStateRate(learning_rate_, "LAMB", error)) return false;
     OptimizerState exported;
     exported.optimizer_type = "LAMB";
     exported.learning_rate = learning_rate_;

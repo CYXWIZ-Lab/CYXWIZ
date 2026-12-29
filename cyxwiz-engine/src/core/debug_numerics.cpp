@@ -1,6 +1,7 @@
 #include "debug_numerics.h"
 #include "loss_node_types.h"
 
+#include "algorithms/arrayfire_eval.h"
 #include "algorithms/arrayfire_host_values.h"  // DeviceHasDouble, MaterializeArrayFireToHost
 
 #include <arrayfire.h>
@@ -90,7 +91,7 @@ DebugTensorNumericSummary ScanDebugTensorNumerics(
         values == 0.0f,
         finite && af::abs(values) >= static_cast<float>(kDebugExplodingAbsoluteThreshold),
     };
-    if (summary.element_count <= 1024 * 1024) af::eval(masks[0], masks[1], masks[2], masks[3]);
+    if (summary.element_count <= 1024 * 1024) EvalArrays(masks[0], masks[1], masks[2], masks[3]);
     // Release each full mask as soon as its scalar count is available.
     for (auto& mask : masks) mask = af::count(mask);
     af::array joined_counts = af::join(0, masks[0], masks[1], masks[2], masks[3]);

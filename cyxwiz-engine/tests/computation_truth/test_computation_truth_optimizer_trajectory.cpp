@@ -24,6 +24,12 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <cyxwiz/optimizers/lr_warmup.h>
+#include <limits>
+#include <stdexcept>
+#include <cyxwiz/optimizers/lamb.h>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +52,159 @@ void Check(bool ok, const std::string& what) {
     if (ok) return;
     std::printf("FAIL: %s\n", what.c_str());
     ++failures;
+}
+
+void CheckBoundaries() {
+    using namespace cyxwiz;
+    constexpr int last = (std::numeric_limits<int>::max)();
+    const float one = 1, quarter = 0.25f;
+    const Params gradients{{"weight", Tensor({1}, &quarter, DataType::Float32)}};
+    for (auto type : {OptimizerType::SGD, OptimizerType::Adam, OptimizerType::AdamW, OptimizerType::NAdam,
+                      OptimizerType::RMSprop, OptimizerType::AdaGrad, OptimizerType::Adadelta, OptimizerType::LAMB}) {
+        auto opt = CreateOptimizer(type, 0.1);
+        Params params{{"weight", Tensor({1}, &one, DataType::Float32)}};
+        opt->Step(params, gradients);
+        OptimizerState state;
+        std::string error;
+        Check(opt->ExportState(state, error), "export before overflow test");
+        const auto label = state.optimizer_type;
+        auto invalid = state;
+        invalid.learning_rate = 1e100;
+        Check(!opt->ImportState(invalid, error) && opt->GetLearningRate() == state.learning_rate,
+              label + " refused an unrepresentable checkpoint rate transactionally");
+        if (type == OptimizerType::NAdam) {
+            // Computing the following Mu at INT_MAX must not overflow step + 1.
+            const int penultimate = last - 1;
+            state.step_count = penultimate;
+            state.tensors.at("parameter_step/weight") = Tensor({1}, &penultimate, DataType::Int32);
+            Check(opt->ImportState(state, error), "NAdam restored penultimate step");
+            opt->Step(params, gradients);
+            Check(opt->GetStepCount() == last && std::isfinite(params.at("weight").ReadData<float>()[0]),
+                  "NAdam last representable update is finite");
+            Check(opt->ExportState(state, error), "NAdam exported final state");
+        }
+        state.step_count = last;
+        Check(opt->ImportState(state, error), label + " restored last step");
+        const float before = params.at("weight").ReadData<float>()[0];
+        bool called = false, rejected = false;
+        try {
+            opt->StepEach(params, gradients, [&](const std::string&, Tensor&) { called = true; });
+        } catch (const std::overflow_error&) {
+            rejected = true;
+        }
+        Check(rejected && !called && opt->GetStepCount() == last && params.at("weight").ReadData<float>()[0] == before,
+              label + " refused count overflow before modifying weights");
+        OptimizerState after;
+        Check(opt->ExportState(after, error) && state.tensors.size() == after.tensors.size(),
+              label + " exported unchanged state");
+        for (const auto& [key, tensor] : state.tensors) {
+            const auto& saved = after.tensors.at(key);
+            Check(tensor.NumBytes() == saved.NumBytes() &&
+                      std::memcmp(tensor.ReadData(), saved.ReadData(), tensor.NumBytes()) == 0,
+                  label + " preserved state " + key);
+        }
+    }
+    auto invalid = [](auto construct, const char* label) {
+        try {
+            construct();
+            Check(false, label);
+        } catch (const std::invalid_argument&) {}
+    };
+    invalid([] { AdamOptimizer opt(0.01, 0.9, 1.0 - 1e-10); }, "Adam beta2 rounded to 1");
+    invalid([] { AdamWOptimizer opt(0.01, 0.9, 0.99, 1e-100); }, "AdamW epsilon rounded to zero");
+    invalid([] { NAdamOptimizer opt(0.01, 1.0 - 1e-10); }, "NAdam beta1 rounded to 1");
+    invalid([] { SGDOptimizer opt(1e100); }, "SGD learning rate overflow");
+    invalid([] { SGDOptimizer opt(0.1, 1e-100); }, "SGD momentum rounded to zero");
+    invalid([] { AdaGradOptimizer opt(0.01, 1e-100); }, "Adagrad epsilon rounded to zero");
+    invalid([] { RMSpropOptimizer opt(0.01, 0.9, 1e100); }, "RMSprop epsilon overflow");
+    invalid([] { SGDOptimizer opt(1e-100); }, "SGD learning rate rounded to zero");
+    invalid([] { AdamOptimizer opt(std::numeric_limits<double>::quiet_NaN()); }, "NaN learning rate");
+    invalid([] { RMSpropOptimizer opt(0.1, 1.0 - 1e-10); }, "RMSprop alpha rounded to one");
+    SGDOptimizer gd(0.1, 0.0);
+    Params params{{"weight", Tensor({1}, &one, DataType::Float32)}};
+    gd.Step(params, gradients);
+    Check(std::abs(params.at("weight").ReadData<float>()[0] - 0.975f) < 1e-6f, "plain gradient descent");
+    gd.SetLearningRate(0.0);
+    gd.Step(params, gradients);
+    Check(std::abs(params.at("weight").ReadData<float>()[0] - 0.975f) < 1e-6f, "zero scheduled rate");
+    invalid([&] { gd.SetLearningRate(-0.1); gd.Step(params, gradients); }, "negative scheduled learning rate");
+    Check(gd.GetStepCount() == 2, "invalid scheduled rate did not advance the step");
+    // Two individually valid Float32 settings can still overflow together.
+    invalid([] { AdamWOptimizer opt(1e20, 0.9, 0.999, 1e-8, 1e20); }, "AdamW decay product overflow");
+    AdamWOptimizer decay(0.01, 0.9, 0.999, 1e-8, 1e20);
+    Params weights{{"weight", Tensor({1}, &one, DataType::Float32)}};
+    const Params zeros{{"weight", Tensor::Zeros({1}, DataType::Float32)}};
+    OptimizerState saved;
+    std::string decay_error;
+    Check(decay.ExportState(saved, decay_error), "valid AdamW state");
+    saved.learning_rate = 1e20;
+    Check(!decay.ImportState(saved, decay_error) && decay.GetLearningRate() == 0.01,
+          "AdamW refused imported decay overflow");
+    decay.SetLearningRate(1e20);
+    invalid([&] { decay.Step(weights, zeros); }, "AdamW scheduled decay product overflow");
+    Check(decay.GetStepCount() == 0 && weights.at("weight").ReadData<float>()[0] == one &&
+              !decay.ExportState(saved, decay_error), "AdamW refused overflow before mutation and export");
+    decay.SetLearningRate(1e-21);
+    decay.Step(weights, zeros);
+    Check(std::abs(weights.at("weight").ReadData<float>()[0] - 0.9f) < 1e-6f, "AdamW recovery");
+
+    LRWarmup warmup(std::make_unique<SGDOptimizer>(0.1), 2);
+    LRWarmupState snapshot;
+    std::string error;
+    Check(warmup.ExportState(snapshot, error), "warmup initial state");
+    snapshot.current_step = last;
+    snapshot.optimizer_state.learning_rate = snapshot.base_learning_rate;
+    Check(warmup.ImportState(snapshot, error), "warmup restored last counter");
+    try {
+        warmup.Step(params, gradients);
+        Check(false, "warmup counter overflow was accepted");
+    } catch (const std::overflow_error&) {
+        Check(warmup.GetOptimizer()->GetStepCount() == 0, "warmup refused before wrapped step");
+    }
+}
+
+// Optional timing mode. No graph setup, random generation, transfers or
+// correctness assertions inside the timed region. Synchronize each sample.
+void Benchmark(const char* name, cyxwiz::Optimizer& opt) {
+    Params params, gradients;
+    for (int i = 0; i < 8; ++i) {
+        const auto key = "layer" + std::to_string(i) + ".weight";
+        params.emplace(key, Tensor::Ones({128, 128}, cyxwiz::DataType::Float32));
+        gradients.emplace(key, Tensor::Ones({128, 128}, cyxwiz::DataType::Float32));
+    }
+    for (int i = 0; i < 5; ++i) opt.Step(params, gradients);
+    af::sync();
+    std::vector<double> samples;
+    for (int rep = 0; rep < 7; ++rep) {
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 20; ++i) opt.Step(params, gradients);
+        af::sync();
+        const auto us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start);
+        samples.push_back(us.count() / 20);
+    }
+    std::sort(samples.begin(), samples.end());
+    const float value = params.begin()->second.ReadData<float>()[0];
+    Check(std::isfinite(value) && value < 1 && opt.GetStepCount() == 145, name);
+    std::printf("bench %s median_us %.3f min %.3f max %.3f value %.9g\n", name, samples[3],
+                samples.front(), samples.back(), value);
+    std::fflush(stdout);
+}
+
+void BenchmarkSteps() {
+    cyxwiz::SGDOptimizer gd(0.001, 0), sgd(0.001, 0.9), nesterov(0.001, 0.9, 0.01, true);
+    cyxwiz::AdamOptimizer adam(0.001);
+    cyxwiz::AdamWOptimizer adamw(0.001);
+    cyxwiz::NAdamOptimizer nadam(0.001);
+    cyxwiz::RMSpropOptimizer rms(0.001, 0.99, 1e-8, 0.9);
+    cyxwiz::AdaGradOptimizer adagrad(0.001);
+    Benchmark("GD", gd);
+    Benchmark("SGD", sgd);
+    Benchmark("Nesterov", nesterov);
+    Benchmark("Adam", adam);
+    Benchmark("AdamW", adamw);
+    Benchmark("NAdam", nadam);
+    Benchmark("RMSprop", rms);
+    Benchmark("Adagrad", adagrad);
 }
 
 std::filesystem::path FixturePath(const char* argv0) {
@@ -174,6 +333,11 @@ Trajectory Run(const json& c, const json& stream, double epsilon_scale, int resu
 
 int RunAll(int argc, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_computation_truth_optimizer_trajectory")) return EXIT_FAILURE;
+    if (argc > 1 && std::string(argv[1]) == "--benchmark") {
+        BenchmarkSteps();
+        return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc == 1) CheckBoundaries();
     std::ifstream in(FixturePath(argv[0]));
     if (!in) {
         std::printf("FAIL: no fixture at %s\n", FixturePath(argv[0]).string().c_str());
