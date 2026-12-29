@@ -10,19 +10,26 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
+#include <charconv>
+#include <limits>
 
 namespace cyxwiz {
 namespace {
 
 constexpr const char* kDot = " \xC2\xB7 ";
 
-int IntParameter(const gui::MLNode& node, const char* key, int fallback) {
+int IntParameter(const gui::MLNode& node, const char* key, int fallback, std::string& error) {
     const auto it = node.parameters.find(key);
     if (it == node.parameters.end() || it->second.empty()) return fallback;
-    char* end = nullptr;
-    const long value = std::strtol(it->second.c_str(), &end, 10);
-    return end == it->second.c_str() ? fallback : static_cast<int>(value);
+    const auto& text = it->second;
+    const char* end = text.data() + text.size();
+    int value = 0;
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || value < 1) {
+        if (error.empty()) error = std::string("Data Loader ") + key + " must be a positive integer";
+        return fallback;
+    }
+    return value;
 }
 
 std::string ContinuesAt(int completed_epoch, int next_batch) {
@@ -55,10 +62,11 @@ ResumeRunRequest ResumeRequestFromGraph(const std::vector<gui::MLNode>& nodes, c
     request.grad_accum_steps = defaults.grad_accum_steps;
     for (const auto& node : nodes) {
         if (node.type != gui::NodeType::DataLoader) continue;
-        request.epochs = std::max(1, IntParameter(node, "epochs", defaults.epochs));
-        request.batch_size = std::max(1, IntParameter(node, "batch_size", defaults.batch_size));
+        request.epochs = IntParameter(node, "epochs", defaults.epochs, request.invalid_setting);
+        request.batch_size = IntParameter(node, "batch_size", defaults.batch_size, request.invalid_setting);
         request.grad_accum_steps = training_contract::ClampGradientAccumulationSteps(
-            IntParameter(node, training_contract::kGradientAccumulationStepsKey, defaults.grad_accum_steps));
+            IntParameter(node, training_contract::kGradientAccumulationStepsKey, defaults.grad_accum_steps,
+                         request.invalid_setting));
         break;
     }
     for (const auto& node : nodes)
@@ -83,10 +91,16 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
         row.path = found.folder;
         row.completed_epoch = summary.completed_epoch;
         row.next_batch = summary.next_batch;
-        row.continues_at = ContinuesAt(row.completed_epoch, row.next_batch);
+        const bool position_ok = row.completed_epoch >= 0 && row.completed_epoch < std::numeric_limits<int>::max() &&
+                                 row.next_batch >= 0;
+        row.continues_at = position_ok ? ContinuesAt(row.completed_epoch, row.next_batch) : "Invalid position";
         row.saved = found.saved;
 
-        if (!summary.can_resume) {
+        if (!position_ok) {
+            row.refusal = "the checkpoint has an invalid epoch or batch position";
+        } else if (!now.invalid_setting.empty()) {
+            row.refusal = now.invalid_setting;
+        } else if (!summary.can_resume) {
             row.refusal = summary.resume_refusal.empty() ? std::string("the checkpoint cannot continue a run")
                                                          : summary.resume_refusal;
         } else {
@@ -203,11 +217,11 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         if (i < first || !std::isfinite(values[i - first])) return std::nullopt;
         return static_cast<double>(values[i - first]);
     };
-    for (int epoch = 1; epoch <= completed; ++epoch) {
-        const size_t i = static_cast<size_t>(epoch - 1);
-        if (i >= restored.loss_history.size()) break;
+    const auto count = std::min(static_cast<size_t>(completed), restored.loss_history.size());
+    out.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
         ResumedEpoch e;
-        e.epoch = epoch;
+        e.epoch = static_cast<int>(i + 1);
         e.train_loss = at(restored.loss_history, i);
         e.train_accuracy = at(restored.accuracy_history, i);
         e.train_mae = at(restored.mae_history, i);
@@ -218,7 +232,7 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         e.has_margin = preference_at(i, restored.loss_history.size(), restored.margin_history,
                                      restored.reward_accuracy_history, e.train_margin, e.train_reward_accuracy);
         e.train_measure = measure_at(i, restored.loss_history.size(), restored.measure_history);
-        out.push_back(e);
+        out.push_back(std::move(e));
     }
     // The validation series: one entry for each epoch that validated. A run
     // whose Validation classes are not in Train has its measure and no loss.

@@ -44,7 +44,7 @@ private:
     std::function<void(const std::filesystem::path&)> on_open_graph_;
     std::function<std::string()> busy_reason_;
     ResumeRunList list_;
-    std::string selected_;  // the selected row's checkpoint folder
+    size_t selected_ = 0;  // list_ stays in order until the next Open
     bool open_request_ = false;
     bool details_open_ = false;
 };

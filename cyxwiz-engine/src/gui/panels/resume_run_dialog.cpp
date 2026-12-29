@@ -39,14 +39,13 @@ void ResumeRunDialog::Open(const std::filesystem::path& folder, const ResumeRunR
 
 void ResumeRunDialog::Open(ResumeRunList list) {
     list_ = std::move(list);
-    selected_.clear();
-    for (const auto& row : list_.rows) {
-        if (row.can_resume) {
-            selected_ = PathText(row.path);
+    selected_ = 0;
+    for (size_t i = 0; i < list_.rows.size(); ++i) {
+        if (list_.rows[i].can_resume) {
+            selected_ = i;
             break;
         }
     }
-    if (selected_.empty() && !list_.rows.empty()) selected_ = PathText(list_.rows.front().path);
     open_request_ = true;
     spdlog::info("Resume a run: {} listed in {}", list_.rows.size(), PathText(list_.folder));
 }
@@ -69,7 +68,7 @@ void ResumeRunDialog::Render() {
     // Why nothing may start now (a training or a PPO run), the same for the
     // button and a double-click.
     const std::string busy = busy_reason_ ? busy_reason_() : std::string();
-    const ResumeRunRow* chosen = nullptr;
+    bool resume_requested = false;
     const float footer = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() * 3.0f +
                          (details_open_ ? ImGui::GetTextLineHeightWithSpacing() * 6.0f : 0.0f);
     if (list_.rows.empty()) {
@@ -86,19 +85,20 @@ void ResumeRunDialog::Render() {
         ImGui::TableSetupColumn("Saved (UTC)", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("Exact", ImGuiTableColumnFlags_WidthStretch, 0.9f);
         ImGui::TableHeadersRow();
-        for (const auto& row : list_.rows) {
-            const std::string key = PathText(row.path);
-            ImGui::PushID(key.c_str());
+        for (size_t i = 0; i < list_.rows.size(); ++i) {
+            const auto& row = list_.rows[i];
+            ImGui::PushID(&row);
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            const bool selected = selected_ == key;
+            const bool selected = selected_ == i;
             const ImVec4 text = row.can_resume ? t.text : t.text_dim;
             ImGui::PushStyleColor(ImGuiCol_Text, text);
-            if (ImGui::Selectable(row.run.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns)) selected_ = key;
+            if (ImGui::Selectable(row.run.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns)) selected_ = i;
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
                 ResumeRunBlockedReason(list_, &row, busy).empty() && on_resume_) {
-                on_resume_(row.path);
+                selected_ = i;
+                resume_requested = true;
                 ImGui::CloseCurrentPopup();
             }
             ImGui::TableNextColumn();
@@ -112,12 +112,13 @@ void ResumeRunDialog::Render() {
             ImGui::SameLine(0.0f, 0.0f);
             ImGui::TextColored(text, "%s", row.status.c_str());
             ui::Tooltip(row.status_tooltip.c_str());
-            if (selected) chosen = &row;
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
 
+    // Resolve after the click. The old row may already have been drawn.
+    const ResumeRunRow* chosen = selected_ < list_.rows.size() ? &list_.rows[selected_] : nullptr;
     std::filesystem::path open_graph;  // the run's graph, asked for: opened once this window has closed
     if (chosen) {
         ImGui::Spacing();
@@ -165,11 +166,17 @@ void ResumeRunDialog::Render() {
     if (ui::SecondaryButton("Cancel", true, nullptr, ui::ButtonSize::Regular)) ImGui::CloseCurrentPopup();
     ImGui::SameLine();
     if (ui::PrimaryButton(ICON_FA_ROTATE_RIGHT " Resume", why.empty(), why.c_str()) && chosen && on_resume_) {
-        on_resume_(chosen->path);
+        resume_requested = true;
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
-    if (!open_graph.empty()) on_open_graph_(open_graph);
+    // A callback can reopen the dialog and replace all the rows.
+    if (resume_requested && chosen && why.empty() && on_resume_) {
+        const auto path = chosen->path;
+        on_resume_(path);
+    } else if (!open_graph.empty()) {
+        on_open_graph_(open_graph);
+    }
 }
 
 }  // namespace cyxwiz

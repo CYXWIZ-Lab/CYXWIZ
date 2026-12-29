@@ -27,6 +27,7 @@ struct ResumeRunRequest {
     // Every built-in loss's weight by its node (TOFIX251 251.15), so a resume
     // of a run with several losses names a changed weight.
     std::map<int, float> loss_weights;
+    std::string invalid_setting;  // malformed Data Loader values block resume
 };
 // From the graph's Data Loader (its defaults when it has none).
 ResumeRunRequest ResumeRequestFromGraph(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
