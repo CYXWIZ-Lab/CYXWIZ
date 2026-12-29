@@ -340,7 +340,7 @@ std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmenta
                "read the audio, its output can stay unlinked; the raw waveform is not read for paired speech";
     if (has_augmentation)
         return "the Audio Augmentation is not read for paired speech: its gain, noise and masks would change the Mel "
-               "frames the model learns to make";
+               "frames a speech model learns to make";
     return {};
 }
 

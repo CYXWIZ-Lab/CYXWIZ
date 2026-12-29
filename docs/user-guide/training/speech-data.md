@@ -316,11 +316,11 @@ Compile refuses, each by name:
 | The **durations** pin wired in Align mode | Wire the Monotonic Alignment node's **Durations** where the pin goes, or choose **From a column** |
 | A Monotonic Alignment node, and the durations **From a column** | Choose **Align in the Engine**, or remove the Monotonic Alignment node |
 | The audio or durations as the target of a loss other than MSE, L1, Smooth L1 or Huber Loss (an extension loss too) | Use one of those four: they read each row's length and average over its real frames or tokens only; other losses would read the padding too |
-| The text as the loss's target | Use another part: the text's token ids are classes, and a class loss that reads each row's length is not in this version |
+| The text as the loss's target | Use another part: the text's token ids are classes, and a class loss that reads each row's length is not in this version. The **Same item** pin of a Matching Pairs Loss takes the text: it only compares the rows |
 | A prediction with other values a step than its padded target ("'Mel out' gives 80 values a step, and the audio target has 40 bins") | Give the prediction the target's values a step (one more axis of size 1 is accepted) |
 | Reduction none on a padded target | Choose mean or sum: training needs one number |
 | **Targets** log(1 + target) on a target other than the durations | Set **Targets** to as they are |
-| One pin into the model and into the loss's targets | Use another part as the target: a model that reads its own target learns to copy it |
+| One pin into the model and into the loss's targets | Use another part as the target: a model that reads its own target learns to copy it. The **Same item** pin of a Matching Pairs Loss may read what the model reads |
 | No Data Loader after the Data Input ("'Speech' is paired speech, and no Data Loader reaches it") | Link it to a Data Split and then a Data Loader, or straight to a Data Loader |
 | A Data Loader that gives **Data** and **Labels** under paired speech | Unwire them, and the Data Loader gives the four pins |
 | A Data Loader that gives the four pins under a Data Input of another kind | Unwire the four pins, and the Data Loader gives **Data** and **Labels** again |
@@ -331,7 +331,7 @@ Compile refuses, each by name:
 | An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
 | No Mel Spectrogram, Spectrogram or MFCC on the audio pin | Link the Data Loader's audio pin to a Mel Spectrogram (or another feature node), whose frames count the durations; when the model does not read the audio, its output can stay unlinked. The raw waveform is not read for paired speech |
 | Two feature nodes linked from the audio pin, and the model reads neither | Keep one: Compile cannot tell which one counts the frames |
-| An Audio Augmentation on the path | Remove it: its gain, rooms, noise and masks would change the Mel frames the model learns to make |
+| An Audio Augmentation on the path | Remove it: its gain, rooms, noise and masks would change the Mel frames a speech model learns to make |
 | A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
 | A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |
 | A Pair or Triplet Dataset Builder, or a metric-learning loss | Remove it: metric learning pairs one input's rows by their class, and the set gives its parts on named pins |
