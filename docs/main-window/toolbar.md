@@ -325,11 +325,15 @@ Header frame counts can be approximate or unknown. Use
 full decode, uncached MP3 and Ogg windows decode and discard the prefix in
 bounded blocks. Later crops of a long compressed recording can take longer.
 
-On Windows, CUDA can reuse compiled ArrayFire kernels across launches in
-`%LOCALAPPDATA%\CyxWiz\Cache\ArrayFire` when ArrayFire uses its default
-temporary directory. An explicit `AF_JIT_KERNEL_CACHE_DIRECTORY` takes
-precedence. This cache holds compiled kernels, separate from audio clips.
-An empty cache still needs compilation on first use.
+On Windows, CyxWiz keeps compiled ArrayFire kernels across launches when
+ArrayFire would otherwise use its default temporary directory. CUDA uses
+`%LOCALAPPDATA%\CyxWiz\Cache\ArrayFire`. OpenCL uses the `OpenCL`
+subfolder, with separate entries for each device. Explicit ArrayFire cache
+settings, including `AF_JIT_KERNEL_CACHE_DIRECTORY`, take precedence.
+
+The first batch can take longer when a device needs to compile new kernels.
+Later launches can reuse matching entries even if the temporary directory
+changes. This cache holds compiled kernels separately from audio clips.
 
 #### Add noise recordings and room responses
 
