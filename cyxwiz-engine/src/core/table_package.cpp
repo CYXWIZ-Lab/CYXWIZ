@@ -60,7 +60,10 @@ using namespace training_input;
 
 // The versions the package's results are compared with the Engine's on
 // (oracle-cpu.yml installs the same). DuckDB's is the linked library's.
-constexpr const char* kPyArrowVersion = "21.0.0";
+// PyArrow 21.0.0 is not usable: on Windows its fill_null writes the fill value
+// into another row than the missing one (measured: 63 of 720 arrays wrong);
+// 22.0.0 does not. The package's program checks the installed one as it starts.
+constexpr const char* kPyArrowVersion = "22.0.0";
 constexpr const char* kNumpyVersion = "2.2.6";
 
 std::string Quoted(const std::string& name) { return "'" + name + "'"; }

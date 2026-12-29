@@ -307,8 +307,34 @@ def check_tables_released(work: Path) -> str:
     return "one table held at a time in a chain of four steps"
 
 
+def check_faulty_library(work: Path) -> str:
+    """A PyArrow that fills another row than the missing one is refused before a row is read."""
+    folder = work / "package"
+    folder.mkdir()
+    (folder / "plan.json").write_text(
+        json.dumps({"format": "cyxwiz_table_package", "version": 1, "duckdb": prepare.duckdb.__version__}), encoding="utf-8")
+    require(prepare.fills_the_missing_cell(), f"PyArrow {pa.__version__} here fills another row than the missing one")
+    prepare.load_plan(str(folder))
+    right = prepare.pc.fill_null
+
+    def wrong(values, fill):  # what 21.0.0 gives on Windows: the second row filled, the missing one left at zero
+        cells = values.to_pylist()
+        return pa.array([fill if place == 1 else 0.0 if cell is None else cell for place, cell in enumerate(cells)])
+
+    prepare.pc.fill_null = wrong
+    try:
+        prepare.load_plan(str(folder))
+    except prepare.PackageError as error:
+        require("another row than the missing one" in str(error), f"it says: {error}")
+    else:
+        raise Failure("a library that fills the wrong row is taken")
+    finally:
+        prepare.pc.fill_null = right
+    return "refused, and the installed one fills the right row"
+
+
 CHECKS = (check_reads, check_whole_numbers, check_misfits, check_header_alone, check_forest_memory, check_output_kept,
-          check_tables_released)
+          check_tables_released, check_faulty_library)
 
 
 def main() -> int:

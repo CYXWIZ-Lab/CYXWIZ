@@ -272,6 +272,10 @@ replaces files.
 **this package needs DuckDB**: another version is installed. Run the `pip`
 command again, best in a virtual environment of its own.
 
+**PyArrow ... puts a filled value into another row**: the installed PyArrow
+has a fault that would give wrong answers (version 21.0.0 on Windows has it).
+Run the `pip` command again: `requirements.txt` names a version without it.
+
 **has no column 'x1'**: the new file lacks a column the steps use. Columns the
 steps do not know are ignored.
 

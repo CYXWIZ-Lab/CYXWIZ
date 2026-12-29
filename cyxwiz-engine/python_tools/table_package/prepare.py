@@ -84,7 +84,17 @@ def load_plan(folder: str) -> dict:
         raise PackageError(
             f"this package needs DuckDB {plan['duckdb']}, and {duckdb.__version__} is installed: "
             "run python -m pip install -r requirements.txt")
+    if not fills_the_missing_cell():
+        raise PackageError(
+            f"PyArrow {pa.__version__} puts a filled value into another row than the missing one on this computer, "
+            "so the answers would be wrong: run python -m pip install -r requirements.txt")
     return plan
+
+
+def fills_the_missing_cell() -> bool:
+    """Whether the installed PyArrow fills the missing value and no other (21.0.0 on Windows fills another row)."""
+    filled = pc.fill_null(pa.array([1.0, 2.0, 3.0, None, 5.0, None]), 0.0).to_pylist()
+    return filled == [1.0, 2.0, 3.0, 0.0, 5.0, 0.0]
 
 
 # ---- New rows ---------------------------------------------------------------------
