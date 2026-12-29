@@ -1,5 +1,6 @@
 #include "studio_debugger_panel.h"
 #include "studio_debugger_widgets.h"
+#include "studio_debugger_visuals.h"
 #include "../../core/backward_history.h"
 #include "../../core/sample_origin_presentation.h"
 #include "../../core/debug_preparation.h"
@@ -26,6 +27,7 @@ struct PinCursor {
 using ValidationTrend=std::vector<std::vector<bh::ValidationHead>>;
 
 struct StudioDebuggerPanel::SampleTraceView {
+    std::shared_ptr<studio_visuals::State> visuals;
     ValidationTrend trend;
     PinCursor pin{3}, validation_pin;
     int last_pass = 0;
@@ -763,6 +765,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
         auto view=std::make_shared<SampleTraceView>();
         if (cursor.trace && cursor.trace->run==r.run_id && cursor.trace->project==project) {
             view->audit_source=cursor.trace->audit_source;
+            view->visuals=cursor.trace->visuals;
             view->section=cursor.trace->section;
             view->pin.section=cursor.trace->pin.section;
             view->last_pass=cursor.trace->last_pass;
@@ -817,9 +820,9 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
     int& tab=cursor.trace_tab;
     if (tab>=0 && tab<3) view.last_pass=tab;
     if (!inspector) {
-        const char* const modes[]={"Sample origin","Split audit","Replay checks"};
+        const char* const modes[]={"Sample origin","Split audit","Replay checks","Visuals"};
         int mode=tab>=3?tab-2:0;
-        SubViewSelector("##sampleMode",modes,3,&mode);
+        SubViewSelector("##sampleMode",modes,4,&mode);
         tab=mode?mode+2:view.last_pass;
         if (!mode) {
             const char* const tabs[]={"Training batch","Fixed evaluation","Validation"};
@@ -827,7 +830,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             view.last_pass=tab;
         }
     } else {
-        ImGui::TextWrapped("Epoch %d    %s",view.epoch,tab==0?"Training":tab==1?"Fixed evaluation":tab==2?"Validation":tab==3?"Split audit":"Replay checks");
+        ImGui::TextWrapped("Epoch %d    %s",view.epoch,tab==0?"Training":tab==1?"Fixed evaluation":tab==2?"Validation":tab==3?"Split audit":tab==4?"Replay checks":"Visuals");
         ImGui::Spacing();
     }
     auto rowLink=[&](const SelectedDraw& draw) {
@@ -846,6 +849,29 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
         }
         Tip("Open the matching source row in Runtime, Data preparation.");
     };
+    if (tab==5) {
+        // Keep one set of visual cursors per run. Only explicit inspector actions change Sample origin.
+        if (!view.visuals) view.visuals=std::make_shared<studio_visuals::State>();
+        auto& state=*view.visuals;
+        const auto jump=studio_visuals::Draw(state,r,view.epoch,shown_training_captures_,Recording(),
+            view.batch ? &*view.batch : nullptr,view.loading,inspector,inspector_beside_workspace_);
+        if (jump==studio_visuals::Jump::Fixed) {
+            cursor.trace_item=state.item;
+            tab=view.last_pass=1;
+        } else if (jump!=studio_visuals::Jump::None && view.batch) {
+            const bool cell=jump==studio_visuals::Jump::Gradient;
+            const auto event=cell?state.gradient.index:state.event.index;
+            if (event<view.batch->events.size()) {
+                view.slot=cell?state.slot:0;
+                view.pin.event=event;
+                view.pin.element=cell?state.element:0;
+                view.pin.resolved=SIZE_MAX;
+                view.pin.section=0;
+                tab=view.last_pass=0;
+            }
+        }
+        return;
+    }
     if (tab==4) {
         if (view.loading) { Note("Reading saved sample evidence..."); return; }
         const auto draw=CurrentDraw(view,r.trace,cursor.trace_item);

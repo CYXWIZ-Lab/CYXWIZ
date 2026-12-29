@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 related:
   - studio-debugger.md
   - studio-debugger-backward.md
@@ -30,15 +30,49 @@ epoch. It cannot tell you which row caused a change in loss.
    **Record backward history**. The choice applies to subsequent runs in
    this session. The recording can contain targets, scores, row IDs,
    transform decisions and individual loss terms.
-3. For evaluation, select **Training, every N epochs** with interval `1`.
-   Select **A batch of 8** and include activations. Close the popover.
+3. For evaluation, select **Training** and set **Every N epochs** to `1`.
+   Select **Batch of 8** and include **Activations**. Close the popover.
    The **Layer capture** button now includes **+ pins**.
-4. Press **F5** and wait for training to finish. In Studio Debugger, open
+4. Press **F5** and wait for training to finish. If preparation stops for
+   [device verification](../main-window/training-dashboard.md#if-the-training-device-needs-verification),
+   verify the device and press **F5** again. In Studio Debugger, open
    **Choose recording** beside **Saved runs**. Select the training run
    by its time and the last six characters of its ID. Hover over the
    entry for the full ID. Confirm the ID under **Training history**.
 5. Select **Replay > Sample trace**. If the canvas now contains a
    different graph, the data path still describes the saved graph.
+
+## Explore a recording visually
+
+1. In **Replay > Sample trace**, choose **Visuals**. In a narrow dock,
+   use the view list and expand **Visual inspector** for the selected values.
+2. Select **Prediction changes** and choose a second saved epoch. Read
+   each line from the open circle (earlier) to the filled dot (later).
+   Select an item to see its target, predicted classes and change in target
+   probability. A rise from 60% to 65% is `+5` percentage points. The
+   dashed 50% guide appears for two classes. Check how many target classes
+   appear before drawing conclusions about the whole dataset.
+3. Choose **Inspect fixed item** to open the item in the active replay
+   epoch. The comparison needs matching final class scores and known
+   targets at two epochs. If a multi-head recording lacks that pairing,
+   open **Node replay** to examine the individual outputs.
+4. Return to **Visuals** and select **Gradient coverage**. Choose a pin
+   and select a cell. Rows start at slot 1 and columns at index 0.
+   A striped `x` means the value is missing. A recorded zero shows `0`.
+   Use **Both epochs** for a shared range when a matching call and shape
+   exist. **This epoch** uses the current peak. Check the row ID and
+   target before comparing slots. Shuffling can put a different sample
+   in the same slot. Choose **Inspect pin** to follow that element.
+5. In **Visuals > Backward path**, choose **Next** or **Previous** to
+   follow the recorded returns. Click the timeline and press the left or
+   right arrow key to step one event at a time. The arrows in the graph
+   show the forward connections.
+   Drag with the middle mouse button to pan or choose **Fit graph**.
+   Select a node to jump to its first return. Check the current pin and
+   call, then choose **Inspect event** to examine the first batch slot.
+   To see several connections light up together, repeat with the
+   [branching example](studio-debugger-backward.md) and select the
+   shared output. Only nodes with recorded returns appear on the map.
 
 ## Inspect a training row
 

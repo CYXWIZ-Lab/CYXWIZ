@@ -801,7 +801,9 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         const bool next = ui::SecondaryButton(ICON_FA_FORWARD_STEP " Next node", ready && selected_layer_ + 1 < static_cast<size_t>(count),
                                                "No later recorded layer");
         Tip("Next captured forward call. Right arrow. Uncaptured operations are skipped.");
-        if (ready && (prev || next || (keys && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
+        // The visual event timeline steps through backward calls independently of forward layers.
+        const bool layer_keys = keys && !(cursor.samples && cursor.trace_tab == 5);
+        if (ready && (prev || next || (layer_keys && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
                                                  ImGui::IsKeyPressed(ImGuiKey_RightArrow))))) {
             cursor.playing = false;
             cursor.samples = false;

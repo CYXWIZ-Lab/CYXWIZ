@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 related:
   - studio-debugger-differences.md
   - studio-debugger-backward.md
@@ -406,6 +406,7 @@ two training runs](studio-debugger-differences.md). Save **Activations** and
 Use the same project, graph, device and seeds for both runs.
 
 To inspect the rows behind a training point, [trace a sample in Replay](studio-debugger-sample-trace.md).
+Open [Visuals](studio-debugger-sample-trace.md#explore-a-recording-visually) to compare fixed predictions, check which gradients were retained and follow the recorded backward path.
 [Inspect training and validation samples](studio-debugger-sample-detail.md) to follow pin gradients, transformations and loss contributions across heads.
 Use [Split audit](studio-debugger-sample-trace.md#check-split-evidence) to compare recordings and check which source supplied an item.
 To see how two loss heads contribute to one gradient, follow the

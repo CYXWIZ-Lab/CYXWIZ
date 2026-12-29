@@ -1,4 +1,5 @@
 #include "layer_capture_store.h"
+#include "studio_visual_store.h"
 #include "training_run_scores_json.h"
 
 #include "algorithms/arrayfire_backend_utils.h"
@@ -279,6 +280,53 @@ std::shared_ptr<LayerCapture> LoadLayerCapture(const std::string& run_id, const 
     } catch (const std::exception& e) {
         return Fail(error, std::string("reading the layer capture failed: ") + e.what(), none);
     }
+}
+
+std::optional<studio_visuals::Output> studio_visuals::ReadOutput(const std::string& run, int epoch) {
+    if (!SafeFolderName(run) || epoch < 1) return {};
+    const auto label = EpochCaptureLabel(epoch);
+    std::shared_lock guard(capture_io);
+    const auto dir = LayerCaptureDir(run, label);
+    std::ifstream file(dir / kIndexFile);
+    if (!file) return {};
+    nlohmann::json index;
+    file >> index;
+    if (index.at("schema") != kSchema || index.at("run") != run || index.at("label") != label ||
+        index.at("layers").empty()) return {};
+    const auto& last = index.at("layers").back();
+    const nlohmann::json* output = nullptr;
+    for (const auto& t : last.at("tensors")) {
+        if (RoleFromName(t.at("role").get<std::string>()) != CapturedTensorRole::Output) continue;
+        if (output) return {}; // Do not pair ambiguous output ports by position.
+        output = &t;
+    }
+    if (!output) return {};
+    const auto name = output->at("file").get<std::string>();
+    if (!SafeFolderName(name) || fs::file_size(dir / name) > 65536 * sizeof(double) + 24) return {};
+    const auto tensor = ReadTensorFile(dir / name);
+    if (!tensor || tensor->Shape().size() != 2 || tensor->NumElements() > 65536 ||
+        tensor->Shape()[0] > 256 || tensor->Shape()[1] < 2 || tensor->Shape()[1] > 4096) return {};
+    Output result;
+    result.project = index.value("project", std::string{});
+    result.revision = index.value("revision", uint64_t{0});
+    result.node = last.value("node_id", -1);
+    result.module = last.at("module_index").get<size_t>();
+    result.call = last.value("invocation", size_t{0});
+    result.port = output->at("name").get<std::string>();
+    result.rows = tensor->Shape()[0];
+    result.classes = tensor->Shape()[1];
+    // The file already holds row-major host data. Avoid a device round trip during replay.
+    const auto copy = [&](const auto* data) {
+        result.scores.reserve(tensor->NumElements());
+        for (size_t i = 0; i < tensor->NumElements(); ++i)
+            result.scores.push_back(static_cast<float>(data[i]));
+    };
+    switch (tensor->GetDataType()) {
+        case DataType::Float32: copy(static_cast<const float*>(tensor->ReadData())); break;
+        case DataType::Float64: copy(static_cast<const double*>(tensor->ReadData())); break;
+        default: return {};
+    }
+    return result;
 }
 
 std::vector<std::string> ListLayerCaptures(const std::string& run_id) {

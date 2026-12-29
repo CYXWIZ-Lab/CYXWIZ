@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 557 | 415 |
+| Engine tests | 559 | 416 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -611,7 +611,9 @@ its own program and exits with a non-zero code when a check fails.
 | `test_speaker_presentation` | The words of a graph that tells people apart. | yes |
 | `test_start_page_presentation` | Start page and Create Project model: recent project grouping and search, time labels, templates, and Create validation. | yes |
 | `test_studio_compare_presentation` | Checks `core/studio_compare_presentation.h` *(no description in the source yet)* | no |
+| `test_studio_health_presentation` | Checks `core/debug_run_paths.h` *(no description in the source yet)* | no |
 | `test_studio_toolbar_presentation` | The Studio window's words, rules and folding (core/studio_toolbar_presentation). | yes |
+| `test_studio_visuals_presentation` | Checks fixed prediction comparisons, per-pin gradient coverage, backward graph connections, keyboard stepping and fitted event labels in a 320 px dock. | yes |
 | `test_task_list_presentation` | What the Background Tasks window says. | yes |
 | `test_test_results_presentation` | Test Results wording and exports. | yes |
 | `test_transform_step_presentation` | Data Studio &gt; Prepare's scale / power / log step view. | yes |

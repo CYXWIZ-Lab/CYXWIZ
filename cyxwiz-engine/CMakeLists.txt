@@ -366,6 +366,7 @@ set(ENGINE_SOURCES
     src/core/studio_compare_presentation.cpp
     src/core/training_difference.cpp
     src/core/sample_trace_presentation.cpp
+    src/core/studio_visuals_presentation.cpp
     src/core/debug_sample_source.cpp
     src/core/debug_preparation.cpp
     src/core/debug_numerics.cpp
@@ -832,6 +833,7 @@ set(ENGINE_SOURCES
     src/gui/panels/studio_debugger_health.cpp
     src/gui/panels/studio_debugger_replay.cpp
     src/gui/panels/studio_debugger_sample_trace.cpp
+    src/gui/panels/studio_debugger_visuals.cpp
     src/gui/panels/studio_debugger_live.cpp
     src/gui/panels/studio_debugger_optimizer.cpp
     src/gui/panels/studio_debugger_layers.cpp
@@ -6760,6 +6762,13 @@ add_executable(test_studio_compare_presentation
 add_executable(test_studio_debugger_presentation
     tests/test_studio_debugger_presentation.cpp
 )
+add_executable(test_studio_visuals_presentation tests/test_studio_visuals_presentation.cpp)
+target_include_directories(test_studio_visuals_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_studio_visuals_presentation PRIVATE cyxwiz-engine-lib cyxwiz-backend
+    imgui::imgui nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt)
+set_target_properties(test_studio_visuals_presentation PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME studio_visuals_presentation COMMAND test_studio_visuals_presentation)
 target_link_libraries(test_studio_debugger_presentation PRIVATE cyxwiz-engine-lib)
 
 target_include_directories(test_studio_debugger_presentation PRIVATE
