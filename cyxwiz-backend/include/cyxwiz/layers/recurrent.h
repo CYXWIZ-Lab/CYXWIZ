@@ -37,6 +37,12 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() {
+        for (auto* gradients : {&grad_W_ih_, &grad_W_hh_, &grad_b_ih_, &grad_b_hh_}) ReleaseGradientValues(*gradients);
+        for (auto* levels : {&forward_levels_, &reverse_levels_})
+            for (auto& level : *levels) level->ReleaseGradients();
+    }
 
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -144,6 +150,12 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() {
+        for (auto* gradients : {&grad_W_ih_, &grad_W_hh_, &grad_b_ih_, &grad_b_hh_}) ReleaseGradientValues(*gradients);
+        for (auto* levels : {&forward_levels_, &reverse_levels_})
+            for (auto& level : *levels) level->ReleaseGradients();
+    }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "RNN"; }
@@ -232,6 +244,12 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() {
+        for (auto* gradients : {&grad_W_ih_, &grad_W_hh_, &grad_b_ih_, &grad_b_hh_}) ReleaseGradientValues(*gradients);
+        for (auto* levels : {&forward_levels_, &reverse_levels_})
+            for (auto& level : *levels) level->ReleaseGradients();
+    }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "GRU"; }

@@ -57,6 +57,8 @@ public:
      * Also computes and stores gradients for weight and bias
      */
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&weight_grad_, &bias_grad_}); }
 
     /**
      * @brief Token-wise projection of [batch, seq, in] -> [batch, seq, out]
@@ -170,6 +172,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&weight_grad_}); }
     std::map<std::string, Tensor> GetParameters() override { return {{"weight", weight_}}; }
     // Throws std::invalid_argument for a weight of another shape.
     void SetParameters(const std::map<std::string, Tensor>& params) override;

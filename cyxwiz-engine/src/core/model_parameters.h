@@ -5,6 +5,7 @@
 
 #include "executable_model.h"
 
+#include <arrayfire.h>
 #include <cyxwiz/sequential.h>
 
 #include <functional>
@@ -15,6 +16,14 @@
 #include <vector>
 
 namespace cyxwiz {
+
+// A weight read from a file, on the device alone: made from host values it would
+// be held twice, there and here, for as long as the model lives.
+inline Tensor OnTheDeviceAlone(const Tensor& host) {
+    const auto& shape = host.Shape();
+    if (host.GetDataType() != DataType::Float32 || shape.empty() || shape.size() > 4) return host;
+    return Tensor::FromSemanticArray(host.GetSemanticArray(), shape);
+}
 
 class ModelParameters {
 public:

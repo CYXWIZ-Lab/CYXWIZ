@@ -191,6 +191,7 @@ ModelLayers::ModelLayers() = default;
 ModelLayers::~ModelLayers() = default;
 
 bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, std::string& error) {
+    const WeightsFromFileScope shapes_only;  // the layers are read, not run
     layers.contract.emplace();
     if (!DescribeModelCuts(config, *layers.contract, layers.no_contract)) layers.contract.reset();
 
@@ -297,13 +298,14 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     const uint64_t batch = static_cast<uint64_t>(out.batch_size);
 
     std::map<std::string, uint64_t> trained;  // bytes by name, in the step's order
-    uint64_t frozen_elements = 0, largest_tensor = 0;
+    uint64_t largest_tensor = 0;
+    std::map<size_t, uint64_t> frozen;  // elements by module
     for (const CutState& tensor : layers.state) {
         const uint64_t count = ElementCount(*tensor.shape);
         const bool trains = tensor.role == ModelStateRole::Trainable;
         (trains ? out.trained_elements : out.state_elements) += count;
         if (trains) trained[tensor.name] = count * kFloat;
-        if (tensor.role == ModelStateRole::Frozen) frozen_elements += count;
+        if (tensor.role == ModelStateRole::Frozen) frozen[std::stoul(tensor.name.substr(5, tensor.name.find('.') - 5))] += count;
         if (tensor.role != ModelStateRole::Statistic) largest_tensor = (std::max)(largest_tensor, count);
     }
     out.optimizer_tensors_per_parameter = optimizer->StateTensorsPerParameter();
@@ -325,7 +327,17 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     }
 
     out.parameter_bytes = out.trained_elements * kFloat;
-    out.gradient_bytes = (out.trained_elements + frozen_elements) * kFloat;
+    // A frozen layer's gradients go as soon as its backward pass is over
+    // (ReleaseModuleGradients), so only the largest counts. A plugin's stay.
+    uint64_t largest_frozen = 0, kept_frozen = 0;
+    for (const BuiltModuleProvenance& entry : layers.provenance) {
+        if (!entry.created()) continue;
+        const auto own = frozen.find(*entry.module_index);
+        if (own == frozen.end()) continue;
+        if (entry.node_type == gui::NodeType::PluginCustom) kept_frozen += own->second;
+        else largest_frozen = (std::max)(largest_frozen, own->second);
+    }
+    out.gradient_bytes = (out.trained_elements + kept_frozen + largest_frozen) * kFloat;
     out.optimizer_bytes = out.trained_elements * out.optimizer_tensors_per_parameter * kFloat;
     out.state_bytes = out.state_elements * kFloat;
     out.activation_bytes = out.activation_elements_per_sample * batch * kFloat;

@@ -26,6 +26,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `EmbeddingLayer(int num_embeddings, int embedding_dim, int padding_idx = -1, float max_norm = 0.0f)`
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.

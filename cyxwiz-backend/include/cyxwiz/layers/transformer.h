@@ -37,6 +37,8 @@ public:
     }
 
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients();
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "TransformerEncoderLayer"; }
@@ -171,6 +173,8 @@ public:
                    const Tensor* memory_mask = nullptr);
 
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients();
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "TransformerDecoderLayer"; }

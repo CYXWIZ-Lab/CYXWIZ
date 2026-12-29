@@ -26,6 +26,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `BatchNorm2DLayer(int num_features, float eps = 1e-5f, float momentum = 0.1f)`
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
@@ -63,6 +64,7 @@ RMSNorm (Zhang and Sennrich, arXiv:1910.07467): y = x / sqrt(mean(x^2) + eps) \*
 - `InstanceNorm2DLayer(int num_features, float eps = 1e-5f, bool affine = false)`
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
@@ -74,6 +76,7 @@ RMSNorm (Zhang and Sennrich, arXiv:1910.07467): y = x / sqrt(mean(x^2) + eps) \*
 - `GroupNormLayer(int num_groups, int num_channels, float eps = 1e-5f, bool affine = true)`
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
@@ -92,6 +95,7 @@ BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and out
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths of the input's steps for the next Forward; null: every step is real.
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.

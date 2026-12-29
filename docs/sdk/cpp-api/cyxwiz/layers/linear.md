@@ -64,6 +64,8 @@ Input: [batch_size, in_features] or [in_features] Output: [batch_size, out_featu
 
   Returns: Gradient w.r.t input
 
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
+
 - `Tensor ForwardSequence(const Tensor& input)`: Token-wise projection of [batch, seq, in] -> [batch, seq, out] without layout copies: the semantic 3D array is already a [batch\*seq, in] matrix in memory, so the multiplies run in place. Same parameters and gradients as Forward/Backward on the flattened input.
 
 - `Tensor BackwardSequence(const Tensor& grad_output)`
@@ -117,6 +119,7 @@ Input: [batch, in_features] or [batch, steps, in_features] Output: the same with
 - `CosineDenseLayer(size_t in_features, size_t classes, float scale = 30.0f)`: Throws std::invalid_argument for a scale that is not a finite value above 0.
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`: Throws std::invalid_argument for a weight of another shape.
 - `std::map<std::string, Tensor> GetGradients()`

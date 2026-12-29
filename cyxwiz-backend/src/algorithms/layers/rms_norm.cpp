@@ -125,7 +125,7 @@ std::map<std::string, Tensor> RMSNormLayer::GetParameters() {
     return params;
 }
 
-void RMSNormLayer::ReleaseGradients() { grad_gamma_ = Tensor(); }
+void RMSNormLayer::ReleaseGradients() { ReleaseGradientValues({&grad_gamma_}); }
 
 void RMSNormLayer::SetParameters(const std::map<std::string, Tensor>& params) {
     if (!elementwise_affine_) return;

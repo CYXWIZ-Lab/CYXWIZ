@@ -230,6 +230,14 @@ Tensor TransformerEncoderLayer::Backward(const Tensor& grad_output) {
     return AddSameShape(grad_before_attn_residual, grad_attn);
 }
 
+void TransformerEncoderLayer::ReleaseGradients() {
+    self_attn_->ReleaseGradients();
+    norm1_->ReleaseGradients();
+    norm2_->ReleaseGradients();
+    linear1_->ReleaseGradients();
+    linear2_->ReleaseGradients();
+}
+
 std::map<std::string, Tensor> TransformerEncoderLayer::GetParameters() {
     std::map<std::string, Tensor> params;
 
@@ -773,6 +781,17 @@ Tensor TransformerDecoderLayer::Backward(const Tensor& grad_output) {
         replica->ReleaseBlockGradients();
     }
     return has_injected ? AddSameShape(grad, injected) : grad;
+}
+
+void TransformerDecoderLayer::ReleaseGradients() {
+    ReleaseBlockGradients();
+    // The part a decoder with a memory adds
+    if (cross_attn_) cross_attn_->ReleaseGradients();
+    if (auto* layer_norm = dynamic_cast<LayerNormLayer*>(norm3_.get())) layer_norm->ReleaseGradients();
+    if (auto* rms_norm = dynamic_cast<RMSNormLayer*>(norm3_.get())) rms_norm->ReleaseGradients();
+    ReleaseGradientValues({&grad_step_embedding_});
+    for (auto& [key, gradient] : loop_gradients_) ReleaseGradientValues({&gradient});
+    for (auto& replica : replicas_) replica->ReleaseGradients();
 }
 
 void TransformerDecoderLayer::ReleaseBlockGradients() {

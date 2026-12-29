@@ -20,6 +20,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&grad_gamma_, &grad_beta_}); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "BatchNorm2D"; }
@@ -104,6 +106,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&grad_gamma_, &grad_beta_}); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "InstanceNorm2D"; }
@@ -128,6 +132,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&grad_gamma_, &grad_beta_}); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "GroupNorm"; }
@@ -177,6 +183,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&grad_gamma_, &grad_beta_}); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "SequenceBatchNorm"; }

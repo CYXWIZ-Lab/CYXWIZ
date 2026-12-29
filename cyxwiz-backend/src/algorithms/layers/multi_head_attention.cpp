@@ -58,23 +58,31 @@ void MultiHeadAttentionLayer::InitializeWeights() {
     const std::vector<size_t> kv_weight_shape{static_cast<size_t>(kv_dim), static_cast<size_t>(embed_dim_)};
     const std::vector<size_t> kv_bias_shape{static_cast<size_t>(kv_dim)};
     try {
-        // Xavier initialization for projection weights
-        float limit = std::sqrt(6.0f / (embed_dim_ + embed_dim_));
+        const std::vector<size_t> weight_shape{static_cast<size_t>(embed_dim_), static_cast<size_t>(embed_dim_)};
+        if (WeightsFromFileScope::Active()) {
+            W_q_ = ZerosOnDemand(weight_shape);
+            W_k_ = ZerosOnDemand(kv_weight_shape);
+            W_v_ = ZerosOnDemand(kv_weight_shape);
+            W_o_ = ZerosOnDemand(weight_shape);
+        } else {
+            // Xavier initialization for projection weights
+            float limit = std::sqrt(6.0f / (embed_dim_ + embed_dim_));
 
-        af::array w_q = af::randu(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
-        const float kv_limit = std::sqrt(6.0f / (embed_dim_ + kv_dim));
-        af::array w_k = af::randu(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
-        af::array w_v = af::randu(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
-        af::array w_o = af::randu(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
-        w_q.eval();
-        w_k.eval();
-        w_v.eval();
-        w_o.eval();
+            af::array w_q = af::randu(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
+            const float kv_limit = std::sqrt(6.0f / (embed_dim_ + kv_dim));
+            af::array w_k = af::randu(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
+            af::array w_v = af::randu(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
+            af::array w_o = af::randu(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
+            w_q.eval();
+            w_k.eval();
+            w_v.eval();
+            w_o.eval();
 
-        W_q_ = AfToTensor(w_q);
-        W_k_ = AfToTensor(w_k);
-        W_v_ = AfToTensor(w_v);
-        W_o_ = AfToTensor(w_o);
+            W_q_ = AfToTensor(w_q);
+            W_k_ = AfToTensor(w_k);
+            W_v_ = AfToTensor(w_v);
+            W_o_ = AfToTensor(w_o);
+        }
 
         if (use_bias_) {
             const std::vector<size_t> bias_shape{
@@ -86,10 +94,10 @@ void MultiHeadAttentionLayer::InitializeWeights() {
         }
 
         // Initialize gradient tensors
-        grad_W_q_ = Tensor(std::vector<size_t>{static_cast<size_t>(embed_dim_), static_cast<size_t>(embed_dim_)});
-        grad_W_k_ = Tensor(kv_weight_shape);
-        grad_W_v_ = Tensor(kv_weight_shape);
-        grad_W_o_ = Tensor(std::vector<size_t>{static_cast<size_t>(embed_dim_), static_cast<size_t>(embed_dim_)});
+        grad_W_q_ = ZerosOnDemand(weight_shape);
+        grad_W_k_ = ZerosOnDemand(kv_weight_shape);
+        grad_W_v_ = ZerosOnDemand(kv_weight_shape);
+        grad_W_o_ = ZerosOnDemand(weight_shape);
 
         if (use_bias_) {
             grad_b_q_ = Tensor(std::vector<size_t>{static_cast<size_t>(embed_dim_)});
@@ -347,9 +355,8 @@ std::map<std::string, Tensor> MultiHeadAttentionLayer::GetParameters() {
 }
 
 void MultiHeadAttentionLayer::ReleaseGradients() {
-    for (Tensor* gradient : {&grad_W_q_, &grad_W_k_, &grad_W_v_, &grad_W_o_, &grad_b_q_, &grad_b_k_, &grad_b_v_,
-                             &grad_b_o_, &grad_q_norm_gamma_, &grad_k_norm_gamma_})
-        *gradient = Tensor();
+    ReleaseGradientValues({&grad_W_q_, &grad_W_k_, &grad_W_v_, &grad_W_o_, &grad_b_q_, &grad_b_k_, &grad_b_v_,
+                           &grad_b_o_, &grad_q_norm_gamma_, &grad_k_norm_gamma_});
 }
 
 void MultiHeadAttentionLayer::SetParameters(const std::map<std::string, Tensor>& params) {

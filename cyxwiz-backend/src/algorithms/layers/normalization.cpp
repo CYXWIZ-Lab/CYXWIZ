@@ -130,7 +130,7 @@ std::map<std::string, Tensor> LayerNormLayer::GetParameters() {
     return params;
 }
 
-void LayerNormLayer::ReleaseGradients() { grad_gamma_ = grad_beta_ = Tensor(); }
+void LayerNormLayer::ReleaseGradients() { ReleaseGradientValues({&grad_gamma_, &grad_beta_}); }
 
 void LayerNormLayer::SetParameters(const std::map<std::string, Tensor>& params) {
     if (params.count("gamma")) gamma_ = params.at("gamma");

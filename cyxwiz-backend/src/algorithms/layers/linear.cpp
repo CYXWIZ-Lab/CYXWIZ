@@ -79,12 +79,10 @@ LinearLayer::LinearLayer(size_t in_features, size_t out_features, bool use_bias)
     : in_features_(in_features)
     , out_features_(out_features)
     , use_bias_(use_bias)
-    , weight_({out_features, in_features}, DataType::Float32)
-    , weight_grad_({out_features, in_features}, DataType::Float32)
+    , weight_grad_(ZerosOnDemand({out_features, in_features}))
 {
     if (use_bias_) {
-        bias_ = Tensor({out_features}, DataType::Float32);
-        bias_grad_ = Tensor({out_features}, DataType::Float32);
+        bias_grad_ = ZerosOnDemand({out_features});
     }
 
     // Initialize weights
@@ -92,6 +90,11 @@ LinearLayer::LinearLayer(size_t in_features, size_t out_features, bool use_bias)
 }
 
 void LinearLayer::InitializeWeights() {
+    if (WeightsFromFileScope::Active()) {
+        weight_ = ZerosOnDemand({out_features_, in_features_});
+        if (use_bias_) bias_ = ZerosOnDemand({out_features_});
+        return;
+    }
     // Xavier/Glorot initialization: weights ~ U(-sqrt(6/(in+out)), sqrt(6/(in+out)))
     double limit = std::sqrt(6.0 / (in_features_ + out_features_));
 

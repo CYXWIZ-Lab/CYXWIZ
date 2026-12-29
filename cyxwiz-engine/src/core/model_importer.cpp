@@ -16,6 +16,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -796,7 +797,13 @@ ImportResult ModelImporter::ImportExecutableModel(
         if (!CompileModelGraph(graph_json, config, build_error))
             return fail("Could not build model from graph: " + build_error);
         for (auto& warning : ExtensionWarnings(config)) result.warnings.push_back(std::move(warning));
-        auto built = BuildExecutableFromConfig(config);
+        BuiltExecutableModel built;
+        {
+            // A strict load refuses a package that leaves a weight out, so no random start is needed
+            std::optional<WeightsFromFileScope> from_file;
+            if (options.strict_mode) from_file.emplace();
+            built = BuildExecutableFromConfig(config);
+        }
         if (!built.ok() || !built.model)
             return fail("Could not build model from graph: " + built.error_message);
 
@@ -1232,7 +1239,7 @@ bool ModelImporter::PopulateModelWeights(
 
         // Create tensor (assume float32 for now)
         Tensor tensor = BytesToTensor(data, loaded_shape, dtypes ? dtypes->at(name) : TensorDType::Float32);
-        new_params[name] = std::move(tensor);
+        new_params[name] = OnTheDeviceAlone(tensor);
     }
 
     if (legacy_skipped) *legacy_skipped += skipped;

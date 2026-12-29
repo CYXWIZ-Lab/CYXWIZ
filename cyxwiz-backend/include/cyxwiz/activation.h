@@ -4,6 +4,7 @@
 
 #include "api_export.h"
 #include "tensor.h"
+#include "layers/gradient_values.h"
 #include <memory>
 #include <string>
 
@@ -276,6 +277,7 @@ public:
     Tensor GetAlpha() const { return alpha_; }
     void SetAlpha(const Tensor& alpha);
     Tensor GetAlphaGradient() const { return grad_alpha_; }
+    void ReleaseGradients() { ReleaseGradientValues({&grad_alpha_}); }
 
 private:
     int num_parameters_;

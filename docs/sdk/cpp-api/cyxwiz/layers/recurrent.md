@@ -31,6 +31,7 @@ LSTM on ArrayFire (the CPU option is ArrayFire's CPU backend). A unidirectional 
 - `LSTMLayer& operator=(const LSTMLayer&) = delete`
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
@@ -60,6 +61,7 @@ Vanilla (Elman) RNN on ArrayFire: h_t = act(W_ih x_t + b_ih + W_hh h_{t-1} + b_h
 - `RNNLayer& operator=(const RNNLayer&) = delete`
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
@@ -85,6 +87,7 @@ GRU on ArrayFire; same routing and bidirectional composition as LSTMLayer. Final
 - `GRULayer& operator=(const GRULayer&) = delete`
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.

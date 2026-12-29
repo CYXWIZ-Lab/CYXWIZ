@@ -93,6 +93,12 @@ EmbeddingLayer::EmbeddingLayer(int num_embeddings, int embedding_dim,
 }
 
 void EmbeddingLayer::InitializeWeights() {
+    const std::vector<size_t> shape{static_cast<size_t>(num_embeddings_), static_cast<size_t>(embedding_dim_)};
+    grad_weight_ = ZerosOnDemand(shape);
+    if (WeightsFromFileScope::Active()) {
+        weight_ = ZerosOnDemand(shape);
+        return;
+    }
     // Initialize with normal distribution N(0, 1)
     af::array w = cyxwiz::DeviceNormal(af::dim4(num_embeddings_, embedding_dim_), f32);
     w.eval();
@@ -100,12 +106,7 @@ void EmbeddingLayer::InitializeWeights() {
         w(padding_idx_, af::span) = 0.0f;
         w.eval();
     }
-    weight_ = Tensor::FromSemanticArray(
-        w, {static_cast<size_t>(num_embeddings_),
-            static_cast<size_t>(embedding_dim_)});
-
-    grad_weight_ = Tensor::Zeros({static_cast<size_t>(num_embeddings_),
-                                   static_cast<size_t>(embedding_dim_)});
+    weight_ = Tensor::FromSemanticArray(w, shape);
 }
 
 void EmbeddingLayer::NormalizeEmbeddings() {

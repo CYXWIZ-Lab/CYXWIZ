@@ -41,10 +41,10 @@ DenseLayer::DenseLayer(int in_features, int out_features, bool use_bias)
     }
 
     // Initialize gradient accumulators
-    grad_weights_ = Tensor::Zeros({static_cast<size_t>(out_features),
+    grad_weights_ = ZerosOnDemand({static_cast<size_t>(out_features),
                                     static_cast<size_t>(in_features)});
     if (use_bias_) {
-        grad_bias_ = Tensor::Zeros({static_cast<size_t>(out_features)});
+        grad_bias_ = ZerosOnDemand({static_cast<size_t>(out_features)});
     }
 }
 
@@ -188,7 +188,7 @@ std::map<std::string, Tensor> DenseLayer::GetParameters() {
     return params;
 }
 
-void DenseLayer::ReleaseGradients() { grad_weights_ = grad_bias_ = Tensor(); }
+void DenseLayer::ReleaseGradients() { ReleaseGradientValues({&grad_weights_, &grad_bias_}); }
 
 std::map<std::string, Tensor> DenseLayer::GetGradients() const {
     std::map<std::string, Tensor> gradients;

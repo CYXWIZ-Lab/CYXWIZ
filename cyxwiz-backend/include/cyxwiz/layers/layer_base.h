@@ -4,6 +4,7 @@
 
 #include "../api_export.h"
 #include "../tensor.h"
+#include "gradient_values.h"
 
 #include <map>
 #include <string>

@@ -44,6 +44,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&grad_weights_, &grad_bias_}); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "Conv1D"; }
@@ -100,6 +102,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&grad_weights_, &grad_bias_}); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "Conv2D"; }
@@ -151,6 +155,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&grad_weights_, &grad_bias_}); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "DepthwiseConv2D"; }
@@ -185,6 +191,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&grad_weights_, &grad_bias_}); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "ConvTranspose2D"; }

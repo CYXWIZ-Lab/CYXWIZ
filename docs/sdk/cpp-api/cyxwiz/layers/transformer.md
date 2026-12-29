@@ -31,6 +31,7 @@ Encoder/decoder constructors reject invalid dimensions or dropout before weight 
 - `Tensor Forward(const Tensor& input, const Tensor* src_mask)`
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: The keys' lengths for the next Forward's self-attention only (PyTorch's src_key_padding_mask; ). Null: every key is real.
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
@@ -120,6 +121,7 @@ What tells a repeated block (repeat > 1) which pass it is on: None: x_{k+1} = bl
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Forward(const Tensor& tgt, const Tensor& memory, const Tensor* tgt_mask = nullptr, const Tensor* memory_mask = nullptr)`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.

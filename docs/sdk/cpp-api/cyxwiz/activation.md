@@ -206,6 +206,7 @@ Backend header of the plugin SDK; [every header](../index.md).
 - `Tensor GetAlpha() const`
 - `void SetAlpha(const Tensor& alpha)`
 - `Tensor GetAlphaGradient() const`
+- `void ReleaseGradients()`
 
 ## Type aliases
 

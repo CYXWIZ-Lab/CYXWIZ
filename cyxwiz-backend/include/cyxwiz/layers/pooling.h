@@ -323,6 +323,8 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Lets the gradients go (ReleaseGradientValues): the next Backward makes them again
+    void ReleaseGradients() { ReleaseGradientValues({&attention_weight_grad_, &attention_bias_grad_, &score_weight_grad_, &score_bias_grad_}); }
     std::map<std::string, Tensor> GetParameters() override;
     // Takes the names it holds; throws std::invalid_argument for another shape.
     void SetParameters(const std::map<std::string, Tensor>& params) override;

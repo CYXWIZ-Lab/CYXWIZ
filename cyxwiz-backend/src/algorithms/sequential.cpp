@@ -215,6 +215,7 @@ Tensor SequentialModel::BackwardModules(const Tensor& grad_output, size_t first,
         const auto input_shape = trace_layers ? layer_grad.Shape() : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
         grad = modules_[i]->Backward(layer_grad);
+        if (!modules_[i]->IsTrainable()) ReleaseModuleGradients(*modules_[i]);
         if (trace_layers) {
             ProfileLayerFence();
             const auto duration_ms = std::chrono::duration<float, std::milli>(
@@ -250,6 +251,7 @@ void SequentialModel::BackwardSparseCsr(
             : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
         grad = modules_[static_cast<size_t>(index)]->Backward(layer_grad);
+        if (!modules_[static_cast<size_t>(index)]->IsTrainable()) ReleaseModuleGradients(*modules_[static_cast<size_t>(index)]);
         if (trace_layers) {
             const auto duration_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - layer_start).count();

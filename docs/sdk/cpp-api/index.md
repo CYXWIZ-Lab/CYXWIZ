@@ -117,6 +117,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layers/dropout.h`](cyxwiz/layers/dropout.md) | Declares `DropoutLayer`. |
 | [`cyxwiz/layers/embedding.h`](cyxwiz/layers/embedding.md) | Declares `EmbeddingLayer`. |
 | [`cyxwiz/layers/flatten.h`](cyxwiz/layers/flatten.md) | Declares `FlattenLayer`. |
+| [`cyxwiz/layers/gradient_values.h`](cyxwiz/layers/gradient_values.md) | Declares `WeightsFromFileScope`, `ZerosOnDemand`, `ReleaseGradientValues`. |
 | [`cyxwiz/layers/layer_base.h`](cyxwiz/layers/layer_base.md) | Declares `Layer`. |
 | [`cyxwiz/layers/linear.h`](cyxwiz/layers/linear.md) | Declares `LinearLayer`, `CosineDenseLayer`, `OrthogonalWeights`. |
 | [`cyxwiz/layers/linear_sparse_csr.h`](cyxwiz/layers/linear_sparse_csr.md) | Declares `LinearSparseCsrBatchView`. |

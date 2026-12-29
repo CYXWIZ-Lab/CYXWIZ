@@ -42,7 +42,12 @@ Tensor SequentialExecutableModel::Forward(const Tensor& input) {
 
 Tensor SequentialExecutableModel::Backward(const Tensor& grad_output) {
     // After a Forward that ran a chain fused (no observer was set then)
-    if (dense_chains_ && dense_chains_->Pending()) return dense_chains_->Backward(grad_output);
+    if (dense_chains_ && dense_chains_->Pending()) {
+        Tensor grad = dense_chains_->Backward(grad_output);
+        for (size_t i = 0; i < model_->Size(); ++i)
+            if (Module* module = model_->GetModule(i); !module->IsTrainable()) ReleaseModuleGradients(*module);
+        return grad;
+    }
     if (!layer_backward_observer_ && !history_) return model_->Backward(grad_output);
     const size_t count = model_->Size();
     if (count == 0) return grad_output;
@@ -52,6 +57,7 @@ Tensor SequentialExecutableModel::Backward(const Tensor& grad_output) {
         if (layer_backward_observer_) layer_backward_observer_(i, layer_grad);
         if (history_) history_->Sequential(i, false, layer_grad);
         grad = model_->GetModule(i)->Backward(layer_grad);
+        if (!model_->GetModule(i)->IsTrainable()) ReleaseModuleGradients(*model_->GetModule(i));
         if (history_) history_->Sequential(i, true, grad);
     }
     return grad;

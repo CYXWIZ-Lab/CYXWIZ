@@ -130,13 +130,14 @@ std::string Differences(const TrainingConfiguration& config, BuiltExecutableMode
         if (said != is) wrong += what + " " + std::to_string(said) + ", built " + std::to_string(is) + "; ";
     };
 
-    uint64_t trained = 0, kept = 0, frozen = 0;
+    uint64_t trained = 0, kept = 0;
+    std::map<std::string, uint64_t> frozen;  // by module: the largest keeps its gradients for a moment
     const auto state = built.model->GetState();
     same("tensors", layers.state.size(), state.size());
     for (size_t i = 0; i < state.size(); ++i) {
         const uint64_t elements = Count(state[i].value.Shape());
         (state[i].role == ModelStateRole::Trainable ? trained : kept) += elements;
-        if (state[i].role == ModelStateRole::Frozen) frozen += elements;
+        if (state[i].role == ModelStateRole::Frozen) frozen[state[i].name.substr(0, state[i].name.find('.'))] += elements;
         if (i >= layers.state.size()) continue;
         const CutState& said = layers.state[i];
         if (said.name != state[i].name || said.role != state[i].role || said.shape != state[i].value.Shape() ||
@@ -176,7 +177,9 @@ std::string Differences(const TrainingConfiguration& config, BuiltExecutableMode
         if (const auto shapes = config.graph_op_output_shapes.find(op); shapes != config.graph_op_output_shapes.end())
             for (const auto& shape : shapes->second) outputs += Count(shape);
     for (const auto& [layer, gradients] : backward) largest = (std::max)(largest, gradients + layer_working[layer]);
-    same("gradient bytes", estimate.gradient_bytes, (trained + frozen) * 4);
+    uint64_t largest_frozen = 0;
+    for (const auto& [module, elements] : frozen) largest_frozen = (std::max)(largest_frozen, elements);
+    same("gradient bytes", estimate.gradient_bytes, (trained + largest_frozen) * 4);
     same("outputs", estimate.output_elements_per_sample, outputs);
     if (!RunsOnProvider(config)) {
         same("activations", estimate.activation_elements_per_sample, outputs + caches);
@@ -253,8 +256,152 @@ void CheckExamples() {
     Check(compared >= 56, "56 examples or more are compared");
 }
 
+using GradientValues = std::map<std::string, std::vector<float>>;
+
+GradientValues ValuesOf(const std::map<std::string, Tensor>& gradients, const std::string& prefix = "") {
+    GradientValues all;
+    for (const auto& [name, tensor] : gradients) {
+        const float* values = tensor.Data<float>();
+        all[prefix + name] = {values, values + tensor.NumElements()};
+    }
+    return all;
+}
+
+// Each module's gradients by "layer3.weight"
+GradientValues Gradients(IExecutableModel& model) {
+    GradientValues all;
+    for (size_t i = 0; i < model.LayerCount(); ++i)
+        all.merge(ValuesOf(model.LayerModule(i)->GetGradients(), "layer" + std::to_string(i) + "."));
+    return all;
+}
+
+double SumOf(const GradientValues& gradients, const std::string& prefix = "") {
+    double sum = 0.0;
+    for (const auto& [key, values] : gradients)
+        if (key.rfind(prefix, 0) == 0)
+            for (const float value : values) sum += std::abs(value);
+    return sum;
+}
+
+// `released` holds zeros of the shapes `first` has, and `again` what `first` had
+void CheckComeBack(const std::string& name, const GradientValues& first, const GradientValues& released,
+                   const GradientValues& again) {
+    std::string kept;
+    for (const auto& [key, values] : first)
+        if (!released.count(key) || released.at(key).size() != values.size() || SumOf(released, key) != 0.0) kept += " " + key;
+    Check(kept.empty() && released.size() == first.size(), name + ": not zeros of the same shapes after a release:" + kept);
+    double furthest = first.size() == again.size() ? 0.0 : 1.0;
+    std::string where;
+    for (const auto& [key, values] : first)
+        for (size_t i = 0; again.count(key) && i < values.size(); ++i) {
+            const double off = std::abs(double(values[i]) - again.at(key).at(i)) / (1.0 + std::abs(values[i]));
+            if (off > furthest) furthest = off, where = key;
+        }
+    Check(furthest < 1e-5, name + ": the next pass gives other gradients: " + where + " off by " + std::to_string(furthest));
+}
+
+// The modules no family graph holds, and a decoder that reads a memory
+void CheckModuleReleases() {
+    const auto check = [](const std::string& name, Module& module, const std::vector<Tensor>& inputs) {
+        const auto pass = [&] {
+            const Tensor output = module.ForwardInputs(inputs);
+            module.BackwardInputs(Tensor::RandomSeeded(output.Shape(), 6));
+            return ValuesOf(module.GetGradients());
+        };
+        const auto first = pass();
+        Check(SumOf(first) > 0.0, name + ": no gradient");
+        Check(ReleaseModuleGradients(module), name + ": cannot let its gradients go");
+        const auto released = ValuesOf(module.GetGradients());
+        CheckComeBack(name, first, released, pass());
+    };
+    const Tensor steps = Tensor::RandomSeeded({3, 12, 8}, 5), memory = Tensor::RandomSeeded({3, 6, 8}, 7);
+    GRUModule gru(8, 5, 2, true);
+    check("a GRU both ways", gru, {steps});
+    RNNModule rnn(8, 5, 2, false, "tanh", true);
+    check("an RNN both ways", rnn, {steps});
+    Conv3DModule volume(4, 4, 4, 2, 3, 3);
+    check("a volume convolution", volume, {Tensor::RandomSeeded({3, 2 * 4 * 4 * 4}, 5)});
+    TimeDistributedDenseModule each_step(8, 6);
+    check("a Dense at each step", each_step, {steps});
+    CrossAttentionModule cross(8, 2);
+    check("cross attention", cross, {steps, memory, memory});
+    EmbeddingModule table(20, 8);
+    TiedOutputProjectionModule tied(table, true);
+    check("a tied output with a bias", tied, {steps});
+    std::vector<float> ids(3 * 12 * 2);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = static_cast<float>(i * 7 % 10);
+    SequenceFeatureFusionModule fusion(10, 4, 10, 3);
+    check("words and their kinds", fusion, {Tensor({3, 12, 2}, ids.data(), DataType::Float32)});
+
+    TransformerDecoderLayer decoder(8, 2, 16, 0.0f);
+    const auto gradients = [&] {
+        auto all = decoder.GetParameters();
+        std::erase_if(all, [](const auto& entry) {
+            const auto dot = entry.first.rfind('.');
+            return entry.first.compare(dot == std::string::npos ? 0 : dot + 1, 5, "grad_") != 0;
+        });
+        return ValuesOf(all);
+    };
+    const auto pass = [&] {
+        const Tensor output = decoder.Forward(steps, memory);
+        decoder.Backward(Tensor::RandomSeeded(output.Shape(), 6));
+        return gradients();
+    };
+    const auto first = pass();
+    Check(SumOf(first, "cross_attn.") > 0.0 && SumOf(first, "norm3.") > 0.0, "a decoder with a memory: no gradient");
+    decoder.ReleaseGradients();
+    const auto released = gradients();
+    CheckComeBack("a decoder with a memory", first, released, pass());
+}
+
+// Every layer's gradients can go and come back: zeros of the same shape after
+// a release, and the same values from the next backward pass. A frozen layer's
+// are gone when the pass is over.
+void CheckReleases(const std::string& name, const TrainingConfiguration& config) {
+    auto built = BuildExecutableFromConfig(config);
+    if (!built.ok()) return;  // CheckAgrees says so
+    IExecutableModel& model = *built.model;
+    std::vector<size_t> shape{3};
+    shape.insert(shape.end(), config.input_shape.begin(), config.input_shape.end());
+    // Images run with the batch last
+    if (config.input_shape.size() == 3) std::rotate(shape.begin(), shape.begin() + 1, shape.end());
+    Tensor input = Tensor::RandomSeeded(shape, 5);
+    if (config.layers.front().type == T::Embedding) {
+        std::vector<int32_t> ids(Count(shape));
+        for (size_t i = 0; i < ids.size(); ++i) ids[i] = static_cast<int32_t>(i * 7 % 20);
+        input = Tensor(shape, ids.data(), DataType::Int32);
+    }
+    model.SetTraining(true);
+    const auto pass = [&] {
+        af::setSeed(11);  // the same dropout each time
+        const Tensor output = model.Forward(input);
+        model.Backward(Tensor::RandomSeeded(output.Shape(), 6));
+        return Gradients(model);
+    };
+    const auto first = pass();
+    size_t with_values = 0;
+    for (size_t i = 0; i < model.LayerCount(); ++i) {
+        Module& module = *model.LayerModule(i);
+        const std::string own = "layer" + std::to_string(i) + ".";
+        const double sum = SumOf(first, own);
+        if (module.HasParameters() && !module.IsTrainable()) {
+            Check(sum == 0.0, name + ": " + module.GetName() + " is frozen and keeps gradients");
+        } else if (module.HasParameters()) {
+            with_values += sum > 0.0;
+            Check(ReleaseModuleGradients(module), name + ": " + module.GetName() + " cannot let its gradients go");
+        }
+    }
+    Check(with_values > 0, name + ": no layer had a gradient");
+    const auto released = Gradients(model);
+    CheckComeBack(name, first, released, pass());
+}
+
 void CheckFamilies() {
-    for (const auto& [name, config] : LayerFamilies()) CheckAgrees(name, config);
+    for (const auto& [name, config] : LayerFamilies()) {
+        CheckAgrees(name, config);
+        CheckReleases(name, config);
+    }
+    CheckModuleReleases();
     auto rows = Chain("[16]", {{T::LSTM, {{"hidden_size", "5"}, {"return_sequences", "false"}}}, {T::Dense, {{"units", "2"}}}});
     rows.sequence_input_shape = {8, 2};
     CheckAgrees("an LSTM on rows of 8 steps", rows);

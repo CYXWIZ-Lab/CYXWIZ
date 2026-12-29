@@ -1,6 +1,7 @@
 #include "weight_start.h"
 
 #include "model_memory_estimate.h"
+#include "model_parameters.h"
 #include "weight_file.h"
 
 #include <cyxwiz/sequential.h>
@@ -108,7 +109,7 @@ bool StartFromWeightsFile(const std::filesystem::path& path, IExecutableModel& m
         if (!weight_file::Read(path, file, error, [&](const std::string& name) { return names.count(name) > 0; })) return false;
         std::map<std::string, Tensor> parameters;
         for (const auto& tensor : weight_match::Match(file, {slot}).tensors)
-            parameters.emplace(tensor.key, Tensor(tensor.shape, tensor.values.data(), DataType::Float32));
+            parameters.emplace(tensor.key, OnTheDeviceAlone(Tensor(tensor.shape, tensor.values.data(), DataType::Float32)));
         model.SetParameters(parameters);
     }
     return true;

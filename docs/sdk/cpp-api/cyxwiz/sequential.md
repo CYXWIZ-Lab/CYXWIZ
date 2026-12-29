@@ -234,6 +234,8 @@ Reads a padded batch's lengths, one-shot, through the windows before it (Windowe
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -284,6 +286,8 @@ Preserves the existing `[H,W,C,N]` Tensor contract and convolution math. The nod
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -329,6 +333,8 @@ SequentialModel adapter for DepthwiseConv2DLayer ([H,W,C,N] -> [out_h,out_w,C\*M
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -378,6 +384,8 @@ Preserves the existing `[H,W,C,N]` Tensor contract and native formulas. Studio r
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -425,6 +433,8 @@ Rows [N, C\*D\*H\*W] in torch's channel-major order (x.view(N, C, D, H, W)) -> r
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -714,6 +724,8 @@ SequentialModel adapter for AttentivePoolLayer: a sequence [N,T,C] (time first: 
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -796,6 +808,8 @@ Wrapper for LinearLayer.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `void SetGradients(Tensor weight_grad, Tensor bias_grad)`: The gradients a backward computed elsewhere (a chain's fused kernels, FusedMlp::BackwardIntoLayers), kept as Backward keeps its own (LinearLayer::SetGradients).
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
@@ -841,6 +855,8 @@ SequentialModel adapter for CosineDenseLayer: [N,D] or [N,T,D] to scale \* cos(x
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -899,6 +915,8 @@ Squeeze-and-Excitation on `[H,W,C,N]` (torchvision.ops.SqueezeExcitation): each 
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -978,6 +996,8 @@ Translates [batch, seq_len] integer indices into [batch, seq_len, embedding_dim]
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1023,6 +1043,8 @@ Token embedding lookup: [batch, seq_len] -> [batch, seq_len, embedding_dim].
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `void LoadPretrainedWeights(const Tensor& weights, bool freeze = false)`
 
@@ -1074,6 +1096,8 @@ Output projection tied to an EmbeddingModule's table (GPT-2 / most small LMs): l
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1117,6 +1141,8 @@ Focused token-feature fusion for sequence taggers. Input is [batch, seq_len, 2] 
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -1194,6 +1220,8 @@ Learned absolute position embeddings (GPT-2): output = input + P[0:seq_len].
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1253,6 +1281,8 @@ Given a padded batch's lengths, its layer gives each row PyTorch's packed result
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1308,6 +1338,8 @@ Given a padded batch's lengths, its layer gives each row PyTorch's packed result
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -1365,6 +1397,8 @@ Given a padded batch's lengths, its layer gives each row PyTorch's packed result
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1421,6 +1455,8 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. Use a Flatten or pooli
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1476,6 +1512,8 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. The wrapped decoder la
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -1556,6 +1594,8 @@ Given a padded batch's lengths, padded keys get no attention (PyTorch's key_padd
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1619,6 +1659,8 @@ Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, 
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -1846,6 +1888,8 @@ Given a padded batch's lengths, padded keys are left out of the sums (their phi(
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1921,6 +1965,8 @@ PReLU activation with optimizer-owned learned alpha parameters.
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -2526,6 +2572,8 @@ BatchNorm1D module for normalizing activations in MLPs Normalizes across the bat
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -2578,6 +2626,8 @@ LayerNorm module for transformer and sequence activations. Normalizes over the l
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -2625,6 +2675,8 @@ LayerNorm without the mean and the shift: its only weight is `gamma`. Several tr
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -2674,6 +2726,8 @@ Preserves the existing `[H,W,C,N]` contract. Studio remains blocked until the pr
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -2720,6 +2774,8 @@ Preserves the existing `[H,W,C,N]` contract. Studio remains blocked until the pr
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients()`
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -2761,6 +2817,8 @@ BatchNorm2D (torch.nn.BatchNorm2d) on `[H,W,C,N]`: per-channel batch statistics 
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -2813,6 +2871,8 @@ Batch Norm inside a Conv1D section: SequenceBatchNormLayer on `[L,C,N]` (torch.n
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients()`
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -3004,4 +3064,5 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 
 In `cyxwiz`:
 
+- `bool ReleaseModuleGradients(Module& module)`: Lets a layer's gradients go: zeros that take no memory stand in their place until its next Backward makes them again. For a layer that does not train. False: the module is not one of the Engine's own (a plugin's), and keeps them.
 - `std::unique_ptr<Module> CreateModule(ModuleType type, const std::map<std::string, std::string>& params = {})`: Factory function to create a module from type enum.

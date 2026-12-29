@@ -275,7 +275,11 @@ ModelFacts ImportPublishedModel(const PublishedModel& model, const PublishedMode
     const size_t context = request.context > 0 ? (std::min)(request.context, model.longest_context) : model.longest_context;
     const std::string graph = GraphOf(model, context);
     TrainingConfiguration config = Compiled(graph);
-    auto built = BuildExecutableFromConfig(config);
+    BuiltExecutableModel built;
+    {
+        const WeightsFromFileScope from_file;  // every weight comes from the file, or the import stops below
+        built = BuildExecutableFromConfig(config);
+    }
     if (!built.ok() || !built.model) throw std::runtime_error("The model does not build: " + built.error_message);
 
     next_step();  // weights

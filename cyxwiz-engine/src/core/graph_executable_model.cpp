@@ -1040,6 +1040,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                 RequireLayerInputs(incoming, node.node_id);
                 const auto layer_start = std::chrono::steady_clock::now();
                 const std::vector<Tensor> input_grads = module->BackwardInputs(grad);
+                if (!module->IsTrainable()) ReleaseModuleGradients(*module);
                 TraceLayer("ModelBackward", module_index, *module, layer_start);
                 if (input_grads.size() != incoming.size()) {
                     throw std::runtime_error("GraphExecutableModel: a multi-input layer returned " +
@@ -1061,6 +1062,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
             }
             const auto layer_start = std::chrono::steady_clock::now();
             Tensor input_grad = module->Backward(grad);
+            if (!module->IsTrainable()) ReleaseModuleGradients(*module);
             TraceLayer("ModelBackward", module_index, *module, layer_start);
             returned(0, &input_grad);
         } else if (IsGraphOpNode(node.node_id)) {

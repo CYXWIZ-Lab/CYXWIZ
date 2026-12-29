@@ -1,3 +1,4 @@
+#include "cyxwiz/layers/gradient_values.h"
 #include "layer_arrayfire_utils.h"
 
 #include <limits>
@@ -55,11 +56,13 @@ int CheckedIntDim(size_t value, const char* name) {
 }
 
 af::array XavierUniform(int fan_in, int fan_out, af::dim4 dims) {
+    if (WeightsFromFileScope::Active()) return af::constant(0.0f, dims, f32);
     float limit = std::sqrt(6.0f / (fan_in + fan_out));
     return af::randu(dims, af::dtype::f32) * 2.0f * limit - limit;
 }
 
 af::array KaimingUniform(int fan_in, af::dim4 dims) {
+    if (WeightsFromFileScope::Active()) return af::constant(0.0f, dims, f32);
     float limit = std::sqrt(6.0f / fan_in);
     return af::randu(dims, af::dtype::f32) * 2.0f * limit - limit;
 }

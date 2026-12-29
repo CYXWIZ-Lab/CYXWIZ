@@ -175,6 +175,7 @@ Parameters, made as LinearLayer makes its own: attention_weight [A, C or 3C] (W)
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths for the next Forward (and its Backward); null: every step is real.
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
+- `void ReleaseGradients()`: Lets the gradients go (ReleaseGradientValues): the next Backward makes them again.
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`: Takes the names it holds; throws std::invalid_argument for another shape.
 - `std::map<std::string, Tensor> GetGradients()`
