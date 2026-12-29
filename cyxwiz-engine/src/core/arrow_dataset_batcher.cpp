@@ -1,4 +1,5 @@
 #include "dataset_batcher.h"
+#include "batch_cursor.h"
 #include "sample_transform_history.h"
 #include "sample_trace_presentation.h"
 #include "sample_trace_partition.h"
@@ -492,8 +493,7 @@ Batch ArrowDatasetBatcher::GetNextBatch() {
 
 void ArrowDatasetBatcher::SkipBatches(size_t batches) {
     if (IsEpochComplete()) return;
-    const size_t left = indices_.size() - current_index_;
-    current_index_ += batches > left / batch_size_ ? left : batches * batch_size_;
+    current_index_ = AdvanceBatchCursor(current_index_, indices_.size(), batch_size_, batches);
     if (IsEpochComplete()) token_lengths_.EndPass();
 }
 
@@ -866,13 +866,7 @@ bool ArrowDatasetBatcher::IsEpochComplete() const {
 }
 
 size_t ArrowDatasetBatcher::GetNumBatches() const {
-    if (batch_size_ == 0 || indices_.empty()) {
-        return 0;
-    }
-    if (drop_last_) {
-        return indices_.size() / batch_size_;
-    }
-    return 1 + (indices_.size() - 1) / batch_size_;
+    return CountBatches(indices_.size(), batch_size_, drop_last_);
 }
 
 // Converts the feature columns of `rows` to float into `out` ([count, num_features_],

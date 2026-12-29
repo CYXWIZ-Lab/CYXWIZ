@@ -3945,6 +3945,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     };
 
     const size_t total_batches = batches.NumBatches();
+    if (total_batches > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::overflow_error("Training batch count exceeds the checkpoint and progress counter range");
     const int total = static_cast<int>(total_batches);
     AttachGraphScheduleIfPending(total_batches);
     UpdateMetrics([total](TrainingMetrics& m) {
@@ -3969,7 +3971,11 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                                      " of epoch " + std::to_string(epoch) + ", but this epoch has " +
                                      std::to_string(total_batches) + " batches");
         }
-        batches.Skip(static_cast<size_t>(resume_point.next_batch));
+        // Preserve the existing checkpoint if replay is interrupted. No
+        // optimizer step has run and trained_epoch_ remains empty.
+        if (!batches.Skip(static_cast<size_t>(resume_point.next_batch), [this] { return ShouldStop(); })) return 0;
+        if (resume_point.next_batch < total && batches.Complete())
+            throw std::runtime_error("No data remains after restoring the saved batch position");
         batch_num = resume_point.next_batch;
         last_checked_batch = batch_num;
         // Every loss's sums (TOFIX251 251.15): the plan check matched the

@@ -27,6 +27,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -101,7 +102,21 @@ public:
     void Reset() { batcher_->Reset(); }
     // A run resumed inside an epoch skips the batches its checkpoint trained
     // (every kind of data, TOFIX242 2.6e).
-    void Skip(size_t batches) { batcher_->SkipBatches(batches); }
+    bool Skip(size_t batches, const std::function<bool()>& stopped = {}) {
+        if (!stopped) {
+            batcher_->SkipBatches(batches);
+            return true;
+        }
+        // Some sources must actually read every skipped batch to replay
+        // their random draws. Let Stop interrupt that work between reads.
+        for (size_t i = 0; i < batches; ++i) {
+            if (stopped()) return false;
+            if (batcher_->IsEpochComplete())
+                throw std::runtime_error("Training data ended before the saved batch position");
+            batcher_->SkipBatches(1);
+        }
+        return !stopped();
+    }
     // The next batch into step; false at the pass's end. A loss whose target
     // the model makes has its lengths (the text's: one per character) and
     // no targets until ReadMadeTargets.
