@@ -28,6 +28,7 @@
 #include "bindings_sequence.h"
 #include "bindings_audio_batch.h"
 #include "bindings_optimize.h"
+#include "bindings_optimizer_step.h"
 #include "bindings_utilities.h"
 #include "bindings_system.h"
 #include "bindings_model.h"
@@ -389,12 +390,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Optimizer base class
     py::class_<cyxwiz::Optimizer>(m, "Optimizer")
-        .def("step", &cyxwiz::Optimizer::Step,
+        .def("step", &pycyxwiz_bindings::StepOptimizer<cyxwiz::Optimizer>,
              py::arg("parameters"),
              py::arg("gradients"),
-             "Update parameters using gradients")
+             "Update the supplied Tensor objects in place. Use one name per parameter.")
         .def("zero_grad", &cyxwiz::Optimizer::ZeroGrad,
-             "Clear optimizer state")
+             "Keep optimizer state. Gradients are owned by the caller.")
         .def("set_learning_rate", &cyxwiz::Optimizer::SetLearningRate,
              py::arg("lr"),
              "Set learning rate")
@@ -413,8 +414,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("weight_decay") = 0.0,
              py::arg("nesterov") = false,
              "SGD optimizer with optional momentum, Nesterov momentum and L2 weight decay (torch.optim.SGD, dampening 0)")
-        .def("step", &cyxwiz::SGDOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::SGDOptimizer::ZeroGrad);
 
     // Adam Optimizer
@@ -425,8 +424,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("beta2") = 0.999,
              py::arg("epsilon") = 1e-8,
              "Adam optimizer")
-        .def("step", &cyxwiz::AdamOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::AdamOptimizer::ZeroGrad);
 
     // AdamW Optimizer
@@ -437,9 +434,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("beta2") = 0.999,
              py::arg("epsilon") = 1e-8,
              py::arg("weight_decay") = 0.01,
-             "AdamW optimizer (Adam with decoupled weight decay)")
-        .def("step", &cyxwiz::AdamWOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"));
+             "AdamW optimizer (Adam with decoupled weight decay)");
 
     // RMSprop Optimizer
     py::class_<cyxwiz::RMSpropOptimizer, cyxwiz::Optimizer>(m, "RMSprop")
@@ -449,8 +444,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("epsilon") = 1e-8,
              py::arg("momentum") = 0.0,
              "RMSprop optimizer")
-        .def("step", &cyxwiz::RMSpropOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::RMSpropOptimizer::ZeroGrad);
 
     // AdaGrad Optimizer
@@ -459,8 +452,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("learning_rate") = 0.01,
              py::arg("epsilon") = 1e-10,
              "AdaGrad optimizer")
-        .def("step", &cyxwiz::AdaGradOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::AdaGradOptimizer::ZeroGrad);
 
     // NAdam Optimizer
@@ -471,8 +462,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("beta2") = 0.999,
              py::arg("epsilon") = 1e-8,
              "NAdam optimizer (Nesterov-accelerated Adam)")
-        .def("step", &cyxwiz::NAdamOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::NAdamOptimizer::ZeroGrad);
 
     // Adadelta Optimizer
@@ -481,8 +470,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("rho") = 0.9,
              py::arg("epsilon") = 1e-6,
              "Adadelta optimizer - no learning rate required")
-        .def("step", &cyxwiz::AdadeltaOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::AdadeltaOptimizer::ZeroGrad)
         .def("get_rho", &cyxwiz::AdadeltaOptimizer::GetRho,
              "Get decay rate (rho)");
@@ -496,8 +483,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("epsilon") = 1e-6,
              py::arg("weight_decay") = 0.01,
              "LAMB optimizer for large batch training (e.g., BERT)")
-        .def("step", &cyxwiz::LAMBOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::LAMBOptimizer::ZeroGrad)
         .def("get_beta1", &cyxwiz::LAMBOptimizer::GetBeta1)
         .def("get_beta2", &cyxwiz::LAMBOptimizer::GetBeta2)
@@ -507,11 +492,11 @@ PYBIND11_MODULE(pycyxwiz, m) {
     // Note: Use create_lr_warmup() factory function to create instances
     py::class_<cyxwiz::LRWarmup>(m, "LRWarmup",
         "Learning rate warmup wrapper. Use create_lr_warmup() to create instances.")
-        .def("step", &cyxwiz::LRWarmup::Step,
+        .def("step", &pycyxwiz_bindings::StepOptimizer<cyxwiz::LRWarmup>,
              py::arg("parameters"), py::arg("gradients"),
              "Perform optimizer step with warmup-adjusted learning rate")
         .def("zero_grad", &cyxwiz::LRWarmup::ZeroGrad,
-             "Clear optimizer state")
+             "Keep optimizer state. Gradients are owned by the caller.")
         .def("get_current_lr", &cyxwiz::LRWarmup::GetCurrentLR,
              "Get current learning rate (after warmup adjustment)")
         .def("get_warmup_progress", &cyxwiz::LRWarmup::GetWarmupProgress,

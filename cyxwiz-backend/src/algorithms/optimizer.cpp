@@ -55,9 +55,12 @@ std::unique_ptr<Optimizer> CreateOptimizer(OptimizerType type, double learning_r
             return std::make_unique<AdaGradOptimizer>(learning_rate);
         case OptimizerType::NAdam:
             return std::make_unique<NAdamOptimizer>(learning_rate);
-        case OptimizerType::Adadelta:
-            // Adadelta doesn't use learning_rate, but we accept it for consistency
-            return std::make_unique<AdadeltaOptimizer>();
+        case OptimizerType::Adadelta: {
+            optimizer_detail::ValidateNonNegative(learning_rate, "Adadelta", "learning rate");
+            auto optimizer = std::make_unique<AdadeltaOptimizer>();
+            optimizer->SetLearningRate(learning_rate);
+            return optimizer;
+        }
         case OptimizerType::LAMB:
             return std::make_unique<LAMBOptimizer>(learning_rate);
         default:

@@ -73,11 +73,36 @@ print(loss.shape())                           # [1]
 `cx.create_optimizer(cx.OptimizerType.AdamW, 0.001)` makes one by type.
 `get_learning_rate()` and `set_learning_rate(lr)` read and change the rate.
 
-`optimizer.step(parameters, gradients)` takes the two dicts of
-`get_parameters()` and `get_gradients()`, but from Python it changes
-nothing: the dicts hold copies, and the update is lost. Train through
-`Sequential.update_parameters`. The same holds for `LRWarmup.step`; to warm
-up the rate, change it yourself (below).
+For a `Sequential` model, call `model.update_parameters(optimizer)`.
+For a manual update, `optimizer.step(parameters, gradients)` and
+`LRWarmup.step(parameters, gradients)` update the Float32 tensors in the
+parameter dictionary. Other references to those tensors see the update.
+
+```python
+weight = cx.Tensor.ones([1, 1])
+parameters = {"weight": weight}
+sgd = cx.SGD(learning_rate=0.1, momentum=0.0)
+sgd.step(parameters, {"weight": cx.Tensor.ones([1, 1]) * 0.25})
+assert abs(weight.at(0, 0) - 0.975) < 1e-6
+```
+
+A standalone layer's `get_parameters()` returns a snapshot. After
+`layer.backward(...)`, update that snapshot and write it back.
+
+```python
+layer = cx.Dense(1, 1, use_bias=False)
+layer.set_parameters({"weight": cx.Tensor.ones([1, 1])})
+layer.forward(cx.Tensor.ones([1, 1]))
+layer.backward(cx.Tensor.ones([1, 1]) * 0.25)
+params = layer.get_parameters()
+sgd.step(params, layer.get_gradients())
+layer.set_parameters(params)
+assert abs(layer.forward(cx.Tensor.ones([1, 1])).at(0, 0) - 0.975) < 1e-6
+```
+
+Use the same optimizer across steps to retain momentum and other state.
+A parameter without a gradient stays unchanged. For a shared tensor,
+combine its gradients under one parameter name before calling `step`.
 
 ## A full loop: shuffle, batches, validation
 
