@@ -1,5 +1,8 @@
 #include "trained_policy.h"
 
+#include "../../plugin/environment_text.h"
+#include "../dense_activation_configuration_policy.h"
+#include "../normalization_regularization_configuration_policy.h"
 #include "../execution_device_preferences.h"
 #include "../formats/cyxmodel_format.h"
 #include "../graph_compiler.h"
@@ -51,10 +54,9 @@ int PolicySchema(RLAlgorithm algorithm) {
     return kPpoPolicySchema;
 }
 
-// The graph's layers plus the head's output layer (and a tanh after it:
-// TD3's actor), not initialised
-std::unique_ptr<IExecutableModel> Layers(const std::vector<CompiledLayer>& hidden, size_t inputs, size_t outputs,
-                                         const char* what, std::string& error, bool tanh = false) {
+// Include the output modules in the chain used by construction and export.
+std::vector<CompiledLayer> WithOutput(const std::vector<CompiledLayer>& hidden, size_t outputs,
+                                      const char* what, bool tanh) {
     std::vector<CompiledLayer> layers = hidden;
     CompiledLayer head;
     head.type = gui::NodeType::Dense;
@@ -68,7 +70,73 @@ std::unique_ptr<IExecutableModel> Layers(const std::vector<CompiledLayer>& hidde
         squash.name = std::string(what) + " tanh";
         layers.push_back(squash);
     }
-    auto built = BuildNetworkFromLayers(layers, inputs);
+    return layers;
+}
+
+// Serialize the acting chain once at export. The simulator never needs to
+// interpret an Engine graph, or guess which of the saved networks to run.
+json ActingDescription(const RLTrainingConfiguration& config, bool normalize) {
+    using Node = gui::NodeType;
+    const bool dqn = config.algorithm == RLAlgorithm::DQN;
+    const bool td3 = config.algorithm == RLAlgorithm::TD3;
+    const bool sac = config.algorithm == RLAlgorithm::SAC;
+    const std::string role = dqn ? "q" : (sac || td3) ? "actor" : "policy";
+    const auto layers = WithOutput(dqn ? config.q_layers : config.policy_layers,
+                                   (sac ? 2 : 1) * config.policy_outputs, role.c_str(), td3);
+    json chain = json::array();
+    for (size_t i = 0; i < layers.size(); ++i) {
+        const auto& layer = layers[i];
+        const std::string prefix = role + ".layer" + std::to_string(i) + ".";
+        DenseActivationConfiguration activation;
+        if (auto problem = ResolveDenseActivationConfiguration(layer.type, layer.parameters, activation,
+                                                                 layer.units, layer.negative_slope, layer.alpha))
+            throw std::runtime_error(*problem);
+        json op;
+        switch (layer.type) {
+            case Node::Dropout: continue;  // No operation at inference, still counts in the tensor names.
+            case Node::Dense:
+                op = {{"kind", "dense"}, {"weight", prefix + "weight"}, {"bias", prefix + "bias"}};
+                break;
+            case Node::LayerNorm: {
+                NormalizationRegularizationConfiguration norm;
+                if (auto problem = ResolveNormalizationRegularizationConfiguration(layer.type, layer.parameters, norm))
+                    throw std::runtime_error(*problem);
+                op = {{"kind", "layer_norm"}, {"epsilon", norm.epsilon}};
+                if (norm.elementwise_affine) {
+                    op["gamma"] = prefix + "gamma";
+                    op["beta"] = prefix + "beta";
+                }
+                break;
+            }
+            case Node::LeakyReLU: op = {{"kind", "leaky_relu"}, {"slope", activation.negative_slope}}; break;
+            case Node::ELU: op = {{"kind", "elu"}, {"alpha", activation.elu_alpha}}; break;
+            case Node::ReLU: op["kind"] = "relu"; break;
+            case Node::SELU: op["kind"] = "selu"; break;
+            case Node::GELU: op["kind"] = "gelu_tanh"; break;
+            case Node::Swish: op["kind"] = "swish"; break;
+            case Node::Mish: op["kind"] = "mish"; break;
+            case Node::Hardswish: op["kind"] = "hardswish"; break;
+            case Node::Hardsigmoid: op["kind"] = "hardsigmoid"; break;
+            case Node::ReLU6: op["kind"] = "relu6"; break;
+            case Node::Sigmoid: op["kind"] = "sigmoid"; break;
+            case Node::Tanh: op["kind"] = "tanh"; break;
+            case Node::Softmax: op["kind"] = "softmax"; break;
+            default: throw std::runtime_error("Cannot export acting layer " + layer.name);
+        }
+        chain.push_back(std::move(op));
+    }
+    auto prepare = json::array();
+    if (normalize) prepare.push_back("normalize");
+    const char* output = sac ? "tanh_scale" : td3 ? "scale" : config.environment.OneChoice() ? "highest" : "limits";
+    return {{"version", 1}, {"network", role}, {"inputs", config.observation_size},
+            {"prepare", prepare}, {"layers", std::move(chain)}, {"output", output}};
+}
+
+// The graph's layers plus the head's output layer (and a tanh after it:
+// TD3's actor), not initialised
+std::unique_ptr<IExecutableModel> Layers(const std::vector<CompiledLayer>& hidden, size_t inputs, size_t outputs,
+                                         const char* what, std::string& error, bool tanh = false) {
+    auto built = BuildNetworkFromLayers(WithOutput(hidden, outputs, what, tanh), inputs);
     if (!built.ok()) {
         error = std::string("The ") + what + " network could not be built: " + built.error_message;
         return nullptr;
@@ -679,6 +747,8 @@ bool WritePolicyFile(const PolicyRecord& record, const PolicySnapshot& snapshot,
 
         json policy_json = {
             {"schema_version", PolicySchema(config.algorithm)},
+            {"description", plugin::text::Writer::Text(info)},
+            {"acting", ActingDescription(config, snapshot.normalizer && snapshot.normalizer->Settings().observations)},
             {"algorithm", RLAlgorithmName(config.algorithm)},
             {"environment",
              {{"key", config.environment_key},

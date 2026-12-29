@@ -628,7 +628,16 @@ many copies as the evaluation did, so it shows the episode in the table.
   start again.
 - **Export report...** writes the policies (with their files' SHA-256), the
   settings, the seeds and every episode: JSON for the whole record, CSV with a
-  row for each episode.
+  row for each episode. Each JSON episode includes
+  `initial_observation_sha256`, the SHA-256 of the environment's float32 reset
+  observation before policy preprocessing. This identifies the observation
+  seen by the policy. Different hidden world states can have the same observation.
+
+To compare with CyxSim Studio, select one saved policy, one condition
+with the original settings, 100 episodes, and no baselines. Choose a seed
+different from the training seed. Export the completed JSON and open it
+with **Test 100 episodes** in Studio. Keep the original model file and
+world with the report. Re-saving a policy may change its file digest.
 
 An evaluation stops with an error when an episode passes 100,000 steps: give
 the environment a step limit.
@@ -818,6 +827,10 @@ keeps its trained policy until the next Train.
   - the three Adam states;
   - `rl/policy.json`: the environment and its settings, the observation
     normalisation statistics and the PPO updates.
+  - The task interface and an acting description for deterministic playback
+    in CyxSim Studio. Open the matching MuJoCo world and choose **Load a policy…**
+    under the robot's properties, or use **Run with a policy…** in the native
+    Godot training scene. Save older policies again to include this description.
   - A SAC policy holds the actor, both Q networks and their targets, the
     learned entropy weight and their Adam states instead (the replay buffer
     is not saved). A TD3 policy holds the actor and its target, both Q
