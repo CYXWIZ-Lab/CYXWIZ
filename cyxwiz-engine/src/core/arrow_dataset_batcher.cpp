@@ -482,7 +482,7 @@ Batch ArrowDatasetBatcher::GetNextBatch() {
     }
 
     const size_t batch_start = current_index_;
-    const size_t batch_end = std::min(current_index_ + batch_size_, indices_.size());
+    const size_t batch_end = current_index_ + std::min(batch_size_, indices_.size() - current_index_);
     Batch batch = AssembleBatch(indices_.data() + batch_start, batch_end - batch_start);
     current_index_ = batch_end;
     batch.last = IsEpochComplete();
@@ -492,7 +492,8 @@ Batch ArrowDatasetBatcher::GetNextBatch() {
 
 void ArrowDatasetBatcher::SkipBatches(size_t batches) {
     if (IsEpochComplete()) return;
-    current_index_ = std::min(indices_.size(), current_index_ + batches * batch_size_);
+    const size_t left = indices_.size() - current_index_;
+    current_index_ += batches > left / batch_size_ ? left : batches * batch_size_;
     if (IsEpochComplete()) token_lengths_.EndPass();
 }
 
@@ -857,7 +858,7 @@ void ArrowDatasetBatcher::Reset() {
 }
 
 bool ArrowDatasetBatcher::IsEpochComplete() const {
-    if (current_index_ >= indices_.size()) {
+    if (!batch_size_ || current_index_ >= indices_.size()) {
         return true;
     }
     return drop_last_ &&
@@ -871,7 +872,7 @@ size_t ArrowDatasetBatcher::GetNumBatches() const {
     if (drop_last_) {
         return indices_.size() / batch_size_;
     }
-    return (indices_.size() + batch_size_ - 1) / batch_size_;
+    return 1 + (indices_.size() - 1) / batch_size_;
 }
 
 // Converts the feature columns of `rows` to float into `out` ([count, num_features_],
