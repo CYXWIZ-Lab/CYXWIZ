@@ -11,14 +11,19 @@
 //    Split's Test input, and Fit on all rows.
 //  - Every kind of step a package holds has its case: the queries, the scalers,
 //    Rename Columns, the Cox Model, the trees and the blends of them.
+//  - A file another graph wrote is followed back to that graph: the package
+//    then reads the raw files, and a chain it cannot follow is refused.
 #include "../src/core/cox_model.h"
 #include "../src/core/cross_validation_runner.h"
+#include "../src/core/dataset_lineage.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_topology_utils.h"
 #include "../src/core/node_executors/classic_model_artifact.h"
+#include "../src/core/pipeline_executor.h"
 #include "../src/core/project_data_path.h"
 #include "../src/core/scratch_folder.h"
 #include "../src/core/split_partitioning.h"
+#include "../src/core/table_match.h"
 #include "../src/core/table_package.h"
 #include "../src/core/training_input_preparation.h"
 #include "../src/gui/graph_file.h"
@@ -407,7 +412,8 @@ void CheckAllRows() {
 
 // ---- Several Data Inputs ----
 
-void CheckSeveralInputs() {
+// 100 rows for the ids 0 to 49, two for each.
+Table VisitsTable() {
     std::vector<std::optional<int64_t>> row_id;
     std::vector<std::optional<double>> amount;
     std::vector<std::optional<std::string>> label;
@@ -419,10 +425,14 @@ void CheckSeveralInputs() {
     const auto ids = Column<arrow::Int64Builder>(row_id);
     const auto amounts = Column<arrow::DoubleBuilder>(amount);
     const auto labels = Column<arrow::StringBuilder>(label);
-    const Table visits = arrow::Table::Make(
+    return arrow::Table::Make(
         arrow::schema({arrow::field("row_id", ids->type()), arrow::field("amount", amounts->type()),
                        arrow::field("label", labels->type())}),
         {ids, amounts, labels});
+}
+
+void CheckSeveralInputs() {
+    const Table visits = VisitsTable();
     WriteTable(DataFile("visits.parquet"), visits);
 
     // 'now()' as text is no call: the graph is not refused for it.
@@ -1085,6 +1095,331 @@ void CheckFailures() {
     Check(FilesOf(taken.out) == std::map<std::string, std::string>{{"mine.txt", "mine"}}, "A folder in use keeps its files");
 }
 
+// ---- A file another graph wrote -----------------------------------------------------
+
+// Runs the graph as Execute Pipeline does: its export writes the file, and the
+// lineage beside that names the graph, unless it is not `saved`.
+void RunGraph(const fs::path& file, bool saved = true) {
+    const auto graph = ReadGraph(file);
+    const cyxwiz::RemoveAfter scratch{cyxwiz::NewFoldsScratch("table_package_test_")};
+    nlohmann::json pipeline;
+    std::string error;
+    bool ran = cyxwiz::PipelineJsonFromGraph(graph.nodes, graph.links, pipeline, error);
+    if (saved) pipeline["graph"] = file.string();
+    cyxwiz::PipelineExecutor executor;
+    executor.SetProjectRoot(file.parent_path().string());
+    executor.SetArtifactRoot((scratch.path / "artifacts").string());
+    executor.SetIngestionCacheRoot((scratch.path / "ingestion").string());
+    ran = ran && executor.ExecutePipeline(pipeline.dump());
+    Check(ran, "'" + file.filename().string() + "' runs " + error + executor.GetLastError());
+    executor.ReleaseAll();
+}
+
+// The graph of `steps`, run with its last step's table written to the data
+// file `out`.
+fs::path WriteAndRun(const std::string& name, std::vector<Step> steps, std::vector<Wire> wires, const std::string& out) {
+    const int last = static_cast<int>(steps.size());
+    const bool csv = fs::path(out).extension() == ".csv";
+    steps.push_back({csv ? gui::NodeType::ExportCSV : gui::NodeType::ExportParquet, "Write", {{"path", DataFile(out).string()}}});
+    wires.push_back({last, last + 1});
+    const fs::path file = WriteGraph(name, steps, wires);
+    RunGraph(file);
+    return file;
+}
+
+fs::path WriteAndRun(const std::string& name, const std::vector<Step>& steps, const std::string& out) {
+    return WriteAndRun(name, steps, InARow(steps), out);
+}
+
+bool AnyHolds(const std::vector<std::string>& lines, const std::string& part) {
+    return std::any_of(lines.begin(), lines.end(), [&](const std::string& line) { return Holds(line, part); });
+}
+
+// Two raw files one graph joins and sums, and another graph's model on the
+// file it wrote: the package reads the raw files.
+void CheckFromRawFiles() {
+    // The first graph names its files from its own folder, not the model
+    // graph's.
+    const fs::path raw = g_work / "graphs" / "earlier" / "raw";
+    fs::create_directories(raw);
+    WriteTable(raw / "rows.parquet", RowsTable(60));
+    WriteTable(raw / "new_rows.parquet", NewRows());
+    WriteTable(raw / "visits.parquet", VisitsTable());
+    const auto prepare = [](const std::string& name, const std::string& rows, const std::string& out) {
+        Step join = Sql("Join them",
+                        "SELECT r.*, s.visits, s.total FROM rows_in r LEFT JOIN sums s ON r.id = s.row_id ORDER BY r.id");
+        join.parameters[cyxwiz::kSqlInputAliasesParameter] = "rows_in, sums";
+        WriteAndRun(name,
+                    {TableInput("Rows", rows), TableInput("Visits", "raw/visits.parquet"),
+                     {gui::NodeType::GroupByAggregate, "Sums",
+                      {{"group_columns", "row_id"}, {"aggregations", "COUNT(*) AS visits, SUM(amount) AS total"}}},
+                     join},
+                    {{1, 4, 0}, {2, 3}, {3, 4, 1}}, out);
+    };
+    prepare("earlier/prepare", "raw/rows.parquet", "joined.parquet");
+    prepare("earlier/prepare_new", "raw/new_rows.parquet", "joined_new.parquet");
+
+    const std::map<std::string, std::string> label = {{"label_column", "event"}};
+    const fs::path graph = WriteGraph("from_raw_files",
+                                      {Input("Joined", "joined.parquet", label), Fill("mean"), Cox("risk"), Split(),
+                                       Input("New rows", "joined_new.parquet", label)},
+                                      {{1, 2}, {2, 3}, {3, 4}, {5, 4, 2}});
+    const Table table = EngineTable(graph);
+    const auto made = ExportCase("from_raw_files", graph);
+    CheckFiles("from_raw_files", {"model/n3_cox.json"});
+    Check(AnyHolds(made.steps, "'Rows' (Data Input) of 'prepare.cyxgraph': 10 columns") &&
+              AnyHolds(made.steps, "'Joined' (Data Input): reads 'joined.parquet', the table of 'Join them' of 'prepare.cyxgraph'"),
+          "from_raw_files: the chain names the graph before and what it wrote");
+    Check(!AnyHolds(made.outcomes, "learned from every row") && !AnyHolds(made.outcomes, "another order"),
+          "from_raw_files: nothing learned before, and the file's own order");
+
+    using nlohmann::json;
+    const auto plan = PlanOf("from_raw_files");
+    const auto& sources = plan.at("sources");
+    Check(sources.size() == 2 && sources.at(0).at("id") == "g1.n1" && sources.at(0).at("name") == "Rows" &&
+              sources.at(0).at("file") == "rows.parquet" && sources.at(0).at("marks") == false &&
+              sources.at(1).at("name") == "Visits",
+          "from_raw_files: the inputs are the raw files");
+    Check(sources.at(0).at("answer") == json::array({"time", "event"}) && sources.at(1).at("answer").empty(),
+          "from_raw_files: the raw rows may come without the answer");
+    std::vector<std::string> ids;
+    for (const auto& step : plan.at("steps")) ids.push_back(step.at("id").get<std::string>());
+    Check(ids == std::vector<std::string>{"g1.n3", "g1.n4", "n1", "n2", "n3"}, "from_raw_files: the steps of both graphs, in order");
+    const auto& read = plan.at("steps").at(2);
+    Check(read.at("kind") == "read" && read.at("input") == "g1.n4" && read.at("marks") == true && !read.contains("csv") &&
+              read.at("columns").size() == 12,
+          "from_raw_files: the model graph's Data Input reads the table made before it");
+    const auto& before = plan.at("earlier_graphs");
+    Check(before.size() == 1 && before.at(0).at("file") == "prepare.cyxgraph" && before.at(0).at("wrote") == "joined.parquet" &&
+              before.at(0).at("prefix") == "g1.",
+          "from_raw_files: the plan names the earlier graph");
+
+    const auto ask = [&](const std::string& name, const Table& rows, const Table& expected) {
+        WriteTable(CaseFolder(name) / "rows.parquet", rows);
+        WriteTable(CaseFolder(name) / "visits.parquet", VisitsTable());
+        WriteCase(name,
+                  {{"Rows=rows.parquet", "Visits=visits.parquet"},
+                   "predictions.parquet",
+                   "",
+                   {std::to_string(rows->num_rows()) + " rows of 'Rows', 100 rows of 'Visits' read"}},
+                  expected);
+    };
+    const auto marks = cyxwiz::PartitionValues(table);
+    ask("from_raw_files", RowsTable(60),
+        Without(RowsWhere(table, [&](size_t row) { return row < marks.size() && marks[row] != 2; }), kMarks));
+    SamePackage("from_raw_files", "raw_new_rows");
+    ask("raw_new_rows", Without(NewRows(), {"time", "event"}),
+        Without(TestRows(table), {"time", "event", cyxwiz::kSplitPartitionColumn}));
+
+    // The chain is told before a file is written, and the same bytes come out.
+    TablePackageRequest again;
+    again.graph = graph;
+    again.out = g_work / "again_from_raw_files";
+    std::vector<std::string> told;
+    bool nothing_yet = false;
+    again.before_writing = [&](const std::vector<std::string>& steps) {
+        told = steps;
+        nothing_yet = NothingAt(again.out);
+    };
+    Check(cyxwiz::ExportTablePackage(again).ok && FilesOf(again.out) == FilesOf(g_cases / "from_raw_files" / "package"),
+          "from_raw_files: exported again, the same bytes");
+    Check(nothing_yet && told == made.steps, "from_raw_files: the chain is told before anything is written");
+
+    // Asked to stop at the table, the file is the input.
+    again.out = CaseFolder("stopped_at_table") / "package";
+    again.stop_at_table = true;
+    const auto stopped = cyxwiz::ExportTablePackage(again);
+    Check(stopped.ok, "stopped_at_table: the package is written " + AllOf(stopped));
+    CheckFiles("stopped_at_table", {"model/n3_cox.json"});
+    const auto short_plan = PlanOf("stopped_at_table");
+    Check(short_plan.at("sources").size() == 1 && short_plan.at("sources").at(0).at("name") == "Joined" &&
+              short_plan.at("steps").size() == 2 && !short_plan.contains("earlier_graphs"),
+          "stopped_at_table: the model graph alone");
+    fs::copy_file(DataFile("joined_new.parquet"), CaseFolder("stopped_at_table") / "rows.parquet");
+    WriteCase("stopped_at_table", {{"Joined=rows.parquet"}, "predictions.parquet", "", {"20 rows read"}},
+              Without(TestRows(table), kMarks));
+}
+
+// Three graphs, a CSV file and a Parquet file between them, a scaler in the
+// second one, and one raw file that the first and the last graph read.
+void CheckThreeGraphs() {
+    WriteAndRun("first", {Input("Rows", "rows.parquet"), Sql("Fewer", "SELECT * FROM input WHERE id % 10 <> 9 ORDER BY id")},
+                "first.csv");
+    WriteAndRun("second",
+                {Input("First", "first.csv", {{"file_type", "csv"}, {"has_header", "true"}}),
+                 {gui::NodeType::StandardScaler, "Scale", {{"columns", "x,y"}}}},
+                "second.parquet");
+    Step join = Sql("Beside the raw rows",
+                    "SELECT s.*, r.b AS raw_b, r.narrow AS raw_narrow FROM scaled s LEFT JOIN raw r ON s.id = r.id ORDER BY s.id");
+    join.parameters[cyxwiz::kSqlInputAliasesParameter] = "scaled, raw";
+    const fs::path graph = WriteGraph("third",
+                                      {Input("Second", "second.parquet"), Input("Rows", "rows.parquet"), join, Cox("risk"), Split()},
+                                      {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}});
+    const Table table = EngineTable(graph);
+    const auto made = ExportCase("three_graphs", graph);
+    CheckFiles("three_graphs", {"model/g2.n2_scale.json", "model/n4_cox.json"});
+    const std::string learned =
+        "'Scale' of 'second.cyxgraph' learned from every row it was given, the test rows of 'third.cyxgraph' too";
+    Check(AnyHolds(made.outcomes, learned), "three_graphs: it says that a step before learned from the test rows");
+    Check(Holds(FilesOf(g_cases / "three_graphs" / "package").at("README.md"), learned), "three_graphs: the README says so too");
+    Check(AnyHolds(made.steps, "'Rows' (Data Input): the rows of 'Rows' of 'first.cyxgraph'"),
+          "three_graphs: the raw file two graphs read is one input");
+
+    const auto plan = PlanOf("three_graphs");
+    Check(plan.at("sources").size() == 1 && plan.at("sources").at(0).at("id") == "g1.n1", "three_graphs: one raw file");
+    std::map<std::string, nlohmann::json> steps;
+    for (const auto& step : plan.at("steps")) steps[step.at("id").get<std::string>()] = step;
+    Check(steps.size() == 7 && steps.count("g1.n2") && steps.count("g2.n2") && steps.count("n4"), "three_graphs: every graph's steps");
+    Check(steps["g2.n1"].value("input", "") == "g1.n2" && steps["g2.n1"].contains("csv"),
+          "three_graphs: what went through a CSV file goes through text again");
+    Check(steps["n1"].value("input", "") == "g2.n2" && !steps["n1"].contains("csv") && steps["n2"].value("input", "") == "g1.n1" &&
+              !steps["n2"].contains("csv"),
+          "three_graphs: what each Data Input reads");
+    WriteTable(CaseFolder("three_graphs") / "rows.parquet", RowsTable(60));
+    WriteCase("three_graphs", {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read"}}, Without(table, kMarks));
+}
+
+// An earlier graph that keeps only the rows with an answer gives new rows
+// without one no row, and the program says which step.
+void CheckNoRowFromBefore() {
+    WriteAndRun("known", {Input("Rows", "rows.parquet"), Sql("Known", "SELECT * FROM input WHERE \"time\" IS NOT NULL ORDER BY id")},
+                "known.parquet");
+    const fs::path graph = WriteGraph("no_row_from_before", {Input("Table", "known.parquet"), Fill("mean"), Cox("risk"), Split()});
+    ExportCase("no_row_from_before", graph);
+    const Table answers = EngineTable(graph);
+    WriteTable(CaseFolder("no_row_from_before") / "rows.parquet", Without(RowsTable(20), {"time", "event"}));
+    WriteCase("no_row_from_before",
+              {{"Rows=rows.parquet"}, "predictions.parquet", "", {"'Known' gave no row.", "The new rows hold no 'time', 'event'"}},
+              Without(RowsWhere(answers, [](size_t) { return false; }), {"time", "event", cyxwiz::kSplitPartitionColumn}));
+}
+
+void CheckOtherOrder() {
+    const auto steps = [](const std::string& order) {
+        return std::vector<Step>{Input("Rows", "rows.parquet"), Sql("Order", "SELECT * FROM input ORDER BY id" + order)};
+    };
+    WriteAndRun("ordered", steps(""), "ordered.parquet");
+    WriteGraph("ordered", steps(" DESC"));
+    const auto made = ExportCase("other_order", WriteGraph("other_order", {Input("Table", "ordered.parquet"), Cox("risk"), Split()}));
+    Check(AnyHolds(made.outcomes, "The rows of 'ordered.parquet' come in another order when 'ordered.cyxgraph' runs again"),
+          "other_order: it says that the rows' order is another one");
+}
+
+void CheckRefusedEarlierGraphs() {
+    WriteTable(DataFile("raw.parquet"), RowsTable(60));
+    const Step rows = Input("Rows", "raw.parquet");
+    const Step order = Sql("Order", "SELECT * FROM input ORDER BY id");
+    const std::vector<Step> model = {Input("Table", "made.parquet"), Cox("risk"), Split()};
+    TablePackageRequest request = RequestFor(model, InARow(model));
+    const auto write = [&] { return WriteAndRun("source", {rows, order}, "made.parquet"); };
+
+    write();
+    WriteTable(DataFile("made.parquet"), RowsTable(59));
+    Refused("A file changed since", request,
+            {"'made.parquet' was changed after 'source.cyxgraph' wrote it: run that graph again; --stop-at-table"});
+    request.stop_at_table = true;
+    Check(cyxwiz::ExportTablePackage(request).ok, "A file changed since: it is exported from the file when that is asked for");
+    fs::remove_all(request.out);
+    request.stop_at_table = false;
+
+    RunGraph(write(), /*saved=*/false);
+    Refused("A graph that was never saved", request, {"'made.parquet' was written by a graph that had not been saved"});
+    write();
+    WriteText(cyxwiz::LineagePathFor(DataFile("made.parquet").string()), "{");
+    Refused("A lineage file that is broken", request, {"what made 'made.parquet' cannot be told"});
+    fs::remove(write());
+    Refused("A graph that is gone", request, {"the graph that wrote 'made.parquet' is not at '"});
+    WriteText(write(), "no graph");
+    Refused("A graph that cannot be read", request, {"'source.cyxgraph', which wrote 'made.parquet', cannot be read"});
+    write();
+    WriteGraph("source", {rows});
+    Refused("A step that is gone", request, {"'source.cyxgraph' no longer has the step 'Order' that 'made.parquet' is from"});
+
+    // The graph was changed since, and its steps give other rows.
+    write();
+    WriteGraph("source", {rows, Sql("Order", "SELECT * FROM input WHERE id < 50 ORDER BY id")});
+    Refused("Fewer rows now", request,
+            {"'source.cyxgraph', which wrote 'made.parquet': its steps give another table now (the file holds 60 rows, and there are "
+             "50 now): run that graph again"});
+    WriteGraph("source", {rows, Sql("Order", "SELECT * REPLACE (x + 0.001 AS x) FROM input ORDER BY id")});
+    Refused("Other values now", request, {"(column 'x' holds other values now)"});
+    WriteGraph("source", {rows, Sql("Order", "SELECT * EXCLUDE (event) FROM input ORDER BY id")});
+    Refused("A column less now", request, {"(column 10 is 'event' in the file and none now)"});
+    WriteGraph("source", {rows, Sql("Order", "SELECT no_such_column FROM input")});
+    Fails("An earlier graph that does not run", request, "'source.cyxgraph', which wrote 'made.parquet', did not run again");
+
+    write();
+    WriteTable(DataFile("raw.parquet"), RowsTable(61));
+    Refused("A raw file changed since", request, {"'raw.parquet', which it reads, was changed since: run that graph again"});
+    fs::remove(DataFile("raw.parquet"));
+    Refused("A raw file that is gone", request, {"raw.parquet' is not there: put it back"});
+    WriteTable(DataFile("raw.parquet"), RowsTable(60));
+
+    // What a package cannot hold is refused in an earlier graph too, by the
+    // names of the step and its graph.
+    write();
+    WriteGraph("source",
+               {rows, order, {gui::NodeType::LogTransform, "Logarithm", {}}, Sql("Chance", "SELECT *, random() AS r FROM input")},
+               {{1, 3}, {3, 4}, {4, 2}});
+    Refused("Steps with no translation before", request,
+            {"'source.cyxgraph', which wrote 'made.parquet': 'Logarithm' (", "'Chance' (SQL Query) uses random()"});
+    const Step scale = {gui::NodeType::StandardScaler, "Scale", {{"columns", "x,y"}}};
+    WriteAndRun("source", {rows, scale}, "made.parquet");
+    WriteGraph("source", {rows, scale, Split()});
+    Refused("A step before that learned from a split's Train rows", request,
+            {"'Scale' (Standard Scaler) learned from the Train rows of that graph's own Data Split"});
+
+    // The two files are made from each other.
+    WriteTable(DataFile("other.parquet"), RowsTable(60));
+    const auto from_other = [&] { WriteAndRun("source", {Input("Other", "other.parquet"), order}, "made.parquet"); };
+    from_other();
+    WriteAndRun("back", {Input("Made", "made.parquet"), order}, "other.parquet");
+    from_other();
+    Refused("A chain without a beginning", request, {"'made.parquet' is made from itself"});
+
+    // One name for two files.
+    write();
+    const Step join = {gui::NodeType::JoinTables, "Join", {{"join_type", "left"}, {"left_on", "kind"}, {"right_on", "key"}}};
+    Refused("Two Data Inputs with one name in two graphs",
+            {Input("Table", "made.parquet"), Input("Rows", "groups.parquet"), join, Cox("risk"), Split()},
+            {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}},
+            {"two Data Inputs are named 'Rows', one in 'source.cyxgraph' and one in 'refused.cyxgraph'"});
+}
+
+// How a file is compared with the table its graph gives now.
+void CheckTableMatch() {
+    const Table rows = WithCells(RowsTable(60), "x", {{3, 0.3}});
+    const auto same = [](const Table& in_file, const Table& now, bool same_order) {
+        const auto match = cyxwiz::MatchTables(in_file, now);
+        return match.difference.empty() && match.same_order == same_order;
+    };
+    const auto differs = [](const Table& in_file, const Table& now, const std::string& how) {
+        const auto match = cyxwiz::MatchTables(in_file, now);
+        if (match.difference != how) std::cout << "         " << match.difference << "\n";
+        return match.difference == how;
+    };
+    std::vector<std::optional<int64_t>> back;
+    for (int64_t row = rows->num_rows(); row > 0; --row) back.push_back(row - 1);
+    const auto turned = arrow::compute::Take(rows, Column<arrow::Int64Builder>(back));
+    Check(same(rows, rows, true), "a table is the same as itself, missing values and NaN too");
+    Check(turned.ok() && same(rows, turned->table(), false), "the same rows in another order");
+    Check(same(rows, WithCells(rows, "x", {{3, 0.1 + 0.2}}), true), "a number that differs in its last digit is the same");
+    const auto other = turned.ok() ? WithCells(turned->table(), "x", {{56, 0.1 + 0.2}}) : nullptr;
+    Check(other && same(rows, other, false), "in another order too");
+    Check(differs(rows, WithCells(rows, "x", {{3, 0.3000001}}), "column 'x' holds other values now"), "another number");
+    Check(differs(WithCells(rows, "a", {}), WithCells(rows, "a", {{7, std::nullopt}}), "column 'a' holds other values now"),
+          "a missing value is not NaN");
+    const std::vector<std::optional<std::string>> words(60, "k1");
+    Check(differs(rows, WithColumn(rows, "kind", Column<arrow::StringBuilder>(words)), "column 'kind' holds other values now"),
+          "another text");
+    const std::vector<std::optional<int64_t>> numbers(60, 1);
+    Check(differs(rows, WithColumn(rows, "kind", Column<arrow::Int64Builder>(numbers)),
+                  "column 'kind' holds string values in the file and int64 values now"),
+          "numbers for text");
+    Check(differs(rows, Without(rows, {"a"}), "column 2 is 'a' in the file and 'b' now"), "a column less");
+    Check(differs(rows, rows->Slice(0, 59), "the file holds 60 rows, and there are 59 now"), "a row less");
+    Check(same(rows->Slice(0, 0), rows->Slice(0, 0), true), "no rows are the same as no rows");
+}
+
 }  // namespace
 
 int main() {
@@ -1107,7 +1442,9 @@ int main() {
     for (void (*const check)() : {CheckSameRows, CheckNewRows, CheckAllRows, CheckSeveralInputs, CheckCsv, CheckWiderNumbers,
                                   CheckDroppedRows, CheckAnswerColumns, CheckScalers, CheckRename, CheckTrees,
                                   CheckWiderNumbersInSteps, CheckModelsInARow, CheckBlends, CheckExampleBlend,
-                                  CheckRefusedBeforeTheRun, CheckRefusedAfterTheRun, CheckFailures}) {
+                                  CheckRefusedBeforeTheRun, CheckRefusedAfterTheRun, CheckFailures, CheckFromRawFiles,
+                                  CheckThreeGraphs, CheckNoRowFromBefore, CheckOtherOrder, CheckRefusedEarlierGraphs,
+                                  CheckTableMatch}) {
         try {
             check();
         } catch (const std::exception& e) {

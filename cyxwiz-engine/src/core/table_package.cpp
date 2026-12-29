@@ -4,6 +4,8 @@
 #include "combine_predictions.h"
 #include "csv_ingestion_options.h"
 #include "data_input_formats.h"
+#include "data_registry.h"
+#include "dataset_lineage.h"
 #include "fitted_model_step.h"
 #include "fitted_state_link.h"
 #include "fitted_state_path.h"
@@ -15,6 +17,7 @@
 #include "parameter_visibility.h"
 #include "path_text.h"
 #include "pipeline_runtime_capabilities.h"
+#include "pipeline_type_names.h"
 #include "process_id.h"
 #include "project_data_path.h"
 #include "scratch_folder.h"
@@ -22,6 +25,7 @@
 #include "split_partitioning.h"
 #include "sql_step_contract.h"
 #include "sql_transform.h"
+#include "table_match.h"
 #include "training_input_graph.h"
 #include "training_input_preparation.h"
 #include "user_folders.h"
@@ -66,9 +70,6 @@ std::string Joined(const std::vector<std::string>& words, const char* separator 
     for (const auto& word : words) text += (text.empty() ? "" : separator) + word;
     return text;
 }
-
-// A step's id in the plan: the graph's node id.
-std::string PlanId(int node) { return "n" + std::to_string(node); }
 
 const std::string* Setting(const gui::MLNode& node, const char* key) {
     const auto it = node.parameters.find(key);
@@ -249,6 +250,7 @@ struct SourceFile {
     std::string path;
     std::string format;          // "csv", "parquet", ...
     bool auto_detected = false;  // the node names no format
+    std::string sha256;          // "" until it is asked for
 };
 
 bool ReadSourceFile(const gui::MLNode& source, const std::string& project_root, SourceFile& file, std::string& error) {
@@ -262,13 +264,13 @@ bool ReadSourceFile(const gui::MLNode& source, const std::string& project_root, 
 
 bool IsDelimited(const SourceFile& file) { return file.format == "csv" || file.format == "tsv"; }
 
-// Why new rows for this Data Input cannot be read, "" when they can.
-std::string SourceRefusal(const gui::MLNode& source, const std::string& project_root) {
+// Why new rows for this Data Input cannot be read, "" when they can: then
+// `file` is the one it reads.
+std::string SourceRefusal(const gui::MLNode& source, const std::string& project_root, SourceFile& file) {
     if (const std::string kind = Word(source, "file_category"); !kind.empty() && kind != "tabular")
         return "it reads '" + kind + "' data, and a package reads tables";
     if (const std::string from = Word(source, "source_type"); !from.empty() && from != "file")
         return "it reads from '" + from + "', and a package reads files";
-    SourceFile file;
     if (std::string error; !ReadSourceFile(source, project_root, file, error)) return error;
     if (file.path.empty()) return "it names no file";
     if (file.format == "auto") return "its file's name does not say how it is read: choose CSV, TSV or Parquet as its format";
@@ -460,11 +462,275 @@ private:
     std::map<int, std::vector<std::pair<std::string, int>>> inputs_;
 };
 
+// ---- The graphs ---------------------------------------------------------------------------
+
+struct PackageGraph;
+
+// A table the package makes or reads already, for a Data Input that needs no
+// file of new rows: the one `graph` hands on, or what its Data Input `input`
+// reads.
+struct HeldTable {
+    const PackageGraph* graph = nullptr;
+    std::optional<int> input;
+};
+
+// A graph whose steps go into the package: the one that is exported, or an
+// earlier one that wrote a file a Data Input reads.
+struct PackageGraph {
+    GraphDocument graph;
+    fs::path file;             // its .cyxgraph file
+    std::string project_root;  // where its relative data paths start
+    std::string prefix;        // of its steps' ids in the plan: "", "g1." for an earlier one
+    int feeder = -1;           // the node whose table it hands on
+    int last = -1;             // the step that table is from, once it ran
+    std::map<int, SourceFile> files;  // what its Data Inputs read, by their ids
+    std::map<int, HeldTable> held;    // the Data Inputs that need no file of new rows
+    StepRunCapture run;
+    std::optional<Chain> chain;
+
+    // An earlier graph's:
+    std::string wrote;       // the file a later graph reads
+    DatasetLineage lineage;  // how it was written
+    bool same_order = true;  // its steps give the file's rows in the file's order
+};
+
+std::string FileName(const std::string& path) { return Quoted(PathText(PathFromText(path).filename())); }
+
+std::string GraphName(const PackageGraph& from) { return Quoted(PathText(from.file.filename())); }
+
+// " of 'prepare.cyxgraph'" after a step of an earlier graph.
+std::string Of(const PackageGraph& from) { return from.prefix.empty() ? std::string() : " of " + GraphName(from); }
+
+// A step's id in the plan: the graph's node id, after the prefix of an earlier
+// graph ("n3", "g1.n3").
+std::string PlanId(const PackageGraph& from, int node) { return from.prefix + "n" + std::to_string(node); }
+
+// Relative data paths are looked up from this graph's folder while it stands.
+class SearchFrom {
+public:
+    explicit SearchFrom(const fs::path& graph) : before_(GraphDataSearchDirectory()) {
+        SetGraphDataSearchDirectoryFromGraphFile(graph.string());
+    }
+    ~SearchFrom() { GraphDataSearchDirectory() = before_; }
+    SearchFrom(const SearchFrom&) = delete;
+    SearchFrom& operator=(const SearchFrom&) = delete;
+
+private:
+    std::string before_;
+};
+
+// Why the steps `from` hands its table on from cannot go into a package, as far
+// as it shows before anything runs. Finds the files its Data Inputs read.
+std::vector<std::string> RefusalsOnThePath(PackageGraph& from) {
+    std::vector<std::string> refusals;
+    const std::set<int> path = Upstream(from.graph.links, from.feeder);
+    for (const auto& node : from.graph.nodes) {
+        if (!path.count(node.id)) continue;
+        if (IsSource(node)) {
+            SourceFile file;
+            if (const std::string why = SourceRefusal(node, from.project_root, file); !why.empty())
+                refusals.push_back(Named(node) + ": " + why);
+            else
+                from.files.emplace(node.id, std::move(file));
+            continue;
+        }
+        const PackageStepRule* rule = RuleOf(node.type);
+        if (!rule || !*rule->kind) {
+            refusals.push_back(Named(node) + " cannot be exported: " +
+                               (rule ? rule->reason : "a package has no translation of this step yet"));
+            continue;
+        }
+        // The step that fits them is none the package holds, so nothing here
+        // would see which rows it learned from.
+        if (StateInputLinked(node, from.graph.links))
+            refusals.push_back(Named(node) + " takes its fitted values from another step, and a package cannot tell which "
+                               "rows those were learned from: set its Mode to Fit + Transform");
+        if (std::string(rule->kind) != "sql") continue;
+        // The settings of these steps that hold SQL a person wrote.
+        for (const char* key : {kSqlQueryParameter, "condition", "formula", "aggregations"}) {
+            const std::string* sql = Setting(node, key);
+            if (const std::string part = sql ? ChangingPart(*sql) : std::string(); !part.empty())
+                refusals.push_back(Named(node) + " uses " + part + ", which gives another answer at each run");
+        }
+    }
+    return refusals;
+}
+
+// ---- The graphs before the exported one -----------------------------------------------------
+
+constexpr const char* kBeginAtTheFile = "; --stop-at-table begins at the files the exported graph reads instead";
+
+// An earlier graph's reasons, each with the graph and the file it wrote.
+void AddReasons(const PackageGraph& from, const std::vector<std::string>& reasons, std::vector<std::string>& refusals) {
+    for (const auto& reason : reasons)
+        refusals.push_back(GraphName(from) + ", which wrote " + FileName(from.wrote) + ": " + reason + kBeginAtTheFile);
+}
+
+// Whether two Data Inputs read one file one way, so one file of new rows serves
+// both.
+bool ReadAlike(const PackageGraph& a, int a_id, const PackageGraph& b, int b_id) {
+    const SourceFile &a_file = a.files.at(a_id), &b_file = b.files.at(b_id);
+    std::error_code ec;
+    if (a_file.format != b_file.format || !fs::equivalent(PathFromText(a_file.path), PathFromText(b_file.path), ec)) return false;
+    const gui::MLNode &a_node = *FindNode(a.graph.nodes, a_id), &b_node = *FindNode(b.graph.nodes, b_id);
+    for (const char* key : {"selected_columns", "columns", "max_rows"}) {
+        const std::string *a_value = Setting(a_node, key), *b_value = Setting(b_node, key);
+        if ((a_value ? *a_value : std::string()) != (b_value ? *b_value : std::string())) return false;
+    }
+    return CsvSettings(a_node, a_file) == CsvSettings(b_node, b_file);
+}
+
+// The graphs that wrote the files the exported one reads, and the files those
+// read, back to the raw ones: the lineage beside a file names the graph and the
+// step it is from (PipelineExecutor::WriteExportLineage).
+class EarlierGraphs {
+public:
+    explicit EarlierGraphs(const TablePackageRequest& request)
+        : project_root_(request.project_root), stop_(request.stop_at_table) {}
+
+    // Each one after those whose files it reads.
+    const std::vector<std::unique_ptr<PackageGraph>>& All() const { return graphs_; }
+
+    // Finds where the rows of `reader`'s Data Inputs come from: a file of new
+    // rows, a Data Input of another graph that reads the same file, or an
+    // earlier graph, which is followed in turn.
+    void Follow(PackageGraph& reader, std::vector<std::string>& refusals) {
+        std::vector<int> raw;
+        for (const auto& [id, file] : reader.files) {
+            if (stop_ || !HasLineage(file.path)) raw.push_back(id);
+            else if (const PackageGraph* writer = WriterOf(file.path, reader.project_root, refusals))
+                reader.held.emplace(id, HeldTable{writer, std::nullopt});
+        }
+        for (const int id : raw) {
+            const std::string name = FindNode(reader.graph.nodes, id)->name;
+            const auto given = inputs_.try_emplace(name, HeldTable{&reader, id});
+            if (given.second) continue;
+            const HeldTable& other = given.first->second;
+            std::string where;
+            if (other.graph != &reader) {
+                if (ReadAlike(*other.graph, *other.input, reader, id)) {
+                    reader.held.emplace(id, other);
+                    continue;
+                }
+                where = ", one in " + GraphName(*other.graph) + " and one in " + GraphName(reader) +
+                        ", and they do not read one file the same way";
+            } else if (!reader.wrote.empty()) {
+                where = " in " + GraphName(reader);
+            }
+            refusals.push_back("two Data Inputs are named " + Quoted(name) + where +
+                               ": give each its own name, new rows are given by it");
+        }
+    }
+
+private:
+    static bool HasLineage(const std::string& file) {
+        std::error_code ec;
+        return fs::is_regular_file(PathFromText(file), ec) && fs::is_regular_file(LineagePathFor(file), ec);
+    }
+
+    // The graph that wrote `file`, followed back to raw files itself; null when
+    // `refusals` say why it cannot be. `project_root`: the reader's.
+    const PackageGraph* WriterOf(const std::string& file, const std::string& project_root, std::vector<std::string>& refusals) {
+        const fs::path path = PathFromText(file), place = fs::canonical(path);
+        const std::string name = FileName(file);
+        const auto refused = [&](const std::string& why) -> const PackageGraph* {
+            refusals.push_back(why + kBeginAtTheFile);
+            return nullptr;
+        };
+        if (following_.count(place))
+            return refused(name + " is made from itself, a graph reads it and writes it again, so no raw file begins the chain: "
+                                  "write the result to a file of another name");
+        const auto known = writers_.try_emplace(place, nullptr);
+        if (!known.second) return known.first->second;
+
+        auto made = std::make_unique<PackageGraph>();
+        made->wrote = file;
+        const DatasetLineage& lineage = made->lineage;
+        std::string why, digest;
+        if (!ReadLineage(file, made->lineage, why))
+            return refused("what made " + name + " cannot be told (" + why + "): run the graph that wrote it again");
+        if (lineage.graph.empty() || lineage.steps.empty())
+            return refused(name + " was written by a graph that had not been saved: save that graph and run it again");
+        made->file = PathFromText(ResolveProjectDataPath(lineage.graph, project_root));
+        if (!Sha256File(path, digest, why)) throw std::runtime_error(why);
+        if (digest != lineage.output.sha256)
+            return refused(name + " was changed after " + GraphName(*made) + " wrote it: run that graph again");
+        if (std::error_code ec; !fs::is_regular_file(made->file, ec))
+            return refused("the graph that wrote " + name + " is not at " + Quoted(PathText(made->file)) + ": put it back there");
+        if (!gui::ReadGraphFile(made->file, made->graph, why))
+            return refused(GraphName(*made) + ", which wrote " + name + ", cannot be read (" + why + ")");
+        const LineageStep& last = lineage.steps.back();
+        const gui::MLNode* step = FindNode(made->graph.nodes, last.id);
+        if (!step || PipelineTypeName(step->type) != last.type)
+            return refused(GraphName(*made) + " no longer has the step " + Quoted(last.name) + " that " + name +
+                           " is from: run that graph again");
+        made->feeder = last.id;
+        made->project_root = project_root_.empty() ? made->file.parent_path().string() : project_root_;
+
+        const SearchFrom its_folder(made->file);
+        following_.insert(place);
+        std::vector<std::string> reasons = RefusalsOnThePath(*made);
+        AddLearnedBySplit(*made, reasons);
+        CompareInputs(*made, reasons);
+        AddReasons(*made, reasons, refusals);
+        Follow(*made, refusals);
+        following_.erase(place);
+
+        made->prefix = "g" + std::to_string(graphs_.size() + 1) + ".";
+        graphs_.push_back(std::move(made));
+        known.first->second = graphs_.back().get();
+        return known.first->second;
+    }
+
+    // A run marks the rows by the graph's own Data Split, and a step that
+    // learns then learned from its Train rows. The run here marks none.
+    static void AddLearnedBySplit(const PackageGraph& made, std::vector<std::string>& reasons) {
+        if (!TrainingSplitPolicyOf(made.graph.nodes, made.graph.links)) return;
+        const std::set<int> path = Upstream(made.graph.links, made.feeder);
+        for (const auto& node : made.graph.nodes)
+            if (path.count(node.id) && Learns(node))
+                reasons.push_back(Named(node) + " learned from the Train rows of that graph's own Data Split, and a package "
+                                  "cannot tell which those were: take the Data Split out of that graph and run it again");
+    }
+
+    // The files an earlier graph reads against those it read when it wrote its
+    // own.
+    void CompareInputs(PackageGraph& made, std::vector<std::string>& reasons) const {
+        std::map<int, std::string> digests;  // by the Data Input's id; "" for a large file, which a run does not hash
+        auto read = made.lineage.inputs.begin();
+        for (const auto& step : made.lineage.steps) {
+            const auto path = step.parameters.find("file_path");
+            if (step.type != "DataInput" || path == step.parameters.end() || path->second.empty()) continue;
+            if (read == made.lineage.inputs.end()) break;
+            digests[step.id] = (read++)->sha256;
+        }
+        for (auto& [id, file] : made.files) {
+            const fs::path path = PathFromText(file.path);
+            if (std::error_code ec; !fs::is_regular_file(path, ec)) {
+                reasons.push_back("its file " + Quoted(PathText(path)) + " is not there: put it back");
+                continue;
+            }
+            if (following_.count(fs::canonical(path))) continue;  // a loop, which Follow says
+            if (std::string why; !Sha256File(path, file.sha256, why)) throw std::runtime_error(why);
+            if (const std::string& then = digests[id]; !then.empty() && then != file.sha256)
+                reasons.push_back(FileName(file.path) + ", which it reads, was changed since: run that graph again");
+        }
+    }
+
+    std::string project_root_;
+    bool stop_;
+    std::vector<std::unique_ptr<PackageGraph>> graphs_;
+    std::map<fs::path, const PackageGraph*> writers_;  // by the file; null when it is refused
+    std::set<fs::path> following_;                     // the files whose graphs are being followed
+    std::map<std::string, HeldTable> inputs_;          // the Data Inputs that need a file of new rows, by name
+};
+
 // ---- What a graph must be ---------------------------------------------------------------
 
 // Every reason the graph cannot be exported that shows before anything runs.
-std::vector<std::string> RefusalsBeforeTheRun(const GraphDocument& graph, const std::string& project_root,
-                                              const std::optional<FittedModelStep>& answer) {
+std::vector<std::string> RefusalsBeforeTheRun(PackageGraph& model, const std::optional<FittedModelStep>& answer,
+                                              EarlierGraphs& earlier) {
+    const GraphDocument& graph = model.graph;
     const auto gives_loss = [](const gui::MLNode& node) {
         return IsBuiltInLossNodeType(node.type) ||
                std::any_of(node.outputs.begin(), node.outputs.end(),
@@ -476,7 +742,6 @@ std::vector<std::string> RefusalsBeforeTheRun(const GraphDocument& graph, const 
                     "they fit. Export a trained network with File > Export Model"};
 
     std::vector<std::string> refusals;
-    const int feeder = TrainingInputFeeder(graph.nodes, graph.links);
     if (!FindTrainingSplit(graph.nodes)) {
         const auto series = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const gui::MLNode& node) {
             return node.type == gui::NodeType::TimeSeriesWindow || node.type == gui::NodeType::TimeSeriesSplit;
@@ -484,44 +749,34 @@ std::vector<std::string> RefusalsBeforeTheRun(const GraphDocument& graph, const 
         refusals.push_back(series != graph.nodes.end()
             ? Named(*series) + " makes the graph a time series, which a package cannot hold"
             : std::string("the graph has no Data Split: a package holds the steps before it, fitted on its Train rows"));
-    } else if (feeder < 0) {
+    } else if (model.feeder < 0) {
         refusals.push_back("nothing is wired to the Data Split's training rows");
     } else if (!answer) {
         refusals.push_back("no model step comes before the Data Split, so the graph gives no answer to export");
     } else if (!answer->refusal.empty()) {
         refusals.push_back("the graph gives no one answer a package can hold: " + answer->refusal);
     }
-    if (feeder < 0) return refusals;
+    if (model.feeder < 0) return refusals;
 
-    const std::set<int> path = Upstream(graph.links, feeder);
-    std::set<std::string> source_names;
-    for (const auto& node : graph.nodes) {
-        if (!path.count(node.id)) continue;
-        if (IsSource(node)) {
-            if (const std::string why = SourceRefusal(node, project_root); !why.empty())
-                refusals.push_back(Named(node) + ": " + why);
-            if (!source_names.insert(node.name).second)
-                refusals.push_back("two Data Inputs are named " + Quoted(node.name) +
-                                   ": give each its own name, new rows are given by it");
-            continue;
-        }
-        const PackageStepRule* rule = RuleOf(node.type);
-        if (!rule || !*rule->kind) {
-            refusals.push_back(Named(node) + " cannot be exported: " +
-                               (rule ? rule->reason : "a package has no translation of this step yet"));
-            continue;
-        }
-        // The step that fits them is none the package holds, so nothing here
-        // would see which rows it learned from.
-        if (StateInputLinked(node, graph.links))
-            refusals.push_back(Named(node) + " takes its fitted values from another step, and a package cannot tell which "
-                               "rows those were learned from: set its Mode to Fit + Transform");
-        if (std::string(rule->kind) != "sql") continue;
-        // The settings of these steps that hold SQL a person wrote.
-        for (const char* key : {kSqlQueryParameter, "condition", "formula", "aggregations"}) {
-            const std::string* sql = Setting(node, key);
-            if (const std::string part = sql ? ChangingPart(*sql) : std::string(); !part.empty())
-                refusals.push_back(Named(node) + " uses " + part + ", which gives another answer at each run");
+    const std::vector<std::string> on_the_path = RefusalsOnThePath(model);
+    refusals.insert(refusals.end(), on_the_path.begin(), on_the_path.end());
+    earlier.Follow(model, refusals);
+    return refusals;
+}
+
+// The columns of the run's tables that a package cannot hold.
+std::vector<std::string> ColumnRefusals(const Chain& chain) {
+    std::vector<std::string> refusals;
+    for (const auto* ids : {&chain.Sources(), &chain.Steps()}) {
+        for (const int id : *ids) {
+            std::set<std::string> names;
+            for (const auto& field : chain.Ran(id).table->schema()->fields()) {
+                if (!CanCarry(*field->type()))
+                    refusals.push_back("column " + Quoted(field->name()) + " of " + Named(chain.Node(id)) + " holds " +
+                                       field->type()->ToString() + " values, which a package cannot hold");
+                if (!names.insert(field->name()).second && IsSource(chain.Node(id)))
+                    refusals.push_back(Named(chain.Node(id)) + " has two columns named " + Quoted(field->name()));
+            }
         }
     }
     return refusals;
@@ -561,19 +816,8 @@ std::vector<std::string> RefusalsAfterTheRun(const Chain& chain, int last, const
     if (chain.Ran(last).table->schema()->GetFieldIndex(answer.risk_column) < 0)
         refusals.push_back("the table the Data Split is given has no column " + Quoted(answer.risk_column) +
                            ", the answer of " + Quoted(answer.name) + ": a step after it leaves it out");
-
-    for (const auto* ids : {&chain.Sources(), &chain.Steps()}) {
-        for (const int id : *ids) {
-            std::set<std::string> names;
-            for (const auto& field : chain.Ran(id).table->schema()->fields()) {
-                if (!CanCarry(*field->type()))
-                    refusals.push_back("column " + Quoted(field->name()) + " of " + Named(chain.Node(id)) + " holds " +
-                                       field->type()->ToString() + " values, which a package cannot hold");
-                if (!names.insert(field->name()).second && IsSource(chain.Node(id)))
-                    refusals.push_back(Named(chain.Node(id)) + " has two columns named " + Quoted(field->name()));
-            }
-        }
-    }
+    const std::vector<std::string> of_columns = ColumnRefusals(chain);
+    refusals.insert(refusals.end(), of_columns.begin(), of_columns.end());
     return refusals;
 }
 
@@ -639,20 +883,101 @@ std::string LinkedDuckDBVersion() {
 
 fs::path ToolsFolder() { return core::ExecutableDirectory() / "python_tools" / "table_package"; }
 
+// ---- The runs ------------------------------------------------------------------------------
+
+// Runs the steps the table `from` hands on is made from, their files under
+// `scratch`. False with the error; `refusals`: what a package cannot take over.
+bool RunSteps(PackageGraph& from, const std::optional<TrainingSplitPolicy>& policy, const fs::path& scratch,
+              const std::function<bool()>& cancelled, std::vector<std::string>& refusals, std::string& error) {
+    StepRunRoots roots;
+    roots.project = from.project_root;
+    roots.ingestion_cache = (scratch / "ingestion").string();
+    if (!CaptureStepRun(from.graph.nodes, from.graph.links, from.feeder, policy, roots, scratch, cancelled, from.run, error))
+        return false;
+    from.chain.emplace(from.graph, from.run);
+    from.last = from.chain->Walk(from.feeder, refusals);
+    return true;
+}
+
+// The file an earlier graph wrote against the table its steps give now. That
+// table is written as the Engine wrote the file and both are read back, so what
+// a CSV file does not keep (a 32-bit number, the zeros of "007") is no
+// difference.
+TableMatch MatchWithFile(const PackageGraph& from, const fs::path& scratch, const std::function<bool()>& cancelled) {
+    const bool parquet = from.lineage.format == "parquet";
+    fs::create_directories(scratch);
+    const std::string again = (scratch / (parquet ? "again.parquet" : "again.csv")).string();
+    auto& registry = DataRegistry::Instance();
+    TabularExport written;
+    registry.RegisterArrowTable(from.run.table, again);  // its name is this run's own, as the path is
+    const bool ok = parquet ? registry.ExportTableParquet(again, again, &written) : registry.ExportTableCSV(again, again, &written);
+    registry.UnregisterTabularDataset(again);
+    if (!ok) throw std::runtime_error("the table of " + GraphName(from) + " could not be written, to compare it with its file");
+    TableMatch match;
+    match.same_order = written.sha256 == from.lineage.output.sha256;
+    if (match.same_order) return match;
+
+    const auto read = [&](const std::string& file) {
+        gui::MLNode input{};
+        input.id = 1;
+        input.type = gui::NodeType::DataInput;
+        input.name = "Table";
+        input.parameters = {{"file_path", file}, {"file_type", parquet ? "parquet" : "csv"}, {"has_header", "true"}};
+        StepRunRoots roots;
+        roots.ingestion_cache = (scratch / "ingestion").string();
+        StepRunCapture run;
+        std::string error;
+        if (!CaptureStepRun({input}, {}, input.id, std::nullopt, roots, scratch / "read", cancelled, run, error))
+            throw std::runtime_error(FileName(file) + " could not be compared: " + error);
+        return run.table;
+    };
+    return MatchTables(read(from.wrote), read(again));
+}
+
+// Runs an earlier graph again, and refuses it when it gives another table than
+// the file it wrote holds. False with the error.
+bool RunAgain(PackageGraph& from, const fs::path& scratch, const std::function<bool()>& cancelled,
+              std::vector<std::string>& refusals, std::string& error) {
+    std::vector<std::string> reasons;
+    {
+        const SearchFrom its_folder(from.file);
+        if (!RunSteps(from, std::nullopt, scratch, cancelled, reasons, error)) {
+            error = GraphName(from) + ", which wrote " + FileName(from.wrote) + ", did not run again: " + error;
+            return false;
+        }
+    }
+    if (reasons.empty()) reasons = ColumnRefusals(*from.chain);
+    if (reasons.empty()) {
+        const TableMatch match = MatchWithFile(from, scratch, cancelled);
+        from.same_order = match.same_order;
+        if (!match.difference.empty())
+            reasons.push_back("its steps give another table now (" + match.difference + "): run that graph again");
+    }
+    AddReasons(from, reasons, refusals);
+    return true;
+}
+
 // ---- The package --------------------------------------------------------------------------------
 
-json SourceOf(const Chain& chain, int id, const std::string& project_root, const std::set<std::string>& answers) {
-    const gui::MLNode& node = chain.Node(id);
-    const auto& table = chain.Ran(id).table;
-    SourceFile file;
-    std::string error;
-    if (!ReadSourceFile(node, project_root, file, error)) throw std::runtime_error(error);
+// The names the queries read a Data Input's columns by, when DuckDB renames
+// some. `read` holds the columns already; the marks, the last one, are left out.
+void AddReadAs(const std::shared_ptr<arrow::Table>& table, json& read) {
+    auto names = NamesInQueries(table);
+    if (names.empty()) return;
+    names.resize(read["columns"].size());
+    read["read_as"] = names;
+}
+
+json SourceOf(const PackageGraph& from, int id, const std::set<std::string>& answers) {
+    const gui::MLNode& node = from.chain->Node(id);
+    const auto& table = from.chain->Ran(id).table;
+    const SourceFile& file = from.files.at(id);
     const fs::path path = PathFromText(file.path);
-    std::string digest;
-    if (!Sha256File(path, digest, error)) throw std::runtime_error(error);
+    std::string digest = file.sha256, error;
+    if (digest.empty() && !Sha256File(path, digest, error)) throw std::runtime_error(error);
 
     json source;
-    source["id"] = PlanId(id);
+    source["id"] = PlanId(from, id);
     source["name"] = node.name;
     source["file"] = PathText(path.filename());
     source["sha256"] = digest;
@@ -662,34 +987,52 @@ json SourceOf(const Chain& chain, int id, const std::string& project_root, const
     source["answer"] = json::array();
     for (const auto& name : table->ColumnNames())
         if (answers.count(name)) source["answer"].push_back(name);
-    if (auto names = NamesInQueries(table); !names.empty()) {
-        names.resize(source["columns"].size());  // the marks are the last column
-        source["read_as"] = names;
-    }
+    AddReadAs(table, source);
     return source;
 }
 
+// A Data Input that needs no file of new rows, as a step: it reads a table the
+// package has. One an earlier graph wrote to a CSV file goes through text
+// again, which is what the model learned from.
+json ReadOf(const PackageGraph& from, int id) {
+    const gui::MLNode& node = from.chain->Node(id);
+    const auto& table = from.chain->Ran(id).table;
+    const HeldTable& held = from.held.at(id);
+    const SourceFile& file = from.files.at(id);
+    json step;
+    step["id"] = PlanId(from, id);
+    step["node"] = node.name;
+    step["kind"] = "read";
+    step["input"] = PlanId(*held.graph, held.input ? *held.input : held.graph->last);
+    step["marks"] = IsMarked(*table);
+    if (!held.input && IsDelimited(file)) step["csv"] = CsvSettings(node, file);
+    step["columns"] = ColumnsOf(*table, /*marks_too=*/false);
+    AddReadAs(table, step);
+    return step;
+}
+
 // The step as the plan holds it; the file it fitted goes to `folder`.
-json StepOf(const Chain& chain, int id, const fs::path& folder) {
+json StepOf(const PackageGraph& graph, int id, const fs::path& folder) {
+    const Chain& chain = *graph.chain;
     const gui::MLNode& node = chain.Node(id);
     const CapturedStep& ran = chain.Ran(id);
     const std::string kind = KindOf(node.type);
     // A copy of the file as the Engine wrote it, named by the step.
     const auto kept = [&](const std::string& fitted) {
         if (fitted.empty()) throw std::runtime_error(Quoted(node.name) + " kept no file of what it fitted");
-        const std::string file = "model/" + PlanId(id) + "_" + kind + ".json";
+        const std::string file = "model/" + PlanId(graph, id) + "_" + kind + ".json";
         fs::create_directories(folder / "model");
         fs::copy_file(FittedStateIoPath(fitted), folder / file);
         return file;
     };
     json step;
-    step["id"] = PlanId(id);
+    step["id"] = PlanId(graph, id);
     step["node"] = node.name;
     step["kind"] = kind;
     if (const auto names = NamesInQueries(ran.table); !names.empty()) step["read_as"] = names;
     if (kind != "sql") {
         const int from = chain.InputsOf(id).front().second;
-        step["input"] = PlanId(from);
+        step["input"] = PlanId(graph, from);
         if (kind == "scale") {
             step["state"] = kept(ran.fitted_state);
         } else if (kind == "rename") {
@@ -717,7 +1060,7 @@ json StepOf(const Chain& chain, int id, const fs::path& folder) {
             table += std::to_string(id);
             sql = WithTableNamed(sql, name, table);
         }
-        step["inputs"][table] = PlanId(from);
+        step["inputs"][table] = PlanId(graph, from);
     }
     step["sql"] = sql;
     step["columns"] = ColumnsOf(*ran.table, /*marks_too=*/true);
@@ -734,48 +1077,91 @@ json StepOf(const Chain& chain, int id, const fs::path& folder) {
     return step;
 }
 
+using PackageGraphs = std::vector<const PackageGraph*>;  // each one after those it reads from, the exported one last
+
 // The columns the model steps learn, which new rows may come without: all but
-// one that a model of the chain also reads as a feature.
-std::set<std::string> LearnedColumns(const Chain& chain) {
+// one that a model of the package also reads as a feature.
+std::set<std::string> LearnedColumns(const PackageGraphs& graphs) {
     std::set<std::string> columns, features;
-    for (const int id : chain.Steps()) {
-        const gui::MLNode& node = chain.Node(id);
-        if (const std::string kind = KindOf(node.type); kind != "cox" && kind != "trees") continue;
-        // The parameters the step reads: a tree that learns numbers may still
-        // hold the Event column of an earlier choice.
-        const auto parameters = ShownParameters(node.type, node.parameters);
-        for (const char* key : {"target_col", "event_column"})
-            if (const auto name = parameters.find(key); name != parameters.end() && !TrimAscii(name->second).empty())
-                columns.insert(TrimAscii(name->second));
-        json model;
-        if (std::string error; !artifact_json::ReadJsonFile(chain.Ran(id).model_file, model, &error))
-            throw std::runtime_error(Quoted(node.name) + " kept no model that can be read: " + error);
-        for (const auto& name : model.at("model").at("feature_names")) features.insert(name.get<std::string>());
+    for (const PackageGraph* from : graphs) {
+        for (const int id : from->chain->Steps()) {
+            const gui::MLNode& node = from->chain->Node(id);
+            if (const std::string kind = KindOf(node.type); kind != "cox" && kind != "trees") continue;
+            // The parameters the step reads: a tree that learns numbers may still
+            // hold the Event column of an earlier choice.
+            const auto parameters = ShownParameters(node.type, node.parameters);
+            for (const char* key : {"target_col", "event_column"})
+                if (const auto name = parameters.find(key); name != parameters.end() && !TrimAscii(name->second).empty())
+                    columns.insert(TrimAscii(name->second));
+            json model;
+            if (std::string error; !artifact_json::ReadJsonFile(from->chain->Ran(id).model_file, model, &error))
+                throw std::runtime_error(Quoted(node.name) + " kept no model that can be read: " + error);
+            for (const auto& name : model.at("model").at("feature_names")) features.insert(name.get<std::string>());
+        }
     }
     for (const auto& name : features) columns.erase(name);
     return columns;
 }
 
-// The chain in lines: the Data Inputs, the steps, then what is left out.
-std::vector<std::string> DescribeChain(const Chain& chain, const GraphDocument& graph, int feeder) {
+// The chain in lines: of each graph the Data Inputs, the steps, then what is
+// left out.
+std::vector<std::string> DescribeChain(const PackageGraphs& graphs) {
     std::vector<std::string> lines;
-    for (const int id : chain.Sources()) {
-        const auto& table = *chain.Ran(id).table;
-        lines.push_back(Named(chain.Node(id)) + ": " +
-                        std::to_string(table.num_columns() - (IsMarked(table) ? 1 : 0)) + " columns");
+    for (const PackageGraph* from : graphs) {
+        const Chain& chain = *from->chain;
+        const std::string of = Of(*from);
+        for (const int id : chain.Sources()) {
+            std::string reads;
+            if (const auto held = from->held.find(id); held == from->held.end()) {
+                const auto& table = *chain.Ran(id).table;
+                reads = std::to_string(table.num_columns() - (IsMarked(table) ? 1 : 0)) + " columns";
+            } else {
+                const PackageGraph& other = *held->second.graph;
+                const std::optional<int>& input = held->second.input;
+                reads = (input ? "the rows of " : "reads " + FileName(from->files.at(id).path) + ", the table of ") +
+                        Quoted(other.chain->Node(input ? *input : other.last).name) + Of(other);
+            }
+            lines.push_back(Named(chain.Node(id)) + of + ": " + reads);
+        }
+        for (const int id : chain.Steps()) {
+            std::vector<std::string> read;
+            for (const auto& [name, made_by] : chain.InputsOf(id)) read.push_back(Quoted(chain.Node(made_by).name));
+            lines.push_back(Named(chain.Node(id)) + of + ": reads " + Joined(read));
+        }
+        const std::set<int> path = Upstream(from->graph.links, from->feeder);
+        const gui::MLNode* split = from == graphs.back() ? FindTrainingSplit(from->graph.nodes) : nullptr;
+        for (const auto& node : from->graph.nodes) {
+            if (chain.Holds(node.id) || (!path.count(node.id) && &node != split)) continue;
+            const PackageStepRule* rule = RuleOf(node.type);
+            lines.push_back(Named(node) + of + ": left out, " +
+                            (rule && std::string(rule->kind) == "skip" ? rule->reason : "no step of the package reads its rows"));
+        }
     }
-    for (const int id : chain.Steps()) {
-        std::vector<std::string> read;
-        for (const auto& [name, from] : chain.InputsOf(id)) read.push_back(Quoted(chain.Node(from).name));
-        lines.push_back(Named(chain.Node(id)) + ": reads " + Joined(read));
-    }
-    const std::set<int> path = Upstream(graph.links, feeder);
-    const gui::MLNode* split = FindTrainingSplit(graph.nodes);
-    for (const auto& node : graph.nodes) {
-        if (chain.Holds(node.id) || (!path.count(node.id) && &node != split)) continue;
-        const PackageStepRule* rule = RuleOf(node.type);
-        lines.push_back(Named(node) + ": left out, " +
-                        (rule && std::string(rule->kind) == "skip" ? rule->reason : "no step of the package reads its rows"));
+    return lines;
+}
+
+// What the fit said, and what to know about the answer.
+std::vector<std::string> DescribeOutcomes(const PackageGraphs& graphs) {
+    std::vector<std::string> lines;
+    for (const PackageGraph* from : graphs) {
+        const bool earlier = from != graphs.back();
+        for (const int id : from->chain->Steps()) {
+            const gui::MLNode& node = from->chain->Node(id);
+            if (std::string line = from->chain->Ran(id).outcome; !line.empty()) {
+                // A console may not show the middle dot between the parts.
+                const std::string dot = kOutcomeSeparator;
+                for (size_t at = line.find(dot); at != std::string::npos; at = line.find(dot, at))
+                    line.replace(at, dot.size(), "; ");
+                lines.push_back(Quoted(node.name) + Of(*from) + ": " + line);
+            }
+            if (earlier && Learns(node))
+                lines.push_back(Quoted(node.name) + Of(*from) + " learned from every row it was given, the test rows of " +
+                                GraphName(*graphs.back()) + " too: the score on those rows can be better than on new ones");
+        }
+        if (earlier && !from->same_order)
+            lines.push_back("The rows of " + FileName(from->wrote) + " come in another order when " + GraphName(*from) +
+                            " runs again: a later step that counts on their order can give another answer. A Sorter at the "
+                            "end of that graph keeps one order");
     }
     return lines;
 }
@@ -788,15 +1174,18 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
     if (fs::exists(out) && !(fs::is_directory(out) && fs::is_empty(out)))
         throw std::runtime_error(Quoted(PathText(out)) + " is there already: name a new or an empty folder");
 
-    GraphDocument graph;
-    if (std::string why; !gui::ReadGraphFile(request.graph, graph, why)) {
+    PackageGraph model;
+    model.file = request.graph;
+    if (std::string why; !gui::ReadGraphFile(request.graph, model.graph, why)) {
         result.error = Quoted(PathText(request.graph)) + ": " + why;
         return result;
     }
-    const std::string project_root =
-        request.project_root.empty() ? request.graph.parent_path().string() : request.project_root;
+    const GraphDocument& graph = model.graph;
+    model.project_root = request.project_root.empty() ? request.graph.parent_path().string() : request.project_root;
+    model.feeder = TrainingInputFeeder(graph.nodes, graph.links);
     const std::optional<FittedModelStep> answer = FittedModelStepOf(graph.nodes, graph.links);
-    result.refusals = RefusalsBeforeTheRun(graph, project_root, answer);
+    EarlierGraphs earlier(request);
+    result.refusals = RefusalsBeforeTheRun(model, answer, earlier);
     if (!result.refusals.empty()) return result;
 
     std::optional<TrainingSplitPolicy> policy = TrainingSplitPolicyOf(graph.nodes, graph.links, /*in_order_too=*/true);
@@ -806,26 +1195,31 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
         return result;
     }
     policy->all_rows = request.fit == PackageFit::AllRows;
-    const int feeder = TrainingInputFeeder(graph.nodes, graph.links);
     const RemoveAfter scratch{NewFoldsScratch("table_package_")};
-    StepRunRoots roots;
-    roots.project = project_root;
-    roots.ingestion_cache = (scratch.path / "ingestion").string();
-    StepRunCapture run;
-    if (!CaptureStepRun(graph.nodes, graph.links, feeder, policy, roots, scratch.path, cancelled, run, result.error))
-        return result;
-
-    Chain chain(graph, run);
-    const int last = chain.Walk(feeder, result.refusals);
+    PackageGraphs graphs;
+    for (const auto& from : earlier.All()) {
+        if (!RunAgain(*from, scratch.path / ("g" + std::to_string(graphs.size() + 1)), cancelled, result.refusals, result.error))
+            return result;
+        graphs.push_back(from.get());
+    }
     if (!result.refusals.empty()) return result;
-    result.refusals = RefusalsAfterTheRun(chain, last, *answer);
-    std::set<std::string> source_columns;
-    for (const int id : chain.Sources())
-        for (const auto& name : chain.Ran(id).table->ColumnNames()) source_columns.insert(name);
+    if (!RunSteps(model, policy, scratch.path / "model", cancelled, result.refusals, result.error)) return result;
+    graphs.push_back(&model);
+    if (!result.refusals.empty()) return result;
+
+    const Chain& chain = *model.chain;
+    result.refusals = RefusalsAfterTheRun(chain, model.last, *answer);
+    std::set<std::string> source_columns;  // of the files of new rows
+    for (const PackageGraph* from : graphs)
+        for (const int id : from->chain->Sources())
+            if (!from->held.count(id))
+                for (const auto& name : from->chain->Ran(id).table->ColumnNames()) source_columns.insert(name);
     for (const auto& name : request.answer_columns)
         if (!source_columns.count(name))
             result.refusals.push_back("the answer column " + Quoted(name) + " is a column of no Data Input");
     if (!result.refusals.empty()) return result;
+    result.steps = DescribeChain(graphs);
+    if (request.before_writing) request.before_writing(result.steps);
 
     // Beside the folder it is for, and moved there when it is whole.
     fs::path unfinished = out;
@@ -834,7 +1228,7 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
     fs::remove_all(unfinished);
     fs::create_directories(unfinished);
 
-    std::set<std::string> answers = LearnedColumns(chain);
+    std::set<std::string> answers = LearnedColumns(graphs);
     std::vector<std::string> made;  // answers no file holds
     std::copy_if(answers.begin(), answers.end(), std::back_inserter(made),
                  [&](const std::string& name) { return !source_columns.count(name); });
@@ -854,23 +1248,27 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
     plan["fit"]["on"] = all_rows ? "all rows" : "train rows";
     plan["fit"]["rows"] = learned;
     plan["sources"] = json::array();
-    for (const int id : chain.Sources()) plan["sources"].push_back(SourceOf(chain, id, project_root, answers));
     plan["steps"] = json::array();
-    for (const int id : chain.Steps()) plan["steps"].push_back(StepOf(chain, id, unfinished));
-    plan["output"]["step"] = PlanId(last);
+    for (const PackageGraph* from : graphs) {
+        for (const int id : from->chain->Sources()) {
+            if (from->held.count(id)) plan["steps"].push_back(ReadOf(*from, id));
+            else plan["sources"].push_back(SourceOf(*from, id, answers));
+        }
+        for (const int id : from->chain->Steps()) plan["steps"].push_back(StepOf(*from, id, unfinished));
+        if (from == &model) continue;
+        json before;
+        before["file"] = PathText(from->file.filename());
+        before["fingerprint"] = TrainingGraphFingerprint(from->graph.nodes, from->graph.links);
+        before["prefix"] = from->prefix;
+        before["wrote"] = PathText(PathFromText(from->wrote).filename());
+        plan["earlier_graphs"].push_back(before);
+    }
+    plan["output"]["step"] = PlanId(model, model.last);
     plan["output"]["prediction"] = answer->risk_column;
 
     result.fit = std::string(all_rows ? "every row but the Data Split's test rows" : "the Train rows") + ", " +
                  std::to_string(learned) + " of " + std::to_string(marks.size());
-    result.steps = DescribeChain(chain, graph, feeder);
-    for (const int id : chain.Steps()) {
-        std::string line = chain.Ran(id).outcome;
-        if (line.empty()) continue;
-        // A console may not show the middle dot between the parts.
-        const std::string dot = kOutcomeSeparator;
-        for (size_t at = line.find(dot); at != std::string::npos; at = line.find(dot, at)) line.replace(at, dot.size(), "; ");
-        result.outcomes.push_back(Quoted(chain.Node(id).name) + ": " + line);
-    }
+    result.outcomes = DescribeOutcomes(graphs);
     for (const auto& name : made)
         result.outcomes.push_back(Quoted(name) + " is learned, and a step before the model makes it. If new rows come "
                                   "without the columns it is made from, name those as answer columns");

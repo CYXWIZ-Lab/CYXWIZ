@@ -7,7 +7,10 @@
 // steps run once here, as a cross-validation's folds do (CaptureStepRun), and
 // the package keeps what that run did: each SQL step's query as it ran, with
 // the values it was fitted with, each scaler's saved values and each model
-// step's model file. GUI-free; used by the --export-package command.
+// step's model file. A Data Input that reads a file another graph wrote is
+// followed back to that graph, by the lineage the Engine keeps beside the file
+// (dataset_lineage.h), so the package starts from the raw files. GUI-free; used
+// by the --export-package command.
 
 #include "graph_model.h"
 
@@ -25,19 +28,24 @@ enum class PackageFit { TrainRows, AllRows };
 struct TablePackageRequest {
     std::filesystem::path graph;  // a .cyxgraph file
     std::filesystem::path out;    // a new or an empty folder
-    std::string project_root;     // "": the graph's folder
+    std::string project_root;     // "": the folder of the graph, and for an earlier graph its own
     PackageFit fit = PackageFit::TrainRows;
     // Columns new rows may come without, besides the ones the model steps
     // learn (their Target, Time and Event columns): an answer a step before them
     // renames or makes a column from.
     std::vector<std::string> answer_columns;
+    // Start at the files the graph's Data Inputs read, whatever wrote them.
+    bool stop_at_table = false;
+    // Given the chain, a line per step, when all is checked and before anything
+    // is written.
+    std::function<void(const std::vector<std::string>&)> before_writing;
 };
 
 struct TablePackageResult {
     bool ok = false;
     std::vector<std::string> refusals;  // why the graph cannot be exported, all of them
     std::string error;                  // the run or the writing failed
-    std::vector<std::string> steps;     // the chain, a line per step, the ones left out too
+    std::vector<std::string> steps;     // the chain, a line per step, the earlier graphs' and the ones left out too
     std::string fit;                    // the rows the steps learned from: "the Train rows, 36 of 60"
     std::vector<std::string> outcomes;  // the fitted steps' outcome lines and what to know about the answer
 };
@@ -46,7 +54,8 @@ struct TablePackageResult {
 // there when it is whole. `cancelled` stops the run of the steps. The graph's
 // relative data paths are the project's (ResolveProjectDataPath); a caller
 // that opens no graph in the editor sets the graph's own folder for them
-// (SetGraphDataSearchDirectoryFromGraphFile).
+// (SetGraphDataSearchDirectoryFromGraphFile). Here an earlier graph's are
+// looked up from its own folder.
 TablePackageResult ExportTablePackage(const TablePackageRequest& request, const std::function<bool()>& cancelled = {});
 
 // How a step goes into a package, by its node's type. A type that is not in
@@ -57,7 +66,8 @@ struct PackageStepRule {
     // "sql": its query runs in the package. "scale": a scaler's saved values
     // are applied. "rename": columns get other names. "cox", "trees": the
     // arithmetic of the model it fitted. "skip": it changes no row, and is left
-    // out. "": it is refused.
+    // out. "": it is refused. (The plan has one kind more, "read": a Data Input
+    // whose rows another graph of the package gives.)
     const char* kind;
     const char* reason;  // why it is left out or refused; "" for the others
 };

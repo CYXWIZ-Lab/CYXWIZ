@@ -322,6 +322,7 @@ set(ENGINE_SOURCES
     src/core/fitted_model_step.cpp  # the answer a cross-validation of fitted model steps scores (TOFIX274 274.2c)
     src/core/prepared_step_run.cpp
     src/core/table_package.cpp  # a table graph as a folder that scores new rows without the Engine
+    src/core/table_match.cpp  # whether two tables hold the same rows
     src/core/materialization_cache.cpp  # Persistent prepared dataset materialization cache
     src/core/storage_caches.cpp  # Preferences > Storage: measure and clear the prepared-data caches
     src/core/annotation_manager.cpp
@@ -1079,6 +1080,7 @@ set(ENGINE_HEADERS
     src/core/training_input_graph.h
     src/core/fitted_model_step.h
     src/core/table_package.h
+    src/core/table_match.h
     src/core/test_manager.h
     src/core/checkpoint_manifest.h
     src/core/checkpoint_payload_io.h

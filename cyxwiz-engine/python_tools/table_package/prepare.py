@@ -113,23 +113,27 @@ def _wider(recorded: pa.DataType) -> list[pa.DataType]:
     return [kind for kind in (pa.int64(), pa.float64()) if kind != recorded]
 
 
-def _open_csv(path: str, settings: dict):
-    """The file's column names, and a function that reads columns in given types."""
+def _open_csv(file, settings: dict):
+    """A CSV file's column names, and a function that reads columns in given types. `file`: its path or its bytes."""
+    in_memory = isinstance(file, pa.Buffer)
     read_options = pacsv.ReadOptions(
         skip_rows=settings["skip_rows"],
         autogenerate_column_names=not settings["header"],
-        block_size=max(1, min(os.path.getsize(path), 64 << 20)))
+        block_size=max(1, min(file.size if in_memory else os.path.getsize(file), 64 << 20)))
     parse_options = pacsv.ParseOptions(
         delimiter=settings["delimiter"], quote_char=settings["quote"] or False, newlines_in_values=True)
 
+    def opened():
+        return pa.BufferReader(file) if in_memory else file
+
     def read(columns):
         return pacsv.read_csv(
-            path, read_options=read_options, parse_options=parse_options,
+            opened(), read_options=read_options, parse_options=parse_options,
             convert_options=pacsv.ConvertOptions(
                 column_types=dict(columns), include_columns=[name for name, _ in columns],
                 null_values=settings["missing"], strings_can_be_null=True, decimal_point=settings["decimal"]))
 
-    with pacsv.open_csv(path, read_options=read_options, parse_options=parse_options) as start:
+    with pacsv.open_csv(opened(), read_options=read_options, parse_options=parse_options) as start:
         return start.schema.names, read
 
 
@@ -185,6 +189,19 @@ def _parquet_column(values: pa.ChunkedArray, name: str, recorded: pa.DataType, p
     raise PackageError(f"{path}: column '{name}' holds {values.type} values that do not fit the training data's {recorded}")
 
 
+def _with_marks(read: dict, values: dict[str, pa.ChunkedArray]) -> StepTable:
+    """A Data Input's rows as its steps expect them: every column of the plan, one without values where there is none."""
+    rows = len(next(iter(values.values()), ()))
+    arrays = [values[name] if name in values else pa.nulls(rows, TYPES[kind]) for name, kind in read["columns"]]
+    names = [name for name, _ in read["columns"]]
+    query_names = list(read.get("read_as", names))
+    if read["marks"]:
+        arrays.append(pa.array(np.full(rows, NEW_ROWS, dtype=np.int8)))
+        names.append(MARKS)
+        query_names.append(MARKS)
+    return StepTable(pa.Table.from_arrays(arrays, names=names), query_names)
+
+
 def read_source(source: dict, path: str) -> tuple[StepTable, set[str]]:
     """One input's new rows as the steps expect them, and the answer columns its file has."""
     if not os.path.isfile(path):
@@ -216,16 +233,29 @@ def read_source(source: dict, path: str) -> tuple[StepTable, set[str]]:
     except (pa.ArrowException, OSError) as error:
         raise PackageError(f"{path} cannot be read: {_reason(error)}") from None
 
-    rows = len(values[present[0][0]])
-    arrays = [values[name] if name in values else pa.nulls(rows, kind) for name, kind in recorded]
-    names = [name for name, _ in recorded]
-    query_names = list(source.get("read_as", names))
-    if source["marks"]:
-        arrays.append(pa.array(np.full(rows, NEW_ROWS, dtype=np.int8)))
-        names.append(MARKS)
-        query_names.append(MARKS)
-    return (StepTable(pa.Table.from_arrays(arrays, names=names), query_names),
-            {name for name in source["answer"] if name in values})
+    return _with_marks(source, values), {name for name in source["answer"] if name in values}
+
+
+def _read_table(step: dict, table: pa.Table) -> StepTable:
+    """A table the package made, as a later graph's Data Input read it from the file between the two graphs.
+
+    Through text when that file was a CSV file: a 32-bit number comes back as
+    the digits written, and a word that stands for a missing value as one.
+    """
+    recorded = [(name, TYPES[kind]) for name, kind in step["columns"]]
+    place = f"step '{step['node']}'"
+    values: dict[str, pa.ChunkedArray] = {}
+    try:
+        if table.num_rows and "csv" in step:
+            text = pa.BufferOutputStream()
+            pacsv.write_csv(table, text)
+            _, read = _open_csv(text.getvalue(), step["csv"])
+            values = _csv_columns(read, recorded, place)
+        elif table.num_rows:
+            values = {name: _parquet_column(table.column(name), name, kind, place) for name, kind in recorded}
+    except pa.ArrowException as error:
+        raise PackageError(f"{place} failed on the new rows: {_reason(error)}") from None
+    return _with_marks(step, values)
 
 
 # ---- The steps ----------------------------------------------------------------------
@@ -407,6 +437,21 @@ def _run_fitted(folder: str, step: dict, table: pa.Table) -> pa.Table:
         raise PackageError(f"{path} holds no {error}: it is not the file the Engine wrote") from None
 
 
+def _step_table(step: dict, table: pa.Table) -> StepTable:
+    return StepTable(table, list(step.get("read_as", table.column_names)))
+
+
+def _made_from(folder: str, step: dict, table: pa.Table) -> StepTable:
+    """What a step with one input and no query makes of its rows."""
+    if step["kind"] == "read":
+        return _read_table(step, table)
+    if step["kind"] == "rename":
+        return _step_table(step, _renamed(step, table))
+    if step["kind"] in FITTED:
+        return _step_table(step, _run_fitted(folder, step, table))
+    raise PackageError(f"step '{step['node']}' is a '{step['kind']}' step, which this package's programs do not know")
+
+
 def _ranked(step: dict, rows: int) -> str:
     """What the person must know of an answer that ranks the rows it is given."""
     among = (f"each of these {rows} rows among the rows of its '{step['group']}'" if "group" in step
@@ -433,19 +478,19 @@ def run_steps(plan: dict, folder: str, paths: dict[str, str]) -> Prepared:
     for step in plan["steps"]:
         if step["kind"] == "sql":
             inputs = [tables[made_by] for made_by in step["inputs"].values()]
-            table = _run_query(step, tables)
-        elif step["kind"] == "rename" or step["kind"] in FITTED:
-            inputs = [tables[step["input"]]]
-            table = (_renamed(step, inputs[0].table) if step["kind"] == "rename"
-                     else _run_fitted(folder, step, inputs[0].table))
+            made = _step_table(step, _run_query(step, tables))
         else:
-            raise PackageError(f"step '{step['node']}' is a '{step['kind']}' step, which this package's programs do not know")
-        tables[step["id"]] = StepTable(table, list(step.get("read_as", table.column_names)))
+            inputs = [tables[step["input"]]]
+            made = _made_from(folder, step, inputs[0].table)
+        tables[step["id"]] = made
+        table = made.table
         # The rows a step hands on carry the marks; a table it only looks things
         # up in, or sums, may not.
-        carrying = [made.table.num_rows for made in inputs if MARKS in made.table.column_names]
+        carrying = [read.table.num_rows for read in inputs if MARKS in read.table.column_names]
         if len(carrying) == 1 and MARKS in table.column_names and table.num_rows < carrying[0]:
             dropped.append(f"'{step['node']}' left out {carrying[0] - table.num_rows} of {carrying[0]} rows.")
+        elif not carrying and not table.num_rows and all(read.table.num_rows for read in inputs):
+            dropped.append(f"'{step['node']}' gave no row.")
         if step.get("whole_table"):
             ranked.append(_ranked(step, table.num_rows))
     return Prepared(tables[plan["output"]["step"]].table, rows_read, dropped, ranked,

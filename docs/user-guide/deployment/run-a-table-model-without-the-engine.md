@@ -7,12 +7,14 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: deployment
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - ../training/classic-cox-model.md
   - ../training/time-to-event.md
   - ../training/combine-predictions.md
   - ../evaluation/cross-validation-and-learning-curves.md
+  - ../data-studio/publish-a-dataset.md
+  - ../../concepts/data-pipeline.md
   - ../../concepts/steps-learn-from-train-rows.md
   - ../../reference/nodes/analytics/gradient-boosting.md
   - export-a-model.md
@@ -65,8 +67,65 @@ A graph that trains a network is exported another way: see
 | --- | --- |
 | `--fit train` | The steps learn from the Data Split's Train rows, as **Execute Pipeline** does. This is the default. |
 | `--fit all-rows` | The steps learn from every row except the Data Split's test rows, as [Fit on all rows](../evaluation/cross-validation-and-learning-curves.md#train-on-all-rows) does after a cross-validation. |
-| `--project <folder>` | The folder the graph's file paths start from, when it is not the graph's own. |
+| `--project <folder>` | The folder the file paths of the graph start from, and those of the graphs before it, when it is not each graph's own. |
 | `--answer-columns a,b` | More columns new rows may come without. The columns the models learn (a target, a time, an event) are always such columns, unless another model reads one as a feature. When a step makes or renames one of them, name the columns it comes from. |
+| `--stop-at-table` | The package begins at the files the graph's Data Inputs read, even when another graph wrote them: see [Start from the raw files](#start-from-the-raw-files). |
+
+## Start from the raw files
+
+One graph often prepares a table and writes it to a file, and another graph
+fits the model on that file. The package then holds the steps of both, and
+you give new rows as the raw files the first graph reads.
+
+The Engine finds the first graph by itself. A run that writes a file with
+**Export Parquet**, **Export CSV** or **Data Output** keeps
+[a lineage file](../data-studio/publish-a-dataset.md#read-the-lineage) beside
+it that names the graph. The export reads that for each Data Input's file,
+then for the files the graph before reads, back to files no graph wrote.
+
+The export runs each of those graphs again and compares its table with the
+file: the same columns and the same rows, numbers to 12 digits. Keep the saved
+graphs, the raw files and the files between the graphs where the runs left
+them. None of them is changed.
+
+The command prints the chain before it writes anything, each step of an
+earlier graph with that graph's name:
+
+```text
+Steps:
+  'Rows' (Data Input) of 'prepare.cyxgraph': 10 columns
+  'Visits' (Data Input) of 'prepare.cyxgraph': 3 columns
+  'Sums' (GroupBy) of 'prepare.cyxgraph': reads 'Visits'
+  'Join them' (SQL Query) of 'prepare.cyxgraph': reads 'Rows', 'Sums'
+  'Joined' (Data Input): reads 'joined.parquet', the table of 'Join them' of 'prepare.cyxgraph'
+  'Cox Model' (Cox Model): reads 'Joined'
+  'Split' (Data Split): left out, it divides the rows for the fit
+```
+
+This package asks for `Rows` and `Visits`. Add `--stop-at-table` to begin at
+the file instead: new rows are then rows of `joined.parquet`.
+
+What to know about such a chain:
+
+- **An earlier step that learns has seen the test rows.** A scaler, a model or
+  a **Missing Value** by mean in the first graph learned from every row it was
+  given, the second graph's test rows too, so the score on those can be better
+  than on new rows. The command and the package's `README.md` name each such
+  step. Put the step in the graph with the **Data Split** to learn from the
+  Train rows alone.
+- **One raw file that two graphs read is given once**, when their Data Inputs
+  have the same name and the same settings. Give Data Inputs that read
+  different files different names.
+- **The order of the rows can change.** The export compares the rows, not
+  their places, and says so when the order is not the file's. A later step can
+  depend on it: the row a **Duplicate Remover** keeps, a query with `rowid`,
+  `first()` or `LIMIT`, or rows that are equal in a sort. End the first graph
+  with a **Sorter**, or a query with `ORDER BY`, on columns that tell every two
+  rows apart.
+- **A query must give the same rows at each run.** A `LIMIT` without `ORDER BY`
+  may not, and the export refuses a file it cannot make again.
+- **A step that leaves rows out is named less often.** For a step of an
+  earlier graph, `predict.py` says so only when no row is left.
 
 ## Score new rows
 
@@ -158,6 +217,30 @@ them in an **SQL Query** that selects `__partition__` from one of the tables.
 **which gives another answer at each run**: the step uses the current time or
 a random number. Write the value into the step.
 
+**was changed after**, **was changed since** or **its steps give another table
+now**: a graph before this one, a file it reads or the file it wrote is not the
+one of its last run. Run that graph again, then export. Or add
+`--stop-at-table` to begin at the file.
+
+**the graph that wrote 'joined.parquet' is not at**: the lineage file names a
+graph that was moved or renamed. Put it back, or run it once from its new
+place.
+
+**was written by a graph that had not been saved**: save that graph and run it
+again, so the lineage file can name it.
+
+**learned from the Train rows of that graph's own Data Split**: a package
+cannot tell which rows an earlier graph's Data Split chose. Take the Data Split
+out of that graph and run it again, or move the step that learns to the graph
+you export.
+
+**is made from itself**: a graph reads the file and writes it again, directly
+or through another graph. Write the result to a file of another name.
+
+**two Data Inputs are named 'Rows'**: new rows are given by the Data Input's
+name. Give each file's Data Input a name of its own, in every graph of the
+chain.
+
 **is there already: name a new or an empty folder**: the package never
 replaces files.
 
@@ -176,6 +259,8 @@ number column is text. Correct the cell, or leave it empty.
 - [Train a time-to-event model](../training/time-to-event.md)
 - [Combine predictions](../training/combine-predictions.md)
 - [Cross-validate a graph](../evaluation/cross-validation-and-learning-curves.md)
+- [Write the prepared dataset](../data-studio/publish-a-dataset.md)
+- [The data pipeline](../../concepts/data-pipeline.md)
 - [Steps learn from the Train rows](../../concepts/steps-learn-from-train-rows.md)
 - [Gradient Boosting node](../../reference/nodes/analytics/gradient-boosting.md)
 - [Export a trained model](export-a-model.md)

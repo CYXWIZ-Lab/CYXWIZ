@@ -97,8 +97,9 @@ int RunExportCode(const std::string& framework_name, const std::filesystem::path
 }
 
 // cyxwiz-engine --export-package <graph> <out> [--fit train|all-rows]
-// [--project <folder>] [--answer-columns a,b]: a table graph as a folder that
-// scores new rows without the Engine (core/table_package.h), written headless.
+// [--project <folder>] [--answer-columns a,b] [--stop-at-table]: a table graph as
+// a folder that scores new rows without the Engine (core/table_package.h),
+// written headless.
 bool IsExportPackageRequested(int argc, char** argv) {
     return argc >= 2 && std::string_view(argv[1]) == "--export-package";
 }
@@ -107,7 +108,7 @@ bool IsExportPackageRequested(int argc, char** argv) {
 int RunExportPackage(int argc, char** argv) {
     constexpr const char* kUsage =
         "usage: cyxwiz-engine --export-package <graph> <out> [--fit train|all-rows] [--project <folder>] "
-        "[--answer-columns a,b]\n";
+        "[--answer-columns a,b] [--stop-at-table]\n";
     // The process works in a folder of its own; a path typed is the one of the
     // folder the command was given in.
     const std::filesystem::path launch = cyxwiz::EngineLaunchDirectory();
@@ -117,6 +118,10 @@ int RunExportPackage(int argc, char** argv) {
         const std::string_view option = argv[i];
         if (option.substr(0, 2) != "--") {
             paths.push_back(argv[i]);
+            continue;
+        }
+        if (option == "--stop-at-table") {
+            request.stop_at_table = true;
             continue;
         }
         const char* text = i + 1 < argc ? argv[++i] : "";
@@ -151,6 +156,11 @@ int RunExportPackage(int argc, char** argv) {
     // The run of the steps goes back to the device the process recorded, which
     // was a graphics card where there is one: a scaler would compute there.
     cyxwiz::Device::RecordProcessDevice(cyxwiz::DeviceType::CPU, 0);
+    request.before_writing = [](const std::vector<std::string>& steps) {
+        std::cout << "Steps:\n";
+        for (const auto& step : steps) std::cout << "  " << step << '\n';
+        std::cout.flush();  // before the fitted models are written
+    };
     const cyxwiz::TablePackageResult result = cyxwiz::ExportTablePackage(request);
     if (!result.refusals.empty()) {
         std::cerr << "This graph cannot be exported:\n";
@@ -161,8 +171,6 @@ int RunExportPackage(int argc, char** argv) {
         std::cerr << "The package was not written: " << result.error << '\n';
         return 1;
     }
-    std::cout << "Steps:\n";
-    for (const auto& step : result.steps) std::cout << "  " << step << '\n';
     std::cout << "Fitted on " << result.fit << ".\n";
     for (const auto& outcome : result.outcomes) std::cout << "  " << outcome << '\n';
     std::cout << "Package: " << cyxwiz::PathText(request.out) << "\nIts README.md says how to score new rows.\n";
