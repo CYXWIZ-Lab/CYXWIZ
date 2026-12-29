@@ -2208,7 +2208,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     if (!sequence_section_refusal_.empty()) return BlockedCodegenConfiguration("PyTorch", sequence_section_refusal_);
     if (const auto error = FindExportRefusal(CodeFramework::PyTorch))
         return BlockedCodegenConfiguration("PyTorch", *error);
-    if (const auto error = FindSpeakerLayerError(sorted_ids)) return BlockedCodegenConfiguration("PyTorch", *error);
+    if (const auto error = FindLayerSettingError(sorted_ids)) return BlockedCodegenConfiguration("PyTorch", *error);
     // The Length Regulator, Monotonic Alignment, the Duration Average, Paired
     // Embeddings and Pitch read a paired speech set's parts (TOFIX251 251.16 /
     // 251.16a / 251.20b, TOFIX222):
