@@ -117,6 +117,23 @@ jobs:
           ./bootstrap-vcpkg.sh
           echo "VCPKG_ROOT=$PWD" >> "$GITHUB_ENV"
 
+      # A cold build otherwise depends on archive.apache.org alone. Stage the
+      # official release only when it matches the pinned port's SHA-512.
+      - name: Cache Arrow source from the Apache GitHub release
+        shell: bash
+        run: |
+          cd vcpkg
+          archive=apache-arrow-21.0.0.tar.gz
+          url="https://github.com/apache/arrow/releases/download/apache-arrow-21.0.0/$archive"
+          sha=$(awk '$1 == "SHA512" { sub(/\r$/, "", $2); print $2; exit }' ports/arrow/portfile.cmake)
+          mkdir -p downloads
+          if curl -fsSL --retry 2 --max-time 90 "$url" -o "$archive.tmp" &&
+             echo "$sha  $archive.tmp" | sha512sum --check -; then
+            mv "$archive.tmp" "downloads/$archive"
+          else
+            echo "::warning::Arrow mirror unavailable or changed. Using the vcpkg source URL."
+          fi
+
       # The installer's PATH change does not reach later steps: add the
       # library folder for the test runs.
       - name: Install ArrayFire on Windows
