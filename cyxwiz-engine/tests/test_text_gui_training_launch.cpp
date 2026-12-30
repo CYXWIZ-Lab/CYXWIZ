@@ -1000,8 +1000,8 @@ void TestTrainingRunComparisonRecord() {
           "run comparison sort should use run id as deterministic final tie-breaker");
 
     // Runs with a measure of their own go by it, whatever their losses say, and
-    // stand together. An equal error rate is better when it is lower, and its
-    // runs have no loss at all.
+    // stand together. An equal error rate is better when it is lower, and the
+    // runs that have it in place of an accuracy have no loss at all.
     const auto measured = [&](const char* id, const std::shared_ptr<const cyxwiz::RunMeasure>& measure, float validation,
                               std::optional<double> test, float loss) {
         auto m = metrics;
@@ -1016,8 +1016,8 @@ void TestTrainingRunComparisonRecord() {
         m.test_measure.value = test;
         return cyxwiz::MakeTrainingRunComparisonRecord(id, config, m, 1.0f);
     };
-    const auto named = [](const char* key) { return std::make_shared<const cyxwiz::RunMeasure>(*cyxwiz::RunMeasureByKey(key)); };
-    const auto recall = named(cyxwiz::kMeanRecallKey), error_rate = named(cyxwiz::kEqualErrorRateKey);
+    const auto recall = std::make_shared<const cyxwiz::RunMeasure>(*cyxwiz::RunMeasureByKey(cyxwiz::kMeanRecallKey));
+    const auto error_rate = held_out_metrics.measure;
     std::string order;
     for (const auto& run : cyxwiz::SortTrainingRunComparisonsByBestMetric(
              {measured("rate-high", error_rate, 0.10f, 0.20, std::nanf("")), measured("recall-low", recall, 0.90f, 0.85, 0.30f),
