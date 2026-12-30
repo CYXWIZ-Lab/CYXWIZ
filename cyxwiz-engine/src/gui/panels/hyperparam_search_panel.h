@@ -96,6 +96,7 @@ private:
     // when that changes (another graph, another loss).
     void FollowGraph();
     std::vector<search_presentation::Objective> objectives_ = search_presentation::Objectives(nullptr);
+    uint64_t followed_compile_ = 0;  // the compile they are of
     std::string applied_note_;   // after Apply best
 };
 

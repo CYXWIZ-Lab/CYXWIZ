@@ -172,8 +172,15 @@ td::RunFacts Facts(const RunMeasure& what, std::vector<double> train, std::vecto
         m.val.x.push_back(static_cast<double>(i + 1));
         m.val.y.push_back(val[i]);
     }
-    f.measure = std::move(m);
+    f.measure = std::make_shared<const td::RunFacts::Measure>(std::move(m));
     return f;
+}
+
+// The measure of the facts, to change.
+td::RunFacts::Measure& Edit(td::RunFacts& f) {
+    auto copy = std::make_shared<td::RunFacts::Measure>(*f.measure);
+    f.measure = copy;
+    return *copy;
 }
 
 void CheckDashboard() {
@@ -181,15 +188,15 @@ void CheckDashboard() {
     {
         // The C-index's cards, as time-to-event runs have shown them.
         td::RunFacts f = Facts(CIndexMeasure(), {0.61, 0.65}, {0.700, 0.721});
-        f.measure->latest_val = Value(CIndexMeasure(), 0.721, " (A 0.733, B 0.709)");
-        f.measure->latest_val.qualifier = "mean of 2 strata";
-        f.measure->best_epoch = 2;
-        f.measure->best = 0.721;
+        Edit(f).latest_val = Value(CIndexMeasure(), 0.721, " (A 0.733, B 0.709)");
+        Edit(f).latest_val.qualifier = "mean of 2 strata";
+        Edit(f).best_epoch = 2;
+        Edit(f).best = 0.721;
         for (const char* key : {"batches", "batches_without_event"}) {
             RunMeasureFigure figure;
             figure.key = key;
             figure.value = std::string(key) == "batches" ? 4.0 : 1.0;
-            f.measure->latest_train.figures.push_back(figure);
+            Edit(f).latest_train.figures.push_back(figure);
         }
         const auto cards = td::BuildCards(f);
         const td::Card* val = Find(cards, "##kpi_val_c_index");
@@ -208,7 +215,7 @@ void CheckDashboard() {
         const td::Card* events = Find(cards, "##kpi_no_event");
         Check(events && events->value == "1 of 4", "the batches without an event");
         Check(!Find(cards, "##kpi_acc"), "no accuracy card beside the C-index");
-        f.measure->val.y.back() = none;
+        Edit(f).val.y.back() = none;
         const auto empty_cards = td::BuildCards(f);
         const td::Card* no_pairs = Find(empty_cards, "##kpi_val_c_index");
         Check(no_pairs && no_pairs->value == "no pairs", "an epoch without a comparable pair");
@@ -217,8 +224,8 @@ void CheckDashboard() {
         // Lower is better, beside accuracy, no training values: a fall is good.
         td::RunFacts f = Facts(ErrorRate(), {none, none, none}, {0.20, none, 0.15});
         f.latest_accuracy_point = td::Point{0.5, 50.0};
-        f.measure->best_epoch = 3;
-        f.measure->best = 0.15;
+        Edit(f).best_epoch = 3;
+        Edit(f).best = 0.15;
         const auto cards = td::BuildCards(f);
         const td::Card* val = Find(cards, "##kpi_val_err");
         Check(val && val->value == "15.0 %" && val->direction == -1 && val->change_tone == td::Tone::Good &&
@@ -695,11 +702,11 @@ void CheckMeanRecall() {
     // The Dashboard: Validation's card alone, and the header.
     const double none = std::numeric_limits<double>::quiet_NaN();
     td::RunFacts f = Facts(*measure, {none, none}, {0.4, *value.value});
-    f.measure->latest_val = value;
-    f.measure->best_epoch = 2;
-    f.measure->best = *value.value;
-    f.measure->best_table = value.table;
-    f.measure->learned = {{"scale", "Scale", "what it does", 1, {14.285f, 20.0f, 25.62f}},
+    Edit(f).latest_val = value;
+    Edit(f).best_epoch = 2;
+    Edit(f).best = *value.value;
+    Edit(f).best_table = value.table;
+    Edit(f).learned = {{"scale", "Scale", "what it does", 1, {14.285f, 20.0f, 25.62f}},
                           {"bias", "Bias", "what it does", 2, {-10.0f, -9.95f, -9.894f}}};
     const auto cards = td::BuildCards(f);
     const td::Card* val = Find(cards, "##kpi_val_mean_recall");
@@ -721,12 +728,12 @@ void CheckMeanRecall() {
               table.about == "4 rows, 4 different items. The mean of the six is the mean recall, 83.3 %: it picks the best epoch.",
           "the Dashboard's table: " + table.title + " | " + table.about);
     auto last = std::make_shared<RunMeasureTable>(*value.table);
-    f.measure->val.x.push_back(3.0);
-    f.measure->val.y.push_back(0.5);
-    f.measure->latest_val.table = last;
+    Edit(f).val.x.push_back(3.0);
+    Edit(f).val.y.push_back(0.5);
+    Edit(f).latest_val.table = last;
     table = td::BuildMeasureTable(f, true);
     Check(table.epoch == 1 && table.epochs.back() == "Last epoch, 3" && table.table == last, "the switch gives the last epoch's");
-    f.measure->best_table = nullptr;
+    Edit(f).best_table = nullptr;
     table = td::BuildMeasureTable(f, false);
     Check(table.epoch == 0 && table.epochs == std::vector<std::string>{"Last epoch, 3"} && table.table == last,
           "without a best epoch's table (an older checkpoint) the last one's stands alone");
@@ -737,16 +744,16 @@ void CheckMeanRecall() {
     f.training = false;
     const auto ended = td::BuildCards(f);
     scale = Find(ended, "##kpi_learned_scale");
-    f.measure->best_epoch = 1;
+    Edit(f).best_epoch = 1;
     const auto earlier = td::BuildCards(f);
     Check(told(scale) == "Scale 25.6 | at the best epoch | started at 14.3" &&
               told(Find(earlier, "##kpi_learned_scale")) == "Scale 20.0 | at the best epoch | started at 14.3" &&
               Contains(Find(earlier, "##kpi_learned_scale")->tooltip, "After epoch 2: 25.6\nAt the best epoch, 1: 20.0"),
           "after the run, the best epoch's: " + told(Find(earlier, "##kpi_learned_scale")));
-    const td::Series curve = td::ScaleCurve(f);
+    const td::Series curve = td::ScaleCurve(*f.measure);
     Check(curve.x == std::vector<double>{0.0, 1.0, 2.0} && std::fabs(curve.y[0] - 14.285) < 1e-6, "the Scale chart starts before the first epoch");
-    f.measure->learned[0].history[1] = std::numeric_limits<float>::quiet_NaN();
-    Check(td::ScaleCurve(f).x == std::vector<double>{0.0, 2.0} && td::ScaleCurve(td::RunFacts{}).Empty(),
+    Edit(f).learned[0].history[1] = std::numeric_limits<float>::quiet_NaN();
+    Check(td::ScaleCurve(*f.measure).x == std::vector<double>{0.0, 2.0} && td::ScaleCurve(td::RunFacts::Measure{}).Empty(),
           "an epoch without a value is left out, and a run without a scale has no curve");
     td::RunFacts done;
     done.last_executed_epoch = 6;

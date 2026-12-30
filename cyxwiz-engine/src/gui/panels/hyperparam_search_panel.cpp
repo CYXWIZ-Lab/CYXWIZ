@@ -102,6 +102,9 @@ void HyperparamSearchPanel::Render() {
 void HyperparamSearchPanel::FollowGraph() {
     const TrainingConfiguration* compiled = CurrentCompile(node_editor_);
     if (!compiled) return;  // while it is edited, what it had stands
+    const uint64_t serial = node_editor_->GetLiveCompile()->ResultSerial();
+    if (serial == followed_compile_) return;
+    followed_compile_ = serial;
     auto objectives = sp::Objectives(compiled);
     const auto same = [](const sp::Objective& a, const sp::Objective& b) { return a.label == b.label && a.reason == b.reason; };
     if (std::equal(objectives.begin(), objectives.end(), objectives_.begin(), objectives_.end(), same)) return;

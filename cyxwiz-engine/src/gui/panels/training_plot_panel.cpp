@@ -590,7 +590,7 @@ void TrainingPlotPanel::RenderWindow() {
 
     // What the header, the cards and the insights read, once a frame
     // (data_mutex_ is held).
-    RefreshFacts();
+    facts_ = DashboardFacts();
     // Header: run status, progress and run actions (always visible).
     RenderTrainingStatus();
 
@@ -804,11 +804,6 @@ void TrainingPlotPanel::RenderKpiCards() {
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
-}
-
-void TrainingPlotPanel::RefreshFacts() {
-    facts_ = DashboardFacts();
-    scale_curve_ = training_dashboard::ScaleCurve(facts_);
 }
 
 void TrainingPlotPanel::RenderMeasureTable() {
@@ -1093,6 +1088,7 @@ void TrainingPlotPanel::ClearLocked() {
     custom_metrics_.clear();
     loss_parts_.clear();
     measure_.reset();
+    scale_curve_ = {};
     run_measure_.reset();
     test_measure_ = {};
     total_shown_ = true;
@@ -3073,7 +3069,7 @@ void TrainingPlotPanel::RenderTrainingStatus() {
         ui::DialogResult::Primary) {
         ClearLocked();
         export_note_.clear();
-        RefreshFacts();  // the cards below draw this frame
+        facts_ = DashboardFacts();  // the cards below draw this frame
     }
     if (export_note_at_ == ExportNoteAt::Header) wrapped(export_failed_ ? c.error : c.success, export_note_);
 

@@ -94,7 +94,9 @@ struct RunFacts {
         // and after each.
         std::vector<LearnedNumber> learned;
     };
-    std::optional<Measure> measure;
+    // Not changed once it is here: the panel builds the facts every frame, and a
+    // copy would be of every epoch's values.
+    std::shared_ptr<const Measure> measure;
     // The run's training rows show its measure and no accuracy.
     bool MeasuredOnly() const { return measure && TrainMeasuredOnly(measure->what); }
 };
@@ -145,7 +147,7 @@ MeasureMarks BuildMeasureMarks(const RunFacts::Measure& measure);
 // checkpoint had no value of is left out.
 Series LearnedCurve(const LearnedNumber& number);
 // The Scale chart's; empty for a run without one.
-Series ScaleCurve(const RunFacts& facts);
+Series ScaleCurve(const RunFacts::Measure& measure);
 constexpr int kScaleColour = 0, kBiasColour = 5;  // theme series colours no other curve of such a run has
 
 // The dashboard before it has a figure: with no run, how to start one; during

@@ -141,7 +141,8 @@ public:
     void SetMeasureFacts(std::optional<training_dashboard::RunFacts::Measure> facts) {
         std::lock_guard<std::mutex> lock(data_mutex_);
         ++data_version_;
-        measure_ = std::move(facts);
+        scale_curve_ = facts ? training_dashboard::ScaleCurve(*facts) : training_dashboard::Series{};
+        measure_ = facts ? std::make_shared<const training_dashboard::RunFacts::Measure>(std::move(*facts)) : nullptr;
     }
     // An epoch's value on the measure's training or validation curve.
     void AddMeasurePoint(const RunMeasure& measure, bool validation, int epoch, double value) {
@@ -338,7 +339,7 @@ private:
         bool shown = true;          // its chip
     };
     std::vector<LossPart> loss_parts_;
-    std::optional<training_dashboard::RunFacts::Measure> measure_;
+    std::shared_ptr<const training_dashboard::RunFacts::Measure> measure_;
     // The measure whose curves have a chart of their own ("SI-SDR gain
     // (dB)"): it names one, and the run has no other custom metric.
     const RunMeasure* MeasureChart() const;
@@ -573,8 +574,7 @@ private:
     // built once a frame into facts_.
     training_dashboard::RunFacts DashboardFacts() const;
     training_dashboard::RunFacts facts_;
-    void RefreshFacts();
-    training_dashboard::Series scale_curve_;  // of facts_; empty for a run without a scale
+    training_dashboard::Series scale_curve_;  // of measure_; empty for a run without a scale
     void DrawLossPlot(const ImVec2& size, bool fit, bool in_window = false);
     void DrawAccuracyPlot(const ImVec2& size, bool fit, bool in_window = false);
     void DrawCustomMetricsPlot(const ImVec2& size, bool fit, bool in_window = false);

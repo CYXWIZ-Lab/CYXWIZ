@@ -89,27 +89,28 @@ std::string Best(const Series& s, bool lower_is_better, const char* format) {
 // best epoch's once it ended (that is the model it keeps).
 void LearnedCard(std::vector<Card>& cards, const LearnedNumber& number, const RunFacts& facts, int best_epoch,
                  int colour) {
-    const Series curve = LearnedCurve(number);
-    if (curve.Empty() || curve.x.back() < 1.0) return;  // no epoch yet
+    const std::vector<float>& values = number.history;  // [0]: before the first epoch
+    size_t last = values.size();
+    while (last > 0 && !std::isfinite(values[last - 1])) --last;
+    if (last < 2) return;  // no epoch yet
+    --last;
     const auto text = [&number](double value) { return LearnedText(number, value); };
-    const size_t last = curve.Size() - 1;
-    const auto best = std::find(curve.x.begin(), curve.x.end(), static_cast<double>(best_epoch));
-    const bool at_best = !facts.training && best_epoch > 0 && best != curve.x.end();
+    const size_t best = best_epoch > 0 ? static_cast<size_t>(best_epoch) : values.size();
+    const bool at_best = !facts.training && best < values.size() && std::isfinite(values[best]);
     Card card;
     card.id = "##kpi_learned_" + number.key;
     card.label = number.name;
     card.colour = colour;
-    card.tooltip = number.about + "\nAfter epoch " + EpochText(curve.x[last]) + ": " + text(curve.y[last]);
+    card.tooltip = number.about + "\nAfter epoch " + std::to_string(last) + ": " + text(values[last]);
     if (at_best) {
-        const double value = curve.y[static_cast<size_t>(best - curve.x.begin())];
-        card.value = text(value);
+        card.value = text(values[best]);
         card.change = "at the best epoch";
-        card.tooltip += "\nAt the best epoch, " + std::to_string(best_epoch) + ": " + text(value);
+        card.tooltip += "\nAt the best epoch, " + std::to_string(best_epoch) + ": " + text(values[best]);
     } else {
-        card.value = text(curve.y[last]);
-        card.change = "after epoch " + EpochText(curve.x[last]);
+        card.value = text(values[last]);
+        card.change = "after epoch " + std::to_string(last);
     }
-    if (curve.x.front() == 0.0) card.line2 = "started at " + LearnedStartText(curve.y.front());
+    if (std::isfinite(values.front())) card.line2 = "started at " + LearnedStartText(values.front());
     cards.push_back(std::move(card));
 }
 
@@ -329,10 +330,9 @@ MeasureMarks BuildMeasureMarks(const RunFacts::Measure& m) {
     return marks;
 }
 
-Series ScaleCurve(const RunFacts& facts) {
-    if (facts.measure)
-        for (const LearnedNumber& number : facts.measure->learned)
-            if (number.key == "scale") return LearnedCurve(number);
+Series ScaleCurve(const RunFacts::Measure& measure) {
+    for (const LearnedNumber& number : measure.learned)
+        if (number.key == "scale") return LearnedCurve(number);
     return {};
 }
 

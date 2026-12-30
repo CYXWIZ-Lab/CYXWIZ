@@ -450,8 +450,9 @@ int main() {
         Check(Find(td::BuildCards(plain_run), "##kpi_acc") != nullptr,
               "before an epoch finishes a run shows its Accuracy card");
         td::RunFacts tte_run = plain_run;
-        tte_run.measure = td::RunFacts::Measure{};
-        tte_run.measure->what = tte.measure;
+        auto measure = std::make_shared<td::RunFacts::Measure>();
+        measure->what = tte.measure;
+        tte_run.measure = measure;
         Check(Find(td::BuildCards(tte_run), "##kpi_acc") == nullptr,
               "a time-to-event run shows no Accuracy card, even before an epoch finishes");
     }
