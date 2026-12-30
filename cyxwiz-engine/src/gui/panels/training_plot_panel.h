@@ -471,6 +471,9 @@ private:
     std::shared_ptr<const RunMeasure> checkpoint_measure_;  // a loaded checkpoint's run's own measure
     std::optional<float> checkpoint_val_measure_;  // the active checkpoint's validation value of its run's measure
     int checkpoint_epoch_ = 0;
+    // The epoch whose weights the run ended with; 0: its last one's. A
+    // checkpoint loaded for testing after it leaves this alone.
+    int run_restored_epoch_ = 0;
     int checkpoint_step_ = 0;
     std::string active_model_provenance_;
     bool active_checkpoint_loaded_ = false;

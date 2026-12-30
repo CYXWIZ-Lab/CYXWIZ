@@ -452,6 +452,14 @@ void CheckBatches() {
          {Error("Loader", "Train has 24 rows and the batch size is 64: with Drop last on, no batch is full and nothing is "
                           "trained. Set the batch size to 24 or less, or turn off Drop last")});
 
+    // A saved model that is opened trains no batch: its rows and batch size stop nothing.
+    for (const Params& loader : {Params{{"batch_size", "64"}, {"drop_last", "true"}}, Params{{"batch_size", "1"}}}) {
+        const Graph g = MatchingPairsGraph({}, loader).g;
+        const auto opened =
+            cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true, cyxwiz::GraphCompiler::Purpose::ModelImport);
+        Check(!opened.HasErrors(), "a saved model with batches of " + loader.at("batch_size") + " opens" + IssuesOf(opened));
+    }
+
     Says("gradient accumulation", MatchingPairsGraph({}, {{"batch_size", "8"}, {"grad_accum_steps", "4"}}).g,
          {Warning("Loader", "Gradient accumulation adds up the batches' gradients, and each row is still compared with its "
                             "own batch of 8 only: it does not make the task of a batch of 32. For that, raise the batch "

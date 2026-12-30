@@ -1564,9 +1564,10 @@ private:
     // What such a run learns from: what feeds the Matching Pairs Loss, whose
     // form it takes, and what else reads the two sides; the part each side is
     // made from and the one that says which rows are the same; the rows of a
-    // batch, of the last one and of Validation and Test.
+    // batch, of the last one and of Validation and Test. A saved model that is
+    // opened trains no batch: nothing is said about those.
     void CheckMatchingPairs(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                            const gui::MLNode* dataset_node, TrainingConfiguration& config) const;
+                            const gui::MLNode* dataset_node, Purpose purpose, TrainingConfiguration& config) const;
 
     // The Mel to Audio nodes (TOFIX251 251.18; mel_to_audio_compile.cpp) of a
     // graph compiled without them into `config`: config.mel_to_audio, and

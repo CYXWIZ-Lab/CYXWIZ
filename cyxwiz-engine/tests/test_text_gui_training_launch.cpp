@@ -24,6 +24,7 @@
 #include "../src/core/training_trace_collector.h"
 #include "../src/core/training_run_comparison.h"
 #include "../src/core/run_measure.h"
+#include "../src/core/pair_recall_collector.h"
 #include "../src/gui/graph_training_launcher.h"
 #include "../src/gui/panels/training_plot_panel.h"
 
@@ -997,6 +998,34 @@ void TestTrainingRunComparisonRecord() {
         cyxwiz::SortTrainingRunComparisonsByBestMetric({tie_b, tie_a});
     Check(tied_sorted.front().run_id == "run-tie-a",
           "run comparison sort should use run id as deterministic final tie-breaker");
+
+    // Runs with a measure of their own go by it, whatever their losses say, and
+    // stand together. An equal error rate is better when it is lower, and its
+    // runs have no loss at all.
+    const auto measured = [&](const char* id, const std::shared_ptr<const cyxwiz::RunMeasure>& measure, float validation,
+                              std::optional<double> test, float loss) {
+        auto m = metrics;
+        m.val_accuracy_history.clear();
+        m.val_accuracy = m.test_accuracy = -1.0f;
+        m.val_loss_history.assign(m.val_loss_history.size(), loss);
+        m.test_loss = loss;
+        m.has_test_metrics = test.has_value();
+        m.measure = measure;
+        m.best_val_measure = validation;
+        m.best_measure_epoch = 2;
+        m.test_measure.value = test;
+        return cyxwiz::MakeTrainingRunComparisonRecord(id, config, m, 1.0f);
+    };
+    const auto named = [](const char* key) { return std::make_shared<const cyxwiz::RunMeasure>(*cyxwiz::RunMeasureByKey(key)); };
+    const auto recall = named(cyxwiz::kMeanRecallKey), error_rate = named(cyxwiz::kEqualErrorRateKey);
+    std::string order;
+    for (const auto& run : cyxwiz::SortTrainingRunComparisonsByBestMetric(
+             {measured("rate-high", error_rate, 0.10f, 0.20, std::nanf("")), measured("recall-low", recall, 0.90f, 0.85, 0.30f),
+              measured("recall-untested", recall, 0.99f, std::nullopt, 0.10f), measured("recall-high", recall, 0.80f, 0.91, 0.40f),
+              measured("recall-tie", recall, 0.85f, 0.91, 0.50f), record, measured("rate-low", error_rate, 0.30f, 0.15, std::nanf(""))}))
+        order += run.run_id + " ";
+    Check(order == "run-001 rate-low rate-high recall-tie recall-high recall-low recall-untested ",
+          "run comparison sort should go by a run's own measure, its test before its validation: " + order);
 
     config.checkpoint_dir.clear();
     const auto default_checkpoint_record =

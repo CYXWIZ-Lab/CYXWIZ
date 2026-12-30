@@ -2796,6 +2796,12 @@ void TrainingExecutor::Train(
                                TrainingRunPass::Test);
         return Evaluate(test_batches);
     };
+    // A test that a stop cut short is not the Test part's: the run has none.
+    const auto test_ended = [this] {
+        if (!ShouldStop()) return true;
+        spdlog::info("TrainingExecutor: the held-out test did not run to its end; the run has no test metrics");
+        return false;
+    };
     if (after_training && active_sequence_batcher) {
         if (!active_sequence_batcher->HasPhase(BatcherPhase::Test)) {
             spdlog::debug(
@@ -2809,43 +2815,45 @@ void TrainingExecutor::Train(
             model_->SetTraining(false);
             TrainingPassBatches test_batches(*active_sequence_batcher, *label_policy_);
             const auto test_evaluation = evaluate_test(test_batches);
-            UpdateMetrics([&test_evaluation](TrainingMetrics& m) {
-                m.test_loss = test_evaluation.loss;
-                m.test_accuracy = test_evaluation.accuracy;
-                m.test_token_accuracy = test_evaluation.accuracy;
-                m.test_entity_f1 = test_evaluation.entity_f1;
-                m.test_token_count = test_evaluation.token_count;
-                m.test_margin = static_cast<float>(test_evaluation.margins.MeanMargin());
-                m.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
-                m.has_test_metrics = true;
-            });
-            final_metrics.test_loss = test_evaluation.loss;
-            final_metrics.test_accuracy = test_evaluation.accuracy;
-            final_metrics.test_token_accuracy = test_evaluation.accuracy;
-            final_metrics.test_entity_f1 = test_evaluation.entity_f1;
-            final_metrics.test_token_count = test_evaluation.token_count;
-            final_metrics.test_margin = static_cast<float>(test_evaluation.margins.MeanMargin());
-            final_metrics.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
-            final_metrics.has_test_metrics = true;
-            auto test_score = ReportScore(metric_kind, evaluated_epoch, test_evaluation.loss, test_evaluation.accuracy,
-                0.f, 0.f, no_measure);
-            test_score.samples = num_test_samples;
-            training_trace.RecordHeldOutTestMetrics(test_score, final_metrics.active_model_provenance,
-                                                    final_metrics.checkpoint_used);
-            spdlog::info(
-                "TrainingExecutor: Held-out Sequence test metrics "
-                "test_loss={:.4f}, token_acc={:.2f}%{} "
-                "({} samples, {} tokens)",
-                test_evaluation.loss,
-                test_evaluation.accuracy * 100.0f,
-                preference_reference_
-                    ? fmt::format(", margin={:.4f}, reward_acc={:.2f}%", test_evaluation.margins.MeanMargin(),
-                                  test_evaluation.margins.RewardAccuracy() * 100.0)
-                : config_.sequence_batch.create_causal_lm_targets
-                    ? std::string()
-                    : fmt::format(", entity_f1={:.2f}%", test_evaluation.entity_f1 * 100.0f),
-                active_sequence_batcher->GetNumSamples(),
-                test_evaluation.token_count);
+            if (test_ended()) {
+                UpdateMetrics([&test_evaluation](TrainingMetrics& m) {
+                    m.test_loss = test_evaluation.loss;
+                    m.test_accuracy = test_evaluation.accuracy;
+                    m.test_token_accuracy = test_evaluation.accuracy;
+                    m.test_entity_f1 = test_evaluation.entity_f1;
+                    m.test_token_count = test_evaluation.token_count;
+                    m.test_margin = static_cast<float>(test_evaluation.margins.MeanMargin());
+                    m.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
+                    m.has_test_metrics = true;
+                });
+                final_metrics.test_loss = test_evaluation.loss;
+                final_metrics.test_accuracy = test_evaluation.accuracy;
+                final_metrics.test_token_accuracy = test_evaluation.accuracy;
+                final_metrics.test_entity_f1 = test_evaluation.entity_f1;
+                final_metrics.test_token_count = test_evaluation.token_count;
+                final_metrics.test_margin = static_cast<float>(test_evaluation.margins.MeanMargin());
+                final_metrics.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
+                final_metrics.has_test_metrics = true;
+                auto test_score = ReportScore(metric_kind, evaluated_epoch, test_evaluation.loss, test_evaluation.accuracy,
+                    0.f, 0.f, no_measure);
+                test_score.samples = num_test_samples;
+                training_trace.RecordHeldOutTestMetrics(test_score, final_metrics.active_model_provenance,
+                                                        final_metrics.checkpoint_used);
+                spdlog::info(
+                    "TrainingExecutor: Held-out Sequence test metrics "
+                    "test_loss={:.4f}, token_acc={:.2f}%{} "
+                    "({} samples, {} tokens)",
+                    test_evaluation.loss,
+                    test_evaluation.accuracy * 100.0f,
+                    preference_reference_
+                        ? fmt::format(", margin={:.4f}, reward_acc={:.2f}%", test_evaluation.margins.MeanMargin(),
+                                      test_evaluation.margins.RewardAccuracy() * 100.0)
+                    : config_.sequence_batch.create_causal_lm_targets
+                        ? std::string()
+                        : fmt::format(", entity_f1={:.2f}%", test_evaluation.entity_f1 * 100.0f),
+                    active_sequence_batcher->GetNumSamples(),
+                    test_evaluation.token_count);
+            }
         } else if (active_sequence_batcher->HasPhase(BatcherPhase::Test)) {
             spdlog::warn(
                 "TrainingExecutor: configured Sequence test split produced "
@@ -2876,69 +2884,72 @@ void TrainingExecutor::Train(
                 TrainingRunPass::Test);
             const MetricEvaluation evaluation =
                 EvaluateRowMetrics(*metric_eval_test, test_batcher_phase, train_batcher_phase, kPairScoreSteps);
-            spdlog::info("Held-out test: {}", DescribeMetricEvaluation(evaluation));
-            if (rows_judge) test_measure = MeasureValueOf(evaluation, config_);
-            const std::optional<PairScores> scores = PairScoresOf(evaluation, config_);
-            UpdateMetrics([&](TrainingMetrics& m) {
-                m.test_pair_metrics = evaluation.pair;
-                m.test_retrieval_metrics = evaluation.retrieval;
-                m.test_pair_scores = scores;
-            });
-            // Kept with the model they are of: its threshold is what a later
-            // comparison of two recordings reads.
-            if (scores && !ShouldStop() && !final_metrics.checkpoint_used.empty()) {
-                if (const std::string error = WriteCheckpointPairScores(final_metrics.checkpoint_used, *scores); !error.empty())
-                    spdlog::warn("TrainingExecutor: the test's threshold and scores were not kept with the best checkpoint: {}",
-                                 error);
+            if (!ShouldStop()) {
+                spdlog::info("Held-out test: {}", DescribeMetricEvaluation(evaluation));
+                if (rows_judge) test_measure = MeasureValueOf(evaluation, config_);
+                const std::optional<PairScores> scores = PairScoresOf(evaluation, config_);
+                UpdateMetrics([&](TrainingMetrics& m) {
+                    m.test_pair_metrics = evaluation.pair;
+                    m.test_retrieval_metrics = evaluation.retrieval;
+                    m.test_pair_scores = scores;
+                });
+                // Kept with the model they are of: its threshold is what a later
+                // comparison of two recordings reads.
+                if (scores && !final_metrics.checkpoint_used.empty()) {
+                    if (const std::string error = WriteCheckpointPairScores(final_metrics.checkpoint_used, *scores);
+                        !error.empty())
+                        spdlog::warn("TrainingExecutor: the test's threshold and scores were not kept with the best "
+                                     "checkpoint: {}", error);
+                }
             }
         }
-        // A test a stop cut short is not the Test part's.
-        const bool tested = !ShouldStop();
-        UpdateMetrics([&](TrainingMetrics& m) {
-            m.test_loss = test_evaluation.loss;
-            m.test_accuracy = test_evaluation.accuracy;
-            m.test_mae = test_evaluation.mae;
-            m.test_rmse = test_evaluation.rmse;
-            m.test_measure = test_measure;
-            m.has_test_metrics = !held_out_classes || tested;
-        });
-        final_metrics.test_measure = test_measure;
-        final_metrics.test_loss = test_evaluation.loss;
-        final_metrics.test_accuracy = test_evaluation.accuracy;
-        final_metrics.test_mae = test_evaluation.mae;
-        final_metrics.test_rmse = test_evaluation.rmse;
-        final_metrics.has_test_metrics = !held_out_classes || tested;
-        const std::string test_beside =
-            measure && !test_measure.text.empty()
-                ? ", test_" + measure->key + "=" + test_measure.text +
-                      (measure->has_train_value ? std::string() : test_measure.log_extra)
-                : std::string();
-        if (held_out_classes) {
-            TrainingTraceCollector::Instance().RecordRuntimeEvent("HeldOutTest", MeasureHeaderWords(*measure, test_measure));
-            spdlog::info("TrainingExecutor: Held-out test metrics test_{}={} ({} samples)", measure->key,
-                         test_measure.value ? test_measure.text
-                                            : measure->none_log + (test_measure.note.empty() ? "" : " (" + test_measure.note + ")"),
-                         num_test_samples);
-        } else {
-            auto test_score = ReportScore(metric_kind, evaluated_epoch, test_evaluation.loss, test_evaluation.accuracy,
-                test_evaluation.mae, test_evaluation.rmse, &test_measure);
-            test_score.samples = num_test_samples;
-            training_trace.RecordHeldOutTestMetrics(test_score, final_metrics.active_model_provenance,
-                                                    final_metrics.checkpoint_used);
-            if (measured_only) {
-                spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}{} ({} samples)",
-                             test_evaluation.loss, test_beside, num_test_samples);
-            } else if (regression_metrics) {
-                spdlog::info(
-                    "TrainingExecutor: Held-out test metrics test_loss={:.4f}, "
-                    "test_mae={:.4f}, test_rmse={:.4f}{} ({} samples)",
-                    test_evaluation.loss, test_evaluation.mae,
-                    test_evaluation.rmse, test_beside,
-                    num_test_samples);
-            } else {
-                spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}, test_acc={:.2f}%{} ({} samples)",
-                             test_evaluation.loss, test_evaluation.accuracy * 100.0f, test_beside,
+        if (test_ended()) {
+            UpdateMetrics([&](TrainingMetrics& m) {
+                m.test_loss = test_evaluation.loss;
+                m.test_accuracy = test_evaluation.accuracy;
+                m.test_mae = test_evaluation.mae;
+                m.test_rmse = test_evaluation.rmse;
+                m.test_measure = test_measure;
+                m.has_test_metrics = true;
+            });
+            final_metrics.test_measure = test_measure;
+            final_metrics.test_loss = test_evaluation.loss;
+            final_metrics.test_accuracy = test_evaluation.accuracy;
+            final_metrics.test_mae = test_evaluation.mae;
+            final_metrics.test_rmse = test_evaluation.rmse;
+            final_metrics.has_test_metrics = true;
+            const std::string test_beside =
+                measure && !test_measure.text.empty()
+                    ? ", test_" + measure->key + "=" + test_measure.text +
+                          (measure->has_train_value ? std::string() : test_measure.log_extra)
+                    : std::string();
+            if (held_out_classes) {
+                TrainingTraceCollector::Instance().RecordRuntimeEvent("HeldOutTest", MeasureHeaderWords(*measure, test_measure));
+                spdlog::info("TrainingExecutor: Held-out test metrics test_{}={} ({} samples)", measure->key,
+                             test_measure.value ? test_measure.text
+                                                : measure->none_log + (test_measure.note.empty() ? "" : " (" + test_measure.note + ")"),
                              num_test_samples);
+            } else {
+                auto test_score = ReportScore(metric_kind, evaluated_epoch, test_evaluation.loss, test_evaluation.accuracy,
+                    test_evaluation.mae, test_evaluation.rmse, &test_measure);
+                test_score.samples = num_test_samples;
+                training_trace.RecordHeldOutTestMetrics(test_score, final_metrics.active_model_provenance,
+                                                        final_metrics.checkpoint_used);
+                if (measured_only) {
+                    spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}{} ({} samples)",
+                                 test_evaluation.loss, test_beside, num_test_samples);
+                } else if (regression_metrics) {
+                    spdlog::info(
+                        "TrainingExecutor: Held-out test metrics test_loss={:.4f}, "
+                        "test_mae={:.4f}, test_rmse={:.4f}{} ({} samples)",
+                        test_evaluation.loss, test_evaluation.mae,
+                        test_evaluation.rmse, test_beside,
+                        num_test_samples);
+                } else {
+                    spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}, test_acc={:.2f}%{} ({} samples)",
+                                 test_evaluation.loss, test_evaluation.accuracy * 100.0f, test_beside,
+                                 num_test_samples);
+                }
             }
         }
     } else if (after_training && active_test_ibatcher) {
@@ -4665,8 +4676,8 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     evaluation.entity_f1 = metrics.EntityF1();
     evaluation.token_count = metrics.tags.total_tokens;
     if (preference_reference_) evaluation.margins = pair_margins.Read("TrainingExecutor::ReadValidationMargins");
-    // Nobody reads a pass that was cut short, and a mean recall compares every
-    // row with every other.
+    // A pass that was cut short is left out by who asked for it, and a mean
+    // recall compares every row with every other.
     if (!ShouldStop())
         evaluation.measure = ReadPassMeasure(pass, config_, batches.Batcher(), "TrainingExecutor::ReadValidationMeasure",
                                              "the evaluated rows");

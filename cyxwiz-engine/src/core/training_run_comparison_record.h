@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 
 namespace cyxwiz {
@@ -61,6 +62,11 @@ struct TrainingRunComparisonRecord {
     // ("equal error rate 9.4 % at epoch 22"); empty otherwise.
     std::string val_measure;
     std::string test_measure;
+    // The same for the table's order: which measure, and its values turned so
+    // that more is better.
+    std::string measure_key;
+    std::optional<double> val_rank;
+    std::optional<double> test_rank;
     float elapsed_seconds = 0.0f;
     // When the run ended, local time ("11:06"), and the epochs that ran.
     std::string finished_at;

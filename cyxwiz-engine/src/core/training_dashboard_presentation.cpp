@@ -971,6 +971,11 @@ constexpr const char* kHeldOutClasses =
 
 RunCell Missing(std::string tooltip = "Not recorded") { return {"\xE2\x80\x94", std::move(tooltip), Tone::Faint}; }
 
+// A run that ended before its test did has Test rows and no result.
+const char* NoTestResult(const TrainingRunComparisonRecord& r) {
+    return r.test_sample_count > 0 ? "No test result" : "No test rows";
+}
+
 RunCell Result(const std::string& status) {
     if (status == "completed" || status == "complete") return {"Completed", "Status code: " + status, Tone::Good};
     if (status == "early_stopped") return {"Early stopped", "Status code: " + status, Tone::Bad};
@@ -1047,7 +1052,7 @@ RunsTable BuildRunsTable(const std::vector<TrainingRunComparisonRecord>& records
         } else if (!r.test_measure.empty()) {
             row.push_back({r.test_measure, kHeldOutClasses});
         } else {
-            row.push_back(Missing("No test rows"));
+            row.push_back(Missing(NoTestResult(r)));
         }
         // A run that ended early, also before its first epoch finished; a
         // completed run that did not report its epochs ran them all.
@@ -1113,7 +1118,7 @@ RunsTable BuildRunsTable(const std::vector<TrainingRunComparisonRecord>& records
         if (r.has_test_metrics) {
             row.push_back({Format("%.4f", r.final_test_loss), {}});
         } else {
-            row.push_back(Missing(r.test_measure.empty() ? "No test rows" : kHeldOutClasses));
+            row.push_back(Missing(r.test_measure.empty() ? NoTestResult(r) : kHeldOutClasses));
         }
         row.push_back({r.save_best_checkpoint ? "yes" : "no", "Keeps the best validation checkpoint"});
         if (r.early_stopping_patience > 0) {

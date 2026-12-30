@@ -879,7 +879,7 @@ training_dashboard::RunFacts TrainingPlotPanel::DashboardFacts() const {
         f.losses.push_back(std::move(loss));
     }
     f.measure = measure_;
-    f.restored_epoch = active_checkpoint_loaded_ ? 0 : checkpoint_epoch_;
+    f.restored_epoch = run_restored_epoch_;
     return f;
 }
 
@@ -1128,6 +1128,7 @@ void TrainingPlotPanel::ClearLocked() {
     ClearMissingValues();
     checkpoint_used_.clear();
     checkpoint_epoch_ = 0;
+    run_restored_epoch_ = 0;
     checkpoint_step_ = 0;
     active_model_provenance_.clear();
     has_checkpoint_validation_metrics_ = false;
@@ -1159,6 +1160,7 @@ void TrainingPlotPanel::SetTrainingState(bool is_training, int current_epoch, in
         last_executed_epoch_ = 0;
         checkpoint_used_.clear();
         checkpoint_epoch_ = 0;
+        run_restored_epoch_ = 0;
         checkpoint_step_ = 0;
         active_model_provenance_.clear();
         has_checkpoint_validation_metrics_ = false;
@@ -1206,7 +1208,7 @@ void TrainingPlotPanel::SetTrainingComplete(float total_time_seconds,
     checkpoint_val_loss_ = checkpoint_val_loss;
     checkpoint_val_accuracy_ = checkpoint_val_accuracy;
     checkpoint_val_measure_.reset();
-    checkpoint_epoch_ = checkpoint_epoch;
+    checkpoint_epoch_ = run_restored_epoch_ = checkpoint_epoch;
     checkpoint_step_ = 0;
     last_executed_epoch_ = checkpoint_epoch;
     active_model_provenance_ = checkpoint_used.empty()
@@ -1250,7 +1252,7 @@ void TrainingPlotPanel::SetTrainingComplete(
         total_epochs_ = metrics.total_epochs;
     }
     checkpoint_used_ = metrics.checkpoint_used;
-    checkpoint_epoch_ = metrics.restored_checkpoint_epoch;
+    checkpoint_epoch_ = run_restored_epoch_ = metrics.restored_checkpoint_epoch;
     checkpoint_step_ = metrics.restored_checkpoint_step;
     active_model_provenance_ = metrics.active_model_provenance;
     has_checkpoint_validation_metrics_ = metrics.has_validation_metrics;
@@ -1448,6 +1450,7 @@ void TrainingPlotPanel::SetPreparationState(bool is_preparing,
         last_executed_epoch_ = 0;
         checkpoint_used_.clear();
         checkpoint_epoch_ = 0;
+        run_restored_epoch_ = 0;
         checkpoint_step_ = 0;
         active_model_provenance_.clear();
         active_checkpoint_loaded_ = false;

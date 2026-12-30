@@ -7770,7 +7770,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     for (size_t i = 0; i < config.losses.size() && i < loss_nodes.size(); ++i)
         ValidateLossParameters(*loss_nodes[i], config.losses[i], config);
     CompileAngularMarginLosses(nodes, links, loss_nodes, config);
-    CheckMatchingPairs(nodes, links, dataset_node, config);
+    CheckMatchingPairs(nodes, links, dataset_node, purpose, config);
     LabelLosses(loss_nodes, config);
     ValidateSeveralLosses(nodes, links, loss_nodes, optimizer_node, UsesContinuousTargetMetrics(config), config);
     ValidateLossesOnDataInput(nodes, links, dataset_node, loss_nodes, optimizer_node, config);

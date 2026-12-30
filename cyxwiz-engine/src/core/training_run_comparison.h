@@ -337,11 +337,17 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
     record.has_test_metrics = metrics.has_test_metrics && std::isfinite(metrics.test_loss);
     if (MeasuredInsteadOfAccuracy(metrics.measure)) {
         const RunMeasure& measure = *metrics.measure;
-        if (metrics.best_val_measure)
+        const double sign = measure.higher_is_better ? 1.0 : -1.0;
+        record.measure_key = measure.key;
+        if (metrics.best_val_measure) {
             record.val_measure = MeasureMidName(measure) + " " + MeasureText(measure, *metrics.best_val_measure) +
                                  " at epoch " + std::to_string(metrics.best_measure_epoch);
-        if (metrics.has_test_metrics && metrics.test_measure.value)
+            record.val_rank = sign * *metrics.best_val_measure;
+        }
+        if (metrics.has_test_metrics && metrics.test_measure.value) {
             record.test_measure = MeasureMidName(measure) + " " + MeasureText(measure, *metrics.test_measure.value);
+            record.test_rank = sign * *metrics.test_measure.value;
+        }
     }
 
     if (!metrics.val_loss_history.empty()) {
@@ -473,6 +479,8 @@ inline bool WriteTrainingRunComparisonCsv(
     return true;
 }
 
+// Best first. Runs with one measure stand together, the runs with an accuracy
+// or only a loss before the others: a recall says nothing about an accuracy.
 inline std::vector<TrainingRunComparisonRecord>
 SortTrainingRunComparisonsByBestMetric(
     std::vector<TrainingRunComparisonRecord> records) {
@@ -482,12 +490,22 @@ SortTrainingRunComparisonsByBestMetric(
         records.end(),
         [](const TrainingRunComparisonRecord& lhs,
            const TrainingRunComparisonRecord& rhs) {
+            if (lhs.measure_key != rhs.measure_key) {
+                return lhs.measure_key < rhs.measure_key;
+            }
+            // No value ranks below every value.
+            if (lhs.test_rank != rhs.test_rank) {
+                return lhs.test_rank > rhs.test_rank;
+            }
             if (lhs.has_test_metrics != rhs.has_test_metrics) {
                 return lhs.has_test_metrics;
             }
             if (lhs.has_test_metrics &&
                 lhs.final_test_accuracy != rhs.final_test_accuracy) {
                 return lhs.final_test_accuracy > rhs.final_test_accuracy;
+            }
+            if (lhs.val_rank != rhs.val_rank) {
+                return lhs.val_rank > rhs.val_rank;
             }
             if (lhs.has_validation_metrics != rhs.has_validation_metrics) {
                 return lhs.has_validation_metrics;

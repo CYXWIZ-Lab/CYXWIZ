@@ -13,7 +13,8 @@
 // mean recall; the run claims no accuracy and no MAE in its metrics, callbacks,
 // log, trace, saved epochs, checkpoints, run comparison and Run Test, and no
 // recall of its Train rows; its best epoch and early stopping go by the mean
-// recall of the Validation rows, and a resume goes on with them; the validation
+// recall of the Validation rows, and a resume goes on with them; a run stopped
+// in its held-out test claims no test; the validation
 // and Run Test losses are the rows' mean counted by hand with each batch's own
 // lengths, the last smaller batch included, and their recalls those of a search
 // over the whole part, sorted by hand; a run resumed inside an epoch and at its
@@ -43,6 +44,7 @@
 
 #include <cyxwiz/losses/matching_pairs.h>
 
+#include <spdlog/sinks/callback_sink.h>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
@@ -357,6 +359,40 @@ void TestJudgedByRecall(const std::string& form, const Entry& entry, const fs::p
     for (const std::string& line : log.Lines())
         if (Has(line, "acc=") || Has(line, "val_acc") || Has(line, "mae=")) claimed += line + "; ";
     Check(claimed.empty(), "no log line of it names an accuracy or an MAE " + claimed);
+}
+
+// A Stop after the training, in the held-out test: the run keeps its training and
+// has no test, neither a part of a loss nor "nothing to find".
+void TestStoppedInItsTest(const Entry& entry, const fs::path& folder) {
+    std::cout << "stopped in its held-out test\n";
+    auto config = Compiled("sigmoid", "pairs", 2, kBatch);
+    config.save_best_checkpoint = true;
+    LogText log;
+    cyxwiz::TrainingExecutor* running = nullptr;
+    const auto stops = std::make_shared<spdlog::sinks::callback_sink_mt>([&running](const spdlog::details::log_msg& line) {
+        // The last line before the test.
+        if (running && Has(std::string(line.payload.data(), line.payload.size()), "Restored best checkpoint from epoch"))
+            running->Stop();
+    });
+    auto& sinks = spdlog::default_logger()->sinks();
+    sinks.push_back(stops);
+    const Run run = runs::TrainPairs(entry, config, folder, [&](cyxwiz::TrainingExecutor& executor) { running = &executor; });
+    sinks.erase(std::remove(sinks.begin(), sinks.end(), stops), sinks.end());
+    const auto& m = run.metrics;
+    size_t tested = 0, said = 0;
+    for (const std::string& line : log.Lines()) {
+        tested += Has(line, "Held-out test metrics");
+        said += Has(line, "the held-out test did not run to its end");
+    }
+    const auto record = cyxwiz::MakeTrainingRunComparisonRecord("stopped", config, m, 1.0f);
+    const auto table = cyxwiz::training_dashboard::BuildRunsTable({record}, false);
+    size_t results = 0;
+    for (const auto& cell : table.rows.at(0)) results += cell.tooltip == "No test result";
+    Check(m.val_measure_history.size() == 2 && m.best_val_measure && m.restored_checkpoint_epoch > 0 && !m.has_test_metrics &&
+              !m.test_measure.value && tested == 0 && said == 1 && !record.has_test_metrics && record.test_measure.empty() &&
+              results == 2,
+          "it keeps its 2 epochs and claims no test (" + std::to_string(tested) + " lines with one, " + std::to_string(said) +
+              " that say why, " + std::to_string(results) + " empty cells) " + run.Status());
 }
 
 // ------------------------------------- the losses, counted by hand --
@@ -780,6 +816,7 @@ int main() {
         const runs::Registered a("pairs", pairs), b("shuffled", shuffled), c("repeated", repeated);
         TestItemNumbers(repeated);
         TestTrial(shuffled);
+        TestStoppedInItsTest(pairs, root / "stopped");
         for (const std::string form : {"softmax", "sigmoid"}) TestForm(form, pairs, shuffled, repeated, root / form);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());

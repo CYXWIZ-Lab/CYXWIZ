@@ -112,7 +112,8 @@ std::vector<size_t> GraphCompiler::CompilePairedEmbeddings(
 }
 
 void GraphCompiler::CheckMatchingPairs(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                                       const gui::MLNode* dataset_node, TrainingConfiguration& config) const {
+                                       const gui::MLNode* dataset_node, Purpose purpose,
+                                       TrainingConfiguration& config) const {
     const auto refuse = [&config](const gui::MLNode& on, std::string words, const char* code) {
         Report(config, IssueLevel::Error, on, std::move(words), code);
     };
@@ -199,7 +200,7 @@ void GraphCompiler::CheckMatchingPairs(const std::vector<gui::MLNode>& nodes, co
     }
 
     // The rows of a batch are each other's wrong answers.
-    if (losses.empty()) return;
+    if (losses.empty() || purpose == Purpose::ModelImport) return;
     const gui::MLNode& loss = *losses.front();
     const size_t batch = config.batch_size > 0 ? static_cast<size_t>(config.batch_size) : 0;  // 0: refused elsewhere
     const auto [train, validation, test] = config.field_rows;
