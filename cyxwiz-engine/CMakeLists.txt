@@ -6304,6 +6304,10 @@ add_executable(test_preference_step tests/test_preference_step.cpp)
 configure_training_executor_harness(test_preference_step)
 add_test(NAME PreferenceStep COMMAND test_preference_step)
 
+# Optional external weights and human-ranked pairs. See tests/prepare_preference_decoder.py.
+add_executable(test_preference_decoder EXCLUDE_FROM_ALL tests/test_preference_decoder.cpp)
+configure_training_executor_harness(test_preference_decoder)
+
 # ===== Test: sequence batches padded to their longest row =====
 add_executable(test_sequence_batch_padding tests/test_sequence_batch_padding.cpp)
 configure_training_executor_harness(test_sequence_batch_padding)
