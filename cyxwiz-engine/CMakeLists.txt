@@ -5265,6 +5265,18 @@ endif()
 set_target_properties(test_archive_extract PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME archive_extract COMMAND test_archive_extract)
 
+# Not a test: a developer's try of a real provider, with the code the tests
+# above run against a server on this computer.
+add_executable(tool_dataset_download
+    tests/tool_dataset_download.cpp
+)
+target_link_libraries(tool_dataset_download PRIVATE cyxwiz-engine-lib)
+target_include_directories(tool_dataset_download PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(tool_dataset_download PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(tool_dataset_download PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 add_executable(test_credential_store
     tests/test_credential_store.cpp
 )
