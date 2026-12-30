@@ -191,7 +191,7 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
     };
     Check(none(run.batch_accuracies) && none(run.epoch_accuracies), "the Dashboard is given none, batch or epoch");
 
-    size_t epoch_lines = 0, saved = 0, restored = 0, unnamed = 0;
+    size_t epoch_lines = 0, kept = 0, restored = 0, unnamed = 0;
     std::string claimed;
     for (const std::string& line : log) {
         const bool epoch = line.rfind("Epoch ", 0) == 0;
@@ -200,7 +200,7 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
                        Has(line, "text -> audio recall@1/5/10=") && Has(line, "audio -> text recall@1/5/10=");
         const bool saves = Has(line, "Best validation checkpoint saved at epoch");
         const bool restores = Has(line, "Restored best checkpoint from epoch");
-        saved += saves;
+        kept += saves;
         restored += restores;
         unnamed += (saves || restores) && !Has(line, "(val_mean_recall=");
         const bool figures = epoch || Has(line, "Held-out test metrics") || Has(line, "best");
@@ -211,8 +211,8 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
           "the log gives each epoch its two losses and Validation's recalls with their chance, and no Train recall (" +
               std::to_string(epoch_lines) + " lines) " + claimed);
 
-    Check(saved > 0 && restored == 1 && unnamed == 0,
-          "a best epoch is saved and restored with the recall that chose it (" + std::to_string(saved) + " saved, " +
+    Check(kept > 0 && restored == 1 && unnamed == 0,
+          "a best epoch is saved and restored with the recall that chose it (" + std::to_string(kept) + " saved, " +
               std::to_string(restored) + " restored, " + std::to_string(unnamed) + " without it)");
 
     size_t claims = cyxwiz::IsAccuracy(run.trace.latest_accuracy) ? 1 : 0;
