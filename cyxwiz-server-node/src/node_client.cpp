@@ -10,6 +10,7 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <thread>
 
@@ -99,7 +100,6 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
     // DetectDevices(&info);
 
     // Network
-    info.set_ip_address(GetLocalIPAddress());
     info.set_port(core::PortOf(settings.p2p_address));
     info.set_region(settings.region.empty() ? "unknown" : settings.region);
 
@@ -329,62 +329,34 @@ void HardwareDetector::DetectDevices(protocol::NodeInfo* node_info) {
     */
 }
 
-std::string HardwareDetector::GetLocalIPAddress() {
+std::vector<std::string> HardwareDetector::GetLocalAddresses() {
+    std::vector<std::string> addresses;
+    const auto add = [&addresses](const sockaddr* address) {
+        char text[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(address)->sin_addr, text, sizeof(text));
+        if (std::strncmp(text, "127.", 4) != 0) addresses.push_back(text);
+    };
 #ifdef _WIN32
-    // Windows implementation
     char hostname[256];
-    if (gethostname(hostname, sizeof(hostname)) == SOCKET_ERROR) {
-        return "127.0.0.1";
-    }
-
-    struct addrinfo hints, *result;
-    ZeroMemory(&hints, sizeof(hints));
-    hints.ai_family = AF_INET;  // IPv4
+    addrinfo hints{}, *found = nullptr;
+    hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_protocol = IPPROTO_TCP;
-
-    if (getaddrinfo(hostname, NULL, &hints, &result) != 0) {
-        return "127.0.0.1";
+    if (gethostname(hostname, sizeof(hostname)) == SOCKET_ERROR || getaddrinfo(hostname, nullptr, &hints, &found) != 0) {
+        return addresses;
     }
-
-    struct sockaddr_in* addr = (struct sockaddr_in*)result->ai_addr;
-    char ip_str[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &addr->sin_addr, ip_str, INET_ADDRSTRLEN);
-
-    std::string ip(ip_str);
-    freeaddrinfo(result);
-    return ip;
+    for (const auto* entry = found; entry; entry = entry->ai_next) add(entry->ai_addr);
+    freeaddrinfo(found);
 #else
-    // Linux/Unix implementation
-    struct ifaddrs *ifAddrStruct = nullptr;
-    struct ifaddrs *ifa = nullptr;
-    void *tmpAddrPtr = nullptr;
-
-    getifaddrs(&ifAddrStruct);
-
-    for (ifa = ifAddrStruct; ifa != nullptr; ifa = ifa->ifa_next) {
-        if (!ifa->ifa_addr) {
-            continue;
-        }
-
-        if (ifa->ifa_addr->sa_family == AF_INET) {
-            // IPv4 Address
-            tmpAddrPtr = &((struct sockaddr_in *)ifa->ifa_addr)->sin_addr;
-            char addressBuffer[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, tmpAddrPtr, addressBuffer, INET_ADDRSTRLEN);
-
-            // Skip loopback
-            std::string addr(addressBuffer);
-            if (addr != "127.0.0.1" && ifa->ifa_name[0] != 'l') {  // Skip "lo" interface
-                if (ifAddrStruct != nullptr) freeifaddrs(ifAddrStruct);
-                return addr;
-            }
-        }
+    ifaddrs* found = nullptr;
+    if (getifaddrs(&found) != 0) return addresses;
+    for (const auto* entry = found; entry; entry = entry->ifa_next) {
+        // Skips the loopback interface, "lo"
+        if (entry->ifa_addr && entry->ifa_addr->sa_family == AF_INET && entry->ifa_name[0] != 'l') add(entry->ifa_addr);
     }
-
-    if (ifAddrStruct != nullptr) freeifaddrs(ifAddrStruct);
-    return "127.0.0.1";
+    freeifaddrs(found);
 #endif
+    return addresses;
 }
 
 // ============================================================================
@@ -559,6 +531,9 @@ bool NodeClient::Register(std::string* refusal) {
     // Detect basic hardware capabilities (without device detection)
     auto node_info = HardwareDetector::DetectHardwareInfo(GetNodeId());
 
+    const auto addresses = local_addresses_();
+    node_info.set_ip_address(addresses.empty() ? "127.0.0.1" : addresses.front());
+
     // Clear any default devices and add only user-enabled devices from allocations
     node_info.clear_devices();
 
@@ -633,6 +608,7 @@ bool NodeClient::Register(std::string* refusal) {
                 node_id_ = response.node_id();
             }
             session_token_ = response.session_token();
+            registered_address_ = node_info.ip_address();
             is_registered_ = true;
             must_register_ = false;
             SetLink(core::ServerLink::State::Connected);
@@ -910,7 +886,15 @@ bool NodeClient::RefreshAuthTokenIfDue() {
     return true;
 }
 
+bool NodeClient::HasMoved() const {
+    const auto addresses = local_addresses_();
+    // It has several when a VPN or a second network is on: the old one still counts
+    // then. Without a network it stays where it was.
+    return !addresses.empty() && std::find(addresses.begin(), addresses.end(), registered_address_) == addresses.end();
+}
+
 bool NodeClient::Report() {
+    if (is_registered_ && HasMoved()) must_register_ = true;
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (must_register_ && !Register(nullptr)) return false;
         if (SendHeartbeat()) return true;

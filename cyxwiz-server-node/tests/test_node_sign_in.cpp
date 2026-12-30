@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -278,6 +279,46 @@ TEST_CASE("A registered node tells the central server what it lends now", "[sign
     CHECK(central.service.Devices() == std::vector<std::string>{"Processor"});
     const int before = central.service.accepted;
     CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > before; }));
+    node.Disconnect();
+}
+
+TEST_CASE("A machine that moved to another network is found at its new address", "[sign_in]") {
+    using Addresses = std::vector<std::string>;
+    RunningCentral central;
+    const auto token = Token("ada");
+    central.service.Accept(token);
+    std::mutex mutex;
+    Addresses now{"192.168.1.20"};
+    const auto move_to = [&](Addresses addresses) {
+        std::lock_guard<std::mutex> lock(mutex);
+        now = std::move(addresses);
+    };
+    NodeClient node(central.Address(), "node-1");
+    node.SetLocalAddresses([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return now;
+    });
+    REQUIRE(node.SignIn(token));
+    REQUIRE(node.TakePart({Card()}));
+    node.StartHeartbeat(1);
+    CHECK(central.service.MachineAddress() == "192.168.1.20");
+    const auto beats = [&](int more) {
+        const int before = central.service.accepted;
+        return Within(std::chrono::seconds(8), [&] { return central.service.accepted >= before + more; });
+    };
+
+    // A VPN beside it, or no network for a moment, is no move
+    move_to({"10.8.0.2", "192.168.1.20"});
+    CHECK(beats(2));
+    move_to({});
+    CHECK(beats(2));
+    CHECK(central.service.registrations == 1);
+
+    move_to({"10.8.0.2", "172.16.4.7"});
+    CHECK(Within(std::chrono::seconds(5), [&] { return central.service.MachineAddress() == "10.8.0.2"; }));
+    CHECK(beats(2));
+    CHECK(central.service.registrations == 2);
+    CHECK(central.service.Devices() == std::vector<std::string>{"Graphics card"});
     node.Disconnect();
 }
 

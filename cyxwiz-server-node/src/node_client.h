@@ -44,11 +44,12 @@ public:
     static void FillMeasuredCapability(protocol::NodeInfo* node_info);
     static int64_t GetAvailableRAM();  // Public - needed for heartbeat updates
     static int64_t GetTotalRAM();
+    // The IPv4 addresses that others can know this machine by; none without a network
+    static std::vector<std::string> GetLocalAddresses();
 
 private:
     static int GetCPUCores();
     static void DetectDevices(protocol::NodeInfo* node_info);
-    static std::string GetLocalIPAddress();
 };
 
 // gRPC client for communicating with Central Server
@@ -60,6 +61,9 @@ public:
     void SetAuthApiUrl(const std::string& url) { if (!url.empty()) auth_api_url_ = url; }
     const std::string& AuthApiUrl() const { return auth_api_url_; }
     ~NodeClient();
+
+    // Where the machine's addresses come from; a test gives others.
+    void SetLocalAddresses(std::function<std::vector<std::string>()> addresses) { local_addresses_ = std::move(addresses); }
 
     // The file with what this node remembers. It takes its id and its sign-in
     // from there, and keeps them there from now on.
@@ -223,6 +227,7 @@ private:
     // With round_mutex_ held:
     bool Register(std::string* refusal);
     bool Report();  // registers when that is due, then a heartbeat
+    bool HasMoved() const;  // the machine left the address the central server knows
     void SayGoodbye();
     // In the memory file; with no lock held:
     // Id and sign-in. `signed_in`: anew, with this key; without one the machine
@@ -257,7 +262,9 @@ private:
     std::mutex round_mutex_;
     std::vector<DeviceAllocation> devices_;  // round_mutex_
     std::atomic<bool> takes_part_{false};
-    std::atomic<bool> must_register_{false};  // the server does not know the node, or not its devices of now
+    std::atomic<bool> must_register_{false};  // the server does not know the node, or not its devices or address of now
+    std::string registered_address_;  // round_mutex_
+    std::function<std::vector<std::string>()> local_addresses_ = &HardwareDetector::GetLocalAddresses;
 
     core::NodeMemoryFile* memory_ = nullptr;
 
