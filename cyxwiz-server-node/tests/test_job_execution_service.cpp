@@ -37,6 +37,7 @@
 #include "../src/node_job_route.h"
 #include "../src/node_job_timing.h"
 #include "core/compute_runtime_paths.h"
+#include "core/debug_run_paths.h"
 #include "core/training_benchmark.h"
 #include "execution.grpc.pb.h"
 #include "job.grpc.pb.h"
@@ -3154,6 +3155,8 @@ int main(int argc, char* argv[]) {
     int result = 0;
     {
         const DataDir data_dir(folder.string());
+        // Nor among the runs of the Engine
+        const cyxwiz::ScopedDebugRunRootOverrideForTesting runs(folder / "runs");
         result = Catch::Session().run(argc, argv);
     }
     std::error_code ec;
