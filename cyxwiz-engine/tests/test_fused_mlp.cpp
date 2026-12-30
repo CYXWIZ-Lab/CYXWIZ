@@ -138,6 +138,8 @@ void Compare(cyxwiz::SequentialModel& model, const std::string& what, size_t row
 void CheckParity() {
     struct Shape { size_t inputs; std::vector<size_t> hidden; size_t outputs; size_t rows; };
     const Shape shapes[] = {
+        {9, {400, 300}, 3, 1},    // single observation through a wide actor
+        {7, {32, 65}, 3, 2},      // multiple short rows with unequal layers
         {4, {64, 64}, 2, 8},      // CartPole's networks, one rollout step
         {4, {64, 64}, 1, 64},     // the value network, one minibatch
         {17, {256, 256}, 6, 64},  // HalfCheetah's, one minibatch
@@ -224,6 +226,8 @@ void CheckPairs() {
         size_t act_a, act_b;  // into Activations()
     };
     const Pair pairs[] = {
+        {"single row pair", 5, 1, {32, 64}, {64, 32}, 3, 1, 0, 0},
+        {"first tiled pair", 5, 9, {32, 64}, {64, 32}, 3, 1, 0, 0},
         {"CartPole policy + value x8", 4, 8, {64, 64}, {64, 64}, 2, 1, 0, 0},
         {"CartPole policy + value x64", 4, 64, {64, 64}, {64, 64}, 2, 1, 0, 0},
         {"HalfCheetah policy + value x64", 17, 64, {256, 256}, {256, 256}, 6, 1, 1, 1},

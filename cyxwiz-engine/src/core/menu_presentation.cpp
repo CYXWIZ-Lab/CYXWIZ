@@ -698,8 +698,7 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
                            rl ? "Stops the run, which saves a resume checkpoint where it stops, as Stop Training does for "
                                 "a reinforcement learning run; Resume a run continues it."
                               : "Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. "
-                                "Between two steps of a gradient accumulation nothing is saved: it continues from the "
-                                "newest one.",
+                                "With gradient accumulation it first finishes the step it is in.",
                            Opts{idle ? "No training is running."
                                 : rl_comparing
                                     ? "The run has ended: Stop Training skips the comparison of its two policies."

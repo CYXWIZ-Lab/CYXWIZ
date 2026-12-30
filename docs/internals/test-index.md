@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 570 | 429 |
+| Engine tests | 573 | 432 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -318,6 +318,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_remote_model_weights` | Checks `network/remote_model_weights.h` *(no description in the source yet)* | yes |
 | `test_runtime_log_export` | Checks `core/runtime_log_export.h` *(no description in the source yet)* | no |
 | `test_sound_model_without_data` | A saved sound model opens where its recordings are not loaded. | yes |
+| `test_table_package` | A table graph exported as a package that scores new rows without the Engine. | yes |
 | `test_training_checkpoint` | Checkpoint v2: one format, written by SaveTrainingCheckpoint and opened by OpenCheckpoint. | yes |
 | `test_tree_model_artifact` | Checks `core/node_executors/decision_tree_trainer.h` *(no description in the source yet)* | no |
 | `test_tree_model_predictor_operator` | Checks `core/node_executors/decision_tree_trainer.h` *(no description in the source yet)* | no |
@@ -664,6 +665,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_app_activity` | AppActivity (core/app_activity.h): work told to macOS so a covered window does not slow it down. | yes |
 | `test_asset_tree` | Checks `core/asset_tree.h` *(no description in the source yet)* | yes |
 | `test_auth_refresh_order` | Checks `auth/auth_client.h` *(no description in the source yet)* | yes |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
@@ -695,6 +697,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
 | `test_sound_pieces` | A sound of any length through a model that takes a piece at a time. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
+| `test_step_run_capture` | A run of a graph's data steps handed back: each step's query, files and table. | yes |
 | `test_time_to_event_target` | Time to event: the target a graph with a Cox Loss compiles to, its compile checks, the batchers' [B, 2] (time, event) targets, the end-of-pass row checks and the strata read by row. | yes |
 | `test_tiny_tts_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
 | `test_tiny_tts_pitch_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
@@ -817,7 +820,7 @@ In `cyxwiz-backend/python/tests/`. Run with `python -m pytest cyxwiz-backend/pyt
 | Module | What it checks |
 | --- | --- |
 | `test_python_bundle` | Nodes.bundle: Softsign and Snake from example_nodes.py are written as one bundle. |
-| `test_python_losses` | Python subclasses of pycyxwiz.Loss. |
+| `test_python_losses` | Built-in classification losses and Python subclasses of pycyxwiz.Loss. |
 | `test_python_model` | Pycyxwiz.model against PyTorch and scikit-learn. |
 | `test_python_modules` | Python subclasses of pycyxwiz.Module. |
 | `test_python_nodes` | Pycyxwiz.nodes: Softsign as a tier 1 activation (f and df only) and Snake as a tier 2 node with a setting, both written only in Python. |

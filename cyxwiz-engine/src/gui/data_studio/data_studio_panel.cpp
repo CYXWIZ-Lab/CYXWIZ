@@ -127,8 +127,8 @@ DataStudioPanel::DataStudioPanel() {
                from->name + "\" (Ctrl+Z on the canvas undoes it). " + explore_view::BranchAddedNote();
     };
     outliers_->on_open_query = [this](const std::string& sql) { ShowQuery(active_dataset_, sql); };
-    missing_->on_drop_rows = [this](const std::string& column, const std::vector<std::string>& texts) {
-        return AddKeepRowsStep(column, texts);
+    missing_->on_drop_rows = [this](const std::string& column, const std::vector<std::string>& texts, bool has_nan) {
+        return AddKeepRowsStep(column, texts, has_nan);
     };
     // Profile > Treat as missing > Make them empty in Prepare (TOFIX129 D7a G1):
     // an SQL step that turns the texts into empty cells, so the graph and
@@ -320,10 +320,10 @@ ExploreContext DataStudioPanel::MakeExploreContext() const {
     return c;
 }
 
-std::string DataStudioPanel::AddKeepRowsStep(const std::string& column, const std::vector<std::string>& texts) {
+std::string DataStudioPanel::AddKeepRowsStep(const std::string& column, const std::vector<std::string>& texts, bool has_nan) {
     const studio::GraphNode* from = NodeOfDataset(active_dataset_);
     if (!from || !node_editor_) return "The data's node is no longer in the graph.";
-    guided::GuidedStep step = explore_view::KeepRowsWithValue(column, texts);
+    guided::GuidedStep step = explore_view::KeepRowsWithValue(column, texts, has_nan);
     step.saved_context.inputs = {"input"};
     if (const auto profile = profile_ ? profile_->Current() : nullptr) {
         for (const auto& c : profile->columns) step.saved_context.columns["input"].push_back(c.facts.name);

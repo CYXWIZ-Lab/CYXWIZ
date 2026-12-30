@@ -763,6 +763,9 @@ struct TrainingConfiguration {
     // Resume checkpoints an Engine run keeps in its folder, written at each
     // epoch end (the newest N; 0: none). TOFIX242 2.6h, D6-14.
     int keep_resume_checkpoints = 1;
+    // With them on, also one inside an epoch once this many minutes have
+    // passed since the last (0: only at epoch ends).
+    int resume_checkpoint_every_minutes = 15;
     std::string initialize_from_checkpoint; // warm start: model weights only (TOFIX143)
     // A published weight file (.pth / .pt state-dict, .safetensors): layers named
     // as the file's entries start from its weights, the others start fresh.

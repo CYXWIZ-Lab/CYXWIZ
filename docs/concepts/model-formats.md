@@ -1,25 +1,27 @@
 ---
 title: Model formats
-description: What a .cyxmodel package, a training checkpoint, a weights file and exported code each hold, which formats the Engine reads and writes, and their limits.
+description: What a .cyxmodel package, a training checkpoint, a weights file, exported code and a table package each hold, which formats the Engine reads and writes, and their limits.
 type: explanation
 area: training
 audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - ../user-guide/training/checkpoints-and-early-stopping.md
   - ../user-guide/training/start-from-pretrained-weights.md
   - ../user-guide/deployment/export-a-model.md
+  - ../user-guide/deployment/run-a-table-model-without-the-engine.md
   - numerical-accuracy.md
 ---
 
-A trained model leaves the Engine in one of four forms: a **CyxWiz
+A trained model leaves the Engine in one of five forms: a **CyxWiz
 package** (`.cyxmodel`) that can be opened and used again, a **training
-checkpoint** kept by a run, a **weights file** for other frameworks, or
-**Python code** that rebuilds the model elsewhere. The graph itself is saved
-separately, as a `.cyxgraph` file in the project.
+checkpoint** kept by a run, a **weights file** for other frameworks,
+**Python code** that rebuilds the model elsewhere, or, for a Cox model or
+trees on a table, a **table package** that scores new rows without the Engine.
+The graph itself is saved separately, as a `.cyxgraph` file in the project.
 
 ## The forms at a glance
 
@@ -30,6 +32,7 @@ separately, as a `.cyxgraph` file in the project.
 | Checkpoint folder | A training run (the best validation checkpoint) | The weights and the run's metadata | Yes: **Train > Test > Load Checkpoint for Testing**, or as the start of a new run |
 | `.safetensors` | **File > Export Model** | The weight tensors only | As starting weights for a matching graph |
 | Python code | **Code** on the Studio bar | The model as PyTorch, TensorFlow, Keras or PyCyxWiz code | No |
+| Table package folder | The command `cyxwiz-engine --export-package` | The graph's data steps, the values and models they fitted, and the Python program that runs them | No: Python runs it |
 
 ## The CyxWiz package
 
@@ -55,6 +58,24 @@ The assets depend on the model:
 - a tree model's **fitted trees**;
 - a reinforcement-learning policy's **environment and observation
   normalisation**.
+
+`history.json` holds the loss and accuracy of every epoch, and the values of
+the run's own measure when it has one, under that measure's name: `c_index`
+and `val_c_index` for a time-to-event run (`null` for an epoch with nothing to
+measure). Its `best` part says what the run was judged by and which epoch
+that chose: `best.by` is `val_` and the measure's name when the measure judges
+the run, `val_loss` for every other run with validation, and `loss` for a run
+without; `best.epoch` is that epoch, counted from 1 as on the Training
+Dashboard (0: not known). `best.loss` and `best.accuracy` are the lowest
+training loss and the highest training accuracy of any epoch. A package from
+an older Engine has no `best.by`: its `best.epoch` is the epoch of the lowest
+training loss, counted from 0.
+
+The history of a model trained on another computer and saved from the
+**P2P Training** panel holds the loss and accuracy of each progress report,
+not of each epoch, so nothing in it says which epoch was the best:
+`best.by` is `not_known`, `best.epoch` is 0, and there is no `best.loss` or
+`best.accuracy`.
 
 The graph is included by default, because the graph is what rebuilds the
 model around the weights. Only a plain stack of layers can leave it out; a
@@ -191,9 +212,40 @@ their exported code must agree step by step (see
 [Numerical accuracy](numerical-accuracy.md)). **Code** runs its own checks
 and can refuse a graph that the compile report calls ready.
 
+## The table package
+
+A graph that prepares a table and fits a **Cox Model**, trees or a blend of
+them has no network, so none of the forms above holds what it learned together
+with the steps before it. The table package does. It is a folder, not one file:
+
+| File | What it holds |
+| --- | --- |
+| `plan.json` | The Data Inputs with their columns and types, and each step in order: its query, or the values it fitted |
+| `model/` | One file for each model the steps fitted |
+| `predict.py`, `prepare.py` | The program that reads new rows, runs the steps and writes the answers |
+| `requirements.txt` | The Python packages the program needs, with their versions: DuckDB, PyArrow and NumPy |
+| `README.md` | The files of new rows it needs, their columns and the command to run |
+| `LICENSE` | The program's licence, Apache 2.0 |
+
+Python 3.10 to 3.13 reads it, on any computer; the Engine does not. It differs
+from a `.cyxmodel` in three ways:
+
+- it holds the **data steps** too, so it takes the raw files, where a
+  `.cyxmodel` holds the network and what turns its input into numbers;
+- it **runs without CyxWiz**, and cannot be opened in it: it does not hold the
+  graph, so keep the `.cyxgraph`;
+- it holds **no network**: a graph that trains one is refused, and exports as a
+  `.cyxmodel`.
+
+It holds none of the training rows, only the names and digests of their files.
+Not every step has a place in it: a graph with another one is refused, with the
+reason and what to do instead, and nothing is written. How to write and run one
+is in
+[Run a table model without the Engine](../user-guide/deployment/run-a-table-model-without-the-engine.md).
+
 ## Design choices
 
-- **The graph travels with the weights.** A package can always be opened
+- **The graph travels with the weights.** A `.cyxmodel` can always be opened
   again, and the weights never lose the structure that gives them meaning.
 - **Weight files are data.** Reading PyTorch files without unpickling them
   as code lets you use published weights without running what is in them.
@@ -206,12 +258,14 @@ and can refuse a graph that the compile report calls ready.
 
 - No optimizer state in a package or in the best checkpoint: a new run from
   them starts its optimizer fresh.
-- A package holds at most 2 GB.
+- A `.cyxmodel` package holds at most 2 GB.
 - No ONNX or GGUF export in the released packages, and no ONNX or GGUF
   import.
+- A table package is written by a command only; no menu entry writes one.
 
 ## Related
 
 - [Exporting a model](../user-guide/deployment/export-a-model.md)
+- [Run a table model without the Engine](../user-guide/deployment/run-a-table-model-without-the-engine.md)
 - [Checkpoints, early stopping and resume](../user-guide/training/checkpoints-and-early-stopping.md)
 - [Start from pretrained weights](../user-guide/training/start-from-pretrained-weights.md)

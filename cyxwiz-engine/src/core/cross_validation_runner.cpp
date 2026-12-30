@@ -9,8 +9,8 @@
 #include "label_policy.h"
 #include "normalize_from_training.h"
 #include "prepared_data_cache.h"
-#include "process_id.h"
 #include "run_resolver.h"
+#include "scratch_folder.h"
 #include "split_partitioning.h"
 #include "test_dataset_selection.h"
 #include "test_executor.h"
@@ -28,7 +28,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -236,25 +235,6 @@ struct RegisteredUntilEnd {
         if (!name.empty()) DataRegistry::Instance().UnregisterTabularDataset(name);
     }
 };
-
-// A folder removed, with all it holds, when this goes (none while empty).
-struct RemoveAfter {
-    std::filesystem::path path;
-    ~RemoveAfter() {
-        std::error_code ec;
-        if (!path.empty()) std::filesystem::remove_all(path, ec);
-    }
-};
-
-// A new folder for one run's fold files ("<prefix><process id>_<n>" under
-// the temp folder's cyxwiz_cross_validation), for a RemoveAfter. The process
-// id keeps two Engines that cross-validate at once out of each other's
-// folders (the count alone starts at 1 in each), as the trials' folders do.
-std::filesystem::path NewFoldsScratch(const std::string& prefix) {
-    static std::atomic<uint64_t> next{0};
-    return std::filesystem::temp_directory_path() / "cyxwiz_cross_validation" /
-           (prefix + std::to_string(ThisProcessId()) + "_" + std::to_string(++next));
-}
 
 // The table of the steps before the Data Split, run again under `policy` (a
 // fold's marks, or all rows'), their files under `scratch`. `whose` names

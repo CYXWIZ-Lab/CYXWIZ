@@ -20,7 +20,18 @@ check = Checks()
 
 
 def values(t):
-    return [t.reshape([t.num_elements()]).at(i) for i in range(t.num_elements())]
+    return [t.at(i) for i in range(t.num_elements())]
+
+
+sample = cyx.Tensor([2])
+sample.set(0, 2.)
+sample.set(1, -3.)
+check(sample.has_current_host_data(), "host writes provide a current copy")
+result = sample + sample
+check(not result.has_current_host_data() and not result.has_current_host_data(),
+      "checking device storage twice does not fetch it")
+check(values(result) == [4., -6.] and result.has_current_host_data(),
+      "one host read makes the result available for later reads")
 
 
 class Softsign(cyx.Module):

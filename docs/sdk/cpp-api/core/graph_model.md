@@ -873,6 +873,16 @@ Node types for ML model building.
 **Appended prediction blend**
 
 - `CombinePredictions`: several prediction columns blended into one: rank average or mean, an SQL step
+- `Adadelta`: Appended optimizers. Keep all earlier serialized node IDs stable.
+- `LAMB`
+- `Lion`
+- `Adamax`
+- `RAdam`
+- `Adafactor`
+- `Muon`
+- `ASGD`
+- `Rprop`
+- `LARS`
 
 **Appended matching pairs**
 

@@ -135,13 +135,24 @@ Each run writes a resume checkpoint in its folder at every epoch end
 seeds and where the run is. The Data Loader's **Keep resume checkpoints**
 (Properties, or the **Checkpoints** tab of its dialog; 0 to 100, default 1)
 says how many the run keeps; 0 keeps none. A new Data Loader starts with
-**Preferences > Training > Resume checkpoints**. **Stop and keep a
-checkpoint** (beside **Stop**) also keeps one at the batch the run is on.
-With **Gradient accumulation** above 1, a stop between two optimizer steps
-keeps nothing at that batch (its gradients are not in the weights yet): the
-log and the run's trace say so, and the run continues from its newest resume
-checkpoint. A stop while a generation preview runs after an epoch keeps that
-whole epoch.
+**Preferences > Training > Resume checkpoints**.
+
+In a long epoch the run also writes one inside it, every 15 minutes
+(**Checkpoint every (minutes)**, 0 to 1440; 0 = only at epoch ends), at the
+next finished optimizer step, so a crash or a power cut costs minutes, not
+the epoch. The next checkpoint replaces it: it comes on top of those **Keep
+resume checkpoints** counts. A graph saved before this setting existed gets
+the 15 minutes too.
+
+**Stop and keep a checkpoint** (beside **Stop**) also keeps one at the batch
+the run is on. With **Gradient accumulation** above 1, a stop between two
+optimizer steps first trains the batches that step still needs (no checkpoint
+can hold gradients that are not in the weights yet), then saves and stops.
+**Stop** pressed after it ends the run at once: the log and the run's trace
+say that no checkpoint holds that batch, and the run continues from its
+newest resume checkpoint. A stop at a Studio Debugger breakpoint trains the
+batch it holds and keeps it. A stop while a generation preview runs after an
+epoch keeps that whole epoch.
 
 1. In the Studio, open the graph the run trained.
 2. Choose **Train > Resume a run...**. The window lists the resume

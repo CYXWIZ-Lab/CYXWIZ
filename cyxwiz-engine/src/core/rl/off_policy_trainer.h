@@ -14,6 +14,7 @@
 #include "../executable_model.h"
 #include "episode_terms.h"
 #include "policy_parts.h"
+#include "policy_health.h"
 #include "rl_common.h"
 #include "replay_buffer.h"
 #include "run_progress.h"
@@ -106,6 +107,14 @@ struct OffPolicyUpdateMetrics {
     // episode ends.
     std::vector<RewardTermPart> reward_terms;
     std::vector<EpisodeEnding> endings;
+    std::optional<PolicyHealth> policy_health;  // absent without a fresh actor update
+};
+
+// Device outputs already produced by the latest actor update and its two
+// critic passes. Transient only, never used for optimization or checkpointing.
+struct PolicyHealthSample {
+    Tensor actions, first, second;
+    std::optional<PolicyHealth> Take();
 };
 
 // An algorithm's networks and update, driven by OffPolicyLoop. Every random

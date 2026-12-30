@@ -178,10 +178,15 @@ const std::string* FindLossParam(const TrainingConfiguration& config,
     return nullptr;
 }
 
-bool IsNeutralLossValue(const std::string& value) {
+// A saved numeric zero must go through the same range check as "0.0".
+// Only the optional class-weight switch also uses "0" to mean disabled.
+bool IsDefaultLossNumber(const std::string& value) {
     const std::string lower = ToLowerAscii(TrimAscii(value));
-    return lower.empty() || lower == "none" || lower == "false" ||
-           lower == "0" || lower == "off";
+    return lower.empty() || lower == "none" || lower == "false" || lower == "off";
+}
+
+bool IsNeutralLossValue(const std::string& value) {
+    return TrimAscii(value) == "0" || IsDefaultLossNumber(value);
 }
 
 std::vector<float> ParseFloatVectorLiteral(const std::string& raw,
@@ -273,7 +278,7 @@ std::vector<float> ResolveCrossEntropyClassWeights(
 
 float ResolveBCEWithLogitsPosWeight(const TrainingConfiguration& config) {
     const std::string* value = FindLossParam(config, {"pos_weight"});
-    if (!value || IsNeutralLossValue(*value)) {
+    if (!value || IsDefaultLossNumber(*value)) {
         return 1.0f;
     }
     const std::string text = TrimAscii(*value);
@@ -294,7 +299,7 @@ float ResolveBCEWithLogitsPosWeight(const TrainingConfiguration& config) {
 // CrossEntropy and BCEWithLogits share label_smoothing in [0, 1).
 float ResolveLabelSmoothing(const TrainingConfiguration& config) {
     const std::string* value = FindLossParam(config, {"label_smoothing"});
-    if (!value || IsNeutralLossValue(*value)) {
+    if (!value || IsDefaultLossNumber(*value)) {
         return 0.0f;
     }
     const std::string text = TrimAscii(*value);
@@ -318,7 +323,7 @@ float ResolveLossFloatParam(const TrainingConfiguration& config,
                             float min_value,
                             const char* context) {
     const std::string* value = FindLossParam(config, {key});
-    if (!value || IsNeutralLossValue(*value)) {
+    if (!value || IsDefaultLossNumber(*value)) {
         return fallback;
     }
     const std::string text = TrimAscii(*value);
@@ -2210,10 +2215,11 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             out.label_smoothing = ResolveLabelSmoothing(config);
             break;
         case gui::NodeType::SmoothL1Loss:
+            out.beta = ResolveLossFloatParam(config, "beta", 1.0f, 0.0f, "SmoothL1 beta");
+            break;
         case gui::NodeType::HuberLoss:
-            out.beta = ResolveLossFloatParam(
-                config, "beta", 1.0f, 0.000001f,
-                "SmoothL1/Huber beta");
+            out.beta = ResolveLossFloatParam(config, "beta", 1.0f, 0.0f, "Huber beta");
+            if (*out.beta == 0.0f) throw std::runtime_error("Huber beta must be positive");
             break;
         case gui::NodeType::NLLLoss:
             out.ignore_index_applicable = true;

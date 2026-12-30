@@ -8,6 +8,8 @@
 //
 //   cyxwiz-bench-training-loop [--rows N] [--features F] [--nnz K] [--classes C]
 //                              [--batch B] [--epochs E] [--checkpoint 0|1]
+//                              [--warmup epochs] [--accum batches]
+//                              [--reduction mean|sum] [--optimizer adam|adamw]
 //
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu picks the device. Prints one
 // JSON line per epoch.
@@ -16,26 +18,78 @@
 #include "core/sparse_feature_dataset.h"
 #include "core/training_batcher_setup.h"
 #include "core/training_executor.h"
+#include "core/training_parameter_contract.h"
 #include "core/training_trace_collector.h"
-#include "route_qualification_test_fixture.h"
+#include "core/training_scratch_directory.h"
+#include "oracle/training_oracle_test.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <filesystem>
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
 
 namespace {
 
-std::string Arg(int argc, char** argv, const std::string& name, const std::string& fallback) {
-    for (int i = 1; i + 1 < argc; ++i)
-        if (name == argv[i]) return argv[i + 1];
-    return fallback;
+struct Options {
+    int rows = 52681;
+    int features = 8000;
+    int nnz = 40;
+    int classes = 7;
+    int batch = 128;
+    int epochs = 2;
+    int accumulation = 1;
+    int warmup = 0;
+    bool checkpoint = true;
+    bool sum = false;
+    bool adam = false;
+};
+
+int Integer(const std::string& key, const std::string& value, int minimum = 1) {
+    int number = 0;
+    const auto* end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || number < minimum)
+        throw std::invalid_argument(key + " expects an integer >= " + std::to_string(minimum));
+    return number;
+}
+
+Options Parse(int argc, char** argv) {
+    Options o;
+    for (int i = 1; i < argc; i += 2) {
+        const std::string key = argv[i];
+        if (i + 1 == argc) throw std::invalid_argument("missing value for " + key);
+        const std::string value = argv[i + 1];
+        if (key == "--rows") o.rows = Integer(key, value);
+        else if (key == "--features") o.features = Integer(key, value);
+        else if (key == "--nnz") o.nnz = Integer(key, value);
+        else if (key == "--classes") o.classes = Integer(key, value, 2);
+        else if (key == "--batch") o.batch = Integer(key, value);
+        else if (key == "--epochs") o.epochs = Integer(key, value);
+        else if (key == "--accum") o.accumulation = Integer(key, value);
+        else if (key == "--warmup") o.warmup = Integer(key, value, 0);
+        else if (key == "--checkpoint" && (value == "0" || value == "1")) o.checkpoint = value == "1";
+        else if (key == "--reduction" && (value == "mean" || value == "sum")) o.sum = value == "sum";
+        else if (key == "--optimizer" && (value == "adam" || value == "adamw")) o.adam = value == "adam";
+        else throw std::invalid_argument("unsupported option or value: " + key + " " + value);
+    }
+    if (o.warmup >= o.epochs) throw std::invalid_argument("--warmup must leave a measured epoch");
+    if (o.accumulation > cyxwiz::training_contract::kGradientAccumulationStepsMaximum)
+        throw std::invalid_argument("--accum exceeds the engine's gradient accumulation limit");
+    constexpr int cap = (std::numeric_limits<int32_t>::max)();
+    // CSR indices and the final row offset must fit the signed ArrayFire index type.
+    if (o.rows == cap || o.rows > cap / std::min(o.nnz, o.features))
+        throw std::invalid_argument("sparse row offsets could exceed the Int32 limit");
+    return o;
 }
 
 std::shared_ptr<cyxwiz::SparseFeatureDataset> MakeDataset(int64_t rows, int features, int nnz, int classes) {
@@ -48,8 +102,9 @@ std::shared_ptr<cyxwiz::SparseFeatureDataset> MakeDataset(int64_t rows, int feat
     std::uniform_real_distribution<float> value(0.01f, 0.5f);
     arrow::Int32Builder labels;
     contents.row_offsets.push_back(0);
+    std::vector<int32_t> cols;
     for (int64_t r = 0; r < rows; ++r) {
-        std::vector<int32_t> cols;
+        cols.clear();
         for (int i = 0; i < nnz; ++i) cols.push_back(column(rng));
         std::sort(cols.begin(), cols.end());
         cols.erase(std::unique(cols.begin(), cols.end()), cols.end());
@@ -58,17 +113,16 @@ std::shared_ptr<cyxwiz::SparseFeatureDataset> MakeDataset(int64_t rows, int feat
             contents.values.push_back(value(rng));
         }
         contents.row_offsets.push_back(static_cast<int32_t>(contents.column_indices.size()));
-        (void)labels.Append(static_cast<int32_t>(r % classes));
+        const auto status = labels.Append(static_cast<int32_t>(r % classes));
+        if (!status.ok()) throw std::runtime_error(status.ToString());
     }
     std::shared_ptr<arrow::Array> label_array;
-    (void)labels.Finish(&label_array);
+    const auto status = labels.Finish(&label_array);
+    if (!status.ok()) throw std::runtime_error(status.ToString());
     contents.labels = std::make_shared<arrow::ChunkedArray>(label_array);
     contents.label_name = "label";
     auto created = cyxwiz::SparseFeatureDataset::Create(std::move(contents));
-    if (!created.ok()) {
-        std::cerr << created.status().ToString() << "\n";
-        std::exit(1);
-    }
+    if (!created.ok()) throw std::runtime_error(created.status().ToString());
     return created.ValueOrDie();
 }
 
@@ -82,20 +136,19 @@ cyxwiz::CompiledLayer Layer(gui::NodeType type, int units = 0, float dropout = 0
 
 }  // namespace
 
-int main(int argc, char** argv) {
-    namespace fs = std::filesystem;
-    const int64_t rows = std::stoll(Arg(argc, argv, "--rows", "52681"));
-    const int features = std::stoi(Arg(argc, argv, "--features", "8000"));
-    const int nnz = std::stoi(Arg(argc, argv, "--nnz", "40"));
-    const int classes = std::stoi(Arg(argc, argv, "--classes", "7"));
-    const int batch = std::stoi(Arg(argc, argv, "--batch", "128"));
-    const int epochs = std::stoi(Arg(argc, argv, "--epochs", "2"));
-    const bool checkpoint = Arg(argc, argv, "--checkpoint", "1") != "0";
-
-    const fs::path work_dir = fs::temp_directory_path() / "cyxwiz_bench_training_loop";
-    fs::create_directories(work_dir);
+int main(int argc, char** argv) try {
+    const Options options = Parse(argc, argv);
+    const auto& [rows, features, nnz, classes, batch, epochs, accumulation,
+                 warmup, checkpoint, sum, adam] = options;
+    const cyxwiz::TrainingScratchDirectory scratch;
+    if (scratch.path().empty()) throw std::runtime_error("cannot create private benchmark directory");
+    const auto& work_dir = scratch.path();
     const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_root(work_dir / "debug_runs");
-    cyxwiz::test::InstallQualifiedRouteSnapshot();
+    std::optional<cyxwiz::test::RequestedTestDevice> selection;
+    if (!cyxwiz::test::ReadRequestedTestDevice(selection)) return 1;
+    const auto requested = selection.value_or(cyxwiz::test::RequestedTestDevice{cyxwiz::DeviceType::CPU, 0, "cpu"});
+    if (!cyxwiz::test::ActivateTestDevice(requested)) return 1;
+    cyxwiz::test::PinTrainingDevice();
 
     cyxwiz::TrainingConfiguration config;
     config.dataset_name = "bench_training_loop";
@@ -103,7 +156,11 @@ int main(int argc, char** argv) {
     config.input_shape = {static_cast<size_t>(features)};
     config.output_size = static_cast<size_t>(classes);
     config.loss_type = gui::NodeType::CrossEntropyLoss;
-    config.optimizer_type = gui::NodeType::AdamW;
+    config.loss_params["reduction"] = sum ? "sum" : "mean";
+    config.optimizer_type = adam ? gui::NodeType::Adam : gui::NodeType::AdamW;
+    config.grad_accum_steps = accumulation;
+    config.model_seed = 84;
+    config.dataloader_seed = 84;
     config.learning_rate = 0.001f;
     config.batch_size = batch;
     config.epochs = epochs;
@@ -128,18 +185,39 @@ int main(int argc, char** argv) {
         return 1;
     }
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(resolved)));
+    int previous_steps = 0;
+    int completed = 0;
     int train_batches = 0;
+    int64_t previous_samples = 0;
     executor.Train(
         epochs, batch, [&](int, int, int, float, float) { ++train_batches; },
-        [&](int epoch, float, float, float, float val_acc, float epoch_time) {
+        [&](int epoch, float loss, float, float, float val_acc, float epoch_time) {
+            const auto live = executor.GetLiveMetrics();
+            const int steps = live.optimizer_step_count - previous_steps;
+            const int64_t samples = live.samples_trained - previous_samples;
+            if (train_batches <= 0 || samples <= 0 || steps != 1 + (train_batches - 1) / accumulation ||
+                !std::isfinite(loss) || !std::isfinite(live.samples_per_second))
+                throw std::runtime_error("incomplete epoch or invalid training measurement");
             std::cout << nlohmann::json{{"epoch", epoch}, {"seconds", epoch_time}, {"train_batches", train_batches},
                                         {"val_acc", val_acc}, {"rows", rows}, {"features", features},
-                                        {"nnz", nnz}, {"checkpoint", checkpoint}}
+                                        {"nnz", nnz}, {"checkpoint", checkpoint}, {"warmup", epoch <= warmup},
+                                        {"train_samples", samples}, {"train_samples_per_second", live.samples_per_second},
+                                        {"train_loss", loss}, {"optimizer_steps", steps}, {"accum", accumulation},
+                                        {"optimizer", adam ? "adam" : "adamw"}, {"reduction", sum ? "sum" : "mean"},
+                                        {"backend", requested.name}, {"device", requested.id}}
                              .dump()
                       << std::endl;
+            previous_samples = live.samples_trained;
+            previous_steps = live.optimizer_step_count;
             train_batches = 0;
+            ++completed;
         },
         nullptr);
+    const auto live = executor.GetLiveMetrics();
+    if (live.terminal_status != "completed" || completed != epochs)
+        throw std::runtime_error("benchmark did not complete: " + live.terminal_reason + " " + live.status_message);
+    const std::string problem = cyxwiz::test::TrainingDeviceProblem();
+    if (!problem.empty()) throw std::runtime_error(problem);
     // Where the time went, and the host syncs (with
     // CYXWIZ_PROFILE_STAGE_SYNC=1 the stages are device time).
     const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
@@ -161,4 +239,7 @@ int main(int argc, char** argv) {
                      .dump()
               << std::endl;
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << "training benchmark: " << error.what() << '\n';
+    return 1;
 }

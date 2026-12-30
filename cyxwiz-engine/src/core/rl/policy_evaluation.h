@@ -63,6 +63,7 @@ struct EvaluatedEpisode {
     int steps = 0;
     bool terminated = false;  // false: cut at the step limit
     int ending = -1;          // terminated: an index in EvaluatedCondition::endings; -1: it has no name
+    std::string initial_observation_sha256{}; // reset row, little-endian float32, before any action
 };
 
 // One player on one condition

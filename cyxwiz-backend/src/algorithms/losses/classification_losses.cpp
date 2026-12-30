@@ -189,14 +189,38 @@ void ValidateClassIndexTargets(const Tensor& targets, const ClassAxisShape& shap
 // Every class-index target that is not ignored names one of the `classes`
 // classes, as PyTorch raises (TOFIX223 0.19, audit TXT-02 / BE-03: a target
 // outside 0..classes-1 read a logit outside the row, so the loss was wrong
-// while the run went on). Checked on the device: one scalar (any target
-// outside?) comes back per step, attributed as loss input validation; the
-// first bad value is read only when there is one.
-// Small OpenCL heads can collect the valid count in that same read.
-// Each invalid ID contributes -N, which cannot be cancelled by the other
-// N-1 positions. All sums are exact in Float32 for N <= 4096.
+// while the run went on).
 std::optional<dim_t> ValidateClassIndexRange(const Tensor& targets, size_t classes, const char* name,
                                              const int* ignore_index, bool count_valid = false) {
+    const auto invalid_class = [&](int64_t value) {
+        return std::runtime_error(std::string(name) + ": target class " + std::to_string(value) + " is outside the " +
+                                  std::to_string(classes) + " classes 0.." + std::to_string(classes - 1) +
+                                  (ignore_index ? " (ignore_index " + std::to_string(*ignore_index) + ")" : std::string()));
+    };
+    // Small sparse CE heads often receive a batcher's original host IDs.
+    // Their upload preserves this copy, so validating and counting it once
+    // avoids a device fence. Never materialize a device-only target here.
+    if (count_valid && ignore_index && targets.NumDimensions() == 1 && targets.HasCurrentHostData()) {
+        const size_t positions = targets.Shape()[0];
+        if (positions > 0 && positions <= 4096) {
+            const auto count = [&](const auto* ids) {
+                dim_t valid = 0;
+                for (size_t i = 0; i < positions; ++i) {
+                    const int64_t id = ids[i];
+                    if (id == *ignore_index) continue;
+                    if (id < 0 || static_cast<uint64_t>(id) >= classes) throw invalid_class(id);
+                    ++valid;
+                }
+                return valid;
+            };
+            return targets.GetDataType() == DataType::Int32 ? count(targets.ReadData<int32_t>())
+                                                            : count(targets.ReadData<int64_t>());
+        }
+    }
+    // Device validation reads a scalar, then the first bad value only on
+    // error. Small OpenCL heads collect the valid count in that same read.
+    // Each invalid ID contributes -N, which cannot be cancelled by the other
+    // N-1 positions. All sums are exact in Float32 for N <= 4096.
     const af::array ids = af::flat(TensorToAf(targets)).as(s64);
     af::array outside = ids < 0 || ids >= static_cast<long long>(classes);
     if (ignore_index) outside = outside && ids != static_cast<long long>(*ignore_index);
@@ -217,10 +241,7 @@ std::optional<dim_t> ValidateClassIndexRange(const Tensor& targets, size_t class
     const af::array bad = af::where(outside);
     const af::array first_index = bad(0);
     const Tensor first = Tensor::FromSemanticArray(af::lookup(ids, first_index), {1});
-    const int64_t value = first.ReadData<int64_t>()[0];
-    throw std::runtime_error(std::string(name) + ": target class " + std::to_string(value) + " is outside the " +
-                             std::to_string(classes) + " classes 0.." + std::to_string(classes - 1) +
-                             (ignore_index ? " (ignore_index " + std::to_string(*ignore_index) + ")" : std::string()));
+    throw invalid_class(first.ReadData<int64_t>()[0]);
 }
 
 
@@ -423,20 +444,13 @@ struct ClassIndexCrossEntropy {
     dim_t classes = 0;
 };
 
-ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, const af::array& targets,
+ClassIndexCrossEntropy PrepareClassIndexTargets(const af::array& logits, const af::array& targets,
                                                      size_t rank, int ignore_index,
                                                      std::optional<dim_t> valid_count = std::nullopt) {
     ClassIndexCrossEntropy prepared;
     prepared.class_axis = static_cast<int>(rank) - 1;
     const dim_t positions = CheckedClassPositions(logits, prepared.class_axis, "CrossEntropy");
     prepared.classes = logits.dims(prepared.class_axis);
-    af::dim4 tile_dims(1, 1, 1, 1);
-    tile_dims[prepared.class_axis] = static_cast<dim_t>(prepared.classes);
-
-    prepared.row_max = af::max(logits, prepared.class_axis);
-    const af::array shifted = logits - af::tile(prepared.row_max, tile_dims);
-    prepared.log_sum_exp = af::log(af::sum(af::exp(shifted), prepared.class_axis));
-
     const af::array ids = af::flat(targets).as(s32);
     prepared.all_valid = valid_count && *valid_count == positions;
     af::array safe_ids = ids;
@@ -451,6 +465,49 @@ ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, co
     prepared.linear_target = af::range(af::dim4(positions), 0, s32) + safe_ids * static_cast<int>(positions);
     prepared.denominator = valid_count ? af::constant(static_cast<float>(*valid_count), 1, f32)
                                        : af::sum(prepared.valid);
+    return prepared;
+}
+
+// ArrayFire CPU adds class values in sequence. Long, nearly uniform
+// tails drift in Float32. Sum short blocks and widen only their partial
+// totals, keeping the class-sized array and the result in Float32.
+af::array SumClassMass(const af::array& terms, int axis) {
+    const dim_t classes = terms.dims(axis);
+    if (classes < 1024 || af::getActiveBackend() != AF_BACKEND_CPU)
+        return af::sum(terms, axis);
+
+    constexpr dim_t block = 128;
+    const dim_t positions = terms.elements() / classes;
+    const dim_t blocks = classes / block;
+    const dim_t end = blocks * block * positions;
+    const af::array flat = af::flat(terms);
+    // af::seq takes double. All offsets fit Int32 by CheckedClassPositions.
+    const af::array body = end == terms.elements() ? flat : flat(af::seq(0, static_cast<double>(end - 1)));
+    const af::array partials = af::sum(af::moddims(body, positions, block, blocks), 1);
+    af::array total = af::sum(partials.as(f64), 2).as(f32);
+    if (end < terms.elements()) {
+        const af::array tail = flat(af::seq(static_cast<double>(end), af::end));
+        total = total + af::sum(af::moddims(tail, positions, classes % block), 1);
+    }
+    af::dim4 shape = terms.dims();
+    shape[axis] = 1;
+    return af::moddims(total, shape);
+}
+
+void PrepareClassIndexScores(ClassIndexCrossEntropy& prepared, const af::array& logits) {
+    af::dim4 tile_dims(1, 1, 1, 1);
+    tile_dims[prepared.class_axis] = static_cast<dim_t>(prepared.classes);
+
+    prepared.row_max = af::max(logits, prepared.class_axis);
+    const af::array shifted = logits - af::tile(prepared.row_max, tile_dims);
+    prepared.log_sum_exp = af::log(SumClassMass(af::exp(shifted), prepared.class_axis));
+}
+
+ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, const af::array& targets,
+                                                     size_t rank, int ignore_index,
+                                                     std::optional<dim_t> valid_count = std::nullopt) {
+    auto prepared = PrepareClassIndexTargets(logits, targets, rank, ignore_index, valid_count);
+    PrepareClassIndexScores(prepared, logits);
     return prepared;
 }
 
@@ -482,7 +539,7 @@ af::array ClassIndexCrossEntropyLoss(const af::array& logits, const ClassIndexCr
 }
 
 af::array ClassIndexCrossEntropyGradient(const af::array& logits, const ClassIndexCrossEntropy& prepared,
-                                         bool mean) {
+                                         bool mean, const af::array* target_slope = nullptr) {
     af::dim4 tile_dims(1, 1, 1, 1);
     tile_dims[prepared.class_axis] = static_cast<dim_t>(prepared.classes);
     af::dim4 position_dims = logits.dims();
@@ -502,7 +559,7 @@ af::array ClassIndexCrossEntropyGradient(const af::array& logits, const ClassInd
     // A bounded mask lets ArrayFire fuse the target subtraction into the
     // gradient. Avoid compiling a gather and an indexed write on first use.
     // Keep sparse indexing for token batches and large classification heads.
-    if (prepared.class_axis == 1 && logits.elements() <= 4096 &&
+    if (!target_slope && prepared.class_axis == 1 && logits.elements() <= 4096 &&
         af::getActiveBackend() == AF_BACKEND_OPENCL) {
         const af::array offsets = af::moddims(af::range(af::dim4(logits.elements()), 0, s32), logits.dims());
         const af::array target = offsets == af::tile(prepared.linear_target, tile_dims);
@@ -510,8 +567,9 @@ af::array ClassIndexCrossEntropyGradient(const af::array& logits, const ClassInd
     }
     af::array gradient = probability * af::tile(position_scale, tile_dims);
     af::array flat_gradient = af::flat(gradient);
-    flat_gradient(prepared.linear_target) =
-        flat_gradient(prepared.linear_target) - af::flat(position_scale);
+    af::array selected = flat_gradient(prepared.linear_target) - af::flat(position_scale);
+    if (target_slope) selected = selected * *target_slope;
+    flat_gradient(prepared.linear_target) = selected;
     return af::moddims(flat_gradient, logits.dims());
 }
 
@@ -668,10 +726,15 @@ Tensor CrossEntropyLoss::Backward(const Tensor& predictions, const Tensor& targe
             const auto cache = std::move(class_index_cache_);
             const bool reuse = cache && cache->prepared && SameDeviceBuffer(cache->logits, logits) &&
                                SameDeviceBuffer(cache->target_ids, target_ids);
-            if (!reuse) ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_);
+            std::optional<dim_t> count;
+            if (!reuse) {
+                count = ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_,
+                                                predictions.Shape().size() == 2 && logits.elements() <= 4096 &&
+                                                    targets.HasCurrentHostData());
+            }
             const auto prepared = reuse ? *cache->prepared
                                         : PrepareClassIndexCrossEntropy(logits, target_ids,
-                                                                        predictions.Shape().size(), ignore_index_);
+                                                                        predictions.Shape().size(), ignore_index_, count);
             af::array gradient = ClassIndexCrossEntropyGradient(logits, prepared, reduction_ == Reduction::Mean);
             gradient.eval();
             return Tensor::FromSemanticArray(gradient, predictions.Shape());
@@ -848,7 +911,7 @@ FocalRows PrepareFocalRows(const af::array& scores, int axis, const Tensor& targ
     af::array shifted_exp = af::flat(af::exp(rows - af::tile(peak, 1, static_cast<unsigned>(classes))));
     shifted_exp(offsets) = 0.0f;
     const af::array other_exp = af::moddims(shifted_exp, positions, classes);
-    const af::array other_mass = af::sum(other_exp, 1);
+    const af::array other_mass = SumClassMass(other_exp, 1);
     const af::array target_mass = af::exp(target - peak);
     const af::array denominator = target_mass + other_mass;
     const af::array p = target_mass / denominator;
@@ -923,25 +986,25 @@ Tensor FocalLoss::Backward(const Tensor& predictions, const Tensor& targets) {
 
 namespace {
 
-// Scores with the margin on each row's true class, and how fast each of them
-// moves with the score it was made from (1 for the other classes).
 struct AngularMarginScores {
     af::array scores;
     af::array slope;
+    bool target_only = false;
 };
 
-// `scores` are scale * cos, in the predictions' own layout. An ignored row has
-// no true class unless the ignored id is a class; its loss and gradient are 0
-// either way.
-AngularMarginScores WithAngularMargin(const af::array& scores, const af::array& targets, size_t rank, float scale,
-                                      float margin) {
-    const int class_axis = static_cast<int>(rank) - 1;
-    af::dim4 tile_dims(1, 1, 1, 1);
-    tile_dims[class_axis] = scores.dims(class_axis);
-    af::dim4 position_dims = scores.dims();
-    position_dims[class_axis] = 1;
-    const af::array ids = af::moddims(af::flat(targets).as(s32), position_dims);
-    const af::array true_class = af::range(scores.dims(), class_axis, s32) == af::tile(ids, tile_dims);
+// The margin changes one score per position. Large heads can use the
+// cross-entropy offsets for the adjustment and again for its derivative.
+// Keep small heads in the fused array expression to avoid extra launches.
+AngularMarginScores WithAngularMargin(const af::array& scores, const af::array& targets,
+                                      const ClassIndexCrossEntropy& prepared, float scale, float margin) {
+    const int class_axis = prepared.class_axis;
+    const bool center = scale > (std::numeric_limits<float>::max)() / 3.f;
+    // A gather and scatter cost more than the fused expression on smaller
+    // GPU heads. Use one GPU threshold across vendors and device indices.
+    const dim_t elements = scores.elements();
+    const bool sparse = !center && prepared.classes >= 128 && elements >= 65536 &&
+                        (elements >= 1048576 || af::getActiveBackend() == AF_BACKEND_CPU);
+    const af::array input = sparse ? af::lookup(af::flat(scores), prepared.linear_target) : scores;
 
     const double cos_m = std::cos(static_cast<double>(margin));
     const double sin_m = std::sin(static_cast<double>(margin));
@@ -952,7 +1015,7 @@ AngularMarginScores WithAngularMargin(const af::array& scores, const af::array& 
     const bool normalize = squared_scale * sine_floor < (std::numeric_limits<float>::min)() ||
                            squared_scale > (std::numeric_limits<float>::max)();
     const float radius = normalize ? 1.f : scale;
-    const af::array x = normalize ? scores / scale : scores;
+    const af::array x = normalize ? input / scale : input;
     // The square of scale * sin(theta), as a product: scale^2 - score^2 would
     // lose its digits near |cos| = 1, where the slope needs them.
     const af::array sine_squared = (radius - x) * (radius + x);
@@ -965,7 +1028,23 @@ AngularMarginScores WithAngularMargin(const af::array& scores, const af::array& 
     const af::array curve_slope = af::select(
         sine_squared > floor, static_cast<float>(cos_m) + static_cast<float>(sin_m) * x / sine, cos_m);
     AngularMarginScores result;
-    if (scale > (std::numeric_limits<float>::max)() / 3.f) {
+    if (sparse) {
+        // A separate output protects the caller's logits. The offset for
+        // ignored positions is safe and unique, and its gradient stays zero.
+        af::array flat = af::flat(scores);
+        flat(prepared.linear_target) = normalize ? moved * scale : moved;
+        result.scores = af::moddims(flat, scores.dims());
+        result.slope = af::select(on_curve && (prepared.valid > 0.f), curve_slope, 1.0);
+        result.target_only = true;
+        return result;
+    }
+    af::dim4 tile_dims(1, 1, 1, 1);
+    tile_dims[class_axis] = prepared.classes;
+    af::dim4 position_dims = scores.dims();
+    position_dims[class_axis] = 1;
+    const af::array ids = af::moddims(af::flat(targets).as(s32), position_dims);
+    const af::array true_class = af::range(scores.dims(), class_axis, s32) == af::tile(ids, tile_dims);
+    if (center) {
         // On the straight segment a moved score may exceed Float32 even
         // if the difference between classes is representable. Cross entropy
         // is shift invariant, so center first and restore the scale last.
@@ -1011,8 +1090,9 @@ Tensor AngularMarginLoss::Forward(const Tensor& predictions, const Tensor& targe
         af::array scores = TensorToAf(predictions);
         const af::array target_ids = TensorToAf(targets);
         ValidateScoresWithinScale(scores, target_ids, rank, ignore_index_, scale_);
-        if (margin_ > 0.0f) scores = WithAngularMargin(scores, target_ids, rank, scale_, margin_).scores;
-        const auto prepared = PrepareClassIndexCrossEntropy(scores, target_ids, rank, ignore_index_);
+        auto prepared = PrepareClassIndexTargets(scores, target_ids, rank, ignore_index_);
+        if (margin_ > 0.0f) scores = WithAngularMargin(scores, target_ids, prepared, scale_, margin_).scores;
+        PrepareClassIndexScores(prepared, scores);
         if (reduction_ == Reduction::None) {
             af::array each = ClassIndexCrossEntropyPerPosition(scores, prepared);
             if (rank == 3) each = af::moddims(each, scores.dims(0), scores.dims(1));
@@ -1047,9 +1127,12 @@ Tensor AngularMarginLoss::Backward(const Tensor& predictions, const Tensor& targ
         ValidateScoresWithinScale(scores, target_ids, rank, ignore_index_, scale_);
         af::array gradient;
         if (margin_ > 0.0f) {
-            const auto moved = WithAngularMargin(scores, target_ids, rank, scale_, margin_);
-            const auto prepared = PrepareClassIndexCrossEntropy(moved.scores, target_ids, rank, ignore_index_);
-            gradient = ClassIndexCrossEntropyGradient(moved.scores, prepared, mean) * moved.slope;
+            auto prepared = PrepareClassIndexTargets(scores, target_ids, rank, ignore_index_);
+            const auto moved = WithAngularMargin(scores, target_ids, prepared, scale_, margin_);
+            PrepareClassIndexScores(prepared, moved.scores);
+            gradient = ClassIndexCrossEntropyGradient(moved.scores, prepared, mean,
+                                                      moved.target_only ? &moved.slope : nullptr);
+            if (!moved.target_only) gradient = gradient * moved.slope;
         } else {
             auto prepared = PrepareClassIndexCrossEntropy(scores, target_ids, rank, ignore_index_);
             prepared.log_sum_exp.eval();  // as CrossEntropyLoss's Backward finds it: the same kernels, the same bits

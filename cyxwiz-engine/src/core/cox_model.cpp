@@ -422,7 +422,7 @@ std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& 
         // its risk.
         for (size_t k = 0; k < coef.size(); ++k)
             if (coef[k] != 0.0) v += (x[i][k] - mean[k]) * coef[k];
-        risk[i] = v;  // NaN when a value is not finite
+        risk[i] = v;  // NaN without a value, infinite with an infinite one
     }
     return risk;
 }

@@ -24,8 +24,9 @@
 #include "crash_run_recorder.h"
 #include "error_codes.h"
 #include "algorithms/arrayfire_backend_utils.h"
-#include "algorithms/arrayfire_eval.h"
+#include "gradient_window_weights.h"
 #include "algorithms/arrayfire_host_materialization.h"
+#include "core/tensor_math_utils.h"
 #include "training_profile_fence.h"
 #include <cyxwiz/debug_hooks.h>
 #include <cyxwiz/linear_execution.h>
@@ -187,47 +188,36 @@ void TraceBatchStage(bool full_event, TrainingTraceStage stage, int epoch, int b
     }
 }
 
-void AccumulateDeviceValue(Tensor& accumulator,
-                           bool& initialized,
-                           const Tensor& value,
-                           size_t expected_elements,
-                           const char* value_name) {
-    if (value.GetDataType() != DataType::Float32 ||
-        value.NumElements() != expected_elements) {
-        throw std::runtime_error(
-            std::string("Training ") + value_name + " accumulator requires " +
-            std::to_string(expected_elements) + " Float32 value(s)");
-    }
+using training_detail::DeviceGradientWeights;
+using training_detail::NextGradientWeights;
 
-    Tensor next = initialized ? accumulator + value : value;
-    af::array materialized = next.GetSemanticArray();
-    materialized.eval();
-    next.SetFromSemanticArray(materialized, {expected_elements});
-    accumulator = std::move(next);
-    initialized = true;
-}
-
-void AccumulateDeviceScalar(Tensor& accumulator,
-                            bool& initialized,
-                            const Tensor& value) {
-    AccumulateDeviceValue(
-        accumulator, initialized, value, 1, "scalar");
-}
-
-Tensor ApplyDeviceScalar(const Tensor& value,
-                         const Tensor& scalar,
-                         bool divide) {
-    if (value.GetDataType() != DataType::Float32 ||
-        scalar.GetDataType() != DataType::Float32 ||
-        scalar.NumElements() != 1) {
-        throw std::runtime_error(
-            "Training device-scalar operations require Float32 tensors and one scalar value");
-    }
-    af::array result = divide
-        ? value.GetSemanticArray() / scalar.GetSemanticArray()
-        : value.GetSemanticArray() * scalar.GetSemanticArray();
+Tensor EvaluatedGradient(af::array result, const Tensor& like) {
     result.eval();
-    return Tensor::FromSemanticArray(result, value.Shape());
+    return tensor_math_utils::FromElementwiseArray(result, like.Shape());
+}
+
+// Fuse scaling and addition into one device expression per parameter.
+Tensor AddGradient(Tensor&& gradient, const Tensor* previous, float host_weight,
+                   const DeviceGradientWeights* device) {
+    if (!device && host_weight == 1.f) return previous ? *previous + gradient : std::move(gradient);
+    if (gradient.NumElements() == 0) return std::move(gradient);
+    const af::array values = tensor_math_utils::ElementwiseArray(gradient);
+    af::array result = device ? device->ScaleCurrent(values) : values * host_weight;
+    if (previous) {
+        const af::array old = tensor_math_utils::ElementwiseArray(*previous);
+        result = (device ? device->ScalePrevious(old) : old) + result;
+    }
+    return EvaluatedGradient(result, gradient);
+}
+
+// Sum windows and unit-weight means need no final multiply. Keep a separate
+// handle for the optimizer, which may replace gradients during clipping or
+// regularization. The window stays intact until the step succeeds. A Tensor
+// copy here would also duplicate any current host mirror.
+Tensor ScaleAccumulatedGradient(const Tensor& value, float scale) {
+    if (scale != 1.0f) return value * scale;
+    if (value.NumElements() == 0) return Tensor(value.Shape(), value.GetDataType());
+    return tensor_math_utils::FromElementwiseArray(tensor_math_utils::ElementwiseArray(value), value.Shape());
 }
 
 // Marks the run's pass for as long as it lives, and back to training when
@@ -989,6 +979,7 @@ void TrainingExecutor::Train(
         m.test_measure = {};
         m.best_val_measure.reset();
         m.best_measure_epoch = 0;
+        m.best_loss_epoch = 0;
         m.measure_history.clear();
         m.val_measure_history.clear();
         m.has_validation_metrics = false;
@@ -1845,6 +1836,8 @@ void TrainingExecutor::Train(
     resume_epochs_without_improvement_ = epochs_without_improvement;
     pending_epoch_resume_.reset();
     last_mid_epoch_checkpoint_step_ = -1;
+    last_resume_save_ = std::chrono::steady_clock::now();
+    clock_checkpoint_.clear();
     if (!resume_from_.empty()) {
         // One reader (TOFIX242 2.6b): a checkpoint of runtime schema 1 is
         // refused here with the reason (it opens for testing only).
@@ -1984,6 +1977,7 @@ void TrainingExecutor::Train(
         const bool exact = not_exact.empty();
         // A run whose first epochs were not order-exact stays so after a resume
         data_order_exact_ = data_order_exact_ && restored.data_order_exact;
+        const int best_epoch = BestEpochSoFar(restored);
         UpdateMetrics([&](TrainingMetrics& m) {
             m.loss_history = std::move(restored.loss_history);
             m.accuracy_history = std::move(restored.accuracy_history);
@@ -2005,8 +1999,9 @@ void TrainingExecutor::Train(
             }
             if (best_val_measure) {
                 m.best_val_measure = best_val_measure;
-                if (restored.best) m.best_measure_epoch = restored.best->epoch;
+                m.best_measure_epoch = best_epoch;
             }
+            if (!judge) m.best_loss_epoch = best_epoch;
             m.optimizer_step_count = restored.optimizer_step_count;
             m.scheduler_step_count = restored.scheduler_step_count;
             m.last_executed_epoch = restored.completed_epoch;
@@ -2463,10 +2458,14 @@ void TrainingExecutor::Train(
                     }
                 }
                 // Publish the same best epoch that can be restored after the run.
-                if (judge && kept) {
+                if (kept) {
                     UpdateMetrics([&](TrainingMetrics& m) {
-                        m.best_val_measure = val_measured;
-                        m.best_measure_epoch = epoch;
+                        if (judge) {
+                            m.best_val_measure = val_measured;
+                            m.best_measure_epoch = epoch;
+                        } else {
+                            m.best_loss_epoch = epoch;
+                        }
                     });
                 }
             } else {
@@ -3078,6 +3077,12 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         training_contract::ClampGradientAccumulationSteps(
             config_.grad_accum_steps);
     const bool steps_now = force_step || gradient_accumulated_batches_ + 1 >= grad_accum_steps;
+    if (device_gradient_weight) {
+        if (device_gradient_weight->NumElements() != 1 || device_gradient_weight->GetDataType() != DataType::Float32)
+            throw std::runtime_error("TrainingExecutor: gradient accumulation requires one Float32 device weight");
+    } else if (!std::isfinite(gradient_weight) || gradient_weight < 0.0f) {
+        throw std::runtime_error("TrainingExecutor: gradient accumulation weight must be finite and non-negative");
+    }
     // (A Mean batch weighing 0 on the host counted nothing: the window steps it as zeros, as before.)
     const bool counted = loss_->GetReduction() != Reduction::Mean || device_gradient_weight != nullptr ||
                          gradient_weight > 0.0f;
@@ -3091,11 +3096,6 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         return true;
     }
 
-    if (device_gradient_weight == nullptr &&
-        (!std::isfinite(gradient_weight) || gradient_weight < 0.0f)) {
-        throw std::runtime_error(
-            "TrainingExecutor: gradient accumulation weight must be finite and non-negative");
-    }
     const bool mean_reduction = loss_->GetReduction() == Reduction::Mean;
     if (mean_reduction && gradient_accumulated_batches_ > 0 &&
         gradient_accumulation_device_weight_initialized_ !=
@@ -3103,46 +3103,49 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         throw std::runtime_error(
             "TrainingExecutor: gradient accumulation cannot mix host and device mean denominators");
     }
-    // This function owns `grads`: a gradient that needs no weight (a sum
-    // reduction) moves into the accumulator, it is not copied
-    for (auto& [name, grad] : grads) {
+    // Validate the entire incoming set before changing a partial window.
+    for (const auto& [name, grad] : grads) {
         if (grad.GetDataType() != DataType::Float32) {
             throw std::runtime_error(
                 "TrainingExecutor: gradient accumulation requires Float32 gradients for '" +
                 name + "'");
         }
 
-        Tensor weighted_grad = !mean_reduction
-            ? std::move(grad)
-            : device_gradient_weight != nullptr
-                ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
-                : grad * gradient_weight;
-        auto found = gradient_accumulator_.find(name);
-        if (found == gradient_accumulator_.end()) {
-            gradient_accumulator_[name] = std::move(weighted_grad);
-            continue;
-        }
-
-        Tensor& accumulated = found->second;
-        if (accumulated.Shape() != weighted_grad.Shape()) {
+        const auto found = gradient_accumulator_.find(name);
+        if (found != gradient_accumulator_.end() && found->second.Shape() != grad.Shape()) {
             throw std::runtime_error(
                 "TrainingExecutor: gradient accumulation shape mismatch for '" +
                 name + "'");
         }
 
-        accumulated = accumulated + weighted_grad;
     }
 
-    ++gradient_accumulated_batches_;
-    if (mean_reduction) {
-        if (device_gradient_weight != nullptr) {
-            AccumulateDeviceScalar(
-                gradient_accumulation_device_weight_,
-                gradient_accumulation_device_weight_initialized_,
-                *device_gradient_weight);
-        } else {
-            gradient_accumulation_weight_ += gradient_weight;
+    std::optional<DeviceGradientWeights> weights;
+    if (mean_reduction && device_gradient_weight) {
+        const auto* ce = dynamic_cast<const CrossEntropyLoss*>(loss_.get());
+        weights = NextGradientWeights(*device_gradient_weight,
+            gradient_accumulation_device_weight_initialized_ ? &gradient_accumulation_device_weight_ : nullptr,
+            ce && !ce->GetClassWeights().empty());
+        if (!weights->previous.isempty()) {
+            // A parameter skipped by this batch still shares its denominator.
+            for (auto& [name, value] : gradient_accumulator_) {
+                if (!grads.count(name) && value.NumElements() != 0)
+                    value = EvaluatedGradient(weights->ScalePrevious(tensor_math_utils::ElementwiseArray(value)), value);
+            }
         }
+    }
+    for (auto& [name, grad] : grads) {
+        auto [position, inserted] = gradient_accumulator_.try_emplace(name);
+        Tensor& accumulated = position->second;
+        accumulated = AddGradient(std::move(grad), inserted ? nullptr : &accumulated,
+                                  mean_reduction ? gradient_weight : 1.f, weights ? &*weights : nullptr);
+    }
+    ++gradient_accumulated_batches_;
+    if (weights) {
+        gradient_accumulation_device_weight_ = std::move(weights->total);
+        gradient_accumulation_device_weight_initialized_ = true;
+    } else if (mean_reduction) {
+        gradient_accumulation_weight_ += gradient_weight;
     }
     if (!steps_now) {
         record_accumulation();
@@ -3164,17 +3167,19 @@ std::map<std::string, Tensor> TrainingExecutor::AverageGradientWindow() const {
                ? 1.0f / gradient_accumulation_weight_
                : 0.0f)
         : 1.0f;
-    // One clipped weight for every tensor of the step.
-    const Tensor safe_weight = device_weight
-        ? gradient_accumulation_device_weight_.Clip(
-              std::numeric_limits<float>::min(),
-              std::numeric_limits<float>::max())
-        : Tensor();
+    // Only the scalar-count path still needs division. A weighted CE
+    // window already holds means. Guard zero without clipping valid values.
+    af::array divisor;
+    if (device_weight && gradient_accumulation_device_weight_.NumElements() == 1) {
+        const af::array count = gradient_accumulation_device_weight_.GetSemanticArray();
+        divisor = af::select(count == 0.f, 1.0, count);
+        divisor.eval();
+    }
     std::map<std::string, Tensor> averaged_grads;
     for (const auto& [name, accumulated] : gradient_accumulator_) {
-        averaged_grads[name] = device_weight
-            ? ApplyDeviceScalar(accumulated, safe_weight, true)
-            : accumulated * host_scale;
+        averaged_grads.emplace(name, divisor.isempty() || accumulated.NumElements() == 0
+            ? ScaleAccumulatedGradient(accumulated, host_scale)
+            : EvaluatedGradient(tensor_math_utils::ElementwiseArray(accumulated) / divisor, accumulated));
     }
     return averaged_grads;
 }
@@ -3270,19 +3275,20 @@ void TrainingExecutor::ClearGradientWindow() {
     gradient_accumulation_device_weight_initialized_ = false;
 }
 
-void TrainingExecutor::CloseGradientWindow(int epoch, int batch_num, int total_batches,
+bool TrainingExecutor::CloseGradientWindow(int epoch, int batch_num, int total_batches,
                                            float batch_loss, float current_acc) {
-    if (gradient_accumulated_batches_ == 0) return;
-    if (EndsUnfinished()) {
+    if (gradient_accumulated_batches_ == 0) return true;
+    if (EndsUnfinished() && !FinishesWindow()) {
         // The run ends here: a part window is not a step it took
         ClearGradientWindow();
-        return;
+        return false;
     }
     // The pass ended on a batch not marked last (a wrapper skipped the source's
     // last batch, or trailing empty units): its window is still this epoch's.
     spdlog::debug("TrainingExecutor: epoch {} ended with {} batch(es) of gradients pending; stepping them",
                   epoch, gradient_accumulated_batches_);
     StepGradientWindow(epoch, batch_num, total_batches, batch_loss, current_acc, true);  // the pass end reports
+    return true;
 }
 
 void TrainingExecutor::EnableLayerSnapshots(LayerSnapshotSchedule schedule) {
@@ -3604,8 +3610,25 @@ bool TrainingExecutor::SaveBestCheckpoint(int epoch, float val_loss) {
     return true;
 }
 
-bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
-                                            const std::optional<TrainingEpochProgress>& in_epoch) {
+bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch,
+                                            bool by_clock) {
+    // The clock counts from the end of a save, one that failed too
+    struct Clock {
+        std::chrono::steady_clock::time_point& last;
+        ~Clock() { last = std::chrono::steady_clock::now(); }
+    } clock{last_resume_save_};
+    if (!in_epoch && completed_epoch == (std::numeric_limits<int>::max)()) {
+        spdlog::warn("TrainingExecutor: reached the last representable epoch, no further resume is possible");
+        return false;
+    }
+    const auto directory = run_folder_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
+                                                    : TrainingResumeCheckpointName(completed_epoch + 1, 0));
+    // Kept already at this batch: a stop that came while the last one was
+    // being written. It is the stop's now: the clock does not replace it.
+    if (in_epoch && directory.string() == GetMetrics().last_resume_checkpoint) {
+        clock_checkpoint_.clear();
+        return true;
+    }
     std::string save_error;
     TrainingCheckpointState state;
     try {
@@ -3613,19 +3636,18 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
     } catch (const std::exception& e) {
         save_error = e.what();
     }
-    if (!in_epoch && completed_epoch == (std::numeric_limits<int>::max)()) {
-        spdlog::warn("TrainingExecutor: reached the last representable epoch, no further resume is possible");
-        return false;
-    }
-    const auto directory = run_folder_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
-                                                    : TrainingResumeCheckpointName(completed_epoch + 1, 0));
     if (!save_error.empty() ||
         !SaveTrainingCheckpoint(directory, CheckpointKind::Resume, *model_, *optimizer_, state, save_error)) {
         spdlog::warn("TrainingExecutor: resume checkpoint {} not saved: {}", directory.string(), save_error);
         TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Failed", save_error);
         return false;
     }
-    PruneRunCheckpoints(run_folder_, resume_keep_);
+    if (!clock_checkpoint_.empty() && clock_checkpoint_ != directory) {
+        std::error_code ignored;
+        std::filesystem::remove_all(clock_checkpoint_, ignored);
+    }
+    clock_checkpoint_ = by_clock ? directory : std::filesystem::path();
+    PruneRunCheckpoints(run_folder_, resume_keep_ + (by_clock ? 1 : 0));  // on top of the epoch ends
     UpdateMetrics([&](TrainingMetrics& m) { m.last_resume_checkpoint = directory.string(); });
     TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Saved", directory.string());
     if (resume_checkpoint_callback_) {
@@ -3732,14 +3754,19 @@ void TrainingExecutor::ApplySchedulerAdvance(
 }
 
 void TrainingExecutor::Stop() {
-    stop_requested_.store(true);
-    if (studio_live_) studio_live_->Release(false);
-    is_paused_.store(false);  // Unpause so thread can exit
+    stop_now_.store(true);
+    RequestStop();
 }
 
 void TrainingExecutor::StopWithCheckpoint() {
     checkpoint_on_stop_.store(true);
-    Stop();
+    RequestStop();
+}
+
+void TrainingExecutor::RequestStop() {
+    stop_requested_.store(true);
+    if (studio_live_) studio_live_->Release(false);
+    is_paused_.store(false);  // Unpause so thread can exit
 }
 
 void TrainingExecutor::Pause() {
@@ -4039,17 +4066,19 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     while (!batches.Complete()) {
         // A stop between batches, or one that ends a pause (WaitWhilePaused
         // returns false): the same stop, so a paused run stopped with a
-        // checkpoint keeps the batch it paused on.
-        if (ShouldStop() || !WaitWhilePaused()) {
+        // checkpoint keeps the batch it paused on. One that keeps a checkpoint
+        // first closes the window it landed in (FinishesWindow).
+        if ((ShouldStop() || !WaitWhilePaused()) && !FinishesWindow()) {
             // Keep the work done so far in this epoch (TOFIX118 gap 6): only
             // on a completed optimizer step, like the periodic checkpoint.
             if (checkpoint_on_stop_.load() && resume_enabled_ && batch_num > 0) {
                 if (gradient_accumulated_batches_ == 0) {
                     SaveResumeCheckpoint(epoch - 1, progress_now());
                 } else {
-                    // Inside a gradient-accumulation window the batches since
-                    // the last step are not in the weights yet: no checkpoint
-                    // can hold this batch, and the run says so.
+                    // A plain Stop (or a round's budget) cut the window short:
+                    // the batches since the last step are not in the weights
+                    // yet, no checkpoint can hold this batch, and the run says
+                    // so.
                     const std::string newest = GetMetrics().last_resume_checkpoint;
                     const std::string message =
                         "stopped inside a gradient-accumulation window (" +
@@ -4182,7 +4211,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 });
                 predictions = StepForward(step);
                 studio_live_->EndPass();
-                if (ShouldStop()) {
+                if (ShouldStop() && !StopKeepsBatch()) {
                     --batch_num;
                     sample_count -= step.size;
                     pass_samples -= step.size;
@@ -4247,7 +4276,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             if (reverse.model) {
                 backward();
                 studio_live_->EndPass(true);
-                if (ShouldStop()) {
+                if (ShouldStop() && !StopKeepsBatch()) {
                     --batch_num;
                     sample_count -= step.size;
                     pass_samples -= step.size;
@@ -4380,15 +4409,18 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - callback_start).count());
         }
 
-        // Mid-epoch resume checkpoint (TOFIX118 P4e-2): every N optimizer
-        // steps, only on a completed step (no accumulated gradients pending),
-        // not on the epoch's last batch (the epoch-end checkpoint covers it).
-        if (resume_every_steps_ > 0 && resume_enabled_ &&
-            gradient_accumulated_batches_ == 0 && !step.last && !ShouldStop()) {
+        // Mid-epoch resume checkpoint: every N optimizer steps (TOFIX118
+        // P4e-2) or once the clock's interval has passed, only on a completed
+        // step (no accumulated gradients pending), not on the epoch's last
+        // batch (the epoch-end checkpoint covers it).
+        if (resume_enabled_ && gradient_accumulated_batches_ == 0 && !step.last && !ShouldStop()) {
             const int steps = OptimizerSteps();
-            if (steps > 0 && steps % resume_every_steps_ == 0 && steps != last_mid_epoch_checkpoint_step_) {
+            const bool by_steps = resume_every_steps_ > 0 && steps > 0 && steps % resume_every_steps_ == 0;
+            const bool by_clock = resume_every_time_.count() > 0 &&
+                                  std::chrono::steady_clock::now() - last_resume_save_ >= resume_every_time_;
+            if ((by_steps || by_clock) && steps != last_mid_epoch_checkpoint_step_) {
                 last_mid_epoch_checkpoint_step_ = steps;
-                SaveResumeCheckpoint(epoch - 1, progress_now());
+                SaveResumeCheckpoint(epoch - 1, progress_now(), !by_steps);
             }
         }
 
@@ -4423,8 +4455,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                                         "the training rows");
     // A window still open when a stop came is dropped (CloseGradientWindow):
     // the epoch is then not whole. A round's budget steps it instead.
-    const bool window_dropped = gradient_accumulated_batches_ > 0 && EndsUnfinished();
-    CloseGradientWindow(epoch, batch_num, total, current_loss, current_acc);
+    const bool window_dropped = !CloseGradientWindow(epoch, batch_num, total, current_loss, current_acc);
     // The epoch trained to its end (its sums read above or on its last
     // batch): what a stop that comes before its validation ends keeps (Train).
     if (!stopped && !window_dropped && batch_num > 0) trained_epoch_ = progress_read();

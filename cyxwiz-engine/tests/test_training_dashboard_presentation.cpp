@@ -395,16 +395,50 @@ int main() {
           "preference: " + head.test);
 
     // A time-to-event run (Cox Loss): the held-out test's C-index, no
-    // accuracy in the test line, the active model or the cards.
+    // accuracy in the test line, the active model or the cards. The active
+    // model names the C-index that chose its epoch, then the loss.
     td::HeaderFacts tte = h;
     tte.measure = std::make_shared<const cyxwiz::RunMeasure>(cyxwiz::CIndexMeasure());
     tte.test_measure.text = "0.718 (A 0.733, B 0.703)";
     tte.test_loss = 4.4761;  // a Cox loss: about the log of the risk sets' size
     tte.checkpoint_val_loss = 4.3125;
+    tte.checkpoint_val_measure = 0.7214;
     head = td::BuildHeader(done, tte);
     Check(head.test == "Held-out test: C-index 0.718 (A 0.733, B 0.703), loss 4.4761" &&
-              head.active_model_detail == "(validation loss 4.3125)",
+              head.active_model_detail == "(validation C-index 0.721, loss 4.3125)",
           "time to event: " + head.test + " " + head.active_model_detail);
+    {
+        // Validation rows of classes that are not in Train have the measure and no loss.
+        td::HeaderFacts measure_only = tte;
+        measure_only.has_checkpoint_validation = false;
+        head = td::BuildHeader(done, measure_only);
+        Check(head.active_model_detail == "(validation C-index 0.721)", "the measure alone: " + head.active_model_detail);
+        // A measure beside accuracy: all three.
+        td::HeaderFacts beside = h;
+        cyxwiz::RunMeasure rate;
+        rate.name = "Error rate";
+        rate.unit = "%";
+        rate.scale = 100.0;
+        rate.decimals = 1;
+        rate.higher_is_better = false;
+        rate.instead_of_accuracy = false;
+        beside.measure = std::make_shared<const cyxwiz::RunMeasure>(rate);
+        beside.checkpoint_val_measure = 0.094;
+        head = td::BuildHeader(done, beside);
+        Check(head.active_model_detail == "(validation error rate 9.4 %, loss 0.2554, accuracy 92.61%)",
+              "a measure beside accuracy: " + head.active_model_detail);
+        // One that does not judge the run did not choose the epoch.
+        rate.judges_run = false;
+        beside.measure = std::make_shared<const cyxwiz::RunMeasure>(rate);
+        head = td::BuildHeader(done, beside);
+        Check(head.active_model_detail == "(validation loss 0.2554, accuracy 92.61%)",
+              "a measure that does not judge the run: " + head.active_model_detail);
+        // No value: only the loss is known.
+        td::HeaderFacts unknown = tte;
+        unknown.checkpoint_val_measure.reset();
+        head = td::BuildHeader(done, unknown);
+        Check(head.active_model_detail == "(validation loss 4.3125)", "no value: " + head.active_model_detail);
+    }
     tte.test_measure.text.clear();
     head = td::BuildHeader(done, tte);
     Check(head.test == "Held-out test: C-index (no comparable pair), loss 4.4761", "time to event, no pair: " + head.test);

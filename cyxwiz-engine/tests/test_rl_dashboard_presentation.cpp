@@ -465,6 +465,33 @@ void CheckOffPolicy() {
     cards = BuildCards(td3);
     Check(FindCard(cards, "##kpi_noise") && !FindCard(cards, "##kpi_alpha"), "TD3: exploration, no entropy weight");
 
+    // Only the latest batch can warn. Reaching both bounds can be deliberate.
+    auto samples = reports;
+    samples.back().policy_health = cyxwiz::rl::PolicyHealth{64, 2, 1.0f, 0.5f, 0.5f, 2.0f, 2.0f, 0.25f};
+    RunFacts probe = f;
+    probe.updates = samples;
+    cards = BuildCards(probe);
+    const auto* balanced = FindCard(cards, "##kpi_actor");
+    Check(balanced && balanced->change.empty() && balanced->line3 == "100.0% near limits" &&
+              balanced->tooltip.find("Sampled actions") != std::string::npos, "SAC can reach both limits");
+    probe.off_policy->td3 = true;
+    samples.back().policy_health->upper = 1.0f;
+    cards = BuildCards(probe);
+    const auto* actor = FindCard(cards, "##kpi_actor");
+    const auto* critic = FindCard(cards, "##kpi_critic");
+    Check(actor && actor->change_tone == Tone::Caution && actor->change == "Check action bias" &&
+              actor->line2 == "mean Q 3.25", "TD3 warns without losing mean Q");
+    Check(critic && critic->line3 == "Mean Q gap 0.25" && critic->tooltip.find("Q1 2") != std::string::npos,
+          "critic disagreement and values");
+    const auto csv = UpdatesCsv(samples, true);
+    Check(csv.find("concentrated,q1,q2,critic_gap") != std::string::npos &&
+              csv.find(",64,2,1,0.5,1,1,2,2,0.25") != std::string::npos, "health samples exported");
+    samples.back().policy_health.reset();
+    cards = BuildCards(probe);
+    actor = FindCard(cards, "##kpi_actor");
+    Check(actor && actor->change.empty() && actor->line3.empty(), "no stale warning without a policy update");
+    Check(UpdatesCsv(samples, true).find("critic_gap") == std::string::npos, "unchanged legacy export");
+
     // DQN: loss, exploration and mean Q of the chosen actions
     RunFacts dqn = f;
     dqn.learner = "DQN";

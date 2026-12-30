@@ -37,18 +37,22 @@ int main() {
 
     Check(ev::MissingRule(0).find("No column has texts") != std::string::npos, "rule without texts");
     Check(ev::MissingRule(2).find("in 2 columns") != std::string::npos, "rule with texts");
+    Check(ev::MissingRule(0).find("NaN") != std::string::npos && ev::MissingRule(2).find("NaN") != std::string::npos, "the rule names NaN");
 
-    Check(ev::MissingRowsSql("Penguins", "sex", {}) == "SELECT *\nFROM \"Penguins\"\nWHERE \"sex\" IS NULL", "rows SQL");
-    Check(ev::MissingRowsSql("t", "a\"b", {"N/A", "it's"}) ==
+    Check(ev::MissingRowsSql("Penguins", "sex", {}, false) == "SELECT *\nFROM \"Penguins\"\nWHERE \"sex\" IS NULL", "rows SQL");
+    Check(ev::MissingRowsSql("t", "a\"b", {"N/A", "it's"}, false) ==
               "SELECT *\nFROM \"t\"\nWHERE \"a\"\"b\" IS NULL OR CAST(\"a\"\"b\" AS VARCHAR) IN ('N/A', 'it''s')",
           "quoted names and texts");
+    Check(ev::MissingRowsSql("t", "x", {}, true) == "SELECT *\nFROM \"t\"\nWHERE \"x\" IS NULL OR isnan(\"x\")", "rows SQL lists NaN");
 
     Check(ev::Figure(4201.754) == "4202" && ev::Figure(0.18772859) == "0.1877" && ev::Figure(2700) == "2700", "figures");
     Check(ev::Figure(15021.6) == "15022" && ev::Figure(43.9219) == "43.92", "plain digits under a million");
     Check(ev::Figure(1437000) == "1.437e+06" && ev::Figure(-0.4719) == "-0.4719" && ev::Figure(NAN).empty(), "large, negative, NaN");
-    Check(ev::OutlierRowsSql("Penguins", "body_mass_g", 2597.5, 5805.75) ==
+    Check(ev::OutlierRowsSql("Penguins", "body_mass_g", 2597.5, 5805.75, false) ==
               "SELECT *\nFROM \"Penguins\"\nWHERE \"body_mass_g\" < 2597.5 OR \"body_mass_g\" > 5805.75",
-          "outlier rows SQL: " + ev::OutlierRowsSql("Penguins", "body_mass_g", 2597.5, 5805.75));
+          "outlier rows SQL: " + ev::OutlierRowsSql("Penguins", "body_mass_g", 2597.5, 5805.75, false));
+    Check(ev::OutlierRowsSql("t", "x", 1, 2, true) == "SELECT *\nFROM \"t\"\nWHERE (\"x\" < 1 OR \"x\" > 2) AND NOT isnan(\"x\")",
+          "outlier rows SQL leaves NaN out: " + ev::OutlierRowsSql("t", "x", 1, 2, true));
 
     Check(std::string(ev::CorrelationStrength(0.87)) == "very strong" && std::string(ev::CorrelationStrength(-0.47)) == "moderate" &&
               std::string(ev::CorrelationStrength(0.1)) == "none" && std::string(ev::CorrelationStrength(NAN)) == "unknown",
@@ -68,15 +72,18 @@ int main() {
           "CSV rows");
 
     // Drop these rows: a guided Keep rows step whose SQL keeps the rows with a value.
-    guided::GuidedStep plain = ev::KeepRowsWithValue("sex", {});
+    guided::GuidedStep plain = ev::KeepRowsWithValue("sex", {}, false);
     Check(plain.ops.size() == 1 && plain.ops[0].type == "keep_rows", "one Keep rows operation");
     guided::Context context;
     context.inputs = {"input"};
     context.columns["input"] = {"species", "sex"};
     const guided::Generated g = guided::GenerateSql(plain, context);
     Check(g.ok && g.sql.find("\"sex\" IS NOT NULL") != std::string::npos, "keeps rows where sex is not empty: " + g.sql);
-    const guided::Generated t = guided::GenerateSql(ev::KeepRowsWithValue("sex", {"N/A", "-"}), context);
+    Check(g.sql.find("NOT IN") == std::string::npos, "no list without texts or NaN: " + g.sql);
+    const guided::Generated t = guided::GenerateSql(ev::KeepRowsWithValue("sex", {"N/A", "-"}, false), context);
     Check(t.ok && t.sql.find("NOT IN ('N/A', '-')") != std::string::npos, "and is not one of the missing texts: " + t.sql);
+    const guided::Generated n = guided::GenerateSql(ev::KeepRowsWithValue("sex", {"N/A"}, true), context);
+    Check(n.ok && n.sql.find("NOT IN ('N/A', 'nan', '-nan')") != std::string::npos, "and is not NaN: " + n.sql);
 
     // Step and branch words (TOFIX129 D7a): a step feeds training, a branch does not.
     Check(ev::StepTip("K-Means", "a cluster_id column") ==

@@ -204,8 +204,11 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     const plugin::PluginEnvironmentStepBuffers out{obs.data(),       rewards.data(),              terminated.data(),
                                                    truncated.data(), final_obs.data(),            term_log.RewardTermsBuffer(),
                                                    term_log.EndedByBuffer()};
-    std::vector<float> obs_buf(rollout * obs_size), act_buf(rollout * act_size), logp_buf(rollout),
-        value_buf(rollout), reward_buf(rollout), done_buf(rollout);
+    std::vector<float> value_buf(rollout), reward_buf(rollout), done_buf(rollout);
+    const size_t host_width = obs_size + act_size + 2;
+    std::vector<float> host_table(rollout * host_width);
+    std::vector<size_t> cut;
+    std::vector<float> last;
     std::vector<double> episode_return(n, 0.0);
     std::vector<int> episode_length(n, 0);
     std::deque<std::pair<float, int>> recent;  // the last 100 episodes
@@ -375,8 +378,8 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 const uint64_t sample_seed = random.Next();
                 // One read for the step: the values, log-probabilities and actions (one launch on a
                 // provider, TOFIX206 3.2 B)
-                const auto step_host = Host(PpoSampleStep(head, value, log_std_, discrete, sample_seed));
-                const float* values = step_host.data();
+                const Tensor step = PpoSampleStep(head, value, log_std_, discrete, sample_seed);
+                const float* values = step.ReadData<float>();
                 const float* logps = values + n;
                 const float* actions = logps + n;
                 for (size_t i = 0; i < n * act_size; ++i) {
@@ -385,9 +388,15 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                     env_actions[i] = a;
                 }
                 const size_t row = t * n;
-                std::copy(obs.begin(), obs.end(), obs_buf.begin() + row * obs_size);
-                std::copy_n(actions, n * act_size, act_buf.begin() + row * act_size);
-                std::copy_n(logps, n, logp_buf.begin() + row);
+                // Pack each transition while the original observations and sampled
+                // (unclipped) actions are available. Only values also feed GAE.
+                for (size_t i = 0; i < n; ++i) {
+                    float* record = host_table.data() + (row + i) * host_width;
+                    std::copy_n(obs.data() + i * obs_size, obs_size, record);
+                    std::copy_n(actions + i * act_size, act_size, record + obs_size);
+                    record[obs_size + act_size] = logps[i];
+                    record[obs_size + act_size + 1] = values[i];
+                }
                 std::copy_n(values, n, value_buf.begin() + row);
 
                 if (!environment_.step(env_actions.data(), out, error)) {
@@ -404,11 +413,11 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 }
                 normalizer_->Step(obs.data(), rewards.data(), terminated.data(), truncated.data(), final_obs.data());
                 // A cut episode is worth what its last observation is worth
-                std::vector<size_t> cut;
+                cut.clear();
                 for (size_t i = 0; i < n; ++i)
                     if (truncated[i] && !terminated[i]) cut.push_back(i);  // a time limit, as SB3 bootstraps
                 if (!cut.empty()) {
-                    std::vector<float> last(cut.size() * obs_size);
+                    last.resize(cut.size() * obs_size);
                     for (size_t k = 0; k < cut.size(); ++k)
                         std::copy_n(final_obs.begin() + cut[k] * obs_size, obs_size, last.begin() + k * obs_size);
                     const auto last_values = Host(forward(*value_, value_fused_, Rows(last, cut.size(), obs_size), false));
@@ -435,23 +444,14 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
 
             // ---- Advantages and returns
             if (learning_) learning_->store(true, std::memory_order_relaxed);
-            const auto last_values = Host(forward(*value_, value_fused_, Rows(obs, n, obs_size), false));
+            const Tensor last_values = forward(*value_, value_fused_, Rows(obs, n, obs_size), false);
             Tensor advantages, returns;
             ComputeGae(Rows(reward_buf, steps, n), Rows(value_buf, steps, n), Rows(done_buf, steps, n),
-                       Tensor({n}, last_values.data()), config_.gamma, config_.gae_lambda, advantages, returns);
+                       last_values.Reshape({n}), config_.gamma, config_.gae_lambda, advantages, returns);
             const auto returns_host = Host(returns);
             // The rollout as one [rollout, width] table on the device (the
             // host's columns go up in one piece)
-            const size_t host_width = obs_size + act_size + 2;
             const size_t width = host_width + 2;
-            std::vector<float> host_table(rollout * host_width);
-            for (size_t r = 0; r < rollout; ++r) {
-                float* row = host_table.data() + r * host_width;
-                std::copy_n(obs_buf.begin() + r * obs_size, obs_size, row);
-                std::copy_n(act_buf.begin() + r * act_size, act_size, row + obs_size);
-                row[obs_size + act_size] = logp_buf[r];
-                row[obs_size + act_size + 1] = value_buf[r];
-            }
             const Tensor table = Tensor::Cat({Rows(host_table, rollout, host_width), advantages.Reshape({rollout, 1}),
                                               returns.Reshape({rollout, 1})},
                                              1);

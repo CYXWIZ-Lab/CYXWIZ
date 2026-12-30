@@ -6,9 +6,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
-#include <cstdlib>
 #include <sstream>
+#include <string_view>
 
 namespace cyxwiz {
 namespace {
@@ -246,18 +247,20 @@ struct ModuleVersion {
     std::string built_for; // "CUDA runtime 12.6 · cuBLAS 12.6 · 1 device · sm_61"
 };
 
+// Provider version strings come from recorded probe evidence. Leave
+// unrecognized or out-of-range fields verbatim instead of narrowing them.
+bool ReadDecimal(std::string_view digits, int& value) {
+    if (digits.empty() || digits.front() < '0' || digits.front() > '9') return false;
+    const auto end = digits.data() + digits.size();
+    const auto result = std::from_chars(digits.data(), end, value);
+    return result.ec == std::errc{} && result.ptr == end;
+}
+
 // The toolkits' version numbers as people write them: CUDA's runtime
 // 12060 = 12.6, cuBLAS 120600 = 12.6.0 (12.6)
 std::string ReadableSegment(const std::string& segment) {
-    const auto number_after = [&segment](const std::string& prefix, int& value) {
-        if (segment.rfind(prefix, 0) != 0) return false;
-        const std::string digits = segment.substr(prefix.size());
-        if (digits.empty() || !std::all_of(digits.begin(), digits.end(),
-                                           [](char c) { return std::isdigit(static_cast<unsigned char>(c)); })) {
-            return false;
-        }
-        value = std::atoi(digits.c_str());
-        return true;
+    const auto number_after = [&segment](std::string_view prefix, int& value) {
+        return segment.starts_with(prefix) && ReadDecimal(std::string_view(segment).substr(prefix.size()), value);
     };
     int value = 0;
     if (number_after("CUDA runtime ", value) && value >= 1000) {
@@ -790,13 +793,9 @@ std::optional<int> CheckedCudaComputeCapability(const CardBuild& build) {
             const std::string& version = entry.module_version;
             const size_t sm = version.rfind(" / sm_");
             if (sm == std::string::npos || version.find(" / devices 1 / ") == std::string::npos) continue;
-            const std::string digits = version.substr(sm + 6);
-            if (digits.size() < 2 || !std::all_of(digits.begin(), digits.end(), [](char c) {
-                    return std::isdigit(static_cast<unsigned char>(c)) != 0;
-                })) {
-                continue;
-            }
-            return std::atoi(digits.c_str());
+            const auto digits = std::string_view(version).substr(sm + 6);
+            int capability = 0;
+            if (digits.size() >= 2 && ReadDecimal(digits, capability)) return capability;
         }
     }
     return std::nullopt;
@@ -842,15 +841,19 @@ void Recommend(CardBuild& build, const std::optional<ComputeFastestRoute>& faste
         }
     }
     if (!best) {
-        const bool any_unverified = std::any_of(
-            card.routes.begin(), card.routes.end(), [](const ComputeRouteView& r) {
-                return r.status == ComputeRouteStatus::NotVerifiedYet;
-            });
-        card.recommendation_reason = any_unverified
-            ? "Not verified yet. Verify the routes on this device before training on it."
-            : oneapi_verified
-            ? "Train on another device, or verify OpenCL on this one."
-            : "No route on this device passed verification; training uses a verified route on another device.";
+        const auto has_status = [&](ComputeRouteStatus status) {
+            return std::any_of(card.routes.begin(), card.routes.end(),
+                               [status](const ComputeRouteView& route) { return route.status == status; });
+        };
+        if (has_status(ComputeRouteStatus::Verifying)) {
+            card.recommendation_reason = "Verification is in progress on this device.";
+        } else if (has_status(ComputeRouteStatus::NotVerifiedYet)) {
+            card.recommendation_reason = "Not verified yet. Verify the routes on this device before training on it.";
+        } else if (oneapi_verified) {
+            card.recommendation_reason = "Train on another device, or verify OpenCL on this one.";
+        } else {
+            card.recommendation_reason = "No route on this device passed verification. Check the route details before training.";
+        }
         if (oneapi_verified) card.recommendation_reason += std::string(" ") + kOneApiLeftOut;
         card.recommendation_reason += CudaDeprecationSentence(build);
         return;

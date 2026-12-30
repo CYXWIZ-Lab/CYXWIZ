@@ -206,6 +206,10 @@ private:
     uint64_t export_version_ = UINT64_MAX;  // the shown run the choices below are for
     std::vector<std::string> export_columns_;
     std::string export_id_column_;           // "": the dataset row (from 1)
+    // The ones the user picked, by tested table, kept for that table's next
+    // tests in this project.
+    std::map<std::string, std::string> export_id_picked_;
+    std::string export_picked_project_;
     RowPrediction export_kind_ = RowPrediction::Value;
     ExploreJob<RowIds> export_ids_;
     std::string export_ids_key_;             // the key export_ids_ was last asked for ("" after a Reset)

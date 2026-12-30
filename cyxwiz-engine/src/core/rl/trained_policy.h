@@ -158,7 +158,7 @@ DqnTrainedState TakeDqnState(TrainedPolicy& policy);
 // epsilon, one draw for all the rows as SB3's predict). Continuous actions are
 // clipped to the bounds (SAC's and
 // TD3's are scaled from [-1, 1] to them, as in training).
-std::vector<float> PolicyActions(TrainedPolicy& policy, std::vector<float> observations, size_t rows, bool best,
+std::vector<float> PolicyActions(TrainedPolicy& policy, const std::vector<float>& observations, size_t rows, bool best,
                                  uint64_t seed);
 
 // Why `policy` does not fit the compiled graph `graph` (another environment,

@@ -4,6 +4,7 @@
 #include "column_list.h"
 #include "combine_predictions.h"
 #include "sql_identifier.h"
+#include "nan_as_null_sql.h"
 #include "fitted_state_link.h"
 #include "cross_validation_folds.h"
 #include "fitted_state_path.h"
@@ -110,7 +111,6 @@ std::string OperatorOutputName(const std::string& type, int id) {
 bool TryParseFiniteDouble(const std::string& value, double& out);
 bool IsNumericArrowType(const std::shared_ptr<arrow::DataType>& type);
 bool IsStringArrowType(const std::shared_ptr<arrow::DataType>& type);
-std::string NanAsNullSql(const std::string& quoted, const std::shared_ptr<arrow::DataType>& type);
 std::string ParameterOrDefault(
     const std::map<std::string, std::string>& parameters,
     const char* key,
@@ -692,11 +692,11 @@ bool IsNumericArrowType(const std::shared_ptr<arrow::DataType>& type) {
     }
 }
 
-// A float column's value with NaN read as missing: training counts a NaN as
-// a missing value, so filling and the IS EMPTY test treat it as one too.
+// A quoted column of an Arrow type with NaN read as missing
+// (nan_as_null_sql.h): another type holds no NaN and is read as it is.
 std::string NanAsNullSql(const std::string& quoted, const std::shared_ptr<arrow::DataType>& type) {
     if (!type || (type->id() != arrow::Type::FLOAT && type->id() != arrow::Type::DOUBLE)) return quoted;
-    return "(CASE WHEN isnan(" + quoted + ") THEN NULL ELSE " + quoted + " END)";
+    return cyxwiz::NanAsNullSql(quoted);
 }
 
 bool IsStringArrowType(const std::shared_ptr<arrow::DataType>& type) {
@@ -3346,7 +3346,8 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
                                           const std::string& error,
                                           const std::string& written_path,
     const std::string& fitted_state,
-    const std::map<int, std::string>& pin_outputs) {
+    const std::map<int, std::string>& pin_outputs,
+    const std::optional<StepSqlRecord>& sql) {
     const double now = std::chrono::duration<double>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
@@ -3365,6 +3366,7 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     facts.written_path = written_path;
     facts.fitted_state = fitted_state;
     facts.pin_outputs = pin_outputs;
+    facts.sql = sql;
     // Properties shows the latest values of any run, this one's included.
     if (!fitted_state.empty() && node.runtime_type)
         NoteLatestFittedState(node.id, *node.runtime_type, fitted_state);
@@ -3455,7 +3457,7 @@ bool PipelineExecutor::ExecuteSqlTransform(const Node& node, ExecutionContext& c
     }
 
     const std::string output_dataset_name = "ds_sql_" + std::to_string(node.id);
-    if (!RunStepSql(node, inputs, param(kSqlQueryParameter), output_dataset_name, true,
+    if (!RunStepSql(node, ctx, inputs, param(kSqlQueryParameter), output_dataset_name, true,
                     "SQL step '" + node.name + "': ")) {
         return false;
     }
@@ -4880,6 +4882,11 @@ bool PipelineExecutor::ExecuteFilterRows(const Node& node, ExecutionContext& ctx
             return false;
         }
 
+        // The query both ways below answer.
+        const std::string temp_table = "temp_" + std::to_string(node.id);
+        const std::string sql = "SELECT * FROM " + temp_table + " WHERE " + filter_expression;
+        const std::vector<StepSqlInput> sql_inputs = {{temp_table, input_dataset_name}};
+
         std::shared_ptr<arrow::Table> result_table;
         const auto arrow_attempt = in_memory
             ? TryApplyArrowEqualityFilter(input_table, validated_tokens, result_table)
@@ -4890,17 +4897,14 @@ bool PipelineExecutor::ExecuteFilterRows(const Node& node, ExecutionContext& ctx
                 return false;
             }
             registry.RegisterArrowTable(result_table, output_dataset_name);
+            RecordStepSql(node, ctx, sql_inputs, sql);
             spdlog::info(
                 "[Pipeline] FilterRows used Arrow-native numeric equality");
         } else {
             // Preserve the general SQL path for compound expressions,
             // inequalities, and Arrow types/kernels outside the narrow fast
             // path.
-            std::string temp_table = "temp_" + std::to_string(node.id);
-            std::string sql = "SELECT * FROM " + temp_table + " WHERE " +
-                              filter_expression;
-            if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
-                            "FilterRows: ")) {
+            if (!RunStepSql(node, ctx, sql_inputs, sql, output_dataset_name, false, "FilterRows: ")) {
                 return false;
             }
             spdlog::info(
@@ -4965,7 +4969,7 @@ bool PipelineExecutor::ExecuteSelectColumns(const Node& node, ExecutionContext& 
 
         // Execute SELECT columns query
         std::string sql = "SELECT " + quoted_columns + " FROM " + temp_table;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "SelectColumns: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "SelectColumns: ")) {
             return false;
         }
 
@@ -5052,7 +5056,7 @@ bool PipelineExecutor::ExecuteRemoveDuplicates(const Node& node, ExecutionContex
                   QuoteSqlIdentifier(rank_column) + " FROM " + temp_table +
                   ") WHERE " + QuoteSqlIdentifier(rank_column) + " = 1";
         }
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
                         diagnostic_name + ": ")) {
             return false;
         }
@@ -5457,7 +5461,7 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
                         "FillMissing: ")) {
             return false;
         }
@@ -5536,7 +5540,7 @@ bool PipelineExecutor::ExecuteSortRows(const Node& node, ExecutionContext& ctx) 
         // Execute ORDER BY query
         std::string sql = "SELECT * FROM " + temp_table +
                           " ORDER BY " + quoted_columns + " " + order;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "SortRows: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "SortRows: ")) {
             return false;
         }
 
@@ -5620,7 +5624,7 @@ bool PipelineExecutor::ExecuteJoin(const Node& node, ExecutionContext& ctx) {
                          right_temp + " ON " + left_temp + "." + quoted_left_on +
                          " = " + right_temp + "." + quoted_right_on;
 
-        if (!RunStepSql(node, {{left_temp, left_dataset_name}, {right_temp, right_dataset_name}}, sql,
+        if (!RunStepSql(node, ctx, {{left_temp, left_dataset_name}, {right_temp, right_dataset_name}}, sql,
                         output_dataset_name, false, "Join: ")) {
             return false;
         }
@@ -5696,7 +5700,7 @@ bool PipelineExecutor::ExecuteGroupBy(const Node& node, ExecutionContext& ctx) {
                          aggregation_expressions +
                          " FROM " + temp_table + " GROUP BY " + quoted_group_columns;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "GroupBy: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "GroupBy: ")) {
             return false;
         }
 
@@ -6055,6 +6059,14 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     return partitioned_name;
 }
 
+std::string PipelineExecutor::ResultAsRead(int node_id) {
+    const auto result = last_node_results_.find(node_id);
+    if (result == last_node_results_.end()) return {};
+    std::lock_guard<std::mutex> lock(partitioned_mutex_);
+    const auto marked = partitioned_sources_.find(result->second + "|" + split_policy_key_);
+    return marked == partitioned_sources_.end() ? result->second : marked->second.name;
+}
+
 void PipelineExecutor::WarnWhenMarksWereLost(const Node& node, const std::vector<Node>& nodes,
                                              const ExecutionContext& ctx) {
     if (!split_policy_ || !node.runtime_type || !PipelineStepLearnsFromTrainRows(*node.runtime_type) ||
@@ -6237,9 +6249,17 @@ std::shared_ptr<arrow::Table> PipelineExecutor::FetchStepSql(const std::vector<S
     return result.table;
 }
 
-bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInput>& inputs, const std::string& sql,
-                                  const std::string& output_name, bool exact_types, const std::string& error_prefix,
-                                  const std::vector<std::string>& new_model_outputs) {
+void PipelineExecutor::RecordStepSql(const Node& node, ExecutionContext& ctx, const std::vector<StepSqlInput>& inputs,
+                                     const std::string& sql) {
+    StepSqlRecord record;
+    record.sql = sql;
+    for (const auto& input : inputs) record.inputs.emplace_back(input.alias, input.dataset);
+    ctx.node_sql[node.id] = std::move(record);
+}
+
+bool PipelineExecutor::RunStepSql(const Node& node, ExecutionContext& ctx, const std::vector<StepSqlInput>& inputs,
+                                  const std::string& sql, const std::string& output_name, bool exact_types,
+                                  const std::string& error_prefix, const std::vector<std::string>& new_model_outputs) {
     std::vector<SqlTransformInput> files;
     uint64_t input_bytes = 0;
     bool any_on_disk = false;
@@ -6247,7 +6267,9 @@ bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInp
     // A result from a large input may be large too: DuckDB writes it to a
     // file instead of handing back a table (D1).
     const bool to_file = any_on_disk || input_bytes > DataResultThresholdBytes();
-    const std::string result_path = NewStepResultPath(output_name);
+    // The cache folder is made only for a result that goes there: a run in a
+    // scratch folder leaves nothing in the project.
+    const std::string result_path = to_file ? NewStepResultPath(output_name) : std::string();
     std::error_code error;
 
     ActiveSql active(*this);
@@ -6259,6 +6281,7 @@ bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInp
         if (!result.cancelled) ReportError(error_prefix + result.error);
         return false;
     }
+    RecordStepSql(node, ctx, inputs, sql);
     // DuckDB hands back plain fields: a result column with the name of an
     // input column a model step added is that column still (TOFIX274 274.2a).
     std::vector<std::shared_ptr<arrow::Schema>> input_schemas;
@@ -7001,7 +7024,7 @@ bool PipelineExecutor::ExecuteTextClean(const Node& node, ExecutionContext& ctx)
 
         sql += transform + " AS " + quoted_output_column + " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7072,7 +7095,7 @@ bool PipelineExecutor::ExecuteTextTokenize(const Node& node, ExecutionContext& c
                   ", ' ') AS " + quoted_tokens_column + " FROM " + temp_table;
         }
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TextTokenize: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TextTokenize: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7133,7 +7156,7 @@ bool PipelineExecutor::ExecuteTextVectorize(const Node& node, ExecutionContext& 
                          QuoteSqlIdentifier("word_count") + " "
                          "FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TextVectorize: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TextVectorize: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7347,7 +7370,7 @@ bool PipelineExecutor::ExecuteTSWindow(const Node& node, ExecutionContext& ctx) 
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSWindow: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSWindow: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7424,7 +7447,7 @@ bool PipelineExecutor::ExecuteTSFeatures(const Node& node, ExecutionContext& ctx
                          QuoteSqlIdentifier(columns + "_rolling_max") + " "
                          "FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSFeatures: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSFeatures: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7492,7 +7515,7 @@ bool PipelineExecutor::ExecuteTSLag(const Node& node, ExecutionContext& ctx) {
 
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7551,7 +7574,7 @@ bool PipelineExecutor::ExecuteTSDiff(const Node& node, ExecutionContext& ctx) {
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSDiff: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSDiff: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7632,7 +7655,7 @@ bool PipelineExecutor::ExecutePolynomialFeatures(const Node& node, ExecutionCont
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7716,7 +7739,7 @@ bool PipelineExecutor::ExecuteBinning(const Node& node, ExecutionContext& ctx) {
             return false;
         }
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -8165,6 +8188,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 const auto outcome = result.ctx.node_outcomes.find(node_id);
                 const auto written = result.ctx.node_written.find(node_id);
                 const auto fitted = result.ctx.fitted_states.find(node_id);
+                std::optional<StepSqlRecord> sql;
+                if (const auto ran = result.ctx.node_sql.find(node_id); ran != result.ctx.node_sql.end())
+                    sql = ran->second;
                 std::map<int, std::string> pins;
                 for (const auto& [key, pin_dataset] : result.ctx.node_pin_results)
                     if (key.first == node_id && !pin_dataset.empty()) pins[key.second] = pin_dataset;
@@ -8172,7 +8198,7 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                                    dataset == result.ctx.node_results.end() ? "" : dataset->second,
                                    outcome == result.ctx.node_outcomes.end() ? "" : outcome->second, "",
                                    written == result.ctx.node_written.end() ? "" : written->second,
-                                   fitted == result.ctx.fitted_states.end() ? "" : fitted->second, pins);
+                                   fitted == result.ctx.fitted_states.end() ? "" : fitted->second, pins, sql);
             }
 
             // The editor reads facts when the event arrives. Publish them first.
@@ -8575,7 +8601,7 @@ bool PipelineExecutor::ExecuteRuleEngine(const Node& node, ExecutionContext& ctx
         const std::string sql = "SELECT *, " + case_expression + " AS " +
                                 QuoteSqlIdentifier(output_column) + " FROM " +
                                 temp_table;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "RuleEngine: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "RuleEngine: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -8652,7 +8678,7 @@ bool PipelineExecutor::ExecuteUnitConverter(const Node& node, ExecutionContext& 
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "UnitConverter: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "UnitConverter: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -10442,7 +10468,7 @@ bool PipelineExecutor::ExecuteValueCounts(const Node& node, ExecutionContext& ct
             "SELECT " + quoted_column + " AS value, COUNT(*) AS count FROM " +
             temp_table + " GROUP BY " + quoted_column +
             " ORDER BY count DESC, value ASC";
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "ValueCounts: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "ValueCounts: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -10918,7 +10944,7 @@ bool PipelineExecutor::ExecuteCellExtractor(const Node& node, ExecutionContext& 
         const std::string sql =
             "SELECT " + QuoteSqlIdentifier(column) + " AS value FROM " +
             temp_table + " LIMIT 1 OFFSET " + std::to_string(row);
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
                         "CellExtractor: ")) {
             return false;
         }
@@ -11022,7 +11048,7 @@ bool PipelineExecutor::ExecuteCellUpdater(const Node& node, ExecutionContext& ct
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
                         "CellUpdater: ")) {
             return false;
         }
@@ -11091,7 +11117,7 @@ bool PipelineExecutor::ExecuteRowAppender(const Node& node, ExecutionContext& ct
                                 top_table_name + " UNION ALL SELECT " +
                                 selected_columns + " FROM " +
                                 bottom_table_name;
-        if (!RunStepSql(node, {{top_table_name, top_dataset_name}, {bottom_table_name, bottom_dataset_name}}, sql,
+        if (!RunStepSql(node, ctx, {{top_table_name, top_dataset_name}, {bottom_table_name, bottom_dataset_name}}, sql,
                         output_dataset_name, false, "RowAppender: ")) {
             return false;
         }
@@ -11291,7 +11317,7 @@ bool PipelineExecutor::ExecuteUnpivot(const Node& node, ExecutionContext& ctx) {
                    " FROM " + temp_table;
         }
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "Unpivot: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "Unpivot: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -11522,7 +11548,7 @@ bool PipelineExecutor::ExecuteStringManipulation(const Node& node, ExecutionCont
 
         std::string sql =
             "SELECT *, " + expr + " AS " + quoted_output + " FROM " + temp_table;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "StringManipulation: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "StringManipulation: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -11571,7 +11597,7 @@ bool PipelineExecutor::ExecuteMathFormula(const Node& node, ExecutionContext& ct
 
         std::string sql = "SELECT *, (" + formula_expression + ") AS " +
                           QuoteSqlIdentifier(output_column) + " FROM " + temp_table;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "MathFormula: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "MathFormula: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -11612,7 +11638,7 @@ bool PipelineExecutor::ExecuteCombinePredictions(const Node& node, ExecutionCont
             ReportError(step + ": " + plan.error);
             return false;
         }
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, plan.sql, output_dataset_name, false, step + ": ",
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, plan.sql, output_dataset_name, false, step + ": ",
                         {plan.output_col})) {
             return false;
         }

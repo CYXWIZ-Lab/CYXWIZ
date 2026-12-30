@@ -147,6 +147,7 @@ The networks start as SB3's TD3 does (PyTorch's default initialisation).
 | | Discount (`gamma`), Target update (`tau`, Polyak) | 0.99, 0.005 |
 | | Train every (`train_freq`), Gradient steps (`gradient_steps`) | 1, 1 |
 | | Policy every (`policy_delay`): Q network updates for each policy update; the targets move with the policy | 2 |
+| | Actor warm-up (`actor_warmup_updates`) in policy updates | 0 (constant learning rate) |
 | Exploration (noise) | Action noise: Gaussian (`NormalActionNoise`) or None; Noise std on the actions scaled to [-1, 1] | Gaussian, 0.1 |
 | Target smoothing | Noise (`target_policy_noise`), Clipped at (`target_noise_clip`): noise on the target policy's actions for the Q targets | 0.2, 0.5 |
 | Normalise | Observations (VecNormalize's `norm_obs`) | off |
@@ -160,6 +161,14 @@ Every step TD3 draws Batch size steps from the buffer and updates both Q
 networks toward the smaller target Q of the target policy's smoothed
 actions; every Policy every steps it updates the policy from the first Q
 network and moves all three targets by Target update (SB3's order).
+
+If TD3 repeatedly chooses one extreme early in training, try **Updates >
+Actor warm-up** on a fresh run. A value of `128` starts the actor at 1/128
+of the configured learning rate and increases it linearly to the full rate
+on its 128th update. Both critics keep the full rate. With **Policy every**
+set to `2`, that takes 256 critic updates after random exploration. Compare
+returns across several seeds. Keep the same setting when resuming a checkpoint.
+Set it to `0` for the original schedule.
 
 ## DQN
 
@@ -517,6 +526,14 @@ checkpoint** in the **Train** menu.
   place of the entropy weight. A DQN run shows **Loss** (Huber, and how many
   updates it averages), **Exploration** (the share of random choices now and
   how it falls), **Mean Q** of the chosen actions and the replay buffer.
+- On TD3 and SAC, **Actor loss** shows how often actions in the latest policy
+  batch came within 0.01 of either normalized limit. **Check action bias**
+  means at least 95% of 16 or more rows favored the same limit on one control.
+  Check replay and return before changing settings. Some tasks reward extreme
+  actions. **Critic loss** shows the mean absolute difference between the
+  critics on stored actions. Hover over each loss for details. The CSV includes
+  these readings when available. Python training reports expose them under
+  `policy_health` when the actor updated.
 - An environment's own figures (a curriculum's Difficulty) on a row of their own.
 
 **Where the return comes from.** For an environment that names the parts of
@@ -628,7 +645,16 @@ many copies as the evaluation did, so it shows the episode in the table.
   start again.
 - **Export report...** writes the policies (with their files' SHA-256), the
   settings, the seeds and every episode: JSON for the whole record, CSV with a
-  row for each episode.
+  row for each episode. Each JSON episode includes
+  `initial_observation_sha256`, the SHA-256 of the environment's float32 reset
+  observation before policy preprocessing. This identifies the observation
+  seen by the policy. Different hidden world states can have the same observation.
+
+To compare with CyxSim Studio, select one saved policy, one condition
+with the original settings, 100 episodes, and no baselines. Choose a seed
+different from the training seed. Export the completed JSON and open it
+with **Test 100 episodes** in Studio. Keep the original model file and
+world with the report. Re-saving a policy may change its file digest.
 
 An evaluation stops with an error when an episode passes 100,000 steps: give
 the environment a step limit.
@@ -818,6 +844,10 @@ keeps its trained policy until the next Train.
   - the three Adam states;
   - `rl/policy.json`: the environment and its settings, the observation
     normalisation statistics and the PPO updates.
+  - The task interface and an acting description for deterministic playback
+    in CyxSim Studio. Open the matching MuJoCo world and choose **Load a policy…**
+    under the robot's properties, or use **Run with a policy…** in the native
+    Godot training scene. Save older policies again to include this description.
   - A SAC policy holds the actor, both Q networks and their targets, the
     learned entropy weight and their Adam states instead (the replay buffer
     is not saved). A TD3 policy holds the actor and its target, both Q

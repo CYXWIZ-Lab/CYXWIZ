@@ -163,6 +163,7 @@ Multi-dimensional array with GPU/CPU acceleration support
 | `full(shape: Sequence[int], value: float, dtype: DataType = DataType.Float32) -> Tensor` | Create a tensor filled with one value |
 | `get_data_type(self: Tensor) -> DataType` | Get the data type |
 | `get_device(self: Tensor) -> Device` | Get the device this tensor is on |
+| `has_current_host_data(self: Tensor) -> bool` | Whether a host read can use existing storage. This check never copies tensor data. |
 | `index_select(self: Tensor, dim: int, indices: Sequence[int]) -> Tensor` | Gather indices along one dimension |
 | `is_broadcastable(shape1: Sequence[int], shape2: Sequence[int]) -> bool` | Check whether shapes can broadcast |
 | `log(self: Tensor) -> Tensor` | Element-wise natural log |

@@ -89,6 +89,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/layer.h` |  |  |
 | `cyxwiz/learning_rate_range.h` | The learning rate range test (Smith, "Cyclical Learning Rates", 2017; fastai's lr_find): a model trains while the learning rate rises exponentially every optimizer step; the smoothed loss shows where training works and where it breaks. This header holds the test's rules, apart from... | `LearningRateRangeSettings`, `LearningRateRangePoint`, `LearningRateRangeTest`, `LearningRateRangeAnalysis` |
 | `cyxwiz/linear_algebra.h` |  | `MatrixResult`, `ScalarResult`, `TensorResult`, `EigenResult`, `SVDResult`, `QRResult`, `CholeskyResult`, `CsrView`, `DenseView`, `ColumnSummaryResult`, `LUResult`, `LinearAlgebra` |
+| `cyxwiz/linear_execution.h` |  | `ScopedLinearExecution` |
 | `cyxwiz/loss.h` |  |  |
 | `cyxwiz/memory_manager.h` |  | `MemoryManager` |
 | `cyxwiz/model.h` |  | `Model` |

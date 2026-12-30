@@ -3,7 +3,8 @@
 // Twin Delayed DDPG's settings (TOFIX216 TD3), as Stable-Baselines3 2.7.1's
 // TD3 names and defaults them, except the exploration noise: SB3 explores
 // with none unless told; the node's default is RL Zoo's Gaussian 0.1. The TD3
-// node fills them, the TD3 trainer reads them. GUI-free.
+// node fills them, the TD3 trainer reads them. The optional actor LR
+// warm-up is an Engine extension. Zero retains the SB3 schedule. GUI-free.
 
 #include <cstdint>
 #include <limits>
@@ -30,6 +31,7 @@ struct Td3Config {
     // The mean return of the last 100 episodes that stops the run; NaN: none
     float target_return = std::numeric_limits<float>::quiet_NaN();
     int64_t report_every = 1000;     // environment steps between the dashboard's reports (not an SB3 setting)
+    int actor_warmup_updates = 0;  // linear ramp in actor updates, after random exploration
 };
 
 }  // namespace cyxwiz::rl

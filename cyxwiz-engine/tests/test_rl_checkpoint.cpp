@@ -356,6 +356,16 @@ void CheckPlans() {
         const std::string plan = rl::RunPlanJson(saved);
         Check(rl::RunPlanDifferences(plan, plan).empty(), name + ": a plan does not differ from itself");
 
+        if (algorithm == RLAlgorithm::TD3) {
+            Check(!Has(plan, "actor_warmup_updates"), "legacy TD3 plans keep their original settings");
+            auto ramp = saved;
+            ramp.td3.actor_warmup_updates = 64;
+            const auto enabled = rl::RunPlanJson(ramp);
+            Check(rl::RunPlanDifferences(enabled, enabled).empty() &&
+                      !rl::RunPlanDifferences(plan, enabled).empty() &&
+                      !rl::RunPlanDifferences(enabled, plan).empty(), "TD3 keeps the same schedule across resume");
+        }
+
         // What a run that goes on may change
         RLTrainingConfiguration longer = saved;
         longer.ppo.total_timesteps *= 2;

@@ -18,6 +18,7 @@
 #include "loss_node_types.h"
 #include "loss_ignore_index.h"
 #include "matching_pairs.h"
+#include "model_builder.h"
 #include "node_metadata_registry.h"
 #include "noise_removal.h"
 #include "pipeline_runtime_capabilities.h"
@@ -212,6 +213,21 @@ struct PyTorchCriterion {
     std::string each_epoch;  // a line at the start of each epoch, "" for none
 };
 
+// Read the graph's Float32 settings through the same resolver as the trainer.
+// The standalone module also supports per-position values, but the graph's
+// training loop calls backward on a scalar.
+std::string FocalCriterionSetup(const MLNode& node) {
+    TrainingConfiguration config;
+    config.loss_type = NodeType::FocalLoss;
+    config.loss_params = node.parameters;
+    const auto settings = ResolveLossConfiguration(config);
+    if (settings.reduction == Reduction::None)
+        throw std::invalid_argument("Focal Loss training requires reduction mean or sum");
+    return "    criterion = FocalLoss(alpha=" + ActivationCodegenFloat(settings.alpha.value()) +
+           ", gamma=" + ActivationCodegenFloat(settings.gamma.value()) + ", reduction='" +
+           (settings.reduction == Reduction::Sum ? "sum" : "mean") + "')\n";
+}
+
 // per_token: the model ends in a per-token head (TimeDistributed), its output
 // [batch, seq, classes] against [batch, seq] targets; the loss is over every
 // token, so both are flattened (torch's class axis is the last one then).
@@ -255,6 +271,11 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
             out.setup = "    criterion = nn.NLLLoss(" + reduction + ", ignore_index=" +
                         ignore_index() + ")\n";
             if (per_token) out.arguments = token_arguments;
+            break;
+        case NodeType::FocalLoss:
+            // Our criterion accepts class-last logits directly. Keeping the
+            // axes also lets it reject transposed per-token labels.
+            out.setup = FocalCriterionSetup(*node);
             break;
         case NodeType::MSELoss:
             out.setup = "    criterion = nn.MSELoss(" + reduction + ")\n";
@@ -635,7 +656,7 @@ bool KeepsLayout(NodeType type) {
            type == NodeType::Dropout || type == NodeType::Identity || type == NodeType::Add ||
            type == NodeType::Concatenate || type == NodeType::Multiply || type == NodeType::Average ||
            type == NodeType::Normalize || type == NodeType::AudioAugmentation || type == NodeType::VoiceActivity ||
-           type == NodeType::SqueezeExcitation;
+           type == NodeType::SqueezeExcitation || type == NodeType::DataLoader || type == NodeType::DataSplit;
 }
 
 // A Global Avg / Max Pool over a sequence's steps, [batch, steps, features]
@@ -1439,6 +1460,16 @@ std::optional<std::string> GraphCodeExporter::FindExportRefusal(CodeFramework fr
     // Several losses (an extension loss trains alone: Compile refuses it
     // beside another): PyTorch writes each loss and their weighted sum.
     const std::vector<const MLNode*> losses = ExportLosses();
+    for (const MLNode* loss : losses) {
+        if (loss->type != NodeType::FocalLoss) continue;
+        if (framework != CodeFramework::PyTorch)
+            return EffectiveNodeName(*loss) + " uses Focal Loss. Choose PyTorch export or train in Studio.";
+        try {
+            (void)FocalCriterionSetup(*loss);
+        } catch (const std::exception& e) {
+            return EffectiveNodeName(*loss) + ": " + e.what();
+        }
+    }
     if (losses.size() > 1 && framework != CodeFramework::PyTorch) {
         std::string listed;
         for (const MLNode* loss : losses) listed += (listed.empty() ? "'" : ", '") + EffectiveNodeName(*loss) + "'";
@@ -1588,10 +1619,12 @@ std::string OffPolicyModelStart(const char* learner, const Config& c) {
 // Their last keyword arguments (the seed, the CPU, verbose), then learning
 // and the saves; prefix names the saved files ("sac")
 template <class Config>
-std::string OffPolicyModelEnd(const char* prefix, const cyxwiz::RLTrainingConfiguration& rl, const Config& c) {
+std::string OffPolicyModelEnd(const char* prefix, const cyxwiz::RLTrainingConfiguration& rl, const Config& c,
+                              const std::string& before_learning = {}) {
     std::string code = "    seed=" + std::to_string(c.seed) + ",\n";
     code += "    device=\"cpu\",\n    verbose=1,\n)\n\n";
-    return code + RLLearnCode(prefix, rl.environment.id, c.total_timesteps, c.target_return, c.normalize_observations);
+    return code + before_learning +
+           RLLearnCode(prefix, rl.environment.id, c.total_timesteps, c.target_return, c.normalize_observations);
 }
 
 // SAC's and TD3's policy_kwargs: the policy and Q widths with one activation
@@ -1642,7 +1675,19 @@ std::string Td3Code(const cyxwiz::RLTrainingConfiguration& rl, const std::string
     code += "    target_noise_clip=" + PyNumber(c.target_noise_clip) + ",\n";
     code += std::string("    action_noise=") + (c.action_noise ? "action_noise" : "None") + ",\n";
     code += policy_kwargs;
-    return code + OffPolicyModelEnd("td3", rl, c);
+    std::string warmup;
+    if (c.actor_warmup_updates > 0) {
+        // SB3 resets both rates per train() call. Count actual actor optimizer
+        // steps so gradient_steps and policy_delay cannot change the ramp.
+        warmup = "actor_warmup_updates = " + std::to_string(c.actor_warmup_updates) + "\n"
+                 "def warm_up_actor(optimizer, args, kwargs):\n"
+                 "    for group in optimizer.param_groups:\n"
+                 "        step = group.get('actor_updates', 0) + 1\n"
+                 "        group['actor_updates'] = step\n"
+                 "        group['lr'] = model.learning_rate * min(1.0, step / actor_warmup_updates)\n\n"
+                 "model.actor.optimizer.register_step_pre_hook(warm_up_actor)\n\n";
+    }
+    return code + OffPolicyModelEnd("td3", rl, c, warmup);
 }
 
 // Stable-Baselines3's DQN on the graph's environment, Q layers and settings
@@ -2396,6 +2441,81 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     }
     if (has_type(NodeType::ApplyMask)) code += kPyTorchApplyMask;
     if (has_type(NodeType::SISDRLoss)) code += kPyTorchSiSdrLoss;
+    if (has_type(NodeType::FocalLoss)) {
+        code += "class _FocalTerms(torch.autograd.Function):\n";
+        code += "    # Class-last focal loss. Save only the first derivative of each term.\n";
+        code += "    @staticmethod\n";
+        code += "    def forward(ctx, output, target, alpha, gamma):\n";
+        code += "        index = target.long().unsqueeze(-1)\n";
+        code += "        selected = output.gather(-1, index)\n";
+        code += "        peak = output.amax(dim=-1, keepdim=True)\n";
+        code += "        other_exp = (output - peak).exp().scatter_(-1, index, 0.0)\n";
+        code += "        others = other_exp.sum(dim=-1, keepdim=True)\n";
+        code += "        target_exp = (selected - peak).exp()\n";
+        code += "        denominator = target_exp + others\n";
+        code += "        # The tail can be nonzero even when the target probability rounds to 1.\n";
+        code += "        q = others / denominator\n";
+        code += "        power = q.pow(gamma) if gamma else torch.ones_like(q)\n";
+        code += "        log_sum = torch.log1p(torch.where(selected == peak, others, denominator - 1.0))\n";
+        code += "        # Halve before subtracting opposite extreme logits, just as in Studio.\n";
+        code += "        half_nll = (0.5 * peak - 0.5 * selected) + 0.5 * log_sum\n";
+        code += "        if ctx.needs_input_grad[0]:\n";
+        code += "            scale = power\n";
+        code += "            if gamma:\n";
+        code += "                # Factoring out q**gamma avoids differentiating a fractional\n";
+        code += "                # power at zero. The limiting gradient there is zero.\n";
+        code += "                p = target_exp / denominator\n";
+        code += "                ratio = (p * half_nll / q.masked_fill(q == 0, 1.0)) * 2.0\n";
+        code += "                scale = power + (gamma * power) * ratio\n";
+        code += "            scale = alpha * scale\n";
+        code += "            gradient = other_exp.mul_(scale / denominator).scatter_(-1, index, -scale * q)\n";
+        code += "            ctx.save_for_backward(gradient)\n";
+        code += "        return ((alpha * power * half_nll) * 2.0).squeeze(-1)\n";
+        code += "\n";
+        code += "    @staticmethod\n";
+        code += "    @torch.autograd.function.once_differentiable\n";
+        code += "    def backward(ctx, upstream):\n";
+        code += "        gradient, = ctx.saved_tensors\n";
+        code += "        return gradient * upstream.unsqueeze(-1), None, None, None\n";
+        code += "\n";
+        code += "\n";
+        code += "class FocalLoss(nn.Module):\n";
+        code += "    \"\"\"Float32 logits [C], [B,C] or [B,T,C] and one integer class ID per position.\"\"\"\n";
+        code += "    def __init__(self, alpha=0.25, gamma=2.0, reduction='mean'):\n";
+        code += "        super().__init__()\n";
+        code += "        def setting(value, name):\n";
+        code += "            value = float(value)\n";
+        code += "            with np.errstate(over='ignore', under='ignore'):\n";
+        code += "                resolved = float(np.float32(value))\n";
+        code += "            if not math.isfinite(resolved) or value < 0 or (value != 0 and resolved == 0):\n";
+        code += "                raise ValueError(f'Focal Loss {name} must be a finite nonnegative Float32')\n";
+        code += "            return resolved\n";
+        code += "        self.alpha = setting(alpha, 'alpha')\n";
+        code += "        self.gamma = setting(gamma, 'gamma')\n";
+        code += "        if reduction not in ('mean', 'sum', 'none'):\n";
+        code += "            raise ValueError('Focal Loss reduction must be mean, sum or none')\n";
+        code += "        self.reduction = reduction\n";
+        code += "\n";
+        code += "    def forward(self, output, target):\n";
+        code += "        if output.dtype != torch.float32 or target.dtype not in (torch.int32, torch.int64):\n";
+        code += "            raise TypeError('Focal Loss needs Float32 logits and Int32 or Int64 labels')\n";
+        code += "        if output.device != target.device:\n";
+        code += "            raise ValueError('Focal Loss logits and labels must use the same device')\n";
+        code += "        if output.ndim not in (1, 2, 3) or not 0 < output.numel() <= 2147483647:\n";
+        code += "            raise ValueError('Focal Loss needs nonempty class-last logits with Int32 offsets')\n";
+        code += "        if output.ndim == 1 and target.numel() == 1:\n";
+        code += "            output, target = output.unsqueeze(0), target.reshape(1)\n";
+        code += "        if output.ndim == 1 or target.shape != output.shape[:-1]:\n";
+        code += "            raise ValueError('Focal Loss requires one label per position, in the same axis order')\n";
+        code += "        invalid = (target < 0) | (target >= output.size(-1))\n";
+        code += "        if invalid.any():\n";
+        code += "            raise ValueError(f'Focal Loss target class {target[invalid][0].item()} is out of range')\n";
+        code += "        terms = _FocalTerms.apply(output, target, self.alpha, self.gamma)\n";
+        code += "        if self.reduction == 'none':\n";
+        code += "            return terms\n";
+        code += "        return terms.sum() if self.reduction == 'sum' else terms.mean()\n";
+        code += "\n";
+    }
     if (has_type(NodeType::MultiResolutionStftLoss)) code += kPyTorchStftLoss;
     if (has_type(NodeType::PairedEmbeddings)) code += kPyTorchPairedEmbeddings;
     if (has_type(NodeType::MatchingPairsLoss)) code += kPyTorchMatchingPairsLoss;
@@ -2539,13 +2659,34 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "        self.scale, self.margin = scale, margin\n";
         code += "\n";
         code += "    def forward(self, output, target):\n";
-        code += "        cosine = output / self.scale\n";
-        code += "        sine = torch.sqrt((1.0 - cosine * cosine).clamp_min(1e-7))\n";
-        code += "        curve = cosine * math.cos(self.margin) - sine * math.sin(self.margin)\n";
-        code += "        line = cosine - self.margin * math.sin(self.margin)\n";
-        code += "        moved = torch.where(cosine > math.cos(math.pi - self.margin), curve, line)\n";
-        code += "        right = F.one_hot(target.clamp_min(0), output.size(-1)).bool() & (target != -100)[..., None]\n";
-        code += "        return F.cross_entropy(self.scale * torch.where(right, moved, cosine), target)\n";
+        code += "        if output.ndim not in (1, 2, 3) or not output.numel():\n";
+        code += "            raise ValueError('AngularMarginLoss requires nonempty class-last scores')\n";
+        code += "        if target.dtype not in (torch.int32, torch.int64):\n";
+        code += "            raise ValueError('AngularMarginLoss requires integer class IDs')\n";
+        code += "        if target.shape != output.shape[:-1] and not (output.ndim == 1 and target.numel() == 1):\n";
+        code += "            raise ValueError('AngularMarginLoss needs one target per position')\n";
+        code += "        scores = output.reshape(-1, output.shape[-1])\n";
+        code += "        labels = target.reshape(-1).long()\n";
+        code += "        active = labels != -100\n";
+        code += "        if (active & ((labels < 0) | (labels >= scores.size(1)))).any():\n";
+        code += "            raise ValueError('AngularMarginLoss target class out of range')\n";
+        code += "        # Mask before the sine and log-softmax so padded NaNs have zero gradient.\n";
+        code += "        scores = scores.masked_fill(~active[:, None], 0.0)\n";
+        code += "        limits = torch.finfo(scores.dtype)\n";
+        code += "        if (~torch.isfinite(scores) | (scores.abs() > min(limits.max, 1.01 * self.scale))).any():\n";
+        code += "            raise ValueError('AngularMarginLoss expected finite scores within the Cosine Dense scale')\n";
+        code += "        if self.margin == 0:\n";
+        code += "            return F.cross_entropy(scores, labels)\n";
+        code += "        # Use a wider intermediate only when scale squared or its floor cannot fit.\n";
+        code += "        if self.scale**2 > limits.max or 1e-7 * self.scale**2 < limits.tiny:\n";
+        code += "            scores = scores.double()\n";
+        code += "        index = labels.masked_fill(~active, 0)[:, None]\n";
+        code += "        x = scores.gather(1, index)\n";
+        code += "        c, s = math.cos(self.margin), math.sin(self.margin)\n";
+        code += "        sine2 = (self.scale - x) * (self.scale + x)\n";
+        code += "        sine = sine2.clamp_min(1e-7 * self.scale**2).sqrt()\n";
+        code += "        moved = torch.where(x > -self.scale * c, x * c - sine * s, x - self.scale * self.margin * s)\n";
+        code += "        return F.cross_entropy(scores.scatter(1, index, moved), labels).to(output.dtype)\n";
         code += "\n";
     }
 
@@ -4793,6 +4934,8 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
                 return first;
             }
             case NodeType::BatchNorm:
+            case NodeType::DataSplit:
+            case NodeType::DataLoader:         // groups examples, preserving feature width
             case NodeType::Normalize:          // scales each value: the width it is given
             case NodeType::AudioAugmentation:  // gain, echo, noise and masks keep the shape
             case NodeType::VoiceActivity:      // shorter recordings, the same values

@@ -113,10 +113,10 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
                    const std::vector<double>& events, const CoxFitOptions& options,
                    const std::vector<std::string>& feature_names = {});
 
-// Each row's log partial hazard (x - mean) . coef; NaN for a row with a value
-// that is not a finite number. A feature whose coefficient is 0 (left out of
-// the fit, or set to 0 by the L1 part) adds nothing: a row with no value in
-// it keeps its risk.
+// Each row's log partial hazard (x - mean) . coef: NaN for a row without a
+// value (NaN), infinite for one with an infinite value (NaN when two of them
+// cancel). A feature whose coefficient is 0 (left out of the fit, or set to 0
+// by the L1 part) adds nothing: a row with no value in it keeps its risk.
 std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& x, const std::vector<double>& coef,
                                         const std::vector<double>& mean);
 

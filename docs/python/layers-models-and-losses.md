@@ -176,7 +176,9 @@ print(cx.relu(cx.Tensor.full([1], -1.0)).at(0))   # 0.0
 | `MSELoss()` | Any shape | The same shape |
 | `CrossEntropyLoss(reduction, ignore_index, class_weights, label_smoothing)` | `[batch, classes]` scores (logits) | Class indices as `int32` or `int64` `[batch]`, or one-hot `float32` `[batch, classes]` |
 | `BCEWithLogitsLoss()` | Scores, before a sigmoid | 0 or 1, the same shape |
-| `FocalLoss`, `SoftDiceLoss`, `JaccardLoss`, `TverskyLoss` | Scores | One-hot or masks |
+| `NLLLoss(reduction, ignore_index)` | Log probabilities with classes last | One `int32` or `int64` class ID per position. The default ignore ID is `-100`. |
+| `FocalLoss(alpha, gamma, reduction)` | Logits with classes last | One `int32` or `int64` class ID per position |
+| `SoftDiceLoss`, `JaccardLoss`, `TverskyLoss` | Probabilities | Masks of the same shape |
 | `TripletLoss`, `ContrastiveLoss` | Embeddings | See [Losses](reference/losses.md) |
 
 ```python
@@ -188,10 +190,16 @@ print(round(ce.forward(scores, classes).at(0), 4) == round(ce.forward(scores, on
 print(ce.backward(scores, classes).shape())   # [4, 3]: dLoss / dscores
 ```
 
-`forward` returns the loss as a one-element tensor (read it with `.at(0)`);
-`backward` returns the gradient you pass to `model.backward`. Class indices
-stored as `float32` raise "CrossEntropy class-index targets must be Int32 or
-Int64": convert the labels with `astype(np.int64)`.
+With `cx.Reduction.Mean` (the default) or `cx.Reduction.Sum`, `forward` returns
+a one-element tensor. Read it with `.at(0)`. For NLL and focal loss, use
+`cx.Reduction.None_` to keep one loss per position. For example, logits of
+shape `[batch, steps, classes]` and integer labels of shape `[batch, steps]`
+give focal losses of shape `[batch, steps]`. NLL excludes ignored positions
+from its mean and gives them zero gradient. Focal loss requires a valid class
+at every position. Its defaults are `alpha=0.25` and `gamma=2.0`.
+
+`backward` returns the gradient you pass to `model.backward`. When using
+class IDs, supply integer labels such as `np.array([0, 2, 1], dtype=np.int64)`.
 
 To write a loss, derive from `cx.Loss` and define `forward(self,
 predictions, targets)` and `backward(self, predictions, targets)`:

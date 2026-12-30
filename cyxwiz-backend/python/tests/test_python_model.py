@@ -23,8 +23,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pycyxwiz_test_env import Checks, import_pycyxwiz  # noqa: E402
 
-cyx = import_pycyxwiz()
-cyx.initialize()
+cyx = import_pycyxwiz(initialize=True)
 check = Checks()
 mt = cyx.model
 

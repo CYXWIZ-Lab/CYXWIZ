@@ -41,6 +41,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `Tensor Forward(const Tensor& predictions, const Tensor& targets) override`
 - `Tensor Backward(const Tensor& predictions, const Tensor& targets) override`
 - `std::string GetName() const override`
+- `const Tensor* GetLastMeanReductionDenominator() const override`: Mean losses whose semantic divisor is not the observation count may expose the device-resident denominator produced by their last Forward. The pointer remains valid until the next non-const call on the loss.
 
 ## FocalLoss
 
