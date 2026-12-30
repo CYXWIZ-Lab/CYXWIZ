@@ -436,7 +436,8 @@ enum class NodeType {
     CIFAR10Dataset,     // Load CIFAR-10 image classification dataset
     HuggingFaceDataset, // Retired (removed, no replacement; Data Input loads the files): the slot
                         // stays so later ids do not move; a saved graph with one fails to load.
-    KaggleDataset,      // Load dataset from Kaggle
+    KaggleDataset,      // Retired (Data Input downloads from Kaggle itself): the slot stays so later
+                        // ids do not move; a saved graph with one fails to load.
 
     // ===== Advanced Augmentation Nodes =====
     AugmentationPreset, // Predefined augmentation pipelines (ImageNet, CIFAR, Medical, Self-Supervised)

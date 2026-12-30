@@ -6478,6 +6478,8 @@ int main() {
     }
     Check(metadata.GetMetadata(gui::NodeType::HuggingFaceDataset) == nullptr,
           "the removed Hugging Face Dataset node is not registered");
+    Check(metadata.GetMetadata(gui::NodeType::KaggleDataset) == nullptr,
+          "the removed Kaggle Dataset node is not registered");
     Check(metadata.GetMetadata(gui::NodeType::Bidirectional) == nullptr,
           "retired Bidirectional (the recurrent layers' bidirectional setting replaced it) is not registered");
     Check(metadata.GetMetadata(gui::NodeType::SelfAttention) == nullptr,
