@@ -1398,7 +1398,11 @@ Row PairedPartsRow(const ::gui::MLNode& data_input, const std::vector<::gui::MLN
 std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node, const std::vector<::gui::MLNode>& nodes,
                                             const std::vector<::gui::NodeLink>& links) {
     std::vector<CanvasPinLabel> labels;
-    if (!::gui::IsPairedSpeechDataLoader(node)) return labels;
+    if (node.type != ::gui::NodeType::DataLoader) return labels;
+    if (!::gui::IsPairedSpeechDataLoader(node)) {
+        for (const auto& output : node.outputs) labels.push_back({output.name, PinLabelTone::Text, {}});
+        return labels;
+    }
     // The durations' tone and note are the source's setting: none upstream,
     // plain, and the hover says where the setting is.
     const ::gui::MLNode* source = ::gui::PairedSpeechSourceOf(node, nodes, links);

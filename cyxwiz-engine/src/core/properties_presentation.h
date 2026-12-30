@@ -144,7 +144,7 @@ struct View {
     std::vector<SettingGroup> groups;        // Metadata route
     std::vector<Truth> truths;               // every truth of the node
     std::vector<const Truth*> loose_truths;  // truths no metadata row matched (listed read-only)
-    std::string settings_note;               // under the rows; "" when none
+    std::string settings_note;               // "" when none; above the rows, or under a dialog-only node's facts
     bool settings_note_warns = false;        // the note says what Compile refuses (the warning colour)
     std::optional<DataFact> data;
 
@@ -180,6 +180,14 @@ View Build(const Inputs& inputs);
 inline constexpr const char* kPairedSpeechLoaderNote =
     "A paired speech set leaves this Data Loader by its text, speaker, audio and durations pins; the batch size, "
     "epochs, shuffle and drop-last are set here.";
+
+// The notes of the other Data Loaders: why this one has the pins it has.
+inline constexpr const char* kUnlinkedLoaderNote =
+    "No data reaches this Data Loader yet. Its pins follow the Data Input linked to it, through a Data Split or "
+    "straight: Data and Labels, or text, speaker, audio and durations for paired speech.";
+inline constexpr const char* kLoaderNote =
+    "The pins follow the data: this set leaves by Data and Labels. A paired speech set leaves by text, speaker, audio "
+    "and durations.";
 
 // Nothing selected: the graph in one line.
 struct EmptyView {

@@ -131,7 +131,7 @@ void Art(ImDrawList& d, const MLNode& n, ImVec2 lo, ImVec2 hi, ImU32 ink, ImU32 
         d.AddLine(at(.07f, .8f), at(.5f, .8f), ink, 2);
         d.AddLine(at(.5f, .8f), at(.93f, .14f), ink, 2);
         d.AddCircleFilled(at(.5f, .8f), 2.4f, ink);
-    } else if (auto it = samples.find(n.id); it != samples.end() && name_rows.empty()) {
+    } else if (auto it = samples.find(n.id); it != samples.end()) {
         if (n.type == NodeType::Normalize) {
             const auto& hist = it->second.histogram;
             const float peak = static_cast<float>(*std::max_element(hist.begin(), hist.end()));

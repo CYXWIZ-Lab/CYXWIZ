@@ -321,12 +321,13 @@ struct PairedOutputPinsView {
 PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings,
                                       const std::vector<std::string>* loaders = nullptr);
 
-// The labels a node's output pins carry inside its box on the canvas, in pin
-// order: a Data Loader that gives a paired speech set's parts labels each
-// (text, speaker, audio, durations), with the tone and hover note of
-// PairedOutputPins for the settings of the paired speech Data Input upstream
-// (`nodes`, `links`: the canvas). With none upstream the durations are plain
-// and their hover says so. Any other node: none (empty).
+// The labels a node's output pins carry on its card on the canvas, in pin
+// order. A Data Loader's pins follow its data, so it names each: Data and
+// Labels, or a paired speech set's parts (text, speaker, audio, durations),
+// these with the tone and hover note of PairedOutputPins for the settings of
+// the paired speech Data Input upstream (`nodes`, `links`: the canvas). With
+// none upstream the durations are plain and their hover says so. Any other
+// node: none (empty).
 struct CanvasPinLabel {
     std::string text;
     PinLabelTone tone = PinLabelTone::Text;

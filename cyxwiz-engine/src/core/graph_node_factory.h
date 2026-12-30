@@ -44,6 +44,9 @@ bool IsPairedSpeechDataInput(const MLNode& node);
 // contract and migration mark, a Data Loader's batch_parts): current state,
 // though no metadata declares it.
 bool IsPinContractParameter(const MLNode& node, const std::string& key);
+// A Data Loader of the dataset.v2 contract (its input is the Partitions
+// Dataset pin): its pins follow its data. A legacy one keeps its preserved pins.
+bool IsDatasetContractDataLoader(const MLNode& node);
 // A Data Loader that gives a paired speech set's parts (its batch_parts).
 bool IsPairedSpeechDataLoader(const MLNode& node);
 // The Data Input upstream of `node`: the paired speech one when one is, else

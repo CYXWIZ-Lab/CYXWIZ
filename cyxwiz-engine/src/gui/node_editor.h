@@ -1431,6 +1431,8 @@ private:
     // reports no hovered node in the press frame (the press activates an
     // item), so a double-click is matched against this one.
     int node_under_press_ = -1;
+    int open_on_release_ = -1;   // double-clicked: opens when the button comes up, unless it was dragged
+    int right_press_node_ = -1;  // the right button went down on it: dragged, or its menu on release
     // Only the layout is captured on press. Fill the graph contents on a move.
     std::optional<GraphSnapshot> press_snapshot_;
     uint64_t press_snapshot_generation_ = 0;
@@ -1667,6 +1669,7 @@ private:
 
     // KNIME-style node dragging (icon-only drag to avoid pin-drag moving the node)
     int dragging_knime_node_id_ = -1;
+    ImGuiMouseButton node_drag_button_ = ImGuiMouseButton_Left;
     // Task nodes: the term picked on each (by node id). A row clicked on the
     // canvas is picked when the next frame starts: Properties, drawn after the
     // canvas, still shows the term it had in this frame, so a number typed

@@ -198,7 +198,7 @@ int main() {
               "the dialog-owned truth sits on its row as a dialog chip");
         Check(v.loose_truths.size() == 1 && v.loose_truths[0]->label == "Label column",
               "a truth without a row is listed loose");
-        Check(v.settings_note.empty(), "a Data Loader of no paired speech set has no note: " + v.settings_note);
+        Check(v.settings_note.empty(), "a Data Loader that keeps pins of its own has no note: " + v.settings_note);
     }
 
     // ---- Data Loader that gives a paired speech set's parts ----------------
@@ -210,6 +210,9 @@ int main() {
         std::vector<gui::MLNode> nodes{speech, MakeNode(2, gui::NodeType::DataSplit, "Split"),
                                        MakeNode(3, gui::NodeType::DataLoader, "Loader")};
         nodes[2].parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
+        nodes[2].inputs.push_back({});
+        nodes[2].inputs.back().id = 30;
+        nodes[2].inputs.back().type = gui::PinType::Dataset;
         std::vector<gui::NodeLink> links{{1, 1, 10, 2, 20}, {2, 2, 25, 3, 30}};
         Inputs in;
         in.node = &nodes[2];
@@ -240,7 +243,8 @@ int main() {
         Check(Build(in).settings_note_warns, "Compile's words in the warning colour");
         nodes[0].parameters["file_category"] = "paired_speech";
         links.clear();
-        Check(Build(in).settings_note.empty(), "a Data Loader with no source upstream, its pins unwired: no note");
+        Check(Build(in).settings_note == cyxwiz::properties_view::kUnlinkedLoaderNote && !Build(in).settings_note_warns,
+              "a Data Loader with no source upstream, its pins unwired: its pins follow the data: " + Build(in).settings_note);
         int next_pin = 100;
         gui::BuildDataLoaderOutputs(nodes[2], next_pin);
         links.push_back({3, 3, nodes[2].outputs.front().id, 4, 40});
@@ -248,11 +252,15 @@ int main() {
                   "'Loader' gives the paired speech parts, and no Data Input reaches it: link a paired speech Data "
                   "Input to it, through a Data Split or straight",
               "the same with its text pin wired: Compile's words: " + Build(in).settings_note);
-        // A Data Loader under a table that gives Data and Labels: no note.
+        // A Data Loader under a table that gives Data and Labels, and one that nothing reaches.
         nodes[2].parameters.erase(gui::kBatchPartsParameter);
         nodes[0].parameters["file_category"] = "table";
         links = {{1, 1, 10, 2, 20}, {2, 2, 25, 3, 30}};
-        Check(Build(in).settings_note.empty(), "Data and Labels under a table: no note: " + Build(in).settings_note);
+        Check(Build(in).settings_note == cyxwiz::properties_view::kLoaderNote && !Build(in).settings_note_warns,
+              "Data and Labels under a table: why these pins: " + Build(in).settings_note);
+        links.clear();
+        Check(Build(in).settings_note == cyxwiz::properties_view::kUnlinkedLoaderNote,
+              "a new Data Loader, not linked: its pins follow the data: " + Build(in).settings_note);
     }
 
     // ---- Data Input: dialog-only, data fact ---------------------------------

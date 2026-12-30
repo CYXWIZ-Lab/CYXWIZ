@@ -566,15 +566,16 @@ View Build(const Inputs& in) {
                               ? "This node is set up in its dialog."
                               : "Everything else about this node is set in its dialog.";
     }
-    // A Data Loader that gives a paired speech set's parts, with that set
-    // upstream: the batch leaves by its pins (TOFIX251 251.13, 251.13b);
-    // pins that do not fit the source: Compile's words for it.
+    // Why a Data Loader has the pins it has (TOFIX251 251.13b); pins that do
+    // not fit the source: Compile's words for it.
     if (node.type == gui::NodeType::DataLoader && in.nodes && in.links) {
         if (std::string mismatch = gui::DataLoaderPartsMismatch(node, *in.nodes, *in.links); !mismatch.empty()) {
             v.settings_note = std::move(mismatch);
             v.settings_note_warns = true;
-        } else if (gui::IsPairedSpeechDataLoader(node) && gui::PairedSpeechSourceOf(node, *in.nodes, *in.links))
-            v.settings_note = kPairedSpeechLoaderNote;
+        } else if (gui::IsDatasetContractDataLoader(node)) {
+            v.settings_note = !gui::DataInputUpstreamOf(node, *in.nodes, *in.links) ? kUnlinkedLoaderNote :
+                              gui::IsPairedSpeechDataLoader(node) ? kPairedSpeechLoaderNote : kLoaderNote;
+        }
     }
 
     // Cards

@@ -1,5 +1,5 @@
-kind: fixed
+kind: changed
 area: graph-editor
 page: user-guide/training/speech-data.md
 
-**A Data Loader looks the same in every graph.** The Data Loader of a paired speech set was drawn as a small box, and every other one as a card. It is now the same card, with the names of its four pins inside.
+**A Data Loader says which pins it has and why.** Its card names each pin: **Data** and **Labels**, or **text**, **speaker**, **audio** and **durations** for paired speech. **Properties** says that the pins follow the data linked to it. The Data Loader of a paired speech set, drawn as a small box until now, has the same card as every node.

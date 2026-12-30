@@ -1236,7 +1236,7 @@ void TestPartsRow() {
 // The canvas labels the part pins of a Data Loader that gives them, the
 // durations disabled while the paired Data Input upstream is in Align mode;
 // with no Data Input upstream, plain, the hover saying where the setting is.
-// The Data Input, another Data Loader and any other node: none.
+// Another Data Loader: its pins' names. The Data Input and any other node: none.
 void TestCanvasPinLabels() {
     std::cout << "paired speech: the canvas pin labels\n";
     gui::MLNode speech;
@@ -1283,7 +1283,13 @@ void TestCanvasPinLabels() {
     Check(view::CanvasPinLabels(speech, nodes, links).empty(), "the Data Input: no labels");
     gui::MLNode plain = loader;
     plain.parameters.clear();
-    Check(view::CanvasPinLabels(plain, nodes, links).empty(), "a Data Loader that gives Data and Labels: no labels");
+    plain.outputs.resize(2);
+    plain.outputs[0].name = "Data";
+    plain.outputs[1].name = "Labels";
+    const auto two = view::CanvasPinLabels(plain, nodes, links);
+    Check(two.size() == 2 && two[0].text == "Data" && two[1].text == "Labels" && two[0].hover_note.empty() &&
+              two[1].tone == view::PinLabelTone::Text,
+          "a Data Loader that gives Data and Labels: their names");
     gui::MLNode dense;
     dense.type = gui::NodeType::Dense;
     dense.outputs.push_back({});

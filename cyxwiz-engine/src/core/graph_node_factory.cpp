@@ -1627,12 +1627,6 @@ void AddPairedSpeechFieldPins(MLNode& node, int& next_pin_id) {
     }
 }
 
-// A Data Loader of the dataset.v2 contract (its input is the Partitions
-// Dataset pin); a legacy one keeps its preserved pins.
-bool IsDatasetContractDataLoader(const MLNode& node) {
-    return node.type == NodeType::DataLoader && !node.inputs.empty() && node.inputs.front().type == PinType::Dataset;
-}
-
 // The paired speech Data Input among `ancestors` when one is, else the first
 // Data Input among them, in node order; null when none is.
 const MLNode* DataInputAmong(const std::unordered_set<int>& ancestors, const std::vector<MLNode>& nodes) {
@@ -1646,6 +1640,10 @@ const MLNode* DataInputAmong(const std::unordered_set<int>& ancestors, const std
 }
 
 }  // namespace
+
+bool IsDatasetContractDataLoader(const MLNode& node) {
+    return node.type == NodeType::DataLoader && !node.inputs.empty() && node.inputs.front().type == PinType::Dataset;
+}
 
 bool IsPairedSpeechDataInput(const MLNode& node) {
     if (node.type != NodeType::DataInput) return false;

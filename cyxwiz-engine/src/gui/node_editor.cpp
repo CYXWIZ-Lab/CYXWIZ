@@ -692,22 +692,36 @@ void NodeEditor::Render() {
                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&  // a node's drag button
             ImGui::IsMouseHoveringRect(canvas_origin_, ImVec2(canvas_origin_.x + canvas_size_.x,
                                                               canvas_origin_.y + canvas_size_.y));
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && press_on_canvas && !on_action) {
+        // The right button held on a node drags it as the left one does. Its menu opens
+        // when the button comes up where it went down.
+        const bool right_on_node = right_click_detected && !frame_right_clicked_ && !group_right_clicked_ &&
+                                   is_node_hovered && hovered_node_id >= 0;
+        const bool right_drag = right_on_node && !on_action && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        if (right_on_node) right_press_node_ = hovered_node_id;
+        if (right_drag) {
+            const ImVec2 at = ImNodes::GetNodeScreenSpacePos(hovered_node_id);
+            dragging_knime_node_id_ = hovered_node_id;
+            knime_drag_offset_ = ImVec2(mouse_pos.x - at.x, mouse_pos.y - at.y);
+            node_drag_button_ = ImGuiMouseButton_Right;
+        }
+        const bool left_press = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        if ((left_press || right_drag) && press_on_canvas && !on_action) {
             auto& press = press_snapshot_.emplace();
             press.positions = cached_node_positions_;
             for (const auto& [id, pos] : pending_positions_) press.positions[id] = pos;
             press.frames = frames_;
             press_snapshot_generation_ = graph_generation_;
         }
-        if (press_snapshot_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) FinishCanvasPress();
-        if (node_under_press_ >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            const int clicked = node_under_press_;
-            node_under_press_ = -1;
-            if (IsSubgraphNode(clicked)) {
-                RequestSubgraphAction(clicked, SubgraphRequest::Expand);
-            } else {
-                ConfigureNode(clicked);
-            }
+        if (press_snapshot_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right))
+            FinishCanvasPress();
+        // A double-click opens the node when its button comes up: held and moved, it is a drag
+        if (node_under_press_ >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            open_on_release_ = std::exchange(node_under_press_, -1);
+        if (open_on_release_ >= 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            const int clicked = std::exchange(open_on_release_, -1);
+            const bool dragged = ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left);
+            if (!dragged && IsSubgraphNode(clicked)) RequestSubgraphAction(clicked, SubgraphRequest::Expand);
+            else if (!dragged) ConfigureNode(clicked);
         }
 
         // A link whose end has a compile error explains itself on hover
@@ -738,12 +752,15 @@ void NodeEditor::Render() {
         // === Handle right-click context menu AFTER EndNodeEditor ===
         // IsNodeHovered() only works after EndNodeEditor() is called
         // Skip if right-click was on a frame (frame menu already shown)
-        if (right_click_detected && !frame_right_clicked_ && !group_right_clicked_) {
-            if (is_node_hovered && hovered_node_id >= 0) {
-                // Right-click on node - show node-specific menu
-                right_clicked_node_id_ = hovered_node_id;
+        if (right_press_node_ >= 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+            const int pressed = std::exchange(right_press_node_, -1);
+            if (!ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right) && FindNodeById(pressed)) {
+                right_clicked_node_id_ = pressed;
                 ImGui::OpenPopup("SingleNodeContextMenu");
-            } else if (right_clicked_note >= 0) {
+            }
+        }
+        if (right_click_detected && !right_on_node && !frame_right_clicked_ && !group_right_clicked_) {
+            if (right_clicked_note >= 0) {
                 // A note has its own menu (it opened Add Node before).
                 note_menu_id_ = right_clicked_note;
                 selected_annotation_id_ = right_clicked_note;
@@ -1107,6 +1124,8 @@ void NodeEditor::EndPressCanvasMissed() {
     // own, a node's icon, a frame's header or corner, a note's title.
     editor_context_->ClickInteraction.Type = ImNodesClickInteractionType_None;
     dragging_knime_node_id_ = -1;
+    right_press_node_ = -1;
+    open_on_release_ = -1;
     dragging_frame_id_ = -1;
     resizing_frame_id_ = -1;
     FinishNotePress();
@@ -2225,13 +2244,14 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
                 ImVec2 mouse_pos = ImGui::GetMousePos();
                 ImVec2 node_pos = ImNodes::GetNodeScreenSpacePos(node.id);
                 knime_drag_offset_ = ImVec2(mouse_pos.x - node_pos.x, mouse_pos.y - node_pos.y);
+                node_drag_button_ = ImGuiMouseButton_Left;
             }
-            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseDragging(node_drag_button_)) {
                 ImVec2 mouse_pos = ImGui::GetMousePos();
                 ImVec2 new_pos(mouse_pos.x - knime_drag_offset_.x, mouse_pos.y - knime_drag_offset_.y);
                 ImNodes::SetNodeScreenSpacePos(node.id, new_pos);
             }
-            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseReleased(node_drag_button_)) {
                 dragging_knime_node_id_ = -1;
             }
             ImGui::SetCursorScreenPos(cursor_backup);

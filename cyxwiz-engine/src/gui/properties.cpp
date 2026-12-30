@@ -668,6 +668,11 @@ void Properties::RenderSettings(MLNode& node) {
     const auto& t = cyxwiz::ui::CurrentTokens();
     if (!Section("Settings", section_settings_open_)) return;
 
+    const auto note = [&] {
+        if (!view_.settings_note.empty()) Wrapped(view_.settings_note_warns ? t.warning : t.text_dim, view_.settings_note);
+    };
+    // "Everything else ..." of a dialog-only node comes after its facts
+    if (view_.route != SettingsRoute::DialogOnly) note();
     switch (view_.route) {
         case SettingsRoute::Metadata:
             if (node.type == NodeType::PolicyHead || cyxwiz::IsRLLearnerNode(node.type))
@@ -689,7 +694,7 @@ void Properties::RenderSettings(MLNode& node) {
     const bool any_loose = std::any_of(view_.loose_truths.begin(), view_.loose_truths.end(),
                                        [this](const cyxwiz::properties_view::Truth* tr) { return !shown_truth_keys_.count(tr->canonical_key); });
     if (view_.data || any_loose) RenderLooseTruths(node);
-    if (!view_.settings_note.empty()) Wrapped(view_.settings_note_warns ? t.warning : t.text_dim, view_.settings_note);
+    if (view_.route == SettingsRoute::DialogOnly) note();
 
     if (!view_.truths.empty()) {
         const bool open = settings_details_open_.count(node.id) > 0;

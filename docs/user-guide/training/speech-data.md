@@ -234,9 +234,8 @@ A paired speech set leaves by the Data Loader after its Data Input, as
 every graph's batches do. Link the Data Input's **Dataset** to a Data
 Split and the Split to a Data Loader, or the Data Input straight to a
 Data Loader. The Data Loader then gives four pins in place of
-**Data** and **Labels**, in this order. It is the same node with the same
-card: each pin's name is written inside it, beside the pin, while the zoom
-leaves it readable. Hover a pin for what it carries:
+**Data** and **Labels**, in this order. Every Data Loader writes its pins'
+names on its card while the zoom leaves them readable. Hover a pin for what it carries:
 
 | Pin | Carries |
 | --- | --- |
@@ -255,7 +254,7 @@ order with their types, and its last line names the Data Loader they are on
 order.*), or says that none is linked yet.
 
 The Data Loader still sets the batch size, epochs and shuffling; its
-**Properties** says so: *A paired speech set leaves this Data Loader by its
+**Properties** says so above its settings: *A paired speech set leaves this Data Loader by its
 text, speaker, audio and durations pins; the batch size, epochs, shuffle
 and drop-last are set here.* The Data Input's **Properties** has a
 **Parts** row that names the Data Loader (*text, speaker, audio and
