@@ -139,7 +139,12 @@ ResolveNormalizationRegularizationConfiguration(
                 return std::string(
                     "Dropout rate must be a finite number in [0, 1].");
             }
-            configuration.dropout_rate = static_cast<float>(*value);
+            const float rate = static_cast<float>(*value);
+            if (*value > 0.0 && *value < 1.0 && (rate == 0.0f || rate == 1.0f)) {
+                return std::string(
+                    "Dropout rate rounds to 0 or 1 in Float32. Choose a representable rate or an explicit endpoint.");
+            }
+            configuration.dropout_rate = rate;
         }
         return std::nullopt;
     }

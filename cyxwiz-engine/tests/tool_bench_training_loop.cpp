@@ -10,11 +10,13 @@
 //                              [--batch B] [--epochs E] [--checkpoint 0|1]
 //                              [--warmup epochs] [--accum batches]
 //                              [--reduction mean|sum] [--optimizer adam|adamw]
+//                              [--dropout probability]
 //
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu picks the device. Prints one
 // JSON line per epoch.
 
 #include "core/debug_run_paths.h"
+#include "core/normalization_regularization_configuration_policy.h"
 #include "core/sparse_feature_dataset.h"
 #include "core/training_batcher_setup.h"
 #include "core/training_executor.h"
@@ -52,6 +54,7 @@ struct Options {
     bool checkpoint = true;
     bool sum = false;
     bool adam = false;
+    std::string dropout = "0.3";
 };
 
 int Integer(const std::string& key, const std::string& value, int minimum = 1) {
@@ -77,6 +80,7 @@ Options Parse(int argc, char** argv) {
         else if (key == "--epochs") o.epochs = Integer(key, value);
         else if (key == "--accum") o.accumulation = Integer(key, value);
         else if (key == "--warmup") o.warmup = Integer(key, value, 0);
+        else if (key == "--dropout" && !value.empty()) o.dropout = value;
         else if (key == "--checkpoint" && (value == "0" || value == "1")) o.checkpoint = value == "1";
         else if (key == "--reduction" && (value == "mean" || value == "sum")) o.sum = value == "sum";
         else if (key == "--optimizer" && (value == "adam" || value == "adamw")) o.adam = value == "adam";
@@ -126,11 +130,21 @@ std::shared_ptr<cyxwiz::SparseFeatureDataset> MakeDataset(int64_t rows, int feat
     return created.ValueOrDie();
 }
 
-cyxwiz::CompiledLayer Layer(gui::NodeType type, int units = 0, float dropout = 0.0f) {
+cyxwiz::CompiledLayer Layer(gui::NodeType type, int units = 0) {
     cyxwiz::CompiledLayer layer;
     layer.type = type;
     layer.units = units;
-    layer.dropout_rate = dropout;
+    return layer;
+}
+
+cyxwiz::CompiledLayer Dropout(const std::string& rate) {
+    auto layer = Layer(gui::NodeType::Dropout);
+    layer.parameters["rate"] = rate;
+    cyxwiz::NormalizationRegularizationConfiguration settings;
+    if (const auto error = cyxwiz::ResolveNormalizationRegularizationConfiguration(
+            layer.type, layer.parameters, settings))
+        throw std::invalid_argument(*error);
+    layer.dropout_rate = settings.dropout_rate;
     return layer;
 }
 
@@ -139,7 +153,8 @@ cyxwiz::CompiledLayer Layer(gui::NodeType type, int units = 0, float dropout = 0
 int main(int argc, char** argv) try {
     const Options options = Parse(argc, argv);
     const auto& [rows, features, nnz, classes, batch, epochs, accumulation,
-                 warmup, checkpoint, sum, adam] = options;
+                 warmup, checkpoint, sum, adam, dropout] = options;
+    const auto dropout_layer = Dropout(dropout);
     const cyxwiz::TrainingScratchDirectory scratch;
     if (scratch.path().empty()) throw std::runtime_error("cannot create private benchmark directory");
     const auto& work_dir = scratch.path();
@@ -174,8 +189,8 @@ int main(int argc, char** argv) try {
     config.log_interval = 10;
     config.checkpoint_dir = (work_dir / "checkpoints").string();
     config.layers = {Layer(gui::NodeType::Dense, 128), Layer(gui::NodeType::ReLU),
-                     Layer(gui::NodeType::Dropout, 0, 0.3f), Layer(gui::NodeType::Dense, 64),
-                     Layer(gui::NodeType::ReLU), Layer(gui::NodeType::Dropout, 0, 0.3f),
+                     dropout_layer, Layer(gui::NodeType::Dense, 64),
+                     Layer(gui::NodeType::ReLU), dropout_layer,
                      Layer(gui::NodeType::Dense, classes)};
 
     auto batchers = cyxwiz::BuildSparseTrainingBatchers(config, MakeDataset(rows, features, nnz, classes), batch);
@@ -204,6 +219,7 @@ int main(int argc, char** argv) try {
                                         {"train_samples", samples}, {"train_samples_per_second", live.samples_per_second},
                                         {"train_loss", loss}, {"optimizer_steps", steps}, {"accum", accumulation},
                                         {"optimizer", adam ? "adam" : "adamw"}, {"reduction", sum ? "sum" : "mean"},
+                                        {"dropout", dropout_layer.dropout_rate},
                                         {"backend", requested.name}, {"device", requested.id}}
                              .dump()
                       << std::endl;

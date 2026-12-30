@@ -1696,6 +1696,25 @@ int main() {
               "Dropout should surface rate truth");
         Check(HasStatus(*rate, gui::properties_truth::TruthStatus::OK),
               "Dropout rate=1 should remain the executable PyTorch boundary");
+        for (const char* text : {"0", "0.3", "0.99999994"}) {
+            dropout.parameters["rate"] = text;
+            const auto valid = gui::properties_truth::ResolveNodeTruth(dropout);
+            const auto* field = FindProperty(valid, "rate");
+            const auto* contract = FindProperty(valid, "normalization_regularization_contract");
+            Check(field && contract && HasStatus(*field, gui::properties_truth::TruthStatus::OK) &&
+                      HasStatus(*contract, gui::properties_truth::TruthStatus::OK),
+                  "explicit zero and representable probabilities should remain executable");
+        }
+        for (const char* text : {"1e-50", "0.999999999"}) {
+            dropout.parameters["rate"] = text;
+            const auto invalid = gui::properties_truth::ResolveNodeTruth(dropout);
+            const auto* field = FindProperty(invalid, "rate");
+            const auto* contract = FindProperty(invalid, "normalization_regularization_contract");
+            Check(field && contract && !HasStatus(*field, gui::properties_truth::TruthStatus::OK) &&
+                      HasStatus(*contract, gui::properties_truth::TruthStatus::Unsupported) &&
+                      contract->message.find("Float32") != std::string::npos,
+                  "rounding a probability to a different dropout mode must be visible");
+        }
     }
 
     {

@@ -250,17 +250,31 @@ void CheckNormRange() {
 // second progress report). Run it on that GPU to guard it:
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=opencl.
 void CheckManyWeights() {
-    const float values[] = {3.f, 0.f, 0.f, 4.f};
-    const cyxwiz::Tensor weight({2, 2}, values);
-    std::map<std::string, cyxwiz::Tensor> tensors;
-    for (int i = 0; i < 40; ++i) tensors.emplace("layer" + std::to_string(i) + ".weight", weight);
+    // Use independent device inputs. Distinct norms expose swapped layers
+    // and changing samples distinguish a running mean from the last value.
+    const auto make_weights = [](int sample) {
+        std::map<std::string, cyxwiz::Tensor> weights;
+        for (int i = 0; i < 40; ++i) {
+            const float scale = static_cast<float>((i + 1) * sample);
+            const float values[] = {3.f * scale, 0.f, 0.f, 4.f * scale};
+            weights.emplace("layer" + std::to_string(i) + ".weight", cyxwiz::Tensor({2, 2}, values));
+        }
+        return weights;
+    };
     cyxwiz::TrainingHealthRecorder recorder;
     try {
-        for (int sample = 0; sample < 3; ++sample) recorder.OnStep(tensors);
-        const auto health = recorder.EndEpoch(1, tensors);
-        bool all = health.weights.size() == 40;
-        for (const auto& w : health.weights) all = all && Near(w.mean_gradient_norm, 5.0) && Near(w.norm, 5.0);
-        Check(all, "40 weight tensors keep their mean gradient norm over three samples");
+        const auto weights = make_weights(1);
+        recorder.OnStep(weights);
+        recorder.OnStep(make_weights(2));
+        recorder.OnStep(make_weights(3));
+        const auto health = recorder.EndEpoch(1, weights);
+        Check(health.weights.size() == 40, "all 40 weights appear in the health report");
+        for (const auto& w : health.weights) {
+            const double norm = 5.0 * (static_cast<double>(w.layer) + 1.0);
+            Check(w.layer < 40 && w.parameter == "layer" + std::to_string(w.layer) + ".weight" &&
+                      Near(w.norm, norm) && Near(w.mean_gradient_norm, 2.0 * norm),
+                  w.parameter + " keeps its own norm and mean over three samples");
+        }
     } catch (const std::exception& e) {
         Check(false, std::string("40 weight tensors, three samples: ") + e.what());
     }

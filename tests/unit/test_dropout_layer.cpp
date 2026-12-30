@@ -112,13 +112,17 @@ void CheckActiveDeviceResidency(Dropout& dropout) {
     const float* output_data = output.ReadData<float>();
     const float* grad_data = grad_input.ReadData<float>();
     size_t unexpected_values = 0;
+    size_t dropped = 0;
     size_t backward_mismatches = 0;
     for (size_t index = 0; index < output.NumElements(); ++index) {
+        dropped += output_data[index] == 0.0f;
         unexpected_values +=
             output_data[index] == 0.0f || output_data[index] == 2.0f ? 0 : 1;
         backward_mismatches += grad_data[index] == output_data[index] ? 0 : 1;
     }
     CHECK(unexpected_values == 0);
+    CHECK(dropped > 0);
+    CHECK(dropped < output.NumElements());
     CHECK(backward_mismatches == 0);
 }
 
@@ -206,6 +210,17 @@ TEST_CASE("Dropout backward follows the exact forward mask contract",
         CHECK_THROWS_AS(dropout.Backward(wrong_shape), std::runtime_error);
         const cyxwiz::Tensor wrong_dtype({8, 8}, cyxwiz::DataType::Float64);
         CHECK_THROWS_AS(dropout.Backward(wrong_dtype), std::runtime_error);
+
+        dropout.SetTraining(true);
+        CHECK_THROWS_AS(dropout.Forward(wrong_dtype), std::runtime_error);
+        CHECK_THROWS_AS(dropout.Backward(grad_output), std::logic_error);
+        dropout.SetTraining(false);
+        const auto evaluated = dropout.Forward(input);
+        const auto identity_grad = dropout.Backward(grad_output);
+        for (size_t index = 0; index < input.NumElements(); ++index) {
+            CHECK(evaluated.template ReadData<float>()[index] == input_values[index]);
+            CHECK(identity_grad.template ReadData<float>()[index] == grad_values[index]);
+        }
     };
 
     cyxwiz::DropoutLayer layer(0.25f);

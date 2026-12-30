@@ -23,6 +23,7 @@
 #include "cyxwiz/audio_dsp.h"
 
 #include "arrayfire_eval.h"
+#include "arrayfire_launch_limits.h"
 #include "audio_dsp_internal.h"
 #include "device_fft.h"
 
@@ -67,9 +68,8 @@ constexpr double kVoicingChange = 0.15;    // from voiced to unvoiced or back
 // The time between frames the two changes are priced for. They are scaled to the
 // clip's own, so the path does not depend on the hop.
 constexpr double kFrameSeconds = 0.016;
-// Frames per evaluation: one kernel reads 13 buffers a frame at most and
-// writes 7, inside the 4 KB of kernel parameters of CUDA and desktop OpenCL.
-constexpr dim_t kForwardFrames = 2;
+// Backtracking reads one packed decision per frame. The forward recurrence
+// has up to 13 buffers per frame and needs the active device's budget.
 constexpr dim_t kBackFrames = 4;
 constexpr dim_t kBlockValues = dim_t{1} << 21;  // samples of the frames measured at once
 
@@ -229,8 +229,11 @@ af::array BestPath(const af::array& cost, const af::array& place, const af::arra
     for (int s = 1; s < kStates; ++s) sums[s] = one(cost, 0, s - 1);
     std::vector<af::array> before = places(0);
     std::vector<af::array> decisions(static_cast<size_t>(frames));  // of frame 0: none
-    for (dim_t first = 1; first < frames; first += kForwardFrames) {
-        const dim_t end = std::min(frames, first + kForwardFrames);
+    const auto bytes = cyxwiz::detail::SelectedKernelParameterBytes();
+    const dim_t forward_frames = static_cast<dim_t>(cyxwiz::detail::PitchFramesPerEvaluation(bytes));
+    const bool small_kernel = bytes != 0 && bytes < 2048;
+    for (dim_t first = 1; first < frames; first += forward_frames) {
+        const dim_t end = std::min(frames, first + forward_frames);
         for (dim_t j = first; j < end; ++j) {
             std::vector<af::array> now = places(j), next(kStates);
             const af::array real = own > static_cast<double>(j);
@@ -246,6 +249,9 @@ af::array BestPath(const af::array& cost, const af::array& place, const af::arra
                     best = af::select(better, through, best);
                 }
                 next[s] = s == 0 ? best + unvoiced : best + one(cost, j, s - 1);
+                // Even one frame combines all predecessor states. On small
+                // kernels finish each candidate before comparing candidates.
+                if (small_kernel) EvalArrays(next[s], origin);
                 least = s == 0 ? next[s] : af::min(least, next[s]);
                 word = word + af::select(real, origin, static_cast<double>(s)) * digit;
                 digit *= kStates;
@@ -258,7 +264,7 @@ af::array BestPath(const af::array& cost, const af::array& place, const af::arra
         std::vector<af::array*> made;
         for (af::array& sum : sums) made.push_back(&sum);
         for (dim_t j = first; j < end; ++j) made.push_back(&decisions[static_cast<size_t>(j)]);
-        EvalArrayList(made);
+        EvalArrayList(made, small_kernel ? ArrayEvalMode::Independent : ArrayEvalMode::SharedInputs);
     }
 
     af::array state = af::constant(0.0f, clips, f32), least = sums[0];
