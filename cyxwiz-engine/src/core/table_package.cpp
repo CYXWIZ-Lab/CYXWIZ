@@ -893,7 +893,7 @@ std::vector<std::string> RefusalsBeforeTheRun(PackageGraph& model, const std::op
                     "they fit. Export a trained network with File > Export Model"};
 
     std::vector<std::string> refusals;
-    if (!FindTrainingSplit(graph.nodes)) {
+    if (!FindTrainingSplit(graph.nodes, graph.links)) {
         const auto series = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const gui::MLNode& node) {
             return node.type == gui::NodeType::TimeSeriesWindow || node.type == gui::NodeType::TimeSeriesSplit;
         });
@@ -1460,7 +1460,7 @@ std::vector<std::string> DescribeChain(const PackageGraphs& graphs) {
             lines.push_back(Named(chain.Node(id)) + of + ": reads " + Joined(read));
         }
         const std::set<int> path = Upstream(from->graph.links, from->feeder);
-        const gui::MLNode* split = from == graphs.back() ? FindTrainingSplit(from->graph.nodes) : nullptr;
+        const gui::MLNode* split = from == graphs.back() ? FindTrainingSplit(from->graph.nodes, from->graph.links) : nullptr;
         for (const auto& node : from->graph.nodes) {
             if (chain.Holds(node.id) || (!path.count(node.id) && &node != split)) continue;
             const PackageStepRule* rule = RuleOf(node.type);
