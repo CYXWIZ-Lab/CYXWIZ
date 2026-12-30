@@ -129,7 +129,7 @@ When the run ends, the dashboard's header says:
   result.
 
 The run is added to **Runs**, the table of this session's runs, best
-held-out test accuracy first. Runs that have a measure of their own, such as
+held-out test result first. Runs that have a measure of their own, such as
 a [mean recall](recall-of-matching-pairs.md), stand together and are sorted by
 it. **Export** saves the metrics or the runs as CSV files, in the project's
 `exports` folder unless you pick another.

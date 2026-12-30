@@ -223,8 +223,8 @@ shows the dashboard as above.
 ## Runs
 
 **Runs** lists the training runs that ended in this session, the best held-out
-test accuracy first (then the validation accuracy and loss, then the time;
-hover the title). A checkpoint loaded for testing is not a run and has no row.
+test result first (then the validation result and loss, then the time; hover
+the title). Runs judged by the same measure stand together. A checkpoint loaded for testing is not a run and has no row.
 
 - The key columns: **Run** (when it ended and the dataset; hover for the run
   id), **Result** (Completed, Early stopped, Stopped or Failed; hover for the
