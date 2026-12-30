@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 
 namespace cyxwiz::servernode::gui {
 
@@ -86,7 +87,7 @@ void BeginJobCard(const core::JobNow& job, int index) {
     }
 }
 
-bool EndedJobRows(const std::vector<core::EndedJob>& jobs, bool lead_somewhere) {
+bool EndedJobRows(int count, const std::function<core::EndedJob(int)>& job_of, bool lead_somewhere) {
     const auto& t = ui::CurrentTokens();
     bool pressed = false;
     // The device has no place in a narrow window; the row says it when the mouse is on it
@@ -95,40 +96,44 @@ bool EndedJobRows(const std::vector<core::EndedJob>& jobs, bool lead_somewhere) 
     const float when = Px(116.0f), took = Px(84.0f);
     const float free = room - when - took - (devices ? 4.0f : 3.0f) * gap, parts = devices ? 5.2f : 3.7f;
     const float name = std::floor(free * 2.2f / parts), other = std::floor(free * 1.5f / parts);
-    for (size_t i = 0; i < jobs.size(); ++i) {
-        const auto& job = jobs[i];
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float top = at.y + std::floor((high - LineOf(Face::Body)) * 0.5f);
-        ImGui::PushID(static_cast<int>(i));
-        ImGui::SetCursorScreenPos({at.x - inset, at.y});
-        ImGui::SetNextItemAllowOverlap();
-        if (lead_somewhere) {
-            pressed |= ImGui::InvisibleButton("##row", {room + 2.0f * inset, high}, ImGuiButtonFlags_EnableNav);
-        } else {
-            ImGui::Dummy({room + 2.0f * inset, high});
+    ImGuiListClipper clipper;
+    clipper.Begin(count, high);
+    while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const auto job = job_of(i);
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float top = at.y + std::floor((high - LineOf(Face::Body)) * 0.5f);
+            ImGui::PushID(i);
+            ImGui::SetCursorScreenPos({at.x - inset, at.y});
+            ImGui::SetNextItemAllowOverlap();
+            if (lead_somewhere) {
+                pressed |= ImGui::InvisibleButton("##row", {room + 2.0f * inset, high}, ImGuiButtonFlags_EnableNav);
+            } else {
+                ImGui::Dummy({room + 2.0f * inset, high});
+            }
+            if (ImGui::IsItemHovered()) {
+                if (lead_somewhere) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::GetWindowDrawList()->AddRectFilled({at.x - inset, at.y}, {at.x + room + inset, at.y + high},
+                                                          ImGui::GetColorU32(ui::Mix(CurrentSurfaces().card, t.text, 0.06f)),
+                                                          t.rounding_button);
+            }
+            std::string more = !devices && !job.device.empty() ? "Ran on " + job.device : "";
+            if (!lead_somewhere) more += (more.empty() ? "Its id: " : "\nIts id: ") + job.id;
+            if (!more.empty()) ui::Tooltip(more.c_str());
+            float x = at.x;
+            const auto cell = [&](float width, const ImVec4& colour, const std::string& text) {
+                ImGui::SetCursorScreenPos({x, top});
+                SayIn(width, Face::Body, colour, text);
+                x += width + gap;
+            };
+            cell(name, t.text, job.name);
+            if (devices) cell(other, t.text_dim, job.device);
+            cell(when, t.text_dim, job.when);
+            cell(took, t.text_dim, job.took);
+            cell(other, ToneColour(job.tone), job.result);
+            ImGui::SetCursorScreenPos({at.x, at.y + high});
+            ImGui::PopID();
         }
-        if (ImGui::IsItemHovered()) {
-            if (lead_somewhere) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::GetWindowDrawList()->AddRectFilled({at.x - inset, at.y}, {at.x + room + inset, at.y + high},
-                                                      ImGui::GetColorU32(ui::Mix(CurrentSurfaces().card, t.text, 0.06f)),
-                                                      t.rounding_button);
-        }
-        std::string more = !devices && !job.device.empty() ? "Ran on " + job.device : "";
-        if (!lead_somewhere) more += (more.empty() ? "Its id: " : "\nIts id: ") + job.id;
-        if (!more.empty()) ui::Tooltip(more.c_str());
-        float x = at.x;
-        const auto cell = [&](float width, const ImVec4& colour, const std::string& text) {
-            ImGui::SetCursorScreenPos({x, top});
-            SayIn(width, Face::Body, colour, text);
-            x += width + gap;
-        };
-        cell(name, t.text, job.name);
-        if (devices) cell(other, t.text_dim, job.device);
-        cell(when, t.text_dim, job.when);
-        cell(took, t.text_dim, job.took);
-        cell(other, ToneColour(job.tone), job.result);
-        ImGui::SetCursorScreenPos({at.x, at.y + high});
-        ImGui::PopID();
     }
     ImGui::Dummy({0.0f, 0.0f});
     return pressed;

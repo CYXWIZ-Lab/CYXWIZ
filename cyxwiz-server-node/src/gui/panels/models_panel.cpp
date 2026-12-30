@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <utility>
 
 namespace cyxwiz::servernode::gui {
 
@@ -56,14 +57,13 @@ bool ModelsPanel::Render() {
     bool to_settings = false;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     Say(Face::Page, t.text_bright, "Models");
-    const auto& served = node_.Answers().models;
-    if (!served) {
-        Gap(12.0f);
-        Say(Face::Body, t.text_dim, "Asking the node...");
+    const auto& answers = node_.Answers();
+    SayOfList(answers.models_problem, answers.models.has_value());
+    if (!answers.models) {
         ImGui::PopStyleVar();
         return false;
     }
-    const auto page = core::ShowModels(*served, kWindows, std::time(nullptr));
+    const auto page = core::ShowModels(*answers.models, kWindows, core::TimeOf(answers, std::time(nullptr)));
     Paragraph(Face::Body, t.text_dim, page.text);
     if (!problem_.empty()) {
         Gap(12.0f);
@@ -74,8 +74,8 @@ bool ModelsPanel::Render() {
         BeginCard("##none", Room());
         Say(Face::Title, t.text_bright, "Serve a model that you trained");
         Gap(10.0f);
-        if (page.switched_off) {
-            Paragraph(Face::Body, t.text, "Switch on \"Serve models\" in the settings first.");
+        if (!page.first.empty()) {
+            Paragraph(Face::Body, t.text, page.first);
             Gap(12.0f);
             to_settings = ui::SecondaryButton("Open the settings", true, nullptr, ui::ButtonSize::Regular);
         } else {
@@ -116,9 +116,10 @@ bool ModelsPanel::Render() {
         Gap(18.0f);
         Memory(memory);
     }
-    if (!stop_id_.empty() && !ImGui::IsPopupOpen(kStopDialog)) ImGui::OpenPopup(kStopDialog);
-    if (Agreed(kStopDialog, core::AskBeforeStopModel(stop_name_), "Stop the model", false)) Stop(stop_id_);
-    if (!ImGui::IsPopupOpen(kStopDialog)) stop_id_.clear();
+    if (std::exchange(ask_, false)) ImGui::OpenPopup(kStopDialog);
+    // The question goes with its model
+    const bool there = std::any_of(page.models.begin(), page.models.end(), [&](const auto& model) { return model.id == stop_id_; });
+    if (there && Agreed(kStopDialog, core::AskBeforeStopModel(stop_name_), "Stop the model", false)) Stop(stop_id_);
     ImGui::PopStyleVar();
     return to_settings;
 }
@@ -183,6 +184,7 @@ void ModelsPanel::Model(const core::ModelCard& model) {
         } else {
             stop_id_ = model.id;
             stop_name_ = model.name;
+            ask_ = true;
         }
     }
     if (!beside) {

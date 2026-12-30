@@ -37,9 +37,11 @@ private:
     cyxwiz::daemon::GetConfigResponse saved_, edited_;
     int meeting_ = 0;  // the node whose they are
     bool known_ = false, asked_ = false, saving_ = false;
-    double ask_again_ = 0.0;  // when it could not say them
-    std::string said_;
+    bool due_ = false;        // they are to be asked for, because they can be others now
+    double ask_again_ = 0.0;  // not before, when it could not say them
+    std::string said_;        // how the last Save went
     bool went_wrong_ = false;
+    std::string problem_;     // what does not work with the saved settings
 
     ServerProbe probe_;
     cyxwiz::protocol::ServerCaViewCache ca_;

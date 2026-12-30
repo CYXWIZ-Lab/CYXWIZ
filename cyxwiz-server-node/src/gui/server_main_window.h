@@ -22,8 +22,8 @@ public:
     ServerMainWindow(ipc::NodeWatch& node, core::WindowSettings& settings);
 
     // Takes in what the node answered and asks for what the page shows; every time
-    // the program wakes up, also while nobody sees the window
-    void Update(bool visible);
+    // the program wakes up, also while nobody sees the window or works in it
+    void Update(bool visible, bool focused);
     void Draw();
 
 private:
@@ -35,7 +35,7 @@ private:
     ipc::NodeWatch& node_;
     core::WindowSettings& settings_;
     Texture logo_;
-    Page page_ = Page::Overview;
+    Page page_ = Page::Overview, drawn_ = Page::Overview;  // to show, and in the frame before
     int meeting_ = 0;
     bool other_account_ = false;  // the owner wants to sign in with another one
     bool card_shown_ = false;     // the sign-in, in the frame before

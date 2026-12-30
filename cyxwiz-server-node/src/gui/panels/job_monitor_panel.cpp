@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <vector>
 
 namespace cyxwiz::servernode::gui {
 
@@ -22,12 +23,11 @@ constexpr const char* kStopDialog = "Stop this job?";
 void JobMonitorPanel::Render() {
     const auto& t = ui::CurrentTokens();
     const auto& answers = node_.Answers();
-    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    const auto now = core::TimeOf(answers, std::time(nullptr));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     Say(Face::Page, t.text_bright, "Jobs");
+    SayOfList(answers.jobs_problem, answers.jobs.has_value());
     if (!answers.jobs) {
-        Gap(12.0f);
-        Say(Face::Body, t.text_dim, "Asking the node...");
         ImGui::PopStyleVar();
         return;
     }
@@ -37,11 +37,11 @@ void JobMonitorPanel::Render() {
     }
     int running = 0;
     bool stop = false;
-    std::vector<core::EndedJob> ended;
+    std::vector<const core::NodeJob*> ended;
     for (const auto& job : *answers.jobs) {
         if (core::HasEnded(job.phase)) {
             const bool finished = job.phase == core::JobPhase::Finished;
-            if (shown_ == 0 || (shown_ == 1) == finished) ended.push_back(core::ShowEndedJob(job, now));
+            if (shown_ == 0 || (shown_ == 1) == finished) ended.push_back(&job);
             continue;
         }
         Gap(18.0f);
@@ -70,7 +70,7 @@ void JobMonitorPanel::Render() {
     ui::SegmentedControl("##shown", kShown, 3, &shown_);
     Gap(8.0f);
     if (ended.empty()) Paragraph(Face::Body, t.text_dim, shown_ == 0 ? "No job has ended here yet." : "None of them.");
-    else EndedJobRows(ended, false);
+    else EndedJobRows(static_cast<int>(ended.size()), [&](int i) { return core::ShowEndedJob(*ended[static_cast<size_t>(i)], now); }, false);
     EndCard();
     ImGui::PopStyleVar();
 }

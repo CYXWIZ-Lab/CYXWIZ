@@ -8,11 +8,12 @@
 #include <imgui.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace cyxwiz::servernode::gui {
 
-// The first four are drawn with the icons of gui/icons.h too
+// The first four are drawn with the icons of gui/window_icons.h too
 enum class Face { Body, Strong, Small, Title, Brand, Page, Head, Mono, Address, Code, Count };
 
 // `scale`: how large this screen draws (Windows at 150%: 1.5); `density`: how many
@@ -59,8 +60,14 @@ void Bar(float fraction, const ImVec4& colour, float height, float width = 0.0f)
 // EndCard returns the height that what it holds needs.
 void BeginCard(const char* id, float width, float height = 0.0f, ImVec2 padding = {20.0f, 18.0f});
 float EndCard();
-// One number for the heights of all cards since it was last asked for
-std::uint32_t TakeCardHeights();
+// Has ImGui make a frame: `begin` comes before it, `draw` fills it. A card is as high as what
+// it held in the frame before, so a frame that changes that is made again before anybody
+// sees it: a card that grows is not cut, and a new page does not flash with empty ones.
+void MakeFrame(const std::function<void()>& begin, const std::function<void()>& draw);
+// One number for how that frame looks
+std::uint32_t NumberOfPicture();
+// What there is to say about a list that a page shows (core::ListWords), below its title
+void SayOfList(const std::string& problem, bool known);
 // A card's name, in the middle of the control of `width` points that comes next, at
 // the right end of the line
 void TitleBeside(const std::string& title, float width);

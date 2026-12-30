@@ -7,12 +7,11 @@
 #include "core/node_words.h"
 #include "core/sign_in_presentation.h"
 #include "gui/look.h"
+#include "gui/settings_edit.h"
 #include "gui/ui_buttons.h"
 #include "gui/ui_tokens.h"
 #include "gui/ui_widgets.h"
 #include "ipc/job_messages.h"
-
-#include <google/protobuf/util/message_differencer.h>
 
 #include <chrono>
 #include <utility>
@@ -27,13 +26,10 @@ namespace {
 constexpr const char* kSignOutDialog = "Sign this machine out?";
 constexpr const char* kRestartDialog = "Restart the node?";
 constexpr const char* kServerDialog = "Change the server?";
+constexpr const char* kModelsDialog = "Stop serving models?";
 constexpr const char* kStopDialog = "Stop the node?";
 
 float Room() { return ImGui::GetContentRegionAvail().x; }
-
-bool Same(const pb::GetConfigResponse& a, const pb::GetConfigResponse& b) {
-    return google::protobuf::util::MessageDifferencer::Equals(a, b);
-}
 
 }  // namespace
 
@@ -44,18 +40,27 @@ bool SettingsPanel::OtherServer() const {
 
 void SettingsPanel::AskForSettings() {
     asked_ = true;
+    due_ = false;
     node_.Ask(&ipc::NodeWatch::Methods::GetConfig, pb::GetConfigRequest(), std::chrono::seconds(10),
               [this](const grpc::Status& status, const pb::GetConfigResponse& settings) {
                   asked_ = false;
-                  known_ = status.ok();
-                  if (known_) {
-                      saved_ = edited_ = settings;
-                      if (std::exchange(went_wrong_, false)) said_.clear();
-                  } else {
+                  if (due_) return;  // it is the answer from before they changed
+                  if (!status.ok()) {
+                      due_ = true;
+                      ask_again_ = ImGui::GetTime() + 3.0;
+                      if (known_) return;
                       said_ = ipc::NodeWatch::WhyNot(status);
                       went_wrong_ = true;
-                      ask_again_ = ImGui::GetTime() + 3.0;
+                      return;
                   }
+                  edited_ = known_ ? WithChanges(settings, saved_, edited_) : settings;
+                  saved_ = settings;
+                  // A Save whose answer did not come in time can have gone well
+                  if (went_wrong_ && Same(saved_, edited_)) {
+                      went_wrong_ = false;
+                      said_ = known_ ? "Saved." : "";
+                  }
+                  known_ = true;
               });
 }
 
@@ -67,13 +72,16 @@ void SettingsPanel::Render(core::WindowSettings& window) {
     if (node == core::NodeAnswers::Node::Asked || node == core::NodeAnswers::Node::None) {
         known_ = false;
         Paragraph(Face::Body, t.text_dim, "The other settings are the node's own. They show while it runs.");
-    } else if (meeting_ != node_.Meetings()) {
-        meeting_ = node_.Meetings();
-        known_ = went_wrong_ = false;
-        said_.clear();
-        AskForSettings();
-    } else if (!known_ && !asked_ && ImGui::GetTime() >= ask_again_) {
-        AskForSettings();
+    } else {
+        if (meeting_ != node_.Meetings()) {
+            meeting_ = node_.Meetings();
+            known_ = went_wrong_ = false;
+            said_.clear();
+            problem_.clear();
+            due_ = true;
+            ask_again_ = 0.0;
+        }
+        if (due_ && !asked_ && ImGui::GetTime() >= ask_again_) AskForSettings();
     }
     Gap(12.0f);
     // What is not saved yet stays in view below, wherever the page is scrolled to
@@ -196,6 +204,10 @@ void SettingsPanel::Changes() {
         Gap(12.0f);
         ui::NoticeLine(said_, went_wrong_ ? t.error : t.success);
     }
+    if (!problem_.empty()) {
+        Gap(12.0f);
+        ui::NoticeLine(problem_, t.warning);
+    }
     if (!changed && !saving_ && !saved_.restart_required()) return;
     Gap(18.0f);
     BeginCard("##changes", Room());
@@ -213,6 +225,8 @@ void SettingsPanel::Changes() {
     if (changed) {
         if (ui::SecondaryButton("Undo", !saving_, nullptr, ui::ButtonSize::Regular, back)) {
             edited_ = saved_;
+            went_wrong_ = false;
+            said_.clear();
             cyxwiz::protocol::SetServerCaFile(saved_.server_ca_file());
             probe_.Forget();
         }
@@ -222,14 +236,18 @@ void SettingsPanel::Changes() {
     const auto status = ipc::ReadNodeStatus(answers.status.node());
     const std::string leaving =
         OtherServer() ? core::AskBeforeOtherServer(status, core::ServerName(answers.status.central_server())) : "";
+    const std::string unserved =
+        saved_.serve_models() && !edited_.serve_models() ? core::AskBeforeServingNothing(answers.status.active_deployments()) : "";
     const std::string ending = core::AskBeforeRestart(status, answers.status.active_jobs() > 0);
     if (ui::PrimaryButton(first, takes, nullptr, ui::ButtonSize::Regular, save)) {
-        if (changed && leaving.empty()) Save();
-        else if (changed) ImGui::OpenPopup(kServerDialog);
-        else if (ending.empty()) node_.Restart();
-        else ImGui::OpenPopup(kRestartDialog);
+        if (!changed && ending.empty()) node_.Restart();
+        else if (!changed) ImGui::OpenPopup(kRestartDialog);
+        else if (!leaving.empty()) ImGui::OpenPopup(kServerDialog);
+        else if (!unserved.empty()) ImGui::OpenPopup(kModelsDialog);
+        else Save();
     }
-    if (Agreed(kServerDialog, leaving, "Change the server")) Save();
+    if (Agreed(kServerDialog, leaving + (unserved.empty() ? "" : " ") + unserved, "Change the server")) Save();
+    if (Agreed(kModelsDialog, unserved.empty() ? "No model answers any more." : unserved, "Stop serving", false)) Save();
     if (Agreed(kRestartDialog, ending.empty() ? "Nobody uses this machine any more." : ending, "Restart")) node_.Restart();
     EndCard();
 }
@@ -258,16 +276,19 @@ void SettingsPanel::Save() {
             }
             if (now.serve_models_again() != was.serve_models_again()) settings.set_serve_models_again(now.serve_models_again());
         },
-        [this, leaves](const std::string& refusal, bool restart) {
+        [this, leaves](const ipc::NodeWatch::Saved& saved) {
             saving_ = false;
-            went_wrong_ = !refusal.empty();
-            said_ = went_wrong_ ? refusal : restart ? "" : "Saved. The node uses it now.";
+            // As the node has them now, also when no answer came in time: they can be in its file
+            due_ = true;
+            ask_again_ = 0.0;
+            problem_ = saved.problem;
+            went_wrong_ = !saved.refusal.empty();
+            said_ = went_wrong_ ? saved.refusal : saved.restart ? "" : problem_.empty() ? "Saved. The node uses it now." : "Saved.";
             if (went_wrong_) return;
             saved_ = edited_;
-            saved_.set_restart_required(restart);
+            saved_.set_restart_required(saved.restart);
             edited_ = saved_;
-            AskForSettings();  // as the node has them now
-            if (!leaves || !restart) return;
+            if (!leaves || !saved.restart) return;
             // A sign-in belongs to the server that gave it, and the node still talks to that one
             saving_ = true;
             node_.SignOut([this] {

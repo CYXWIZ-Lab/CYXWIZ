@@ -186,6 +186,7 @@ if(CYXWIZ_BUILD_GUI)
         src/gui/panels/settings_panel.cpp
         src/gui/panels/settings_network.cpp
         src/gui/server_probe.cpp
+        src/gui/settings_edit.cpp
         src/gui/server_address_widgets.cpp
         src/gui/texture.cpp
         src/gui/window_frame.cpp

@@ -77,8 +77,14 @@ OverviewPage::Asked OverviewPage::Render(const core::NodeWindow& node, bool* goe
     if (!node.goes_on.empty() && goes_on && *goes_on) {
         const auto& t = ui::CurrentTokens();
         Gap(16.0f);
-        Say(Face::Small, t.text_dim, node.goes_on);
-        ImGui::SameLine(0.0f, Px(10.0f));
+        const float gap = Px(10.0f);
+        if (WidthOf(Face::Small, node.goes_on) + gap + WidthOf(Face::Small, "Got it") <= Room()) {
+            Say(Face::Small, t.text_dim, node.goes_on);
+            ImGui::SameLine(0.0f, gap);
+        } else {
+            Paragraph(Face::Small, t.text_dim, node.goes_on);
+            Gap(4.0f);
+        }
         if (Link(Face::Small, "Got it")) *goes_on = false;
     }
     ImGui::PopStyleVar();
@@ -146,7 +152,7 @@ void OverviewPage::Lent(const core::NodeWindow& node, float width, float height,
     }
     if (node.lent.empty()) {
         Gap(14.0f);
-        Say(Face::Body, t.text_dim, "Asking the node...");
+        Say(Face::Body, t.text_dim, node.lent_words);
     }
     lent_height_ = EndCard();
 }
@@ -184,12 +190,12 @@ void OverviewPage::Ended(const core::NodeWindow& node, Asked& asked) {
     if (TitleWithLink("Last jobs", "All jobs")) asked.go = Go::Jobs;
     Gap(8.0f);
     if (node.ended.empty()) {
-        Paragraph(Face::Body, t.text_dim,
-                  node.jobs_known ? "No job has ended here yet. When one has, it is listed here with its result." : "Asking the node...");
+        Paragraph(Face::Body, t.text_dim, node.ended_words);
         EndCard();
         return;
     }
-    if (EndedJobRows(node.ended, true)) asked.go = Go::Jobs;
+    const auto job = [&](int i) { return node.ended[static_cast<size_t>(i)]; };
+    if (EndedJobRows(static_cast<int>(node.ended.size()), job, true)) asked.go = Go::Jobs;
     EndCard();
 }
 

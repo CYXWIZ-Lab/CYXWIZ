@@ -50,6 +50,8 @@ struct NodeAnswers {
     std::optional<cyxwiz::daemon::GetDevicesResponse> devices;  // empty: not known yet
     std::optional<std::vector<NodeJob>> jobs;                   // the newest first, also ended ones
     std::optional<cyxwiz::daemon::ListModelsResponse> models;   // that it serves
+    // Why the node did not give the newest of a list, which is an older one then; empty: it did
+    std::string devices_problem, jobs_problem, models_problem;
     std::optional<NodeAction> doing;  // what the owner asked for and is not done yet
     std::string refusal;              // why the last thing was not done
     std::string sign_out_problem;     // what the last sign-out left; it stays through a restart
@@ -107,6 +109,12 @@ struct EndedJob {
     std::string name, device, when, took, result;
     WindowTone tone = WindowTone::Good;
 };
+// The time that the answers speak of: now, or the last answer of a node that is late with
+// the next one. What is reckoned from an old answer does not go on running.
+std::int64_t TimeOf(const NodeAnswers& answers, std::int64_t now);
+// In the place of a list that is not here yet, or beside one that is old. Empty: it is the newest.
+std::string ListWords(const std::string& problem, bool known);
+
 // One job of the page of all jobs, as the overview shows it
 JobNow ShowJob(const NodeJob& job, std::int64_t reserved_until, std::int64_t now);
 EndedJob ShowEndedJob(const NodeJob& job, std::int64_t now);
@@ -121,6 +129,8 @@ struct NodeWindow {
     std::optional<WindowButton> start;  // in the navigation, so on every page: no node runs
     std::string goes_on;  // where the node is when this window is closed; empty: none runs
     std::vector<WindowNotice> notices;
+    // On every page of a node that does not answer in time: since when, and the same in short
+    std::string late, as_of;
 
     std::string machine;       // its name; can be empty
     std::string devices_mark;  // in the navigation; empty: none
@@ -129,10 +139,11 @@ struct NodeWindow {
 
     std::optional<CheckNow> check;
     std::vector<JobNow> jobs;
-    std::vector<LentDevice> lent;  // empty: not known yet
+    std::vector<LentDevice> lent;
+    std::string lent_words;        // while there is none
     std::vector<MachineUse> use;   // what this machine measures, and no other row
-    bool jobs_known = false;
     std::vector<EndedJob> ended;   // the last three
+    std::string ended_words;       // while there is none
 };
 
 NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now);
@@ -169,10 +180,12 @@ struct ModelsPage {
     std::vector<ModelCard> models;
     std::vector<SharedMemory> memory;
     std::string empty;    // what to know while there is none; empty: there is one
-    bool switched_off = false;
+    std::string first;    // what to do in the settings before one can be served; empty: nothing
 };
 // `windows`: the system whose terminal the examples are for
 ModelsPage ShowModels(const cyxwiz::daemon::ListModelsResponse& models, bool windows, std::int64_t now);
+// Before serving is switched off, which only the window can do. Empty: no model answers now.
+std::string AskBeforeServingNothing(int models);
 
 // ---- The sign-in card. The node signs itself in; the window only asks it to.
 

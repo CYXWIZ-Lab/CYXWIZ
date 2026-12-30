@@ -27,7 +27,9 @@ private:
     bool Open();
     void FitTheScreen();
     void Scale();
-    void Draw();
+    // `again`: also when the frame looks as the one that is shown
+    void Draw(bool again);
+    bool Focused() const;
 
     ipc::NodeWatch::Start start_;
     std::unique_ptr<ipc::NodeWatch> node_;
@@ -38,9 +40,9 @@ private:
     bool drawing_ = false;
     bool frame_colour_due_ = false;  // the look is another one
     double drawn_at_ = 0.0;
+    std::uint32_t shown_ = 0;  // the number of the picture that is shown
     std::atomic<bool> answered_{false};  // the node said something
     float scale_ = 0.0f, density_ = 0.0f;
-    std::uint32_t heights_ = 0;  // of the cards in the frame before
 };
 
 }  // namespace cyxwiz::servernode::gui

@@ -31,6 +31,8 @@ namespace cyxwiz::servernode::gui {
 namespace {
 
 constexpr int kWidth = 1280, kHeight = 800, kLeastWidth = 720, kLeastHeight = 480;
+// Between two frames at rest, in seconds: with the window in front, and with another one there
+constexpr double kInFront = 1.0, kBehind = 5.0;
 
 void SetIcon(GLFWwindow* window) {
 #ifdef __APPLE__
@@ -83,7 +85,7 @@ bool ServerApplication::Open() {
     // Windows holds the program up while its user drags an edge; this comes through
     glfwSetWindowUserPointer(window_, this);
     glfwSetWindowRefreshCallback(window_, [](GLFWwindow* window) {
-        static_cast<ServerApplication*>(glfwGetWindowUserPointer(window))->Draw();
+        static_cast<ServerApplication*>(glfwGetWindowUserPointer(window))->Draw(true);
     });
     return true;
 }
@@ -126,34 +128,37 @@ void ServerApplication::Scale() {
                             GLFW_DONT_CARE);
 }
 
-void ServerApplication::Draw() {
+bool ServerApplication::Focused() const { return glfwGetWindowAttrib(window_, GLFW_FOCUSED) != 0; }
+
+void ServerApplication::Draw(bool again) {
     if (drawing_ || !main_window_) return;  // the system can ask for a frame within one
     drawing_ = true;
     Scale();
-    main_window_->Update(true);
+    main_window_->Update(true, Focused());
     const auto before = settings_;
-    // A card is as high as what it held in the frame before. A frame that changes that
-    // is built again before it is shown: a new page does not flash with empty cards
-    for (int build = 0; build < 3; ++build) {
+    const auto begin = [] {
         ImGui_ImplOpenGL3_NewFrame();
+        // The font texture is on the graphics card now. ImGui would keep its pixels too, twice.
+        if (ImGui::GetIO().Fonts->TexPixelsRGBA32) ImGui::GetIO().Fonts->ClearTexData();
         ImGui_ImplGlfw_NewFrame();
-        ImGui::NewFrame();
+    };
+    MakeFrame(begin, [this] {
         // The colours of a look are there from its first frame on
         if (std::exchange(frame_colour_due_, false)) SetWindowFrameColor(CurrentSurfaces().page, settings_.light);
         main_window_->Draw();
-        ImGui::Render();
-        const auto heights = TakeCardHeights();
-        if (std::exchange(heights_, heights) == heights) break;
-    }
-    int wide = 0, high = 0;
-    glfwGetFramebufferSize(window_, &wide, &high);
-    glViewport(0, 0, wide, high);
-    const ImVec4 ground = CurrentSurfaces().page;
-    glClearColor(ground.x, ground.y, ground.z, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-    glfwSwapBuffers(window_);
+    });
     drawn_at_ = glfwGetTime();
+    const auto picture = NumberOfPicture();
+    if (std::exchange(shown_, picture) != picture || again) {
+        int wide = 0, high = 0;
+        glfwGetFramebufferSize(window_, &wide, &high);
+        glViewport(0, 0, wide, high);
+        const ImVec4 ground = CurrentSurfaces().page;
+        glClearColor(ground.x, ground.y, ground.z, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        glfwSwapBuffers(window_);
+    }
     if (settings_ != before) {
         if (!core::WriteWindowSettings(core::WindowSettingsFile(), settings_)) {
             spdlog::warn("The window could not write what it remembers into {}", core::WindowSettingsFile().string());
@@ -181,7 +186,7 @@ int ServerApplication::Run() {
     };
     node_ = std::make_unique<ipc::NodeWatch>(std::move(start_));
     main_window_ = std::make_unique<ServerMainWindow>(*node_, settings_);
-    Draw();
+    Draw(true);
     glfwShowWindow(window_);
 #ifdef _WIN32
     place.Has(glfwGetWin32Window(window_));
@@ -194,7 +199,7 @@ int ServerApplication::Run() {
     while (!glfwWindowShouldClose(window_)) {
         watchdog.Frame();
         if (glfwGetWindowAttrib(window_, GLFW_ICONIFIED)) {
-            main_window_->Update(false);
+            main_window_->Update(false, false);
             glfwWaitEventsTimeout(1.0);
             frames = 3;
             continue;
@@ -202,22 +207,26 @@ int ServerApplication::Run() {
         if (frames > 0) {
             --frames;
             glfwPollEvents();
-            Draw();
+            Draw(true);
             continue;
         }
         // A text cursor blinks, and a hint waits for the mouse to rest
-        const bool moves = (ImGui::GetIO().WantTextInput && glfwGetWindowAttrib(window_, GLFW_FOCUSED)) ||
-                           (ImGui::IsAnyItemHovered() && glfwGetTime() - used_at < 2.0);
-        glfwWaitEventsTimeout(moves ? 0.05 : 0.25);
+        const bool focused = Focused();
+        const bool moves = (ImGui::GetIO().WantTextInput && focused) || (ImGui::IsAnyItemHovered() && glfwGetTime() - used_at < 2.0);
+        glfwWaitEventsTimeout(moves ? 0.05 : focused ? 0.25 : 1.0);
         const double now = glfwGetTime();
+        const bool answered = answered_.exchange(false);
+        // An answer needs one frame, and the times on a page one a second. A frame that looks
+        // as the one before is not shown: a node's window is open all day.
         if (!ImGui::GetCurrentContext()->InputEventsQueue.empty()) {
             frames = 3;
             used_at = now;
+            Draw(true);  // at the pace of the screen, which showing it waits for
+        } else if (answered || moves || now - drawn_at_ >= (focused ? kInFront : kBehind)) {
+            Draw(false);
+        } else {
+            main_window_->Update(true, focused);  // asks what is due
         }
-        // An answer needs one frame, and the times on a page one a second. Else nothing
-        // on the screen would be another, and a node's window is open all day
-        if (answered_.exchange(false) || frames > 0 || moves || now - drawn_at_ >= 1.0) Draw();
-        else main_window_->Update(true);  // asks what is due
     }
     watchdog.Stop();
     glfwHideWindow(window_);  // at once; a question to a server that does not answer ends later

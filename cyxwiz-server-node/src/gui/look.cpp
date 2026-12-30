@@ -1,12 +1,13 @@
 #include "gui/look.h"
 
-#include "gui/icons.h"
 #include "gui/texture.h"
 #include "gui/theme.h"
 #include "gui/ui_fonts.h"
 #include "gui/ui_tokens.h"
 #include "gui/ui_widgets.h"
+#include "gui/window_icons.h"
 
+#include <imgui_internal.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -27,33 +28,47 @@ struct FaceSource {
     float ratio;  // from there to the height ImGui wants: what the font rises and falls
     float line;
     bool icons;
+    bool names;  // also shows what others wrote: devices, jobs, models, files, addresses
 };
 constexpr float kInter = 1.21f, kJetBrains = 1.32f;
 constexpr const char* kRegular = "fonts/Inter-Regular.ttf";
 constexpr const char* kMedium = "fonts/Inter-Medium.ttf";
 constexpr const char* kMono = "fonts/JetBrainsMono-Regular.ttf";
 constexpr std::array<FaceSource, static_cast<size_t>(Face::Count)> kFaces = {{
-    {kRegular, 14.0f, kInter, 20.0f, true},    // Body
-    {kMedium, 14.0f, kInter, 20.0f, true},     // Strong
-    {kRegular, 13.0f, kInter, 18.0f, true},    // Small
-    {kMedium, 15.0f, kInter, 20.0f, true},     // Title
-    {kMedium, 16.0f, kInter, 22.0f, false},    // Brand
-    {kMedium, 20.0f, kInter, 28.0f, false},    // Page
-    {kMedium, 24.0f, kInter, 32.0f, false},    // Head
-    {kMono, 12.5f, kJetBrains, 18.0f, false},  // Mono
-    {kMono, 16.0f, kJetBrains, 22.0f, false},  // Address
-    {kMono, 28.0f, kJetBrains, 40.0f, false},  // Code
+    {kRegular, 14.0f, kInter, 20.0f, true, true},     // Body
+    {kMedium, 14.0f, kInter, 20.0f, true, true},      // Strong
+    {kRegular, 13.0f, kInter, 18.0f, true, true},     // Small
+    {kMedium, 15.0f, kInter, 20.0f, true, true},      // Title
+    {kMedium, 16.0f, kInter, 22.0f, false, false},    // Brand
+    {kMedium, 20.0f, kInter, 28.0f, false, false},    // Page
+    {kMedium, 24.0f, kInter, 32.0f, false, false},    // Head
+    {kMono, 12.5f, kJetBrains, 18.0f, false, true},   // Mono
+    {kMono, 16.0f, kJetBrains, 22.0f, false, true},   // Address
+    {kMono, 28.0f, kJetBrains, 40.0f, false, false},  // Code
 }};
 
 std::array<ImFont*, kFaces.size()> g_faces{};
 float g_scale = 1.0f;
-std::uint32_t g_heights = 0;
+std::uint32_t g_heights = 0;  // one number for what all cards of this frame needed
 
 const FaceSource& SourceOf(Face face) { return kFaces[static_cast<size_t>(face)]; }
 
 // Names of devices and jobs come in more than English
 constexpr ImWchar kLetters[] = {0x0020, 0x024F, 0x0370, 0x03FF, 0x0400, 0x04FF, 0x2010, 0x2027, 0x20AC, 0x20AC, 0};
-constexpr ImWchar kIcons[] = {ICON_MIN_FA, ICON_MAX_FA, 0};
+// The window's own words do not
+constexpr ImWchar kOwnLetters[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0};
+
+// ImGui reads it when it draws the font texture
+const ImWchar* IconLetters() {
+    static const ImVector<ImWchar> letters = [] {
+        ImFontGlyphRangesBuilder icons;
+        for (const char* icon : kWindowIcons) icons.AddText(icon);
+        ImVector<ImWchar> ranges;
+        icons.BuildRanges(&ranges);
+        return ranges;
+    }();
+    return letters.Data;
+}
 
 // Draws `text` in its line and takes its place
 void Draw(Face face, const ImVec4& colour, const char* from, const char* to, float width) {
@@ -85,7 +100,7 @@ void LoadFaces(float scale, float density) {
         config.PixelSnapH = true;
         config.RasterizerDensity = density;
         const std::string file = FindResourceFile(source.file);
-        g_faces[i] = file.empty() ? nullptr : io.Fonts->AddFontFromFileTTF(file.c_str(), size, &config, kLetters);
+        g_faces[i] = file.empty() ? nullptr : io.Fonts->AddFontFromFileTTF(file.c_str(), size, &config, source.names ? kLetters : kOwnLetters);
         if (!g_faces[i]) {
             spdlog::warn("Font {} not found beside the program or in ./resources", source.file);
             config.SizePixels = size;
@@ -93,7 +108,7 @@ void LoadFaces(float scale, float density) {
         } else if (source.icons && !icons.empty()) {
             config.MergeMode = true;
             config.GlyphMinAdvanceX = size;
-            io.Fonts->AddFontFromFileTTF(icons.c_str(), std::round(source.size * scale), &config, kIcons);
+            io.Fonts->AddFontFromFileTTF(icons.c_str(), std::round(source.size * scale), &config, IconLetters());
         }
     }
     io.FontDefault = FaceOf(Face::Body);
@@ -271,7 +286,7 @@ void BeginCard(const char* id, float width, float height, ImVec2 padding) {
 
 float EndCard() {
     const float needed = ImGui::GetCursorPosY() + ImGui::GetStyle().WindowPadding.y;
-    g_heights = g_heights * 31 + static_cast<std::uint32_t>(ImGui::GetWindowHeight());
+    g_heights = g_heights * 31 + static_cast<std::uint32_t>(needed);  // its height now is still that of the frame before
     ImGui::PopStyleVar();
     ImGui::EndChild();
     ImGui::PopStyleColor(4);
@@ -279,7 +294,43 @@ float EndCard() {
     return needed;
 }
 
-std::uint32_t TakeCardHeights() { return std::exchange(g_heights, 0); }
+void MakeFrame(const std::function<void()>& begin, const std::function<void()>& draw) {
+    static std::uint32_t before = 0;
+    for (int build = 0; build < 3; ++build) {
+        g_heights = 0;
+        begin();
+        ImGui::NewFrame();
+        draw();
+        ImGui::Render();
+        if (std::exchange(before, g_heights) == g_heights) break;
+    }
+}
+
+std::uint32_t NumberOfPicture() {
+    const ImDrawData& frame = *ImGui::GetDrawData();
+    ImGuiID number = 0;
+    const auto add = [&](const void* data, size_t size) { number = ImHashData(data, size, number); };
+    add(&frame.DisplaySize, sizeof(frame.DisplaySize));
+    add(&frame.FramebufferScale, sizeof(frame.FramebufferScale));
+    for (const ImDrawList* list : frame.CmdLists) {
+        add(list->VtxBuffer.Data, static_cast<size_t>(list->VtxBuffer.size_in_bytes()));
+        add(list->IdxBuffer.Data, static_cast<size_t>(list->IdxBuffer.size_in_bytes()));
+        for (const ImDrawCmd& command : list->CmdBuffer) {
+            add(&command.ClipRect, sizeof(command.ClipRect));
+            add(&command.TextureId, sizeof(command.TextureId));
+        }
+    }
+    return number;
+}
+
+void SayOfList(const std::string& problem, bool known) {
+    const auto words = core::ListWords(problem, known);
+    if (words.empty()) return;
+    const auto& t = ui::CurrentTokens();
+    Gap(12.0f);
+    if (problem.empty()) Say(Face::Body, t.text_dim, words);
+    else ui::NoticeLine(words, t.caution);
+}
 
 void TitleBeside(const std::string& title, float width) {
     const ImVec2 at = ImGui::GetCursorScreenPos();

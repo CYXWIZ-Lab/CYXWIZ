@@ -35,6 +35,10 @@ public:
         std::function<void()> start_node;
         // Whether that one starts by itself; can take a moment
         std::function<core::StartEntry::When()> starts;
+        // How long a start and a stop may take. A slow disk and a first look for the devices take
+        // their time, and a node that stops answers until its jobs have their checkpoints and its
+        // file is written.
+        std::chrono::milliseconds start_limit = std::chrono::seconds(120), stop_limit = std::chrono::seconds(300);
     };
     explicit NodeWatch(Start start);
     ~NodeWatch();  // lets go of every question at once
@@ -45,6 +49,7 @@ public:
     enum class Jobs { None, Last, All };
     struct Needs {
         bool visible = true;  // false: the window is minimised, and nothing is asked
+        bool focused = true;  // false: its owner works in another one, and everything is asked more rarely
         bool devices = false;
         Jobs jobs = Jobs::None;
         bool models = false;
@@ -54,7 +59,6 @@ public:
 
     const core::NodeAnswers& Answers() const { return answers_; }
     bool Runs() const { return answers_.node == core::NodeAnswers::Node::Answers; }
-    const std::string& Address() const { return start_.address; }
     // How often the node came to answer: another number is a node that may be another one
     int Meetings() const { return meetings_; }
     // Looks again whether the node starts by itself; Answers() has it soon
@@ -77,10 +81,13 @@ public:
     // True once after a sign-in that went well
     bool TakeSignedIn() { return std::exchange(signed_in_, false); }
 
-    // ---- Its settings. `change` gets them as they are now; `then` gets why they were
-    // not saved, or whether some count from the node's next start.
-    void ChangeSettings(std::function<void(cyxwiz::daemon::SetConfigRequest&)> change,
-                        std::function<void(const std::string& refusal, bool restart)> then);
+    // ---- Its settings. `change` gets them as they are now.
+    struct Saved {
+        std::string refusal;   // why they were not saved, or why nobody knows; empty: they are
+        std::string problem;   // they are, and this does not work with them yet
+        bool restart = false;  // some count from the node's next start
+    };
+    void ChangeSettings(std::function<void(cyxwiz::daemon::SetConfigRequest&)> change, std::function<void(const Saved&)> then);
     void Restart();
 
     // ---- Any other question of a page. `then` runs in a later Update.
@@ -126,6 +133,7 @@ private:
     void AskModels();
     void Begin(core::NodeAction action);
     void End(std::string refusal);
+    void EndWhatTookTooLong();
     void StartNode();
     void StopNode();
     void ReadCode(int number, const cyxwiz::daemon::SignInWithCodeUpdate& update);
@@ -144,7 +152,7 @@ private:
     Due status_, devices_, jobs_, models_;
     int done_at_ = 0;       // the status question whose answer ends `doing`; 0: not yet
     int status_asked_ = 0;  // how many
-    Jobs jobs_known_ = Jobs::None;
+    Jobs jobs_asked_ = Jobs::None;  // the last time
     Clock::time_point start_until_{};    // of a start; none: there is none, or it still goes on
     Clock::time_point restart_until_{};  // while it is `restarting`
     Clock::time_point stop_until_{};     // while it is `stopping`

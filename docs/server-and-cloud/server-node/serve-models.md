@@ -139,5 +139,5 @@ A model that could not be loaded stays on the list with the reason, **Try again*
 | Symptom | Cause and fix |
 | --- | --- |
 | The Engine cannot connect | The node does not run, or **Serve models** is off in its settings, or it listens at another address: compare `network.deployment_address` with the address in the Engine |
-| The node's state says "It serves no models: A port for the models is not free" | Another program uses it. The node works on without its models, and remembers them. Choose another **Port** under **Settings > Models** and restart the node; or end that program, then restart the node or save the settings again |
+| The node's state says "It serves no models: A port for the models is not free", and the **Models** page that the node serves none | Another program uses it. The node works on without its models, and remembers them. Choose another **Port** under **Settings > Models** and restart the node; or end that program, then restart the node or save the settings again |
 | A program gets "The node answers programs, not websites." | A web page asked. The node refuses pages of any website; see [Who can ask](http-api.md#who-can-ask) |

@@ -148,7 +148,7 @@ while no node runs.
 | **Devices** | Each device with its check, and how much of it you lend. See [What you lend](settings.md#what-you-lend). Under it what the machine has and how busy it is |
 | **Jobs** | The running job, with **Stop this job**, and every job the node remembers |
 | **Models** | The models that [your own programs](serve-models.md) can ask: their address, a command to try each, the memory they share with the jobs, and **Stop** |
-| **Logs** | The node's log, from the level you choose, with a search |
+| **Logs** | The last 500 lines of the node's log, from the level you choose, with a search |
 | **Settings** | See [The window's settings](settings.md#the-windows-settings) |
 
 While the node is signed out, the window shows the [sign-in](sign-in.md) instead.
@@ -181,10 +181,11 @@ and works the same. On macOS and Linux there is none: the window and
 
 ### What an open window costs
 
-A window asks only for what its page shows, and nothing while it is minimised.
-It draws when something changed, so a window that stays open costs next to nothing.
-A node that answers slowly does not hold it up: it shows the last answer and says
-from when that is.
+A window asks only for what its page shows, more rarely while you work in another
+window, and nothing while it is minimised. It draws when something changed, so a
+window that stays open costs next to nothing.
+A node that answers slowly does not hold it up: every page then says since when the
+node has not answered and shows how it was then, and the times on it stand still.
 
 ## Options of the window, and the terminal interface
 

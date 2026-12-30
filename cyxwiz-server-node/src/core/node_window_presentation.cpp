@@ -188,7 +188,16 @@ std::string LateWords(const NodeAnswers& answers, std::int64_t now) {
     return "The node has not answered since " + ClockTime(answers.answered_at, now) + ". This is how it was then.";
 }
 
+bool IsLate(const NodeAnswers& answers) { return answers.node == NodeAnswers::Node::Late && answers.answered_at > 0; }
+
 }  // namespace
+
+std::int64_t TimeOf(const NodeAnswers& answers, std::int64_t now) { return IsLate(answers) ? answers.answered_at : now; }
+
+std::string ListWords(const std::string& problem, bool known) {
+    if (known) return problem.empty() ? "" : problem + " What you see here is older.";
+    return problem.empty() ? "Asking the node..." : problem;
+}
 
 JobNow ShowJob(const NodeJob& job, std::int64_t reserved_until, std::int64_t now) {
     JobNow shown;
@@ -223,7 +232,6 @@ EndedJob ShowEndedJob(const NodeJob& job, std::int64_t now) {
 
 ModelsPage ShowModels(const pb::ListModelsResponse& served, bool windows, std::int64_t now) {
     ModelsPage page;
-    page.switched_off = !served.serving();
     for (const auto& model : served.models()) {
         ModelCard card{model.id(), model.name()};
         card.state = StateWords(model, now);
@@ -248,7 +256,13 @@ ModelsPage ShowModels(const pb::ListModelsResponse& served, bool windows, std::i
         page.models.push_back(std::move(card));
     }
     if (page.models.empty()) {
-        page.text = page.switched_off ? "Serving models is switched off in the settings." : "No model is served here.";
+        page.text = served.serving()           ? "No model is served here."
+                    : served.problem().empty() ? "Serving models is switched off in the settings."
+                                               : "This node serves no models: " + served.problem();
+        page.first = served.serving()           ? ""
+                     : served.problem().empty() ? "Switch on \"Serve models\" in the settings first."
+                                                : "Choose another port in the settings, or end the program that has this one. Then start "
+                                                  "the node again. Ports that are not in the settings are in the node's settings file.";
         page.empty = served.only_this_machine()
                          ? "The node can train for others at the same time. Only programs on this computer can ask your models."
                          : "The node can train for others at the same time.";
@@ -274,6 +288,16 @@ ModelsPage ShowModels(const pb::ListModelsResponse& served, bool windows, std::i
         page.memory.push_back(std::move(shared));
     }
     return page;
+}
+
+std::string AskBeforeServingNothing(int models) {
+    if (models <= 0) return {};
+    if (models == 1) {
+        return "The model that this node serves stops answering your programs, and its memory is free again. It comes back when you "
+               "switch this on again.";
+    }
+    return "The " + std::to_string(models) + " models that this node serves stop answering your programs, and their memory is free "
+           "again. They come back when you switch this on again.";
 }
 
 NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
@@ -331,6 +355,11 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     window.goes_on += answers.startable && status.has_icon() ? ": its icon is at the clock, among the hidden icons." : ".";
     window.signed_out = node.state == NodeState::SignedOut;
     window.tone = ToneOf(node.state);
+    if (IsLate(answers)) {
+        window.tone = WindowTone::Caution;
+        window.late = LateWords(answers, now);
+        window.as_of = "as of " + ClockTime(answers.answered_at, now);
+    }
     window.title = node.title;
     window.text = node.text;
     window.machine = status.machine_name();
@@ -345,14 +374,19 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
 
     const std::vector<NodeJob> none;
     const auto& jobs = answers.jobs ? *answers.jobs : none;
+    const auto at = TimeOf(answers, now);
     for (const auto& job : jobs) {
         if (!HasEnded(job.phase)) {
-            window.jobs.push_back(ShowJob(job, node.reserved_until, now));
+            window.jobs.push_back(ShowJob(job, node.reserved_until, at));
         } else if (window.ended.size() < kEndedJobs) {
-            window.ended.push_back(ShowEndedJob(job, now));
+            window.ended.push_back(ShowEndedJob(job, at));
         }
     }
-    window.jobs_known = answers.jobs.has_value();
+    // Why a list is missing is said once, above; its card only says that it is
+    constexpr const char* kNotKnown = "Not known.";
+    window.ended_words = answers.jobs                   ? "No job has ended here yet. When one has, it is listed here with its result."
+                         : answers.jobs_problem.empty() ? ListWords("", false)
+                                                        : kNotKnown;
     if (status.active_jobs() > 0) window.jobs_mark = std::to_string(status.active_jobs());
     if (status.active_deployments() > 0) window.models_mark = std::to_string(status.active_deployments());
     if (node.step == NodeStep::CheckDevices || node.step == NodeStep::CheckOrChoose) window.devices_mark = "!";
@@ -365,9 +399,19 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
             window.lent.push_back({device.choice().device_name(), amount.empty() ? "Not lent" : amount, !amount.empty()});
         }
     }
+    window.lent_words = answers.devices                   ? "No device was found."
+                        : answers.devices_problem.empty() ? ListWords("", false)
+                                                          : kNotKnown;
     window.use = Use(status);
 
-    if (answers.node == NodeAnswers::Node::Late) window.notices.push_back({WindowTone::Caution, LateWords(answers, now)});
+    const auto old = [&](const std::string& problem, bool known) {
+        if (problem.empty()) return;
+        const auto words = ListWords(problem, known);
+        const bool said = std::any_of(window.notices.begin(), window.notices.end(), [&](const auto& one) { return one.text == words; });
+        if (!said) window.notices.push_back({WindowTone::Caution, words});
+    };
+    old(answers.devices_problem, answers.devices.has_value());
+    old(answers.jobs_problem, answers.jobs.has_value());
     if (!window.signed_out && !status.machine_known() && !status.machine_problem().empty()) {
         window.notices.push_back({WindowTone::Warning, "Your account does not list this machine yet: " + status.machine_problem()});
     }
@@ -399,6 +443,8 @@ SignInView ShowSignIn(const NodeAnswers& answers, const SignInNow& sign_in, bool
         card.notice = {WindowTone::Bad, sign_in.problem};
     } else if (auto not_done = NotDone(answers); !not_done.empty()) {
         card.notice = std::move(not_done.front());
+    } else if (IsLate(answers)) {
+        card.notice = {WindowTone::Caution, LateWords(answers, now)};
     } else if (answers.status.central_server_status() == pb::CONNECTION_STATUS_AUTH_REQUIRED) {
         card.notice = {WindowTone::Caution, answers.status.node().text()};  // why it counts no more
     }

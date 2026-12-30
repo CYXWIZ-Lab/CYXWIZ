@@ -65,6 +65,8 @@ file it was started with, also when that lies in another folder. **Save** and
 **Undo** appear as soon as you change something. A save writes the whole file
 again: comments, and keys the node does not know, are not kept. The node puts a new
 file in the place of the old one, so it needs the right to write in that folder.
+When something does not work with what you saved, such as a port that another program
+has, the page says so in a line of its own: the setting is saved all the same.
 
 An option on the node's command line goes before the file. A node that was started
 with `--server=` or `--central-server=` shows the address it uses in place of the
@@ -97,7 +99,7 @@ reservation keeps its place between two of its jobs.
 
 - **Serve models**: whether the node answers programs on this computer with models that
   you deploy from the Engine. Off, every model leaves the memory; on again, the node
-  loads them again.
+  loads them again. **Save** asks before it switches this off while models answer.
 - **Memory for models, at most**: how much of the memory you lend all models together may
   have. 0 is a quarter of what you lend of the device that jobs train on, in whole
   hundreds of MB; the field shows that number. Models that are loaded stay when you lower it.

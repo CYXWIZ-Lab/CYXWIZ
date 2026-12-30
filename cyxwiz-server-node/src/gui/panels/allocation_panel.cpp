@@ -55,9 +55,10 @@ void AllocationPanel::Render() {
         Gap(18.0f);
         Device(devices_[i], static_cast<int>(i));
     }
-    if (devices_.empty()) {
+    SayOfList(answers.devices_problem, answers.devices.has_value());
+    if (devices_.empty() && answers.devices) {
         Gap(18.0f);
-        Say(Face::Body, t.text_dim, answers.devices ? "No device was found." : "Asking the node...");
+        Say(Face::Body, t.text_dim, "No device was found.");
     }
     if (changed_ || applying_) {
         Gap(18.0f);

@@ -1,5 +1,6 @@
 // The window's questions to its node: none of them holds a frame up, a page that
 // nobody sees asks nothing, and what the owner asks for has its end.
+#include "fake_node.h"
 #include "ipc/node_watch.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -12,149 +13,17 @@
 #include <functional>
 #include <future>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 
-using namespace std::chrono_literals;
 using namespace cyxwiz::servernode;
-namespace daemon = cyxwiz::daemon;
 using core::NodeAction;
 using Node = core::NodeAnswers::Node;
 using Clock = std::chrono::steady_clock;
 
 namespace {
-
-// Answers what the test says, as slowly as it says
-struct FakeNode final : daemon::DaemonService::Service {
-    explicit FakeNode(int at = 0) {
-        grpc::ServerBuilder builder;
-        builder.AddListeningPort("127.0.0.1:" + std::to_string(at), grpc::InsecureServerCredentials(), &port);
-        builder.RegisterService(this);
-        server = builder.BuildAndStart();
-        REQUIRE(server);
-    }
-    ~FakeNode() override {
-        ends = true;
-        server->Shutdown(std::chrono::system_clock::now() + 200ms);
-    }
-    std::string Address() const { return "127.0.0.1:" + std::to_string(port); }
-
-    void Wait(grpc::ServerContext* context, std::chrono::milliseconds time) const {
-        for (const auto until = Clock::now() + time; Clock::now() < until && !ends && !context->IsCancelled();) {
-            std::this_thread::sleep_for(5ms);
-        }
-    }
-
-    grpc::Status GetStatus(grpc::ServerContext* context, const daemon::GetStatusRequest*, daemon::GetStatusResponse* response) override {
-        ++statuses;
-        Wait(context, slow.load());
-        response->mutable_node()->set_state(signed_out ? daemon::NODE_STATE_SIGNED_OUT
-                                            : offline  ? daemon::NODE_STATE_OFFLINE
-                                                       : daemon::NODE_STATE_ONLINE);
-        response->mutable_node()->set_title(offline ? "Offline, by your choice" : "Online, free");
-        response->set_uptime_seconds(uptime);
-        return grpc::Status::OK;
-    }
-    grpc::Status GetDevices(grpc::ServerContext*, const daemon::GetDevicesRequest*, daemon::GetDevicesResponse* response) override {
-        ++devices;
-        response->add_devices()->mutable_choice()->set_device_name("Fast Card");
-        return grpc::Status::OK;
-    }
-    grpc::Status ListJobs(grpc::ServerContext*, const daemon::ListJobsRequest* request, daemon::ListJobsResponse* response) override {
-        ++jobs;
-        jobs_limit = request->limit();
-        if (request->include_completed()) response->add_jobs()->set_id("one");
-        return grpc::Status::OK;
-    }
-    grpc::Status ListModels(grpc::ServerContext*, const daemon::ListModelsRequest*, daemon::ListModelsResponse* response) override {
-        ++models;
-        response->set_serving(true);
-        return grpc::Status::OK;
-    }
-    grpc::Status SetOffline(grpc::ServerContext* context, const daemon::SetOfflineRequest* request, daemon::SetOfflineResponse* response) override {
-        Wait(context, slow_offline.load());
-        if (!refusal.empty()) {
-            response->set_error_message(refusal);
-            return grpc::Status::OK;
-        }
-        offline = request->offline();
-        response->set_success(true);
-        return grpc::Status::OK;
-    }
-    grpc::Status GetConfig(grpc::ServerContext*, const daemon::GetConfigRequest*, daemon::GetConfigResponse* response) override {
-        response->set_node_name("Laptop");
-        response->set_max_concurrent_jobs(2);
-        response->set_log_level("debug");
-        response->set_central_server_address("localhost:50051");
-        return grpc::Status::OK;
-    }
-    grpc::Status SetConfig(grpc::ServerContext*, const daemon::SetConfigRequest* request, daemon::SetConfigResponse* response) override {
-        settings = *request;
-        response->set_success(refusal.empty());
-        response->set_error_message(refusal);
-        response->set_restart_required(request->has_cyxwiz_server());
-        return grpc::Status::OK;
-    }
-    grpc::Status Restart(grpc::ServerContext*, const daemon::RestartRequest*, daemon::RestartResponse* response) override {
-        ++restarts;
-        response->set_success(refusal.empty());
-        return grpc::Status::OK;
-    }
-    grpc::Status Shutdown(grpc::ServerContext*, const daemon::ShutdownRequest*, daemon::ShutdownResponse* response) override {
-        ++stops;
-        response->set_success(refusal.empty());
-        response->set_error_message(refusal);
-        return grpc::Status::OK;
-    }
-    grpc::Status SignOut(grpc::ServerContext*, const daemon::SignOutRequest*, daemon::SignOutResponse* response) override {
-        signed_out = true;
-        response->set_problem(sign_out_problem);
-        return grpc::Status::OK;
-    }
-    grpc::Status SignIn(grpc::ServerContext*, const daemon::SignInRequest* request, daemon::SignInResponse* response) override {
-        ++passwords;
-        response->set_success(request->password() == "right");
-        if (!response->success()) response->set_error_message("The email or the password is wrong.");
-        return grpc::Status::OK;
-    }
-    grpc::Status SignInWithCode(grpc::ServerContext* context, const daemon::SignInWithCodeRequest*,
-                                grpc::ServerWriter<daemon::SignInWithCodeUpdate>* writer) override {
-        daemon::SignInWithCodeUpdate update;
-        if (no_codes) {
-            update.mutable_end()->set_no_codes(true);
-            update.mutable_end()->set_error_message("This CyxWiz service has no codes to sign in with.");
-            writer->Write(update);
-            return grpc::Status::OK;
-        }
-        update.mutable_code()->set_address(code_page);
-        update.mutable_code()->set_code("BCDF-GHJK");
-        update.mutable_code()->set_seconds(600);
-        writer->Write(update);
-        while (!allowed && !ends && !context->IsCancelled()) std::this_thread::sleep_for(5ms);
-        if (context->IsCancelled()) {
-            ++left;
-            return grpc::Status::OK;
-        }
-        if (!allowed) return grpc::Status::OK;
-        update.mutable_end()->set_success(true);
-        writer->Write(update);
-        return grpc::Status::OK;
-    }
-
-    int port = 0;
-    std::unique_ptr<grpc::Server> server;
-    std::atomic<int> statuses{0}, devices{0}, jobs{0}, models{0}, jobs_limit{-1}, passwords{0}, left{0}, restarts{0}, stops{0};
-    std::atomic<std::int64_t> uptime{100};
-    std::atomic<bool> offline{false}, signed_out{false}, allowed{false}, no_codes{false}, ends{false};
-    std::atomic<std::chrono::milliseconds> slow{0ms}, slow_offline{0ms};
-    std::string refusal;  // set before it is asked, as the next
-    std::string sign_out_problem;
-    std::string code_page = "https://cloud.example.com/device";
-    daemon::SetConfigRequest settings;
-};
 
 // Draws frames, and measures the longest
 struct Window {
@@ -262,6 +131,60 @@ TEST_CASE("Only what the page shows is asked, and nothing for a window that nobo
     CHECK(window.Until([&] { return node.statuses > statuses; }, 2s));
 }
 
+TEST_CASE("A window that its owner does not work in asks more rarely", "[node_watch]") {
+    FakeNode node;
+    Window window(node.Address());
+    REQUIRE(window.Until([&] { return window.watch->Runs(); }));
+    window.needs.focused = false;
+    window.For(1500ms);
+    const int before = node.statuses;
+    window.For(3s);
+    CHECK(node.statuses - before <= 1);
+    // It is not asked for the first time after a while, but at once
+    const int then = node.statuses;
+    window.needs.focused = true;
+    CHECK(window.Until([&] { return node.statuses > then; }, 1200ms));
+}
+
+TEST_CASE("A list that the node does not give says why", "[node_watch]") {
+    FakeNode node;
+    Window window(node.Address());
+    window.needs.devices = window.needs.models = true;
+    window.needs.jobs = ipc::NodeWatch::Jobs::Last;
+    const auto& answers = window.watch->Answers();
+    const std::string older = "The node that runs here is older than this window. Restart it after the update.";
+
+    SECTION("it never did") {
+        node.lists_work = false;
+        REQUIRE(window.Until([&] {
+            return !answers.devices_problem.empty() && !answers.jobs_problem.empty() && !answers.models_problem.empty();
+        }));
+        CHECK(answers.models_problem == older);
+        CHECK_FALSE(answers.models);
+        node.lists_work = true;
+        REQUIRE(window.Until([&] { return answers.devices && answers.jobs && answers.models; }));
+    }
+    SECTION("it did before") {
+        REQUIRE(window.Until([&] { return answers.devices && answers.jobs && answers.models; }));
+        node.lists_work = false;
+        REQUIRE(window.Until([&] {
+            return !answers.devices_problem.empty() && !answers.jobs_problem.empty() && !answers.models_problem.empty();
+        }));
+        CHECK(answers.jobs->size() == 1);  // what it said then stays
+        // And it is not asked at every frame, also not by the page of all jobs
+        window.needs.jobs = ipc::NodeWatch::Jobs::All;
+        window.For(300ms);
+        const int jobs = node.jobs, models = node.models;
+        window.For(3s);
+        CHECK(node.jobs - jobs <= 1);
+        CHECK(node.models - models <= 1);
+        node.lists_work = true;
+    }
+    CHECK(window.Until([&] {
+        return answers.devices_problem.empty() && answers.jobs_problem.empty() && answers.models_problem.empty();
+    }));
+}
+
 TEST_CASE("A new state comes with its devices and its jobs", "[node_watch]") {
     FakeNode node;
     Window window(node.Address());
@@ -340,12 +263,14 @@ TEST_CASE("A setting is changed and the others stay", "[node_watch]") {
     FakeNode node;
     Window window(node.Address());
     std::optional<std::string> refusal;
+    std::string problem;
     bool restart = false;
     const auto change = [&](std::function<void(daemon::SetConfigRequest&)> what) {
         refusal.reset();
-        window.watch->ChangeSettings(std::move(what), [&](const std::string& why, bool from_next_start) {
-            refusal = why;
-            restart = from_next_start;
+        window.watch->ChangeSettings(std::move(what), [&](const ipc::NodeWatch::Saved& saved) {
+            refusal = saved.refusal;
+            problem = saved.problem;
+            restart = saved.restart;
         });
         REQUIRE(window.Until([&] { return refusal.has_value(); }));
     };
@@ -359,6 +284,11 @@ TEST_CASE("A setting is changed and the others stay", "[node_watch]") {
     CHECK_FALSE(node.settings.has_cyxwiz_server());
     change([](daemon::SetConfigRequest& settings) { settings.set_cyxwiz_server("https://cloud.example.com"); });
     CHECK(restart);
+    CHECK(problem.empty());
+    node.problem = "The port for the models is not free.";  // it is saved all the same
+    change([](daemon::SetConfigRequest& settings) { settings.set_serve_models(true); });
+    CHECK(refusal->empty());
+    CHECK(problem == node.problem);
     node.refusal = "This address can't be used.";
     change([](daemon::SetConfigRequest& settings) { settings.set_cyxwiz_server("x"); });
     CHECK(*refusal == "This address can't be used.");
@@ -407,6 +337,80 @@ TEST_CASE("A restart ends with the node that is new", "[node_watch]") {
         node->uptime = 1;
         REQUIRE(window.Until([&] { return !answers.restarting; }));
         CHECK(window.watch->Meetings() == 2);
+    }
+}
+
+TEST_CASE("A stop does not wait for what else was asked", "[node_watch]") {
+    std::optional<FakeNode> node(std::in_place);
+    Window window(node->Address());
+    const auto& answers = window.watch->Answers();
+    REQUIRE(window.Until([&] { return window.watch->Runs(); }));
+    node->slow_offline = 1s;
+    window.watch->Do(NodeAction::GoOffline);
+    window.watch->Do(NodeAction::StopNode);
+    CHECK(answers.stopping);
+    REQUIRE(window.Until([&] { return node->stops == 1; }, 900ms));
+
+    SECTION("the node goes") {
+        node.reset();
+        REQUIRE(window.Until([&] { return answers.node == Node::None && !answers.doing; }));
+        CHECK_FALSE(answers.stopping);
+        CHECK(answers.refusal.empty());
+    }
+}
+
+TEST_CASE("Why the node does not stop stays when the other question ends", "[node_watch]") {
+    FakeNode node;
+    Window window(node.Address());
+    const auto& answers = window.watch->Answers();
+    REQUIRE(window.Until([&] { return window.watch->Runs(); }));
+    node.slow_offline = 1s;
+    window.watch->Do(NodeAction::GoOffline);
+    window.For(300ms);  // it is on its way, and is not refused
+    node.stop_refusal = "The node trains.";
+    window.watch->Do(NodeAction::StopNode);
+    REQUIRE(window.Until([&] { return !answers.refusal.empty(); }, 500ms));
+    REQUIRE(window.Until([&] { return !answers.doing; }));
+    CHECK(node.offline);
+    CHECK(answers.refusal == "The node trains.");
+}
+
+TEST_CASE("How long a stop and a restart take is judged by what the node says now", "[node_watch]") {
+    std::optional<FakeNode> node(std::in_place);
+    ipc::NodeWatch::Start start{node->Address(), {}, {}};
+    start.start_limit = start.stop_limit = 500ms;
+    Window window(std::move(start));
+    const auto& answers = window.watch->Answers();
+    REQUIRE(window.Until([&] { return window.watch->Runs(); }));
+
+    SECTION("it still answers") {
+        window.watch->Do(NodeAction::StopNode);
+        REQUIRE(window.Until([&] { return !answers.refusal.empty(); }));
+        CHECK(answers.refusal == "The node was told to stop and still answers. Its log says why.");
+        CHECK_FALSE(answers.stopping);
+        node.reset();  // later than that
+        REQUIRE(window.Until([&] { return answers.node == Node::None; }));
+        CHECK(answers.refusal.empty());
+    }
+    SECTION("it went while the window was minimised") {
+        window.watch->Do(NodeAction::StopNode);
+        REQUIRE(window.Until([&] { return node->stops == 1; }));
+        window.needs.visible = false;
+        window.For(200ms);
+        node.reset();
+        window.For(1s);
+        window.needs.visible = true;
+        REQUIRE(window.Until([&] { return answers.node == Node::None; }));
+        CHECK_FALSE(answers.stopping);
+        CHECK(answers.refusal.empty());
+    }
+    SECTION("a restart may take as long as a stop and a start") {
+        window.watch->Restart();
+        window.For(800ms);
+        CHECK(answers.restarting);
+        CHECK(answers.refusal.empty());
+        REQUIRE(window.Until([&] { return !answers.restarting; }));
+        CHECK(answers.refusal == "The node was to start again and did not. Its log says why.");
     }
 }
 

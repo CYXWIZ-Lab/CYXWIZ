@@ -274,11 +274,11 @@ void SignInPage::ServerDialog() {
                                      settings.set_cyxwiz_server(typed);
                                      settings.set_server_ca_file(ca);
                                  },
-                                 [this](const std::string& refusal, bool restart) {
+                                 [this](const ipc::NodeWatch::Saved& saved) {
                                      changing_ = false;
-                                     change_problem_ = refusal;
-                                     if (refusal.empty() && restart) node_.Restart();
-                                     dialog_done_ = refusal.empty();
+                                     change_problem_ = saved.refusal;
+                                     if (saved.refusal.empty() && saved.restart) node_.Restart();
+                                     dialog_done_ = saved.refusal.empty();
                                  });
         } else if (answer == ui::DialogResult::Secondary && server_known_) {
             proto::SetServerCaFile(node_ca_file_);

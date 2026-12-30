@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <utility>
 
 namespace cyxwiz::servernode::gui {
 
@@ -23,10 +24,11 @@ ServerMainWindow::ServerMainWindow(ipc::NodeWatch& node, core::WindowSettings& s
     if (const auto logo = FindResourceFile("node_mark.png"); !logo.empty()) LoadTexture(logo, logo_);
 }
 
-void ServerMainWindow::Update(bool visible) {
+void ServerMainWindow::Update(bool visible, bool focused) {
     using Jobs = ipc::NodeWatch::Jobs;
     ipc::NodeWatch::Needs needs;
     needs.visible = visible;
+    needs.focused = focused;
     needs.devices = !card_shown_ && (page_ == Page::Overview || page_ == Page::Devices);
     needs.jobs = card_shown_ ? Jobs::None : page_ == Page::Overview ? Jobs::Last : page_ == Page::Jobs ? Jobs::All : Jobs::None;
     needs.models = !card_shown_ && page_ == Page::Models;
@@ -65,6 +67,7 @@ void ServerMainWindow::Draw() {
         ImGui::SameLine();
     }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, card ? ImVec2{Px(20.0f), Px(24.0f)} : ImVec2{Px(28.0f), Px(24.0f)});
+    if (std::exchange(drawn_, page_) != page_) ImGui::SetNextWindowScroll({0.0f, 0.0f});  // each begins at its top
     ImGui::BeginChild(card ? "##card" : "##page", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar(3);  // inside, distances and corners are the usual ones again
     if (card) {
@@ -138,11 +141,12 @@ void ServerMainWindow::Navigation(const core::NodeWindow& node) {
     Mark(ToneColour(node.tone), 9.0f, Face::Body);
     ImGui::SameLine(0.0f, Px(8.0f));
     SayIn(width - inset - Px(17.0f), Face::Strong, t.text_bright, node.title);
-    if (!node.machine.empty() || node.start) {
+    const std::string& below = node.as_of.empty() ? node.machine : node.as_of;
+    if (!below.empty() || node.start) {
         Gap(3.0f);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + inset + Px(17.0f));
         if (!node.start) {
-            SayIn(width - inset - Px(17.0f), Face::Small, t.text_dim, node.machine);
+            SayIn(width - inset - Px(17.0f), Face::Small, t.text_dim, below);
         } else {
             if (Link(Face::Small, node.start->label, node.start->enabled)) Do(node.start->action);
             ui::Tooltip(node.start->hint.c_str());
@@ -154,6 +158,10 @@ void ServerMainWindow::Navigation(const core::NodeWindow& node) {
 }
 
 void ServerMainWindow::Contents(const core::NodeWindow& node) {
+    if (!node.late.empty()) {
+        ui::NoticeLine(node.late, ToneColour(core::WindowTone::Caution));
+        Gap(6.0f);
+    }
     if (page_ == Page::Settings) return settings_page_.Render(settings_);
     // Without a node the other pages have nothing to show; they say what the overview says
     if (page_ == Page::Overview || !node.runs) {

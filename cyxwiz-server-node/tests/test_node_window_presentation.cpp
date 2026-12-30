@@ -214,7 +214,8 @@ TEST_CASE("Only what the machine measures is shown", "[window]") {
     window = ShowNode(answers, kNow);
     CHECK(window.use.empty());
     CHECK(window.lent.empty());
-    CHECK_FALSE(window.jobs_known);  // not the same as "no job yet"
+    CHECK(window.lent_words == "Asking the node...");
+    CHECK(window.ended_words == "Asking the node...");  // not the same as "no job yet"
 }
 
 TEST_CASE("Training for someone", "[window]") {
@@ -271,7 +272,7 @@ TEST_CASE("What a job does not say yet is left out", "[window]") {
     CHECK(window.jobs[0].loss.empty());
     CHECK(window.jobs[0].curve.empty());
     CHECK(window.ended.empty());
-    CHECK(window.jobs_known);
+    CHECK(Says(window.ended_words, "No job has ended here yet."));
 
     job.phase = JobPhase::LoadingData;
     job.device.clear();
@@ -530,8 +531,66 @@ TEST_CASE("A slow node keeps what it said, with its time", "[window]") {
     answers.answered_at = kNow - 120;
     const auto window = ShowNode(answers, kNow);
     CHECK(window.title == "Online and free");
+    CHECK(window.tone == WindowTone::Caution);
+    CHECK(window.late == "The node has not answered since 20:56. This is how it was then.");  // above every page
+    CHECK(window.as_of == "as of 20:56");
+    CHECK(window.notices.empty());
+
+    answers.node = NodeAnswers::Node::Answers;
+    CHECK(ShowNode(answers, kNow).late.empty());
+    CHECK(ShowNode(answers, kNow).as_of.empty());
+}
+
+TEST_CASE("Times do not go on running from an old answer", "[window]") {
+    auto facts = Working();
+    facts.jobs = 1;
+    facts.reserved_until = kNow + 3600;
+    auto answers = Laptop(facts);
+    NodeJob job;
+    job.id = "job-2";
+    job.phase = JobPhase::Training;
+    job.started_at = kNow - 600;
+    job.epochs = 20;
+    job.progress = 0.5;
+    answers.jobs = std::vector<NodeJob>{job};
+    const auto then = ShowNode(answers, kNow);
+    REQUIRE(then.jobs.size() == 1);
+    REQUIRE_FALSE(then.jobs[0].facts.empty());
+
+    CHECK(TimeOf(answers, kNow + 1800) == kNow + 1800);
+    answers.node = NodeAnswers::Node::Late;
+    CHECK(TimeOf(answers, kNow + 1800) == kNow);
+    const auto later = ShowNode(answers, kNow + 1800);
+    REQUIRE(later.jobs.size() == 1);
+    CHECK(later.jobs[0].facts == then.jobs[0].facts);
+    answers.answered_at = 0;  // it never did
+    CHECK(TimeOf(answers, kNow) == kNow);
+}
+
+TEST_CASE("A list that the node does not give", "[window]") {
+    const std::string why = "The node that runs here is older than this window. Restart it after the update.";
+    auto answers = Laptop(Working());
+    answers.devices_problem = answers.jobs_problem = why;
+    auto window = ShowNode(answers, kNow);
+    REQUIRE(window.notices.size() == 1);  // the same is said once
+    CHECK(window.notices[0].text == why + " What you see here is older.");
+    CHECK(window.lent.size() == 2);
+
+    answers.devices.reset();
+    answers.jobs.reset();
+    window = ShowNode(answers, kNow);
     REQUIRE(window.notices.size() == 1);
-    CHECK(Says(window.notices[0].text, "has not answered since 20:56"));
+    CHECK(window.notices[0].text == why);
+    CHECK(window.lent_words == "Not known.");  // nobody is asking any more
+    CHECK(window.ended_words == "Not known.");
+    CHECK(ListWords("", true).empty());
+    CHECK(ListWords("", false) == "Asking the node...");
+}
+
+TEST_CASE("Before serving is switched off", "[window]") {
+    CHECK(AskBeforeServingNothing(0).empty());
+    CHECK(Says(AskBeforeServingNothing(1), "The model that this node serves stops answering"));
+    CHECK(Says(AskBeforeServingNothing(3), "The 3 models that this node serves stop answering"));
 }
 
 TEST_CASE("One thing at a time", "[window]") {
@@ -852,11 +911,17 @@ TEST_CASE("No model is served", "[models]") {
     CHECK(page.memory.empty());
     CHECK(page.empty ==
           "The node can train for others at the same time. Only programs on this computer can ask your models.");
-    CHECK_FALSE(page.switched_off);
+    CHECK(page.first.empty());
 
     page = ShowModels({}, true, kNow);
-    CHECK(page.switched_off);
     CHECK(page.text == "Serving models is switched off in the settings.");
+    CHECK(page.first == "Switch on \"Serve models\" in the settings first.");
+
+    daemon::ListModelsResponse kept_from_it;  // it is switched on
+    kept_from_it.set_problem("A port for the models is not free: the one programs use (network.http_api_port).");
+    page = ShowModels(kept_from_it, true, kNow);
+    CHECK(page.text == "This node serves no models: " + kept_from_it.problem());
+    CHECK(Says(page.first, "Choose another port in the settings"));
 }
 
 TEST_CASE("The example is a command that works as it is", "[models]") {

@@ -2,6 +2,7 @@
 
 #include "core/grpc_listen.h"
 #include "ipc/job_messages.h"
+#include "ipc/node_channel.h"
 
 #include <algorithm>
 #include <ctime>
@@ -19,27 +20,23 @@ namespace {
 
 constexpr auto kStatusLimit = 3s;
 constexpr auto kListLimit = 5s;
-// A slow disk and a first look for the devices take their time
-constexpr auto kStartLimit = 120s;
-// It answers until its jobs have their checkpoints and its file is written
-constexpr auto kStopLimit = 300s;
+// A list that did not come is not asked for again at once
+constexpr auto kAfterFailure = 5s;
+// Between two questions, besides their usual time, while the owner works in another window
+constexpr auto kMoreRarely = 4s;
 // The newest that the overview can show: whatever runs, and the last ones that ended
 constexpr int kJobs = 20;
-
-// A node that starts is found soon, not after a minute
-grpc::ChannelArguments QuickToReconnect() {
-    grpc::ChannelArguments arguments;
-    arguments.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 500);
-    arguments.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 500);
-    arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 2000);
-    return arguments;
-}
 
 template <typename Response>
 std::string Refusal(const grpc::Status& status, const Response& response) {
     if (!status.ok()) return NodeWatch::WhyNot(status);
     if (response.success()) return {};
     return response.error_message().empty() ? "The node did not do it, and did not say why." : response.error_message();
+}
+
+// Why a list did not come. That none runs any more is what the next status says.
+std::string NotGiven(const grpc::Status& status) {
+    return status.error_code() == grpc::StatusCode::UNAVAILABLE ? "" : NodeWatch::WhyNot(status);
 }
 
 }  // namespace
@@ -72,7 +69,7 @@ struct NodeWatch::CodeQuestion final : Question, grpc::ClientReadReactor<pb::Sig
 
 NodeWatch::NodeWatch(Start start)
     : start_(std::move(start)),
-      channel_(grpc::CreateCustomChannel(start_.address, grpc::InsecureChannelCredentials(), QuickToReconnect())),
+      channel_(ChannelToNode(start_.address)),
       stub_(pb::DaemonService::NewStub(channel_)) {
     answers_.startable = start_.start_node != nullptr;
     // The way to the node is not encrypted, so that a password only goes to this machine's
@@ -126,24 +123,13 @@ void NodeWatch::Update(const Needs& needs) {
     }
     for (const auto& take_in : answered) take_in();
 
-    const auto now = Clock::now();
-    if (answers_.doing == NodeAction::StartNode && start_until_ != Clock::time_point{} && now > start_until_) {
-        End("The node was started and does not answer. Its log says why.");
-    }
-    if (answers_.restarting && now > restart_until_) {
-        answers_.restarting = false;
-        End("The node was to start again and did not. Its log says why.");
-    }
-    if (answers_.stopping && now > stop_until_) {
-        answers_.stopping = false;
-        End("The node was told to stop and still answers. Its log says why.");
-    }
     if (!needs.visible) return;
+    const auto now = needs.focused ? Clock::now() : Clock::now() - kMoreRarely;
     const auto due = [&](const Due& question) { return !question.asked && now >= question.next; };
     if (due(status_)) AskStatus();
     if (!Runs()) return;
     if (needs.devices && due(devices_)) AskDevices();
-    if (needs.jobs == Jobs::All && jobs_known_ == Jobs::Last) jobs_.next = {};
+    if (needs.jobs == Jobs::All && jobs_asked_ == Jobs::Last) jobs_.next = {};
     if (needs.jobs != Jobs::None && due(jobs_)) AskJobs(needs.jobs);
     if (needs.models && due(models_)) AskModels();
 }
@@ -177,40 +163,65 @@ void NodeWatch::AskStatus() {
                        channel_->GetState(false) == GRPC_CHANNEL_READY) {
                 answers_.node = NodeAnswers::Node::Late;
             } else {
+                // With the node goes what it did not do. Why it could not be started stays: none ran then.
+                if (before != NodeAnswers::Node::None) answers_.refusal.clear();
                 answers_.node = NodeAnswers::Node::None;
                 answers_.stopping = false;
                 answers_.answered_at = 0;
                 answers_.devices.reset();
                 answers_.jobs.reset();
                 answers_.models.reset();
-                jobs_known_ = Jobs::None;
+                answers_.devices_problem.clear();
+                answers_.jobs_problem.clear();
+                answers_.models_problem.clear();
+                jobs_asked_ = Jobs::None;
             }
             if (done_at_ > 0 && number >= done_at_) {
                 done_at_ = 0;
                 answers_.doing.reset();
             }
+            EndWhatTookTooLong();
         });
+}
+
+// Judged by what the node has just said: a window that was minimised for an hour knows
+// nothing of it before that
+void NodeWatch::EndWhatTookTooLong() {
+    const auto now = Clock::now();
+    if (answers_.doing == NodeAction::StartNode && start_until_ != Clock::time_point{} && now > start_until_) {
+        End("The node was started and does not answer. Its log says why.");
+    }
+    if (answers_.restarting && now > restart_until_) {
+        answers_.restarting = false;
+        End("The node was to start again and did not. Its log says why.");
+    }
+    if (answers_.stopping && now > stop_until_) {
+        answers_.stopping = false;
+        End("The node was told to stop and still answers. Its log says why.");
+    }
 }
 
 void NodeWatch::AskDevices() {
     devices_.asked = true;
     Ask(&Methods::GetDevices, pb::GetDevicesRequest(), kListLimit,
         [this](const grpc::Status& status, const pb::GetDevicesResponse& response) {
-            if (status.ok()) answers_.devices = response;
             devices_ = {false, Clock::now() + (response.checking() ? 1s : 5s)};
+            answers_.devices_problem = NotGiven(status);
+            if (status.ok()) answers_.devices = response;
         });
 }
 
 void NodeWatch::AskJobs(Jobs which) {
     jobs_.asked = true;
+    jobs_asked_ = which;
     pb::ListJobsRequest request;
     request.set_include_completed(true);
     request.set_limit(which == Jobs::All ? 0 : kJobs);
     Ask(&Methods::ListJobs, request, kListLimit,
-        [this, which](const grpc::Status& status, const pb::ListJobsResponse& response) {
-            jobs_ = {false, Clock::now() + (answers_.status.active_jobs() > 0 ? 1s : 3s)};
+        [this](const grpc::Status& status, const pb::ListJobsResponse& response) {
+            jobs_ = {false, Clock::now() + (!status.ok() ? kAfterFailure : answers_.status.active_jobs() > 0 ? 1s : 3s)};
+            answers_.jobs_problem = NotGiven(status);
             if (!status.ok()) return;
-            jobs_known_ = which;
             std::vector<core::NodeJob> jobs;
             for (const auto& job : response.jobs()) jobs.push_back(ReadJobInfo(job));
             answers_.jobs = std::move(jobs);
@@ -221,7 +232,8 @@ void NodeWatch::AskModels() {
     models_.asked = true;
     Ask(&Methods::ListModels, pb::ListModelsRequest(), kListLimit,
         [this](const grpc::Status& status, const pb::ListModelsResponse& response) {
-            models_ = {false, Clock::now() + 1s};
+            models_ = {false, Clock::now() + (status.ok() ? 1s : kAfterFailure)};
+            answers_.models_problem = NotGiven(status);
             if (status.ok()) answers_.models = response;
         });
 }
@@ -234,15 +246,18 @@ void NodeWatch::Begin(NodeAction action) {
 
 // The button stays as it is until the node's next status, which shows what changed
 void NodeWatch::End(std::string refusal) {
-    answers_.refusal = std::move(refusal);
     start_until_ = {};
     done_at_ = status_asked_ + 1;
-    if (!answers_.refusal.empty()) answers_.doing.reset();
+    if (!refusal.empty()) {  // else what a stop was refused with meanwhile stays
+        answers_.refusal = std::move(refusal);
+        answers_.doing.reset();
+    }
     AskAll();
 }
 
 void NodeWatch::Do(NodeAction action) {
-    if (answers_.doing) return;
+    // One thing at a time. Only a stop does not wait: the other one can take half a minute.
+    if (answers_.doing && action != NodeAction::StopNode) return;
     const auto done = [this](const grpc::Status& status, const auto& response) {
         // That none runs any more is what the next status says
         End(status.error_code() == grpc::StatusCode::UNAVAILABLE ? "" : Refusal(status, response));
@@ -293,7 +308,7 @@ void NodeWatch::StartNode() {
         }
         Later([this, refusal] {
             if (!refusal.empty()) return End(refusal);
-            if (answers_.doing == NodeAction::StartNode) start_until_ = Clock::now() + kStartLimit;
+            if (answers_.doing == NodeAction::StartNode) start_until_ = Clock::now() + start_.start_limit;
             AskAll();
         });
     });
@@ -302,7 +317,7 @@ void NodeWatch::StartNode() {
 void NodeWatch::StopNode() {
     answers_.refusal.clear();
     answers_.stopping = true;
-    stop_until_ = Clock::now() + kStopLimit;
+    stop_until_ = Clock::now() + start_.stop_limit;
     Ask(&Methods::Shutdown, pb::ShutdownRequest(), 10s, [this](const grpc::Status& status, const pb::ShutdownResponse& response) {
         // One that is gone already is what was asked for
         if (status.error_code() != grpc::StatusCode::UNAVAILABLE) answers_.refusal = Refusal(status, response);
@@ -415,19 +430,20 @@ void NodeWatch::SignOut(std::function<void()> then) {
 // ---- Its settings
 
 void NodeWatch::ChangeSettings(std::function<void(pb::SetConfigRequest&)> change,
-                               std::function<void(const std::string&, bool)> then) {
+                               std::function<void(const Saved&)> then) {
     Ask(&Methods::GetConfig, pb::GetConfigRequest(), 10s,
         [this, change = std::move(change), then = std::move(then)](const grpc::Status& status,
                                                                    const pb::GetConfigResponse& config) {
-            if (!status.ok()) return then(WhyNot(status), false);
+            if (!status.ok()) return then({WhyNot(status)});
             pb::SetConfigRequest request;
             request.set_node_name(config.node_name());
             request.set_central_server_address(config.central_server_address());
             request.set_max_concurrent_jobs(config.max_concurrent_jobs());
             request.set_log_level(config.log_level());
             change(request);
-            Ask(&Methods::SetConfig, request, 10s, [then](const grpc::Status& answer, const pb::SetConfigResponse& saved) {
-                then(Refusal(answer, saved), saved.restart_required());
+            // Switching serving off waits for the models that answer
+            Ask(&Methods::SetConfig, request, 60s, [then](const grpc::Status& answer, const pb::SetConfigResponse& saved) {
+                then({Refusal(answer, saved), saved.problem(), saved.restart_required()});
             });
         });
 }
@@ -435,7 +451,7 @@ void NodeWatch::ChangeSettings(std::function<void(pb::SetConfigRequest&)> change
 void NodeWatch::Restart() {
     answers_.refusal.clear();
     answers_.restarting = true;  // at once: nobody asks for a second one
-    restart_until_ = Clock::now() + kStartLimit;
+    restart_until_ = Clock::now() + start_.stop_limit + start_.start_limit;  // it does first all that a stop does
     Ask(&Methods::Restart, pb::RestartRequest(), 10s, [this](const grpc::Status& status, const pb::RestartResponse& response) {
         if (!status.ok() || !response.success()) {
             answers_.restarting = false;

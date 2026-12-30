@@ -26,6 +26,7 @@ private:
     ipc::NodeWatch& node_;
     std::string problem_;
     std::string stop_id_, stop_name_;  // what the question is about
+    bool ask_ = false;                 // "Stop" was pressed in this frame
     std::string copied_;               // the address, or a model's id
     double copied_at_ = 0.0;
 };
