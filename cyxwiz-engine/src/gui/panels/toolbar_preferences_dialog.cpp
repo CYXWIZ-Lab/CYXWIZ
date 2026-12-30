@@ -91,6 +91,7 @@ constexpr PreferencePage kPreferencePages[] = {
     {"Shortcuts", ICON_FA_KEYBOARD, "ENGINE", "keyboard keys bindings hotkeys"},
     {"Storage", ICON_FA_HARD_DRIVE, "ENGINE", "cache caches disk space clear folders"},
     {"Servers", ICON_FA_SERVER, "ENGINE", "server address central gateway sign in account deployment node p2p port"},
+    {"Data sources", ICON_FA_CLOUD_ARROW_DOWN, "ENGINE", "kaggle hugging face huggingface api token key credential test download dataset ask size limit gb"},
     {"Studio", ICON_FA_DIAGRAM_PROJECT, "STUDIO", "auto save minimap canvas zoom node detail icons previews percentages local debug before train animate animation wires values tags"},
     {"Script Editor", ICON_FA_PEN, "STUDIO", "editor tab size whitespace syntax colours minimap word wrap indent line endings trim newline utf-8 files"},
     {"Python", ICON_FA_CODE, "STUDIO", "interpreter venv virtual environment packages pip startup script numpy pycyxwiz console commands"},
@@ -1533,6 +1534,12 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     servers_loaded_ = false;  // read from the config again when it opens
                 }
 
+                if (page == "Data sources") {
+                    RenderDataSourcesTab();
+                } else {
+                    LeaveDataSources();
+                }
+
                 RenderRestoreDefaults(page);
             }
             ImGui::PopTextWrapPos();
@@ -1544,8 +1551,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
             const float close_width = ui::ButtonWidth(close_label, ui::ButtonSize::Regular);
             ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x - close_width - ImGui::GetStyle().ItemSpacing.x * 2.0f);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("Changes apply at once and are saved. The device choice and the Python interpreter have "
-                                "their own Use buttons.");
+            ImGui::TextDisabled("Changes apply at once and are saved. The device choice, the Python interpreter and a "
+                                "token have their own buttons.");
             ImGui::PopTextWrapPos();
             ImGui::SameLine(ImGui::GetContentRegionMax().x - close_width);
             if (ui::SecondaryButton(close_label, true, nullptr, ui::ButtonSize::Regular)) {
@@ -1616,6 +1623,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
             ImGui::EndPopup();
         }
         if (!show_preferences_dialog_) {
+            LeaveDataSources();
             device_selection_dirty_ = false;
             devices_initialized_ = false;
             selected_device_index_ = -1;

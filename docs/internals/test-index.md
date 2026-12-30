@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 566 | 425 |
+| Engine tests | 571 | 430 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -427,6 +427,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_archive_extract` | A downloaded ZIP file unpacked into a folder: what is refused, that the limits count what is written, and that a failure leaves nothing behind. | yes |
 | `test_arrow_data_table` | Arrow &lt;-&gt; DataTable: the Table Viewer profiles its DataTable as Arrow, and opens Arrow results as a DataTable. | yes |
 | `test_arrow_integration` | Tests the complete Data Studio foundation. | no |
 | `test_asset_preview` | Asset Browser light preview: file kinds, the bounded CSV / TSV / Parquet / text peek, the large-file row estimate and the summary line. | yes |
@@ -459,6 +460,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_data_loader_part_pins` | A paired speech set's parts leave by its Data Loader. | yes |
 | `test_data_preview_controls` | Checks `gui/data_preview_table_renderer.h` *(no description in the source yet)* | no |
 | `test_data_preview_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
+| `test_data_sources_presentation` | Preferences &gt; Data sources: the words and buttons of each provider's token in every state, and the download limit's setting. | yes |
 | `test_data_studio_checks` | Data Studio &gt; Validate's model: the checks table and the "Add a check" form. | yes |
 | `test_data_studio_presentation` | Data Studio's shell model: jobs, rail, node strip and the last run. | yes |
 | `test_data_studio_publish` | Data Studio &gt; Publish's model: the outputs table on the Berean tier1 recipe (SQL step -&gt; 4 checks -&gt; Export Parquet). | yes |
@@ -488,6 +490,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_hdf5_table_adapter` | Checks `core/hdf5_table_adapter.h` *(no description in the source yet)* | no |
 | `test_html_document_text` | Checks `core/html_document_text.h` *(no description in the source yet)* | no |
 | `test_html_table` | Tables from HTML outputs: pandas _repr_html_ of the sentiment dataset, a shortened frame, an index name row, entities. | yes |
+| `test_hub_datasets` | Datasets on Kaggle and Hugging Face: what a user pastes, the requests sent for it, and the providers' answers read into one file list and plain words. | yes |
 | `test_image_cv_steps` | The OpenCV image steps. | yes |
 | `test_image_formats` | The Engine's image types (core/image_formats.h): every listed type decodes through the Engine's OpenCV, and types it cannot decode are not listed. | yes |
 | `test_image_gallery_presentation` | Explore &gt; Images: chips, filter, sort, pages, details. | yes |
@@ -646,6 +649,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_engine_config_observability` | Checks `core/engine_config.h` *(no description in the source yet)* | no |
 | `test_error_codes` | Checks `core/error_codes.h` *(no description in the source yet)* | no |
 | `test_http_address_fallback` | HTTP clients try every address a name resolves to. | yes |
+| `test_https_download` | Downloads into a file, against a server on this computer. | yes |
 | `test_machine_capability` | Measured machine capability: verified routes joined with their training benchmarks, the compute score and the environment fingerprint. | no |
 | `test_project_session` | Reopening the last project: the recent project to open and the graph a project had open, kept relative to the project. | yes |
 | `test_runtime_log_inspector` | Checks `core/runtime_log_inspector.h` *(no description in the source yet)* | no |
@@ -668,6 +672,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_clean_model` | A trained noise removal model that cleans recordings, loaded from a checkpoint folder alone. | yes |
 | `test_combine_predictions` | Combine Predictions blends several prediction columns into one new column. | yes |
 | `test_conv1d_branches` | Conv1D, the 1-D pools and Batch Norm in graphs that branch. | yes |
+| `test_credential_store` | The user's own tokens are saved, read, replaced and removed: in memory, and in the system's store under a name of this test's own. | yes |
 | `test_cross_validation_all_rows` | Train on all rows after a cross-validation. | yes |
 | `test_cross_validation_cox_model` | Cross-validation of a Cox Model graph. | yes |
 | `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |

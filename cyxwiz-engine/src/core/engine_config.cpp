@@ -525,6 +525,14 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
         if (config.contains("data") && config["data"].is_object())
             data_budget_bytes_ = config["data"].value("budget_bytes", uint64_t{0});
 
+        download_ask_above_gb_ = kDefaultDownloadAskAboveGb;
+        if (config.contains("data_sources") && config["data_sources"].is_object()) {
+            const auto& sources = config["data_sources"];
+            if (const auto limit = sources.find("ask_above_gb"); limit != sources.end() && limit->is_number_integer())
+                download_ask_above_gb_ = static_cast<int>(
+                    std::clamp<int64_t>(limit->get<int64_t>(), kMinDownloadAskAboveGb, kMaxDownloadAskAboveGb));
+        }
+
         simulation_rate_hz_ = kDefaultSimulationRateHz;
         open_simulation_monitor_on_run_ = true;
         if (config.contains("simulation") && config["simulation"].is_object()) {
@@ -715,6 +723,8 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                 {"name", filter.name}, {"expression", filter.expression}});
         }
         config["data"] = {{"budget_bytes", data_budget_bytes_}};
+        // The limit only: the tokens are in the system's own store (credential_store.h)
+        config["data_sources"] = {{"ask_above_gb", download_ask_above_gb_}};
         config["simulation"] = {{"rate_hz", simulation_rate_hz_},
                                 {"open_monitor_on_run", open_simulation_monitor_on_run_}};
         if (!plugin_settings_.empty()) config["plugin_settings"] = plugin_settings_;
@@ -1334,6 +1344,20 @@ void EngineConfig::SetDataBudgetBytes(uint64_t bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (data_budget_bytes_ != bytes) {
         data_budget_bytes_ = bytes;
+        modified_ = true;
+    }
+}
+
+int EngineConfig::DownloadAskAboveGb() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return download_ask_above_gb_;
+}
+
+void EngineConfig::SetDownloadAskAboveGb(int gb) {
+    gb = std::clamp(gb, kMinDownloadAskAboveGb, kMaxDownloadAskAboveGb);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (download_ask_above_gb_ != gb) {
+        download_ask_above_gb_ = gb;
         modified_ = true;
     }
 }

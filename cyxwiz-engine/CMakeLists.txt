@@ -587,6 +587,8 @@ set(ENGINE_SOURCES
     src/core/training_flow_presentation.cpp  # the node canvas during a run
     src/core/data_input_presentation.cpp
     src/core/cloud_source_presentation.cpp
+    src/core/credential_store.cpp
+    src/core/data_sources_presentation.cpp
     src/core/https_download.cpp  # a dataset's files from Kaggle and Hugging Face
     src/core/hub_datasets.cpp
     src/core/archive_extract.cpp
@@ -702,6 +704,7 @@ set(ENGINE_SOURCES
     src/gui/panels/toolbar_preferences_nodes_panel.cpp
     src/gui/panels/toolbar_preferences_search.cpp
     src/gui/panels/toolbar_preferences_servers.cpp
+    src/gui/panels/toolbar_preferences_data_sources.cpp
     src/gui/panels/toolbar_backend_manager.cpp
     src/gui/panels/toolbar_backend_addons.cpp
     src/gui/panels/toolbar_compute_devices.cpp
@@ -1429,8 +1432,9 @@ if(WIN32)
         _CRT_SECURE_NO_WARNINGS
         NOMINMAX
     )
-    # Link Windows-specific libraries (PDH for CPU metrics in System Monitor)
-    target_link_libraries(cyxwiz-engine-objects PUBLIC pdh)
+    # Link Windows-specific libraries (PDH for CPU metrics in System Monitor,
+    # Advapi32 for the Credential Manager in core/credential_store.cpp)
+    target_link_libraries(cyxwiz-engine-objects PUBLIC pdh advapi32)
     cyxwiz_windows_resources(cyxwiz-engine DESCRIPTION "CyxWiz Engine" ICON)
     # A windowed application: no console window beside the Engine. Debug
     # builds keep the console for developers. main() stays the entry point.
@@ -1446,11 +1450,13 @@ if(WIN32)
 endif()
 
 if(APPLE)
-    # macOS-specific
+    # macOS-specific (Security: the Keychain in core/credential_store.cpp)
     target_link_libraries(cyxwiz-engine-objects PUBLIC
         "-framework Cocoa"
         "-framework IOKit"
         "-framework CoreVideo"
+        "-framework CoreFoundation"
+        "-framework Security"
     )
 endif()
 
@@ -5258,6 +5264,28 @@ if(WIN32)
 endif()
 set_target_properties(test_archive_extract PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME archive_extract COMMAND test_archive_extract)
+
+add_executable(test_credential_store
+    tests/test_credential_store.cpp
+)
+target_link_libraries(test_credential_store PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_credential_store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_credential_store PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_credential_store PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME credential_store COMMAND test_credential_store)
+
+add_executable(test_data_sources_presentation
+    tests/test_data_sources_presentation.cpp
+)
+target_link_libraries(test_data_sources_presentation PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_data_sources_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_data_sources_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_data_sources_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME data_sources_presentation COMMAND test_data_sources_presentation)
 
 # The existing GUI ownership paths, against an isolated loopback RPC fixture.
 add_executable(test_cloud_lifetimes
