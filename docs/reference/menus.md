@@ -272,7 +272,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
 ## Deploy
 
 - **Connect to Server...**: Reserves a Server Node and connects to it. Asks you to sign in first.
-- **Deploy to Server Node...**: Sends the trained model to a Server Node. Asks you to sign in first.
+- **Deploy to Server Node...**: Serves the model through the Server Node of this computer.
 - **Model Serving**: Serves the model on this machine.
 - **Export Model**: Exports the trained model. The same menu is in File.
   - **CyxWiz package (.cyxmodel)** (**Ctrl+E**): Exports the trained model as a CyxWiz package.

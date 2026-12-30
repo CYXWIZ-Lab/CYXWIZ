@@ -222,6 +222,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
     ${_cyxwiz_engine_src}/core/mel_to_audio_compile.cpp
     ${_cyxwiz_engine_src}/core/model_graph_compile.cpp
+    ${_cyxwiz_engine_src}/core/model_importer.cpp
+    ${_cyxwiz_engine_src}/core/formats/cyxmodel_format.cpp
+    ${_cyxwiz_engine_src}/core/formats/cyxmodel_archive.cpp
     ${_cyxwiz_engine_src}/core/loaded_model.cpp
     ${_cyxwiz_engine_src}/core/speak_plan.cpp
     ${_cyxwiz_engine_src}/core/speak_model.cpp

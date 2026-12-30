@@ -15,7 +15,7 @@ This directory contains public sample inputs and integration examples. Examples 
 - `cyxgraph/time_to_event/` — [time to an event](cyxgraph/time_to_event/README.md): a network, a Cox model, boosted trees and a blend on made-up rows, and a model exported to score new rows without the Engine.
 - `data/` — small redistributable input samples used by examples and the Engine build.
 - `python/` and `python_tests/` — Python API examples and parity checks.
-- `server-node/` — a server node settings file and a small graph for a first remote training job.
+- `server-node/` — a server node settings file, a small graph for a first remote training job, and a script that asks the model once the node serves it.
 - `plugins/` — plugin host examples.
 
 Build CyxWiz first using the [installation guide](../INSTALL.md). Examples that use optional Python, ONNX, GPU, or plugin features require those capabilities to be enabled and verified in the build.

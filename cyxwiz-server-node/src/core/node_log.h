@@ -17,9 +17,9 @@ struct NodeLogLine {
     std::string text;
 };
 
-// Where logging.file points: a relative path starts at the settings file's folder;
-// empty is server-node.log in the node's own folder of the user's profile.
-std::filesystem::path NodeLogFile(const std::string& setting, const std::string& config_path);
+// First of all: keeps the log from here on for the file below, which the settings
+// name. A node that starts with the computer has no terminal to say it in.
+void KeepLogOfStart();
 
 // Sends this process's log, and the compute library's, to the console, to `file`
 // (10 MB each, the last five kept) and to the lines below. False when the file

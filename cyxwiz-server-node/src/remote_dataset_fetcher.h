@@ -36,8 +36,9 @@ public:
     bool Fetch(const std::string& dataset_name, std::filesystem::path& file, std::string& error,
                std::string* sha256 = nullptr);
 
-    // Called by the stream reader for each chunk from the Engine.
-    void OnChunk(const cyxwiz::protocol::DatasetFileChunk& chunk);
+    // Called by the stream reader for each chunk from the Engine. While the
+    // disk is behind it waits, and so does the Engine; Cancel() ends that.
+    void OnChunk(cyxwiz::protocol::DatasetFileChunk chunk);
 
     // Unblocks a running Fetch (job stopped or Engine gone).
     void Cancel();
@@ -52,8 +53,9 @@ private:
     int max_resumes_;
 
     std::mutex mutex_;
-    std::condition_variable arrived_;
+    std::condition_variable changed_;  // a chunk came or was taken, or it is cancelled
     std::deque<cyxwiz::protocol::DatasetFileChunk> chunks_;
+    bool takes_chunks_ = false;  // a Fetch runs; mutex_
     std::atomic<bool> cancelled_{false};
     int32_t next_request_id_ = 1;
 };

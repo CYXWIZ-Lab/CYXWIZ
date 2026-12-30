@@ -34,7 +34,7 @@ Python, an optional library).
 | --- | --- | --- |
 | Engine tests | 573 | 431 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
-| Server node tests | 15 | 14 |
+| Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -796,20 +796,33 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_cloud_dataset_fetcher` | A node pulls a dataset file from CyxCloud. | yes |
-| `test_cyxwiz_loader_extension` | A model with an extension node (a user's C++ plugin or Python node) runs the extension's own code, which the Server Node does not have. | no |
 | `test_daemon_client_reconnect` | The GUI's daemon client finds its daemon again after the daemon restarts, and finds a daemon that starts after the GUI. | yes |
+| `test_daemon_service` | The daemon's own answers to the window, the terminal and the commands: how it is doing, its jobs, a stop, a restart, its settings. | yes |
 | `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
-| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 30 more | yes |
+| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 51 more | yes |
 | `test_lent_devices` | What the owner lends decides which path a job trains on: only a checked path, only on a lent device, with the memory the owner gives. | yes |
+| `test_machine_account` | This machine in its owner's account: it registers there once, renews its sign-in with its own key, and is signed out when its owner removes it. | yes |
+| `test_node_commands` | Cyxwiz-node: what each command asks the node, what it prints, and the code it ends with, against a node that answers what the case says. | yes |
+| `test_node_devices` | The list of devices that the window and the commands show, the part of the processor that is lent, and the check of the devices while the node runs. | yes |
+| `test_node_icon` | The node's icon at the clock of Windows' taskbar, and its one window. | yes |
 | `test_node_job_route` | The route a node trains on comes from what the process chose, on any thread. | yes |
+| `test_node_jobs` | The node's list of jobs: where each one is, why it ended, and its file. | yes |
+| `test_node_memory` | What the node keeps over a restart: its id and sign-in at one server, and what its owner lends. | yes |
 | `test_node_open_ports` | Model deployment, inference and the HTTP API check no caller, so a node nobody configured, and the config file that ships with it, open them to this machine only. | yes |
 | `test_node_settings` | Every setting of server_config.yaml is read and saved, one the node does not know is reported, and the log settings do what they say. | yes |
 | `test_node_sign_in` | A running node whose sign-in ran out goes on after its owner signs in again, without a restart. | yes |
-| `test_onnx_loader` | Tests for ONNXLoader class in model_loader.cpp Verifies loading, inference, and resource management for ONNX models. | yes |
+| `test_node_status` | How the node says it is doing: one state, why, and what its owner can do. | yes |
+| `test_node_watch` | The window's questions to its node: none of them holds a frame up, a page that nobody sees asks nothing, and what the owner asks for has its end. | yes |
+| `test_node_window_presentation` | What the node's window shows in each state, from what a node really answers: a laptop with an Intel Iris Xe and an i5-1135G7. | yes |
 | `test_secret_file` | The P2P secret comes from a file kept to its owner, never the command line. | yes |
-| `test_security` | Tests API key management, rate limiting, audit logging, TLS config | yes |
-| `test_sign_in_presentation` | The sign-in screen's words and states, checked against the approved mockup. | yes |
+| `test_security` | Tests API key management, rate limiting, the Docker wrapper | yes |
+| `test_served_models` | Models for the owner's own programs. | yes |
+| `test_sign_in_presentation` | Why there was no sign-in, in words that say what happened and what to do next (the service's raw text never shows), and the typed address of a server. | yes |
+| `test_start_with_computer` | How the system starts the node by itself, and how the node hears that it has to end. | yes |
+| `test_stay_awake` | The computer does not go to sleep by itself while the node holds it awake, and the node knows when it runs on its battery. | yes |
+| `test_window_pages` | The window's own pages, drawn by ImGui without a screen, against a node that answers what the test says. | yes |
+| `test_window_settings` | What the node's window remembers of its own: how it looks, and what it said once. | yes |
 
 ## Python tests
 

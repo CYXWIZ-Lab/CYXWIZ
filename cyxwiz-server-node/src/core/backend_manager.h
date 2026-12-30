@@ -1,27 +1,20 @@
 // backend_manager.h - Singleton service container for server node
 #pragma once
 
-#include <functional>
 #include <memory>
 #include <string>
 #include <mutex>
 
-// Forward declarations
-namespace cyxwiz::servernode::api {
-    class APIKeyManager;
-}
-
 namespace cyxwiz::servernode::core {
 
 class MetricsCollector;
-class StateManager;
 class ConfigManager;
 
 struct NodeConfig {
-    // Node identity. The central server gives the id; it is kept in
-    // node_registration.json, not in the settings file.
+    // Node identity. The central server gives the id; the node keeps it in its
+    // own file (node_memory.h), not in the settings file.
     std::string node_id;
-    std::string node_name;  // empty: "CyxWiz-Node-" and the start of the id
+    std::string node_name;  // empty: the central server makes one of the id it gives
     std::string region;     // empty: listed as "unknown"
 
     // Network - Server addresses. `cyxwiz_server` is the one server address
@@ -40,16 +33,11 @@ struct NodeConfig {
     std::string AuthApiUrl() const;
     std::string ipc_address = "localhost:50054";
     std::string p2p_address = "0.0.0.0:50052";
-    std::string node_service_address = "0.0.0.0:50055";
     // These answer anyone who reaches them, so by default only this machine.
     std::string deployment_address = "127.0.0.1:50056";
     std::string inference_address = "127.0.0.1:50057";
     std::string http_api_address = "127.0.0.1";
     int http_api_port = 8082;
-    bool enable_tls = false;
-    std::string cert_path;
-    std::string key_path;
-    std::string ca_path;
 
     // P2P Authentication
     // File holding the secret that validates the Engine's P2P tokens; it must
@@ -61,10 +49,11 @@ struct NodeConfig {
     bool training_enabled = true;
     int max_concurrent_jobs = 2;
 
-    // Deployment: off opens none of the model services (deployment, inference,
-    // HTTP API)
+    // Models for the owner's own programs: off opens none of the model services
+    // (deployment, inference, HTTP API)
     bool deployment_enabled = true;
-    std::string models_directory = "./models";
+    int memory_for_models_mb = 0;  // that they may take together; 0: a quarter of what is lent
+    bool serve_models_again = true;  // after a restart
 
     // Logging
     std::string log_level = "info";
@@ -88,15 +77,10 @@ public:
 
     // Service access
     MetricsCollector* GetMetricsCollector();
-    StateManager* GetStateManager();
     ConfigManager* GetConfigManager();
-    api::APIKeyManager* GetAPIKeyManager();
 
-    // Configuration
+    // The settings that this program runs with
     const NodeConfig& GetConfig() const { return config_; }
-    // Applies `change` to the settings and to their file. False when the file
-    // could not be read or written: the change then holds for this run only.
-    bool UpdateConfig(const std::function<void(NodeConfig&)>& change);
 
 private:
     BackendManager() = default;
@@ -107,9 +91,7 @@ private:
 
     // Services
     std::shared_ptr<MetricsCollector> metrics_collector_;
-    std::shared_ptr<StateManager> state_manager_;
     std::shared_ptr<ConfigManager> config_manager_;
-    std::shared_ptr<api::APIKeyManager> api_key_manager_;
 
     mutable std::mutex mutex_;
 };

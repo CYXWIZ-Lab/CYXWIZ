@@ -1,11 +1,14 @@
 #pragma once
 
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <variant>
 #include <vector>
 #include <thread>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <grpcpp/grpcpp.h>
 #include "node.pb.h"
@@ -13,6 +16,8 @@
 #include "common.pb.h"
 #include "reservation.pb.h"
 #include "reservation.grpc.pb.h"
+#include "core/node_memory.h"
+#include "core/node_status.h"
 
 namespace cyxwiz {
 namespace servernode {
@@ -29,6 +34,7 @@ struct DeviceAllocation {
     int cores_allocated;       // CPU cores allocated (CPU only)
     uint64_t memory_total;     // Total memory in bytes
     int compute_units;         // Compute units (GPU cores)
+    bool operator==(const DeviceAllocation&) const = default;
 };
 
 // Hardware information collector
@@ -39,12 +45,13 @@ public:
     // compute_score (TOFIX118 P3).
     static void FillMeasuredCapability(protocol::NodeInfo* node_info);
     static int64_t GetAvailableRAM();  // Public - needed for heartbeat updates
+    static int64_t GetTotalRAM();
+    // The IPv4 addresses that others can know this machine by; none without a network
+    static std::vector<std::string> GetLocalAddresses();
 
 private:
     static int GetCPUCores();
-    static int64_t GetTotalRAM();
     static void DetectDevices(protocol::NodeInfo* node_info);
-    static std::string GetLocalIPAddress();
 };
 
 // gRPC client for communicating with Central Server
@@ -54,27 +61,47 @@ public:
 
     // Where to renew the sign-in token
     void SetAuthApiUrl(const std::string& url) { if (!url.empty()) auth_api_url_ = url; }
+    const std::string& AuthApiUrl() const { return auth_api_url_; }
     ~NodeClient();
 
-    // Register this node with Central Server (auto-detects hardware)
-    bool Register();
+    // Where the machine's addresses come from; a test gives others.
+    void SetLocalAddresses(std::function<std::vector<std::string>()> addresses) { local_addresses_ = std::move(addresses); }
 
-    // Register this node with specific device allocations from GUI
-    // Only enabled devices from allocations will be sent to Central Server
-    // refusal: the server's own words when it answered and said no; else unchanged
-    bool RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations, std::string* refusal = nullptr);
+    // The file with what this node remembers. It takes its id and its sign-in
+    // from there, and keeps them there from now on.
+    void RememberIn(core::NodeMemoryFile& memory);
 
-    // Start heartbeat loop (background thread)
-    bool StartHeartbeat(int interval_seconds = 10);
+    // The owner lends these devices, until Disconnect(). The thread of
+    // StartHeartbeat registers the node, and again when the central server has
+    // lost it. Nothing happens when they are the ones it knows.
+    void OfferDevices(const std::vector<DeviceAllocation>& allocations);
+    // OfferDevices, and registers now, for an owner who waits for the answer.
+    // refusal: the server's own words when it answered and said no; else unchanged.
+    // Renew the sign-in first: here it is only looked at, as callers hold locks.
+    bool TakePart(const std::vector<DeviceAllocation>& allocations, std::string* refusal = nullptr);
+    // The owner lends: also while the server is away or refuses the node
+    bool TakesPart() const { return takes_part_; }
 
-    // Stop heartbeat loop
+    // The thread that keeps the node online and its sign-in fresh
+    void StartHeartbeat(int interval_seconds = 10);
     void StopHeartbeat();
 
-    // Disconnect from Central Server (stops heartbeat and clears registration)
+    // The owner lends nothing any more. The sign-in stays.
     void Disconnect();
+    // Disconnect, and forget the sign-in. False: the file with it cannot be
+    // written now; that is tried on.
+    bool SignOut();
 
-    // Send single heartbeat
-    bool SendHeartbeat();
+    // Send single heartbeat. `leaving`: the last one; the central server offers
+    // this node to nobody from then on.
+    bool SendHeartbeat(bool leaving = false);
+    // Whether the node takes new jobs has changed: tell the central server now
+    void BeatNow();
+    // Asks it now and waits until that round is over, at most `limit`: Link()
+    // says what it gave
+    void AskNow(std::chrono::seconds limit);
+    // Others can get this machine now: the central server knows it, and offers it
+    bool OffersJobs() const;
 
     // Update active jobs list
     void SetActiveJobs(const std::vector<std::string>& job_ids);
@@ -87,46 +114,60 @@ public:
         return node_id_;
     }
 
-    // Check if successfully registered
+    const std::string& ServerAddress() const { return central_server_address_; }
+
+    // The central server has given this node its id since the start
     bool IsRegistered() const { return is_registered_; }
 
-    // Set authentication token (JWT from user login)
-    // The owner's sign-in token. Set from the GUI (Apply / Retry); the
-    // heartbeat loop refreshes it through the web API before it expires,
-    // because the central server refuses expired tokens (TOFIX136 E2d).
-    void SetAuthToken(const std::string& token) {
-        std::lock_guard<std::mutex> lock(token_mutex_);
-        auth_token_ = token;
-        needs_sign_in_ = false;
+    // What the central server last said, or that it did not answer. A node
+    // that registered once is not connected while the server is away.
+    core::ServerLink Link() const {
+        std::lock_guard<std::mutex> lock(link_mutex_);
+        return link_;
     }
-    // The owner signed in again while the node runs. A registered node goes on
-    // under the new sign-in from its next heartbeat. When the sign-in belongs to
-    // another account, a working node stays with its own; one that waits for a
-    // sign-in leaves its old account and is free to register anew.
+
+    // The end of the reservation the central server named last (Unix time); 0:
+    // nobody has this machine. A job's own sign-in can know a later one.
+    std::int64_t ReservedUntil() const { return reserved_until_; }
+
+    // The owner's sign-in token (JWT). The thread renews it at the accounts
+    // service, because the central server refuses expired tokens.
+    void SetAuthToken(const std::string& token);
+    // The owner signed in. A node that takes part goes on under the new sign-in
+    // at once. When it belongs to another account, a node in service stays with
+    // its own; else the node leaves its old account, and what that one wished:
+    // the new owner offers it anew.
     // False: the node kept the account it has.
-    bool SignIn(const std::string& token);
+    // `machine`: its place in the account and its key, when the sign-in brought
+    // them along; that ended the key before it.
+    struct MachineKey {
+        std::string id, key;
+    };
+    bool SignIn(const std::string& token, const MachineKey& machine = {});
+    // It works for an account, and stays with it when another one signs in
+    bool KeepsItsAccount() const;
+    // `token` was exchanged for `renewed`; not when the owner signed in meanwhile
+    void SignInRenewed(const std::string& token, const std::string& renewed);
+    // The accounts service ended the sign-in `token`: the machine was removed
+    // from the account, or the account is no longer good. The node signs out,
+    // and keeps the service's words for its owner. The wish to take part stays:
+    // the next sign-in of this account brings it back.
+    void SignInEnded(const std::string& token, const std::string& reason);
     // The sign-in was refused or ran out: the node is offline until the owner
     // signs in again.
     bool NeedsSignIn() const {
         std::lock_guard<std::mutex> lock(token_mutex_);
         return needs_sign_in_;
     }
-    void ClearAuthToken() {
-        std::lock_guard<std::mutex> lock(token_mutex_);
-        auth_token_.clear();
-    }
     bool HasAuthToken() const { return !CurrentToken().empty(); }
     std::string CurrentToken() const {
         std::lock_guard<std::mutex> lock(token_mutex_);
         return auth_token_;
     }
-    // Refresh when less than the refresh margin remains; true when the token
-    // is still usable afterwards.
+    // Renews it in the second half of its life, with this machine's key when it
+    // has one: that also renews a sign-in that ran out. True when it is usable
+    // afterwards.
     bool RefreshAuthTokenIfDue();
-
-    // Callback for when Central Server connection is lost
-    using ConnectionLostCallback = std::function<void()>;
-    void SetConnectionLostCallback(ConnectionLostCallback callback) { connection_lost_callback_ = callback; }
 
     // ========================================================================
     // Job Status Reporting (Server Node → Central Server)
@@ -160,33 +201,42 @@ public:
     // Reservation-Based Payment System (Server Node → Central Server)
     // ========================================================================
 
-    // Report job completion WITHIN reservation (reputation only, no payment)
-    // Called when a training job finishes but reservation timer is still running
-    bool ReportJobCompleteFromNode(
-        const std::string& reservation_id,
-        const std::string& job_id,
-        bool success,
-        const std::string& model_hash = "",
-        const std::map<std::string, double>& final_metrics = {},
-        int64_t training_time_seconds = 0,
-        int32_t epochs_completed = 0,
-        const protocol::JobTiming* timing = nullptr,                 // TOFIX118 P3
-        const protocol::EnvironmentFingerprint* environment = nullptr
-    );
-
-    // Report reservation timer expired (triggers payment release)
-    // Called when the countdown timer reaches 0
-    bool ReportReservationEndFromNode(
-        const std::string& reservation_id,
-        int32_t jobs_completed,
-        int64_t total_compute_time = 0,
-        bool node_available = true
-    );
+    // A job of a reservation ended (it counts for this node's score), or the
+    // reservation itself did (which releases its payment). The report goes out as
+    // soon as the central server answers this node, in the order they came; nobody
+    // waits for it here. While the server is away it is kept, until a day after the
+    // reservation's end (`reservation_ends`, Unix time): the server has forgotten it
+    // then. It is sent once at most, as the server counts every one that it gets.
+    // Kept in memory only.
+    void ReportJobEnd(protocol::ReportJobCompleteFromNodeRequest report, std::int64_t reservation_ends);
+    void ReportReservationEnd(protocol::ReportReservationEndFromNodeRequest report, std::int64_t reservation_ends);
 
 private:
     void HeartbeatLoop();
+    // With round_mutex_ held:
+    bool Register(std::string* refusal);
+    bool Report();  // registers when that is due, then a heartbeat
+    bool HasMoved() const;  // the machine left the address the central server knows
+    void SayGoodbye();
+    // In the memory file; with no lock held:
+    // Id and sign-in. `signed_in`: anew, with this key; without one the machine
+    // gets a new one, as its own can be from before a change of the password
+    void Keep(const MachineKey* signed_in = nullptr);
+    void Wish(bool takes_part);  // what the owner said, and only then: a node that cannot lend now still has the wish
+    void TakeToken(const std::string& token);  // with token_mutex_ held
     void AddAuthMetadata(grpc::ClientContext& context);
     void SignInRefused(const std::string& token, const std::string& reason);
+    // A refused sign-in stays the node's state until there is a new one: a
+    // server that goes away meanwhile does not hide it.
+    void SetLink(core::ServerLink::State state, const std::string& reason = {});
+    struct EndReport {
+        std::variant<protocol::ReportJobCompleteFromNodeRequest, protocol::ReportReservationEndFromNodeRequest> request;
+        std::int64_t until = 0;  // Unix time
+    };
+    void KeepReport(EndReport report);
+    void ReportLoop();
+    bool Send(EndReport report, grpc::ClientContext& context);  // false: it did not reach the server
+    void StoreLink(core::ServerLink::State state, const std::string& reason = {});  // with token_mutex_ held
 
     std::string central_server_address_;
     // Where the sign-in is renewed (the daemon's yaml or --server). It was
@@ -197,9 +247,22 @@ private:
     mutable std::mutex node_id_mutex_;  // guards node_id_ writes vs GetNodeId
     std::string session_token_;
     std::string auth_token_;  // JWT token for authentication (token_mutex_)
-    bool needs_sign_in_ = false;  // auth_token_ was refused or ran out (token_mutex_)
+    bool needs_sign_in_ = false;  // the sign-in was refused, ended or ran out (token_mutex_)
+    long long refresh_after_ = 0;  // the last renewal failed: not before this time (token_mutex_)
     mutable std::mutex token_mutex_;
     std::atomic<bool> is_registered_;
+    std::atomic<std::int64_t> reserved_until_{0};
+
+    // One talk with the central server at a time: a heartbeat, a registration,
+    // or the end of both. Taken first.
+    std::mutex round_mutex_;
+    std::vector<DeviceAllocation> devices_;  // round_mutex_
+    std::atomic<bool> takes_part_{false};
+    std::atomic<bool> must_register_{false};  // the server does not know the node, or not its devices or address of now
+    std::string registered_address_;  // round_mutex_
+    std::function<std::vector<std::string>()> local_addresses_ = &HardwareDetector::GetLocalAddresses;
+
+    core::NodeMemoryFile* memory_ = nullptr;
 
     std::unique_ptr<protocol::NodeService::Stub> stub_;
     std::unique_ptr<protocol::JobStatusService::Stub> job_status_stub_;
@@ -210,14 +273,28 @@ private:
     std::thread heartbeat_thread_;
     std::mutex heartbeat_mutex_;  // starting and stopping heartbeat_thread_
     std::atomic<bool> should_stop_heartbeat_{false};
+    // The next heartbeat goes out now: the owner signed in, or the node ends
+    std::condition_variable heartbeat_due_;
+    std::mutex heartbeat_due_mutex_;
+    bool heartbeat_due_now_ = false;  // heartbeat_due_mutex_
+    std::uint64_t rounds_begun_ = 0, rounds_done_ = 0;  // of the heartbeat; heartbeat_due_mutex_
+
+    // Has its own thread: a slow answer must not hold up the heartbeats
+    std::thread report_thread_;
+    std::mutex reports_mutex_;  // for these
+    std::condition_variable reports_due_;
+    std::deque<EndReport> reports_;
+    bool server_answered_ = false;  // a heartbeat, since the last report came
+    bool reports_over_ = false;
+    grpc::ClientContext* sending_ = nullptr;
+
+    core::ServerLink link_;  // link_mutex_, taken last
+    mutable std::mutex link_mutex_;
     int heartbeat_interval_seconds_;
 
     // Current status
     std::vector<std::string> active_jobs_;
     std::mutex jobs_mutex_;
-
-    // Callback for connection lost events
-    ConnectionLostCallback connection_lost_callback_;
 };
 
 } // namespace servernode

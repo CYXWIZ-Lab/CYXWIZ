@@ -8,10 +8,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -525,6 +527,76 @@ void TestIdOnlyGenerationParity() {
     }
 }
 
+// Scores for each position from the token there, with some that are equal or nearly so
+class ManyLogits : public cyxwiz::Module {
+public:
+    explicit ManyLogits(size_t vocabulary, float spread) : vocabulary_(vocabulary), spread_(spread) {}
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override {
+        const auto length = input.Shape()[1];
+        const auto* ids = input.ReadData<int64_t>();
+        std::vector<float> logits(length * vocabulary_);
+        for (size_t at = 0; at < length; ++at)
+            for (size_t token = 0; token < vocabulary_; ++token) {
+                // Every other token has the score of the one before it, sometimes a hair more
+                const auto pair = static_cast<float>(token / 2 * 2);
+                logits[at * vocabulary_ + token] = spread_ * std::sin(1.3f * pair + 0.7f * static_cast<float>(ids[at] + at)) +
+                    (token % 2 && ids[at] % 3 ? 1e-7f * static_cast<float>(ids[at] % 5) : 0.0f);
+            }
+        return cyxwiz::Tensor({1, length, vocabulary_}, logits.data());
+    }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& gradient) override { return gradient; }
+    std::string GetName() const override { return "ManyLogits"; }
+
+private:
+    size_t vocabulary_;
+    float spread_;
+};
+
+void TestTokensDoNotNeedTheSteps() {
+    using Config = cyxwiz::LanguageModelGenerationConfig;
+    using Mode = cyxwiz::LanguageModelSamplingMode;
+    const std::vector<std::pair<std::string, std::function<void(Config&)>>> settings = {
+        {"greedy", [](Config&) {}},
+        {"greedy with a temperature", [](Config& c) { c.temperature = 0.3f; }},
+        {"a repetition penalty", [](Config& c) { c.repetition_penalty = 1.3f; }},
+        {"frequency and presence penalties", [](Config& c) { c.frequency_penalty = 0.4f; c.presence_penalty = 0.2f; }},
+        {"no repeated pairs", [](Config& c) { c.no_repeat_ngram_size = 2; }},
+        {"blocked tokens", [](Config& c) { c.blocked_token_ids = {0, 1, 6, 7, 30}; }},
+        {"an end token", [](Config& c) { c.eos_token_id = 9; }},
+        {"a context", [](Config& c) { c.max_context_tokens = 11; }},
+        {"a stop check", [](Config& c) { c.stop_check = [](const auto& ids) { return ids.back() % 7 == 3; }; }},
+        {"greedy with filters", [](Config& c) { c.top_k = 3; c.top_p = 0.5f; c.min_p = 0.1f; }},
+        {"beams", [](Config& c) { c.num_beams = 3; }},
+        {"sampling", [](Config& c) { c.sampling_mode = Mode::Multinomial; }},
+        {"sampling, top k", [](Config& c) { c.sampling_mode = Mode::Multinomial; c.top_k = 5; }},
+        {"sampling, top k of all", [](Config& c) { c.sampling_mode = Mode::Multinomial; c.top_k = 500; }},
+        {"sampling, top p", [](Config& c) { c.sampling_mode = Mode::Multinomial; c.top_p = 0.7f; c.temperature = 0.8f; }},
+        {"sampling, min p", [](Config& c) { c.sampling_mode = Mode::Multinomial; c.min_p = 0.2f; }},
+        {"sampling, all filters", [](Config& c) {
+             c.sampling_mode = Mode::Multinomial; c.top_k = 9; c.top_p = 0.9f; c.min_p = 0.05f; c.repetition_penalty = 1.1f; }},
+    };
+    for (const float spread : {0.0f, 1e-6f, 3.0f, 200.0f}) {
+        cyxwiz::SequentialModel model;
+        model.Add<ManyLogits>(40, spread);
+        for (const auto& [name, set] : settings) {
+            for (uint32_t seed = 1; seed < 6; ++seed) {
+                Config config;
+                config.max_new_tokens = 24;
+                set(config);
+                const std::vector<int64_t> prompt = {static_cast<int64_t>(seed * 5), 3, static_cast<int64_t>(seed)};
+                const auto all = cyxwiz::GenerateTokenIdsWithReport(model, prompt, config, seed);
+                config.keep_steps = false;
+                const auto alone = cyxwiz::GenerateTokenIdsWithReport(model, prompt, config, seed);
+                Check(alone.token_ids == all.token_ids && alone.new_token_ids == all.new_token_ids &&
+                          alone.stop_reason == all.stop_reason && alone.remaining_budget == all.remaining_budget,
+                      "the same tokens without the steps: " + name + ", spread " + std::to_string(spread));
+                Check(config.num_beams > 1 || (alone.steps.empty() && all.steps.size() == all.new_token_ids.size()),
+                      "steps are kept only when asked: " + name);
+            }
+        }
+    }
+}
+
 void TestGenerateTokenIdsWithReportRejectsBadPrompt() {
     cyxwiz::SequentialModel model;
     model.Add<ScriptedLogitModule>();
@@ -869,6 +941,7 @@ int main(int argc, char** argv) {
     TestGenerateTokenIdsWithReportStopsAtMaxTokens();
     TestGenerateTokenIdsWithConfigCompatibilityWrapper();
     TestIdOnlyGenerationParity();
+    TestTokensDoNotNeedTheSteps();
     TestGenerateTokenIdsWithReportRejectsBadPrompt();
     TestGenerationOnAnyExecutableModelStreamsSteps();
     TestDecodingOptions();

@@ -1,8 +1,8 @@
 // deployment_client.cpp - gRPC client for Server Node deployment
 #include "deployment_client.h"
+#include "../core/path_text.h"
 #include <spdlog/spdlog.h>
 #include <filesystem>
-#include <thread>
 #include <chrono>
 
 namespace network {
@@ -19,13 +19,7 @@ void DeploymentClient::AddAuthMetadata(grpc::ClientContext& context) {
     }
 }
 
-DeploymentClient::~DeploymentClient() {
-    shutdown_requested_.store(true);
-    if (async_thread_.joinable()) {
-        async_thread_.join();
-    }
-    Disconnect();
-}
+DeploymentClient::~DeploymentClient() { Disconnect(); }
 
 bool DeploymentClient::Connect(const std::string& server_address) {
     spdlog::info("Connecting to Server Node: {}", server_address);
@@ -96,13 +90,15 @@ DeploymentResult DeploymentClient::Deploy(const DeploymentConfig& config) {
     }
 
     // Validate model path exists
-    if (!fs::exists(config.model_path)) {
+    const auto file = cyxwiz::PathFromText(config.model_path);
+    std::error_code ec;
+    if (!fs::exists(file, ec)) {
         result.error_message = "Model file not found: " + config.model_path;
         spdlog::error("{}", result.error_message);
         return result;
     }
 
-    spdlog::info("Deploying model: {} on port {}", config.model_path, config.port);
+    spdlog::info("Deploying model: {}", config.model_path);
 
     try {
         // Build request
@@ -112,19 +108,12 @@ DeploymentResult DeploymentClient::Deploy(const DeploymentConfig& config) {
         // Set deployment type to local server node
         deploy_config->set_type(cyxwiz::protocol::DEPLOYMENT_TYPE_LOCAL_NODE);
 
-        // Set model info
+        // The model has its name from the package, or from its file
         auto* model_info = deploy_config->mutable_model();
-        model_info->set_local_path(config.model_path);
-
-        // Determine model name
-        std::string name = config.model_name;
-        if (name.empty()) {
-            name = fs::path(config.model_path).stem().string();
-        }
-        model_info->set_name(name);
+        model_info->set_local_path(cyxwiz::PathText(fs::absolute(file)));
 
         // Detect format from extension
-        std::string ext = fs::path(config.model_path).extension().string();
+        const std::string ext = cyxwiz::PathText(file.extension());
         if (ext == ".cyxmodel") {
             model_info->set_format(cyxwiz::protocol::MODEL_FORMAT_CYXMODEL);
         } else if (ext == ".onnx") {
@@ -138,15 +127,10 @@ DeploymentResult DeploymentClient::Deploy(const DeploymentConfig& config) {
         }
 
         model_info->set_source(cyxwiz::protocol::MODEL_SOURCE_LOCAL);
-        model_info->set_size_bytes(static_cast<int64_t>(fs::file_size(config.model_path)));
+        if (fs::is_regular_file(file, ec)) model_info->set_size_bytes(static_cast<int64_t>(fs::file_size(file)));
 
-        // Set runtime config
-        deploy_config->set_port(config.port);
-        deploy_config->set_enable_terminal(config.enable_terminal);
-
-        // Add runtime params
-        (*deploy_config->mutable_runtime_params())["gpu_layers"] = std::to_string(config.gpu_layers);
-        (*deploy_config->mutable_runtime_params())["context_size"] = std::to_string(config.context_size);
+        deploy_config->set_gpu_layers(config.gpu_layers);
+        deploy_config->set_context_size(config.context_size);
 
         // Make RPC call
         grpc::ClientContext context;
@@ -175,11 +159,6 @@ DeploymentResult DeploymentClient::Deploy(const DeploymentConfig& config) {
         result.deployment_id = deployment.deployment_id();
         result.endpoint_url = deployment.endpoint_url();
 
-        if (result.endpoint_url.empty()) {
-            // Construct endpoint URL if not provided
-            result.endpoint_url = "http://localhost:" + std::to_string(config.port) + "/v1/predict";
-        }
-
         spdlog::info("Deployment created: id={}, endpoint={}", result.deployment_id, result.endpoint_url);
         return result;
 
@@ -188,33 +167,6 @@ DeploymentResult DeploymentClient::Deploy(const DeploymentConfig& config) {
         spdlog::error("{}", result.error_message);
         return result;
     }
-}
-
-void DeploymentClient::DeployAsync(const DeploymentConfig& config,
-                                    std::function<void(const DeploymentResult&)> callback) {
-    if (shutdown_requested_.load()) return;
-
-    // Wait for any previous async operation
-    if (async_thread_.joinable()) {
-        async_thread_.join();
-    }
-
-    async_thread_ = std::thread([this, config, callback]() {
-        if (shutdown_requested_.load()) {
-            if (callback) {
-                DeploymentResult result;
-                result.error_message = "Shutdown requested";
-                callback(result);
-            }
-            return;
-        }
-
-        auto result = Deploy(config);
-
-        if (callback && !shutdown_requested_.load()) {
-            callback(result);
-        }
-    });
 }
 
 bool DeploymentClient::ListDeployments(std::vector<DeploymentSummary>& deployments) {
@@ -249,19 +201,9 @@ bool DeploymentClient::ListDeployments(std::vector<DeploymentSummary>& deploymen
             summary.model_name = deployment.config().model().name();
             summary.model_path = deployment.config().model().local_path();
             summary.status = static_cast<int>(deployment.status());
-            summary.port = deployment.config().port();
+            summary.status_message = deployment.status_message();
+            summary.endpoint_url = deployment.endpoint_url();
             summary.request_count = deployment.total_requests();
-            summary.avg_latency_ms = deployment.avg_latency_ms();
-
-            // Get gpu_layers from runtime params
-            auto it = deployment.config().runtime_params().find("gpu_layers");
-            if (it != deployment.config().runtime_params().end()) {
-                try {
-                    summary.gpu_layers = std::stoi(it->second);
-                } catch (...) {
-                    summary.gpu_layers = 0;
-                }
-            }
 
             deployments.push_back(summary);
         }
@@ -272,45 +214,6 @@ bool DeploymentClient::ListDeployments(std::vector<DeploymentSummary>& deploymen
     } catch (const std::exception& e) {
         last_error_ = std::string("Exception: ") + e.what();
         spdlog::error("{}", last_error_);
-        return false;
-    }
-}
-
-bool DeploymentClient::GetDeployment(const std::string& deployment_id, DeploymentSummary& summary) {
-    if (!connected_ || !stub_) {
-        last_error_ = "Not connected to Server Node";
-        return false;
-    }
-
-    try {
-        cyxwiz::protocol::GetDeploymentRequest request;
-        request.set_deployment_id(deployment_id);
-
-        grpc::ClientContext context;
-        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
-        AddAuthMetadata(context);
-
-        cyxwiz::protocol::GetDeploymentResponse response;
-        grpc::Status status = stub_->GetDeployment(&context, request, &response);
-
-        if (!status.ok()) {
-            last_error_ = "gRPC error: " + status.error_message();
-            return false;
-        }
-
-        const auto& deployment = response.deployment();
-        summary.id = deployment.deployment_id();
-        summary.model_name = deployment.config().model().name();
-        summary.model_path = deployment.config().model().local_path();
-        summary.status = static_cast<int>(deployment.status());
-        summary.port = deployment.config().port();
-        summary.request_count = deployment.total_requests();
-        summary.avg_latency_ms = deployment.avg_latency_ms();
-
-        return true;
-
-    } catch (const std::exception& e) {
-        last_error_ = std::string("Exception: ") + e.what();
         return false;
     }
 }
@@ -349,49 +252,6 @@ bool DeploymentClient::StopDeployment(const std::string& deployment_id) {
         }
 
         spdlog::info("Deployment stopped: {}", deployment_id);
-        return true;
-
-    } catch (const std::exception& e) {
-        last_error_ = std::string("Exception: ") + e.what();
-        spdlog::error("{}", last_error_);
-        return false;
-    }
-}
-
-bool DeploymentClient::DeleteDeployment(const std::string& deployment_id) {
-    if (!connected_ || !stub_) {
-        last_error_ = "Not connected to Server Node";
-        spdlog::error("{}", last_error_);
-        return false;
-    }
-
-    spdlog::info("Deleting deployment: {}", deployment_id);
-
-    try {
-        cyxwiz::protocol::DeleteDeploymentRequest request;
-        request.set_deployment_id(deployment_id);
-
-        grpc::ClientContext context;
-        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
-        AddAuthMetadata(context);
-
-        cyxwiz::protocol::DeleteDeploymentResponse response;
-        grpc::Status status = stub_->DeleteDeployment(&context, request, &response);
-
-        if (!status.ok()) {
-            last_error_ = "gRPC error: " + status.error_message();
-            spdlog::error("{}", last_error_);
-            return false;
-        }
-
-        if (response.status() != cyxwiz::protocol::STATUS_SUCCESS) {
-            last_error_ = response.has_error() ?
-                response.error().message() : "Delete failed";
-            spdlog::error("{}", last_error_);
-            return false;
-        }
-
-        spdlog::info("Deployment deleted: {}", deployment_id);
         return true;
 
     } catch (const std::exception& e) {

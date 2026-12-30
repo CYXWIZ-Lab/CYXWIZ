@@ -43,11 +43,12 @@ TEST_CASE("An opened service stays open when the settings are saved", "[open_por
 }
 
 TEST_CASE("Which addresses only this machine reaches", "[open_ports]") {
-    for (const char* closed : {"127.0.0.1", "127.0.0.1:50056", "localhost", "localhost:50054", "[::1]:8082", "::1"}) {
+    for (const char* closed : {"127.0.0.1", "127.0.0.1:50056", "localhost", "localhost:50054", "[::1]:8082", "[::1]", "::1", "127.8.0.1:1"}) {
         INFO(closed);
         CHECK(OnlyThisMachine(closed));
     }
-    for (const char* open : {"0.0.0.0:50056", "[::]:50056", "192.0.2.7:8082", "localhost.example.com:1", "", "1127.0.0.1"}) {
+    for (const char* open : {"0.0.0.0:50056", "[::]:50056", "192.0.2.7:8082", "localhost.example.com:1", "127.example.com:50054",
+                             "127.0.0.1.example.com", "", "1127.0.0.1"}) {
         INFO(open);
         CHECK_FALSE(OnlyThisMachine(open));
     }

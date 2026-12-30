@@ -12,6 +12,7 @@
 #include <set>
 #include <cyxwiz/optimizers/adam.h>
 #include "optimizer_step.h"
+#include "path_text.h"
 #include "training_generation_preview.h"
 #include "spatial_batch_layout.h"
 #include "spatial_sequential_head.h"
@@ -1714,7 +1715,7 @@ void TrainingExecutor::Train(
     for (const auto& p : module_provenance_)
         if (p.module_index && *p.module_index < snapshot_run_record_.module_nodes.size())
             snapshot_run_record_.module_nodes[*p.module_index] = p.node_id;
-    snapshot_run_record_.checkpoint_folder = run_folder_.string();
+    snapshot_run_record_.checkpoint_folder = PathText(run_folder_);
     if (auto check = std::move(prepared_reader_check_); check) check(resume_identity_);
     if (roles.folder_fingerprints && !resume_identity_.dataset_manifest_json.empty() &&
         (resume_enabled_ || !resume_from_.empty())) {
@@ -1909,8 +1910,8 @@ void TrainingExecutor::Train(
             }
             for (const auto& folder : set_aside) {
                 spdlog::info("TrainingExecutor: a checkpoint after the resumed one is kept aside as {}",
-                             folder.string());
-                TrainingTraceCollector::Instance().RecordRuntimeEvent("Resume.SetAside", folder.string());
+                             PathText(folder));
+                TrainingTraceCollector::Instance().RecordRuntimeEvent("Resume.SetAside", PathText(folder));
             }
         }
         if (scheduler_controller_) {
@@ -2012,12 +2013,12 @@ void TrainingExecutor::Train(
             m.resumed_after_epoch = restored.completed_epoch;
             m.resume_exact = exact;
             m.resume_not_exact_reason = not_exact;
-            m.last_resume_checkpoint = resume_from_.string();
+            m.last_resume_checkpoint = PathText(resume_from_);
         });
-        spdlog::info("TrainingExecutor: resumed from {} after epoch {} ({})", resume_from_.string(),
+        spdlog::info("TrainingExecutor: resumed from {} after epoch {} ({})", PathText(resume_from_),
                      restored.completed_epoch, exact ? std::string("exact") : "not exact: " + not_exact);
         TrainingTraceCollector::Instance().RecordRuntimeEvent(
-            "Resume", resume_from_.string() + "; completed_epoch=" + std::to_string(restored.completed_epoch));
+            "Resume", PathText(resume_from_) + "; completed_epoch=" + std::to_string(restored.completed_epoch));
     }
 
     if (generation_preview_ && config_.generation_preview.baseline && start_epoch == 1) {
@@ -2443,7 +2444,7 @@ void TrainingExecutor::Train(
                         TrainingTraceCollector::Instance()
                             .RecordCheckpointSaved(
                                 epoch,
-                                (run_folder_ / best_record_->folder).string(),
+                                PathText(run_folder_ / best_record_->folder),
                                 validation_has_loss ? current.val_loss : 0.0f,
                                 validation_has_loss ? current.val_accuracy : 0.0f,
                                 true);
@@ -2672,7 +2673,7 @@ void TrainingExecutor::Train(
     // skips them, and a range test (which trains a throwaway copy) by intent.
     const bool after_training = !stop_requested_.load() && !range_test_;
     if (save_best_checkpoint && best_record_) {
-        final_metrics.best_checkpoint = (run_folder_ / best_record_->folder).string();
+        final_metrics.best_checkpoint = PathText(run_folder_ / best_record_->folder);
         UpdateMetrics([&](TrainingMetrics& m) { m.best_checkpoint = final_metrics.best_checkpoint; });
     }
     // The best is restored whole (TRN-20): the weights, the optimizer's
@@ -3602,7 +3603,7 @@ bool TrainingExecutor::SaveBestCheckpoint(int epoch, float val_loss) {
         const std::string kept = best_record_ ? "the best stays epoch " + std::to_string(best_record_->epoch)
                                               : std::string("no best is kept yet");
         spdlog::error("TrainingExecutor: the best checkpoint of epoch {} was not saved ({}): {}; {}", epoch,
-                      directory.string(), save_error, kept);
+                      PathText(directory), save_error, kept);
         TrainingTraceCollector::Instance().RecordRuntimeWarning(
             "BestCheckpoint.Failed", "epoch " + std::to_string(epoch) + ": " + save_error + "; " + kept);
         return false;
@@ -3629,7 +3630,7 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch, const std::opti
                                                     : TrainingResumeCheckpointName(completed_epoch + 1, 0));
     // Kept already at this batch: a stop that came while the last one was
     // being written. It is the stop's now: the clock does not replace it.
-    if (in_epoch && directory.string() == GetMetrics().last_resume_checkpoint) {
+    if (in_epoch && PathText(directory) == GetMetrics().last_resume_checkpoint) {
         clock_checkpoint_.clear();
         return true;
     }
@@ -3642,7 +3643,7 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch, const std::opti
     }
     if (!save_error.empty() ||
         !SaveTrainingCheckpoint(directory, CheckpointKind::Resume, *model_, *optimizer_, state, save_error)) {
-        spdlog::warn("TrainingExecutor: resume checkpoint {} not saved: {}", directory.string(), save_error);
+        spdlog::warn("TrainingExecutor: resume checkpoint {} not saved: {}", PathText(directory), save_error);
         TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Failed", save_error);
         return false;
     }
@@ -3652,8 +3653,8 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch, const std::opti
     }
     clock_checkpoint_ = by_clock ? directory : std::filesystem::path();
     PruneRunCheckpoints(run_folder_, resume_keep_ + (by_clock ? 1 : 0));  // on top of the epoch ends
-    UpdateMetrics([&](TrainingMetrics& m) { m.last_resume_checkpoint = directory.string(); });
-    TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Saved", directory.string());
+    UpdateMetrics([&](TrainingMetrics& m) { m.last_resume_checkpoint = PathText(directory); });
+    TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Saved", PathText(directory));
     if (resume_checkpoint_callback_) {
         resume_checkpoint_callback_(directory, in_epoch ? in_epoch->epoch : completed_epoch,
                                     in_epoch ? in_epoch->next_batch : 0);
@@ -4091,7 +4092,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                         "step): no checkpoint at epoch " + std::to_string(epoch) + " batch " +
                         std::to_string(batch_num) + "; a resumed run continues from the newest resume checkpoint" +
                         (newest.empty() ? std::string(" (none yet)")
-                                        : ", " + std::filesystem::path(newest).filename().string());
+                                        : ", " + PathText(PathFromText(newest).filename()));
                     spdlog::warn("TrainingExecutor: {}", message);
                     TrainingTraceCollector::Instance().RecordRuntimeWarning("ResumeCheckpoint.Skipped", message);
                 }

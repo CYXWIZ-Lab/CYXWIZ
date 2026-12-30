@@ -1,9 +1,10 @@
 # CyxWiz Server Node
 
-The Server Node is the worker-side CyxWiz application. This directory builds two executables:
+The Server Node is the worker-side CyxWiz application. This directory builds three executables:
 
-- `cyxwiz-server-gui` for graphical configuration and monitoring;
-- `cyxwiz-server-daemon` for daemon-style execution.
+- `cyxwiz-server-daemon`, the node itself, without a window;
+- `cyxwiz-server-gui`, its window, and `--tui` for a terminal;
+- `cyxwiz-node`, its commands for a terminal and for scripts ([every command](../docs/server-and-cloud/server-node/commands.md)).
 
 ## Responsibilities
 
@@ -33,7 +34,7 @@ Or build the targets directly:
 
 ```powershell
 cmake --preset windows-debug -DCYXWIZ_BUILD_ENGINE=OFF -DCYXWIZ_BUILD_SERVER_NODE=ON
-cmake --build --preset windows-debug --target cyxwiz-server-daemon cyxwiz-server-gui
+cmake --build --preset windows-debug --target cyxwiz-server-daemon cyxwiz-server-gui cyxwiz-node
 ```
 
 See [the root README](../README.md), [installation guide](../INSTALL.md), and [security policy](../SECURITY.md).

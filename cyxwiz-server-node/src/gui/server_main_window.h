@@ -1,105 +1,52 @@
-// server_main_window.h - Main window with sidebar navigation
+// server_main_window.h - the node's window: its pages at the left with how the node
+// is doing, and the chosen one beside them. While the node is signed out the sign-in
+// is all there is.
 #pragma once
 
-#include "core/state_manager.h"
-#include <memory>
-#include <string>
-
-namespace cyxwiz::servernode::ipc {
-    class DaemonClient;
-}
+#include "core/window_settings.h"
+#include "gui/overview_page.h"
+#include "gui/panels/allocation_panel.h"
+#include "gui/panels/job_monitor_panel.h"
+#include "gui/panels/logs_panel.h"
+#include "gui/panels/models_panel.h"
+#include "gui/panels/settings_panel.h"
+#include "gui/sign_in_page.h"
+#include "gui/texture.h"
+#include "ipc/node_watch.h"
 
 namespace cyxwiz::servernode::gui {
 
-// Forward declarations for panels
-class DashboardPanel;
-class JobMonitorPanel;
-class ModelBrowserPanel;
-class DeploymentPanel;
-class APIKeysPanel;
-class SettingsPanel;
-class LogsPanel;
-class AnalyticsPanel;
-class FineTuningPanel;
-class LoginPanel;
-class AccountSettingsPanel;
-class HardwarePanel;
-class AllocationPanel;
-
-class ServerMainWindow : public core::StateObserver {
+class ServerMainWindow {
 public:
-    explicit ServerMainWindow(ipc::DaemonClient* daemon_client = nullptr);
-    ~ServerMainWindow() override;
+    // `settings`: changed here when the owner changes how the window looks
+    ServerMainWindow(ipc::NodeWatch& node, core::WindowSettings& settings);
 
-    void Render();
-    void ResetDockLayout();
-
-    // StateObserver overrides
-    void OnJobsChanged() override;
-    void OnDeploymentsChanged() override;
-    void OnMetricsUpdated() override;
-    void OnConnectionStatusChanged() override;
+    // Takes in what the node answered and asks for what the page shows; every time
+    // the program wakes up, also while nobody sees the window or works in it
+    void Update(bool visible, bool focused);
+    void Draw();
 
 private:
-    void RenderDockSpace();
-    void RenderSidebar();
-    void RenderStatusBar();
-    void RenderCurrentPanel();
-    void BuildInitialDockLayout();
+    enum class Page { Overview, Devices, Jobs, Models, Logs, Settings };
+    void Navigation(const core::NodeWindow& node);
+    void Contents(const core::NodeWindow& node);
+    void Do(core::NodeAction action);
 
-    // Sidebar items
-    enum class SidebarItem {
-        Dashboard = 0,
-        Hardware,
-        Allocation,
-        Analytics,
-        Jobs,
-        Models,
-        FineTuning,
-        Deploy,
-        APIKeys,
-        Settings,
-        Logs,
-        Account,
-        COUNT
-    };
+    ipc::NodeWatch& node_;
+    core::WindowSettings& settings_;
+    Texture logo_;
+    Page page_ = Page::Overview, drawn_ = Page::Overview;  // to show, and in the frame before
+    int meeting_ = 0;
+    bool other_account_ = false;  // the owner wants to sign in with another one
+    bool card_shown_ = false;     // the sign-in, in the frame before
 
-    struct SidebarEntry {
-        SidebarItem item;
-        const char* icon;
-        const char* label;
-        const char* tooltip;
-    };
-
-    static const SidebarEntry sidebar_entries_[];
-
-    // Panels
-    std::unique_ptr<LoginPanel> login_;
-    std::unique_ptr<DashboardPanel> dashboard_;
-    std::unique_ptr<HardwarePanel> hardware_;
-    std::unique_ptr<AllocationPanel> allocation_;
-    std::unique_ptr<AnalyticsPanel> analytics_;
-    std::unique_ptr<JobMonitorPanel> job_monitor_;
-    std::unique_ptr<ModelBrowserPanel> model_browser_;
-    std::unique_ptr<FineTuningPanel> fine_tuning_;
-    std::unique_ptr<DeploymentPanel> deployment_;
-    std::unique_ptr<APIKeysPanel> api_keys_;
-    std::unique_ptr<SettingsPanel> settings_;
-    std::unique_ptr<LogsPanel> logs_;
-    std::unique_ptr<AccountSettingsPanel> account_settings_;
-
-    // State
-    SidebarItem selected_item_ = SidebarItem::Dashboard;
-    bool first_frame_ = true;
-    bool show_about_dialog_ = false;
-
-    // Cached state for status bar
-    int active_jobs_count_ = 0;
-    int deployed_models_count_ = 0;
-    std::string connection_status_text_ = "Disconnected";
-
-    // Daemon client (for dual-process mode)
-    ipc::DaemonClient* daemon_client_ = nullptr;
+    SignInPage sign_in_;
+    OverviewPage overview_;
+    AllocationPanel allocation_;
+    JobMonitorPanel jobs_;
+    ModelsPanel models_;
+    LogsPanel logs_;
+    SettingsPanel settings_page_;
 };
 
-} // namespace cyxwiz::servernode::gui
+}  // namespace cyxwiz::servernode::gui

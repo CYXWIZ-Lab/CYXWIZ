@@ -69,6 +69,17 @@ int main() {
     r = ReachFromFrontDoorHealth(200, "<html>a website</html>");
     Check(r.central == ServiceReach::NotReachable, "something that is not a front door");
 
+    // The sign-in service on its own: any 200 counts, and a door in front of it says who is down
+    Check(ReachFromApiHealth(200, "ok") == ServiceReach::Reachable, "the sign-in service answers");
+    Check(ReachFromApiHealth(503, R"({"front":"ok","services":{"api":"up","central":"up","gateway":"down"}})") ==
+              ServiceReach::Reachable,
+          "the sign-in answers though the gateway is down");
+    Check(ReachFromApiHealth(503, R"({"front":"ok","services":{"api":"down","central":"up","gateway":"up"}})") ==
+              ServiceReach::NotReachable,
+          "the sign-in is down behind its door");
+    Check(ReachFromApiHealth(503, "") == ServiceReach::NotReachable && ReachFromApiHealth(0, "") == ServiceReach::NotReachable,
+          "no answer from the sign-in service");
+
     v = DescribeServerAddress("http://localhost:8000", ServiceSet::EngineServices);
     ServerReach mixed;
     mixed.central = ServiceReach::Reachable;

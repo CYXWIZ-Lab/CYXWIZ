@@ -124,6 +124,7 @@ private:
     // measure the job once per graph and batch size, then draw the card.
     void UpdateJobEstimate();
     cyxwiz::JobFitCard CurrentJobFitCard() const;
+    std::string JobName() const;
     void RenderJobFitCard(const cyxwiz::JobFitCard& card);
 
     // Reconnection support (after Engine restart)

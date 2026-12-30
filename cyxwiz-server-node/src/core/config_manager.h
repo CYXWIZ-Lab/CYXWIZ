@@ -23,12 +23,11 @@ public:
     // saves. False, with nothing changed, when the file cannot be read or written.
     bool Update(const std::function<void(NodeConfig&)>& change);
 
-    bool LoadConfig(const std::string& path, NodeConfig& config);
+    // `why`: gets what is wrong with a file that cannot be read, which else goes to the log
+    static bool LoadConfig(const std::string& path, NodeConfig& config, std::string* why = nullptr);
+    // Writes the settings alone: comments and keys that are no setting are not kept.
+    // The old file stays whole until the new one takes its place.
     bool SaveConfig(const NodeConfig& config, const std::string& path);
-
-    // Sets in `into` what differs between `before` and `after`: a window saves
-    // what its user changed, not everything it showed.
-    static void CopyChanges(const NodeConfig& before, const NodeConfig& after, NodeConfig& into);
 
     // Get default config
     static NodeConfig GetDefaultConfig();
@@ -38,7 +37,7 @@ public:
 
 private:
     // first_read: also says what is wrong in the file
-    static bool Read(const std::string& path, NodeConfig& config, bool first_read);
+    static bool Read(const std::string& path, NodeConfig& config, bool first_read, std::string* why = nullptr);
 
     mutable std::mutex mutex_;  // guards the two below
     std::string path_;
