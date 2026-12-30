@@ -1,10 +1,10 @@
 #include "hub_datasets.h"
 
-#include "backend_pack_path.h"
 #include "node_executors/text_vectorizer_contract.h"
 #include "path_text.h"
 #include "portable_name.h"
 
+#include <cyxwiz/utilities.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -27,13 +27,8 @@ constexpr int kKagglePageSize = 200;
 constexpr size_t kMaxTypedBytes = 2048;
 constexpr size_t kMaxReasonBytes = 300;
 constexpr size_t kMaxAccountBytes = 80;
-
-std::string Lower(std::string_view text) {
-    std::string lower(text);
-    for (char& c : lower)
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return lower;
-}
+constexpr size_t kMaxFolderNameBytes = 80;
+constexpr size_t kFolderDigestLetters = 8;
 
 bool IsLetterOrDigit(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
 
@@ -285,7 +280,7 @@ Failure ExplainHub(const Source& source, const HttpsAnswer& answer, bool with_to
 }
 
 // The text as JSON, unless it is an error in the shape of an answer
-Failure ReadAnswer(const Source& source, const std::string& text, json& read) {
+Failure ReadAnswer(const Source& source, const std::string& text, bool with_token, json& read) {
     read = json::parse(text, nullptr, false);
     const std::string name = ProviderName(source.From());
     if (read.is_discarded() || !read.is_structured())
@@ -297,7 +292,7 @@ Failure ReadAnswer(const Source& source, const std::string& text, json& read) {
     answer.status = *status;
     answer.message = name + " refused the request (answer " + std::to_string(*status) + ").";
     answer.error_body = text;
-    return ExplainFailure(source, answer, true);
+    return ExplainFailure(source, answer, with_token);
 }
 
 // The cursor in <https://...?cursor=...>; rel="next". httplib has unescaped the
@@ -331,7 +326,7 @@ std::string DayOf(const std::string& time) {
 
 void AddFile(std::string path, std::optional<uint64_t> bytes, Listing& listing) {
     auto safe = MakeSafePath(path);
-    if (safe.problem != PathProblem::None || !listing.taken.insert(runtime::FoldBackendPackPath(safe.path)).second) {
+    if (safe.problem != PathProblem::None || !listing.taken.insert(AsciiLower(safe.path)).second) {
         ++listing.left_out;
         return;
     }
@@ -342,6 +337,19 @@ bool IsCommit(std::string_view version) {
     return version.size() == 40 && std::all_of(version.begin(), version.end(), [](char c) {
                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
            });
+}
+
+// `text` as it is when a folder can have that name. When it had to be changed
+// or cut, or is `unclear` because something else reads the same, a digest of
+// `original` keeps the two apart.
+std::string FolderName(const std::string& text, const std::string& original, bool unclear) {
+    const auto name = PortableName(text);
+    if (name == text && name.size() <= kMaxFolderNameBytes && !unclear) return name;
+    auto length = (std::min)(name.size(), kMaxFolderNameBytes - kFolderDigestLetters - 1);
+    // Not in the middle of a UTF-8 letter
+    while (length > 0 && length < name.size() && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80) --length;
+    return name.substr(0, length) + "-" +
+           Utilities::HashText(original, "sha256").sha256_hash.substr(0, kFolderDigestLetters);
 }
 
 }  // namespace
@@ -371,7 +379,14 @@ TokenCheck ReadTokenCheck(Provider provider, const HttpsTextAnswer& answer) {
         return {false, name + " did not accept the token. Create a new one and save it here."};
     if (!answer.Ok()) return {false, answer.message};
     if (error) return {false, name + " refused the request (answer " + std::to_string(status) + ")."};
-    const auto account = TextOf(read, provider == Provider::Kaggle ? "userName" : "name");
+    // A page put in between, by a proxy or a network that asks to sign in, is a
+    // normal answer too: only the provider's own shape counts. What Kaggle calls
+    // the account is not known for sure, so there a missing one is no fault.
+    const bool kaggle = provider == Provider::Kaggle;
+    const auto account = TextOf(read, kaggle ? "userName" : "name");
+    const bool refusal = read.contains("error") || (read.contains("code") && read.contains("message"));
+    if (!read.is_object() || refusal || (account.empty() && !kaggle))
+        return {false, name + " sent an answer the Engine cannot read."};
     const bool named = !account.empty() && account.size() <= kMaxAccountBytes && IsPlainLine(account);
     return {true, "Works: " + name + " accepted the token" + (named ? " of the account " + account : std::string()) + "."};
 }
@@ -390,11 +405,11 @@ ParsedSource ParseSource(std::string_view typed, Provider provider) {
     const auto scheme_end = rest.find("://");
     const bool has_scheme = scheme_end != std::string_view::npos;
     if (has_scheme) {
-        const auto scheme = Lower(rest.substr(0, scheme_end));
+        const auto scheme = AsciiLower(rest.substr(0, scheme_end));
         if (scheme != "https" && scheme != "http") return Refuse("This is not a web address. One begins with https://.");
         rest.remove_prefix(scheme_end + 3);
     }
-    const auto host = Lower(rest.substr(0, rest.find_first_of("/?#")));
+    const auto host = AsciiLower(rest.substr(0, rest.find_first_of("/?#")));
     const bool kaggle = host == "www.kaggle.com" || host == "kaggle.com";
     const bool hugging_face = host == "huggingface.co" || host == "www.huggingface.co" || host == "hf.co";
     if (has_scheme || kaggle || hugging_face) {
@@ -470,9 +485,9 @@ std::vector<HttpsRequest> DetailsRequests(const Source& source) {
     return {request};
 }
 
-Failure ReadDetails(const Source& source, const std::string& text, Details& details) {
+Failure ReadDetails(const Source& source, const std::string& text, bool with_token, Details& details) {
     json answer;
-    if (auto failure = ReadAnswer(source, text, answer); failure.Failed()) return failure;
+    if (auto failure = ReadAnswer(source, text, with_token, answer); failure.Failed()) return failure;
     if (source.From() == Provider::Kaggle) {
         // GetDataset; a version the user asked for stays
         if (const auto number = BytesOf(answer, "currentVersionNumber"); number && *number > 0 && details.version.empty())
@@ -533,9 +548,10 @@ HttpsRequest FilesRequest(const Source& source, const std::string& page) {
                          body);
 }
 
-Failure AppendPage(const Source& source, const std::string& text, const std::string& link, Listing& listing) {
+Failure AppendPage(const Source& source, const std::string& text, const std::string& link, bool with_token,
+                   Listing& listing) {
     json answer;
-    if (auto failure = ReadAnswer(source, text, answer); failure.Failed()) return failure;
+    if (auto failure = ReadAnswer(source, text, with_token, answer); failure.Failed()) return failure;
     const bool hugging_face = source.From() == Provider::HuggingFace;
     const std::string name = ProviderName(source.From());
     const Failure unreadable{Problem::Other, name + " sent a file list the Engine cannot read.", {}};
@@ -631,10 +647,11 @@ std::filesystem::path DownloadFolder(const Source& source, const Listing& listin
     std::string version = !source.version.empty() ? source.version : !listing.newest.empty() ? listing.newest : "current";
     if (IsCommit(version)) version.resize(12);
     std::string id = source.id;
-    // One folder for each source, so owner and name share it
+    // One folder for each source, so owner and name share it: a/b as a--b
     if (const auto slash = id.find('/'); slash != std::string::npos) id.replace(slash, 1, "--");
-    return std::filesystem::path(ProviderId(source.From())) / PathFromText(PortableName(id)) /
-           PathFromText(PortableName(version));
+    const bool own_dashes = source.id.find("--") != std::string::npos;  // a--b/c would be a/b--c
+    return std::filesystem::path(ProviderId(source.From())) / PathFromText(FolderName(id, source.id, own_dashes)) /
+           PathFromText(FolderName(version, version, false));
 }
 
 }  // namespace cyxwiz::hub

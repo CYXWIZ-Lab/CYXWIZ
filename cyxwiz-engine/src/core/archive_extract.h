@@ -4,7 +4,8 @@
 // links and passwords are refused, and the limits count what is really
 // written, not what the ZIP says about itself. A name that only this computer
 // cannot hold is changed instead (MakeSafePath in portable_name.h): "what?.txt"
-// is saved as "what_.txt". Two files that end up with one name refuse the ZIP.
+// is saved as "what_.txt". Two files that end up with one name refuse the ZIP,
+// and so does a name that is not UTF-8.
 //
 // Whether a file is a ZIP at all: IsZipFile (plain_text_source.h).
 
@@ -31,7 +32,7 @@ using ExtractProgress = std::function<bool(uint64_t files, uint64_t bytes)>;
 enum class ExtractOutcome {
     Ok,
     NotReadable,  // no ZIP file, or a damaged one
-    Refused,      // an unsafe, too long, too deep or doubled name, a link or a password
+    Refused,      // an unreadable, unsafe, too long, too deep or doubled name, a link or a password
     TooManyEntries,
     TooLarge,
     NoDiskSpace,

@@ -2,7 +2,8 @@
 // downloading datasets, kept in the system's own store
 // (core/credential_store.h), and the size from which a download asks first.
 // The words and states come from core/data_sources_presentation. A token is
-// only here between typing it and Save, and while Test asks its provider.
+// only here from typing it until it is saved or the page is left, and while
+// Test asks its provider.
 
 #include "toolbar.h"
 
@@ -18,8 +19,15 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <future>
+#include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 // Only its declarations, for the undo record of a text field: imgui_internal.h
 // has set what it needs, and the functions come with
@@ -36,14 +44,16 @@ namespace view = cyxwiz::data_sources_view;
 constexpr float kMinFieldWidth = 120.0f;
 constexpr uint64_t kMaxTestAnswerBytes = 1024 * 1024;
 
-// Runs off the GUI thread; the secret is overwritten when it ends
-hub::TokenCheck TestToken(hub::Provider provider, core::Secret secret) {
+// Runs off the GUI thread; the secret is overwritten when it ends. `closing`
+// ends it before its next step, at the latest after one of the waits below.
+hub::TokenCheck TestToken(hub::Provider provider, core::Secret secret, std::shared_ptr<const std::atomic<bool>> closing) {
     HttpsAccess access;
     access.token = secret.View();
     access.token_hosts = hub::ProviderHosts(provider);
-    access.connect_timeout_seconds = 10;
+    access.connect_timeout_seconds = 5;
     access.read_timeout_seconds = 15;
-    return hub::ReadTokenCheck(provider, FetchText(hub::TokenCheckRequest(provider), access, kMaxTestAnswerBytes));
+    const auto go_on = [&closing](uint64_t, uint64_t) { return !closing->load(); };
+    return hub::ReadTokenCheck(provider, FetchText(hub::TokenCheckRequest(provider), access, kMaxTestAnswerBytes, go_on));
 }
 
 bool HasEnded(const std::future<hub::TokenCheck>& test) {
@@ -87,10 +97,15 @@ void HelpLine(const view::Provider& provider) {
 }
 
 // ImGui keeps copies of the text field used last. A token must not stay in
-// them either: a crash dump would hold it. A field being typed in is left alone.
-void WipeTextFieldCopies() {
+// them either: a crash dump would hold it. A field being typed in is left
+// alone, unless the page is left: then the typing ends first, so that ImGui
+// works with none of this any more.
+void WipeTextFieldCopies(bool leaving) {
     ImGuiContext& g = *ImGui::GetCurrentContext();
-    if (g.ActiveId != 0 && g.ActiveId == g.InputTextState.ID) return;
+    if (g.ActiveId != 0 && g.ActiveId == g.InputTextState.ID) {
+        if (!leaving) return;
+        ImGui::ClearActiveID();  // makes one more copy, which is among those below
+    }
     for (ImVector<char>* copy : {&g.InputTextState.TextA, &g.InputTextState.TextToRevertTo,
                                  &g.InputTextState.CallbackTextBackup, &g.InputTextDeactivatedState.TextA})
         core::WipeMemory(copy->Data, static_cast<size_t>(copy->Capacity));
@@ -99,6 +114,11 @@ void WipeTextFieldCopies() {
         auto& replaced = g.InputTextState.Stb->undostate.undo_char;
         core::WipeMemory(replaced, sizeof(replaced));
     }
+    // The copies are no field's now: ImGui would else offer the wiped record
+    // for undo, or write the wiped text back into the field
+    g.InputTextState.ID = 0;
+    g.InputTextState.TextLen = 0;
+    g.InputTextDeactivatedState.ID = 0;
 }
 
 }  // namespace
@@ -123,7 +143,7 @@ void ToolbarPanel::LeaveDataSources() {
         core::WipeMemory(field.typed.data(), field.typed.size());
         DropTokenTest(field);
     }
-    WipeTextFieldCopies();
+    WipeTextFieldCopies(true);
     data_source_fields_.clear();
 }
 
@@ -132,7 +152,7 @@ void ToolbarPanel::StartTokenTest(const data_sources_view::Provider& provider, D
     core::CredentialRead read = core::SystemCredentialStore().Read(provider.credential);
     field.error = read.error;
     if (read.state == core::CredentialRead::State::Found)
-        field.test = std::async(std::launch::async, TestToken, provider.source, std::move(read.secret));
+        field.test = std::async(std::launch::async, TestToken, provider.source, std::move(read.secret), closing_);
     else  // it was there when the page opened
         field.token.state = read.state == core::CredentialRead::State::Failed ? view::Token::State::Unreadable
                                                                               : view::Token::State::None;
@@ -187,9 +207,12 @@ void ToolbarPanel::RenderDataSource(const data_sources_view::Provider& provider,
     if (save) {
         const std::string_view token = view::TypedToken(field.typed.data());
         field.error = store.Save(provider.credential, token);
-        if (field.error.empty()) field.token = view::DescribeToken(token);
-        core::WipeMemory(field.typed.data(), field.typed.size());
-        WipeTextFieldCopies();
+        // When it could not be saved, it stays to be tried again
+        if (field.error.empty()) {
+            field.token = view::DescribeToken(token);
+            core::WipeMemory(field.typed.data(), field.typed.size());
+            WipeTextFieldCopies(false);
+        }
         DropTokenTest(field);
     } else if (test) {
         StartTokenTest(provider, field);

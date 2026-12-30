@@ -12,8 +12,8 @@
 #include <archive.h>
 #include <archive_entry.h>
 
-#include <algorithm>
-#include <clocale>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +21,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -257,6 +258,35 @@ void TestLongAndDeepNames(const TestFolder& folder) {
     refused(folders + "d/f", "too many folders", "a path that is too deep");
 }
 
+// Names with other letters than ASCII. This program sets no locale, as the
+// Engine sets none. The ZIP is written with plain names of the same length:
+// libarchive would turn other letters into the system's own.
+void TestNamesOutsideAscii(const TestFolder& folder) {
+    const std::string accented = "caf\xc3\xa9";
+    const std::string japanese = "\xe6\x97\xa5";
+    for (const bool marked : {true, false}) {
+        const std::string what = marked ? "names said to be UTF-8" : "UTF-8 names in a ZIP that does not say so";
+        folder.Empty();
+        WriteZip(folder.Zip(), {{"plain.csv", "1"}, {"caf!!.csv", "2"}, {"$$$/caf!!.csv", "3"}});
+        Replace(folder.Zip(), "caf!!", accented);
+        Replace(folder.Zip(), "$$$", japanese);
+        if (marked) MarkNamesAsUtf8(folder.Zip());
+        const auto answer = ExtractZip(folder.Zip(), folder.Out(), kPlenty);
+        Check(answer.Ok() && answer.files.size() == 3, what + " unpack: " + answer.message);
+        Check(ReadFile(folder.Out() / "plain.csv") == "1" && ReadFile(folder.Out() / PathFromText(accented + ".csv")) == "2" &&
+                  ReadFile(folder.Out() / PathFromText(japanese + "/" + accented + ".csv")) == "3",
+              what + ": the files are there");
+
+        folder.Empty();
+        WriteZip(folder.Zip(), {{"plain.csv", "1"}, {"caf!!.csv", "2"}});
+        Replace(folder.Zip(), "caf!!", "caf\xff\xff");
+        if (marked) MarkNamesAsUtf8(folder.Zip());
+        CheckRefused(folder, kPlenty, ExtractOutcome::Refused, what + ", which are not");
+        const auto message = ExtractZip(folder.Zip(), folder.Out(), kPlenty).message;
+        Check(Contains(message, "not readable text"), what + ", which are not, says why: " + message);
+    }
+}
+
 // Two names that are apart as they are compared here, and one file on a disk
 // that ignores the case of every letter
 void TestNamesOneToTheDisk(const TestFolder& folder) {
@@ -271,12 +301,6 @@ void TestNamesOneToTheDisk(const TestFolder& folder) {
         std::cout << "skipped: this disk keeps the two names apart\n";
         return;
     }
-#ifndef _WIN32
-    // libarchive reads a name into the letters of the locale; "C" has too few
-    std::setlocale(LC_CTYPE, "en_US.UTF-8");
-#endif
-    // Written with plain names of the same length: libarchive would turn other
-    // letters into the system's own
     const auto check = [&](const std::string& end, const std::string& what) {
         WriteZip(folder.Zip(), {{"caf!!", "1"}, {"caf$$" + end, "2"}});
         Replace(folder.Zip(), "caf!!", lower);
@@ -362,11 +386,12 @@ int main() {
     TestUnsafeNames(folder);
     TestChangedNames(folder);
     TestLongAndDeepNames(folder);
+    TestNamesOutsideAscii(folder);
+    TestNamesOneToTheDisk(folder);
     TestLinksAndPasswords(folder);
     TestLimits(folder);
     TestDamage(folder);
     TestCancel(folder);
-    TestNamesOneToTheDisk(folder);  // last: it may change the locale
     std::cout << "archive extract: OK\n";
     return 0;
 }

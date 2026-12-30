@@ -8,13 +8,16 @@
 // {code, message}; Hugging Face's sha, gated, cardData.license, the license
 // tag, and the tree's type, size and path (read live on 2026-12-30). Assumed:
 // the bodies of GetDataset and GetDatasetMetadata, sizes as text, the cursor in
-// the Link header, the X-Error-Code names, which refusals carry them, and the
-// account's name in the answer to a token check (userName, name).
+// the Link header, the X-Error-Code names, which refusals carry them, and what
+// a good token gets from Kaggle's token check (an object, maybe with userName).
 #include "core/hub_datasets.h"
+#include "core/path_text.h"
 #include "core/portable_name.h"
 
+#include <cyxwiz/utilities.h>
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -183,38 +186,69 @@ void TestDetails() {
     Check(details.license == "Competition rules" && details.version.empty(), "a competition's rules are its licence");
 
     details = KnownDetails(kDataset);
-    Check(!ReadDetails(kDataset, R"({"id":7,"currentVersionNumber":4,"versions":[{"versionNumber":4},{"versionNumber":3}]})", details).Failed(),
+    Check(!ReadDetails(kDataset, R"({"id":7,"currentVersionNumber":4,"versions":[{"versionNumber":4},{"versionNumber":3}]})", true, details).Failed(),
           "GetDataset is read");
-    Check(!ReadDetails(kDataset, R"({"info":{"title":"Some data","licenses":[{"name":"CC0-1.0"},{"name":"other"},{}]}})", details).Failed(),
+    Check(!ReadDetails(kDataset, R"({"info":{"title":"Some data","licenses":[{"name":"CC0-1.0"},{"name":"other"},{}]}})", true, details).Failed(),
           "GetDatasetMetadata is read");
     Check(details.version == "4" && details.license == "CC0-1.0, other" && !details.gated, "version and licence come together");
     auto versioned = kDataset;
     versioned.version = "2";
     details = KnownDetails(versioned);
-    Check(!ReadDetails(versioned, R"({"currentVersionNumber":4})", details).Failed() && details.version == "2", "the version asked for stays");
+    Check(!ReadDetails(versioned, R"({"currentVersionNumber":4})", true, details).Failed() && details.version == "2", "the version asked for stays");
 
     details = KnownDetails(kHubDataset);
     Check(!ReadDetails(kHubDataset, R"({"id":"some-owner/some.data","private":false,"gated":"manual","disabled":false,"sha":")" + kCommit +
                                         R"(","tags":["license:mit"],"cardData":{"license":"cc-by-4.0"},"siblings":[{"rfilename":"a.csv"}]})",
-                       details)
+                       true, details)
                .Failed(),
           "a Hugging Face dataset is read");
     Check(details.version == kCommit && details.license == "cc-by-4.0" && details.gated, "commit, licence and gate");
     // The Parquet copy has no card: the licence read before stays
-    Check(!ReadDetails(ParquetCopy(kHubDataset), R"({"sha":"ffffffffffffffffffffffffffffffffffffffff","gated":false})", details).Failed() &&
+    Check(!ReadDetails(ParquetCopy(kHubDataset), R"({"sha":"ffffffffffffffffffffffffffffffffffffffff","gated":false})", true, details).Failed() &&
               details.version == std::string(40, 'f') && details.license == "cc-by-4.0" && !details.gated,
           "the Parquet copy's own commit");
     details = {};
-    Check(!ReadDetails(kHubDataset, R"({"gated":false,"tags":["size:small","license:mit"],"cardData":null})", details).Failed() &&
+    Check(!ReadDetails(kHubDataset, R"({"gated":false,"tags":["size:small","license:mit"],"cardData":null})", true, details).Failed() &&
               details.license == "mit" && details.version.empty(),
           "a licence from the tags");
     details = {};
-    Check(!ReadDetails(kHubDataset, R"({"cardData":{"license":["mit","apache-2.0"]}})", details).Failed() && details.license == "mit, apache-2.0",
+    Check(!ReadDetails(kHubDataset, R"({"cardData":{"license":["mit","apache-2.0"]}})", true, details).Failed() && details.license == "mit, apache-2.0",
           "two licences");
 
     for (const std::string text : {"", "<html></html>", "12", "\"text\""}) {
-        const auto failure = ReadDetails(kDataset, text, details);
+        const auto failure = ReadDetails(kDataset, text, true, details);
         Check(failure.problem == Problem::Other && !failure.message.empty(), "not an answer: " + text);
+    }
+}
+
+// Whether a token was sent decides what an error in the shape of an answer means
+void TestErrorsInAnswers() {
+    const std::string unauthenticated = R"({"code":401,"message":"Unauthenticated"})";
+    struct Case {
+        Source source;
+        bool with_token;
+        std::string link;
+        std::string words;
+    };
+    const std::string kaggle_token = kKaggleTokenPage;
+    const std::string hub_token = kHuggingFaceTokenPage;
+    const Case cases[] = {
+        {kDataset, false, kaggle_token, "save it in Preferences"},
+        {kDataset, true, kaggle_token, "did not accept your token"},
+        {kCompetition, false, kaggle_token, "save it in Preferences"},
+        {kCompetition, true, kaggle_token, "did not accept your token"},
+        {kHubDataset, false, hub_token, "save your token in Preferences"},
+        {kHubDataset, true, hub_token, "did not accept your token"},
+    };
+    for (const auto& item : cases) {
+        Details details;
+        Listing listing;
+        for (const auto& failure : {ReadDetails(item.source, unauthenticated, item.with_token, details),
+                                    AppendPage(item.source, unauthenticated, "", item.with_token, listing)}) {
+            const auto what = item.source.id + (item.with_token ? " with" : " without") + " a token: " + failure.message;
+            Check(failure.problem == Problem::Token && failure.link == item.link && Contains(failure.message, item.words), what);
+            Check(Contains(failure.message, "did not accept") == item.with_token, what);
+        }
     }
 }
 
@@ -223,11 +257,11 @@ void TestKagglePages() {
     Check(!AppendPage(kCompetition,
                       R"({"files":[{"ref":"train.csv","name":"train.csv","description":"","totalBytes":1048576,"url":"","creationDate":"2025-03-01T10:00:00.123Z"},)"
                       R"({"name":"images/1.png","totalBytes":"2048","creationDate":"2025-04-02T10:00:00Z"}],"nextPageToken":"page2"})",
-                      "", listing)
+                      "", true, listing)
                .Failed(),
           "the first page");
     Check(listing.next_page == "page2" && listing.files.size() == 2, "there is a second page");
-    Check(!AppendPage(kCompetition, R"({"files":[{"name":"test.csv","creationDate":"soon"},{"name":"notes.txt","totalBytes":null}],"nextPageToken":""})", "", listing)
+    Check(!AppendPage(kCompetition, R"({"files":[{"name":"test.csv","creationDate":"soon"},{"name":"notes.txt","totalBytes":null}],"nextPageToken":""})", "", true, listing)
                .Failed(),
           "the last page");
     Check(listing.next_page.empty() && listing.files.size() == 4 && listing.left_out == 0, "all files are in one list");
@@ -238,7 +272,7 @@ void TestKagglePages() {
     Check(DownloadFolder(kCompetition, listing).generic_string() == "kaggle/some-competition/2025-04-02", "a competition's folder");
 
     Listing files;
-    Check(!AppendPage(kDataset, R"({"datasetFiles":[{"name":"a.csv","totalBytes":5,"fileType":".csv"}]})", "", files).Failed() &&
+    Check(!AppendPage(kDataset, R"({"datasetFiles":[{"name":"a.csv","totalBytes":5,"fileType":".csv"}]})", "", true, files).Failed() &&
               files.files.size() == 1 && files.next_page.empty(),
           "a dataset's files, without a page token");
     auto versioned = kDataset;
@@ -248,29 +282,29 @@ void TestKagglePages() {
           "a dataset's folder");
 
     // An error in the shape of an answer, and a list without an end
-    auto failure = AppendPage(kCompetition, R"({"code":403,"message":"You must accept this competition's rules"})", "", listing);
+    auto failure = AppendPage(kCompetition, R"({"code":403,"message":"You must accept this competition's rules"})", "", true, listing);
     Check(failure.problem == Problem::RulesNotAccepted && failure.link == RulesUrl(kCompetition), "the rules are not accepted yet");
-    failure = AppendPage(kDataset, R"({"code":404,"message":"Not found"})", "", files);
+    failure = AppendPage(kDataset, R"({"code":404,"message":"Not found"})", "", true, files);
     Check(failure.problem == Problem::NotFound, "an error of a dataset");
     Listing endless;
     const std::string page = R"({"files":[],"nextPageToken":"again"})";
-    Check(!AppendPage(kCompetition, page, "", endless).Failed() && AppendPage(kCompetition, page, "", endless).problem == Problem::Other,
+    Check(!AppendPage(kCompetition, page, "", true, endless).Failed() && AppendPage(kCompetition, page, "", true, endless).problem == Problem::Other,
           "the same page twice is refused");
     const auto leads_to = [](const std::string& token) { return json::object({{"files", json::array()}, {"nextPageToken", token}}).dump(); };
     Listing circle;
-    Check(!AppendPage(kCompetition, leads_to("A"), "", circle).Failed() && !AppendPage(kCompetition, leads_to("B"), "", circle).Failed() &&
-              AppendPage(kCompetition, leads_to("A"), "", circle).problem == Problem::Other,
+    Check(!AppendPage(kCompetition, leads_to("A"), "", true, circle).Failed() && !AppendPage(kCompetition, leads_to("B"), "", true, circle).Failed() &&
+              AppendPage(kCompetition, leads_to("A"), "", true, circle).problem == Problem::Other,
           "pages that lead back to an earlier one are refused");
     Listing many;
     for (size_t page_number = 1; page_number < kMaxPages; ++page_number)
-        Check(!AppendPage(kCompetition, leads_to(std::to_string(page_number)), "", many).Failed(), "page " + std::to_string(page_number));
-    failure = AppendPage(kCompetition, leads_to("one more"), "", many);
+        Check(!AppendPage(kCompetition, leads_to(std::to_string(page_number)), "", true, many).Failed(), "page " + std::to_string(page_number));
+    failure = AppendPage(kCompetition, leads_to("one more"), "", true, many);
     Check(failure.problem == Problem::Other && Contains(failure.message, "2000 pages"), "a list has an end: " + failure.message);
     for (const std::string text : {"[]", "not json", R"({"files":{}})", R"({"files":[{"totalBytes":1}]})", R"({"files":["a.csv"]})"})
-        Check(AppendPage(kCompetition, text, "", endless).problem == Problem::Other, "not a file list: " + text);
+        Check(AppendPage(kCompetition, text, "", true, endless).problem == Problem::Other, "not a file list: " + text);
 
     Listing none;
-    Check(!AppendPage(kCompetition, "{}", "", none).Failed() && CheckListing(kCompetition, none).problem == Problem::NoFiles, "no files at all");
+    Check(!AppendPage(kCompetition, "{}", "", true, none).Failed() && CheckListing(kCompetition, none).problem == Problem::NoFiles, "no files at all");
 }
 
 void TestHubPages() {
@@ -279,36 +313,77 @@ void TestHubPages() {
                       R"([{"type":"directory","oid":"d1","size":0,"path":"data"},{"type":"file","oid":"f1","size":5107,"path":"data/iris.csv"},)"
                       R"({"type":"file","oid":"f2","size":300,"path":".gitattributes"}])",
                       "<https://huggingface.co/api/datasets/some-owner/some.data/tree/main?recursive=true&limit=1000&cursor=ZXlK+/==>; rel=\"next\"",
-                      listing)
+                      true, listing)
                .Failed(),
           "the first page");
     Check(listing.files.size() == 2 && listing.files[0].path == "data/iris.csv" && listing.files[0].bytes == 5107u, "files, not folders");
     Check(listing.next_page == "ZXlK+/==", "the next page's cursor: " + listing.next_page);
-    Check(!AppendPage(kHubDataset, R"([{"type":"file","path":"README.md"}])", "", listing).Failed(), "the last page");
+    Check(!AppendPage(kHubDataset, R"([{"type":"file","path":"README.md"}])", "", true, listing).Failed(), "the last page");
     Check(listing.files.size() == 3 && !listing.files[2].bytes && listing.next_page.empty(), "the last page is added");
     Check(!CheckListing(kHubDataset, listing).Failed(), "the list is of use");
     Listing other;
-    Check(!AppendPage(kHubDataset, "[]", "<https://huggingface.co/x?cursor=a%3D>; rel=\"prev\"", other).Failed() && other.next_page.empty(),
+    Check(!AppendPage(kHubDataset, "[]", "<https://huggingface.co/x?cursor=a%3D>; rel=\"prev\"", true, other).Failed() && other.next_page.empty(),
           "only the next page counts");
-    Check(!AppendPage(kHubDataset, "[]", "<https://huggingface.co/x?recursive=true&cursor=a%3D&limit=9>; rel=\"next\"", other).Failed() &&
+    Check(!AppendPage(kHubDataset, "[]", "<https://huggingface.co/x?recursive=true&cursor=a%3D&limit=9>; rel=\"next\"", true, other).Failed() &&
               other.next_page == "a=",
           "a cursor that is still escaped");
-    Check(AppendPage(kHubDataset, R"({"error":"x"})", "", other).problem == Problem::Other, "not a file list");
+    Check(AppendPage(kHubDataset, R"({"error":"x"})", "", true, other).problem == Problem::Other, "not a file list");
 
     auto pinned = kHubDataset;
     pinned.version = kCommit;
     Check(DownloadFolder(pinned, listing).generic_string() == "huggingface/some-owner--some.data/0123456789ab", "a commit's folder is short");
-    pinned.version = "refs/pr/1";
-    Check(DownloadFolder(pinned, listing).generic_string() == "huggingface/some-owner--some.data/refs_pr_1", "a branch is one safe name");
 
     // A dataset put together by a script: its Parquet copy is offered
-    Check(!AppendPage(kHubDataset, R"([{"type":"file","size":9,"path":"some.data.py"}])", "", listing).Failed(), "a script among the files");
+    Check(!AppendPage(kHubDataset, R"([{"type":"file","size":9,"path":"some.data.py"}])", "", true, listing).Failed(), "a script among the files");
     const auto failure = CheckListing(kHubDataset, listing);
     Check(failure.problem == Problem::LoadingScript && Contains(failure.message, "Parquet"), "the script is not run");
     Listing copy;
-    Check(!AppendPage(ParquetCopy(kHubDataset), R"([{"type":"file","size":9,"path":"default/train/0000.parquet"}])", "", copy).Failed() &&
+    Check(!AppendPage(ParquetCopy(kHubDataset), R"([{"type":"file","size":9,"path":"default/train/0000.parquet"}])", "", true, copy).Failed() &&
               !CheckListing(ParquetCopy(kHubDataset), copy).Failed(),
           "the Parquet copy is a list like any other");
+}
+
+// Two sources, or two versions of one, never end up in one folder
+void TestFolders() {
+    const auto folder = [](Kind kind, const std::string& id, const std::string& version) {
+        return DownloadFolder({kind, id, version}, {}).generic_string();
+    };
+    // "-" and the first eight letters of the digest of what the part stands for
+    const auto digest = [](const std::string& text) { return "-" + Utilities::HashText(text, "sha256").sha256_hash.substr(0, 8); };
+    Check(digest("abc") == "-ba7816bf", "the digest is SHA-256");
+
+    // Nothing had to be changed: the plain name
+    Check(folder(Kind::KaggleDataset, "owner/name", "3") == "kaggle/owner--name/3", "a dataset's folder");
+    Check(folder(Kind::KaggleCompetition, "some-competition", "") == "kaggle/some-competition/current", "a competition's folder");
+    Check(folder(Kind::HuggingFaceDataset, "olddata", "v1.0") == "huggingface/olddata/v1.0", "a dataset without an owner");
+    Check(folder(Kind::HuggingFaceDataset, "owner/name", kCommit) == "huggingface/owner--name/0123456789ab", "a commit's folder");
+
+    // Letters a folder cannot have
+    Check(folder(Kind::HuggingFaceDataset, "owner/name", "refs/pr/1") == "huggingface/owner--name/refs_pr_1" + digest("refs/pr/1"),
+          "a branch with slashes: " + folder(Kind::HuggingFaceDataset, "owner/name", "refs/pr/1"));
+    Check(folder(Kind::HuggingFaceDataset, "owner/name", "refs_pr_1") == "huggingface/owner--name/refs_pr_1", "a branch without them");
+    Check(folder(Kind::HuggingFaceDataset, "owner/name", "aux") == "huggingface/owner--name/_aux" + digest("aux"), "a device's name");
+    Check(folder(Kind::HuggingFaceDataset, "owner/name", "_aux") == "huggingface/owner--name/_aux", "and the one it was changed to");
+
+    // Two dashes of its own
+    Check(folder(Kind::KaggleDataset, "a--b/c", "3") == "kaggle/a--b--c" + digest("a--b/c") + "/3", "two dashes in the owner");
+    Check(folder(Kind::KaggleDataset, "a/b--c", "3") == "kaggle/a--b--c" + digest("a/b--c") + "/3", "two dashes in the name");
+    Check(folder(Kind::HuggingFaceDataset, "a--b", "") == "huggingface/a--b" + digest("a--b") + "/current", "two dashes and no owner");
+    Check(folder(Kind::HuggingFaceDataset, "a/b", "") == "huggingface/a--b/current", "the dataset it would share with");
+
+    // As long as a part may be, and longer
+    const std::string longest(80, 'v');
+    Check(folder(Kind::HuggingFaceDataset, "owner/name", longest) == "huggingface/owner--name/" + longest, "eighty letters stay");
+    for (const auto& version : {longest + "v", longest + std::string(174, 'v') + "1", longest + std::string(174, 'v') + "2"})
+        Check(folder(Kind::HuggingFaceDataset, "owner/name", version) == "huggingface/owner--name/" + std::string(71, 'v') + digest(version),
+              "a branch of " + std::to_string(version.size()) + " letters is cut");
+    const std::string owner(100, 'o');
+    Check(folder(Kind::KaggleDataset, owner + "/name", "3") == "kaggle/" + std::string(71, 'o') + digest(owner + "/name") + "/3",
+          "a long owner is cut");
+    // 70 letters and one of two bytes: it goes whole
+    const std::string accented = std::string(70, 'v') + "\xc3\xa9" + std::string(20, 'v');
+    const auto cut = DownloadFolder({Kind::HuggingFaceDataset, "owner/name", accented}, {});
+    Check(PathText(cut.filename()) == std::string(70, 'v') + digest(accented), "no letter is cut in two: " + PathText(cut.filename()));
 }
 
 void TestNames() {
@@ -319,7 +394,7 @@ void TestNames() {
                       R"({"name":"Data.csv"},{"name":"data.CSV"},)"
                       R"({"name":"aux.csv"},{"name":"what?.csv"},{"name":"end./x.csv"},{"name":"x\u0001.csv"},)"
                       R"({"name":"rec_10:30:00.wav"},{"name":"rec_10_30_00.wav"}]})",
-                      "", listing)
+                      "", true, listing)
                .Failed(),
           "a list with unsafe names is read");
     Check(listing.left_out == 11, "unsafe names and a second of the same name are left out: " + std::to_string(listing.left_out));
@@ -336,13 +411,13 @@ void TestNames() {
     json files = json::array();
     for (const auto& name : {part, part + "a", path, path + "/b"}) files.push_back(json::object({{"name", name}}));
     Listing lengths;
-    Check(!AppendPage(kCompetition, json::object({{"files", files}}).dump(), "", lengths).Failed(), "a list with long names is read");
+    Check(!AppendPage(kCompetition, json::object({{"files", files}}).dump(), "", true, lengths).Failed(), "a list with long names is read");
     Check(path.size() == kMaxSafePathBytes && lengths.left_out == 2 && lengths.files.size() == 2 && lengths.files[0].local == part &&
               lengths.files[1].local == path,
           "names that are too long to save are left out: " + std::to_string(lengths.left_out));
 
     Listing unsafe;
-    Check(!AppendPage(kCompetition, R"({"files":[{"name":"../up.csv"}]})", "", unsafe).Failed(), "only unsafe names");
+    Check(!AppendPage(kCompetition, R"({"files":[{"name":"../up.csv"}]})", "", true, unsafe).Failed(), "only unsafe names");
     const auto failure = CheckListing(kCompetition, unsafe);
     Check(failure.problem == Problem::NoFiles && Contains(failure.message, "not safe"), "the reason is said: " + failure.message);
 }
@@ -446,12 +521,25 @@ void TestTokenCheck() {
     Check(check.works && check.message == "Works: Kaggle accepted the token of the account some-user.", check.message);
     check = answered(Provider::HuggingFace, R"({"type":"user","name":"some-user"})");
     Check(check.works && check.message == "Works: Hugging Face accepted the token of the account some-user.", check.message);
-    // An account that is not named, or not fit to show, is left out
-    for (const std::string text : {std::string(), std::string("hello"), std::string("{}"), std::string("[]"),
-                                   std::string(R"({"userName":7})"), std::string(R"({"userName":"one\ntwo"})"),
-                                   R"({"userName":")" + std::string(81, 'a') + R"("})"}) {
+    // An account that Kaggle does not name, or one not fit to show, is left out
+    for (const std::string& text : {std::string("{}"), std::string(R"({"userName":7})"), std::string(R"({"userName":""})"),
+                                    std::string(R"({"userName":"one\ntwo"})"), R"({"userName":")" + std::string(81, 'a') + R"("})"}) {
         check = answered(Provider::Kaggle, text);
         Check(check.works && check.message == "Works: Kaggle accepted the token.", "no account in " + text + ": " + check.message);
+    }
+    check = answered(Provider::HuggingFace, R"({"name":")" + std::string(81, 'a') + R"("})");
+    Check(check.works && check.message == "Works: Hugging Face accepted the token.", "an account not fit to show: " + check.message);
+
+    // Any other normal answer, such as the page of a proxy, is no yes
+    for (const char* text : {"", "hello", "\"hello\"", "<html><body>Sign in</body></html>", "[]", R"([{"userName":"some-user"}])",
+                             "null", R"({"error":"no"})", R"({"code":16,"message":"Unauthenticated"})"}) {
+        check = answered(Provider::Kaggle, text);
+        Check(!check.works && check.message == "Kaggle sent an answer the Engine cannot read.", std::string(text) + ": " + check.message);
+    }
+    for (const char* text : {"", "hello", "\"hello\"", "<html><body>Sign in</body></html>", "[]", R"([{"name":"some-user"}])", "null",
+                             "{}", R"({"name":""})", R"({"name":7})", R"({"userName":"some-user"})", R"({"error":"no"})"}) {
+        check = answered(Provider::HuggingFace, text);
+        Check(!check.works && check.message == "Hugging Face sent an answer the Engine cannot read.", std::string(text) + ": " + check.message);
     }
     check = answered(Provider::Kaggle, R"({"code":401,"message":"Unauthenticated"})");
     Check(!check.works && Contains(check.message, "did not accept"), "an error in the shape of an answer: " + check.message);
@@ -482,8 +570,10 @@ int main() {
     TestParse();
     TestRequests();
     TestDetails();
+    TestErrorsInAnswers();
     TestKagglePages();
     TestHubPages();
+    TestFolders();
     TestNames();
     TestDeviceNames();
     TestFailures();

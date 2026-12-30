@@ -52,7 +52,7 @@ namespace cyxwiz {
 class ToolbarPanel : public Panel {
 public:
     ToolbarPanel();
-    ~ToolbarPanel() override = default;
+    ~ToolbarPanel() override;
 
     void Render() override;
 
@@ -624,6 +624,9 @@ private:
     std::string preferences_page_ = "General";  // the page shown (rail)
     std::string preferences_search_;            // the rail's search
     std::string restore_confirm_page_;          // the page asking "Restore ...?"
+    // Set when this panel goes away, before it waits for server_probe_ and the
+    // token tests, which look at it between their steps
+    std::shared_ptr<std::atomic<bool>> closing_ = std::make_shared<std::atomic<bool>>(false);
 
     // Preferences > Python
     gui::PythonSettingsPanel python_settings_panel_;

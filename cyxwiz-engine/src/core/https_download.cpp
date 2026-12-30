@@ -7,6 +7,7 @@
 #include "backend_pack_path.h"
 #include "data_input_presentation.h"
 #include "exclusive_file.h"
+#include "portable_name.h"
 #include "sha256_digest.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -38,18 +40,12 @@ constexpr char kCancelled[] = "The download was cancelled.";
 constexpr char kFault[] = "The download stopped because of an unexpected fault.";
 constexpr char kWriteFailed[] =
     "The file could not be written. Check the free space on the disk and that the folder can be written to.";
+constexpr char kThenGoesOn[] = " Then try again, which goes on from what is already here.";
 
 template <typename Number>
 bool ParseNumber(std::string_view text, Number& number) {
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), number);
     return parsed.ec == std::errc() && parsed.ptr == text.data() + text.size();
-}
-
-std::string Lower(std::string_view text) {
-    std::string lower(text);
-    for (char& c : lower)
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return lower;
 }
 
 // One web address, taken apart
@@ -89,7 +85,7 @@ std::string SendableTarget(std::string_view target) {
 std::optional<Address> ParseAddress(std::string_view text, bool allow_loopback_http) {
     const auto scheme_end = text.find("://");
     if (scheme_end == std::string_view::npos || text.size() > kMaxAddressBytes) return std::nullopt;
-    const std::string scheme = Lower(text.substr(0, scheme_end));
+    const std::string scheme = AsciiLower(text.substr(0, scheme_end));
     Address address;
     address.secure = scheme == "https";
     if (!address.secure && (scheme != "http" || !allow_loopback_http)) return std::nullopt;
@@ -99,7 +95,7 @@ std::optional<Address> ParseAddress(std::string_view text, bool allow_loopback_h
     const auto host_end = (std::min)(rest.find_first_of("/?#"), rest.size());
     const auto authority = rest.substr(0, host_end);
     const auto colon = authority.find(':');
-    address.host = Lower(authority.substr(0, colon));
+    address.host = AsciiLower(authority.substr(0, colon));
     if (colon != std::string_view::npos &&
         (!ParseNumber(authority.substr(colon + 1), address.port) || address.port < 1 || address.port > 65535))
         return std::nullopt;
@@ -224,7 +220,7 @@ void SetUnreached(HttpsAnswer& answer, const std::string& host, httplib::Error e
 // Asked for without compression; a server that compresses all the same sends
 // other bytes than the file's.
 bool IsUncompressed(const httplib::Response& response) {
-    const auto encoding = Lower(response.get_header_value("Content-Encoding"));
+    const auto encoding = AsciiLower(response.get_header_value("Content-Encoding"));
     return encoding.empty() || encoding == "identity";
 }
 
@@ -470,7 +466,6 @@ public:
         // The server has another version by now, or ignores what was asked
         if (start_again_ || (answer_.status == 416 && done_ > 0)) {
             start_again_ = false;
-            done_ = 0;
             RemovePart();
             answer_ = HttpsFileAnswer{};
             Attempt();
@@ -483,9 +478,13 @@ public:
             answer_.resumed_from = done_;
         }
         if (answer_.Ok()) Publish();
-        if (answer_.Ok() || waits_for_target_) return;
-        const bool worthless = answer_.outcome == HttpsOutcome::TooLarge || answer_.outcome == HttpsOutcome::FileError;
-        if (worthless || !NotePart()) RemovePart();
+        // A part of something else stays as it was
+        if (answer_.Ok() || waits_for_target_ || !ours_) return;
+        // After a failed write only what was noted before is sure to be there
+        const bool keeps = answer_.outcome != HttpsOutcome::TooLarge &&
+                           (write_failed_ ? can_go_on_ && noted_ > 0 : NotePart());
+        if (!keeps) RemovePart();
+        else if (write_failed_ && answer_.outcome == HttpsOutcome::FileError) answer_.message += kThenGoesOn;
     }
 
 private:
@@ -506,18 +505,25 @@ private:
         receiver.data = [this](const char* data, size_t size) { return Take(data, size); };
         receiver.go_on = [this] { return GoOn(); };
         RunRequest(request_, access_, headers, receiver, answer_);
+        if (answer_.Ok() && !file_.is_open()) Open();  // not a byte came: an empty file is a file
         if (file_.is_open()) {
             file_.close();
-            if (file_.fail() && answer_.Ok()) Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+            write_failed_ = write_failed_ || file_.fail();
+            if (write_failed_ && answer_.Ok()) WriteFailed();
         }
+    }
+
+    // Always false, for a callback to return
+    bool WriteFailed() {
+        write_failed_ = true;
+        return Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
     }
 
     bool Begin(const httplib::Response& response, const Address& from, bool own_host) {
         if (!IsUncompressed(response))
             return Stop(answer_, HttpsOutcome::Refused, from.host + " sent the file compressed, which was not asked for.");
         host_ = from.host;
-        may_be_error_ = own_host && Lower(response.get_header_value("Content-Type")).starts_with("application/json");
-        std::ios::openmode opened = std::ios::binary | std::ios::app;
+        may_be_error_ = own_host && AsciiLower(response.get_header_value("Content-Type")).starts_with("application/json");
         if (response.status == 206) {
             if (done_ == 0)
                 return Stop(answer_, HttpsOutcome::Refused, from.host + " sent only a piece of the file.");
@@ -538,18 +544,31 @@ private:
                 already_here_ = Fits();
                 return false;  // the same bytes once more
             }
-            RemovePart();
+            // Of a version the server no longer has. Any other part stays until
+            // the first byte that takes its place is here (Open).
+            if (ours_ && validator != validator_) RemovePart();
+            ours_ = false;
             done_ = 0;
+            noted_ = 0;
             total_ = announced;
             validator_ = validator;
             can_go_on_ = !validator_.empty();
             hasher_ = std::make_unique<Sha256Hasher>();
-            opened = std::ios::binary | std::ios::trunc;
         }
         answer_.announced_bytes = total_;
-        if (!Fits()) return false;
-        file_.open(part_, opened);
-        if (!file_) return Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+        return Fits();
+    }
+
+    // Goes on in our part, or puts a new one in the place of what is there
+    bool Open() {
+        std::error_code error;
+        if (!ours_) {
+            fs::remove(part_, error);
+            if (!error) fs::remove(note_, error);  // never beside bytes it does not speak of
+        }
+        if (!error) file_.open(part_, std::ios::binary | (ours_ ? std::ios::app : std::ios::trunc));
+        if (!file_.is_open()) return WriteFailed();
+        ours_ = true;
         next_note_ = done_ + kNoteEveryBytes;
         return true;
     }
@@ -560,25 +579,30 @@ private:
                         "The file is " + FormatSize(total_) + ", more than the limit of " + FormatSize(max_bytes_) + ".");
         std::error_code error;
         const auto disk = fs::space(target_.parent_path(), error);
-        if (!error && total_ > done_ && disk.available < total_ - done_)
-            return Stop(answer_, HttpsOutcome::NoDiskSpace,
-                        "The download needs " + FormatSize(total_ - done_) + " and the disk has " +
-                            FormatSize(disk.available) + " free.");
-        return true;
+        const uint64_t needed = total_ > done_ ? total_ - done_ : 0;
+        if (error || disk.available >= needed) return true;
+        uint64_t room = disk.available;
+        if (!ours_) {  // a part that will make way
+            const auto old = fs::file_size(part_, error);
+            if (!error) room += old;
+        }
+        return room >= needed ||
+               Stop(answer_, HttpsOutcome::NoDiskSpace,
+                    "The download needs " + FormatSize(needed) + " and the disk has " + FormatSize(room) + " free.");
     }
 
     bool Take(const char* data, size_t size) {
         if (max_bytes_ > 0 && done_ + size > max_bytes_)
             return Stop(answer_, HttpsOutcome::TooLarge,
                         "The file is larger than the limit of " + FormatSize(max_bytes_) + ".");
+        if (!file_.is_open() && !Open()) return false;
         std::string error;
         if (!hasher_->Update({data, size}, error)) return Stop(answer_, HttpsOutcome::FileError, kFault);
-        file_.write(data, static_cast<std::streamsize>(size));
-        if (!file_) return Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+        if (!file_.write(data, static_cast<std::streamsize>(size))) return WriteFailed();
         done_ += size;
         if (done_ >= next_note_) {
             next_note_ = done_ + kNoteEveryBytes;
-            file_.flush();
+            if (!file_.flush()) return WriteFailed();
             NotePart();
         }
         return GoOn() || Stop(answer_, HttpsOutcome::Cancelled, kCancelled);
@@ -595,12 +619,12 @@ private:
         std::string digest;
         std::string digest_error;
         if (fs::file_size(part_, error) != done_ || error || !hasher_->Finish(digest, digest_error)) {
-            Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+            WriteFailed();
             return;
         }
         if (IsErrorAnswer()) return;
         if (!core::FlushToDisk(part_)) {
-            Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+            WriteFailed();
             return;
         }
         if (!PutInPlace(part_, target_)) {
@@ -693,14 +717,19 @@ private:
         noted_ = kept;
         total_ = total;
         can_go_on_ = true;
+        ours_ = true;
         return true;
     }
 
+    // For a part of our own that nothing can go on from
     void RemovePart() {
         std::error_code ignored;
         fs::remove(part_, ignored);
         fs::remove(note_, ignored);
+        ours_ = false;
         can_go_on_ = false;
+        done_ = 0;
+        total_ = 0;
         noted_ = 0;
     }
 
@@ -717,10 +746,12 @@ private:
     std::unique_ptr<Sha256Hasher> hasher_;  // of the bytes so far
     uint64_t done_ = 0;
     uint64_t total_ = 0;  // 0: not known
-    uint64_t noted_ = 0;  // the bytes the note speaks of; 0: there is no note
+    uint64_t noted_ = 0;  // the bytes our note speaks of; 0: there is none
     uint64_t next_note_ = 0;
     std::string validator_;
     std::string host_;
+    bool ours_ = false;          // the part on the disk holds the bytes so far; else it is of something else, or there is none
+    bool write_failed_ = false;  // the part may hold less than done_
     bool can_go_on_ = false;     // the server names a version, so a later call can add to the part
     bool start_again_ = false;
     bool already_here_ = false;  // the server still has the version the finished part is of

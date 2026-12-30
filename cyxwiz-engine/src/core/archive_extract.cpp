@@ -12,9 +12,17 @@
 #include <fstream>
 #include <memory>
 #include <set>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
+
+#ifndef _WIN32
+#include <locale.h>  // newlocale, uselocale
+#endif
+#ifdef __APPLE__
+#include <xlocale.h>  // where they are on macOS
+#endif
 
 namespace cyxwiz {
 
@@ -35,6 +43,34 @@ constexpr char kWriteFailed[] =
 struct ReaderCloser {
     void operator()(archive* reader) const { archive_read_free(reader); }
 };
+
+#ifndef _WIN32
+// libarchive turns a name into the letters of the locale before it gives it
+// out, and a program that never set one has "C", with ASCII alone. While this
+// lives, the letters of this thread, and of no other, are UTF-8. On a system
+// with neither locale a name outside ASCII stays unreadable.
+class Utf8Letters {
+public:
+    Utf8Letters() {
+        for (const char* name : {"C.UTF-8", "en_US.UTF-8"}) {
+            ours_ = newlocale(LC_CTYPE_MASK, name, nullptr);
+            if (ours_) break;
+        }
+        if (ours_) before_ = uselocale(ours_);
+    }
+    ~Utf8Letters() {
+        if (!ours_) return;
+        uselocale(before_);
+        freelocale(ours_);
+    }
+    Utf8Letters(const Utf8Letters&) = delete;
+    Utf8Letters& operator=(const Utf8Letters&) = delete;
+
+private:
+    locale_t ours_ = nullptr;
+    locale_t before_ = nullptr;
+};
+#endif
 
 // The folder the files go to first; gone again unless it took its final name
 class Workplace {
@@ -113,14 +149,24 @@ private:
     bool Open() {
         reader_.reset(archive_read_new());
         if (!reader_ || archive_read_support_filter_none(reader_.get()) != ARCHIVE_OK ||
-            archive_read_support_format_zip(reader_.get()) != ARCHIVE_OK ||
-#ifdef _WIN32
-            archive_read_open_filename_w(reader_.get(), zip_.c_str(), kReadBlockBytes) != ARCHIVE_OK)
-#else
-            archive_read_open_filename(reader_.get(), zip_.c_str(), kReadBlockBytes) != ARCHIVE_OK)
-#endif
+            archive_read_support_format_zip(reader_.get()) != ARCHIVE_OK)
             return Stop(ExtractOutcome::NotReadable, kNotZip);
-        return true;
+        // The names are UTF-8, also in a ZIP that does not say so. One that does
+        // is read without this too, so going on is right when it is refused.
+        archive_read_set_format_option(reader_.get(), "zip", "hdrcharset", "UTF-8");
+#ifdef _WIN32
+        const int opened = archive_read_open_filename_w(reader_.get(), zip_.c_str(), kReadBlockBytes);
+#else
+        const int opened = archive_read_open_filename(reader_.get(), zip_.c_str(), kReadBlockBytes);
+#endif
+        return opened == ARCHIVE_OK || Stop(ExtractOutcome::NotReadable, kNotZip);
+    }
+
+    // The entry's name in UTF-8; nullptr when it is no readable text.
+    // libarchive gives none then, or U+FFFD in place of what it cannot read.
+    static const char* NameOf(archive_entry* entry) {
+        const char* name = archive_entry_pathname_utf8(entry);
+        return name && std::string_view(name).find("\xef\xbf\xbd") == std::string_view::npos ? name : nullptr;
     }
 
     bool TakeAll() {
@@ -129,13 +175,16 @@ private:
             archive_entry* entry = nullptr;
             const int next = archive_read_next_header(reader_.get(), &entry);
             if (next == ARCHIVE_EOF) return true;
-            if (next != ARCHIVE_OK) return Stop(ExtractOutcome::NotReadable, first ? kNotZip : kDamaged);
+            // A name it cannot read is a warning; Take says so
+            const bool unreadable_name = next == ARCHIVE_WARN && !NameOf(entry);
+            if (next != ARCHIVE_OK && !unreadable_name)
+                return Stop(ExtractOutcome::NotReadable, first ? kNotZip : kDamaged);
             if (!Take(entry)) return false;
         }
     }
 
     bool Take(archive_entry* entry) {
-        const char* text = archive_entry_pathname_utf8(entry);
+        const char* text = NameOf(entry);
         if (!text) return Stop(ExtractOutcome::Refused, "The ZIP file holds a name that is not readable text.");
         std::string given = text;
         if (archive_entry_is_encrypted(entry))
@@ -157,7 +206,7 @@ private:
         const bool file = type == AE_IFREG;
         if (!MakeFolders(name, !file)) return false;
         if (!file) return true;
-        const auto folded = runtime::FoldBackendPackPath(name);
+        const auto folded = AsciiLower(name);
         if (folders_.contains(folded) || !files_.insert(folded).second) return StopAtDoubledName(name);
         if (!IsWithinEntries()) return false;
         // Two names here can still be one to the disk: only it knows how it
@@ -184,7 +233,7 @@ private:
         for (size_t end = name.find('/');; end = name.find('/', end + 1)) {
             if (end == std::string::npos && !itself) return true;
             const auto folder = name.substr(0, end);
-            const auto folded = runtime::FoldBackendPackPath(folder);
+            const auto folded = AsciiLower(folder);
             if (files_.contains(folded)) return StopAtDoubledName(folder);
             if (folders_.insert(folded).second) {
                 if (!IsWithinEntries()) return false;
@@ -263,6 +312,9 @@ ExtractAnswer ExtractZip(const fs::path& zip, const fs::path& folder, const Extr
                          const ExtractProgress& progress) {
     ExtractAnswer answer;
     try {
+#ifndef _WIN32
+        const Utf8Letters for_the_names;
+#endif
         // "data/" and "data" are the same folder
         const auto place = fs::absolute(folder.has_filename() ? folder : folder.parent_path());
         Extraction(runtime::BackendPackIoPath(fs::absolute(zip)), runtime::BackendPackIoPath(place), limits, progress,

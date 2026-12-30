@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +31,11 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 namespace {
 
@@ -430,6 +437,93 @@ void TestDamagedPart(Site& site, const TestFolder& folder) {
     });
 }
 
+// The bytes cannot be written: what was sure to be on the disk before stays,
+// and the next call goes on from there
+void TestFailedWrite(Site& site, const TestFolder& folder) {
+    const auto body = Body(300000);
+    const auto target = folder / "big.bin";
+    const auto part = PartOf(target);
+    site.Answers([&](const httplib::Request& request, httplib::Response& response) { Serve(request, response, body, "\"v1\""); });
+    const auto download = [&] { return DownloadToFile({site.Url("/big")}, target, Access(), 0); };
+    const auto goes_on = [&](const HttpsFileAnswer& failed, uint64_t kept, const std::string& what) {
+        CheckOutcome(failed, HttpsOutcome::FileError, what);
+        Check(Contains(failed.message, "could not be written") && Contains(failed.message, "goes on from what is already here"),
+              what + ": what to do is said: " + failed.message);
+        Check(!fs::exists(target) && fs::file_size(part) >= kept, what + ": the part is kept");
+        Check(nlohmann::json::parse(ReadFile(NoteOf(target))).at("kept").get<uint64_t>() == kept, what + ": and its note");
+        const auto answer = download();
+        CheckOutcome(answer, HttpsOutcome::Ok, what + ", then again");
+        Check(answer.resumed_from == kept, what + ": it went on from " + std::to_string(answer.resumed_from));
+        Check(ReadFile(target) == body && answer.sha256 == Sha256(body), what + ": the file is whole");
+    };
+
+    folder.Empty();
+    auto kept = CancelAfter(site, "/big", target, 100000);
+    fs::permissions(part, fs::perms::owner_read, fs::perm_options::replace);
+    if (std::ofstream(part, std::ios::binary | std::ios::app).is_open()) {
+        std::cout << "skipped: this user can write to a read-only file, so no write fails\n";
+        fs::permissions(part, fs::perms::owner_all, fs::perm_options::replace);
+    } else {
+        const auto failed = download();
+        fs::permissions(part, fs::perms::owner_all, fs::perm_options::replace);
+        goes_on(failed, kept, "a part that cannot be written to");
+    }
+
+#ifndef _WIN32
+    // Half-way, as when the disk fills up: no file may grow past a limit.
+    // Windows has none to set.
+    folder.Empty();
+    kept = CancelAfter(site, "/big", target, 100000);
+    std::signal(SIGXFSZ, SIG_IGN);
+    rlimit usual{};
+    Check(getrlimit(RLIMIT_FSIZE, &usual) == 0, "the limit on a file's size is read");
+    rlimit low = usual;
+    low.rlim_cur = static_cast<rlim_t>(kept + 50000);
+    Check(setrlimit(RLIMIT_FSIZE, &low) == 0, "the limit is set");
+    const auto failed = download();
+    Check(setrlimit(RLIMIT_FSIZE, &usual) == 0, "the limit is as before");
+    goes_on(failed, kept, "a write that fails half-way");
+#endif
+}
+
+// What another request left stays until the first byte that takes its place
+void TestPartOfAnotherRequest(Site& site, const TestFolder& folder) {
+    folder.Empty();
+    const auto body = Body(300000);
+    const auto target = folder / "big.bin";
+    const auto big = [&](const httplib::Request& request, httplib::Response& response) { Serve(request, response, body, "\"v1\""); };
+    site.Answers(big);
+    const auto kept = CancelAfter(site, "/big", target, 100000);
+    const auto part = ReadFile(PartOf(target));
+    const auto note = ReadFile(NoteOf(target));
+    Check(kept > 0 && part.size() == kept && !note.empty(), "a part and its note");
+    const auto stays = [&](const std::string& url, HttpsOutcome expected, const std::string& what) {
+        CheckOutcome(DownloadToFile({url}, target, Access(), 0), expected, what);
+        Check(ReadFile(PartOf(target)) == part && ReadFile(NoteOf(target)) == note, what + ": the other request's part stays");
+    };
+
+    const std::string nobody_there = Site().Url("/new");  // that server is gone again
+    stays(nobody_there, HttpsOutcome::NotReachable, "another request without a server");
+    site.Answers([](const httplib::Request&, httplib::Response& response) { response.status = 404; });
+    stays(site.Url("/new"), HttpsOutcome::Refused, "another request that is refused");
+    site.Answers([](const httplib::Request&, httplib::Response& response) {
+        response.set_header("ETag", "\"new\"");
+        response.set_content_provider(size_t{300000}, "application/octet-stream",
+                                      [](size_t, size_t, httplib::DataSink&) { return false; });
+    });
+    stays(site.Url("/new"), HttpsOutcome::Interrupted, "another request cut before its first byte");
+    site.Answers([](const httplib::Request&, httplib::Response& response) {
+        response.set_content_provider(size_t{1} << 60, "application/octet-stream",
+                                      [](size_t, size_t, httplib::DataSink& sink) { return sink.write("x", 1); });
+    });
+    stays(site.Url("/new"), HttpsOutcome::NoDiskSpace, "another request for more than the disk has");
+
+    site.Answers(big);
+    const auto answer = DownloadToFile({site.Url("/big")}, target, Access(), 0);
+    CheckOutcome(answer, HttpsOutcome::Ok, "the first request again");
+    Check(answer.resumed_from == kept && ReadFile(target) == body && answer.sha256 == Sha256(body), "it goes on from its part");
+}
+
 // All of it has arrived and the target cannot be replaced: here a folder has
 // taken the name, which stops a rename on every system
 void TestTargetInUse(Site& site, const TestFolder& folder) {
@@ -670,6 +764,8 @@ int main() {
     TestAddresses(site, folder);
     TestResume(site, folder);
     TestDamagedPart(site, folder);
+    TestFailedWrite(site, folder);
+    TestPartOfAnotherRequest(site, folder);
     TestTargetInUse(site, folder);
     TestCut(site, folder);
     TestLimits(site, folder);

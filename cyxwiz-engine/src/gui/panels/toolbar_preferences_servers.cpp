@@ -91,9 +91,9 @@ void ToolbarPanel::StartServerProbe(const std::string& key) {
     separate.api_base_url = config.GetAuthApiUrl();
     server_reach_ = {};
     server_reach_.central = server_reach_.gateway = server_reach_.api = proto::ServiceReach::Checking;
-    server_probe_ = std::async(std::launch::async, [address, separate]() {
-        const proto::HttpGetFn get = [](const std::string& url, std::string* body) {
-            return auth::AuthClient::HttpGet(url, body);
+    server_probe_ = std::async(std::launch::async, [address, separate, closing = closing_]() {
+        const proto::HttpGetFn get = [&closing](const std::string& url, std::string* body) {
+            return closing->load() ? 0 : auth::AuthClient::HttpGet(url, body);  // 0: no answer
         };
         return address.empty() ? proto::ProbeEndpoints(separate, proto::ServiceSet::EngineServices, get)
                                : proto::ProbeServer(address, proto::ServiceSet::EngineServices, get);

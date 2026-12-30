@@ -199,6 +199,8 @@ public:
         const OSStatus status = SecItemCopyMatching(query.get(), &saved);
         if (status == errSecItemNotFound) return {};
         if (status != errSecSuccess) return ReadFailed(Problem("read from", status));
+        // This copy is the system's: a CFData cannot be changed and gives its
+        // bytes out for reading alone, so nothing here can overwrite them
         const Owned<CFDataRef> data(static_cast<CFDataRef>(saved));
         if (!data.get()) return {};
         return Found({reinterpret_cast<const char*>(CFDataGetBytePtr(data.get())),

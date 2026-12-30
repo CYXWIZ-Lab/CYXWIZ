@@ -40,6 +40,7 @@ struct TokenCheck {
     bool works = false;
     std::string message;  // plain words; "" before a test
 };
+// Only an answer in the provider's own shape counts as a yes
 TokenCheck ReadTokenCheck(Provider provider, const HttpsTextAnswer& answer);
 
 struct Source {
@@ -100,8 +101,9 @@ struct Details {
 // What the source says itself, before any answer
 Details KnownDetails(const Source& source);
 // One answer each, all read into the same Details. A competition needs none.
+// `with_token` as in ExplainFailure: an error can also come as a normal answer.
 std::vector<HttpsRequest> DetailsRequests(const Source& source);
-Failure ReadDetails(const Source& source, const std::string& text, Details& details);
+Failure ReadDetails(const Source& source, const std::string& text, bool with_token, Details& details);
 
 struct File {
     std::string path;   // the provider's name for it, with "/"
@@ -112,7 +114,10 @@ struct Listing {
     std::vector<File> files;
     std::string next_page;  // for FilesRequest; "" after the last page
     // Files whose path leads elsewhere or is too long (MakeSafePath), or whose
-    // local name another file already has on a disk that ignores case
+    // local name another file already has when A-Z and a-z count as the same.
+    // Only those: a disk can take more names for one, such as two spellings of
+    // an accented letter, so whoever downloads these must not write one target
+    // twice in one run.
     uint64_t left_out = 0;
     std::string newest;           // the newest file's date, "2026-12-30", when the provider gives dates
     std::set<std::string> taken;  // AppendPage's own: the names used so far
@@ -122,8 +127,9 @@ inline constexpr size_t kMaxFiles = 100000;
 inline constexpr size_t kMaxPages = 2000;
 
 HttpsRequest FilesRequest(const Source& source, const std::string& page);
-// Adds one page. `link` is the answer's Link header.
-Failure AppendPage(const Source& source, const std::string& text, const std::string& link, Listing& listing);
+// Adds one page. `link` is the answer's Link header; `with_token` as above.
+Failure AppendPage(const Source& source, const std::string& text, const std::string& link, bool with_token,
+                   Listing& listing);
 // Once the last page is in: whether the files are of use as they are
 Failure CheckListing(const Source& source, const Listing& listing);
 
@@ -136,8 +142,11 @@ std::optional<HttpsRequest> AllFilesRequest(const Source& source);
 // own files need a Python script. A source like any other.
 Source ParquetCopy(const Source& source);
 
-// Under the project's datasets folder: <provider>/<id>/<version>, each safe as
-// a name. Without a version, the newest file's date.
+// Under the project's datasets folder: <provider>/<owner>--<name>/<version>,
+// each safe as a name and at most 80 bytes. Without a version, the newest
+// file's date. A part that had to be changed or cut for that, or whose owner or
+// name has "--" itself, ends with a digest of the original: another source or
+// version may read the same without it.
 std::filesystem::path DownloadFolder(const Source& source, const Listing& listing);
 
 }  // namespace cyxwiz::hub

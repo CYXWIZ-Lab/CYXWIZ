@@ -92,9 +92,12 @@ HttpsTextAnswer FetchText(const HttpsRequest& request, const HttpsAccess& access
 // and are on the disk, so a file under that name is always whole, also after a
 // power cut. A cancelled or cut download keeps its part, when the server names
 // a version to check it by, and the next call for the same request goes on
-// from there. A finished one keeps it too when the target cannot be replaced
-// (FileError: it is open in another program); the next call then only gives it
-// its name. More than max_bytes is TooLarge (0: no limit).
+// from there. One that could not be written to its end (FileError: the disk is
+// full) keeps what was sure to be on the disk by then. A finished one keeps it
+// too when the target cannot be replaced (FileError: it is open in another
+// program); the next call then only gives it its name. A part that another
+// request left stays until the first byte of this one is here. More than
+// max_bytes is TooLarge (0: no limit).
 HttpsFileAnswer DownloadToFile(const HttpsRequest& request, const std::filesystem::path& target,
                                const HttpsAccess& access, uint64_t max_bytes, const HttpsProgress& progress = {});
 

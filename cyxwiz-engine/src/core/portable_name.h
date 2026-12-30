@@ -19,14 +19,21 @@ inline bool IsControlCharacter(char c) {
     return byte < 32 || byte == 127;
 }
 
+// A-Z as a-z and every other byte as it is, whatever the locale says: for the
+// parts of a web address, and to compare names
+inline std::string AsciiLower(std::string_view text) {
+    std::string lower(text);
+    for (char& c : lower)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return lower;
+}
+
 // Windows opens a device for these, whatever the ending and also with spaces
 // before it: aux, nul.txt, "con .csv", COM1, and COM or LPT with a small raised
 // 1, 2 or 3.
 inline bool IsDeviceName(std::string_view name) {
-    std::string stem(name.substr(0, name.find('.')));
+    std::string stem = AsciiLower(name.substr(0, name.find('.')));
     while (!stem.empty() && stem.back() == ' ') stem.pop_back();
-    for (char& c : stem)
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
     for (const std::string_view device : {"con", "prn", "aux", "nul", "conin$", "conout$"})
         if (stem == device) return true;
     if (!stem.starts_with("com") && !stem.starts_with("lpt")) return false;

@@ -114,7 +114,9 @@ shows **Saved** only.
 - **API token**: paste the token here. The field hides what you type. Spaces
   and line breaks around the token are left out.
 - **Save** (or **Enter** in the field) keeps the token in place of the one
-  saved before, and empties the field. It is off until something is typed.
+  saved before. Once it is saved, the field is empty again. If it could not be
+  saved, a line under the field says why, and what you pasted stays until you
+  leave the page. **Save** is off until something is typed.
 - **Test** asks the provider whether it accepts the saved token. It never
   uses what you typed and did not save. The Engine sends the token only to
   the provider's own address. **Test** is off when no token is saved and
