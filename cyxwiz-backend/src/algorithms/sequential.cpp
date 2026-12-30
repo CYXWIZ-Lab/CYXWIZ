@@ -758,7 +758,7 @@ struct AttentionSizes {
     size_t scores = 0;    // [heads, seq, seq]
     size_t sums = 0;      // [heads, seq]: one per row of the scores
     size_t key_sums = 0;
-    bool dropout = false, bias = false, qk_norm = false, grouped = false, cross = false;
+    bool dropout = false, qk_norm = false, grouped = false, cross = false;
 
     AttentionSizes(const MultiHeadAttentionLayer& layer, size_t seq, size_t embed, bool cross_attention = false) {
         const size_t heads = static_cast<size_t>(layer.GetNumHeads());
@@ -769,7 +769,6 @@ struct AttentionSizes {
         sums = heads * seq;
         key_sums = kv_heads * seq;
         dropout = layer.GetDropout() > 0.0f;
-        bias = layer.UsesBias();
         qk_norm = layer.UsesQKNorm();
         grouped = kv_heads != heads;
         cross = cross_attention;
@@ -782,16 +781,8 @@ struct AttentionSizes {
         return 2 * row + 2 * key_row + (dropout ? 2 : 1) * scores + sums + (cross ? 2 * row : 0);
     }
 
-    // The forward pass commits its caches at its end, so all of the last
-    // step's are still there beside its own: Q, K, V, their split heads (K's
-    // and V's repeated for every query head), the context and the output with
-    // and without its bias; the scores, the exponentials, the weights and the
-    // mask; two row sums; and the last step's input. Less one output and one input.
-    size_t Forward() const {
-        const size_t rows = 6 + (bias ? 2 : 1) - 2;
-        return rows * row + 2 * key_row + (dropout ? 4 : 3) * scores + 2 * sums;
-    }
-
+    // The larger pass is the backward one: the forward pass lets go of the last
+    // step's caches first, and makes fewer values beyond those it keeps.
     // The gradient of the context and its split heads, the split Q, K and V,
     // and the gradients of the three (a grouped K's and V's also summed per
     // key head); the gradient of the weights and of the scores and the
@@ -989,15 +980,15 @@ size_t TransformerEncoderModule::BackwardWorkingElementsPerSample(const std::vec
     const size_t seq = SequenceLength(sample_input_shape), row = seq * d_model_;
     const AttentionSizes attention(layer_->GetSelfAttention(), seq, d_model_);
     const FeedForwardSizes ffn(false, false, layer_->GetFeedForwardDropout() > 0.0f);
-    // The attention's forward pass, or its backward pass beside the gradients
-    // on the way to it: the feed-forward's and the residual sum; post-norm also
-    // each norm's and the attention output's; pre-norm the block's own in its
-    // second layout (a Flatten or Dense hands it back row-major) and the
-    // dropped one. Or the feed-forward part, whose few seq x d_model values are
-    // left out: it is the larger only when they are small beside it.
+    // The attention's backward pass beside the gradients on the way to it: the
+    // feed-forward's and the residual sum; post-norm also each norm's and the
+    // attention output's; pre-norm the block's own in its second layout (a
+    // Flatten or Dense hands it back row-major) and the dropped one. Or the
+    // feed-forward part, whose few seq x d_model values are left out: it is the
+    // larger only when they are small beside it.
     const size_t residuals = norm_first_ ? (dropout_ > 0.0f ? 4 : 3) : 5;
-    return (std::max)({attention.Forward(), attention.Backward() + residuals * row,
-                       (std::max)(ffn.forward, ffn.backward) * seq * dim_feedforward_});
+    return (std::max)(attention.Backward() + residuals * row,
+                      (std::max)(ffn.forward, ffn.backward) * seq * dim_feedforward_);
 }
 
 size_t TransformerDecoderModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
@@ -1036,8 +1027,8 @@ size_t TransformerDecoderModule::BackwardWorkingElementsPerSample(const std::vec
     size_t residuals = (norm_first_ ? (dropout_ > 0.0f ? 3 : 2) : 5) + more;
     if (options.block_layout == TransformerBlockLayout::Parallel) residuals -= 2;
     if (options.step_signal == TransformerStepSignal::InputInjection) ++residuals;
-    return (std::max)({attention.Forward(), attention.Backward() + residuals * row,
-                       (std::max)(ffn.forward, ffn.backward) * seq * dim_feedforward_});
+    return (std::max)(attention.Backward() + residuals * row,
+                      (std::max)(ffn.forward, ffn.backward) * seq * dim_feedforward_);
 }
 
 size_t TransformerDecoderModule::PassGradientElements() const {
@@ -1047,7 +1038,7 @@ size_t TransformerDecoderModule::PassGradientElements() const {
     for (const auto& [name, value] : layer_->GetParameters())
         if (!name.starts_with("grad_") && name.find(".grad_") == std::string::npos && name != "step_embedding")
             block += value.NumElements();
-    return static_cast<size_t>(options.repeat) * block;
+    return block;
 }
 
 size_t MultiHeadAttentionModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
@@ -1055,8 +1046,7 @@ size_t MultiHeadAttentionModule::CachedElementsPerSample(const std::vector<size_
 }
 
 size_t MultiHeadAttentionModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    const AttentionSizes sizes(*layer_, SequenceLength(sample_input_shape), embed_dim_);
-    return (std::max)(sizes.Forward(), sizes.Backward());
+    return AttentionSizes(*layer_, SequenceLength(sample_input_shape), embed_dim_).Backward();
 }
 
 size_t CrossAttentionModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
@@ -1065,8 +1055,7 @@ size_t CrossAttentionModule::CachedElementsPerSample(const std::vector<size_t>& 
 }
 
 size_t CrossAttentionModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    const AttentionSizes sizes(*layer_, SequenceLength(sample_input_shape), embed_dim_, true);
-    return (std::max)(sizes.Forward(), sizes.Backward());
+    return AttentionSizes(*layer_, SequenceLength(sample_input_shape), embed_dim_, true).Backward();
 }
 
 size_t LinearAttentionModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {

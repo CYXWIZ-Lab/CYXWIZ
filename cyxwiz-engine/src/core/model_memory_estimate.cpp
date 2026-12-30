@@ -388,7 +388,7 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     // from sums over its steps. A projection that shares an Embedding's table
     // holds a gradient of its own for it until the Embedding's backward adds
     // the two.
-    // A looped block holds each pass's until the last is made.
+    // A looped block holds one pass's beside the sum of the others.
     const uint64_t new_gradients = (std::max)(largest_tensor, held.gradient_sums) + held.pass_gradients;
     out.backward_bytes = (out.backward_elements_per_sample * batch + new_gradients) * kFloat + held.provider_bytes;
     for (const CutUnit& unit : contract.units)
