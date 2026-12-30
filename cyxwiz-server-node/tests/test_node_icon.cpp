@@ -144,6 +144,8 @@ struct Taskbar {
     };
     std::mutex mutex;
     std::vector<Call> calls;
+    bool has_icon = false;
+    int late = 0;  // so many calls are done, but answered after Windows gave up waiting
     HWND window = nullptr;
     std::thread thread;
 
@@ -164,8 +166,11 @@ struct Taskbar {
                 Call call{words[1], reinterpret_cast<HWND>(static_cast<LONG_PTR>(static_cast<LONG>(words[3]))), words[6],
                           reinterpret_cast<const wchar_t*>(words + 8), words[7]};
                 std::lock_guard<std::mutex> lock(bar->mutex);
+                const bool can = (call.what == NIM_ADD) != bar->has_icon;
+                if (call.what == NIM_ADD || (call.what == NIM_DELETE && can)) bar->has_icon = call.what == NIM_ADD;
                 bar->calls.push_back(std::move(call));
-                return TRUE;
+                if (bar->late > 0) return --bar->late, FALSE;
+                return can;
             };
             RegisterClassW(&kind);
             window = CreateWindowW(kind.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, kind.hInstance, nullptr);
@@ -332,6 +337,20 @@ TEST_CASE("A node without a taskbar goes on, and shows its icon once there is on
         CHECK(Until([&] { return taskbar.Count(NIM_ADD) == 1; }));
     }
     node.SessionEnds();
+}
+
+TEST_CASE("An icon that a busy taskbar took without a word is the node's all the same", "[icon]") {
+    Desktop desktop;
+    Taskbar taskbar(desktop.own);
+    taskbar.late = 1;
+    Node node(desktop);
+    CHECK(Until([&] { return taskbar.Count(NIM_SETVERSION) == 1; }, 3));
+    std::ofstream(node.folder / "busy") << "";
+    CHECK(Until([&] { return taskbar.Last(NIM_MODIFY).hint == L"CyxWiz Node: Training for someone"; }, 3));
+    CHECK(taskbar.Count(NIM_ADD) == 1);
+    node.SessionEnds();
+    CHECK(node.Said("shown") == 1);
+    CHECK_FALSE(taskbar.has_icon);
 }
 
 TEST_CASE("What the icon's menu offers", "[icon]") {

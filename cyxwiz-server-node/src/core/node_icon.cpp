@@ -148,7 +148,7 @@ struct NodeIcon::State {
             DispatchMessageW(&message);
         }
         NOTIFYICONDATAW gone = Icon();
-        if (shown) Shell_NotifyIconW(NIM_DELETE, &gone);
+        Shell_NotifyIconW(NIM_DELETE, &gone);  // also when not `shown`: see Put
         DestroyWindow(own);
         DestroyIcon(mark);
         DestroyIcon(quiet);
@@ -208,15 +208,12 @@ struct NodeIcon::State {
         icon.uCallbackMessage = kFromIcon;
         icon.hIcon = now.quiet && quiet ? quiet : mark;
         wcsncpy_s(icon.szTip, Wide(now.hint).c_str(), _TRUNCATE);
+        const auto done = [&](DWORD what) { return Shell_NotifyIconW(what, &icon) != FALSE; };
+        // A busy taskbar does what it was asked and answers too late, which counts as no:
+        // the icon can be there although it was not said
+        shown = (shown && done(NIM_MODIFY)) || ((done(NIM_ADD) || done(NIM_MODIFY)) && done(NIM_SETVERSION));
         // No taskbar, or it is away: the next news tries again
-        if (shown) {
-            shown = Shell_NotifyIconW(NIM_MODIFY, &icon) != FALSE;
-        } else if (Shell_NotifyIconW(NIM_ADD, &icon)) {
-            shown = true;
-            Shell_NotifyIconW(NIM_SETVERSION, &icon);
-        } else if (!std::exchange(told, true)) {
-            spdlog::debug("There is no taskbar here, so this node has no icon");
-        }
+        if (!shown && !std::exchange(told, true)) spdlog::debug("There is no taskbar here, so this node has no icon");
     }
 
     void Menu(POINT at) {
