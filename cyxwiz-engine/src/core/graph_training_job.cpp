@@ -8,6 +8,7 @@
 #include "graph_training_prep.h"
 #include "node_metadata_registry.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 #include "project_data_path.h"
 #include "pipeline_runtime_capabilities.h"
 #include "run_resolver.h"
@@ -155,10 +156,10 @@ GraphTrainingJobResult PrepareGraphJob(const GraphTrainingJobRequest& request, P
         }
         if (path.empty()) return Fail(TrainingFailureKind::DataError, "Data Input '" + node.name + "' has no file");
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(path, ec)) {
+        if (!std::filesystem::is_regular_file(PathFromText(path), ec)) {
             return Fail(TrainingFailureKind::DataError, "Data Input '" + node.name + "': file not found: " + path);
         }
-        const std::string extension = Lower(std::filesystem::path(path).extension().string());
+        const std::string extension = Lower(PathText(PathFromText(path).extension()));
         std::shared_ptr<ArrowDataset> dataset;
         if (extension == ".parquet") {
             auto file = ParquetBackedDataset::Open(path, name);
@@ -311,19 +312,16 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
             executor->SetRunFolder(request.resume_checkpoint_root);
             executor->EnableResumeCheckpoints(identity, 2, request.resume_checkpoint_every_steps);
             if (callbacks.on_checkpoint) {
-                executor->SetResumeCheckpointCallback(
-                    [&callbacks](const std::filesystem::path& checkpoint, int epoch, int next_batch) {
-                        callbacks.on_checkpoint(checkpoint.string(), epoch, next_batch);
-                    });
+                executor->SetResumeCheckpointCallback(callbacks.on_checkpoint);
             }
         }
         if (!request.resume_from.empty()) {
-            std::filesystem::path from = request.resume_from;
+            std::filesystem::path from = PathFromText(request.resume_from);
             if (request.resume_from == "latest") {
                 const auto latest = FindRunCheckpoint(request.resume_checkpoint_root, RunCheckpoint::LatestResume);
                 if (!latest) {
                     return Fail(TrainingFailureKind::DataError,
-                                "no resume checkpoint under " + request.resume_checkpoint_root);
+                                "no resume checkpoint under " + PathText(request.resume_checkpoint_root));
                 }
                 from = *latest;
             }
@@ -566,7 +564,7 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
 
 bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::string, std::string>& files,
                           const std::map<std::string, std::string>& sha256, const std::vector<std::string>& drop,
-                          std::string& bound_json, std::string& error) {
+                          std::string& bound_json, std::string& error) try {
     nlohmann::json graph;
     try {
         graph = nlohmann::json::parse(graph_json);
@@ -596,7 +594,7 @@ bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::str
                 return false;
             }
             params["file_path"] = file->second;
-            const std::string extension = Lower(std::filesystem::path(file->second).extension().string());
+            const std::string extension = Lower(PathText(PathFromText(file->second).extension()));
             params["file_type"] = extension == ".parquet" ? "parquet" : "arrow";
             if (const auto digest = sha256.find(name); digest != sha256.end()) params["file_sha256"] = digest->second;
             else params.erase("file_sha256");
@@ -614,6 +612,9 @@ bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::str
     graph["links"] = std::move(links);
     bound_json = graph.dump();
     return true;
+} catch (const std::exception& e) {  // a value of another kind than it should have
+    error = std::string("the graph cannot be read: ") + e.what();
+    return false;
 }
 
 }  // namespace cyxwiz

@@ -8,6 +8,7 @@
 #include <ctime>
 #include <condition_variable>
 #include <functional>
+#include <future>
 #include <random>
 #include <jwt-cpp/jwt.h>
 #include <jwt-cpp/traits/nlohmann-json/traits.h>
@@ -77,22 +78,26 @@ void SetTicket(grpc::ClientContext& context, const std::string& ticket) {
 // The node's data folder, for a while
 class DataDir {
 public:
-    explicit DataDir(const std::string& folder) {
+    explicit DataDir(const std::filesystem::path& folder) {
+#ifdef _WIN32
+        const wchar_t* before = _wgetenv(L"CYXWIZ_NODE_DATA_DIR");  // also letters that the code page lacks
+#else
         const char* before = std::getenv("CYXWIZ_NODE_DATA_DIR");
-        before_ = before ? before : "";
+#endif
+        if (before) before_ = before;
         Set(folder);
     }
     ~DataDir() { Set(before_); }
 
 private:
-    static void Set(const std::string& folder) {
+    static void Set(const std::filesystem::path& folder) {
 #ifdef _WIN32
-        _putenv_s("CYXWIZ_NODE_DATA_DIR", folder.c_str());
+        _wputenv_s(L"CYXWIZ_NODE_DATA_DIR", folder.c_str());
 #else
         folder.empty() ? unsetenv("CYXWIZ_NODE_DATA_DIR") : setenv("CYXWIZ_NODE_DATA_DIR", folder.c_str(), 1);
 #endif
     }
-    std::string before_;
+    std::filesystem::path before_;
 };
 
 // The Engine's side of the stream closes; the node ends the reservation on
@@ -145,6 +150,7 @@ public:
 
         // Jobs train with the shared core; Central Server is not running.
         service->Initialize(executor, "localhost:50051", "test_node", "test_p2p_secret");
+        service->SetLongestAbsence(std::chrono::seconds(1));
 
         // Start server on any free port: a fixed one collides with a node
         // running on the same machine (its daemon listens on 50052-50054)
@@ -1073,6 +1079,131 @@ bool KeptAModel(const std::string& job_id) {
 
 }  // namespace
 
+TEST_CASE("A job trains in a data folder with any letters in its name", "[p2p][data]") {
+    namespace fs = std::filesystem;
+    const auto name = GENERATE(as<std::u8string>{}, u8"J\u00FCrgen", u8"\u6771\u4EAC \u0141\u00F3d\u017A");
+    const fs::path work = fs::temp_directory_path() / (u8"cyxwiz " + name);
+    std::error_code ec;
+    fs::remove_all(work, ec);
+    {
+        const DataDir data_dir(work);
+        JobExecutionServiceTest test;
+        RemoteGraphJob files;
+        REQUIRE(SendJobAs(test, FreshRemoteJob("any_letters", 2, files)) == "");
+        EngineStream engine(test, "any_letters");
+        std::string checkpoint_hash;
+        REQUIRE(engine.Until(files, [&](const TrainingUpdate& update) {
+            if (update.has_checkpoint()) checkpoint_hash = update.checkpoint().checkpoint_hash();
+            return Ended(update);
+        }));
+        INFO(engine.update.error().error_message());
+        CHECK(engine.update.complete().success());
+        CHECK(checkpoint_hash.size() == 64);
+        CHECK(KeptAModel("any_letters"));
+
+        DownloadRequest request;
+        request.set_job_id("any_letters");
+        grpc::ClientContext context;
+        SetRpcDeadline(context);
+        SetTicket(context, GenerateTestJwt("any_letters"));
+        auto weights = test.stub->DownloadWeights(&context, request);
+        WeightsChunk chunk;
+        std::size_t bytes = 0;
+        while (weights->Read(&chunk)) bytes += chunk.data().size();
+        CHECK(weights->Finish().ok());
+        CHECK(bytes > 0);
+    }
+    fs::remove_all(work, ec);
+}
+
+#ifdef _WIN32
+TEST_CASE("An error on the way ends the job, not the node", "[p2p][data]") {
+    // The data folder is the user's temporary folder, and that is gone
+    struct NoTempFolder {
+        std::wstring before[2] = {_wgetenv(L"TMP"), _wgetenv(L"TEMP")};
+        NoTempFolder() {
+            for (const wchar_t* name : {L"TMP", L"TEMP"}) _wputenv_s(name, L"Z:\\not\\there");
+        }
+        ~NoTempFolder() {
+            _wputenv_s(L"TMP", before[0].c_str());
+            _wputenv_s(L"TEMP", before[1].c_str());
+        }
+    };
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    RemoteGraphJob files, next_files;
+    const auto next = FreshRemoteJob("after_the_error", 2, next_files);
+    REQUIRE(SendJobAs(test, FreshRemoteJob("on_the_way", 2, files)) == "");
+    EngineStream engine(test, "on_the_way");
+    {
+        const DataDir none({});
+        const NoTempFolder gone;
+        REQUIRE(engine.Until(files, Ended));
+    }
+    REQUIRE(engine.update.has_error());
+    CHECK(engine.update.error().error_code() == "INTERNAL");
+    CHECK(engine.update.error().recoverable());
+    CHECK(ListedState("on_the_way").find("failed: ") == 0);
+    CHECK(central.WaitFor("job on_the_way lost by the node"));
+
+    // The reservation goes on
+    REQUIRE(engine.SendNext(next));
+    REQUIRE(engine.Until(next_files, Ended));
+    INFO(engine.update.error().error_message());
+    CHECK(engine.update.complete().success());
+}
+#endif
+
+TEST_CASE("A model that cannot be saved is said, and the job goes on from its checkpoint", "[p2p][resume]") {
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    // No folder for models can be made where a file has its name
+    const auto models = cyxwiz::servernode::NodeDataRoot() / "models";
+    std::error_code ec;
+    std::filesystem::remove_all(models, ec);
+    std::filesystem::create_directories(models.parent_path());
+    std::ofstream(models) << "in the way";
+
+    RemoteGraphJob files;
+    const auto config = FreshRemoteJob("not_saved", 2, files);
+    REQUIRE(SendJobAs(test, config) == "");
+    EngineStream engine(test, "not_saved");
+    REQUIRE(engine.Until(files, Ended));
+    std::filesystem::remove(models, ec);
+    REQUIRE(engine.update.has_error());
+    CHECK(engine.update.error().error_code() == "INTERNAL");
+    CHECK(engine.update.error().error_message().find("could not save the model") != std::string::npos);
+    CHECK(engine.update.error().recoverable());
+    CHECK(ListedState("not_saved").find("failed: ") == 0);
+    CHECK(central.WaitFor("job not_saved lost by the node"));
+    const auto checkpoints = cyxwiz::servernode::NodeJobCheckpointDir("not_saved");
+    REQUIRE(cyxwiz::FindRunCheckpoint(checkpoints, cyxwiz::RunCheckpoint::LatestResume));
+
+    // Sent again, it has nothing left to train, and gives its model and what the training came to
+    REQUIRE(engine.SendNext(config));
+    REQUIRE(engine.Until(files, Ended));
+    INFO(engine.update.error().error_message());
+    CHECK(engine.update.complete().success());
+    CHECK(engine.update.complete().total_epochs_completed() == 2);
+    CHECK(engine.update.complete().final_metrics().at("loss") > 0.0);
+    CHECK(KeptAModel("not_saved"));
+    CHECK_FALSE(std::filesystem::exists(checkpoints));
+}
+
+TEST_CASE("A job whose Engine never comes for it leaves", "[p2p][job]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    REQUIRE(SendJobAs(test, FreshRemoteJob("never_fetched", 2, files)) == "");
+    const auto now = static_cast<int64_t>(std::time(nullptr));
+    test.service->CleanUp(now + 30);
+    CHECK(ListedState("never_fetched") == "waiting");
+    test.service->CleanUp(now + 90);
+    CHECK(ListedState("never_fetched") == "stopped: Its Engine sent the job and did not come back for it.");
+    CHECK(test.service->ReservedUntil(true) == 0);
+}
+
 TEST_CASE("The next job does not wait for the central server", "[p2p][reservation]") {
     FakeCentral central;
     JobExecutionServiceTest test;
@@ -1104,6 +1235,62 @@ TEST_CASE("The next job does not wait for the central server", "[p2p][reservatio
     CloseStream(engine.stream.get());
     CHECK(central.ReportsUntil("reservation unheard_0 over") ==
           std::vector<std::string>{"job unheard_0 done", "job unheard_1 done", "job unheard_2 done", "reservation unheard_0 over"});
+}
+
+TEST_CASE("A reservation whose Engine left ends at its time, also when the computer slept", "[p2p][reservation]") {
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    test.service->SetLongestAbsence(std::chrono::hours(48));
+    RemoteGraphJob files;
+    REQUIRE(SendJobAs(test, FreshRemoteJob("slept", 2, files)) == "");
+    EngineStream engine(test, "slept");
+    REQUIRE(engine.Until(files, Ended));
+    CloseStream(engine.stream.get());
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(test.service->ReservedUntil(true) > 0);  // it keeps its place
+
+    test.service->SetClockAhead(std::chrono::hours(24));
+    CHECK(central.WaitFor("reservation slept over"));
+    CHECK(test.service->ReservedUntil(true) == 0);
+}
+
+TEST_CASE("A job's time does not count the jobs before it", "[p2p][timing]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob first_files, second_files;
+    const auto second = FreshRemoteJob("timed_2", 2, second_files);
+    REQUIRE(SendJobAs(test, FreshRemoteJob("timed_1", 2, first_files)) == "");
+    EngineStream engine(test, "timed_1");
+    REQUIRE(engine.Until(first_files, Ended));
+    std::this_thread::sleep_for(std::chrono::seconds(4));
+    const auto sent = std::chrono::steady_clock::now();
+    REQUIRE(engine.SendNext(second));
+    REQUIRE(engine.Until(second_files, Ended));
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - sent).count();
+    REQUIRE(engine.update.complete().success());
+    CHECK(engine.update.complete().timing().wall_seconds() <= took + 0.1);
+}
+
+TEST_CASE("Progress of short epochs comes a few times, and the last one always", "[p2p][streaming]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    REQUIRE(SendJobAs(test, FreshRemoteJob("short_epochs", 60, files)) == "");
+    EngineStream engine(test, "short_epochs");
+    int reports = 0, last_epoch = 0;
+    const auto start = std::chrono::steady_clock::now();
+    REQUIRE(engine.Until(files, [&](const TrainingUpdate& update) {
+        if (update.has_progress()) {
+            ++reports;
+            last_epoch = update.progress().current_epoch();
+        }
+        return Ended(update);
+    }));
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    INFO(reports << " reports in " << seconds << " s");
+    CHECK(engine.update.complete().success());
+    CHECK(reports <= 4 + static_cast<int>(seconds));
+    CHECK(last_epoch == 60);
+    CHECK(Listed("short_epochs").losses.size() > 20);  // the curve has its points
 }
 
 TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p][resume]") {
@@ -1905,10 +2092,10 @@ TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
     SECTION("The model leaves the disk once its ticket has run out") {
         const auto folder = cyxwiz::servernode::NodeJobModelDir("test_job_weights");
         const auto now = static_cast<std::int64_t>(std::time(nullptr));  // the reservation: an hour
-        test.service->DeleteModelsPastUse(now + 3600);
+        test.service->CleanUp(now + 3600);
         CHECK(std::filesystem::exists(folder));
         CHECK(download(GenerateTestJwt("test_job_weights")) == grpc::StatusCode::OK);
-        test.service->DeleteModelsPastUse(now + 3600 + 600);
+        test.service->CleanUp(now + 3600 + 600);
         CHECK_FALSE(std::filesystem::exists(folder));
         CHECK(download(GenerateTestJwt("test_job_weights")) == grpc::StatusCode::NOT_FOUND);
     }
@@ -1954,7 +2141,7 @@ TEST_CASE("What jobs leave on the node's disk", "[job][data]") {
 
     // The folder that is cleaned is the node's own, wherever its owner puts it
     {
-        const DataDir owners((work / "owner").string());
+        const DataDir owners(work / "owner");
         const auto theirs = work / "owner" / "models" / "mine.bin";
         fs::create_directories(theirs.parent_path());
         std::ofstream(theirs) << "years of work";
@@ -2113,24 +2300,17 @@ struct JobOutcome {
     bool finished = false;
     bool success = false;
     std::string error;
-    int epochs_reported = 0;
+    int last_epoch = 0;  // of the last report
     cyxwiz::TrainingFailureKind failure = cyxwiz::TrainingFailureKind::None;
 };
 
 // Runs one job on a fresh executor and waits for its completion callback.
 void RunLocalJob(const JobConfig& config, JobOutcome& outcome) {
     cyxwiz::servernode::JobExecutor executor("test_node");
-    // Progress arrives per batch too (P4c); an epoch counts once, when the
-    // last completed epoch advances.
-    int last_epoch = 0;
     cyxwiz::servernode::JobExecutor::JobCallbacks callbacks;
-    callbacks.progress = [&outcome, &last_epoch](const std::string&, double,
-                                                 const cyxwiz::servernode::TrainingMetrics& metrics) {
+    callbacks.progress = [&outcome](const std::string&, double, const cyxwiz::servernode::TrainingMetrics& metrics) {
         std::lock_guard<std::mutex> lock(outcome.mutex);
-        if (metrics.current_epoch > last_epoch) {
-            last_epoch = metrics.current_epoch;
-            ++outcome.epochs_reported;
-        }
+        outcome.last_epoch = metrics.current_epoch;
     };
     callbacks.completion = [&outcome, &executor](const std::string& id, bool success, const std::string& error) {
         const auto failure = executor.GetJobFailure(id);
@@ -2185,7 +2365,7 @@ TEST_CASE("JobExecutor - trains a graph job through the shared core", "[job_exec
     RunLocalJob(config, outcome);
     INFO(outcome.error);
     CHECK(outcome.success);
-    CHECK(outcome.epochs_reported == 2);
+    CHECK(outcome.last_epoch == 2);
     fs::remove_all(work, ec);
 }
 
@@ -2197,7 +2377,7 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
     fs::remove_all(work, ec);
     fs::create_directories(work);
     // The node's data root (and so its checkpoints) for this test only.
-    const DataDir data_dir((work / "node").string());
+    const DataDir data_dir(work / "node");
     const fs::path parquet = work / "tokens.parquet";
     REQUIRE(cyxwiz::test::WriteTokenWindows(root, parquet, 0, 8));
     cyxwiz::test::InstallQualifiedRouteSnapshot();
@@ -2225,29 +2405,29 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
         int checkpoints_reported = 0;
         bool checkpoints_cleaned = false;
     };
-    const auto run_job = [&](Run& run, bool cancel_in_epoch_2) {
+    const auto run_job = [&](Run& run, bool cancel_after_epoch_1) {
         cyxwiz::servernode::JobExecutor executor("test_node");
         cyxwiz::servernode::JobExecutor::JobCallbacks callbacks;
-        callbacks.progress = [&](const std::string& id, double, const cyxwiz::servernode::TrainingMetrics& m) {
-            {
-                std::lock_guard<std::mutex> lock(run.mutex);
-                if (run.first_running_epoch == 0 && m.running_epoch > 0) {
-                    run.first_running_epoch = m.running_epoch;
-                    // The hourly clean-up, at the worst moment
-                    cyxwiz::servernode::DeleteLeftoversOfJobs(cyxwiz::servernode::NodeDataRoot(), false);
-                    run.checkpoints_cleaned = !fs::exists(checkpoints);
-                }
-            }
-            if (cancel_in_epoch_2 && m.running_epoch >= 2) {
-                executor.CancelJob(id, {cyxwiz::TrainingFailureKind::Cancelled, "the test stopped it"});
-                // Hold the batch until the cancel lands (200 ms poll), so the
-                // run cannot finish epoch 2 and checkpoint it first.
-                std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        callbacks.progress = [&](const std::string&, double, const cyxwiz::servernode::TrainingMetrics& m) {
+            std::lock_guard<std::mutex> lock(run.mutex);
+            if (run.first_running_epoch == 0 && m.running_epoch > 0) {
+                run.first_running_epoch = m.running_epoch;
+                // The hourly clean-up, at the worst moment
+                cyxwiz::servernode::DeleteLeftoversOfJobs(cyxwiz::servernode::NodeDataRoot(), false);
+                run.checkpoints_cleaned = !fs::exists(checkpoints);
             }
         };
-        callbacks.checkpoint = [&](const std::string&, const std::string&, int, int) {
-            std::lock_guard<std::mutex> lock(run.mutex);
-            ++run.checkpoints_reported;
+        callbacks.checkpoint = [&](const std::string& id, const fs::path&, int, int) {
+            {
+                std::lock_guard<std::mutex> lock(run.mutex);
+                ++run.checkpoints_reported;
+            }
+            if (cancel_after_epoch_1) {
+                executor.CancelJob(id, {cyxwiz::TrainingFailureKind::Cancelled, "the test stopped it"});
+                // Hold the run until the cancel lands (200 ms poll), so that it
+                // cannot finish epoch 2 and checkpoint it first.
+                std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            }
         };
         callbacks.completion = [&](const std::string&, bool success, const std::string&) {
             std::lock_guard<std::mutex> lock(run.mutex);
@@ -2314,7 +2494,7 @@ TEST_CASE("JobExecutor - refuses jobs the shared core cannot train", "[job_execu
             CHECK_FALSE(outcome.success);
             CHECK(outcome.error.find(c.reason) != std::string::npos);
             CHECK(outcome.failure == c.failure);
-            CHECK(outcome.epochs_reported == 0);
+            CHECK(outcome.last_epoch == 0);
         }
     }
 }
@@ -2405,8 +2585,49 @@ TEST_CASE("Remote jobs fetch the Engine's dataset files, then train", "[remote_d
     RunLocalJob(config, outcome);
     INFO(outcome.error);
     CHECK(outcome.success);
-    CHECK(outcome.epochs_reported == 1);
+    CHECK(outcome.last_epoch == 1);
     fs::remove_all(work, ec);
+}
+
+TEST_CASE("Data that comes faster than the disk takes it waits with its sender", "[remote_dataset]") {
+    const auto work = std::filesystem::temp_directory_path() / "cyxwiz_node_fast_data_test";
+    std::promise<void> asked, disk_works;
+    RemoteDatasetFetcher fetcher(
+        [&](const TrainingUpdate&) {
+            asked.set_value();
+            disk_works.get_future().wait();
+            return true;
+        },
+        "fast_data", work);
+    std::thread job([&] {
+        std::filesystem::path file;
+        std::string error;
+        fetcher.Fetch("data", file, error);
+    });
+    asked.get_future().wait();
+    std::atomic<int> taken{0};
+    std::thread sender([&] {
+        for (int i = 0; i < 1000; ++i) {
+            fetcher.OnChunk(DatasetFileChunk());
+            ++taken;
+        }
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(taken < 200);
+    disk_works.set_value();
+    const auto all_taken = [&](int count) {
+        for (int i = 0; i < 1000 && taken < count; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return taken == count;
+    };
+    CHECK(all_taken(1000));
+    sender.join();
+
+    // Nobody takes the rest of a download that was stopped, and nobody waits for that
+    fetcher.Cancel();
+    job.join();
+    for (int i = 0; i < 1000; ++i) fetcher.OnChunk(DatasetFileChunk());
+    std::error_code ec;
+    std::filesystem::remove_all(work, ec);
 }
 
 TEST_CASE("Remote jobs fetch a CyxCloud dataset the Engine never ships", "[remote_dataset][cloud]") {
@@ -2492,7 +2713,7 @@ TEST_CASE("Remote jobs fetch a CyxCloud dataset the Engine never ships", "[remot
         RunLocalJob(config, outcome);
         INFO(outcome.error);
         CHECK(outcome.success);
-        CHECK(outcome.epochs_reported == 1);
+        CHECK(outcome.last_epoch == 1);
     }
     fs::remove_all(work, ec);
 }
@@ -3225,7 +3446,7 @@ int main(int argc, char* argv[]) {
     const auto folder = std::filesystem::temp_directory_path() / ("cyxwiz_test_jobs_" + std::to_string(std::random_device{}()));
     int result = 0;
     {
-        const DataDir data_dir(folder.string());
+        const DataDir data_dir(folder);
         // Nor among the runs of the Engine
         const cyxwiz::ScopedDebugRunRootOverrideForTesting runs(folder / "runs");
         result = Catch::Session().run(argc, argv);

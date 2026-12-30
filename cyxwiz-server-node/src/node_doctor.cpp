@@ -2,6 +2,7 @@
 #include "common/server_address.h"
 
 #include "node_data_dir.h"
+#include "core/path_text.h"
 
 #include <grpcpp/grpcpp.h>
 
@@ -148,14 +149,14 @@ std::vector<DoctorCheck> EvaluateNodeReadiness(const DoctorFacts& facts) {
 
     if (!facts.data_dir_writable) {
         checks.push_back({"Job data folder", DoctorStatus::Fail,
-                          facts.data_dir.string() + " is not writable: " + facts.data_dir_error});
+                          PathText(facts.data_dir) + " is not writable: " + facts.data_dir_error});
     } else if (facts.data_dir_free_bytes < kDoctorMinimumFreeBytes) {
         checks.push_back({"Job data folder", DoctorStatus::Warn,
-                          facts.data_dir.string() + " has " + Gigabytes(facts.data_dir_free_bytes) +
+                          PathText(facts.data_dir) + " has " + Gigabytes(facts.data_dir_free_bytes) +
                               " free; remote datasets may not fit (set CYXWIZ_NODE_DATA_DIR to a data drive)"});
     } else {
         checks.push_back({"Job data folder", DoctorStatus::Ok,
-                          facts.data_dir.string() + " (" + Gigabytes(facts.data_dir_free_bytes) + " free)"});
+                          PathText(facts.data_dir) + " (" + Gigabytes(facts.data_dir_free_bytes) + " free)"});
     }
 
     checks.push_back(facts.central_server_reachable

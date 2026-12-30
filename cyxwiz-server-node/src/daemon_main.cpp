@@ -726,13 +726,13 @@ int main(int argc, char** argv) {
         if (node_config.deployment_enabled) daemon_service->Serve(true, !node_config.serve_models_again);
 
         // Once the port is this node's own, and before a job can use the folders
+        const auto data_root = cyxwiz::servernode::NodeDataRoot();
         std::optional<cyxwiz::servernode::core::FolderUse> data_folder;
-        const auto use_data_folder = [&data_folder] {
-            const auto root = cyxwiz::servernode::NodeDataRoot();
-            data_folder.emplace(root, [&root] { cyxwiz::servernode::DeleteLeftoversOfJobs(root, true); });
+        const auto use_data_folder = [&data_folder, &data_root] {
+            data_folder.emplace(data_root, [&data_root] { cyxwiz::servernode::DeleteLeftoversOfJobs(data_root, true); });
             if (!data_folder->Cleaned()) {
                 spdlog::warn("What earlier jobs left in {} stays for now: another node uses the folder, or it cannot be "
-                             "written", cyxwiz::PathText(root));
+                             "written", cyxwiz::PathText(data_root));
             }
         };
         if (!p2p_service->StartServer(daemon_config.p2p_address, use_data_folder)) {
@@ -871,10 +871,10 @@ int main(int argc, char** argv) {
             }
 #endif
             if (tenths % 50 == 0) keep_awake();
-            if (tenths % 600 == 0) p2p_service->DeleteModelsPastUse();  // every minute
-            if (tenths % 36000 == 0) {                                  // every hour
+            if (tenths % 600 == 0) p2p_service->CleanUp();  // every minute
+            if (tenths % 36000 == 0) {                      // every hour
                 tenths = 0;
-                cyxwiz::servernode::DeleteLeftoversOfJobs(cyxwiz::servernode::NodeDataRoot(), false);
+                cyxwiz::servernode::DeleteLeftoversOfJobs(data_root, false);
             }
         }
 

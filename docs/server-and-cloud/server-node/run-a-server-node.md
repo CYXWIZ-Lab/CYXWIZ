@@ -256,8 +256,15 @@ is away the log says so once, and then once an hour.
    stays on the node (under the job data folder), so the job resumes when it
    is sent again in a new reservation and continues from that batch. An extension
    bought in the Engine moves the node's deadline at once.
-5. The node reports each job's result and the end of the reservation to the
-   central server.
+5. When a training has finished, the node writes the model to its disk, and only
+   then removes the job's checkpoints. If it cannot write it, because the disk is
+   full for example, the Engine shows the reason. The checkpoints stay, and the job
+   goes on from the last one when it is sent again.
+6. The node reports each job's result and the end of the reservation to the
+   central server. The next job does not wait for that. While the server is away the
+   node keeps the reports and sends them when it answers again, until a day after the
+   reservation's end. It keeps them in memory: a node that is stopped before then
+   says in its log how many the server has not heard of.
 
 **When the connection is lost**, the job stops with a checkpoint and the
 reservation keeps its place on the node until its end. The Engine connects
@@ -287,7 +294,9 @@ the loss (of each epoch; of every second, fourth and so on in a job of more
 than 200 epochs), when it came, started and ended, and how long its data took.
 A job that did not finish says why: "The reservation ended.", "Its Engine
 stopped it.", "The connection to its Engine was lost.", "The node was stopped.",
-the reason it was refused, or the error of its training.
+the reason it was refused, or the error of its training. A job that an Engine sent
+and did not start within a minute leaves the node: "Its Engine sent the job and did
+not come back for it."
 
 The list survives a restart. A job that was there when the machine lost its
 power or the node crashed says "The node ended without
@@ -354,6 +363,8 @@ stopped this job".
 | `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-node check-devices` while the node runs, `cyxwiz-server-daemon --verify-devices` while it does not (or Engine **Preferences > Devices**, or the installer: a node that runs counts their results after a restart). After a graphics driver update the evidence is out of date: verify again. |
 | A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: check the devices (`cyxwiz-node check-devices`), or choose again what you lend. |
 | A job is refused "This node is offline by its owner's choice" | Nobody new gets in until its owner [goes online](#online-or-offline) again. |
+| Engine: "The training finished, but this node could not save the model: the disk of this node is full" | Make room on the disk that holds the node's data folder. Then the person who sent the job sends it again: it goes on from its last checkpoint. |
+| The machine is on another network now, with another address | Nothing to do: with its next heartbeat, about every 10 seconds, the node tells the central server where it is. |
 | A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |
 | `cyxwiz-node` says "No node runs" | The daemon is not started: start it, or let `cyxwiz-node service on` do it now and with the computer. Or it listens at another address: give it with `--node ADDRESS`. |
 | A job is refused "Device problem" or "Out of memory" | The node's admission check: the job needs more memory than you lend and your [served models](serve-models.md) leave free, or its route is not verified. |

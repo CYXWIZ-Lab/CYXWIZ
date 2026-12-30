@@ -1,6 +1,8 @@
 #pragma once
 
 #include <grpcpp/grpcpp.h>
+#include <chrono>
+#include <filesystem>
 #include <memory>
 #include <functional>
 #include <string>
@@ -133,9 +135,16 @@ public:
      */
     bool StopForOwner(const std::string& job_id);
 
-    // Deletes the models whose Engine can no longer fetch them: its ticket has
-    // run out. The daemon calls it every minute.
-    void DeleteModelsPastUse(int64_t now = UnixNow());
+    // Lets go of what nobody can come back for: a job whose Engine sent it and did
+    // not start it, and the models whose Engine's ticket has run out. The daemon
+    // calls it every minute.
+    void CleanUp(int64_t now = UnixNow());
+
+    // For tests: the clock of a computer that slept is ahead of the time its
+    // programs ran.
+    void SetClockAhead(std::chrono::seconds ahead) { clock_ahead_ = ahead.count(); }
+    // For tests: a reservation whose Engine has gone ends this soon, not at its time.
+    void SetLongestAbsence(std::chrono::seconds longest) { longest_absence_ = longest; }
 
 private:
     // Connection tracking
@@ -160,15 +169,16 @@ private:
         std::string job_id;
         std::string reservation_id;
         std::string engine_address;
-        cyxwiz::protocol::JobConfig job_config;
+        cyxwiz::protocol::JobConfig job_config;  // of the present job; guarded by jobs_mutex_
         std::atomic<bool> is_running{false};
         std::atomic<bool> should_stop{false};
         std::atomic<bool> stopped_by_owner{false};  // with should_stop
         std::atomic<bool> stream_started{false};  // True when StreamTrainingMetrics is called
-        std::string final_weights_path;
+        std::filesystem::path final_weights_path;  // guarded by jobs_mutex_
 
-        // Timestamp for stale job detection
-        std::chrono::steady_clock::time_point created_at{std::chrono::steady_clock::now()};
+        int64_t created_at = UnixNow();
+        // The present job's; its time counts from here
+        std::chrono::steady_clock::time_point job_accepted_at{std::chrono::steady_clock::now()};
         // The last job's time split and environment, reported to the central
         // server with its completion (TOFIX118 P3).
         cyxwiz::protocol::JobTiming last_job_timing;
@@ -190,7 +200,6 @@ private:
 
         // HOTEL ROOM MODEL: Track engine connection status
         std::atomic<bool> engine_connected{true};
-        std::chrono::steady_clock::time_point engine_disconnect_time;
 
         // The reservation's Engine is back and sent a job: another session has
         // the reservation now, and this one's stream only has to end.
@@ -228,10 +237,12 @@ private:
     // or the connection it signed in on; "" when it has neither.
     std::string CallersReservation(const grpc::ServerContext& context);
     // `only`: nothing is done when the job has another session by now.
-    void CleanupJob(const std::string& job_id, const JobSession* only);
+    // `never_streamed`: nor when its Engine came for it in this moment.
+    void CleanupJob(const std::string& job_id, const JobSession* only, bool never_streamed = false);
     // Its jobs, or only those whose stream never started: another one may still train.
     void CleanupJobsFromEngine(const std::string& engine_address, bool only_never_streamed);
-    void CleanupStaleJobs();  // Cleanup jobs that were created but never started
+    void CleanupStaleJobs(int64_t now);  // Cleanup jobs that were created but never started
+    void DeleteModelsPastUse(int64_t now);
     // Waits until the runs that `session` replaced have ended: they use the job's
     // folders. False: one still runs after a minute.
     bool WaitForEarlierRuns(JobSession& session, const std::string& job_id);
@@ -251,11 +262,14 @@ private:
     void ReportJobComplete(const JobSession& session, const std::string& job_id, cyxwiz::protocol::JobEnd end, int epochs,
                            const std::map<std::string, double>& metrics);
     void ReportReservationEnd(const JobSession& session);
+    // The session's present job. Call without jobs_mutex_.
+    std::string JobOf(const JobSession& session) const;
 
-    // Checkpoint helpers
-    std::string SavePartialModel(const std::string& job_id);
+    // The file with the weights of the job's model. No path: it could not be
+    // written whole, and `problem` says why.
+    std::filesystem::path SaveModel(const std::string& job_id, std::string& problem);
     // Offers a job's saved model to the reservation that trained it.
-    void KeepModel(const JobSession& session, const std::string& job_id, const std::string& path);
+    void KeepModel(JobSession& session, const std::string& job_id, const std::filesystem::path& path);
 
     // Server management
     std::unique_ptr<grpc::Server> server_;
@@ -283,7 +297,7 @@ private:
     // Completed job weights (for download after job cleanup)
     std::mutex completed_models_mutex_;
     struct FinishedModel {
-        std::string path;
+        std::filesystem::path path;
         std::string reservation_id;  // the only one that may fetch it
         int64_t until = 0;           // Unix time its ticket runs out
     };
@@ -295,6 +309,9 @@ private:
     // tokens name the Central Server's id (TOFIX118 gap 3).
     std::string CurrentNodeId() const;
     static int64_t UnixNow();
+    int64_t Now() const { return UnixNow() + clock_ahead_; }
+    std::atomic<int64_t> clock_ahead_{0};
+    std::chrono::seconds longest_absence_{std::chrono::hours(24 * 365)};
     cyxwiz::protocol::NodeCapabilities capabilities_;
 
     // P2P JWT validator

@@ -16,6 +16,7 @@
 #include "training_failure.h"
 #include "training_executor.h"
 
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -39,7 +40,7 @@ struct GraphTrainingJobRequest {
     // folder: its best and a resume checkpoint at every epoch end;
     // resume_from continues a run from a checkpoint folder, or from the
     // newest one under resume_checkpoint_root when it is "latest".
-    std::string resume_checkpoint_root;
+    std::filesystem::path resume_checkpoint_root;
     std::string resume_from;
     // > 0: language-model epochs are also checkpointed every that many
     // optimizer steps (P4e-2); 0: epoch ends only.
@@ -62,7 +63,7 @@ struct GraphTrainingJobCallbacks {
     std::function<bool()> should_pause;
     // A resume checkpoint was written (TOFIX118 P4e-3): its folder, epoch and
     // the batches of that epoch it covers (0 at an epoch end).
-    std::function<void(const std::string& checkpoint, int epoch, int next_batch)> on_checkpoint;
+    std::function<void(const std::filesystem::path& checkpoint, int epoch, int next_batch)> on_checkpoint;
 };
 
 struct GraphTrainingJobResult {

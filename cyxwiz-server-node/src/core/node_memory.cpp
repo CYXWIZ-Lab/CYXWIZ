@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
+#include <spdlog/fmt/std.h>
 
 #include <fstream>
 #include <system_error>
@@ -98,7 +99,7 @@ NodeMemory NodeMemoryFile::Load(const std::string& server, const std::string& ac
             std::ifstream file(path_, std::ios::binary);
             memory_ = FromJson(nlohmann::json::parse(file));
         } catch (const std::exception& e) {
-            spdlog::warn("{} cannot be read ({}). Sign in and choose what you lend again.", path_.string(), e.what());
+            spdlog::warn("{} cannot be read ({}). Sign in and choose what you lend again.", path_, e.what());
             memory_ = {};
         }
     }
@@ -155,7 +156,7 @@ bool NodeMemoryFile::Saved(std::chrono::milliseconds limit) const {
 void NodeMemoryFile::Finish() {
     // A slow disk can hold up the end of the program: then say why
     if (writer_.joinable() && !Saved(std::chrono::seconds(2))) {
-        spdlog::info("Waiting for the disk to take what this node remembers ({})", path_.string());
+        spdlog::info("Waiting for the disk to take what this node remembers ({})", path_);
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -178,7 +179,7 @@ void NodeMemoryFile::Write() {
         const auto error = write_(path_, ToJson(newest).dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
         if (!error.empty() && error != said) {
             spdlog::error("{}: {}. Until it can be written, the node needs your sign-in and your choice of devices again "
-                          "after a restart.", path_.string(), error);
+                          "after a restart.", path_, error);
         }
         said = error;
         lock.lock();

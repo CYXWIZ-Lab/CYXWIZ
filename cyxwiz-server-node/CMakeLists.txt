@@ -543,7 +543,6 @@ if(CYXWIZ_BUILD_TESTS)
     )
 
     target_compile_definitions(test_job_execution_service PRIVATE
-        CYXWIZ_P2P_TEST_SHORT_DISCONNECT_WAIT
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
     )
 

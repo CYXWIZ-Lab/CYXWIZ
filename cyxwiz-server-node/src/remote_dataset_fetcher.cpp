@@ -1,6 +1,7 @@
 #include "remote_dataset_fetcher.h"
 
 #include "cloud_dataset_fetcher.h"
+#include "node_data_dir.h"
 
 #include <spdlog/spdlog.h>
 
@@ -11,6 +12,7 @@
 
 // Shared training core (after the protocol headers)
 #include "core/graph_training_job.h"
+#include "core/path_text.h"
 #include "core/sha256_digest.h"
 
 #ifdef STATUS_ERROR
@@ -43,17 +45,25 @@ RemoteDatasetFetcher::RemoteDatasetFetcher(WriteUpdate write, std::string job_id
       chunk_timeout_ms_(chunk_timeout_ms),
       max_resumes_(max_resumes) {}
 
-void RemoteDatasetFetcher::OnChunk(const cyxwiz::protocol::DatasetFileChunk& chunk) {
+void RemoteDatasetFetcher::OnChunk(cyxwiz::protocol::DatasetFileChunk chunk) {
+    constexpr std::size_t kMostWaiting = 64;  // of 1 MB each
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        chunks_.push_back(chunk);
+        std::unique_lock<std::mutex> lock(mutex_);
+        const auto nobody_takes_it = [this] { return cancelled_ || !takes_chunks_; };
+        changed_.wait(lock, [&] { return nobody_takes_it() || chunks_.size() < kMostWaiting; });
+        if (nobody_takes_it()) return;
+        chunks_.push_back(std::move(chunk));
     }
-    arrived_.notify_all();
+    changed_.notify_all();
 }
 
 void RemoteDatasetFetcher::Cancel() {
-    cancelled_ = true;
-    arrived_.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cancelled_ = true;
+        chunks_.clear();
+    }
+    changed_.notify_all();
 }
 
 bool RemoteDatasetFetcher::Request(const std::string& dataset_name, int64_t offset, int32_t& request_id) {
@@ -62,6 +72,7 @@ bool RemoteDatasetFetcher::Request(const std::string& dataset_name, int64_t offs
         request_id = next_request_id_++;
         chunks_.clear();  // anything left belongs to an abandoned request
     }
+    changed_.notify_all();
     cyxwiz::protocol::TrainingUpdate update;
     update.set_job_id(job_id_);
     update.set_timestamp(std::chrono::system_clock::now().time_since_epoch().count());
@@ -75,12 +86,28 @@ bool RemoteDatasetFetcher::Request(const std::string& dataset_name, int64_t offs
 
 bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file, std::string& error,
                                  std::string* sha256) {
+    // From the first request until this returns, however it does: the Engine can
+    // still be sending when a download has failed
+    struct TakesChunks {
+        RemoteDatasetFetcher& fetcher;
+        explicit TakesChunks(RemoteDatasetFetcher& fetcher) : fetcher(fetcher) { Set(true); }
+        ~TakesChunks() { Set(false); }
+        void Set(bool takes) {
+            {
+                std::lock_guard<std::mutex> lock(fetcher.mutex_);
+                fetcher.takes_chunks_ = takes;
+                fetcher.chunks_.clear();
+            }
+            fetcher.changed_.notify_all();
+        }
+    } takes_chunks(*this);
+
     std::error_code ec;
     fs::create_directories(directory_, ec);
     const fs::path part = directory_ / (SafeName(dataset_name) + ".part");
     std::ofstream output(part, std::ios::binary | std::ios::trunc);
     if (!output.is_open()) {
-        error = "cannot write " + part.string();
+        error = "cannot write " + PathText(part);
         return false;
     }
 
@@ -101,7 +128,7 @@ bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file
         cyxwiz::protocol::DatasetFileChunk chunk;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            const bool got = arrived_.wait_for(lock, std::chrono::milliseconds(chunk_timeout_ms_), [this] {
+            const bool got = changed_.wait_for(lock, std::chrono::milliseconds(chunk_timeout_ms_), [this] {
                 return cancelled_.load() || !chunks_.empty();
             });
             if (cancelled_) {
@@ -126,6 +153,7 @@ bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file
             chunk = std::move(chunks_.front());
             chunks_.pop_front();
         }
+        changed_.notify_all();
         if (chunk.request_id() != request_id || chunk.dataset_name() != dataset_name) continue;  // stale
         if (chunk.status() != cyxwiz::protocol::STATUS_SUCCESS) {
             error = "the Engine refused dataset '" + dataset_name + "': " + chunk.error().message();
@@ -144,11 +172,14 @@ bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file
                     ", expected " + std::to_string(received) + ")";
             return false;
         }
-        output.write(chunk.data().data(), static_cast<std::streamsize>(chunk.data().size()));
-        if (!output || !hasher.Update(chunk.data(), error)) {
-            error = "cannot store dataset '" + dataset_name + "': " + (error.empty() ? part.string() : error);
+        const auto not_stored = [&](const std::string& why) {
+            error = "cannot store dataset '" + dataset_name + "': " + why;
             return false;
-        }
+        };
+        output.write(chunk.data().data(), static_cast<std::streamsize>(chunk.data().size()));
+        if (chunk.last()) output.close();
+        if (!output) return not_stored(servernode::WhyNotWritten());
+        if (!hasher.Update(chunk.data(), error)) return not_stored(error);
         received += static_cast<int64_t>(chunk.data().size());
         if (received > total) {
             error = "dataset '" + dataset_name + "' is larger than announced";
@@ -156,7 +187,6 @@ bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file
         }
         if (!chunk.last()) continue;
 
-        output.close();
         std::string digest;
         if (received != total) {
             error = "dataset '" + dataset_name + "' ended early (" + std::to_string(received) + " of " +
@@ -193,7 +223,7 @@ static bool PlaceByContent(fs::path& file, const std::string& sha256, std::strin
     fs::remove(placed, ec);
     fs::rename(file, placed, ec);
     if (ec) {
-        error = "cannot place " + placed.string() + ": " + ec.message();
+        error = "cannot place " + PathText(placed) + ": " + ec.message();
         return false;
     }
     file = placed;
@@ -203,7 +233,7 @@ static bool PlaceByContent(fs::path& file, const std::string& sha256, std::strin
     const auto apart = std::chrono::round<hours>(fs::file_time_type::clock::now().time_since_epoch() -
                                                  std::chrono::system_clock::now().time_since_epoch());
     fs::last_write_time(file, fs::file_time_type(apart + hours(24 * 10957)), ec);
-    if (ec) spdlog::warn("The time of {} could not be set ({}); the job may not resume here", file.string(), ec.message());
+    if (ec) spdlog::warn("The time of {} could not be set ({}); the job may not resume here", PathText(file), ec.message());
     return true;
 }
 
@@ -216,7 +246,7 @@ bool FetchRemoteJobDatasets(RemoteDatasetFetcher& engine, CloudDatasetFetcher* c
     for (const auto& name : plan.ship) {
         fs::path file;
         if (!engine.Fetch(name, file, error, &digests[name]) || !PlaceByContent(file, digests[name], error)) return false;
-        files[name] = file.string();
+        files[name] = PathText(file);
     }
     if (!plan.cloud.empty()) {
         if (!cloud) {
@@ -237,7 +267,7 @@ bool FetchRemoteJobDatasets(RemoteDatasetFetcher& engine, CloudDatasetFetcher* c
             fs::path file;
             auto& digest = digests[entry.dataset_name];
             if (!cloud->Fetch(*source->second, file, error, &digest) || !PlaceByContent(file, digest, error)) return false;
-            files[entry.dataset_name] = file.string();
+            files[entry.dataset_name] = PathText(file);
         }
     }
     std::string bound;

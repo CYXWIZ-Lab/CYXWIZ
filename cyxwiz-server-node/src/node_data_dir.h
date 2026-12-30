@@ -1,13 +1,26 @@
 #pragma once
 
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <string>
 #include <filesystem>
+#include <system_error>
 #include <vector>
 
 namespace cyxwiz::servernode {
+
+// The folder an environment variable names, or none. A user's name, and so their
+// folder's, can have letters that the code page of Windows lacks.
+inline std::filesystem::path FolderInVariable(const char* variable) {
+#ifdef _WIN32
+    const wchar_t* value = _wgetenv(std::filesystem::path(variable).c_str());
+#else
+    const char* value = std::getenv(variable);
+#endif
+    return value ? std::filesystem::path(value) : std::filesystem::path();
+}
 
 // The node's own folder for what remote jobs bring and make, in
 // CYXWIZ_NODE_DATA_DIR if set (put it on a data drive). It is cleaned at a
@@ -15,16 +28,12 @@ namespace cyxwiz::servernode {
 // for such data: a checkpoint has to be there after a restart of the computer,
 // and the temp folder of Linux often is in memory.
 inline std::filesystem::path NodeDataRoot() {
-    const auto folder = [](const char* variable) {
-        const char* value = std::getenv(variable);
-        return std::filesystem::path(value ? value : "");
-    };
-    auto base = folder("CYXWIZ_NODE_DATA_DIR");
+    auto base = FolderInVariable("CYXWIZ_NODE_DATA_DIR");
 #if defined(__APPLE__)
-    if (base.empty() && !folder("HOME").empty()) base = folder("HOME") / "Library" / "Caches";
+    if (base.empty() && !FolderInVariable("HOME").empty()) base = FolderInVariable("HOME") / "Library" / "Caches";
 #elif !defined(_WIN32)
-    if (base.empty()) base = folder("XDG_CACHE_HOME");
-    if (base.empty() && !folder("HOME").empty()) base = folder("HOME") / ".cache";
+    if (base.empty()) base = FolderInVariable("XDG_CACHE_HOME");
+    if (base.empty() && !FolderInVariable("HOME").empty()) base = FolderInVariable("HOME") / ".cache";
 #endif
     return (base.empty() ? std::filesystem::temp_directory_path() : base) / "cyxwiz-node";
 }
@@ -32,20 +41,16 @@ inline std::filesystem::path NodeDataRoot() {
 // The node's own folder in the user's profile: its sign-in and its log. Empty when
 // the system names no profile.
 inline std::filesystem::path NodeUserDir() {
-    const auto folder = [](const char* variable) {
-        const char* value = std::getenv(variable);
-        return std::filesystem::path(value ? value : "");
-    };
 #ifdef _WIN32
-    const auto base = folder("APPDATA");
+    const auto base = FolderInVariable("APPDATA");
     return base.empty() ? base : base / "CyxWiz" / "server-node";
 #elif defined(__APPLE__)
-    const auto home = folder("HOME");
+    const auto home = FolderInVariable("HOME");
     return home.empty() ? home : home / "Library" / "Application Support" / "CyxWiz" / "server-node";
 #else
-    auto base = folder("XDG_CONFIG_HOME");
+    auto base = FolderInVariable("XDG_CONFIG_HOME");
     if (base.empty()) {
-        base = folder("HOME");
+        base = FolderInVariable("HOME");
         if (base.empty()) return base;
         base /= ".config";
     }
@@ -84,6 +89,14 @@ inline std::filesystem::path NodeJobCheckpointDir(const std::string& job_id) {
 // A job's trained model, until its Engine can no longer fetch it.
 inline std::filesystem::path NodeJobModelDir(const std::string& job_id) {
     return NodeDataRoot() / "models" / NodeJobFolder(job_id);
+}
+
+// Why a write to one of the node's files failed, for whoever sent the job. Ask at
+// once: the next call to the system forgets it.
+inline std::string WhyNotWritten() {
+    const int error = errno;
+    if (error == ENOSPC) return "the disk of this node is full";
+    return error ? std::generic_category().message(error) : std::string("the disk of this node did not take it");
 }
 
 // How long a job that did not finish can still go on from its checkpoints here.

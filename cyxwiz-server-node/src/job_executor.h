@@ -1,5 +1,7 @@
 #pragma once
 
+#include <filesystem>
+#include <iosfwd>
 #include <string>
 #include <memory>
 #include <functional>
@@ -88,8 +90,10 @@ public:
     // Resume a paused job
     bool ResumeJob(const std::string& job_id);
 
-    // Get current model weights (for checkpointing)
-    std::vector<char> GetCurrentWeights(const std::string& job_id);
+    // Writes the weights of the job's model, one tensor after the other. False:
+    // `out` failed (no error), or the weights could not be read. For the
+    // callbacks `save` and `completion`; before them there is no model.
+    bool SaveWeights(const std::string& job_id, std::ostream& out, std::string& error);
 
     // Get active job count
     size_t GetActiveJobCount() const;
@@ -98,8 +102,11 @@ public:
     std::vector<std::pair<std::string, std::uint64_t>> ActiveJobMemory() const;
 
     // A resume checkpoint of a running job was written (TOFIX118 P4e-3).
-    using CheckpointCallback = std::function<void(const std::string& job_id, const std::string& checkpoint,
+    using CheckpointCallback = std::function<void(const std::string& job_id, const std::filesystem::path& checkpoint,
                                                   int epoch, int next_batch)>;
+    // The training finished: its model goes to disk now. With a `problem` the
+    // job has failed, and keeps its checkpoints to go on from.
+    using SaveCallback = std::function<void(const std::string& job_id, std::string& problem)>;
 
     // What one job tells whoever sent it. Clear them, with what Set returned,
     // before what they use goes away: it waits for a call that is under way, and
@@ -108,6 +115,7 @@ public:
         ProgressCallback progress;
         CheckpointCallback checkpoint;
         CompletionCallback completion;
+        SaveCallback save;
     };
     struct JobCallbackSlot;
     std::shared_ptr<JobCallbackSlot> SetJobCallbacks(const std::string& job_id, JobCallbacks callbacks);
@@ -152,7 +160,6 @@ private:
     // Execute job in worker thread (synchronous)
     void ExecuteJob(const std::string& job_id);
 
-
     // How the job ended, for the node's list of jobs
     void NoteEnd(const std::string& job_id, JobState* state, bool success, const std::string& error);
 
@@ -166,20 +173,17 @@ private:
     std::string node_id_;
 
     // Job management
-    std::unordered_map<std::string, std::unique_ptr<JobState>> active_jobs_;
+    std::unordered_map<std::string, std::shared_ptr<JobState>> active_jobs_;
     mutable std::mutex jobs_mutex_;
 
     // Callbacks
     std::unordered_map<std::string, std::shared_ptr<JobCallbackSlot>> job_callbacks_;
     std::mutex callback_mutex_;
     template <class Callback, class... Args>
-    void Call(Callback JobCallbacks::*member, const std::string& job_id, const Args&... args);
+    void Call(Callback JobCallbacks::*member, const std::string& job_id, Args&&... args);
 
     // Node client for reporting
     NodeClient* node_client_ = nullptr;
-
-    // Progress reporting interval (milliseconds)
-    int progress_interval_ms_ = 1000;
 };
 
 } // namespace servernode
