@@ -107,6 +107,8 @@ enum class FingerprintRule { kByPlace, kAfterApply, kBeforeApply };
 bool CountsInFingerprint(const gui::MLNode& node, const std::string& key, const std::string& value,
                          FingerprintRule rule) {
     if (IsLoadState(key) || (node.type == gui::NodeType::DataLoader && IsRunControl(key))) return false;
+    // Where a file was downloaded from; the file itself is in the run's dataset manifest
+    if (node.type == gui::NodeType::DataInput && data_input_origin::IsKey(key)) return false;
     if (rule == FingerprintRule::kBeforeApply) {
         return !(node.type == gui::NodeType::DataInput &&
                  ((key == "audio_clip_mode" && value == "head") || (key == "audio_group_col" && value.empty())));

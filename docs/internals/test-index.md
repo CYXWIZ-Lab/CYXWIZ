@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 573 | 432 |
+| Engine tests | 575 | 434 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -461,7 +461,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_data_loader_part_pins` | A paired speech set's parts leave by its Data Loader. | yes |
 | `test_data_preview_controls` | Checks `gui/data_preview_table_renderer.h` *(no description in the source yet)* | no |
 | `test_data_preview_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
-| `test_data_sources_presentation` | Preferences &gt; Data sources: the words and buttons of each provider's token in every state, and the download limit's setting. | yes |
+| `test_data_sources_presentation` | Preferences &gt; Data sources. | yes |
 | `test_data_studio_checks` | Data Studio &gt; Validate's model: the checks table and the "Add a check" form. | yes |
 | `test_data_studio_presentation` | Data Studio's shell model: jobs, rail, node strip and the last run. | yes |
 | `test_data_studio_publish` | Data Studio &gt; Publish's model: the outputs table on the Berean tier1 recipe (SQL step -&gt; 4 checks -&gt; Export Parquet). | yes |
@@ -605,6 +605,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_clean_presentation` | What the window Clean a Recording says, in the words of the approved board. | yes |
 | `test_compare_presentation` | What the window Compare Voices says, in the words of the approved board. | yes |
 | `test_cross_validation_presentation` | Results &gt; Cross-validation and Learning curve wording. | yes |
+| `test_hub_source_presentation` | The Data Input dialog's Kaggle and Hugging Face sources in words. | yes |
 | `test_linear_algebra_presentation` | Tools &gt; Linear Algebra. | yes |
 | `test_menu_presentation` | Menu bar presentation model. | yes |
 | `test_missing_values_presentation` | The one-click fix for missing values: the card both screens show and the steps each action adds. | yes |
@@ -686,6 +687,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
 | `test_glfw_activation` | *No description in the source yet.* | yes |
+| `test_hub_download` | A dataset's files listed and downloaded into a project's folder, from providers that are a server on this computer. | yes |
 | `test_neural_boundary_source` | The decision boundary of a network trained in the Engine, and the example graph examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph (its seeded figures pinned, D6). | yes |
 | `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |

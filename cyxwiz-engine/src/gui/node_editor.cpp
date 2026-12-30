@@ -19,6 +19,7 @@
 #include "training_flow_canvas.h"
 #include "node_documentation.h"
 #include "graph_replacement_policy.h"
+#include "hub_source_session.h"
 #include "../core/test_manager.h"
 #include "panels/script_editor.h"
 #include "properties.h"
@@ -874,6 +875,8 @@ void NodeEditor::Render() {
             SaveUndoState();  // Save state before adding nodes
         }
         std::vector<int> configure_ids;
+        // Adding moves nodes_, and the Properties panel points into it
+        const int in_properties = properties_panel_ ? properties_panel_->SelectedNodeId() : -1;
         for (const auto& pending : pending_nodes_) {
             // The Nodes panel's Recent; extension nodes share one type.
             if (pending.type != NodeType::PluginCustom) cyxwiz::NodeMetadataRegistry::Instance().RecordUsage(pending.type);
@@ -889,7 +892,7 @@ void NodeEditor::Render() {
             if (position.x == kPlaceInFreeSpot.x && position.y == kPlaceInFreeSpot.y) {
                 // Now, after EndNodeEditor, with the nodes queued before it placed.
                 position = FindEmptyPosition();
-                RevealIfOffScreen(position, ImVec2(140.0f, 110.0f));
+                if (pending.select) RevealIfOffScreen(position, ImVec2(140.0f, 110.0f));
             }
 
             // Set node position; known at once, so the next node queued this
@@ -898,9 +901,11 @@ void NodeEditor::Render() {
             cached_node_positions_[node.id] = position;
 
             // Select the newly created node so it's highlighted
-            ImNodes::ClearNodeSelection();
-            ImNodes::SelectNode(node.id);
-            selected_node_id_ = node.id;
+            if (pending.select) {
+                ImNodes::ClearNodeSelection();
+                ImNodes::SelectNode(node.id);
+                selected_node_id_ = node.id;
+            }
 
             spdlog::info("Added node: {} (ID: {}) at position ({}, {})",
                         pending.name, node.id, position.x, position.y);
@@ -926,6 +931,7 @@ void NodeEditor::Render() {
         }
         if (!pending_nodes_.empty()) {
             RebuildPinLookup();  // Rebuild pin lookup after adding nodes
+            if (properties_panel_) properties_panel_->SetSelectedNode(FindNodeById(in_properties));
         }
         pending_nodes_.clear();
         for (int id : configure_ids) ConfigureNode(id);
@@ -3870,15 +3876,40 @@ void NodeEditor::AddNodeFromMenu(NodeType type, const std::string& name) {
     spdlog::info("Menu: adding {} node", name);
 }
 
-void NodeEditor::AddDataInputFromAsset(const std::string& path) {
+void NodeEditor::AddDataInputFromAsset(const std::string& path,
+                                       const std::vector<std::pair<std::string, std::string>>& settings, bool select) {
     PendingNode pending{NodeType::DataInput, "Data Input", kPlaceInFreeSpot};
+    pending.select = select;
     pending.initial_parameters["file_path"] = path;
     pending.initial_parameters["source_type"] = "file";
     pending.initial_parameters["configured"] = "false";
     pending.initial_parameters["data_loaded"] = "false";
+    for (const auto& [key, value] : settings) pending.initial_parameters[key] = value;
     pending_nodes_.push_back(std::move(pending));
-    spdlog::info("Asset Browser queued Data Input source {}", path);
+    spdlog::info("Queued a Data Input on {}", path);
 }
+
+std::shared_ptr<HubSourceSession> NodeEditor::FindHubSource(int node_id) const {
+    const auto source = hub_sources_.find(node_id);
+    return source == hub_sources_.end() ? nullptr : source->second;
+}
+
+std::shared_ptr<HubSourceSession> NodeEditor::HubSourceOf(int node_id) {
+    auto& source = hub_sources_[node_id];
+    if (!source) source = std::make_shared<HubSourceSession>();
+    return source;
+}
+
+void NodeEditor::OpenPreferences(const std::string& page) const {
+    if (!open_preferences_callback_) return;
+    cyxwiz::AsyncTaskManager::Instance().PostToMainThread([open = open_preferences_callback_, page] { open(page); });
+}
+
+void NodeEditor::OpenProject() const {
+    if (!open_project_callback_) return;
+    cyxwiz::AsyncTaskManager::Instance().PostToMainThread(open_project_callback_);
+}
+
 void NodeEditor::AddDataInputFromCloud(const std::string& dataset_id, const std::string& dataset_name,
                                        const std::string& file_id, const std::string& file_name,
                                        uint64_t size_bytes) {

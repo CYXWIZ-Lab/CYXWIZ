@@ -259,33 +259,7 @@ DataInputDialog::DataInputDialog(MLNode* node)
             SyncHdf5InspectorSource();
             hdf5_inspector_.RestoreSettings(node_->parameters);
         }
-        if (node_->parameters.count("selected_columns") &&
-            !available_columns_.empty()) {
-            try {
-                const auto persisted = nlohmann::json::parse(
-                    node_->parameters["selected_columns"]);
-                if (persisted.is_array() && !persisted.empty()) {
-                    std::unordered_set<std::string> included;
-                    for (const auto& value : persisted) {
-                        if (value.is_string()) {
-                            included.insert(value.get<std::string>());
-                        }
-                    }
-                    selected_columns_.assign(available_columns_.size(), false);
-                    for (std::size_t i = 0; i < available_columns_.size(); ++i) {
-                        selected_columns_[i] =
-                            included.count(available_columns_[i]) > 0;
-                    }
-                    select_all_columns_ = std::all_of(
-                        selected_columns_.begin(), selected_columns_.end(),
-                        [](bool selected) { return selected; });
-                }
-            } catch (const std::exception& e) {
-                spdlog::warn(
-                    "DataInputDialog: ignored invalid selected_columns: {}",
-                    e.what());
-            }
-        }
+        RestoreColumnChoices();
         if (const auto event = node_->parameters.find("event_column"); event != node_->parameters.end()) {
             std::strncpy(event_column_, event->second.c_str(), sizeof(event_column_) - 1);
             event_column_[sizeof(event_column_) - 1] = '\0';
@@ -293,19 +267,6 @@ DataInputDialog::DataInputDialog(MLNode* node)
         if (const auto time = node_->parameters.find("time_column"); time != node_->parameters.end()) {
             std::strncpy(time_column_, time->second.c_str(), sizeof(time_column_) - 1);
             time_column_[sizeof(time_column_) - 1] = '\0';
-        }
-        if (node_->parameters.count("label_column") &&
-            !node_->parameters["label_column"].empty()) {
-            const std::string& label_column = node_->parameters["label_column"];
-            for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
-                if (available_columns_[i] == label_column) {
-                    label_column_idx_ = i;
-                    if (i < static_cast<int>(selected_columns_.size())) {
-                        selected_columns_[static_cast<std::size_t>(i)] = true;
-                    }
-                    break;
-                }
-            }
         }
 
         // Restore text dialog state. Without this, picking Text, filling
@@ -433,6 +394,50 @@ DataInputDialog::DataInputDialog(MLNode* node)
     }
 }
 
+void DataInputDialog::RestoreColumnChoices() {
+    if (!node_) return;
+    if (node_->parameters.count("selected_columns") &&
+        !available_columns_.empty()) {
+        try {
+            const auto persisted = nlohmann::json::parse(
+                node_->parameters["selected_columns"]);
+            if (persisted.is_array() && !persisted.empty()) {
+                std::unordered_set<std::string> included;
+                for (const auto& value : persisted) {
+                    if (value.is_string()) {
+                        included.insert(value.get<std::string>());
+                    }
+                }
+                selected_columns_.assign(available_columns_.size(), false);
+                for (std::size_t i = 0; i < available_columns_.size(); ++i) {
+                    selected_columns_[i] =
+                        included.count(available_columns_[i]) > 0;
+                }
+                select_all_columns_ = std::all_of(
+                    selected_columns_.begin(), selected_columns_.end(),
+                    [](bool selected) { return selected; });
+            }
+        } catch (const std::exception& e) {
+            spdlog::warn(
+                "DataInputDialog: ignored invalid selected_columns: {}",
+                e.what());
+        }
+    }
+    if (node_->parameters.count("label_column") &&
+        !node_->parameters["label_column"].empty()) {
+        const std::string& label_column = node_->parameters["label_column"];
+        for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
+            if (available_columns_[i] == label_column) {
+                label_column_idx_ = i;
+                if (i < static_cast<int>(selected_columns_.size())) {
+                    selected_columns_[static_cast<std::size_t>(i)] = true;
+                }
+                break;
+            }
+        }
+    }
+}
+
 void DataInputDialog::Reset() {
     hdf5_loaded_source_.Cancel();
     hdf5_apply_.Cancel();
@@ -456,6 +461,7 @@ void DataInputDialog::RenderContent() {
     // it to the dialog/node state. Cheap when no load is in flight.
     PollAsyncLoadResult();
     PollPreviewPageResult();
+    PollHubSource();
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f, 8.0f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));

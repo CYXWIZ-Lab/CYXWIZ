@@ -49,10 +49,18 @@ struct ExtractAnswer {
     bool Ok() const { return outcome == ExtractOutcome::Ok; }
 };
 
+// Whether a file is wanted, by its path as in ExtractAnswer::files
+using ExtractFilter = std::function<bool(const std::string& name)>;
+
+inline constexpr char kUnpackEnding[] = ".cyxunpack";
+
 // Unpacks `zip` into `folder`, which must not exist yet. The files are written
 // to "<folder>.cyxunpack" and that folder takes the name when all are there,
-// so `folder` is either whole or absent. Blocks; does not throw.
+// so `folder` is either whole or absent. With `wanted` only the files it says
+// yes to are unpacked, and named in the answer; the names and folders of the
+// others are looked at all the same. Blocks; does not throw.
 ExtractAnswer ExtractZip(const std::filesystem::path& zip, const std::filesystem::path& folder,
-                         const ExtractLimits& limits, const ExtractProgress& progress = {});
+                         const ExtractLimits& limits, const ExtractProgress& progress = {},
+                         const ExtractFilter& wanted = {});
 
 }  // namespace cyxwiz

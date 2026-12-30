@@ -62,6 +62,7 @@ void ConnectionDialog::Render() {
     // MainWindow calls Render even when the dialog is hidden.
     ApplyReservationUpdate();
     if (revoke_job_tokens_) RevokeJobTokens();
+    RenderSendQuestion();  // Start over in the training panel asks as well
     if (!show_) {
         return;
     }
@@ -579,6 +580,7 @@ void ConnectionDialog::ApplyReservationUpdate() {
         reservation_error_.clear();
         has_receipt_ = false;
         jobs_started_ = 0;
+        job_files_.clear();
         expired_at_ = 0;
         StartReservationHeartbeat();
     } else if (const auto* heartbeat = std::get_if<ReservationDelivery::Heartbeat>(&update)) {
@@ -745,6 +747,8 @@ void ConnectionDialog::StartP2PTraining() {
         reservation_error_ = "No model defined. Please create a model in CyxWiz Studio.";
         return;
     }
+    if (AskBeforeSending(graph_json, {}, [this] { StartP2PTraining(); })) return;
+    RememberSentFiles(active_reservation_.job_id);
 
     spdlog::info("Starting P2P training (direct to Server Node)...");
     spdlog::info("  Model definition: {} chars", graph_json.size());
@@ -966,6 +970,7 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
         reservation_error_ = "No model defined. Please create a model in CyxWiz Studio.";
         return;
     }
+    if (AskBeforeSending(graph_json, resume_job_id, [this, resume_job_id] { StartNewP2PTraining(resume_job_id); })) return;
 
     spdlog::info("Starting NEW P2P training within existing reservation...");
     spdlog::info("  Model definition: {} chars", graph_json.size());
@@ -980,6 +985,7 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
     // under that id and continues (TOFIX118 P4e-3).
     std::string new_job_id = resuming ? resume_job_id
                                       : active_reservation_.job_id + "_" + std::to_string(std::time(nullptr));
+    RememberSentFiles(new_job_id);
 
     cyxwiz::protocol::JobConfig config;
     config.set_job_id(new_job_id);
@@ -1223,6 +1229,7 @@ void ConnectionDialog::ReconnectToReservation(const std::string& reservation_id)
     has_active_reservation_ = true;
     has_receipt_ = false;
     jobs_started_ = 0;
+    job_files_.clear();
     expired_at_ = 0;
     reservation_error_.clear();
 

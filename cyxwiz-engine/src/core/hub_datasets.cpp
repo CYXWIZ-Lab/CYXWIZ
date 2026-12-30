@@ -1,5 +1,8 @@
 #include "hub_datasets.h"
 
+#include "archive_extract.h"
+#include "hub_download.h"
+#include "hub_origin.h"
 #include "node_executors/text_vectorizer_contract.h"
 #include "path_text.h"
 #include "portable_name.h"
@@ -9,6 +12,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -324,13 +328,38 @@ std::string DayOf(const std::string& time) {
     return time.substr(0, kDayLength);
 }
 
-void AddFile(std::string path, std::optional<uint64_t> bytes, Listing& listing) {
-    auto safe = MakeSafePath(path);
-    if (safe.problem != PathProblem::None || !listing.taken.insert(AsciiLower(safe.path)).second) {
-        ++listing.left_out;
-        return;
+// What the Engine itself writes into the folder of a version: its note, and
+// beside a file what is there while it arrives or is unpacked. Two endings hide
+// such a name: a ZIP gets a folder of its name without ".zip", and a note is
+// first written to a ".tmp". `local` is in lower case.
+bool IsOurs(std::string_view local) {
+    const auto drop = [](std::string_view& part, std::string_view ending) {
+        if (part.ends_with(ending)) part.remove_suffix(ending.size());
+    };
+    for (size_t start = 0; start < local.size();) {
+        const auto end = (std::min)(local.find('/', start), local.size());
+        auto part = local.substr(start, end - start);
+        if (end == local.size()) drop(part, ".zip");
+        drop(part, ".tmp");
+        if (start == 0 && part == kOriginFileName) return true;
+        for (const std::string_view ours :
+             {kPartEnding, kPartNoteEnding, kWrapEnding, kUnwrapEnding, kAgainEnding, kUnpackEnding})
+            if (part.ends_with(ours)) return true;
+        start = end + 1;
     }
-    listing.files.push_back({std::move(path), std::move(safe.path), bytes});
+    return false;
+}
+
+void AddFile(std::string path, std::optional<uint64_t> bytes, Listing& listing) {
+    auto file = MakeFile(std::move(path), bytes);
+    if (file) {
+        auto name = AsciiLower(file->Local());
+        if (!IsOurs(name) && listing.taken.insert(std::move(name)).second) {
+            listing.files.push_back(std::move(*file));
+            return;
+        }
+    }
+    ++listing.left_out;
 }
 
 bool IsCommit(std::string_view version) {
@@ -361,6 +390,25 @@ const char* ProviderName(Provider provider) { return provider == Provider::Kaggl
 std::vector<std::string> ProviderHosts(Provider provider) {
     if (provider == Provider::Kaggle) return {"api.kaggle.com", "www.kaggle.com"};
     return {"huggingface.co", "hf.co"};
+}
+
+bool HasFixedVersion(const Source& source) {
+    switch (source.kind) {
+        case Kind::KaggleDataset: return !source.version.empty();
+        case Kind::HuggingFaceDataset: return IsCommit(source.version);
+        case Kind::KaggleCompetition: break;
+    }
+    return false;
+}
+
+std::optional<File> MakeFile(std::string path, std::optional<uint64_t> bytes) {
+    auto safe = MakeSafePath(path);
+    if (safe.problem != PathProblem::None) return std::nullopt;
+    File file;
+    if (safe.path != path) file.renamed = std::move(safe.path);
+    file.path = std::move(path);
+    file.bytes = bytes;
+    return file;
 }
 
 HttpsRequest TokenCheckRequest(Provider provider) {
@@ -594,7 +642,8 @@ Failure AppendPage(const Source& source, const std::string& text, const std::str
 Failure CheckListing(const Source& source, const Listing& listing) {
     if (listing.files.empty())
         return {Problem::NoFiles,
-                listing.left_out > 0 ? "The names of its files are not safe on this computer or too long, so none can be downloaded."
+                listing.left_out > 0 ? "None of its files can be downloaded: their names are not safe on this computer, too long, or "
+                                       "ones the Engine uses itself, such as source.json."
                                      : "There are no files to download.",
                 RulesUrl(source)};
     if (source.From() != Provider::HuggingFace) return {};
@@ -624,15 +673,6 @@ HttpsRequest FileRequest(const Source& source, const std::string& path) {
     AddKaggleVersion(source, body);
     body["fileName"] = path;
     return KaggleRequest(source.kind == Kind::KaggleCompetition ? "competitions.CompetitionApiService/DownloadDataFile"
-                                                                : "datasets.DatasetApiService/DownloadDataset",
-                         body);
-}
-
-std::optional<HttpsRequest> AllFilesRequest(const Source& source) {
-    if (source.From() == Provider::HuggingFace) return std::nullopt;
-    auto body = KaggleNames(source);
-    AddKaggleVersion(source, body);
-    return KaggleRequest(source.kind == Kind::KaggleCompetition ? "competitions.CompetitionApiService/DownloadDataFiles"
                                                                 : "datasets.DatasetApiService/DownloadDataset",
                          body);
 }

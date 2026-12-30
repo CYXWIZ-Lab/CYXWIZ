@@ -75,6 +75,9 @@ public:
     // Why OK and Apply are off (busy, or CanApply false), or nullptr while
     // they are on; shown on hover.
     virtual const char* ApplyBlockedReason() const;
+    // What OK and Apply do besides saving the settings, or nullptr; shown on
+    // hover while they are on.
+    virtual const char* ApplyTip() const { return nullptr; }
     // True for a dialog that sets has_changes_ on every edit: Apply then
     // stays off while nothing changed.
     virtual bool TracksChanges() const { return false; }
@@ -248,16 +251,19 @@ public:
         return is_loading_async_ || hdf5_loaded_source_.Busy() || hdf5_apply_.Busy();
     }
     bool CanApply() const override {
+        if (HubSourceChosen()) return false;
         if (CloudSourceChosen()) return cloud_can_apply_;
         return !IsHdf5Source() || !hdf5_inspector_.Selection().data_path.empty();
     }
     const char* ApplyBlockedReason() const override {
         if (IsBusy()) return "Wait for the load to finish";
+        if (HubSourceChosen()) return HubApplyBlocked();
         if (CloudSourceChosen()) return cloud_can_apply_ ? nullptr : cloud_apply_blocked_reason_.c_str();
         if (IsHdf5Source() && hdf5_inspector_.Selection().data_path.empty())
             return "Choose the dataset to load in the HDF5 hierarchy";
         return nullptr;
     }
+    const char* ApplyTip() const override;  // data_input_dialog_hub_source.cpp
     // Train loads a Data Input a reopened project has not loaded through a
     // dialog it never shows (the same Apply as OK): the load's result is
     // taken here each frame, as RenderContent does for a shown dialog.
@@ -338,14 +344,39 @@ private:
     std::string text_summary_error_;
     char source_buf_[512] = {};
     bool format_options_open_ = false;
-    // CyxCloud source (TOFIX164 slice 4b, data_input_dialog_cloud_source.cpp):
-    // the source choice above the file field, the account's datasets and the
-    // chosen dataset's files (listed on threads, polled each frame), what the
-    // node's cloud_* parameters remember, and whether Apply may run.
-    enum class SourceKind { ThisComputer, CyxCloud };
+    // Where the source is chosen: the switch above the file field.
+    enum class SourceKind { ThisComputer, CyxCloud, Hub };
     SourceKind source_kind_ = SourceKind::ThisComputer;
-    bool CloudSourceChosen() const;
     void RenderSourceChoice();
+    // Kaggle and Hugging Face (TOFIX268, data_input_dialog_hub_source.cpp): the
+    // files are downloaded into the project, then this node reads them as files
+    // of this computer. hub_ is empty in a dialog that is never shown.
+    struct HubState;
+    std::shared_ptr<HubState> hub_;
+    bool HubSourceChosen() const { return source_kind_ == SourceKind::Hub; }
+    static const char* HubApplyBlocked();
+    std::string HubProviderName() const;  // "" while it is not chosen
+    bool HubDownloading() const;
+    void PollHubSource();
+    void RenderHubSource();
+    // A download that ended while another source is chosen: it takes the files
+    // only when the user says so
+    void RenderHubOffer();
+    void TakeHubFiles();
+    // Where the source on this computer was downloaded from: its From line, and
+    // the settings that Apply writes on the node
+    void RefreshHubOrigin(bool look_again);
+    void RenderHubOrigin();
+    void WriteHubOrigin();
+    // The same source once more, with every choice kept: its content is new
+    void ReadSourceAgain();
+    // The saved column and label choice, once the columns are known
+    void RestoreColumnChoices();
+    // CyxCloud source (TOFIX164 slice 4b, data_input_dialog_cloud_source.cpp):
+    // the account's datasets and the chosen dataset's files (listed on
+    // threads, polled each frame), what the node's cloud_* parameters
+    // remember, and whether Apply may run.
+    bool CloudSourceChosen() const;
     void RenderCloudSource();
     void RefreshCloudDatasets();
     void RefreshCloudFiles(const std::string& dataset_id);

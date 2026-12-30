@@ -10,9 +10,11 @@
 
 #include <nlohmann/json_fwd.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,6 +25,11 @@ namespace cyxwiz {
 struct HttpsRequest {
     std::string url;
     std::string json_body = {};  // "" asks with GET; otherwise POST with this JSON
+    // DownloadToFile: whether what arrived is the whole file, asked when the
+    // server did not say how large it is, so that nobody else would notice an
+    // answer that ended early. False is Interrupted, and what is at the target
+    // stays as it was.
+    std::function<bool(const std::filesystem::path& part, uint64_t bytes)> is_whole = {};
 };
 
 struct HttpsAccess {
@@ -76,16 +83,41 @@ struct HttpsTextAnswer : HttpsAnswer {
 struct HttpsFileAnswer : HttpsAnswer {
     uint64_t bytes = 0;
     std::string sha256;
-    // The size the server announced, 0 when it did not. Without one, a server
-    // that stops early cannot be told from the end of the file: compare
-    // `bytes` with a size known from elsewhere.
-    uint64_t announced_bytes = 0;
     uint64_t resumed_from = 0;  // bytes an earlier, unfinished try had left
 };
 
-// Reads the answer into memory. More than max_bytes is TooLarge.
+// The connections that stay open between the requests of one caller that makes
+// many: a new one costs a TCP and a TLS handshake every time. One is kept per
+// scheme, host and port, and only the few used last; one that was idle for half
+// a minute makes way for a new one. No token stays with them: each request
+// decides anew, by its own address, whether it carries one. An object belongs
+// to one caller on one thread at a time.
+class HttpsConnections {
+public:
+    using Clock = std::function<std::chrono::steady_clock::time_point()>;
+
+    HttpsConnections();
+    explicit HttpsConnections(Clock clock);  // tests: how time passes
+    ~HttpsConnections();
+    HttpsConnections(const HttpsConnections&) = delete;
+    HttpsConnections& operator=(const HttpsConnections&) = delete;
+
+    struct Lines;  // https_download.cpp
+    Lines& Open() { return *lines_; }
+
+private:
+    std::unique_ptr<Lines> lines_;
+};
+
+// Reads the answer into memory. More than max_bytes is TooLarge. Without
+// `connections` every request, and every redirect, connects anew.
 HttpsTextAnswer FetchText(const HttpsRequest& request, const HttpsAccess& access, uint64_t max_bytes,
-                          const HttpsProgress& progress = {});
+                          const HttpsProgress& progress = {}, HttpsConnections* connections = nullptr);
+
+// What DownloadToFile has beside its target until the file is whole: the bytes
+// so far, and a note on what they are of
+inline constexpr char kPartEnding[] = ".cyxpart";
+inline constexpr char kPartNoteEnding[] = ".cyxpart.json";
 
 // Writes the answer to `target`, whose folder is made when missing. The bytes
 // go to "<target>.cyxpart" and take the target's name only when all arrived
@@ -97,9 +129,17 @@ HttpsTextAnswer FetchText(const HttpsRequest& request, const HttpsAccess& access
 // too when the target cannot be replaced (FileError: it is open in another
 // program); the next call then only gives it its name. A part that another
 // request left stays until the first byte of this one is here. More than
-// max_bytes is TooLarge (0: no limit).
+// max_bytes is TooLarge (0: no limit); what had arrived by then is kept like
+// that of a cancelled one, for a call with a higher limit.
 HttpsFileAnswer DownloadToFile(const HttpsRequest& request, const std::filesystem::path& target,
-                               const HttpsAccess& access, uint64_t max_bytes, const HttpsProgress& progress = {});
+                               const HttpsAccess& access, uint64_t max_bytes, const HttpsProgress& progress = {},
+                               HttpsConnections* connections = nullptr);
+
+// Deletes the part that an unfinished download to `target` left, for a user who
+// gives it up. Does nothing while a download to it runs.
+void DiscardPart(const std::filesystem::path& target);
+// How large that part is; 0 when there is none
+uint64_t PartBytes(const std::filesystem::path& target);
 
 // The Host header for an address: the host alone on the usual port of https
 // (`secure`) or http, else "host:port". Storage hosts sign it.

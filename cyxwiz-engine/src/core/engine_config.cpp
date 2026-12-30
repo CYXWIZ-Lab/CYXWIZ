@@ -526,8 +526,11 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             data_budget_bytes_ = config["data"].value("budget_bytes", uint64_t{0});
 
         download_ask_above_gb_ = kDefaultDownloadAskAboveGb;
+        last_download_provider_.clear();
         if (config.contains("data_sources") && config["data_sources"].is_object()) {
             const auto& sources = config["data_sources"];
+            if (const auto last = sources.find("last_provider"); last != sources.end() && last->is_string())
+                last_download_provider_ = last->get<std::string>();
             if (const auto limit = sources.find("ask_above_gb"); limit != sources.end() && limit->is_number_integer())
                 download_ask_above_gb_ = static_cast<int>(
                     std::clamp<int64_t>(limit->get<int64_t>(), kMinDownloadAskAboveGb, kMaxDownloadAskAboveGb));
@@ -723,8 +726,8 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                 {"name", filter.name}, {"expression", filter.expression}});
         }
         config["data"] = {{"budget_bytes", data_budget_bytes_}};
-        // The limit only: the tokens are in the system's own store (credential_store.h)
-        config["data_sources"] = {{"ask_above_gb", download_ask_above_gb_}};
+        // Never a token: those are in the system's own store (credential_store.h)
+        config["data_sources"] = {{"ask_above_gb", download_ask_above_gb_}, {"last_provider", last_download_provider_}};
         config["simulation"] = {{"rate_hz", simulation_rate_hz_},
                                 {"open_monitor_on_run", open_simulation_monitor_on_run_}};
         if (!plugin_settings_.empty()) config["plugin_settings"] = plugin_settings_;
@@ -1358,6 +1361,19 @@ void EngineConfig::SetDownloadAskAboveGb(int gb) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (download_ask_above_gb_ != gb) {
         download_ask_above_gb_ = gb;
+        modified_ = true;
+    }
+}
+
+std::string EngineConfig::LastDownloadProvider() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_download_provider_;
+}
+
+void EngineConfig::SetLastDownloadProvider(const std::string& provider) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (last_download_provider_ != provider) {
+        last_download_provider_ = provider;
         modified_ = true;
     }
 }

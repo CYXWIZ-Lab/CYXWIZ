@@ -3,84 +3,28 @@
 // (TOFIX268 slice 268.4). The ZIP files are made here, some then changed.
 #include "core/archive_extract.h"
 
-#include "backend_pack_path.h"
+#include "support/download_test_kit.h"
+
 #include "core/path_text.h"
 #include "core/plain_text_source.h"
 #include "core/portable_name.h"
-#include "core/user_folders.h"
-
-#include <archive.h>
-#include <archive_entry.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
-#include <memory>
 #include <string>
-#include <system_error>
 #include <vector>
 
 namespace {
 
 namespace fs = std::filesystem;
 using namespace cyxwiz;
-
-void Check(bool condition, const std::string& message) {
-    if (!condition) {
-        std::cerr << "FAIL: " << message << "\n";
-        std::exit(1);
-    }
-}
-
-bool Contains(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
-
-struct Entry {
-    std::string name;
-    std::string text = {};
-    unsigned type = AE_IFREG;  // AE_IFLNK: `text` is where it leads
-};
-
-void WriteZip(const fs::path& path, const std::vector<Entry>& entries, bool compressed = false) {
-    const std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), archive_write_free);
-    Check(archive_write_set_format_zip(writer.get()) == ARCHIVE_OK, "the ZIP format");
-    Check((compressed ? archive_write_zip_set_compression_deflate(writer.get())
-                      : archive_write_zip_set_compression_store(writer.get())) == ARCHIVE_OK,
-          "how the ZIP stores its files");
-#ifdef _WIN32
-    Check(archive_write_open_filename_w(writer.get(), path.c_str()) == ARCHIVE_OK, "the ZIP opens");
-#else
-    Check(archive_write_open_filename(writer.get(), path.c_str()) == ARCHIVE_OK, "the ZIP opens");
-#endif
-    for (const auto& item : entries) {
-        const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> entry(archive_entry_new(), archive_entry_free);
-        archive_entry_set_pathname(entry.get(), item.name.c_str());
-        archive_entry_set_filetype(entry.get(), item.type);
-        archive_entry_set_perm(entry.get(), item.type == AE_IFDIR ? 0755 : 0644);
-        const bool file = item.type == AE_IFREG;
-        if (item.type == AE_IFLNK) archive_entry_set_symlink(entry.get(), item.text.c_str());
-        archive_entry_set_size(entry.get(), file ? static_cast<la_int64_t>(item.text.size()) : 0);
-        Check(archive_write_header(writer.get(), entry.get()) == ARCHIVE_OK, "the header of " + item.name);
-        if (file && !item.text.empty())
-            Check(archive_write_data(writer.get(), item.text.data(), item.text.size()) == static_cast<la_ssize_t>(item.text.size()),
-                  "the bytes of " + item.name);
-    }
-    Check(archive_write_close(writer.get()) == ARCHIVE_OK, "the ZIP closes");
-}
-
-std::string ReadFile(const fs::path& path) {
-    std::ifstream file(runtime::BackendPackIoPath(path), std::ios::binary);
-    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-}
-
-void WriteFile(const fs::path& path, const std::string& bytes) {
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    Check(file.good(), "a test file is written");
-}
+using download_test::Check;
+using download_test::Contains;
+using download_test::ReadFile;
+using download_test::WriteFile;
+using download_test::WriteZip;
 
 // Every `from` in the file becomes `to`, which has the same length
 void Replace(const fs::path& path, const std::string& from, const std::string& to) {
@@ -113,39 +57,22 @@ std::string LittleEndian(uint32_t value) {
     return bytes;
 }
 
-// In the user folders of this test process alone
-// (tests/support/scratch_user_folders.cpp)
-class TestFolder {
+class ZipFolder : public download_test::TestFolder {
 public:
-    TestFolder() : path_(runtime::BackendPackIoPath(UserFile(UserCacheDir(), "archive_extract"))) { Empty(); }
-    ~TestFolder() {
-        std::error_code ignored;
-        fs::remove_all(path_, ignored);
-    }
-    TestFolder(const TestFolder&) = delete;
-    TestFolder& operator=(const TestFolder&) = delete;
-
-    void Empty() const {
-        fs::remove_all(path_);
-        fs::create_directories(path_);
-    }
-    fs::path Zip() const { return path_ / "data.zip"; }
-    fs::path Out() const { return path_ / "data"; }
+    ZipFolder() : TestFolder("archive_extract") {}
+    fs::path Zip() const { return *this / "data.zip"; }
+    fs::path Out() const { return *this / "data"; }
     // What is there besides the ZIP file itself
     std::vector<std::string> Others() const {
-        std::vector<std::string> names;
-        for (const auto& item : fs::directory_iterator(path_))
-            if (item.path().filename() != Zip().filename()) names.push_back(PathText(item.path().filename()));
+        auto names = Names();
+        std::erase(names, "data.zip");
         return names;
     }
-
-private:
-    fs::path path_;
 };
 
 constexpr ExtractLimits kPlenty{1000, 100 * 1024 * 1024};
 
-void CheckRefused(const TestFolder& folder, const ExtractLimits& limits, ExtractOutcome expected, const std::string& what) {
+void CheckRefused(const ZipFolder& folder, const ExtractLimits& limits, ExtractOutcome expected, const std::string& what) {
     const auto answer = ExtractZip(folder.Zip(), folder.Out(), limits);
     Check(answer.outcome == expected,
           what + ": outcome " + std::to_string(static_cast<int>(answer.outcome)) + ", \"" + answer.message + "\"");
@@ -154,7 +81,7 @@ void CheckRefused(const TestFolder& folder, const ExtractLimits& limits, Extract
     Check(others.empty(), what + ": nothing is left behind, not " + (others.empty() ? std::string() : others.front()));
 }
 
-void TestGoodZip(const TestFolder& folder) {
+void TestGoodZip(const ZipFolder& folder) {
     const std::string long_name = std::string(120, 'a') + "/" + std::string(120, 'b') + "/" + std::string(60, 'c') + ".csv";
     const std::string large(3000000, 'x');
     for (const bool compressed : {false, true}) {
@@ -192,7 +119,7 @@ void TestGoodZip(const TestFolder& folder) {
     Check(again.outcome == ExtractOutcome::FileError && ReadFile(folder.Out() / "data" / "a.csv") == "x,y\n1,2\n", "never over a folder");
 }
 
-void TestUnsafeNames(const TestFolder& folder) {
+void TestUnsafeNames(const ZipFolder& folder) {
     folder.Empty();
     for (const std::string name : {"../up.txt", "a/../../up.txt", "/root.txt", "C:/disk.txt", "a//b.txt", "a/./b.txt",
                                    "line\nend.txt"}) {
@@ -218,7 +145,7 @@ void TestUnsafeNames(const TestFolder& folder) {
 }
 
 // Names that Windows cannot hold are changed, on every system alike
-void TestChangedNames(const TestFolder& folder) {
+void TestChangedNames(const ZipFolder& folder) {
     folder.Empty();
     WriteZip(folder.Zip(), {{"what?.txt", "1"}, {"rec_10:30:00.wav", "2"}, {"a/aux.txt", "3"}, {"end./b.txt", "4"}});
     const auto answer = ExtractZip(folder.Zip(), folder.Out(), kPlenty);
@@ -232,7 +159,7 @@ void TestChangedNames(const TestFolder& folder) {
     CheckRefused(folder, kPlenty, ExtractOutcome::Refused, "two names that become one");
 }
 
-void TestLongAndDeepNames(const TestFolder& folder) {
+void TestLongAndDeepNames(const ZipFolder& folder) {
     folder.Empty();
     const auto unpacks = [&folder](const std::string& name) {
         WriteZip(folder.Zip(), {{name, "1"}});
@@ -261,7 +188,7 @@ void TestLongAndDeepNames(const TestFolder& folder) {
 // Names with other letters than ASCII. This program sets no locale, as the
 // Engine sets none. The ZIP is written with plain names of the same length:
 // libarchive would turn other letters into the system's own.
-void TestNamesOutsideAscii(const TestFolder& folder) {
+void TestNamesOutsideAscii(const ZipFolder& folder) {
     const std::string accented = "caf\xc3\xa9";
     const std::string japanese = "\xe6\x97\xa5";
     for (const bool marked : {true, false}) {
@@ -289,7 +216,7 @@ void TestNamesOutsideAscii(const TestFolder& folder) {
 
 // Two names that are apart as they are compared here, and one file on a disk
 // that ignores the case of every letter
-void TestNamesOneToTheDisk(const TestFolder& folder) {
+void TestNamesOneToTheDisk(const ZipFolder& folder) {
     folder.Empty();
     const std::string lower = "caf\xc3\xa9";
     const std::string upper = "caf\xc3\x89";
@@ -314,7 +241,7 @@ void TestNamesOneToTheDisk(const TestFolder& folder) {
     check("/b.txt", "a file and a folder that are one to the disk");
 }
 
-void TestLinksAndPasswords(const TestFolder& folder) {
+void TestLinksAndPasswords(const ZipFolder& folder) {
     folder.Empty();
     WriteZip(folder.Zip(), {{"good.txt", "good"}, {"link", "../../secret", AE_IFLNK}});
     CheckRefused(folder, kPlenty, ExtractOutcome::Refused, "a link");
@@ -333,7 +260,7 @@ void TestLinksAndPasswords(const TestFolder& folder) {
     Check(Contains(ExtractZip(folder.Zip(), folder.Out(), kPlenty).message, "password"), "and it says so");
 }
 
-void TestLimits(const TestFolder& folder) {
+void TestLimits(const ZipFolder& folder) {
     folder.Empty();
     WriteZip(folder.Zip(), {{"a.txt", "1"}, {"b.txt", "2"}, {"c.txt", "3"}});
     CheckRefused(folder, {2, 1000}, ExtractOutcome::TooManyEntries, "too many files");
@@ -355,7 +282,7 @@ void TestLimits(const TestFolder& folder) {
     CheckRefused(folder, {10, 1000000}, ExtractOutcome::TooLarge, "a file that grows past the limit, unannounced");
 }
 
-void TestDamage(const TestFolder& folder) {
+void TestDamage(const ZipFolder& folder) {
     folder.Empty();
     CheckRefused(folder, kPlenty, ExtractOutcome::NotReadable, "no file at all");
     WriteFile(folder.Zip(), "<html>Sign in first</html>");
@@ -368,7 +295,25 @@ void TestDamage(const TestFolder& folder) {
     CheckRefused(folder, kPlenty, ExtractOutcome::NotReadable, "a ZIP cut short");
 }
 
-void TestCancel(const TestFolder& folder) {
+// Only some of its files: the others are not written, but looked at all the same
+void TestWanted(const ZipFolder& folder) {
+    folder.Empty();
+    WriteZip(folder.Zip(), {{"a.txt", "1"}, {"b/what?.txt", "2"}, {"c.txt", "3"}});
+    // Four files and folders are counted, and one byte
+    const auto answer =
+        ExtractZip(folder.Zip(), folder.Out(), {4, 1}, {}, [](const std::string& name) { return name == "b/what_.txt"; });
+    Check(answer.Ok() && answer.files == std::vector<std::string>{"b/what_.txt"} && answer.bytes == 1,
+          "the one that is wanted, by its name on the disk: " + answer.message);
+    Check(ReadFile(folder.Out() / "b" / "what_.txt") == "2" && !fs::exists(folder.Out() / "a.txt") && !fs::exists(folder.Out() / "c.txt"),
+          "and no other");
+
+    folder.Empty();
+    WriteZip(folder.Zip(), {{"a.txt", "1"}, {"A.TXT", "2"}});
+    const auto twice = ExtractZip(folder.Zip(), folder.Out(), kPlenty, {}, [](const std::string&) { return false; });
+    Check(twice.outcome == ExtractOutcome::Refused && folder.Others().empty(), "a name twice, though neither is wanted");
+}
+
+void TestCancel(const ZipFolder& folder) {
     folder.Empty();
     WriteZip(folder.Zip(), {{"a.txt", "1"}, {"b.txt", "2"}});
     for (const uint64_t after : {uint64_t{0}, uint64_t{1}}) {
@@ -381,7 +326,7 @@ void TestCancel(const TestFolder& folder) {
 }  // namespace
 
 int main() {
-    const TestFolder folder;
+    const ZipFolder folder;
     TestGoodZip(folder);
     TestUnsafeNames(folder);
     TestChangedNames(folder);
@@ -391,6 +336,7 @@ int main() {
     TestLinksAndPasswords(folder);
     TestLimits(folder);
     TestDamage(folder);
+    TestWanted(folder);
     TestCancel(folder);
     std::cout << "archive extract: OK\n";
     return 0;

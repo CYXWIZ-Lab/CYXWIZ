@@ -1,7 +1,7 @@
 // Preferences > Data sources (TOFIX268): the words and buttons of each
-// provider's token in every state, and the download limit's setting. The
-// settings are this test process's own, never the user's
-// (tests/support/scratch_user_folders.cpp).
+// provider's token in every state, and the settings of the download limit and
+// the last provider. The settings are this test process's own, never the
+// user's (tests/support/scratch_user_folders.cpp).
 #include "core/credential_store.h"
 #include "core/data_sources_presentation.h"
 #include "core/engine_config.h"
@@ -180,6 +180,25 @@ void CheckLimit() {
     std::filesystem::remove(path, error);
 }
 
+// Where a new Data Input's dialog starts
+void CheckLastProvider() {
+    EngineConfig& config = EngineConfig::Instance();
+    Check(config.LastDownloadProvider().empty(), "no provider to begin with");
+    const auto path = cyxwiz::UserConfigDir() / "data_sources_test.json";
+    config.SetLastDownloadProvider("huggingface");
+    Check(config.Save(path), "the settings save");
+    config.SetLastDownloadProvider("");
+    Check(config.Load(path) && config.LastDownloadProvider() == "huggingface", "the last provider survives a save and load");
+
+    std::ofstream(path) << R"({"data_sources": {"last_provider": 3, "ask_above_gb": 25}})";
+    Check(config.Load(path) && config.LastDownloadProvider().empty() && config.DownloadAskAboveGb() == 25,
+          "a number in place of the name takes the default, and the other setting still loads");
+    std::ofstream(path) << "{}";
+    Check(config.Load(path) && config.LastDownloadProvider().empty(), "settings from before it take the default");
+    std::error_code error;
+    std::filesystem::remove(path, error);
+}
+
 }  // namespace
 
 int main() {
@@ -191,6 +210,7 @@ int main() {
     CheckTesting();
     CheckWhereKept();
     CheckLimit();
+    CheckLastProvider();
     std::cout << "Data sources presentation passed\n";
     return 0;
 }

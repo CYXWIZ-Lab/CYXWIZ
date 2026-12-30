@@ -3,34 +3,26 @@
 // file and no secret is left anywhere (TOFIX268 slice 268.2).
 #include "core/https_download.h"
 
-#include <httplib.h>
+#include "support/download_test_kit.h"
+
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
-#include "backend_pack_path.h"
-#include "core/path_text.h"
-
-#include <cyxwiz/utilities.h>
-
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
-#include <iterator>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <system_error>
 #include <thread>
-#include <utility>
-#include <vector>
 
 #ifndef _WIN32
 #include <csignal>
@@ -41,18 +33,15 @@ namespace {
 
 namespace fs = std::filesystem;
 using namespace cyxwiz;
+using download_test::Check;
+using download_test::Contains;
+using download_test::ReadFile;
+using download_test::Sha256;
+using download_test::Site;
+using download_test::TestFolder;
 
 constexpr char kToken[] = "made-up-token-5f1c93";
 constexpr char kSecret[] = "SECRETSIGNATURE";  // in the query of a signed address
-
-void Check(bool condition, const std::string& message) {
-    if (!condition) {
-        std::cerr << "FAIL: " << message << std::endl;
-        std::_Exit(1);  // the server's thread is still running
-    }
-}
-
-bool Contains(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
 void CheckOutcome(const HttpsAnswer& answer, HttpsOutcome expected, const std::string& what) {
     Check(answer.outcome == expected, what + ": outcome " + std::to_string(static_cast<int>(answer.outcome)) + ", status " +
@@ -65,8 +54,6 @@ void CheckOutcome(const HttpsAnswer& answer, HttpsOutcome expected, const std::s
     }
 }
 
-std::string Sha256(const std::string& text) { return Utilities::HashText(text, "sha256").sha256_hash; }
-
 // Bytes that differ along the file, so that a piece in the wrong place shows
 std::string Body(size_t size, int kind = 0) {
     std::string body(size, '\0');
@@ -74,105 +61,8 @@ std::string Body(size_t size, int kind = 0) {
     return body;
 }
 
-struct Seen {
-    std::string method;
-    std::string target;
-    std::string host;
-    std::string authorization;
-    std::string range;
-    std::string if_range;
-    std::string accept_encoding;
-    std::string body;
-};
-
-// A server on 127.0.0.1, which "localhost" reaches too: two hosts, one server
-class Site {
-public:
-    using Answer = std::function<void(const httplib::Request&, httplib::Response&)>;
-
-    Site() {
-        const auto handle = [this](const httplib::Request& request, httplib::Response& response) {
-            Answer answer;
-            {
-                const std::lock_guard<std::mutex> lock(mutex_);
-                seen_.push_back({request.method, request.target, request.get_header_value("Host"),
-                                 request.get_header_value("Authorization"), request.get_header_value("Range"),
-                                 request.get_header_value("If-Range"), request.get_header_value("Accept-Encoding"),
-                                 request.body});
-                answer = answer_;
-            }
-            answer(request, response);
-        };
-        server_.Get(".*", handle);
-        server_.Post(".*", handle);
-        port_ = server_.bind_to_any_port("127.0.0.1");
-        Check(port_ > 0, "the test server binds a port");
-        thread_ = std::thread([this] { server_.listen_after_bind(); });
-        server_.wait_until_ready();
-    }
-    ~Site() {
-        server_.stop();
-        thread_.join();
-    }
-    Site(const Site&) = delete;
-    Site& operator=(const Site&) = delete;
-
-    // From now on; forgets what was seen before
-    void Answers(Answer answer) {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        answer_ = std::move(answer);
-        seen_.clear();
-    }
-    std::vector<Seen> Requests() {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        return seen_;
-    }
-    std::string Url(const std::string& target, const std::string& host = "127.0.0.1") const {
-        return "http://" + host + ":" + std::to_string(port_) + target;
-    }
-    int Port() const { return port_; }
-
-private:
-    httplib::Server server_;
-    std::thread thread_;
-    int port_ = 0;
-    std::mutex mutex_;
-    Answer answer_;
-    std::vector<Seen> seen_;
-};
-
-class TestFolder {
-public:
-    explicit TestFolder(const std::string& name)
-        : path_(runtime::BackendPackIoPath(fs::temp_directory_path() / name)) {
-        fs::remove_all(path_);
-        fs::create_directories(path_);
-    }
-    ~TestFolder() {
-        std::error_code ignored;
-        fs::remove_all(path_, ignored);
-    }
-    TestFolder(const TestFolder&) = delete;
-    TestFolder& operator=(const TestFolder&) = delete;
-    fs::path operator/(const std::string& name) const { return runtime::BackendPackIoPath(path_ / PathFromText(name)); }
-    void Empty() const {
-        fs::remove_all(path_);
-        fs::create_directories(path_);
-    }
-    // "" when there is none
-    std::string FirstName() const {
-        const fs::directory_iterator files(path_);
-        return files == fs::directory_iterator() ? std::string() : PathText(files->path().filename());
-    }
-
-private:
-    fs::path path_;
-};
-
-std::string ReadFile(const fs::path& path) {
-    std::ifstream file(runtime::BackendPackIoPath(path), std::ios::binary);
-    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-}
+std::string Authorization(const httplib::Request& request) { return request.get_header_value("Authorization"); }
+std::string Range(const httplib::Request& request) { return request.get_header_value("Range"); }
 
 fs::path PartOf(fs::path target) { return target += ".cyxpart"; }
 fs::path NoteOf(fs::path target) { return target += ".cyxpart.json"; }
@@ -226,11 +116,11 @@ void TestPlainDownload(Site& site, const TestFolder& folder) {
     });
     CheckOutcome(answer, HttpsOutcome::Ok, "a plain download");
     Check(ReadFile(target) == "abc", "the file holds what was sent");
-    Check(answer.bytes == 3 && answer.announced_bytes == 3 && answer.resumed_from == 0 && answer.status == 200, "its size");
+    Check(answer.bytes == 3 && answer.resumed_from == 0 && answer.status == 200, "its size");
     Check(answer.sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "its SHA-256");
     Check(last_done == 3 && last_total == 3, "the progress ends at the whole file");
     Check(!fs::exists(PartOf(target)), "no part is left");
-    Check(site.Requests().size() == 1 && site.Requests()[0].accept_encoding == "identity", "asked for without compression");
+    Check(site.Requests().size() == 1 && site.Requests()[0].get_header_value("Accept-Encoding") == "identity", "asked for without compression");
 
     // An empty file is a file
     site.Answers([](const httplib::Request&, httplib::Response& response) { response.set_content("", "text/csv"); });
@@ -266,10 +156,11 @@ void TestTokenStaysWithItsHost(Site& site, const TestFolder& folder) {
                      "a redirect from " + own + " to " + other);
         const auto requests = site.Requests();
         Check(requests.size() == 2, "the request and its redirect");
-        Check(requests[0].authorization == std::string("Bearer ") + kToken, "the provider's host gets the token");
-        Check(requests[1].authorization.empty(), "another host never gets it");
+        Check(Authorization(requests[0]) == std::string("Bearer ") + kToken, "the provider's host gets the token");
+        Check(Authorization(requests[1]).empty(), "another host never gets it");
         const auto port = ":" + std::to_string(site.Port());
-        Check(requests[0].host == own + port && requests[1].host == other + port, "each host is asked by its own name");
+        Check(requests[0].get_header_value("Host") == own + port && requests[1].get_header_value("Host") == other + port,
+              "each host is asked by its own name");
         Check(requests[1].target == signed_target, "a signed address arrives letter for letter: " + requests[1].target);
     }
 
@@ -282,13 +173,112 @@ void TestTokenStaysWithItsHost(Site& site, const TestFolder& folder) {
     CheckOutcome(DownloadToFile({site.Url("/a/start?x=1")}, folder / "file.bin", Access(), 0), HttpsOutcome::Ok, "short redirects");
     auto requests = site.Requests();
     Check(requests.size() == 3 && requests[1].target == "/a/next?y=2" && requests[2].target == "/b", "short redirects are followed");
-    Check(!requests[1].authorization.empty() && !requests[2].authorization.empty(), "the same host gets the token again");
+    Check(!Authorization(requests[1]).empty() && !Authorization(requests[2]).empty(), "the same host gets the token again");
 
     // A host that is not in the list, or only looks like one that is
     site.Answers([](const httplib::Request&, httplib::Response& response) { response.set_content("abc", "text/csv"); });
     for (const std::string own : {"kaggle.example", "127.0.0.10", "27.0.0.1", ""})
         CheckOutcome(DownloadToFile({site.Url("/x")}, folder / "file.bin", Access(own), 0), HttpsOutcome::Ok, "not an own host");
-    for (const auto& request : site.Requests()) Check(request.authorization.empty(), "only an exact host gets the token");
+    for (const auto& request : site.Requests()) Check(Authorization(request).empty(), "only an exact host gets the token");
+}
+
+// One caller's requests go over one connection to each host, and what goes out
+// is decided for each request alone
+void TestKeptConnections(Site& site, const TestFolder& folder) {
+    const auto body = Body(50000);
+    // A list, then files: each one is a redirect to a storage host
+    const auto answer = [&](const httplib::Request& request, httplib::Response& response) {
+        if (request.target == "/list") response.set_content("[1]", "application/json");
+        else if (request.target.starts_with("/file")) response.set_redirect(site.Url("/stored" + request.target, "localhost"));
+        else response.set_content(body, "application/octet-stream");
+    };
+    const auto ask_all = [&](HttpsConnections* connections) {
+        site.Answers(answer);
+        CheckOutcome(FetchText({site.Url("/list"), R"({"page":1})"}, Access(), 100, {}, connections), HttpsOutcome::Ok, "a list");
+        for (const char* name : {"1", "2", "3"}) {
+            const auto target = folder / name;
+            CheckOutcome(DownloadToFile({site.Url(std::string("/file") + name)}, target, Access(), 0, {}, connections),
+                         HttpsOutcome::Ok, "a file");
+            Check(ReadFile(target) == body, "what came over the kept connection is the file");
+        }
+        const auto requests = site.Requests();
+        Check(requests.size() == 7, "a list, and three files that are redirected once each");
+        for (const auto& request : requests) {
+            const bool own = request.get_header_value("Host").starts_with("127.0.0.1:");
+            Check(own == !request.target.starts_with("/stored") && Authorization(request).empty() != own,
+                  "the token goes to its host with every request, and never to the other: " + request.target);
+            Check(request.get_header_value_count("Authorization") <= 1 && request.body.empty() == (request.target != "/list"),
+                  "nothing of the request before it goes along");
+        }
+        return site.Connections();
+    };
+    HttpsConnections connections;
+    Check(ask_all(&connections) == 2, "one connection to each host");
+    Check(ask_all(nullptr) > 2, "without them each request has its own");
+
+    // The other way round: the host that was the storage is the provider now
+    site.Answers(answer);
+    CheckOutcome(FetchText({site.Url("/list", "localhost")}, Access("localhost"), 100, {}, &connections), HttpsOutcome::Ok, "the other host");
+    CheckOutcome(FetchText({site.Url("/list")}, Access("localhost"), 100, {}, &connections), HttpsOutcome::Ok, "the first host");
+    const auto swapped = site.Requests();
+    Check(swapped.size() == 2 && !Authorization(swapped[0]).empty() && Authorization(swapped[1]).empty(),
+          "a kept connection remembers no token");
+
+    // A refusal and a cancel leave it usable
+    site.Answers([&](const httplib::Request& request, httplib::Response& response) {
+        if (request.target == "/none") response.status = 404;
+        else response.set_content(body, "application/octet-stream");
+    });
+    CheckOutcome(FetchText({site.Url("/none")}, Access(), 100, {}, &connections), HttpsOutcome::Refused, "a refusal");
+    CheckOutcome(DownloadToFile({site.Url("/x")}, folder / "4", Access(), 0, [](uint64_t done, uint64_t) { return done == 0; }, &connections),
+                 HttpsOutcome::Cancelled, "a cancel");
+    CheckOutcome(DownloadToFile({site.Url("/x")}, folder / "4", Access(), 0, {}, &connections), HttpsOutcome::Ok, "the next request");
+    Check(ReadFile(folder / "4") == body, "gets its own answer, whole");
+
+    // A kept connection whose server has gone says so, like a new one
+    auto second = std::make_unique<Site>();
+    second->Answers(answer);
+    CheckOutcome(FetchText({second->Url("/list")}, Access(), 100, {}, &connections), HttpsOutcome::Ok, "a second server");
+    const auto gone = second->Url("/list");
+    second.reset();
+    CheckOutcome(FetchText({gone}, Access(), 100, {}, &connections), HttpsOutcome::NotReachable, "a server that has gone");
+}
+
+// A kept connection that may be gone by the next request
+void TestConnectionsThatWent(Site& site) {
+    const auto answer = [](const httplib::Request&, httplib::Response& response) { response.set_content("[1]", "application/json"); };
+    const auto ask = [&site](HttpsConnections& connections, HttpsOutcome expected, const std::string& what) {
+        CheckOutcome(FetchText({site.Url("/list")}, Access(), 100, {}, &connections), expected, what);
+    };
+
+    // Half a minute without a request: a firewall can have dropped it and told nobody
+    auto now = std::chrono::steady_clock::now();
+    HttpsConnections connections([&now] { return now; });
+    site.Answers(answer);
+    ask(connections, HttpsOutcome::Ok, "the first request");
+    now += std::chrono::seconds(30);
+    ask(connections, HttpsOutcome::Ok, "one after a short wait");
+    Check(site.Connections() == 1, "goes over the same connection");
+    now += std::chrono::seconds(31);
+    ask(connections, HttpsOutcome::Ok, "one after a long wait");
+    Check(site.Requests().size() == 3 && site.Connections() == 2, "goes over a new one");
+
+    // The server closes it in the moment of the next request
+    site.Answers(answer);
+    site.HangUp(1);
+    ask(connections, HttpsOutcome::Ok, "a kept connection that is closed");
+    Check(site.Requests().size() == 2 && site.Connections() == 2, "is asked once more, on a new one");
+    site.Answers(answer);
+    site.HangUp(2);
+    ask(connections, HttpsOutcome::Interrupted, "one that is closed again");
+    Check(site.Requests().size() == 2, "is not asked a third time");
+
+    // It has not answered, so the next try is a first one
+    site.Answers(answer);
+    site.HangUp(1);
+    ask(connections, HttpsOutcome::Interrupted, "a new connection that is closed");
+    Check(site.Requests().size() == 1, "is asked once");
+    ask(connections, HttpsOutcome::Ok, "the next request");
 }
 
 void TestPost(Site& site, const TestFolder& folder) {
@@ -301,7 +291,7 @@ void TestPost(Site& site, const TestFolder& folder) {
         CheckOutcome(DownloadToFile({site.Url("/call"), body}, folder / "file.bin", Access(), 0), HttpsOutcome::Ok, "a POST");
         const auto requests = site.Requests();
         Check(requests.size() == 2 && requests[0].method == "POST" && requests[0].body == body, "the JSON is sent");
-        Check(requests[0].authorization == std::string("Bearer ") + kToken, "with the token");
+        Check(Authorization(requests[0]) == std::string("Bearer ") + kToken, "with the token");
         if (status == 302) Check(requests[1].method == "GET" && requests[1].body.empty(), "302: the file is fetched with GET");
         else Check(requests[1].method == "POST" && requests[1].body == body, "307: the same request again");
     }
@@ -360,8 +350,9 @@ void TestResume(Site& site, const TestFolder& folder) {
     });
     CheckOutcome(answer, HttpsOutcome::Ok, "going on after a cancel");
     auto requests = site.Requests();
-    Check(requests.size() == 2 && requests[0].range.empty(), "the first try asks for the whole file");
-    Check(requests[1].range == "bytes=" + std::to_string(kept) + "-" && requests[1].if_range == "\"v1\"", "the second for the rest");
+    Check(requests.size() == 2 && Range(requests[0]).empty(), "the first try asks for the whole file");
+    Check(Range(requests[1]) == "bytes=" + std::to_string(kept) + "-" && requests[1].get_header_value("If-Range") == "\"v1\"",
+          "the second for the rest");
     Check(answer.resumed_from == kept && answer.bytes == body.size() && last_done == body.size(), "it went on from the part");
     Check(ReadFile(target) == body && answer.sha256 == Sha256(body), "the file is whole");
     fs::remove(target);
@@ -389,7 +380,7 @@ void TestResume(Site& site, const TestFolder& folder) {
     site.Answers([&](const httplib::Request& request, httplib::Response& response) { Serve(request, response, body, "\"v1\""); });
     Check(CancelAfter(site, "/big", target, 100000) > 0, "a part to go on from");
     CheckOutcome(DownloadToFile({site.Url("/other")}, target, Access(), 0), HttpsOutcome::Ok, "another request for the same file");
-    Check(site.Requests().back().range.empty() && ReadFile(target) == body, "it starts from nothing");
+    Check(Range(site.Requests().back()).empty() && ReadFile(target) == body, "it starts from nothing");
 
     // Without a version to check by, nothing is kept. A weak ETag is none.
     for (const std::string tag : {"", "W/\"v1\""}) {
@@ -547,10 +538,10 @@ void TestTargetInUse(Site& site, const TestFolder& folder) {
         stopped();
         const auto answer = DownloadToFile({site.Url("/big")}, target, Access(), 0);
         CheckOutcome(answer, HttpsOutcome::Ok, "the finished part takes its name");
-        Check(answer.resumed_from == body.size() && answer.bytes == body.size() && answer.announced_bytes == body.size(), "nothing came anew");
+        Check(answer.resumed_from == body.size() && answer.bytes == body.size(), "nothing came anew");
         Check(ReadFile(target) == body && answer.sha256 == Sha256(body), "the file is whole");
         const auto requests = site.Requests();
-        Check(requests.size() == 2 && requests[1].range.empty(), "asked once for the version, not for an empty rest");
+        Check(requests.size() == 2 && Range(requests[1]).empty(), "asked once for the version, not for an empty rest");
         fs::remove(target);
         Check(folder.FirstName().empty(), "nothing else is left: " + folder.FirstName());
     }
@@ -591,6 +582,26 @@ void TestCut(Site& site, const TestFolder& folder) {
     });
     CheckOutcome(DownloadToFile({site.Url("/big")}, target, Access(), 0), HttpsOutcome::Interrupted, "a cut connection without a size");
     Check(folder.FirstName().empty(), "and without a version nothing is kept: " + folder.FirstName());
+
+    // An answer without a size that ends early looks whole: only the caller
+    // can tell. The older file stays, and the part is gone on from.
+    const auto start = body.substr(0, 120000);
+    std::ofstream(target, std::ios::binary) << "old";
+    HttpsRequest request{site.Url("/big")};
+    int asked = 0;
+    request.is_whole = [&](const fs::path& part, uint64_t bytes) {
+        ++asked;
+        Check(fs::equivalent(part, PartOf(target)) && fs::file_size(part) == bytes, "it is asked about what is on the disk");
+        return bytes == body.size();
+    };
+    site.Answers([&](const httplib::Request&, httplib::Response& response) { ServeUnannounced(response, start, "\"v1\""); });
+    CheckOutcome(DownloadToFile(request, target, Access(), 0), HttpsOutcome::Interrupted, "an answer that ends early");
+    Check(asked == 1 && ReadFile(target) == "old" && PartBytes(target) == start.size(), "the older file stays, and the part");
+    site.Answers([&](const httplib::Request& get, httplib::Response& response) { Serve(get, response, body, "\"v1\""); });
+    const auto rest = DownloadToFile(request, target, Access(), 0);
+    CheckOutcome(rest, HttpsOutcome::Ok, "the rest of it");
+    Check(asked == 1 && rest.resumed_from == start.size() && ReadFile(target) == body, "a size that is announced decides alone");
+    Check(PartBytes(target) == 0, "no part is left");
 }
 
 void TestLimits(Site& site, const TestFolder& folder) {
@@ -599,15 +610,36 @@ void TestLimits(Site& site, const TestFolder& folder) {
     const auto target = folder / "big.bin";
     const auto announced = [&](const httplib::Request& request, httplib::Response& response) { Serve(request, response, body, "\"v1\""); };
     const auto unannounced = [&](const httplib::Request&, httplib::Response& response) { ServeUnannounced(response, body, "\"v1\""); };
+    int parts = 0;
     for (const Site::Answer& served : {Site::Answer(announced), Site::Answer(unannounced)}) {
         site.Answers(served);
         CheckOutcome(DownloadToFile({site.Url("/big")}, target, Access(), body.size() - 1), HttpsOutcome::TooLarge, "over the limit");
-        Check(folder.FirstName().empty(), "a file over the limit leaves nothing: " + folder.FirstName());
-        const auto answer = DownloadToFile({site.Url("/big")}, target, Access(), body.size());
+        // A size that was announced stops it before the first byte; else what
+        // had arrived is there for the user who then says yes
+        std::error_code error;
+        const uint64_t kept = fs::exists(PartOf(target), error) ? fs::file_size(PartOf(target)) : 0;
+        const bool was_announced = kept == 0;
+        Check(!fs::exists(target) && kept < body.size() && (was_announced ? folder.FirstName().empty() : fs::exists(NoteOf(target))),
+              "a file over the limit keeps no more than its part: " + folder.FirstName());
+        site.Answers(announced);  // (the test server gives no range of a file without a size)
+        auto answer = DownloadToFile({site.Url("/big")}, target, Access(), 0);
+        CheckOutcome(answer, HttpsOutcome::Ok, "without the limit");
+        Check(answer.resumed_from == kept && ReadFile(target) == body && answer.sha256 == Sha256(body), "it goes on from there");
+        fs::remove(target);
+        parts += was_announced ? 0 : 1;
+
+        site.Answers(served);
+        answer = DownloadToFile({site.Url("/big")}, target, Access(), body.size());
         CheckOutcome(answer, HttpsOutcome::Ok, "exactly the limit");
         Check(ReadFile(target) == body && answer.sha256 == Sha256(body), "the file at the limit is whole");
         fs::remove(target);
     }
+    Check(parts == 1, "the one that announced no size kept a part");
+
+    // Without a version nothing could go on from a part, so none stays
+    site.Answers([&](const httplib::Request&, httplib::Response& response) { ServeUnannounced(response, body, "W/\"v1\""); });
+    CheckOutcome(DownloadToFile({site.Url("/big")}, target, Access(), 50000), HttpsOutcome::TooLarge, "over the limit without a version");
+    Check(folder.FirstName().empty(), "nothing is left of it either: " + folder.FirstName());
 
     // More than any disk has: refused before the first byte
     site.Answers([](const httplib::Request&, httplib::Response& response) {
@@ -687,7 +719,7 @@ void TestText(Site& site) {
     auto answer = FetchText({site.Url("/list")}, Access(), 7);
     CheckOutcome(answer, HttpsOutcome::Ok, "a small text");
     Check(answer.text == "[1,2,3]" && Contains(answer.link, "cursor=abc") && answer.status == 200, "the text and its next page");
-    Check(!site.Requests()[0].authorization.empty(), "a list is asked for with the token");
+    Check(!Authorization(site.Requests()[0]).empty(), "a list is asked for with the token");
 
     answer = FetchText({site.Url("/list")}, Access(), 6);
     CheckOutcome(answer, HttpsOutcome::TooLarge, "a text over the limit");
@@ -757,9 +789,11 @@ int main() {
     TestJsonError();
     TestHostHeader();
     Site site;
-    const TestFolder folder("cyxwiz_https_download_" + std::to_string(site.Port()));
+    const TestFolder folder("https_download");
     TestPlainDownload(site, folder);
     TestTokenStaysWithItsHost(site, folder);
+    TestKeptConnections(site, folder);
+    TestConnectionsThatWent(site);
     TestPost(site, folder);
     TestAddresses(site, folder);
     TestResume(site, folder);

@@ -182,7 +182,10 @@ void NodeEditor::DeleteNodes(const std::set<int>& selected, bool save_undo) {
     if (properties_panel_) properties_panel_->ClearNodeReferences();
     ClearValidationState();
     detail::EraseGraphNodes(plan.ids, nodes_, links_, subgraphs_, groups_, cached_node_positions_, pending_positions_);
-    for (int id : plan.ids) placed_this_frame_.erase(id);
+    for (int id : plan.ids) {
+        placed_this_frame_.erase(id);
+        hub_sources_.erase(id);
+    }
     std::erase_if(selected_node_ids_, [&](int id) { return plan.ids.contains(id); });
     if (plan.ids.contains(selected_node_id_)) selected_node_id_ = -1;
     if (plan.ids.contains(frame_selected_subgraph_id_)) frame_selected_subgraph_id_ = -1;
@@ -239,6 +242,7 @@ void NodeEditor::ResetGraphContents() {
     subgraphs_.clear();
     nodes_.clear();
     links_.clear();
+    hub_sources_.clear();  // a download goes on; Background Tasks shows it
     next_node_id_ = 1;
     next_pin_id_ = 1;
     next_link_id_ = 1;

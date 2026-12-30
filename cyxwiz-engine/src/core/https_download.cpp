@@ -7,6 +7,7 @@
 #include "backend_pack_path.h"
 #include "data_input_presentation.h"
 #include "exclusive_file.h"
+#include "path_claim.h"
 #include "portable_name.h"
 #include "sha256_digest.h"
 
@@ -14,14 +15,23 @@
 #include <charconv>
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <memory>
-#include <mutex>
-#include <set>
 #include <system_error>
-#include <thread>
 #include <utility>
 
 namespace cyxwiz {
+
+struct HttpsConnections::Lines {
+    struct Line {
+        std::string origin;
+        std::unique_ptr<httplib::Client> client;
+        bool used = false;  // it has answered, so it may hold a connection the server has closed since
+        std::chrono::steady_clock::time_point last_used{};
+    };
+    std::vector<Line> last_used_first;
+    HttpsConnections::Clock now = std::chrono::steady_clock::now;
+};
 
 namespace {
 
@@ -32,6 +42,10 @@ constexpr int kMaxRedirects = 5;
 constexpr size_t kMaxAddressBytes = 8192;
 constexpr size_t kMaxErrorBytes = 64 * 1024;  // of a refusal's text
 constexpr int kMaxWaitSeconds = 24 * 60 * 60;
+constexpr size_t kMostLines = 4;  // a provider's own hosts and its storage
+constexpr auto kClosedWithin = std::chrono::seconds(5);
+// Between two requests, while a ZIP is unpacked or the provider asked to wait
+constexpr auto kLongestIdle = std::chrono::seconds(30);
 constexpr size_t kHashBlockBytes = 1024 * 1024;
 constexpr uint64_t kNoteEveryBytes = 256 * 1024 * 1024;  // what a crash of the Engine costs at most
 constexpr char kUserAgent[] = "CyxWiz-Engine/1.0";
@@ -239,10 +253,58 @@ struct Receiver {
     std::function<bool()> go_on;
 };
 
+using Line = HttpsConnections::Lines::Line;
+
+// The line to `origin`, which is the scheme, host and port: the one that is
+// open already, or a new one
+Line& LineTo(const std::string& origin, HttpsConnections::Lines& lines) {
+    auto& all = lines.last_used_first;
+    auto line = std::find_if(all.begin(), all.end(), [&origin](const Line& one) { return one.origin == origin; });
+    // A firewall can drop an idle connection and tell nobody: a request on it
+    // would wait the whole read timeout for an answer
+    if (line != all.end() && lines.now() - line->last_used > kLongestIdle) {
+        all.erase(line);
+        line = all.end();
+    }
+    if (line == all.end()) {
+        if (all.size() == kMostLines) all.pop_back();
+        all.push_back({origin, std::make_unique<httplib::Client>(origin)});
+        line = std::prev(all.end());
+        auto& client = *line->client;
+        client.enable_server_certificate_verification(true);
+        client.enable_server_hostname_verification(true);
+        client.set_follow_location(false);  // by hand in RunRequest: the token must not go along
+        client.set_decompress(false);
+        // The headers and a request's text are two writes: without this the
+        // second one waits on a kept connection
+        client.set_tcp_nodelay(true);
+    }
+    std::rotate(all.begin(), line, std::next(line));
+    return all.front();
+}
+
+// Writes the headers of one request on a client that others use after it. The
+// writer sees the token, so it goes when the request ends.
+class HeaderWriter {
+public:
+    template <typename Writer>
+    HeaderWriter(httplib::Client& client, Writer writer) : client_(client) {
+        client_.set_header_writer(std::move(writer));
+    }
+    ~HeaderWriter() { client_.set_header_writer(httplib::detail::write_headers); }
+    HeaderWriter(const HeaderWriter&) = delete;
+    HeaderWriter& operator=(const HeaderWriter&) = delete;
+
+private:
+    httplib::Client& client_;
+};
+
 // Sends the request, follows its redirects and hands the data to `receiver`.
 // `answer` is Ok when all of it arrived.
 void RunRequest(const HttpsRequest& request, const HttpsAccess& access, const httplib::Headers& extra_headers,
-                const Receiver& receiver, HttpsAnswer& answer) {
+                const Receiver& receiver, HttpsConnections* connections, HttpsAnswer& answer) {
+    HttpsConnections::Lines own;  // when none are kept: closed when this ends
+    auto& lines = connections ? connections->Open() : own;
     answer.outcome = HttpsOutcome::Ok;
     auto address = ParseAddress(request.url, access.allow_loopback_http);
     if (!address) {
@@ -276,11 +338,9 @@ void RunRequest(const HttpsRequest& request, const HttpsAccess& access, const ht
             http.body = request.json_body;
         }
 
-        httplib::Client client(address->Origin());
-        client.enable_server_certificate_verification(true);
-        client.enable_server_hostname_verification(true);
-        client.set_follow_location(false);  // by hand below: the token must not go along
-        client.set_decompress(false);
+        auto& line = LineTo(address->Origin(), lines);
+        auto& client = *line.client;
+        client.set_keep_alive(connections != nullptr);
         client.set_connection_timeout(access.connect_timeout_seconds);
         client.set_read_timeout(access.read_timeout_seconds);
         client.set_write_timeout(access.read_timeout_seconds);
@@ -295,7 +355,7 @@ void RunRequest(const HttpsRequest& request, const HttpsAccess& access, const ht
         // send() returns: that one copy cannot be overwritten from here.
         const std::string request_line = http.method + " " + address->target + " HTTP/1.1\r\n";
         const auto token = with_token ? access.token : std::string_view();
-        client.set_header_writer([request_line, token](httplib::Stream& stream, httplib::Headers& headers) {
+        const HeaderWriter writer(client, [request_line, token](httplib::Stream& stream, httplib::Headers& headers) {
             constexpr std::string_view kBearer = "Authorization: Bearer ";
             if (auto* buffered = dynamic_cast<httplib::detail::BufferStream*>(&stream)) {
                 size_t size = request_line.size() + kBearer.size() + token.size() + 4;
@@ -321,7 +381,10 @@ void RunRequest(const HttpsRequest& request, const HttpsAccess& access, const ht
             if (carries_data()) return receiver.begin(response, *address, own_host);
             if (IsRedirect(status)) {
                 location = response.get_header_value("Location");
-                return false;  // its own text says nothing
+                // Its own text says nothing. A short one is read past all the
+                // same, which leaves the connection open for the next request.
+                return connections && response.has_header("Content-Length") && !response.has_header("Transfer-Encoding") &&
+                       AnnouncedBytes(response) <= kMaxErrorBytes;
             }
             answer.error_code = response.get_header_value("X-Error-Code");
             answer.retry_after_seconds = status == 429 ? WaitSeconds(response) : 0;
@@ -329,11 +392,21 @@ void RunRequest(const HttpsRequest& request, const HttpsAccess& access, const ht
         };
         http.content_receiver = [&](const char* data, size_t size, size_t, size_t) {
             if (carries_data()) return receiver.data(data, size);
+            if (IsRedirect(status)) return true;
             error_body.append(data, (std::min)(size, kMaxErrorBytes - error_body.size()));
             return error_body.size() < kMaxErrorBytes;
         };
-        const auto result = client.send(http);
+        const auto sent = std::chrono::steady_clock::now();
+        auto result = client.send(http);
+        // A server may close a kept connection in the moment it is used again.
+        // Nothing of an answer came then, and what is asked for here changes
+        // nothing on the server, so it is asked for once more on a new one.
+        const bool closed = result.error() == httplib::Error::Read || result.error() == httplib::Error::Write;
+        if (line.used && status == 0 && closed && std::chrono::steady_clock::now() - sent < kClosedWithin)
+            result = client.send(http);
         if (result) status = result->status;
+        line.used = status != 0;
+        line.last_used = lines.now();
         answer.status = status;
 
         if (answer.outcome != HttpsOutcome::Ok) return;  // the receiver stopped it
@@ -372,36 +445,6 @@ void RunRequest(const HttpsRequest& request, const HttpsAccess& access, const ht
     }
 }
 
-// Two downloads into one file would mix their bytes
-class TargetClaim {
-public:
-    explicit TargetClaim(fs::path target) : target_(std::move(target)) {
-        const std::lock_guard<std::mutex> lock(Mutex());
-        taken_ = Targets().insert(target_).second;
-    }
-    ~TargetClaim() {
-        if (!taken_) return;
-        const std::lock_guard<std::mutex> lock(Mutex());
-        Targets().erase(target_);
-    }
-    TargetClaim(const TargetClaim&) = delete;
-    TargetClaim& operator=(const TargetClaim&) = delete;
-    bool Taken() const { return taken_; }
-
-private:
-    static std::mutex& Mutex() {
-        static std::mutex mutex;
-        return mutex;
-    }
-    static std::set<fs::path>& Targets() {
-        static std::set<fs::path> targets;
-        return targets;
-    }
-
-    fs::path target_;
-    bool taken_ = false;
-};
-
 struct ByteRange {
     uint64_t first = 0;
     uint64_t total = 0;  // 0: not named
@@ -432,24 +475,21 @@ std::string Validator(const httplib::Response& response) {
     return plain ? validator : std::string();
 }
 
-// A virus scanner may hold a file it has just seen for a moment
-bool PutInPlace(const fs::path& part, const fs::path& target) {
-    for (int attempt = 0; attempt < 20; ++attempt) {
-        if (ReplaceFileAtomically(part, target)) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return false;
+fs::path PartOf(const fs::path& target) { return fs::path(target) += kPartEnding; }
+fs::path NoteOf(const fs::path& target) { return fs::path(target) += kPartNoteEnding; }
+
+void DeletePart(const fs::path& target) {
+    std::error_code ignored;
+    fs::remove(PartOf(target), ignored);
+    fs::remove(NoteOf(target), ignored);
 }
 
 class FileDownload {
 public:
     FileDownload(const HttpsRequest& request, const fs::path& target, const HttpsAccess& access, uint64_t max_bytes,
-                 const HttpsProgress& progress, HttpsFileAnswer& answer)
-        : request_(request), access_(access), max_bytes_(max_bytes), progress_(progress), answer_(answer),
-          target_(target), part_(target), note_(target) {
-        part_ += ".cyxpart";
-        note_ += ".cyxpart.json";
-    }
+                 const HttpsProgress& progress, HttpsConnections* connections, HttpsFileAnswer& answer)
+        : request_(request), access_(access), max_bytes_(max_bytes), progress_(progress), connections_(connections),
+          answer_(answer), target_(target), part_(PartOf(target)), note_(NoteOf(target)) {}
 
     void Run() {
         std::error_code error;
@@ -474,15 +514,13 @@ public:
             answer_ = HttpsFileAnswer{};
             answer_.outcome = HttpsOutcome::Ok;
             answer_.status = 200;
-            answer_.announced_bytes = total_;
             answer_.resumed_from = done_;
         }
         if (answer_.Ok()) Publish();
         // A part of something else stays as it was
         if (answer_.Ok() || waits_for_target_ || !ours_) return;
         // After a failed write only what was noted before is sure to be there
-        const bool keeps = answer_.outcome != HttpsOutcome::TooLarge &&
-                           (write_failed_ ? can_go_on_ && noted_ > 0 : NotePart());
+        const bool keeps = write_failed_ ? can_go_on_ && noted_ > 0 : NotePart();
         if (!keeps) RemovePart();
         else if (write_failed_ && answer_.outcome == HttpsOutcome::FileError) answer_.message += kThenGoesOn;
     }
@@ -504,7 +542,7 @@ private:
         };
         receiver.data = [this](const char* data, size_t size) { return Take(data, size); };
         receiver.go_on = [this] { return GoOn(); };
-        RunRequest(request_, access_, headers, receiver, answer_);
+        RunRequest(request_, access_, headers, receiver, connections_, answer_);
         if (answer_.Ok() && !file_.is_open()) Open();  // not a byte came: an empty file is a file
         if (file_.is_open()) {
             file_.close();
@@ -555,7 +593,6 @@ private:
             can_go_on_ = !validator_.empty();
             hasher_ = std::make_unique<Sha256Hasher>();
         }
-        answer_.announced_bytes = total_;
         return Fits();
     }
 
@@ -608,11 +645,13 @@ private:
         return GoOn() || Stop(answer_, HttpsOutcome::Cancelled, kCancelled);
     }
 
+    void StopAsCut() { Stop(answer_, HttpsOutcome::Interrupted, host_ + " did not send the whole file. Try again."); }
+
     void Publish() {
         // A server may answer the rest of a file with less than the rest
         if (total_ > 0 && done_ != total_) {
             can_go_on_ = can_go_on_ && done_ < total_;
-            Stop(answer_, HttpsOutcome::Interrupted, host_ + " did not send the whole file. Try again.");
+            StopAsCut();
             return;
         }
         std::error_code error;
@@ -623,11 +662,15 @@ private:
             return;
         }
         if (IsErrorAnswer()) return;
+        if (total_ == 0 && request_.is_whole && !request_.is_whole(part_, done_)) {
+            StopAsCut();
+            return;
+        }
         if (!core::FlushToDisk(part_)) {
             WriteFailed();
             return;
         }
-        if (!PutInPlace(part_, target_)) {
+        if (!ReplaceFileWithRetry(part_, target_)) {
             if (total_ == 0) {  // it is known now, and the note has to say it
                 total_ = done_;
                 noted_ = 0;
@@ -723,9 +766,7 @@ private:
 
     // For a part of our own that nothing can go on from
     void RemovePart() {
-        std::error_code ignored;
-        fs::remove(part_, ignored);
-        fs::remove(note_, ignored);
+        DeletePart(target_);
         ours_ = false;
         can_go_on_ = false;
         done_ = 0;
@@ -737,10 +778,11 @@ private:
     const HttpsAccess& access_;
     const uint64_t max_bytes_;
     const HttpsProgress& progress_;
+    HttpsConnections* const connections_;  // may be none
     HttpsFileAnswer& answer_;
     const fs::path target_;
-    fs::path part_;  // the bytes so far
-    fs::path note_;  // which request and version they belong to, and how many are sure to be on the disk
+    const fs::path part_;  // the bytes so far
+    const fs::path note_;  // which request and version they belong to, and how many are sure to be on the disk
 
     std::ofstream file_;
     std::unique_ptr<Sha256Hasher> hasher_;  // of the bytes so far
@@ -761,6 +803,10 @@ private:
 
 }  // namespace
 
+HttpsConnections::HttpsConnections() : lines_(std::make_unique<Lines>()) {}
+HttpsConnections::HttpsConnections(Clock clock) : HttpsConnections() { lines_->now = std::move(clock); }
+HttpsConnections::~HttpsConnections() = default;
+
 std::string HostHeader(std::string_view host, int port, bool secure) {
     std::string header(host);
     if (port != (secure ? 443 : 80)) header += ":" + std::to_string(port);
@@ -779,7 +825,7 @@ std::optional<int> JsonErrorStatus(const nlohmann::json& answer) {
 }
 
 HttpsTextAnswer FetchText(const HttpsRequest& request, const HttpsAccess& access, uint64_t max_bytes,
-                          const HttpsProgress& progress) {
+                          const HttpsProgress& progress, HttpsConnections* connections) {
     HttpsTextAnswer answer;
     try {
         uint64_t total = 0;
@@ -802,7 +848,7 @@ HttpsTextAnswer FetchText(const HttpsRequest& request, const HttpsAccess& access
             return go_on() || Stop(answer, HttpsOutcome::Cancelled, kCancelled);
         };
         receiver.go_on = go_on;
-        RunRequest(request, access, {}, receiver, answer);
+        RunRequest(request, access, {}, receiver, connections, answer);
     } catch (...) {
         Stop(answer, HttpsOutcome::Interrupted, kFault);
     }
@@ -814,22 +860,38 @@ HttpsTextAnswer FetchText(const HttpsRequest& request, const HttpsAccess& access
 }
 
 HttpsFileAnswer DownloadToFile(const HttpsRequest& request, const fs::path& target, const HttpsAccess& access,
-                               uint64_t max_bytes, const HttpsProgress& progress) {
+                               uint64_t max_bytes, const HttpsProgress& progress, HttpsConnections* connections) {
     HttpsFileAnswer answer;
     try {
         const auto full_target = runtime::BackendPackIoPath(fs::absolute(target));
-        const TargetClaim claim(full_target);
+        const PathClaim claim(full_target);
         if (target.filename().empty() || fs::is_directory(full_target)) {
             Stop(answer, HttpsOutcome::FileError, "The place for the download is a folder, not a file.");
         } else if (!claim.Taken()) {
             Stop(answer, HttpsOutcome::FileError, "This file is being downloaded already.");
         } else {
-            FileDownload(request, full_target, access, max_bytes, progress, answer).Run();
+            FileDownload(request, full_target, access, max_bytes, progress, connections, answer).Run();
         }
     } catch (...) {
         Stop(answer, HttpsOutcome::FileError, kFault);
     }
     return answer;
+}
+
+void DiscardPart(const fs::path& target) {
+    try {
+        const auto full_target = runtime::BackendPackIoPath(fs::absolute(target));
+        const PathClaim claim(full_target);
+        if (claim.Taken()) DeletePart(full_target);
+    } catch (...) {
+        // It stays, and the next download of this file replaces it
+    }
+}
+
+uint64_t PartBytes(const fs::path& target) {
+    std::error_code error;
+    const auto bytes = fs::file_size(PartOf(runtime::BackendPackIoPath(fs::absolute(target))), error);
+    return error ? 0 : bytes;
 }
 
 }  // namespace cyxwiz

@@ -293,7 +293,8 @@ jobs:
           bin=build/bin
           if [ -d build/bin/Release ]; then bin=build/bin/Release; fi
           status=0
-          for name in test_https_download test_hub_datasets test_archive_extract \
+          for name in test_https_download test_hub_datasets test_hub_download \
+                      test_hub_source_presentation test_archive_extract \
                       test_credential_store test_data_sources_presentation; do
             program="$bin/$name"
             if [ -f "$program.exe" ]; then program="$program.exe"; fi

@@ -95,6 +95,14 @@ void NodeEditor::ExchangeHistory(std::vector<GraphSnapshot>& from, std::vector<G
     to.push_back(std::move(state));
     from.pop_back();
 
+    // The next node can take the id of one that is gone now, but not its
+    // Kaggle or Hugging Face source. A download that runs goes on.
+    std::set<int> here;
+    for (const auto& node : nodes_) here.insert(node.id);
+    for (const auto& data : subgraphs_)
+        for (const auto& node : data.internal_nodes) here.insert(node.id);
+    std::erase_if(hub_sources_, [&here](const auto& source) { return !here.contains(source.first); });
+
     pending_positions_ = cached_node_positions_;
     pending_positions_frames_ = 3;
     pending_context_reset_ = true;

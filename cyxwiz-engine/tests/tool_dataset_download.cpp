@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
             continue;
         }
         ++taken;
-        const fs::path target = folder / PathFromText(file.local);
+        const fs::path target = folder / PathFromText(file.Local());
         const auto answer = DownloadToFile(hub::FileRequest(source, file.path), target, access, max_bytes);
         if (!answer.Ok()) {
             all_arrived = false;

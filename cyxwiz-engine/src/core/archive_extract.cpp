@@ -1,5 +1,6 @@
 #include "archive_extract.h"
 
+#include "atomic_json_file.h"
 #include "backend_pack_path.h"
 #include "data_input_presentation.h"
 #include "portable_name.h"
@@ -8,13 +9,11 @@
 #include <archive_entry.h>
 
 #include <algorithm>
-#include <chrono>
 #include <fstream>
 #include <memory>
 #include <set>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 
 #ifndef _WIN32
@@ -86,16 +85,7 @@ public:
         std::error_code error;
         return fs::create_directory(path_, error) && !error;
     }
-    bool RenameTo(const fs::path& folder) {
-        // A virus scanner may hold a file it has just seen for a moment
-        for (int attempt = 0; attempt < 20; ++attempt) {
-            std::error_code error;
-            fs::rename(path_, folder, error);
-            if (!error) return true;
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-        return false;
-    }
+    bool RenameTo(const fs::path& folder) { return ReplaceFileWithRetry(path_, folder); }
     const fs::path& Path() const { return path_; }
 
 private:
@@ -109,9 +99,9 @@ private:
 class Extraction {
 public:
     Extraction(const fs::path& zip, const fs::path& folder, const ExtractLimits& limits,
-               const ExtractProgress& progress, ExtractAnswer& answer)
-        : zip_(zip), folder_(folder), limits_(limits), progress_(progress), answer_(answer),
-          work_(fs::path(folder) += ".cyxunpack") {}
+               const ExtractProgress& progress, const ExtractFilter& wanted, ExtractAnswer& answer)
+        : zip_(zip), folder_(folder), limits_(limits), progress_(progress), wanted_(wanted), answer_(answer),
+          work_(fs::path(folder) += kUnpackEnding) {}
 
     void Run() {
         std::error_code error;
@@ -209,6 +199,7 @@ private:
         const auto folded = AsciiLower(name);
         if (folders_.contains(folded) || !files_.insert(folded).second) return StopAtDoubledName(name);
         if (!IsWithinEntries()) return false;
+        if (wanted_ && !wanted_(name)) return true;
         // Two names here can still be one to the disk: only it knows how it
         // compares letters outside ASCII
         std::error_code error;
@@ -298,6 +289,7 @@ private:
     const fs::path folder_;
     const ExtractLimits limits_;
     const ExtractProgress& progress_;
+    const ExtractFilter& wanted_;
     ExtractAnswer& answer_;
     Workplace work_;
     std::unique_ptr<archive, ReaderCloser> reader_;
@@ -309,7 +301,7 @@ private:
 }  // namespace
 
 ExtractAnswer ExtractZip(const fs::path& zip, const fs::path& folder, const ExtractLimits& limits,
-                         const ExtractProgress& progress) {
+                         const ExtractProgress& progress, const ExtractFilter& wanted) {
     ExtractAnswer answer;
     try {
 #ifndef _WIN32
@@ -318,7 +310,7 @@ ExtractAnswer ExtractZip(const fs::path& zip, const fs::path& folder, const Extr
         // "data/" and "data" are the same folder
         const auto place = fs::absolute(folder.has_filename() ? folder : folder.parent_path());
         Extraction(runtime::BackendPackIoPath(fs::absolute(zip)), runtime::BackendPackIoPath(place), limits, progress,
-                   answer)
+                   wanted, answer)
             .Run();
     } catch (...) {
         answer.outcome = ExtractOutcome::FileError;

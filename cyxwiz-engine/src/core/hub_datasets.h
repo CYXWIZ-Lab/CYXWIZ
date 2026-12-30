@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -52,6 +53,9 @@ struct Source {
 
     Provider From() const { return kind == Kind::HuggingFaceDataset ? Provider::HuggingFace : Provider::Kaggle; }
 };
+// Whether its version stands for the same files for ever: a Kaggle number or a
+// commit, not a branch, a tag or the newest
+bool HasFixedVersion(const Source& source);
 
 struct ParsedSource {
     Source source;
@@ -106,22 +110,39 @@ std::vector<HttpsRequest> DetailsRequests(const Source& source);
 Failure ReadDetails(const Source& source, const std::string& text, bool with_token, Details& details);
 
 struct File {
-    std::string path;   // the provider's name for it, with "/"
-    std::string local;  // the same made safe for every system (MakeSafePath): where to save it, under DownloadFolder
+    std::string path;     // the provider's name for it, with "/"
+    std::string renamed;  // Local(), when it is another name than `path`: a list can be long, and few are
     std::optional<uint64_t> bytes;
+
+    // Its path made safe for every system (MakeSafePath): where to save it, under DownloadFolder
+    const std::string& Local() const { return renamed.empty() ? path : renamed; }
 };
+// The one file of that name, or nothing when its path is not safe
+std::optional<File> MakeFile(std::string path, std::optional<uint64_t> bytes);
+
+// A sum of sizes that a provider named. Past the largest number it stays there:
+// no list of absurd sizes may add up to a small one.
+inline uint64_t AddBytes(uint64_t sum, uint64_t bytes) {
+    constexpr auto kMost = (std::numeric_limits<uint64_t>::max)();
+    return bytes > kMost - sum ? kMost : sum + bytes;
+}
+
 struct Listing {
     std::vector<File> files;
     std::string next_page;  // for FilesRequest; "" after the last page
-    // Files whose path leads elsewhere or is too long (MakeSafePath), or whose
-    // local name another file already has when A-Z and a-z count as the same.
-    // Only those: a disk can take more names for one, such as two spellings of
-    // an accented letter, so whoever downloads these must not write one target
-    // twice in one run.
+    // Files whose path leads elsewhere or is too long (MakeSafePath), whose
+    // local name another file already has when A-Z and a-z count as the same,
+    // or whose name the Engine needs itself: its source.json (hub_origin.h),
+    // and the endings of what is beside a file until it is whole (kPartEnding
+    // and the like). Only those: a disk can take more names for one, such as
+    // two spellings of an accented letter, so whoever downloads these must not
+    // write one target twice.
     uint64_t left_out = 0;
-    std::string newest;           // the newest file's date, "2026-12-30", when the provider gives dates
-    std::set<std::string> taken;  // AppendPage's own: the names used so far
-    std::set<std::string> pages;  // AppendPage's own: every next_page so far
+    std::string newest;  // the newest file's date, "2026-12-30", when the provider gives dates
+    // AppendPage's own, of no use after the last page: the names used so far
+    // and every next_page
+    std::set<std::string> taken;
+    std::set<std::string> pages;
 };
 inline constexpr size_t kMaxFiles = 100000;
 inline constexpr size_t kMaxPages = 2000;
@@ -135,8 +156,6 @@ Failure CheckListing(const Source& source, const Listing& listing);
 
 // `path` as in File. Kaggle may send a large file as a ZIP: ask IsZipFile.
 HttpsRequest FileRequest(const Source& source, const std::string& path);
-// Every file in one ZIP; Kaggle only
-std::optional<HttpsRequest> AllFilesRequest(const Source& source);
 
 // The Parquet files Hugging Face makes of most datasets, also of those whose
 // own files need a Python script. A source like any other.

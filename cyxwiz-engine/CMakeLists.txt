@@ -592,6 +592,10 @@ set(ENGINE_SOURCES
     src/core/data_sources_presentation.cpp
     src/core/https_download.cpp  # a dataset's files from Kaggle and Hugging Face
     src/core/hub_datasets.cpp
+    src/core/hub_download.cpp
+    src/core/hub_origin.cpp
+    src/core/hub_sent_files.cpp
+    src/core/hub_source_presentation.cpp
     src/core/archive_extract.cpp
     src/core/cloud_connection.cpp
     src/core/test_results_presentation.cpp
@@ -662,6 +666,8 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_source_options.cpp
     src/gui/data_input_dialog_text_cut.cpp
     src/gui/data_input_dialog_cloud_source.cpp
+    src/gui/data_input_dialog_hub_source.cpp
+    src/gui/hub_source_session.cpp
     src/gui/data_input_dialog_apply.cpp
     src/gui/data_input_dialog_hdf5_restore.cpp
     src/gui/data_input_dialog_hdf5_apply.cpp
@@ -5256,6 +5262,29 @@ if(WIN32)
 endif()
 set_target_properties(test_hub_datasets PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME hub_datasets COMMAND test_hub_datasets)
+
+add_executable(test_hub_download
+    tests/test_hub_download.cpp
+)
+target_link_libraries(test_hub_download PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_hub_download PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_hub_download PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_hub_download PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME hub_download COMMAND test_hub_download)
+set_tests_properties(hub_download PROPERTIES TIMEOUT 120)
+
+add_executable(test_hub_source_presentation
+    tests/test_hub_source_presentation.cpp
+)
+target_link_libraries(test_hub_source_presentation PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_hub_source_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_hub_source_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_hub_source_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME hub_source_presentation COMMAND test_hub_source_presentation)
 
 add_executable(test_archive_extract
     tests/test_archive_extract.cpp

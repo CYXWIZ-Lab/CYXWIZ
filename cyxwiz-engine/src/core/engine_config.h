@@ -442,6 +442,11 @@ public:
     static constexpr int kDefaultDownloadAskAboveGb = 2;
     int DownloadAskAboveGb() const;
     void SetDownloadAskAboveGb(int gb);
+    // Where the last dataset was looked for ("kaggle", "huggingface"): a new
+    // Data Input's dialog starts there. "" before the first, and once the user
+    // has chosen another source since.
+    std::string LastDownloadProvider() const;
+    void SetLastDownloadProvider(const std::string& provider);
 
     // ===== Simulation (graph runs, Preferences > Simulation) =====
 
@@ -581,6 +586,7 @@ private:
     bool every_window_may_leave_ = false;
     uint64_t data_budget_bytes_ = 0;
     int download_ask_above_gb_ = kDefaultDownloadAskAboveGb;
+    std::string last_download_provider_;
     int simulation_rate_hz_ = kDefaultSimulationRateHz;
     bool policy_playback_best_ = true;
     int policy_playback_speed_ = 0;

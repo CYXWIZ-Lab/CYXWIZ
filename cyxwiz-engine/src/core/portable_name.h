@@ -28,6 +28,9 @@ inline std::string AsciiLower(std::string_view text) {
     return lower;
 }
 
+// "c.png" of "a/b/c.png"; it points into `path`
+inline std::string_view LastPathPart(std::string_view path) { return path.substr(path.rfind('/') + 1); }
+
 // Windows opens a device for these, whatever the ending and also with spaces
 // before it: aux, nul.txt, "con .csv", COM1, and COM or LPT with a small raised
 // 1, 2 or 3.

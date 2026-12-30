@@ -871,6 +871,21 @@ int main() {
         Check(stray != dense_truth.raw_parameters.end() && HasStatus(*stray, gui::properties_truth::TruthStatus::Stale),
               "the same key on a layer is stale");
 
+        // What the Data Input dialog says of the source (a CyxCloud file, a
+        // download's From line) is current on a Data Input only.
+        for (const char* key : {"cloud_dataset_id", "cloud_size_bytes", "hub_provider", "hub_file"}) {
+            for (const auto type : {gui::NodeType::DataInput, gui::NodeType::Dense}) {
+                auto source_node = MakeNode(11, type, "Source node");
+                source_node.parameters[key] = "value";
+                const auto truth = gui::properties_truth::ResolveNodeTruth(source_node, gui::properties_truth::NodeTruthContext{});
+                const auto raw = std::find_if(truth.raw_parameters.begin(), truth.raw_parameters.end(),
+                                              [key](const auto& parameter) { return parameter.key == key; });
+                Check(raw != truth.raw_parameters.end() &&
+                          HasStatus(*raw, gui::properties_truth::TruthStatus::Stale) == (type == gui::NodeType::Dense),
+                      std::string(key) + " is stale on a layer and not on a Data Input");
+            }
+        }
+
         gui::properties_truth::DatasetTruthFact fact;
         fact.dataset_name = "speech";
         fact.backing_store = "PairedSpeech";

@@ -18,8 +18,12 @@
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
+#include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -141,8 +145,6 @@ void TestRequests() {
               {{"competitionName", "some-competition"}, {"pageSize", 200}, {"pageToken", "next/1"}});
     CheckCall(FileRequest(kCompetition, "train/a b.csv"), competitions + "DownloadDataFile",
               {{"competitionName", "some-competition"}, {"fileName", "train/a b.csv"}});
-    CheckCall(AllFilesRequest(kCompetition).value(), competitions + "DownloadDataFiles",
-              json::object({{"competitionName", "some-competition"}}));
     Check(DetailsRequests(kCompetition).empty(), "a competition has no details to ask for");
 
     auto versioned = kDataset;
@@ -153,8 +155,6 @@ void TestRequests() {
               {{"ownerSlug", "some-owner"}, {"datasetSlug", "some-data"}, {"pageSize", 200}, {"datasetVersionNumber", 3}});
     CheckCall(FileRequest(versioned, "a.csv"), datasets + "DownloadDataset",
               {{"ownerSlug", "some-owner"}, {"datasetSlug", "some-data"}, {"datasetVersionNumber", 3}, {"fileName", "a.csv"}});
-    CheckCall(AllFilesRequest(versioned).value(), datasets + "DownloadDataset",
-              {{"ownerSlug", "some-owner"}, {"datasetSlug", "some-data"}, {"datasetVersionNumber", 3}});
     const auto details = DetailsRequests(kDataset);
     Check(details.size() == 2, "a Kaggle dataset's version and licence are two calls");
     CheckCall(details[0], datasets + "GetDataset", {{"ownerSlug", "some-owner"}, {"datasetSlug", "some-data"}});
@@ -170,7 +170,6 @@ void TestRequests() {
     CheckGet(FileRequest(pinned, "data/caf\xc3\xa9 #1?.csv"),
              "https://huggingface.co/datasets/some-owner/some.data/resolve/" + kCommit + "/data/caf%C3%A9%20%231%3F.csv");
     CheckGet(FilesRequest(ParquetCopy(pinned), ""), api + "/tree/refs%2Fconvert%2Fparquet?recursive=true");
-    Check(!AllFilesRequest(kHubDataset), "Hugging Face has no single ZIP");
 
     Check(ProviderHosts(Provider::Kaggle) == std::vector<std::string>{"api.kaggle.com", "www.kaggle.com"} &&
               ProviderHosts(Provider::HuggingFace) == std::vector<std::string>{"huggingface.co", "hf.co"},
@@ -398,11 +397,11 @@ void TestNames() {
                .Failed(),
           "a list with unsafe names is read");
     Check(listing.left_out == 11, "unsafe names and a second of the same name are left out: " + std::to_string(listing.left_out));
-    Check(listing.files.size() == 5 && listing.files[0].local == "Data.csv", "the others stay");
-    Check(listing.files[1].path == "aux.csv" && listing.files[1].local == "_aux.csv", "a device's name is changed on the disk only");
-    Check(listing.files[2].path == "what?.csv" && listing.files[2].local == "what_.csv", "a letter Windows refuses");
-    Check(listing.files[3].local == "end._/x.csv", "an end Windows drops: " + listing.files[3].local);
-    Check(listing.files[4].path == "rec_10:30:00.wav" && listing.files[4].local == "rec_10_30_00.wav",
+    Check(listing.files.size() == 5 && listing.files[0].Local() == "Data.csv" && listing.files[0].renamed.empty(), "the others stay");
+    Check(listing.files[1].path == "aux.csv" && listing.files[1].Local() == "_aux.csv", "a device's name is changed on the disk only");
+    Check(listing.files[2].path == "what?.csv" && listing.files[2].Local() == "what_.csv", "a letter Windows refuses");
+    Check(listing.files[3].Local() == "end._/x.csv", "an end Windows drops: " + listing.files[3].Local());
+    Check(listing.files[4].path == "rec_10:30:00.wav" && listing.files[4].Local() == "rec_10_30_00.wav",
           "a time in a name, and not a second file of that name on the disk");
 
     // As long as a name and a path may be, and one letter more
@@ -412,14 +411,63 @@ void TestNames() {
     for (const auto& name : {part, part + "a", path, path + "/b"}) files.push_back(json::object({{"name", name}}));
     Listing lengths;
     Check(!AppendPage(kCompetition, json::object({{"files", files}}).dump(), "", true, lengths).Failed(), "a list with long names is read");
-    Check(path.size() == kMaxSafePathBytes && lengths.left_out == 2 && lengths.files.size() == 2 && lengths.files[0].local == part &&
-              lengths.files[1].local == path,
+    Check(path.size() == kMaxSafePathBytes && lengths.left_out == 2 && lengths.files.size() == 2 && lengths.files[0].Local() == part &&
+              lengths.files[1].Local() == path,
           "names that are too long to save are left out: " + std::to_string(lengths.left_out));
 
     Listing unsafe;
     Check(!AppendPage(kCompetition, R"({"files":[{"name":"../up.csv"}]})", "", true, unsafe).Failed(), "only unsafe names");
     const auto failure = CheckListing(kCompetition, unsafe);
     Check(failure.problem == Problem::NoFiles && Contains(failure.message, "not safe"), "the reason is said: " + failure.message);
+}
+
+// The Engine's note on a download lies beside the files, and so does what is
+// there of a file for a while: no file of a list may take one of those places
+void TestOurNames() {
+    const std::string ours[] = {
+        "source.json", "Source.JSON", "source.json/a.csv", "SOURCE.json.ZIP", "source.json.tmp", "source.json.tmp/a.csv",
+        "source.json.tmp.zip",  // its folder would have the name without ".zip"
+        "x.csv.cyxpart", "x.csv.cyxpart.json", "x.csv.cyxpart.json.tmp", "X.CSV.CyxPart", "data/x.csv.cyxpart", "x.csv.cyxzip",
+        "x.csv.cyxone/a.csv", "x.csv.cyxone.zip", "photos.cyxagain/a.png", "photos.cyxunpack/cats/a.png"};
+    const std::string others[] = {"data/source.json", "source.jsonl", "source.json.csv", "my source.json",
+                                  "x.cyxpart.csv",    "cyxpart",      "x.tmp",           "x.tmp.zip"};
+    json files = json::array();
+    std::string expected;
+    for (const auto& name : ours) files.push_back(json::object({{"name", name}}));
+    for (const auto& name : others) {
+        files.push_back(json::object({{"name", name}}));
+        expected += name + ";";
+    }
+    Listing listing;
+    Check(!AppendPage(kDataset, json::object({{"datasetFiles", files}}).dump(), "", true, listing).Failed(),
+          "a list with the Engine's own names is read");
+    std::string names;
+    for (const auto& file : listing.files) names += file.path + ";";
+    Check(names == expected, "only names that are in the way go: " + names);
+    Check(listing.left_out == std::size(ours), "and are counted: " + std::to_string(listing.left_out));
+
+    Listing only_ours;
+    Check(!AppendPage(kDataset, R"({"datasetFiles":[{"name":"x.csv.cyxzip"}]})", "", true, only_ours).Failed(), "only such a name");
+    const auto failure = CheckListing(kDataset, only_ours);
+    Check(failure.problem == Problem::NoFiles && Contains(failure.message, "the Engine uses itself"), "the reason is said: " + failure.message);
+}
+
+void TestFiles() {
+    const auto plain = MakeFile("data/a.csv", uint64_t{7});
+    Check(plain && plain->Local() == "data/a.csv" && plain->renamed.empty() && plain->bytes == 7u, "a plain name is held once");
+    const auto changed = MakeFile("a?.csv", std::nullopt);
+    Check(changed && changed->path == "a?.csv" && changed->Local() == "a_.csv" && !changed->bytes, "another name on the disk");
+    Check(!MakeFile("../a.csv", uint64_t{7}), "a path that leads elsewhere is no file");
+
+    constexpr uint64_t kMost = (std::numeric_limits<uint64_t>::max)();
+    Check(AddBytes(2, 3) == 5 && AddBytes(kMost - 1, 1) == kMost && AddBytes(kMost - 1, 2) == kMost && AddBytes(kMost, kMost) == kMost,
+          "a sum of sizes never starts again from 0");
+
+    const auto fixed = [](Kind kind, const std::string& version) { return HasFixedVersion({kind, "a/b", version}); };
+    Check(fixed(Kind::KaggleDataset, "3") && fixed(Kind::HuggingFaceDataset, kCommit), "a number and a commit stay as they are");
+    Check(!fixed(Kind::KaggleDataset, "") && !fixed(Kind::HuggingFaceDataset, "main") && !fixed(Kind::HuggingFaceDataset, "v1.0") &&
+              !fixed(Kind::KaggleCompetition, ""),
+          "the newest, a branch, a tag and a competition's files can change");
 }
 
 void TestDeviceNames() {
@@ -575,6 +623,8 @@ int main() {
     TestHubPages();
     TestFolders();
     TestNames();
+    TestOurNames();
+    TestFiles();
     TestDeviceNames();
     TestFailures();
     TestTokenCheck();
