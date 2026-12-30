@@ -292,9 +292,12 @@ bool ONNXLoader::Load([[maybe_unused]] const std::string& model_path, [[maybe_un
             const uint64_t took = run->most - std::min(run->most, model->now);
             impl_->rows_at_once = RowsFor(took);
             impl_->memory_usage = model->now + took * impl_->rows_at_once;
-            const auto shape = impl_->input_specs.empty() ? std::vector<int64_t>{} : impl_->input_specs.front().shape;
-            if (!shape.empty() && shape[0] > 0) {  // it takes this many rows and no others, and that run had them
-                impl_->rows_at_once = static_cast<size_t>(shape[0]);
+            const auto& specs = impl_->input_specs;
+            const auto any_rows = [](const TensorSpec& spec) { return !spec.shape.empty() && spec.shape[0] < 0; };
+            if (!specs.empty() && std::none_of(specs.begin(), specs.end(), any_rows)) {
+                // It takes its one number of rows and no others, and that run had them
+                const auto& shape = specs.front().shape;
+                impl_->rows_at_once = shape.empty() ? 1 : static_cast<size_t>(shape[0]);
                 impl_->memory_usage = model->now + took;
             }
         } else {

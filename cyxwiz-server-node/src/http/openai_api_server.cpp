@@ -134,17 +134,25 @@ const cyxwiz::Tensor& FirstOutput(const ModelAnswer& answer) {
     return listed != answer.outputs.end() ? listed->second : answer.outputs.begin()->second;
 }
 
+// Not a copy, as value() gives: that of lists in lists without end needs more stack than there is
+const json& Part(const json& object, const char* key) {
+    static const json none;
+    const auto found = object.find(key);
+    return found != object.end() ? *found : none;
+}
+
 Tensors InputsOf(const json& body) {
+    static const json none;
     Tensors inputs;
     if (const auto several = body.find("inputs"); several != body.end()) {
         if (!several->is_object() || several->empty()) WrongRequest("\"inputs\" is not an object with the inputs by name.");
         for (const auto& [name, input] : several->items()) {
             const bool with_shape = input.is_object();
-            inputs.emplace(name, NumbersOf(with_shape ? input.value("values", json()) : input,
-                                           with_shape ? input.value("shape", json()) : json()));
+            inputs.emplace(name, NumbersOf(with_shape ? Part(input, "values") : input,
+                                           with_shape ? Part(input, "shape") : none));
         }
     } else if (const auto one = body.find("input"); one != body.end()) {
-        inputs.emplace("input", NumbersOf(*one, body.value("shape", json())));
+        inputs.emplace("input", NumbersOf(*one, Part(body, "shape")));
     } else {
         WrongRequest("The request has no \"input\".");
     }
@@ -362,8 +370,9 @@ void OpenAIAPIServer::RegisterRoutes(httplib::Server& server) {
     server.Post("/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
         const auto body = Body(req);
         const auto model = ModelAsked(body);
-        auto texts = body.value("input", json());
-        if (texts.is_string()) texts = json::array({texts});
+        const auto& input = Part(body, "input");
+        const auto one = input.is_string() ? json::array({input}) : json();
+        const auto& texts = input.is_string() ? one : input;
         if (!texts.is_array() || texts.empty()) WrongRequest("\"input\" is not a text, nor an array of texts.");
         auto data = FloatJson::array();
         std::string name;

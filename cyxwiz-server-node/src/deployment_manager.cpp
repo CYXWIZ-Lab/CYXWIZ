@@ -345,7 +345,7 @@ std::string DeploymentManager::Load(Served& served) {
     if (!problem.empty() && model.format == "onnx" && place != ModelPlace{} && !served.leaves) {
         // Older cards load a model and then cannot run it
         spdlog::warn("Model \"{}\" does not run on {} ({}). It goes to the processor.", model.name, DeviceName(place), problem);
-        problem = load({}, false);
+        problem = load({}, as_remembered && model.memory > 0);
     }
     return problem;
 }

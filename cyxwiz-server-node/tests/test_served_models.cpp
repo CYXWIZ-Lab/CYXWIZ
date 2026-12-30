@@ -321,7 +321,8 @@ namespace {
 
 // The bytes of an ONNX file whose model is y = x * w, for rows of `takes` numbers and
 // w = [[1, 2, 3...], [4, 5, 6...]...]. It takes any number of rows, or `only` that many.
-std::string OnnxModel(int takes = 2, int gives = 3, int only = 0) {
+// `scaled`: its first input is one number, and y is that many times as much.
+std::string OnnxModel(int takes = 2, int gives = 3, int only = 0, bool scaled = false) {
     const auto number = [](int field, std::uint64_t value) {
         std::string bytes(1, static_cast<char>(field << 3));
         for (; value > 127; value >>= 7) bytes += static_cast<char>(value | 128);
@@ -341,8 +342,13 @@ std::string OnnxModel(int takes = 2, int gives = 3, int only = 0) {
     std::iota(weights.begin(), weights.end(), 1.0f);
     const auto w = number(1, static_cast<std::uint64_t>(takes)) + number(1, static_cast<std::uint64_t>(gives)) + number(2, 1 /*float*/) +
                    part(8, "w") + part(9, std::string(reinterpret_cast<const char*>(weights.data()), weights.size() * sizeof(float)));
-    const auto node = part(1, "x") + part(1, "w") + part(2, "y") + part(4, "MatMul");
-    const auto graph = part(1, node) + part(2, "product") + part(5, w) + part(11, rows("x", takes)) + part(12, rows("y", gives));
+    auto nodes = part(1, part(1, "x") + part(1, "w") + part(2, scaled ? "m" : "y") + part(4, "MatMul"));
+    std::string scale;
+    if (scaled) {
+        nodes += part(1, part(1, "m") + part(1, "s") + part(2, "y") + part(4, "Mul"));
+        scale = part(11, part(1, "s") + part(2, part(1, number(1, 1 /*float*/) + part(2, part(1, number(1, 1))))));
+    }
+    const auto graph = nodes + part(2, "product") + part(5, w) + scale + part(11, rows("x", takes)) + part(12, rows("y", gives));
     return number(1, 8 /*its version*/) + part(7, graph) + part(8, number(2, 13 /*the operators'*/));
 }
 
@@ -405,6 +411,23 @@ TEST_CASE("The memory of an ONNX model is its weights and its rows", "[served_mo
     CHECK(loader.Infer({{"x", Rows({4, 784})}}, outputs));
     CHECK_FALSE(loader.Infer({{"x", Rows({1, 784})}}, outputs));
     CHECK(loader.WrongRequest());
+}
+
+TEST_CASE("An input of one number does not say how many rows a model takes", "[served_models][onnx]") {
+    TempDir dir;
+    const auto file = dir.path / "scaled.onnx";
+    std::ofstream(file, std::ios::binary) << OnnxModel(2, 3, 0, true);
+    ONNXLoader loader;
+    const bool loaded = loader.Load(cyxwiz::PathText(file));
+    INFO(loader.Problem());
+    REQUIRE(loaded);
+    CHECK(loader.RowsAtOnce() == kMostRowsAtOnce);
+    const float twice = 2, values[] = {1, 0, 0, 1};
+    Tensors outputs;
+    const bool answers = loader.Infer({{"s", cyxwiz::Tensor({1}, &twice)}, {"x", cyxwiz::Tensor({2, 2}, values)}}, outputs);
+    INFO(loader.Problem());
+    REQUIRE(answers);
+    CHECK(AsFloats(outputs.at("y")) == std::vector<float>{2, 4, 6, 8, 10, 12});
 }
 #endif
 
@@ -1216,6 +1239,17 @@ TEST_CASE("Programs on this computer ask the models over HTTP", "[served_models]
     CHECK(json::parse(client.Get("/v1/deployments/Blobs")->body)["name"] == "Blobs");
     CHECK(client.Get("/v1/deployments/Roses")->status == 404);
     CHECK(json::parse(client.Get("/health")->body)["active_deployments"] == 1);
+
+    // Lists in lists without end
+    const auto deep = std::string(200000, '[') + std::string(200000, ']');
+    for (const auto& [path, body] : std::vector<std::pair<std::string, std::string>>{
+             {"/v1/predict", R"("input": [[1, 2]], "shape": )" + deep},
+             {"/v1/predict", R"("input": )" + deep},
+             {"/v1/predict", R"("inputs": {"input": {"values": )" + deep + "}}"},
+             {"/v1/predict", R"("inputs": {"input": {"values": [[1, 2]], "shape": )" + deep + "}}"},
+             {"/v1/embeddings", R"("input": )" + deep}}) {
+        CHECK(ask(path, R"({"model": "Blobs", )" + body + "}").first == 400);
+    }
 
     // Websites in this computer's browser are not its owner's programs
     const std::string here = "127.0.0.1:" + std::to_string(port);
