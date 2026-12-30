@@ -1845,7 +1845,6 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
     struct Body {
         std::optional<task_node_canvas::Body> task;
         std::vector<cyxwiz::audio_input_view::CanvasPinLabel> labels;
-        float label_size = 0;
         int ordinal = 0;
     };
     std::vector<Body> bodies;
@@ -1853,7 +1852,6 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
     bodies.reserve(nodes_.size());
     bounds.reserve(nodes_.size());
     constexpr float kInputPinPitch = 16.f, kOutputPinPitch = 14.f;
-    const float ICON_BOX_SIZE = 64.f * zoom_, label_pad = 4.f * zoom_;
     int dense = 0, relu = 0;
     for (const auto& node : nodes_) {
         if (detail::IsExpandedSubgraph(node.id, subgraphs_)) continue;
@@ -1869,19 +1867,11 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             body.task = task_node_canvas::Measure(nodes_, links_, node, zoom_);
         else
             body.labels = cyxwiz::audio_input_view::CanvasPinLabels(node, nodes_, links_);
-        if (!body.task && body.labels.empty()) {
+        if (!body.task) {
             bounds.push_back(layout::Card(x, y, zoom_, level));
             continue;
         }
-        ImVec2 size = body.task ? body.task->size : ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE);
-        if (!body.labels.empty()) {
-            const auto rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), size.y, kOutputPinPitch * zoom_);
-            body.label_size = std::min(rows.pitch, ImGui::GetFontSize() * .8f);
-            float widest = 0;
-            for (const auto& label : body.labels)
-                widest = std::max(widest, ImGui::GetFont()->CalcTextSizeA(body.label_size, FLT_MAX, 0, label.text.c_str()).x);
-            size.x += widest + 2 * label_pad;
-        }
+        ImVec2 size = body.task->size;
         size.y += layout::ActionHeight(level);
         bounds.push_back({x + size.x*.5f, y + size.y*.5f, size.x, size.y, true});
     }
@@ -1963,9 +1953,6 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             ImNodes::SetNodeDraggable(node.id, false);
             const float CORNER_RADIUS = std::min(10.f * zoom_, box.x * .15f);
             const auto& task_body = body.task;
-            const auto& pin_labels = body.labels;
-            const float label_size = body.label_size;
-            const auto label_rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), body_height, kOutputPinPitch * zoom_);
 
             bool show_name = true;
             auto show_name_it = node.parameters.find("show_name");
@@ -2121,23 +2108,18 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
             ImVec2 icon_max(icon_pos.x + box.x, icon_pos.y + box.y);
 
-            ImU32 bg_color = title_color;
             const char* icon = GetNodeIcon(node.type);
             ImFont* font = NodeIconFont(static_cast<IconPack>(NodeIconPack()));
             if (!font) font = ImGui::GetFont();
             if (task_body) {
                 task_node_canvas::Draw(draw_list, icon_pos, *task_body, node, title_color, SelectedTaskTerm(node.id),
                                        ImNodes::IsNodeSelected(node.id), zoom_, font, icon);
-            } else if (!rect.fixed) {
-                if (ImGui::IsRectVisible(icon_pos, icon_max))
-                    studio_cards::Draw(*draw_list, node, icon_pos, ImVec2(icon_max.x, icon_max.y - footer), zoom_,
-                                       level, title_color, font, icon, ImNodes::IsNodeSelected(node.id), show_name, body.ordinal, samples, footer);
-            } else {
-                // Background with subtle border
-                draw_list->AddRectFilled(icon_pos, icon_max, bg_color, CORNER_RADIUS);
-                // Add rounded border around the icon box
-                ImU32 border_color = ui::ToU32(ui::WithAlpha(t.border, 200.0f / 255.0f));
-                draw_list->AddRect(icon_pos, icon_max, border_color, CORNER_RADIUS, 0, 1.5f);
+            } else if (ImGui::IsRectVisible(icon_pos, icon_max)) {
+                // The names of the output pins, each on its pin's row
+                const auto rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), body_height, kOutputPinPitch * zoom_);
+                studio_cards::Draw(*draw_list, node, icon_pos, ImVec2(icon_max.x, icon_max.y - footer), zoom_,
+                                   level, title_color, font, icon, ImNodes::IsNodeSelected(node.id), show_name, body.ordinal, samples, footer,
+                                   {body.labels, rows.offset, rows.pitch});
             }
 
             // A missing extension: orange outline and "Not installed" under
@@ -2179,43 +2161,6 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
                 draw_list->AddText(
                     ImVec2(icon_pos.x + (box.x - role_size.x) * 0.5f, icon_max.y + 3.0f),
                     role_color, role);
-            }
-
-            // Named speech outputs retain the icon and individually measured pin rows.
-            const bool speech_overview = !pin_labels.empty() && level == layout::Detail::Overview;
-            if (show_name && !pin_labels.empty() && (!speech_overview || ImNodes::IsNodeSelected(node.id))) {
-                const auto name = level == layout::Detail::Full
-                                      ? node.name + "  #" + std::to_string(node.id) : node.name;
-                ImVec2 name_size = ImGui::CalcTextSize(name.c_str());
-                float name_x = icon_pos.x + (box.x - name_size.x) * 0.5f;
-                float name_y = icon_pos.y - name_size.y - 4.0f;
-                draw_list->AddText(ImVec2(name_x, name_y), ui::ToU32(t.text), name.c_str());
-            }
-
-            if (!pin_labels.empty()) {
-                float scaled_icon_size = ICON_BOX_SIZE * 0.55f;
-                ImVec2 icon_text_size = font->CalcTextSizeA(scaled_icon_size, FLT_MAX, 0.0f, icon);
-                ImVec2 icon_text_pos(
-                    icon_pos.x + ((speech_overview ? box.x : ICON_BOX_SIZE) - icon_text_size.x) * 0.5f,
-                    icon_pos.y + (ICON_BOX_SIZE - icon_text_size.y) * 0.5f
-                );
-                draw_list->AddText(font, scaled_icon_size, icon_text_pos,
-                                   ui::ToU32(ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color))), icon);
-            }
-
-            // The output pins' labels: against the box's right edge, each on
-            // its pin's row, in the icon's colour: readable on the node's own
-            // (paler for a pin that gives nothing in the chosen mode; the theme's dim
-            // text cannot be read on it). The dots keep the node's colour.
-            const ImVec4 label_color = ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color));
-            for (size_t i = 0; !speech_overview && i < pin_labels.size() && i < node.outputs.size(); ++i) {
-                const auto& label = pin_labels[i];
-                const ImVec2 size = ImGui::GetFont()->CalcTextSizeA(label_size, FLT_MAX, 0.0f, label.text.c_str());
-                const float row_top = icon_pos.y + label_rows.offset + label_rows.pitch * static_cast<float>(i);
-                const bool disabled = label.tone == cyxwiz::audio_input_view::PinLabelTone::Disabled;
-                draw_list->AddText(ImGui::GetFont(), label_size,
-                                   ImVec2(icon_max.x - label_pad - size.x, row_top + (label_rows.pitch - size.y) * 0.5f),
-                                   ui::ToU32(disabled ? ui::WithAlpha(label_color, 0.55f) : label_color), label.text.c_str());
             }
 
             // A frozen layer: the box is dimmed and carries a snowflake mark.

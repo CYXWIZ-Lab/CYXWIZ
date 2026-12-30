@@ -234,9 +234,9 @@ A paired speech set leaves by the Data Loader after its Data Input, as
 every graph's batches do. Link the Data Input's **Dataset** to a Data
 Split and the Split to a Data Loader, or the Data Input straight to a
 Data Loader. The Data Loader then gives four pins in place of
-**Data** and **Labels**, in this order. Each pin's name is written inside
-the Data Loader beside it, and the node is as wide as its longest name.
-Hover a pin for what it carries:
+**Data** and **Labels**, in this order. It is the same node with the same
+card: each pin's name is written inside it, beside the pin, while the zoom
+leaves it readable. Hover a pin for what it carries:
 
 | Pin | Carries |
 | --- | --- |
