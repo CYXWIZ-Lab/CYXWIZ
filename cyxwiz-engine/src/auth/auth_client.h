@@ -36,6 +36,14 @@ struct AuthResult {
     UserInfo user_info;
 };
 
+// The answer to "whose email is this?"
+struct UserLookup {
+    int status = 0;        // HTTP status; 0: nothing answered
+    std::string id;        // the account, with status 200
+    std::string username;
+    std::string error;     // the server's sentence, when it gave one
+};
+
 // Authentication client - singleton for handling CyxWiz API auth
 class AuthClient {
 public:
@@ -65,6 +73,11 @@ public:
     // thread calls it when less than kJwtRefreshBeforeSeconds remain, so the
     // central server (which refuses expired tokens) keeps accepting us.
     bool RefreshJwtToken();
+
+    // The account behind an exact email address, to share data with it
+    // (POST /api/users/find with the signed-in token). Blocks: call it off the
+    // GUI thread.
+    UserLookup FindUserByEmail(const std::string& email) const;
 
     // Persistence
     bool LoadSavedSession();

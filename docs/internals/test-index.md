@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 571 | 430 |
+| Engine tests | 573 | 432 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -443,6 +443,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_audio_voice_activity` | The Voice Activity node: the silence taken out of every recording when it is prepared, before a clip is cut from it. | yes |
 | `test_audio_wired_roles` | An audio Validation / Test dataset wired to the Data Split, as training and Run Test read it. | yes |
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
+| `test_cloud_datasets_presentation` | The Cloud Browser's words and rules. | yes |
 | `test_cloud_job_datasets` | The Engine's side of a CyxCloud dataset in a remote job. | yes |
 | `test_column_transform_operators` | Fitted column transforms. | yes |
 | `test_csv_records` | CSV records (RFC 4180) for the Table Viewer: quoted commas, line breaks and quotes, as pandas writes the sentiment dataset. | yes |
@@ -586,6 +587,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_cloud_browser` | The Cloud Browser against a gateway and an account server on the loopback address, signed in through the Engine's own sign-in. | yes |
 | `test_cloud_gateway_address` | Where the Engine looks for the CyxCloud gateway. | yes |
 | `test_cloud_lifetimes` | Real GUI ownership paths against an isolated loopback service. | yes |
 | `test_cloud_source_presentation` | The Data Input dialog's CyxCloud source panel. | yes |
