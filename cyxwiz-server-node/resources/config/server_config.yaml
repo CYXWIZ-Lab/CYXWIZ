@@ -25,9 +25,6 @@ network:
   # P2P address for Engine connections (training jobs)
   p2p_address: "0.0.0.0:50052"
 
-  # Node service address
-  node_service_address: "0.0.0.0:50055"
-
   # Model deployment, inference (gRPC) and the HTTP API do not check who calls:
   # 127.0.0.1 answers this machine only. Change it only for a network you trust
   # (0.0.0.0 answers every network).
@@ -35,12 +32,6 @@ network:
   inference_address: "127.0.0.1:50057"
   http_api_address: "127.0.0.1"
   http_api_port: 8082
-
-  # TLS settings
-  enable_tls: false
-  cert_path: ""
-  key_path: ""
-  ca_path: ""
 
   # File holding the P2P secret (the central server's jwt.p2p_secret), which
   # validates the Engine's tokens. Relative to this file's folder; keep the file
@@ -54,9 +45,13 @@ training:
   max_concurrent_jobs: 2
 
 deployment:
-  # false: model deployment, inference and the HTTP API are not opened
+  # Models that programs on this computer ask. false: model deployment, inference
+  # and the HTTP API are not opened
   enabled: true
-  models_directory: "./models"
+  # The most that all models may take of the memory you lend. 0: a quarter of it
+  memory_for_models_mb: 0
+  # They are loaded again when the node comes back
+  again_after_restart: true
 
 logging:
   # trace, debug, info, warn, error or off

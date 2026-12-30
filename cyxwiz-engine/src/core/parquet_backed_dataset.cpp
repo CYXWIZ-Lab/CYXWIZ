@@ -1,6 +1,7 @@
 #include "parquet_backed_dataset.h"
 #include "cache_prune.h"
 #include "data_budget.h"
+#include "path_text.h"
 
 #include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
@@ -49,7 +50,7 @@ ParquetBackedDataset::ParquetBackedDataset(const std::string& name, const std::s
 std::shared_ptr<ParquetBackedDataset> ParquetBackedDataset::Open(
     const std::string& path, const std::string& name) {
 
-    if (!fs::exists(path)) {
+    if (!fs::exists(PathFromText(path))) {
         spdlog::error("ParquetBackedDataset::Open: file not found: {}", path);
         return nullptr;
     }
@@ -135,7 +136,7 @@ std::shared_ptr<ParquetBackedDataset> ParquetBackedDataset::Open(
 
     size_t file_size = 0;
     try {
-        file_size = static_cast<size_t>(fs::file_size(path));
+        file_size = static_cast<size_t>(fs::file_size(PathFromText(path)));
     } catch (...) {
         file_size = 0;
     }

@@ -8,6 +8,7 @@
 #include "graph_training_prep.h"
 #include "node_metadata_registry.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 #include "project_data_path.h"
 #include "pipeline_runtime_capabilities.h"
 #include "run_resolver.h"
@@ -155,10 +156,10 @@ GraphTrainingJobResult PrepareGraphJob(const GraphTrainingJobRequest& request, P
         }
         if (path.empty()) return Fail(TrainingFailureKind::DataError, "Data Input '" + node.name + "' has no file");
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(path, ec)) {
+        if (!std::filesystem::is_regular_file(PathFromText(path), ec)) {
             return Fail(TrainingFailureKind::DataError, "Data Input '" + node.name + "': file not found: " + path);
         }
-        const std::string extension = Lower(std::filesystem::path(path).extension().string());
+        const std::string extension = Lower(PathText(PathFromText(path).extension()));
         std::shared_ptr<ArrowDataset> dataset;
         if (extension == ".parquet") {
             auto file = ParquetBackedDataset::Open(path, name);
@@ -287,6 +288,7 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
     };
     const TrainingRecipe recipe = ResolveRun(config, data);
     if (!recipe) return Fail(TrainingFailureKind::DataError, recipe.error);
+    const std::chrono::minutes checkpoint_every(config.resume_checkpoint_every_minutes);  // the Data Loader's
     std::string executor_error;
     const std::unique_ptr<TrainingExecutor> executor = recipe.make(std::move(config), batch_size, executor_error);
     if (!executor) return Fail(TrainingFailureKind::DataError, executor_error);
@@ -310,20 +312,18 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
             // checkpoints (TOFIX242 2.6d).
             executor->SetRunFolder(request.resume_checkpoint_root);
             executor->EnableResumeCheckpoints(identity, 2, request.resume_checkpoint_every_steps);
+            executor->SetResumeCheckpointInterval(checkpoint_every);
             if (callbacks.on_checkpoint) {
-                executor->SetResumeCheckpointCallback(
-                    [&callbacks](const std::filesystem::path& checkpoint, int epoch, int next_batch) {
-                        callbacks.on_checkpoint(checkpoint.string(), epoch, next_batch);
-                    });
+                executor->SetResumeCheckpointCallback(callbacks.on_checkpoint);
             }
         }
         if (!request.resume_from.empty()) {
-            std::filesystem::path from = request.resume_from;
+            std::filesystem::path from = PathFromText(request.resume_from);
             if (request.resume_from == "latest") {
                 const auto latest = FindRunCheckpoint(request.resume_checkpoint_root, RunCheckpoint::LatestResume);
                 if (!latest) {
                     return Fail(TrainingFailureKind::DataError,
-                                "no resume checkpoint under " + request.resume_checkpoint_root);
+                                "no resume checkpoint under " + PathText(request.resume_checkpoint_root));
                 }
                 from = *latest;
             }
@@ -460,11 +460,43 @@ GraphLoopSettings GraphJobLoopSettings(const std::string& graph_json) {
     return GraphCompiler().ReadLoopSettings(graph.nodes, graph.links);
 }
 
+namespace {
+
+// A server node has a job's datasets and nothing else of the user's: any other
+// file a graph names would be one of that computer.
+bool NamesAnotherFile(const GraphDocument& graph, std::string& error) {
+    for (const auto& node : graph.nodes) {
+        if (node.type == gui::NodeType::DataInput) continue;  // its file is the one that is sent
+        if (node.type == gui::NodeType::EmbeddingOutput) {
+            error = "Embedding Output '" + node.name + "' writes its file on the computer that trains, and a server "
+                    "node does not send it back. Remove the node, or train the graph on this computer.";
+            return true;
+        }
+        for (const auto& [key, value] : node.parameters) {
+            // Training opens none of these: a node keeps checkpoints in its own folder, an
+            // export reads the tag list, the Embedding's window writes the starter matrix.
+            if (value.empty() || key == "checkpoint_dir" || key == "tag_vocab_file" || key == "output_weights_file") continue;
+            if (key != "path" && key != "initialize_from_checkpoint" && key != "reference_checkpoint" &&
+                !key.ends_with("_path") && !key.ends_with("_file") && !key.ends_with("_dir") &&
+                !key.ends_with("_folder")) {
+                continue;
+            }
+            error = "'" + node.name + "' uses a file (" + key + "). A server node gets only the datasets of a job; "
+                    "clear the setting, or train the graph on this computer.";
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& plan, std::string& error) {
     plan = {};
     GraphDocument graph;
     if (!ParseGraphDocument(graph_json, graph, error)) return false;
     if (FindPreparationNode(graph, error)) return false;
+    if (NamesAnotherFile(graph, error)) return false;
     // Extension nodes run code the remote node does not have (TOFIX125,
     // decision D3): refused before anything is sent.
     for (const auto& node : graph.nodes) {
@@ -534,7 +566,7 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
 
 bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::string, std::string>& files,
                           const std::map<std::string, std::string>& sha256, const std::vector<std::string>& drop,
-                          std::string& bound_json, std::string& error) {
+                          std::string& bound_json, std::string& error) try {
     nlohmann::json graph;
     try {
         graph = nlohmann::json::parse(graph_json);
@@ -564,7 +596,7 @@ bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::str
                 return false;
             }
             params["file_path"] = file->second;
-            const std::string extension = Lower(std::filesystem::path(file->second).extension().string());
+            const std::string extension = Lower(PathText(PathFromText(file->second).extension()));
             params["file_type"] = extension == ".parquet" ? "parquet" : "arrow";
             if (const auto digest = sha256.find(name); digest != sha256.end()) params["file_sha256"] = digest->second;
             else params.erase("file_sha256");
@@ -582,6 +614,9 @@ bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::str
     graph["links"] = std::move(links);
     bound_json = graph.dump();
     return true;
+} catch (const std::exception& e) {  // a value of another kind than it should have
+    error = std::string("the graph cannot be read: ") + e.what();
+    return false;
 }
 
 }  // namespace cyxwiz

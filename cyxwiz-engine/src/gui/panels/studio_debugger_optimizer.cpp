@@ -7,6 +7,7 @@
 #include <climits>
 #include "../../core/checkpoint_payload_io.h"
 #include "../../core/layer_capture_store.h"
+#include "../../core/path_text.h"
 #include "../../core/project_manager.h"
 #include "../../core/training_manager.h"
 #include "../../core/studio_restart.h"
@@ -137,7 +138,7 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
         // Older runs can be inspected by exact ID in the active project's checkpoint
         // folder. That does not establish project membership or grant canvas focus.
         if (!record.checkpoint_folder.empty() && Recording().project == StudioProjectKey(ProjectManager::Instance().GetProjectRoot())) {
-            const std::filesystem::path saved(record.checkpoint_folder);
+            const std::filesystem::path saved = PathFromText(record.checkpoint_folder);
             if (saved.is_absolute() && saved.filename() == id && !Recording().project.empty())
                 folder = saved.parent_path();
         }

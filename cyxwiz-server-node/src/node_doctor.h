@@ -45,9 +45,6 @@ struct DoctorFacts {
     std::uint64_t data_dir_free_bytes = 0;
     std::string central_server;
     bool central_server_reachable = false;
-    bool tls_enabled = false;
-    bool tls_auto = false;
-    bool tls_files_present = false;
 };
 
 inline constexpr std::uint64_t kDoctorMinimumFreeBytes = 10ull * 1024 * 1024 * 1024;
@@ -57,10 +54,6 @@ bool NodeIsReady(const std::vector<DoctorCheck>& checks);  // no Fail
 
 struct DoctorOptions {
     std::string central_server;
-    bool tls_enabled = false;
-    bool tls_auto = false;
-    std::string tls_cert_path;
-    std::string tls_key_path;
 };
 
 // Loads the route evidence and preference, checks the data folder and

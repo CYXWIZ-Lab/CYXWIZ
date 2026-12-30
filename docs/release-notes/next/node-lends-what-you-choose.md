@@ -1,4 +1,4 @@
-kind: fix
+kind: fixed
 area: server-and-cloud
 page: server-and-cloud/server-node/settings.md
 

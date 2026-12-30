@@ -48,7 +48,8 @@ ServerReach ProbeEndpoints(const ServerEndpoints& e, ServiceSet set, const HttpG
     if (set == ServiceSet::EngineServices && !e.gateway.empty()) {
         r.gateway = GrpcReach(e.gateway, timeout);
     }
-    r.api = http_get(origin + "/health", &body) == 200 ? ServiceReach::Reachable : ServiceReach::NotReachable;
+    const int status = http_get(origin + "/health", &body);
+    r.api = ReachFromApiHealth(status, body);
     return r;
 }
 

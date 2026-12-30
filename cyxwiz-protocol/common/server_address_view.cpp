@@ -90,6 +90,10 @@ ServerReach ReachFromFrontDoorHealth(int http_status, const std::string& body) {
     return r;
 }
 
+ServiceReach ReachFromApiHealth(int http_status, const std::string& body) {
+    return http_status == 200 ? ServiceReach::Reachable : ReachFromFrontDoorHealth(http_status, body).api;
+}
+
 const char* ReachWord(ServiceReach reach) {
     switch (reach) {
         case ServiceReach::Checking: return "Checking...";

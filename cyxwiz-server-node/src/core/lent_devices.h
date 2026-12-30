@@ -10,6 +10,7 @@
 
 #include <cyxwiz/device_type.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -43,18 +44,28 @@ struct LentPath {
     cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
     int device_id = 0;
     bool gpu = false;
-    double memory_share = 1.0;  // of the device's memory
+    std::uint64_t memory_mb = 0;  // what its owner lends of a card's; 0: no limit
+    std::size_t device = 0;       // its place in the owner's choice
 };
 
 struct LentChoice {
     std::vector<LentPath> paths;                // on lent devices, the best for training first
     std::vector<std::optional<LentPath>> best;  // for each offered device; empty: not lent
     std::string refusal;                        // why the choice cannot be taken over; empty: it can
+    std::string next_step;                      // and what its owner can do
 };
+
+// One name for one device: ArrayFire writes "NVIDIA_GeForce_GTX_1050_Ti", the
+// system "NVIDIA GeForce GTX 1050 Ti".
+std::string NameKey(const std::string& name);
 
 // This machine's paths as jobs may use them: one that fails the training
 // benchmark, or stops it, is not certified for jobs, though its check passed.
 std::vector<cyxwiz::RouteQualificationRecord> PathsForJobs(const cyxwiz::MachineCapability& machine);
+
+// The offered device behind each path, by its place in `offered`; -1: not known.
+std::vector<int> DevicesBehind(const std::vector<OfferedDevice>& offered,
+                               const std::vector<cyxwiz::RouteQualificationRecord>& routes);
 
 // Which paths a choice of devices opens. A device is known by its name; of
 // several with one name the first is the first path of each backend, and so on.
@@ -66,15 +77,25 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered,
 void SetLentPaths(std::vector<LentPath> paths);
 std::optional<std::vector<LentPath>> GetLentPaths();
 
+// Why what the owner lent before cannot be lent now. No job gets in meanwhile:
+// it would train on a device its owner did not lend. Empty: nothing is in the
+// way. SetLentPaths clears it.
+void SetLentProblem(std::string problem);
+std::string LentProblem();
+
 // The memory of this machine's devices, read once at start: reading it again
 // could switch the backend under a running job.
 struct NodeDeviceMemory {
     cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
     int device_id = 0;
     std::uint64_t bytes = 0;
+    std::string name;
+    bool gpu = false;
 };
 void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices);
+std::vector<NodeDeviceMemory> GetNodeDeviceMemory();
 std::uint64_t NodeDeviceBytes(cyxwiz::DeviceType type, int device_id);  // 0: not known
+std::string NodeDeviceName(cyxwiz::DeviceType type, int device_id);     // empty: not known
 
 // What the owner lends of that memory; all of it while nothing is chosen.
 std::uint64_t LentDeviceBytes(cyxwiz::DeviceType type, int device_id);

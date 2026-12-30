@@ -35,12 +35,15 @@ inline nlohmann::json JwtClaims(const std::string& token) {
     return claims.is_object() ? claims : nlohmann::json(nullptr);
 }
 
-// Unix seconds of the token's "exp" claim; 0 when it cannot be read.
-inline long long JwtExpiry(const std::string& token) {
+// Unix seconds of a claim that is a time; 0 when it cannot be read.
+inline long long JwtTime(const std::string& token, const char* claim) {
     const auto claims = JwtClaims(token);
-    const auto exp = claims.is_object() ? claims.find("exp") : claims.end();
-    return exp != claims.end() && exp->is_number() ? exp->get<long long>() : 0;
+    const auto time = claims.is_object() ? claims.find(claim) : claims.end();
+    return time != claims.end() && time->is_number() ? time->get<long long>() : 0;
 }
+
+// When the token ends ("exp").
+inline long long JwtExpiry(const std::string& token) { return JwtTime(token, "exp"); }
 
 // The account the token belongs to ("sub"); empty when it cannot be read.
 inline std::string JwtSubject(const std::string& token) {

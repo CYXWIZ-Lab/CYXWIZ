@@ -205,15 +205,17 @@ in the Script Editor), **Stop Script** (Shift+F5 in the Script Editor),
 
 ## Deploy
 
-- **Connect to Server...** and **Deploy to Server Node...** need you to be
-  signed in; signed out, **Login Required** asks you to sign in first.
-  **Connect to Server...** reserves a node for remote training: see
-  [Run a remote job](../distributed-training/run-a-remote-job.md).
+- **Connect to Server...** reserves a node for remote training: see
+  [Run a remote job](../distributed-training/run-a-remote-job.md). It needs you to
+  be signed in; signed out, **Login Required** asks you to sign in first.
+- **Deploy to Server Node...** opens the **Deploy Model** window on its **Server
+  Node** tab: the server node on this computer serves the model to your own programs,
+  also after you close the Engine. No sign-in needed. See [Serve your models from a
+  server node](../server-and-cloud/server-node/serve-models.md).
 - **Model Serving** opens the **Deploy Model** window on its **Embedded**
   tab: the Engine serves an exported package over HTTP on this machine, no
   sign-in needed. See [Serve a model on this
-  machine](../user-guide/deployment/serve-a-model.md). The same window's
-  **Server Node** tab is **Deploy to Server Node...**.
+  machine](../user-guide/deployment/serve-a-model.md).
 - **Export Model** (the same submenu as in File).
 - **Convert Model**: **Binary to Directory...**, **Directory to
   Binary...**, between a `.cyxmodel` file and the folder layout older
@@ -278,6 +280,5 @@ Monitor** shows or hides that panel. See [Graph simulation](../user-guide/simula
 
   Both dialogs are described in [Your account](account.md).
 
-Of the menu commands, only **Deploy > Connect to Server...** and **Deploy >
-Deploy to Server Node...** ask you to sign in. Building and training graphs
+Of the menu commands, only **Deploy > Connect to Server...** asks you to sign in. Building and training graphs
 on your computer works signed out.
