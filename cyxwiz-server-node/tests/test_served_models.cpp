@@ -1438,7 +1438,7 @@ TEST_CASE("A port that is taken is said, and nothing stays half open", "[served_
     const auto address = first.Address();
     const int port = std::stoi(address.substr(address.find_last_of(':') + 1));
     ModelServices second({"127.0.0.1:0", "127.0.0.1:0", "127.0.0.1", port}, *two.models);
-    CHECK(second.Serve(true).find("network.http_api_port") != std::string::npos);
+    CHECK(second.Serve(true).find(std::to_string(port) + ", the one programs use (network.http_api_port)") != std::string::npos);
     CHECK_FALSE(two.models->Serving());
     first.Serve(false);
     CHECK(second.Serve(true).empty());

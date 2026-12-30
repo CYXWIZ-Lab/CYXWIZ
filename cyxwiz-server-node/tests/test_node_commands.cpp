@@ -446,7 +446,7 @@ TEST_CASE("jobs says how each one ended, and why", "[commands]") {
 TEST_CASE("models lists what the node serves, and stops one", "[commands]") {
     Node node;
     Has(Ran(&node, {"models"}).out, "This node serves no models: that is switched off in its settings.");
-    node.models.set_problem("A port for the models is not free: the one programs use (network.http_api_port).");
+    node.models.set_problem("A port for the models is not free: 8082, the one programs use (network.http_api_port).");
     Has(Ran(&node, {"models"}).out, "This node serves no models: A port for the models is not free");
     node.models.clear_problem();
     node.models.set_serving(true);

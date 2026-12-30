@@ -918,7 +918,7 @@ TEST_CASE("No model is served", "[models]") {
     CHECK(page.first == "Switch on \"Serve models\" in the settings first.");
 
     daemon::ListModelsResponse kept_from_it;  // it is switched on
-    kept_from_it.set_problem("A port for the models is not free: the one programs use (network.http_api_port).");
+    kept_from_it.set_problem("A port for the models is not free: 8082, the one programs use (network.http_api_port).");
     page = ShowModels(kept_from_it, true, kNow);
     CHECK(page.text == "This node serves no models: " + kept_from_it.problem());
     CHECK(Says(page.first, "Choose another port in the settings"));

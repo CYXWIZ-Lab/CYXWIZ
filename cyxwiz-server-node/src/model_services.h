@@ -36,6 +36,7 @@ private:
     DeploymentHandler deployment_;
     InferenceServer inference_;
     OpenAIAPIServer http_;
+    const Addresses addresses_;
     const bool only_this_machine_;
     const std::string host_;  // of the HTTP API, as programs call it
     std::mutex mutex_;
