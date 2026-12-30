@@ -545,7 +545,7 @@ void ParquetArrowBatcher::StartBalancedEpoch() {
             draws_left -= entry.extra_left;
             --classes_left;
         } else if (balance_mode_ == "undersample") {
-            entry.extra_left = std::min(target, entry.rows);
+            entry.extra_left = std::min<uint64_t>(target, entry.rows);
         } else {
             entry.base = target / entry.rows;
             entry.extra_left = target % entry.rows;

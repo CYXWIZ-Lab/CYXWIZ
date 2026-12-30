@@ -7690,7 +7690,9 @@ void MainWindow::LoadCheckpointForTesting() {
                     load_result->metadata.epoch,
                     load_result->metadata.val_loss,
                     load_result->metadata.val_accuracy,
-                    has_validation);
+                    has_validation,
+                    load_result->metadata.measure,
+                    load_result->metadata.val_measure);
                 panel->SetVisible(true);
             }
             spdlog::info(

@@ -196,7 +196,7 @@ private:
     void RenderExplore();
     ExploreContext MakeExploreContext() const;
     // Missing's "Drop these rows in Prepare": a guided Keep rows step after the dataset's node.
-    std::string AddKeepRowsStep(const std::string& column, const std::vector<std::string>& texts);
+    std::string AddKeepRowsStep(const std::string& column, const std::vector<std::string>& texts, bool has_nan);
     void RenderBringIn();
     void RenderStatusBar();
     // Tells Profile which Data Input node the active table is, and the roles

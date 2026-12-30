@@ -997,6 +997,7 @@ void TrainingExecutor::Train(
         m.test_measure = {};
         m.best_val_measure.reset();
         m.best_measure_epoch = 0;
+        m.best_loss_epoch = 0;
         m.measure_history.clear();
         m.val_measure_history.clear();
         m.has_validation_metrics = false;
@@ -1992,6 +1993,7 @@ void TrainingExecutor::Train(
         const bool exact = not_exact.empty();
         // A run whose first epochs were not order-exact stays so after a resume
         data_order_exact_ = data_order_exact_ && restored.data_order_exact;
+        const int best_epoch = BestEpochSoFar(restored);
         UpdateMetrics([&](TrainingMetrics& m) {
             m.loss_history = std::move(restored.loss_history);
             m.accuracy_history = std::move(restored.accuracy_history);
@@ -2013,8 +2015,9 @@ void TrainingExecutor::Train(
             }
             if (best_val_measure) {
                 m.best_val_measure = best_val_measure;
-                if (restored.best) m.best_measure_epoch = restored.best->epoch;
+                m.best_measure_epoch = best_epoch;
             }
+            if (!judge) m.best_loss_epoch = best_epoch;
             m.optimizer_step_count = restored.optimizer_step_count;
             m.scheduler_step_count = restored.scheduler_step_count;
             m.last_executed_epoch = restored.completed_epoch;
@@ -2465,10 +2468,14 @@ void TrainingExecutor::Train(
                     }
                 }
                 // Publish the same best epoch that can be restored after the run.
-                if (judge && kept) {
+                if (kept) {
                     UpdateMetrics([&](TrainingMetrics& m) {
-                        m.best_val_measure = val_measured;
-                        m.best_measure_epoch = epoch;
+                        if (judge) {
+                            m.best_val_measure = val_measured;
+                            m.best_measure_epoch = epoch;
+                        } else {
+                            m.best_loss_epoch = epoch;
+                        }
                     });
                 }
             } else {

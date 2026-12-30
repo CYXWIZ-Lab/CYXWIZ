@@ -1003,7 +1003,7 @@ void DashboardWindow::DrawSettings(float width) {
         }
         case WidgetType::Missing:
             ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextColored(t.text_dim, "The share of missing values per column under the filters; texts marked as missing in Data Studio count.");
+            ImGui::TextColored(t.text_dim, "The share of missing values per column under the filters; NaN and texts marked as missing in Data Studio count.");
             ImGui::PopTextWrapPos();
             break;
         case WidgetType::Table: {

@@ -8,8 +8,9 @@
 //      Target; training roles), never overridden here;
 //   2. user: set in Data Studio's Profile tab, saved with the project
 //      (column_role_store.h) for this file and its columns;
-//   3. inferred: guessed from the column (unique per row: ID; few values:
-//      Category; dates; long or mostly unique text: Text; file paths).
+//   3. inferred: guessed from the column (unique per row by an exact count:
+//      ID; few values: Category; dates; long or mostly unique text: Text;
+//      file paths).
 // A user role that contradicts the contract (changing the target) is kept
 // and shown as a warning; it does not change training.
 // Pure: no Arrow, no registry; the profiler supplies the column facts.
@@ -44,6 +45,7 @@ struct ColumnFacts {
     size_t rows = 0;         // rows looked at
     size_t non_null = 0;
     size_t distinct = 0;     // distinct non-null values
+    bool distinct_exact = true;  // false: `distinct` is an estimate (an approximate profile)
     double avg_length = 0;   // text: mean characters
     double date_share = 0;   // text: share of values that read as dates (YYYY-MM-DD, ISO date-time, ...)
     double path_share = 0;   // text: share of values that end in an image / audio file extension

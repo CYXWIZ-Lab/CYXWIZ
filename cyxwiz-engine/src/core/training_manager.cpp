@@ -620,6 +620,15 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
         metrics->val_accuracy_history = metadata->val_accuracy_history;
         metrics->val_mae_history = metadata->val_mae_history;
         metrics->val_rmse_history = metadata->val_rmse_history;
+        // What judged the run and the epoch it chose, for the training history
+        // of an exported model.
+        if (const auto measure = RunMeasureByKey(metadata->measure))
+            metrics->measure = std::make_shared<const RunMeasure>(*measure);
+        metrics->measure_history = metadata->measure_history;
+        metrics->val_measure_history = metadata->val_measure_history;
+        metrics->best_val_measure = metadata->best_val_measure;
+        if (metrics->measure && metrics->measure->judges_run) metrics->best_measure_epoch = metadata->best_epoch;
+        else metrics->best_loss_epoch = metadata->best_epoch;
         metrics->has_validation_metrics =
             !metadata->val_loss_history.empty() ||
             !metadata->val_accuracy_history.empty() ||

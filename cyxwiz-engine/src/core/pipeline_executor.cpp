@@ -4,6 +4,7 @@
 #include "column_list.h"
 #include "combine_predictions.h"
 #include "sql_identifier.h"
+#include "nan_as_null_sql.h"
 #include "fitted_state_link.h"
 #include "cross_validation_folds.h"
 #include "fitted_state_path.h"
@@ -110,7 +111,6 @@ std::string OperatorOutputName(const std::string& type, int id) {
 bool TryParseFiniteDouble(const std::string& value, double& out);
 bool IsNumericArrowType(const std::shared_ptr<arrow::DataType>& type);
 bool IsStringArrowType(const std::shared_ptr<arrow::DataType>& type);
-std::string NanAsNullSql(const std::string& quoted, const std::shared_ptr<arrow::DataType>& type);
 std::string ParameterOrDefault(
     const std::map<std::string, std::string>& parameters,
     const char* key,
@@ -692,11 +692,11 @@ bool IsNumericArrowType(const std::shared_ptr<arrow::DataType>& type) {
     }
 }
 
-// A float column's value with NaN read as missing: training counts a NaN as
-// a missing value, so filling and the IS EMPTY test treat it as one too.
+// A quoted column of an Arrow type with NaN read as missing
+// (nan_as_null_sql.h): another type holds no NaN and is read as it is.
 std::string NanAsNullSql(const std::string& quoted, const std::shared_ptr<arrow::DataType>& type) {
     if (!type || (type->id() != arrow::Type::FLOAT && type->id() != arrow::Type::DOUBLE)) return quoted;
-    return "(CASE WHEN isnan(" + quoted + ") THEN NULL ELSE " + quoted + " END)";
+    return cyxwiz::NanAsNullSql(quoted);
 }
 
 bool IsStringArrowType(const std::shared_ptr<arrow::DataType>& type) {

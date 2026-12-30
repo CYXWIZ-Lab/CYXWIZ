@@ -223,7 +223,9 @@ void ExportDialog::RenderOptions() {
                                               : "Always included: a graph with branches is rebuilt from its graph.");
         ImGui::SameLine();
         ImGui::Checkbox("Training history", &include_training_history_);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loss and accuracy per epoch.");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Loss and accuracy per epoch, with the run's own measure (a C-index) when it has one, "
+                              "and the epoch the run judged best.");
     } else if (selected_format_ == ModelFormat::ONNX) {
         ImGui::TextColored(t.text_dim, "Opset version");
         ImGui::SetNextItemWidth(100);

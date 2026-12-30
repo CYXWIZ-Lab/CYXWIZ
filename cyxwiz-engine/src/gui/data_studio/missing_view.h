@@ -27,8 +27,9 @@ public:
     std::function<void(const std::string& sql)> on_open_query;
     std::function<void(const std::string& column)> on_open_profile;
     // Adds the Keep rows step after the dataset's node; returns what happened
-    // (or why not). Null, or `drop_blocker` non-empty: the button is disabled.
-    std::function<std::string(const std::string& column, const std::vector<std::string>& texts)> on_drop_rows;
+    // (or why not). `has_nan`: the column holds NaN, dropped as well. Null, or
+    // `drop_blocker` non-empty: the button is disabled.
+    std::function<std::string(const std::string& column, const std::vector<std::string>& texts, bool has_nan)> on_drop_rows;
     std::function<std::string()> drop_blocker;
     // Adds a Fill Missing Values step on the column (TOFIX129 D7a G2):
     // `strategy` mean / median / mode / constant, `value` for constant.

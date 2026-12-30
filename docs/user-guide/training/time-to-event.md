@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - classic-cox-model.md
   - combine-predictions.md
@@ -200,6 +200,10 @@ text vectorizer's columns included) with the features as its other columns.
   in the loss. Give such times as durations from a start. The C-index reads
   the times from the table in 64-bit.
 - The strata column scores the C-index only; the loss has no strata.
+- When a run resumes in the middle of an epoch, that epoch's **Train
+  C-index** covers only the rows trained after the resume; its loss covers the
+  whole epoch, and the Validation C-index, which chooses the best epoch, every
+  validation row.
 - Cross-validation scores each fold by its C-index (see
   [Cross-validation and learning curves](../evaluation/cross-validation-and-learning-curves.md));
   the learning curve does not report a C-index yet and refuses a

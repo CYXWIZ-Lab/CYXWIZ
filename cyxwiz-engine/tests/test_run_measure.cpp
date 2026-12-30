@@ -1,10 +1,11 @@
 // A run's own measure (run_measure.h): one mechanism for the C-index of a
 // time-to-event run and every other measure. Its words (value, sign, unit,
 // none), its direction, its log lines, its Dashboard cards and test line, its
-// Run Test tiles and export, and its place in a resume checkpoint, checked on
-// three measures: the C-index (as time-to-event runs show it), one in dB
-// shown instead of accuracy, and one where lower is better, measured on the
-// validation part alone and shown beside accuracy. Then the SI-SDR gain itself
+// Run Test tiles and export, and its place in a resume checkpoint and in an
+// exported model's training history, checked on three measures: the C-index
+// (as time-to-event runs show it), one in dB shown instead of accuracy, and
+// one where lower is better, measured on the validation part alone and shown
+// beside accuracy. Then the SI-SDR gain itself
 // (sound_gain.h): its value on a batch worked out by hand here, the clips it
 // leaves out, and its words on every screen.
 
@@ -13,12 +14,15 @@
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/graph_compiler.h"
+#include "../src/core/model_exporter.h"
+#include "../src/core/model_importer.h"
 #include "../src/core/noise_removal.h"
 #include "../src/core/sound_gain.h"
 #include "../src/core/test_results_export.h"
 #include "../src/core/test_results_presentation.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_dashboard_presentation.h"
+#include "../src/core/training_executor.h"
 
 #include <cyxwiz/optimizers/sgd.h>
 #include <cyxwiz/sequential.h>
@@ -335,6 +339,7 @@ void CheckCheckpoint() {
     state.runtime.best_val_measure = 0.125f;
     state.runtime.measure_history = {none, none, none};
     state.runtime.val_measure_history = {0.25f, none, 0.125f};
+    state.runtime.best = TrainingBestRecord{"best-0001", "run-measure-best-0001", "0", 1, -1.5f};
     std::string error;
     Check(SaveTrainingCheckpoint(dir, CheckpointKind::Resume, model, optimizer, state, error), "it is saved: " + error);
     const auto j = nlohmann::json::parse(Slurp(dir / "runtime.json"), nullptr, false);
@@ -351,17 +356,119 @@ void CheckCheckpoint() {
                   r.val_measure_history[2] == 0.125f && std::isnan(r.measure_history[0]),
               "and gives it back, an epoch without a value included");
         Check(r.val_loss_history == state.runtime.val_loss_history, "losses below 0 come back");
+        // What a checkpoint loaded for testing says of its epoch and its run.
+        const CheckpointMetadata& record = opened->Record();
+        Check(record.measure == "err" && record.val_measure == 0.125f && record.best_val_measure == 0.125f &&
+                  record.val_measure_history.size() == 3 && record.measure_history.size() == 3 && record.best_epoch == 1,
+              "its record names the measure, the epoch's validation value and the run's best epoch");
     }
     fs::remove_all(dir, ec);
-    // A run without a measure: no key for one.
+    // A run without a measure: no key for one. A best checkpoint is of its own epoch.
     state.runtime.measure.clear();
     state.runtime.best_val_measure.reset();
     state.runtime.measure_history.clear();
     state.runtime.val_measure_history.clear();
-    Check(SaveTrainingCheckpoint(dir, CheckpointKind::Resume, model, optimizer, state, error), "a plain run: " + error);
+    Check(SaveTrainingCheckpoint(dir, CheckpointKind::Best, model, optimizer, state, error), "a plain run: " + error);
     const auto plain = OpenCheckpoint(dir, error);
-    Check(plain && plain->Runtime().measure.empty() && !plain->Runtime().best_val_measure,
-          "a run without a measure has none after a resume: " + error);
+    Check(plain && plain->Runtime().measure.empty() && !plain->Runtime().best_val_measure &&
+              plain->Record().measure.empty() && !plain->Record().val_measure && plain->Record().best_epoch == 3,
+          "a run without a measure has none in its checkpoint: " + error);
+    fs::remove_all(dir, ec);
+}
+
+// The best epoch of a run that kept no best checkpoint, from its histories.
+void CheckBestEpochSoFar() {
+    TrainingResumeRuntime run;
+    run.completed_epoch = 3;
+    run.val_loss_history = {-1.5f, -2.5f, -2.5f};
+    Check(BestEpochSoFar(run) == 0, "no best yet: not known");
+    run.best_val_loss_set = true;
+    run.best_val_loss = -2.5f;
+    Check(BestEpochSoFar(run) == 2, "the first epoch of the lowest validation loss");
+    run.measure = kCIndexKey;
+    run.val_measure_history = {0.5625f, std::numeric_limits<float>::quiet_NaN(), 0.71875f};
+    Check(BestEpochSoFar(run) == 0, "a run judged by its measure, without its best value: not known");
+    run.best_val_measure = 0.71875f;
+    Check(BestEpochSoFar(run) == 3, "a run judged by its measure: the measure's epoch, not the loss's");
+    run.completed_epoch = 6;
+    Check(BestEpochSoFar(run) == 0, "validated every second epoch: the epochs are not numbered, so not known");
+    run.best = TrainingBestRecord{"best-0004", "run-best-0004", "0", 4, -2.5f};
+    Check(BestEpochSoFar(run) == 4, "a kept best checkpoint names it");
+}
+
+// The training history in an exported model: the epoch the run judged best and
+// what judged it (its own measure, else the validation loss, else the training
+// loss), not the epoch of the lowest training loss for every run.
+void CheckExportedHistory() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_run_measure_history";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    SequentialModel model;
+    model.Add<LinearModule>(2, 1);
+    ExportOptions options;
+    options.include_optimizer_state = false;
+    const auto exported = [&](const TrainingMetrics& metrics, const std::string& name) {
+        const std::string path = (dir / (name + ".cyxmodel")).string();
+        ModelExporter exporter;
+        const ExportResult result = exporter.ExportCyxModel(model, nullptr, &metrics, "{\"nodes\":[]}", path, options);
+        Check(result.success, name + " is exported: " + result.error_message);
+        ModelImporter importer;
+        const auto history = importer.ExtractHistory(path);
+        Check(history.has_value(), name + ": its training history is read back");
+        return history.value_or(TrainingHistory{});
+    };
+    const float none = std::numeric_limits<float>::quiet_NaN();
+    // The lowest training loss is epoch 4's, the lowest validation loss epoch
+    // 2's, the highest C-index epoch 3's; epoch 2 had no pair to compare.
+    TrainingMetrics run;
+    run.current_epoch = run.last_executed_epoch = 4;
+    run.loss_history = {4.5f, 4.25f, 4.0f, 3.75f};
+    run.val_loss_history = {4.5f, 4.125f, 4.25f, 4.375f};
+    run.measure = std::make_shared<const RunMeasure>(CIndexMeasure());
+    run.measure_history = {0.5f, 0.625f, 0.75f, 0.8125f};
+    run.val_measure_history = {0.5625f, none, 0.71875f, 0.6875f};
+    run.best_val_measure = 0.71875f;
+    run.best_measure_epoch = 3;
+    TrainingHistory h = exported(run, "c_index");
+    Check(h.best_by == "val_c_index" && h.best_epoch == 3 && h.best_val_measure == 0.71875f,
+          "the best epoch is the one the C-index chose: " + h.best_by + ", epoch " + std::to_string(h.best_epoch));
+    Check(h.measure == "c_index" && h.measure_history == run.measure_history && h.val_measure_history.size() == 4 &&
+              std::isnan(h.val_measure_history[1]) && h.val_measure_history[2] == 0.71875f &&
+              h.val_loss_history == run.val_loss_history && h.best_loss == 3.75f,
+          "the C-index of every epoch is in the history, one without a pair included");
+    // No epoch had a pair: the measure judged none, and no other figure stands in.
+    TrainingMetrics unjudged = run;
+    unjudged.val_measure_history = {none, none, none, none};
+    unjudged.best_val_measure.reset();
+    unjudged.best_measure_epoch = 0;
+    h = exported(unjudged, "unjudged");
+    Check(h.best_by == "val_c_index" && h.best_epoch == 0 && !h.best_val_measure,
+          "no epoch was judged: " + h.best_by + ", epoch " + std::to_string(h.best_epoch));
+    // A measure beside the loss that does not judge the run.
+    TrainingMetrics beside = run;
+    RunMeasure rate = ErrorRate();
+    rate.judges_run = false;
+    beside.measure = std::make_shared<const RunMeasure>(rate);
+    beside.best_val_measure.reset();
+    beside.best_measure_epoch = 0;
+    beside.best_loss_epoch = 2;
+    h = exported(beside, "beside");
+    Check(h.best_by == "val_loss" && h.best_epoch == 2 && h.measure == "err" && h.val_measure_history.size() == 4,
+          "the validation loss judged it: " + h.best_by + ", epoch " + std::to_string(h.best_epoch));
+    // No measure, then no validation either.
+    TrainingMetrics plain = run;
+    plain.measure.reset();
+    plain.best_loss_epoch = 2;
+    h = exported(plain, "plain");
+    Check(h.best_by == "val_loss" && h.best_epoch == 2 && h.measure.empty() && h.val_measure_history.empty() &&
+              !h.best_val_measure,
+          "a run without a measure: " + h.best_by + ", epoch " + std::to_string(h.best_epoch));
+    plain.val_loss_history.clear();
+    plain.best_loss_epoch = 0;
+    h = exported(plain, "no_validation");
+    Check(h.best_by == "loss" && h.best_epoch == 4,
+          "a run without validation: " + h.best_by + ", epoch " + std::to_string(h.best_epoch));
     fs::remove_all(dir, ec);
 }
 
@@ -509,6 +616,8 @@ int main() {
         CheckDashboard();
         CheckRunTest();
         CheckCheckpoint();
+        CheckBestEpochSoFar();
+        CheckExportedHistory();
         CheckSiSdrGain();
     } catch (const std::exception& e) {
         std::cout << "FAIL: " << e.what() << std::endl;
