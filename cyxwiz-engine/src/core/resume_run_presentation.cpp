@@ -239,10 +239,10 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
     // whose Validation classes are not in Train has its measure and no loss.
     const size_t validations =
         restored.val_loss_history.empty() ? restored.val_measure_history.size() : restored.val_loss_history.size();
-    const std::vector<int> validated = ValidatedEpochs(validations, restored.plan.validation_freq, completed, 0);
     for (size_t v = 0; v < validations; ++v) {
-        if (static_cast<size_t>(validated[v]) > out.size()) continue;
-        ResumedEpoch& e = out[static_cast<size_t>(validated[v] - 1)];
+        const int epoch = ValidatedEpochOf(restored.validated_epochs, validations, v);
+        if (epoch < 1 || static_cast<size_t>(epoch) > out.size()) continue;
+        ResumedEpoch& e = out[static_cast<size_t>(epoch - 1)];
         if (restored.val_loss_history.empty()) {
             e.val_measure = measure_at(v, validations, restored.val_measure_history);
             continue;

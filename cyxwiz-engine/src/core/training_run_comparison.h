@@ -335,7 +335,7 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
         !metrics.val_loss_history.empty() ||
         !metrics.val_accuracy_history.empty();
     record.has_test_metrics = metrics.has_test_metrics && std::isfinite(metrics.test_loss);
-    if (MeasuresHeldOutClasses(metrics.measure)) {
+    if (MeasuredInsteadOfAccuracy(metrics.measure)) {
         const RunMeasure& measure = *metrics.measure;
         if (metrics.best_val_measure)
             record.val_measure = MeasureMidName(measure) + " " + MeasureText(measure, *metrics.best_val_measure) +
@@ -344,18 +344,17 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
             record.test_measure = MeasureMidName(measure) + " " + MeasureText(measure, *metrics.test_measure.value);
     }
 
-    const auto validated = [&](size_t count) {
-        return ValidatedEpochs(count, config.validation_freq, metrics.resumed_after_epoch, metrics.last_validated_epoch);
-    };
     if (!metrics.val_loss_history.empty()) {
-        const std::vector<int> epochs = validated(metrics.val_loss_history.size());
+        const auto epoch_of = [&](size_t i) {
+            return ValidatedEpochOf(metrics.validated_epochs, metrics.val_loss_history.size(), i);
+        };
         record.best_val_loss = metrics.val_loss_history.front();
-        record.best_val_loss_epoch = epochs.front();
+        record.best_val_loss_epoch = epoch_of(0);
         for (size_t i = 0; i < metrics.val_loss_history.size(); ++i) {
             const float value = metrics.val_loss_history[i];
             if (value < record.best_val_loss) {
                 record.best_val_loss = value;
-                record.best_val_loss_epoch = epochs[i];
+                record.best_val_loss_epoch = epoch_of(i);
             }
         }
     } else {
@@ -364,14 +363,16 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
     }
 
     if (!metrics.val_accuracy_history.empty()) {
-        const std::vector<int> epochs = validated(metrics.val_accuracy_history.size());
+        const auto epoch_of = [&](size_t i) {
+            return ValidatedEpochOf(metrics.validated_epochs, metrics.val_accuracy_history.size(), i);
+        };
         record.best_val_accuracy = metrics.val_accuracy_history.front();
-        record.best_val_accuracy_epoch = epochs.front();
+        record.best_val_accuracy_epoch = epoch_of(0);
         for (size_t i = 0; i < metrics.val_accuracy_history.size(); ++i) {
             const float value = metrics.val_accuracy_history[i];
             if (value > record.best_val_accuracy) {
                 record.best_val_accuracy = value;
-                record.best_val_accuracy_epoch = epochs[i];
+                record.best_val_accuracy_epoch = epoch_of(i);
             }
         }
     } else {

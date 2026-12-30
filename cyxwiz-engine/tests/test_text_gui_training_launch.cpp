@@ -727,6 +727,7 @@ void TestTrainingRunComparisonRecord() {
     metrics.train_sample_count = 700;
     metrics.val_sample_count = 150;
     metrics.test_sample_count = 150;
+    metrics.validated_epochs = {1, 3, 4};
     metrics.val_loss_history = {0.9f, 0.7f, 0.8f};
     metrics.val_accuracy_history = {0.65f, 0.72f, 0.70f};
     metrics.has_validation_metrics = true;
@@ -734,7 +735,7 @@ void TestTrainingRunComparisonRecord() {
     metrics.test_accuracy = 0.71f;
     metrics.has_test_metrics = true;
     metrics.checkpoint_used = "runs/sentiment/best_checkpoint.cyxckpt";
-    metrics.last_executed_epoch = 3;
+    metrics.last_executed_epoch = 4;
 
     const auto record = cyxwiz::MakeTrainingRunComparisonRecord(
         "run-001", config, metrics, 12.5f,
@@ -896,9 +897,9 @@ void TestTrainingRunComparisonRecord() {
           "run comparison should compute best validation loss");
     Check(record.best_val_accuracy == 0.72f,
           "run comparison should compute best validation accuracy");
-    Check(record.best_val_loss_epoch == 2,
+    Check(record.best_val_loss_epoch == 3,
           "run comparison should report best validation loss epoch");
-    Check(record.best_val_accuracy_epoch == 2,
+    Check(record.best_val_accuracy_epoch == 3,
           "run comparison should report best validation accuracy epoch");
     Check(record.has_validation_metrics,
           "run comparison should mark validation metrics present");
@@ -909,7 +910,7 @@ void TestTrainingRunComparisonRecord() {
     Check(record.final_test_accuracy == 0.71f,
           "run comparison should keep final test accuracy");
 
-    Check(record.epochs_run == 3, "run comparison should keep the epochs that ran");
+    Check(record.epochs_run == 4, "run comparison should keep the epochs that ran");
     auto ended = record;
     ended.finished_at = "11:06";
     ended.device_backend = "arrayfire_cuda";

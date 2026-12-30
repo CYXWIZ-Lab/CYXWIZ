@@ -89,8 +89,8 @@ Best so far: epoch 12, val_mean_recall=72.1 %
 far apart the scores of a right and a wrong partner are. The Sigmoid form learns a
 second, the **bias**, which it adds to every score.
 
-- The Training Dashboard has a card for each: its value after the last epoch while
-  the run trains, its value at the best epoch when the run has ended, and where it
+- The Training Dashboard has a card for each: its value after the last epoch, or at
+  the best epoch once the run has ended with that epoch's model, and where it
   started. The chip **Scale** in **Charts** adds a chart of the scale.
 - **Results > Test** gives the values of the tested model, with the start values
   the node sets.

@@ -225,6 +225,7 @@ struct TrainingRunSeries {
     std::vector<float> accuracy_history;
     std::vector<float> mae_history;
     std::vector<float> rmse_history;
+    std::vector<int> validated_epochs;  // each epoch that validated: the numbers of the val_ series' values
     std::vector<float> val_loss_history;
     std::vector<float> val_accuracy_history;
     std::vector<float> val_mae_history;

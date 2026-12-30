@@ -57,8 +57,8 @@ struct TrainingRunComparisonRecord {
     float final_train_accuracy = 0.0f;
     float final_test_loss = 0.0f;
     float final_test_accuracy = 0.0f;
-    // The run's own measure in words, for the parts that have it and no loss or
-    // accuracy ("equal error rate 9.4 % at epoch 22"); empty otherwise.
+    // The run's own measure in words where it stands in place of an accuracy
+    // ("equal error rate 9.4 % at epoch 22"); empty otherwise.
     std::string val_measure;
     std::string test_measure;
     float elapsed_seconds = 0.0f;

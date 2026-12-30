@@ -83,7 +83,7 @@ void PairRecallCollector::Add(const Tensor& pairs, const std::vector<int64_t>& r
 }
 
 RunMeasureValue PairRecallCollector::Value(const std::vector<int32_t>& items, const std::array<std::string, 2>& sides,
-                                           std::string note) const {
+                                           std::string note) {
     if (items.size() != kept_)
         throw std::invalid_argument("the mean recall of " + RowsText(kept_) + " needs an item for each, got " +
                                     std::to_string(items.size()));
@@ -112,6 +112,7 @@ RunMeasureValue PairRecallCollector::Value(const std::vector<int32_t>& items, co
         return out;
     }
 
+    if (batches_.empty()) throw std::logic_error("the mean recall of these rows was read before");
     // One array a side for all rows, each batch copied into its place: linear in
     // the rows. The scale is in A's numbers, so the scores are the products.
     std::array<Tensor, 2> all;
@@ -126,8 +127,10 @@ RunMeasureValue PairRecallCollector::Value(const std::vector<int32_t>& items, co
                     PairSide(batch.GetSemanticArray(), side);
                 at = end;
             }
+            rows.eval();
             all[static_cast<size_t>(side)] = Tensor::FromSemanticArray(rows, {n, numbers});
         }
+        batches_.clear();  // `all` holds their numbers now
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("PairRecallCollector::Value", e));
     }
@@ -177,6 +180,7 @@ RunMeasureValue PairRecallCollector::Value(const std::vector<int32_t>& items, co
     out.text = MeasureText(measure, *out.value) + " (" + RowsText(n) + ", chance " + MeasureText(measure, luck) + ")";
     out.detail = RowsText(n) + ", chance " + MeasureText(measure, luck);
     figure("chance", luck, "Chance", MeasureText(measure, luck), "the mean recall of a guess");
+    table->chance_value = luck;
     table->about = RowsText(n) + ", " + CountText(different) + " different items. The mean of the six is the mean recall, " + MeasureText(measure, *out.value);
     table->warning = left_out;
     out.table = std::move(table);

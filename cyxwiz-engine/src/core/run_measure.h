@@ -94,6 +94,7 @@ struct RunMeasureTable {
     Row chance;           // what a guess gives, shown dimmed; no cells: none
     std::string about;    // what the numbers are over and how they make the measure's value
     std::string warning;  // a part of the rows was left out
+    std::optional<double> chance_value;  // the measure of a guess; none: not known
 };
 
 // A pass's value (Train, Validation or Test).

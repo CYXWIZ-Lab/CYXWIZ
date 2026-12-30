@@ -480,7 +480,7 @@ namespace {
 
 // Which of the kept rows are the same item is the loss's Same item part, read by
 // the rows' numbers in the data, as the strata of a C-index are.
-RunMeasureValue ReadPairRecall(const PairRecallCollector& pairs, const TrainingConfiguration& config,
+RunMeasureValue ReadPairRecall(PairRecallCollector& pairs, const TrainingConfiguration& config,
                                const IBatcher* batcher) {
     const std::vector<int64_t>& rows = pairs.RowIds();
     std::vector<int32_t> items;

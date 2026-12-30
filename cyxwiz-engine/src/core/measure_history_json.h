@@ -32,13 +32,15 @@ inline std::vector<float> MeasuresFromJson(const nlohmann::json& values) {
 inline nlohmann::json MeasureTableToJson(const RunMeasureTable& table) {
     nlohmann::json rows = nlohmann::json::array();
     for (const RunMeasureTable::Row& row : table.rows) rows.push_back({{"name", row.name}, {"cells", row.cells}});
-    return {{"title", table.title},
-            {"row_title", table.row_title},
-            {"columns", table.columns},
-            {"rows", std::move(rows)},
-            {"chance", {{"name", table.chance.name}, {"cells", table.chance.cells}}},
-            {"about", table.about},
-            {"warning", table.warning}};
+    nlohmann::json j = {{"title", table.title},
+                        {"row_title", table.row_title},
+                        {"columns", table.columns},
+                        {"rows", std::move(rows)},
+                        {"chance", {{"name", table.chance.name}, {"cells", table.chance.cells}}},
+                        {"about", table.about},
+                        {"warning", table.warning}};
+    if (table.chance_value) j["chance"]["value"] = *table.chance_value;
+    return j;
 }
 
 inline RunMeasureTable MeasureTableFromJson(const nlohmann::json& j) {
@@ -51,6 +53,7 @@ inline RunMeasureTable MeasureTableFromJson(const nlohmann::json& j) {
     table.columns = j.at("columns").get<std::vector<std::string>>();
     for (const auto& r : j.at("rows")) table.rows.push_back(row(r));
     table.chance = row(j.at("chance"));
+    if (j.at("chance").contains("value")) table.chance_value = j.at("chance").at("value").get<double>();
     table.about = j.at("about").get<std::string>();
     table.warning = j.at("warning").get<std::string>();
     return table;

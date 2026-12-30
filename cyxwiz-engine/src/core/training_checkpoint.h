@@ -166,6 +166,7 @@ struct TrainingResumeRuntime {
     // on the device, the path planned and what ran. Empty: not recorded.
     std::string compute_path_json;
     std::vector<float> loss_history, accuracy_history, mae_history, rmse_history;
+    std::vector<int> validated_epochs;  // each epoch that validated (validated_epochs.h)
     std::vector<float> val_loss_history, val_accuracy_history, val_mae_history, val_rmse_history;
     std::vector<double> learning_rate_history;
     // A graph with several losses: each loss's histories, in the losses'
@@ -186,8 +187,7 @@ struct TrainingResumeRuntime {
 // The run's best epoch so far: its best checkpoint's or, for a run that keeps
 // none, the first epoch whose validation value is the best one (the measure's
 // when it judges the run, else the loss: an equal value later does not
-// replace it). 0: not known, also when the run did not validate every epoch
-// (the histories do not number the epochs they hold).
+// replace it). 0: not known.
 int BestEpochSoFar(const TrainingResumeRuntime& runtime);
 
 // Who the checkpoint belongs to; resume refuses a different graph or data.

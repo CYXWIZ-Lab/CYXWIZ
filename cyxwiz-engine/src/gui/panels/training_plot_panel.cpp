@@ -473,8 +473,8 @@ namespace {
 // accuracy amber.
 constexpr int kTrainLossColour = 4;
 constexpr int kValLossColour = 1;
-constexpr int kTrainAccuracyColour = 3;
-constexpr int kValAccuracyColour = 2;
+using training_dashboard::kTrainAccuracyColour;
+using training_dashboard::kValAccuracyColour;
 
 // The series dots (metric cards, stats table) use the same theme colours as
 // the curves. Set every frame: the theme can change at any time.
@@ -879,6 +879,7 @@ training_dashboard::RunFacts TrainingPlotPanel::DashboardFacts() const {
         f.losses.push_back(std::move(loss));
     }
     f.measure = measure_;
+    f.restored_epoch = active_checkpoint_loaded_ ? 0 : checkpoint_epoch_;
     return f;
 }
 
@@ -1854,10 +1855,10 @@ plot::Prepared TrainingPlotPanel::ChartData(int chart) const {
         for (size_t i = 0; i < custom_metrics_.size() && i < d.custom.size(); ++i) {
             const MetricSeries& full = custom_metrics_[i];
             if (full.values.empty()) continue;
-            p.series.push_back(ToPlotSeries(full, d.custom[i], {}, {}, static_cast<int>(i % 6),
-                                            IsValidationMetricName(full.name)));
-            if (measure)
-                p.series.back().label = training_dashboard::MeasureCurveName(*measure, IsValidationMetricName(full.name));
+            const bool validation = IsValidationMetricName(full.name);
+            const int colour = !measure ? static_cast<int>(i % 6) : validation ? kValAccuracyColour : kTrainAccuracyColour;
+            p.series.push_back(ToPlotSeries(full, d.custom[i], {}, {}, colour, validation));
+            if (measure) p.series.back().label = training_dashboard::MeasureCurveName(*measure, validation);
             shown += d.custom[i].values.size();
             total += full.values.size();
         }
@@ -1896,12 +1897,7 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
     if (chart == 2 && measure_ && MeasureChart()) {
         const training_dashboard::MeasureMarks marks = training_dashboard::BuildMeasureMarks(*measure_);
         if (marks.chance) o.y_lines.push_back({*marks.chance, marks.chance_text, true});
-        if (marks.best) {
-            int colour = kValAccuracyColour;
-            for (size_t i = 0; i < custom_metrics_.size(); ++i)
-                if (IsValidationMetricName(custom_metrics_[i].name)) colour = static_cast<int>(i % 6);
-            o.marks.push_back({marks.best->x, marks.best->y, marks.best_text, colour});
-        }
+        if (marks.best) o.marks.push_back({marks.best->x, marks.best->y, marks.best_text, kValAccuracyColour});
     }
     // Auto scale and Follow current epoch, as before: the epoch window and
     // the value range of what is visible.

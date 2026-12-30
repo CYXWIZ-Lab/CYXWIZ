@@ -55,9 +55,10 @@ public:
     // The pass's value: two searches, each read once. `items` gives each kept row
     // its item's number, `sides` the names of A and B, and `note` is what to say
     // of the items, if anything. No value for one row, or when all rows are one
-    // item: there is nothing to find.
+    // item: there is nothing to find. Read it once: the searches need the memory
+    // the batches held.
     RunMeasureValue Value(const std::vector<int32_t>& items, const std::array<std::string, 2>& sides,
-                          std::string note = {}) const;
+                          std::string note = {});
 
 private:
     std::vector<Tensor> batches_;  // [n, 2, K] each, on the device

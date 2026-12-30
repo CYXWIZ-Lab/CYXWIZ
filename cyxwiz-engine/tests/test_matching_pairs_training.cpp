@@ -237,13 +237,16 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
     // The runs table and its CSV.
     const auto record = cyxwiz::MakeTrainingRunComparisonRecord("pairs", config, m, 1.0f);
     const auto table = cyxwiz::training_dashboard::BuildRunsTable({record}, false);
-    // Its percentages are the split's alone ("50/25/25%"): no accuracy has one.
+    // Its percentages are the split's ("50/25/25%") and the recalls, in place of the accuracies.
     std::string percentages;
     for (const auto& cell : table.rows.at(0))
-        if (Has(cell.text, "%") && !Has(cell.text, "/")) percentages += cell.text + " ";
+        if (Has(cell.text, "%") && !Has(cell.text, "/")) percentages += cell.text + "; ";
+    const std::string recalls = "mean recall " + cyxwiz::MeasureText(*m.measure, *m.best_val_measure) + " at epoch " +
+                                std::to_string(m.best_measure_epoch) + "; mean recall " +
+                                cyxwiz::MeasureText(*m.measure, *m.test_measure.value) + "; ";
     Check(record.has_validation_metrics && !cyxwiz::IsAccuracy(record.best_val_accuracy) &&
-              !cyxwiz::IsAccuracy(record.final_test_accuracy) && percentages.empty(),
-          "the Runs card shows no accuracy " + percentages);
+              !cyxwiz::IsAccuracy(record.final_test_accuracy) && percentages == recalls,
+          "the Runs card shows the recalls and no accuracy: " + percentages);
     Check(Has(cyxwiz::TrainingRunComparisonToCsvRow(record), ",,") &&
               cyxwiz::TrainingRunComparisonAccuracyField(record.best_val_accuracy).empty(),
           "its CSV leaves the accuracies empty");
@@ -669,7 +672,9 @@ void TestResumes(const std::string& form, const Entry& entry, const Run& straigh
         Check(resumed.Completed() && resumed.metrics.resume_exact && !straight.weights.empty() && differ.empty(),
               "from " + name + " it ends with the straight run's weights " + differ + resumed.Status() +
                   resumed.metrics.resume_not_exact_reason);
-        Check(Same(resumed.metrics.loss_history, straight.metrics.loss_history) &&
+        Check(resumed.metrics.validated_epochs == straight.metrics.validated_epochs &&
+                  resumed.metrics.validated_epochs.size() == resumed.metrics.val_measure_history.size() &&
+                  Same(resumed.metrics.loss_history, straight.metrics.loss_history) &&
                   Same(resumed.metrics.val_loss_history, straight.metrics.val_loss_history) &&
                   Same(resumed.metrics.val_measure_history, straight.metrics.val_measure_history) &&
                   resumed.metrics.best_val_measure == straight.metrics.best_val_measure &&

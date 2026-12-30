@@ -158,7 +158,7 @@ void CheckPairs(const json& c) {
     // Seven at a time leaves a short last batch in every case of more rows.
     for (const size_t size : {rows, size_t{7}, size_t{1}}) {
         const std::string at = name + ", batches of " + std::to_string(size);
-        const auto pairs = Collected(a, b, rows, size);
+        auto pairs = Collected(a, b, rows, size);
         Expect(pairs.Rows() == rows && pairs.KeptRows() == rows && pairs.RowIds().size() == rows &&
                    pairs.RowIds().back() == static_cast<int64_t>(99 + rows),
                at + ": every row is kept, with its number");
@@ -202,7 +202,7 @@ void CheckPairs(const json& c) {
 void CheckPairsWithoutAnswer() {
     std::cout << "Mean recall: nothing to find, and what it refuses\n";
     const std::vector<float> a = {1.0f, 0.0f, 0.5f, 1.0f, -1.0f, 0.3f}, b = {0.0f, 1.0f, 1.0f, 0.5f, 0.3f, -1.0f};
-    const auto pairs = Collected(a, b, 3, 2);
+    auto pairs = Collected(a, b, 3, 2);
     const auto same = pairs.Value({7, 7, 7}, {"A", "B"});
     Expect(!same.value && same.note.find("the same item") != std::string::npos && same.Count("rows") == 3 &&
                same.Count("items") == 1,
@@ -219,6 +219,10 @@ void CheckPairsWithoutAnswer() {
         Expect(!said.empty(), std::string(what) + " is refused: " + said);
     };
     refused("an item for each of two rows of three", [&] { (void)pairs.Value({1, 2}, {"A", "B"}); });
+    refused("reading them twice", [&] {
+        (void)pairs.Value({1, 2, 3}, {"A", "B"});
+        (void)pairs.Value({1, 2, 3}, {"A", "B"});
+    });
     refused("a batch that is not two rows a sample", [] {
         cyxwiz::PairRecallCollector().Add(FloatTensor({2, 3, 1}, std::vector<float>(6, 1.0f)), {0, 1});
     });

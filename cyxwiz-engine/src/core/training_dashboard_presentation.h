@@ -65,6 +65,7 @@ struct RunFacts {
     int current_epoch = 0;
     int total_epochs = 0;
     int last_executed_epoch = 0;
+    int restored_epoch = 0;  // the run ended with this epoch's model; 0: with its last one
     int current_batch = 0;
     int total_batches = 0;
     std::optional<double> remaining_seconds;  // the ETA, once it has a rate
@@ -148,7 +149,10 @@ MeasureMarks BuildMeasureMarks(const RunFacts::Measure& measure);
 Series LearnedCurve(const LearnedNumber& number);
 // The Scale chart's; empty for a run without one.
 Series ScaleCurve(const RunFacts::Measure& measure);
-constexpr int kScaleColour = 0, kBiasColour = 5;  // theme series colours no other curve of such a run has
+// Theme series colours. The accuracy's are the measure's too, where that has a
+// chart of its own; no other curve of a run has the scale's or the bias's.
+constexpr int kTrainAccuracyColour = 3, kValAccuracyColour = 2;
+constexpr int kScaleColour = 0, kBiasColour = 5;
 
 // The dashboard before it has a figure: with no run, how to start one; during
 // a run, what it waits for.

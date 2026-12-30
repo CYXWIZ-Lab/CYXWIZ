@@ -232,9 +232,9 @@ hover the title). A checkpoint loaded for testing is not a run and has no row.
   **Test acc** (hover for the test loss and rows), **Epochs** ("7 of 10" when
   it ended early), **Time** and **Device** (CPU, CUDA, OpenCL or oneAPI;
   "(fallback)" when the chosen device failed its check; hover for the device
-  name and backend). A run that counts no right answers (numbers, time to
-  event, clean sound, matching pairs) has no accuracy there; hover the cell for
-  why.
+  name and backend). A run that counts no right answers has no accuracy there:
+  one with a measure of its own (time to event, clean sound, matching pairs)
+  shows that, and one of numbers says why when you hover the cell.
 - **All columns** adds the other 20: the run id, the domain, sequence
   batches, the split and its rows, each role's source, origin and label, the
   partition and whether it matches the top run's (runs on different

@@ -710,17 +710,18 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
 namespace {
 
 // What the Dashboard shows of the run's own measure so far.
-training_dashboard::RunFacts::Measure MeasureFactsOf(const TrainingMetrics& run, int validation_freq) {
+training_dashboard::RunFacts::Measure MeasureFactsOf(const TrainingMetrics& run) {
     training_dashboard::RunFacts::Measure facts;
     facts.what = run.measure;
     for (size_t i = 0; i < run.measure_history.size(); ++i) {
         facts.train.x.push_back(static_cast<double>(i + 1));
         facts.train.y.push_back(run.measure_history[i]);
     }
-    for (const int epoch : ValidatedEpochs(run.val_measure_history.size(), validation_freq, run.resumed_after_epoch,
-                                           run.last_validated_epoch))
-        facts.val.x.push_back(static_cast<double>(epoch));
-    facts.val.y.assign(run.val_measure_history.begin(), run.val_measure_history.end());
+    const size_t validations = run.val_measure_history.size();
+    for (size_t i = 0; i < validations; ++i) {
+        facts.val.x.push_back(static_cast<double>(ValidatedEpochOf(run.validated_epochs, validations, i)));
+        facts.val.y.push_back(run.val_measure_history[i]);
+    }
     facts.latest_train = run.train_measure;
     facts.latest_val = run.val_measure;
     facts.best_epoch = run.best_measure_epoch;
@@ -1294,7 +1295,7 @@ void TrainingManager::TrainingThreadFunc(
         }
         TrainingResumeRuntime restored;
         restored.completed_epoch = resumed_after;
-        restored.plan.validation_freq = exec->GetConfig().validation_freq;
+        restored.validated_epochs = run.validated_epochs;
         restored.loss_history = run.loss_history;
         restored.accuracy_history = run.accuracy_history;
         restored.mae_history = run.mae_history;
@@ -1361,7 +1362,7 @@ void TrainingManager::TrainingThreadFunc(
                     panel->AddCustomMetric("Val Reward Accuracy", e.epoch, e.val_reward_accuracy * 100.0);
                 }
             }
-            if (measure) panel->SetMeasureFacts(MeasureFactsOf(run, exec->GetConfig().validation_freq));
+            if (measure) panel->SetMeasureFacts(MeasureFactsOf(run));
         }
         spdlog::info("TrainingManager: the resumed run's {} earlier epochs are back on the Dashboard", epochs_done.size());
     };
@@ -1512,7 +1513,7 @@ void TrainingManager::TrainingThreadFunc(
                     panel->AddMeasurePoint(*measure, false, epoch, *objective_metrics.train_measure.value);
                 if (measure_validated && objective_metrics.val_measure.value)
                     panel->AddMeasurePoint(*measure, true, epoch, *objective_metrics.val_measure.value);
-                panel->SetMeasureFacts(MeasureFactsOf(exec->GetMetrics(), exec->GetConfig().validation_freq));
+                panel->SetMeasureFacts(MeasureFactsOf(exec->GetMetrics()));
             }
             // Pair / Retrieval Metrics (TOFIX140 A5), in percent like accuracy.
             {

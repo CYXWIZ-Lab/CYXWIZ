@@ -624,22 +624,29 @@ int main() {
         Check(cyxwiz::ResumeRunBlockedReason(list, &refused, "") == "the batch size is 16",
               "a row this graph cannot continue gives its own reason");
     }
-    // The epochs of a validation history: every third one and the last.
+    // The epochs of a validation series, and what an older checkpoint's were:
+    // every third one and the last.
     {
         using Epochs = std::vector<int>;
-        Check(cyxwiz::ValidatedEpochs(4, 3, 0, 10) == Epochs{3, 6, 9, 10}, "a run of 10 epochs");
-        Check(cyxwiz::ValidatedEpochs(4, 3, 10, 0) == Epochs{3, 6, 9, 10}, "its checkpoint after the last one");
-        Check(cyxwiz::ValidatedEpochs(3, 3, 10, 0) == Epochs{3, 6, 9}, "one that was stopped at 10 of more");
-        Check(cyxwiz::ValidatedEpochs(5, 3, 10, 12) == Epochs{3, 6, 9, 10, 12}, "resumed for more epochs, after 12");
-        Check(cyxwiz::ValidatedEpochs(4, 3, 7, 12) == Epochs{3, 6, 9, 12}, "resumed after 7, which did not validate");
-        Check(cyxwiz::ValidatedEpochs(2, 1, 0, 0) == Epochs{1, 2} && cyxwiz::ValidatedEpochs(0, 1, 0, 0).empty(),
+        const Epochs kept{3, 6, 10, 12};
+        Check(cyxwiz::ValidatedEpochOf(kept, 4, 0) == 3 && cyxwiz::ValidatedEpochOf(kept, 4, 3) == 12, "a value per validation");
+        Check(cyxwiz::ValidatedEpochOf(kept, 2, 0) == 10 && cyxwiz::ValidatedEpochOf(kept, 2, 1) == 12,
+              "a shorter series holds the latest");
+        Check(cyxwiz::ValidatedEpochOf(kept, 5, 4) == 0 && cyxwiz::ValidatedEpochOf(kept, 4, 4) == 0 &&
+                  cyxwiz::ValidatedEpochOf({}, 1, 0) == 0,
+              "not known");
+        Check(cyxwiz::GuessValidatedEpochs(4, 3, 10) == Epochs{3, 6, 9, 10}, "a run of 10 epochs");
+        Check(cyxwiz::GuessValidatedEpochs(3, 3, 10) == Epochs{3, 6, 9}, "one that was stopped at 10 of more");
+        Check(cyxwiz::GuessValidatedEpochs(4, 3, 4) == Epochs{1, 2, 3, 4}, "a value for every epoch, whatever the setting");
+        Check(cyxwiz::GuessValidatedEpochs(2, 1, 4) == Epochs{3, 4}, "validated only later");
+        Check(cyxwiz::GuessValidatedEpochs(2, 0, 2) == Epochs{1, 2} && cyxwiz::GuessValidatedEpochs(0, 1, 0).empty(),
               "every epoch, and none");
     }
     // The Dashboard's restored epochs: validation every 2nd epoch.
     {
         cyxwiz::TrainingResumeRuntime restored;
         restored.completed_epoch = 4;
-        restored.plan.validation_freq = 2;
+        restored.validated_epochs = {2, 4};
         restored.loss_history = {1.0f, 0.8f, 0.6f, 0.5f};
         restored.accuracy_history = {0.5f, 0.6f, 0.7f, 0.8f};
         restored.val_loss_history = {0.9f, 0.55f};
@@ -651,12 +658,16 @@ int main() {
                   std::abs(epochs[3].train_accuracy - 0.8) < 1e-6,
               "the restored epochs draw validation on the epochs that validated");
         cyxwiz::TrainingResumeRuntime ended = restored;
-        ended.plan.validation_freq = 3;
+        ended.validated_epochs = {3, 4};
         const auto last = cyxwiz::ResumedEpochs(ended);
         Check(last.size() == 4 && last[2].val_loss && last[3].val_loss && std::abs(*last[3].val_loss - 0.55) < 1e-6 &&
                   !last[1].val_loss,
               "and on the last one of a run that ended between two of them");
-        restored.plan.validation_freq = 1;
+        // Resumed with another Validate every, twice: no setting gives these.
+        ended.validated_epochs = {1, 4};
+        const auto uneven = cyxwiz::ResumedEpochs(ended);
+        Check(uneven[0].val_loss && !uneven[1].val_loss && !uneven[2].val_loss && uneven[3].val_loss, "and on any other");
+        restored.validated_epochs = {1, 2, 3, 4};
         restored.val_loss_history = {0.9f, 0.7f, 0.6f, 0.55f};
         const auto every = cyxwiz::ResumedEpochs(restored);
         Check(every.size() == 4 && every[0].val_loss && std::abs(*every[0].val_loss - 0.9) < 1e-6,
@@ -667,7 +678,7 @@ int main() {
             // values of the epochs that had one, a loss below 0 included.
             cyxwiz::TrainingResumeRuntime measured = restored;
             const float none = std::numeric_limits<float>::quiet_NaN();
-            measured.plan.validation_freq = 2;
+            measured.validated_epochs = {2, 4};
             measured.val_loss_history = {-4.0f, -8.0f};
             measured.measure = "si_sdr_gain";
             measured.measure_history = {-1.5f, none, 3.0f, 4.5f};
@@ -681,7 +692,7 @@ int main() {
         Check(every[0].train_losses.empty() && every[0].val_losses.empty(), "one loss: no values per loss");
         // A graph with two losses (TOFIX251 251.15): each loss's earlier
         // epochs go back onto the Dashboard, validation where it ran.
-        restored.plan.validation_freq = 2;
+        restored.validated_epochs = {2, 4};
         restored.val_loss_history = {0.9f, 0.55f};
         restored.loss_histories = {{{0.7f, 0.6f, 0.5f, 0.4f}, {0.65f, 0.45f}}, {{3.0f, 2.0f, 1.0f, 1.0f}, {2.5f, 1.0f}}};
         const auto parts = cyxwiz::ResumedEpochs(restored);
@@ -690,8 +701,6 @@ int main() {
               "two losses: each loss's training per epoch, its validation on the epochs that validated");
         Check(!every[0].has_margin && !every[0].has_val_margin, "no margin for a run without the preference loss");
         // A preference (DPO) run's margin and reward accuracy, a margin below 0 included
-        restored.plan.validation_freq = 2;
-        restored.val_loss_history = {0.9f, 0.55f};
         restored.margin_history = {0.0f, -0.5f, 0.25f, 1.0f};
         restored.reward_accuracy_history = {0.0f, 0.25f, 0.5f, 0.75f};
         restored.val_margin_history = {-0.25f, 1.5f};

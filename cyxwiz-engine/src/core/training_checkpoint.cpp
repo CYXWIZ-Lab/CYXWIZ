@@ -86,8 +86,7 @@ int BestEpochSoFar(const TrainingResumeRuntime& runtime) {
     if (!best || runtime.completed_epoch < 1) return 0;
     const auto at = std::find(values.begin(), values.end(), *best);
     if (at == values.end()) return 0;
-    return ValidatedEpochs(values.size(), runtime.plan.validation_freq, runtime.completed_epoch, 0)
-        [static_cast<size_t>(at - values.begin())];
+    return ValidatedEpochOf(runtime.validated_epochs, values.size(), static_cast<size_t>(at - values.begin()));
 }
 
 namespace {
@@ -345,6 +344,7 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"accuracy", r.accuracy_history},
              {"mae", r.mae_history},
              {"rmse", r.rmse_history},
+             {"validated_epochs", r.validated_epochs},
              {"val_loss", r.val_loss_history},
              {"val_accuracy", r.val_accuracy_history},
              {"val_mae", r.val_mae_history},
@@ -484,6 +484,10 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         if (h.contains("val_" + r.measure))
             r.val_measure_history = CheckpointMeasures(h.at("val_" + r.measure), r.measure);
     }
+    const size_t validations = std::max(r.val_loss_history.size(), r.val_measure_history.size());
+    if (h.contains("validated_epochs")) r.validated_epochs = h.at("validated_epochs").get<std::vector<int>>();
+    if (r.validated_epochs.size() < validations)
+        r.validated_epochs = GuessValidatedEpochs(validations, r.plan.validation_freq, r.completed_epoch);
     if (h.contains("learned"))
         for (const auto& [key, history] : h.at("learned").items()) r.learned_histories[key] = MeasuresFromJson(history);
     if (!j.at("in_epoch").is_null()) {

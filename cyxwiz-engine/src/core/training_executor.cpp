@@ -962,6 +962,7 @@ void TrainingExecutor::Train(
         m.terminal_reason.clear();
         m.loss_history.clear();
         m.accuracy_history.clear();
+        m.validated_epochs.clear();
         m.val_loss_history.clear();
         m.val_accuracy_history.clear();
         m.mae_history.clear();
@@ -2004,6 +2005,7 @@ void TrainingExecutor::Train(
             m.accuracy_history = std::move(restored.accuracy_history);
             m.mae_history = std::move(restored.mae_history);
             m.rmse_history = std::move(restored.rmse_history);
+            m.validated_epochs = std::move(restored.validated_epochs);
             m.val_loss_history = std::move(restored.val_loss_history);
             m.val_accuracy_history = std::move(restored.val_accuracy_history);
             m.val_mae_history = std::move(restored.val_mae_history);
@@ -2301,6 +2303,7 @@ void TrainingExecutor::Train(
         // Update history
         UpdateMetrics([&](TrainingMetrics& m) {
             m.last_executed_epoch = epoch;
+            if (validation_ran_this_epoch) m.validated_epochs.push_back(epoch);
             for (size_t i = 0; i < std::min(m.learned.size(), learned_now.size()); ++i)
                 m.learned[i].history.push_back(learned_now[i].history.front());
             m.epoch_time_seconds = epoch_time;
@@ -3585,6 +3588,7 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
         runtime.accuracy_history = metrics_.accuracy_history;
         runtime.mae_history = metrics_.mae_history;
         runtime.rmse_history = metrics_.rmse_history;
+        runtime.validated_epochs = metrics_.validated_epochs;
         runtime.val_loss_history = metrics_.val_loss_history;
         runtime.val_accuracy_history = metrics_.val_accuracy_history;
         runtime.loss_histories = metrics_.loss_histories;
@@ -4661,8 +4665,11 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     evaluation.entity_f1 = metrics.EntityF1();
     evaluation.token_count = metrics.tags.total_tokens;
     if (preference_reference_) evaluation.margins = pair_margins.Read("TrainingExecutor::ReadValidationMargins");
-    evaluation.measure = ReadPassMeasure(pass, config_, batches.Batcher(), "TrainingExecutor::ReadValidationMeasure",
-                                         "the evaluated rows");
+    // Nobody reads a pass that was cut short, and a mean recall compares every
+    // row with every other.
+    if (!ShouldStop())
+        evaluation.measure = ReadPassMeasure(pass, config_, batches.Batcher(), "TrainingExecutor::ReadValidationMeasure",
+                                             "the evaluated rows");
     spdlog::info("Loader timing evaluation: batches={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms", evaluation.batches,
                  fetch_total_ms / static_cast<double>(evaluation.batches), fetch_max_ms);
     return evaluation;
@@ -4689,6 +4696,7 @@ bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
             TrainingRunPass::Validation);
         return Evaluate(batches,GetLiveMetrics().current_epoch);
     }();
+    if (ShouldStop()) return false;  // cut short: the run ends with the epoch before
     const bool sequences = batches.Sequences();
     if (evaluation.batches == 0 || (sequences && evaluation.token_count == 0)) return NoValidation();
     UpdateMetrics([&evaluation, sequences](TrainingMetrics& m) {
