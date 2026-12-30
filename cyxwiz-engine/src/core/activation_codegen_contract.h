@@ -98,7 +98,7 @@ inline ActivationCodegenResult BuildActivationCodegen(
                 break;
             case NodeType::Softmax:
                 result.expression = "F.softmax(" + input_expression +
-                    ", dim=1)";
+                    ", dim=-1)";
                 break;
             default:
                 break;
@@ -151,7 +151,7 @@ inline ActivationCodegenResult BuildActivationCodegen(
                 break;
             case NodeType::Softmax:
                 result.expression = "tf.nn.softmax(" + input_expression +
-                    ", axis=1)";
+                    ", axis=-1)";
                 break;
             default:
                 break;
@@ -201,7 +201,7 @@ inline ActivationCodegenResult BuildActivationCodegen(
                 break;
             case NodeType::Softmax:
                 result.expression = "cx.softmax(" + input_expression +
-                    ", dim=1)";
+                    ", dim=-1)";
                 break;
             default:
                 break;
@@ -249,7 +249,7 @@ inline ActivationCodegenResult BuildActivationCodegen(
             result.expression = "layers.Activation('tanh')";
             break;
         case NodeType::Softmax:
-            result.expression = "layers.Softmax(axis=1)";
+            result.expression = "layers.Softmax(axis=-1)";
             break;
         default:
             break;

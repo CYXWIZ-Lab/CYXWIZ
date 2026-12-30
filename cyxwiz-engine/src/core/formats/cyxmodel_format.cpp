@@ -1,6 +1,7 @@
 #include "cyxmodel_format.h"
 #include "cyxmodel_archive.h"
 #include "half_precision.h"
+#include "../measure_history_json.h"
 #include "../path_text.h"
 #include <cyxwiz/tokenizer.h>
 #include <algorithm>
@@ -220,6 +221,11 @@ nlohmann::json CyxModelFormat::ConfigToJson(const TrainingConfig& config) {
     j["optimizer"]["beta1"] = config.beta1;
     j["optimizer"]["beta2"] = config.beta2;
     j["optimizer"]["epsilon"] = config.epsilon;
+    for (const auto* key : {"momentum", "weight_decay", "beta1", "beta2", "epsilon"}) {
+        const auto value = config.optimizer_options.find(key);
+        if (value != config.optimizer_options.end()) j["optimizer"][key] = value->second;
+    }
+    if (!config.optimizer_options.empty()) j["optimizer"]["options"] = config.optimizer_options;
 
     j["training"]["batch_size"] = config.batch_size;
     j["training"]["epochs"] = config.epochs;
@@ -243,6 +249,7 @@ TrainingConfig CyxModelFormat::JsonToConfig(const nlohmann::json& j) {
         config.beta1 = j["optimizer"].value("beta1", 0.9f);
         config.beta2 = j["optimizer"].value("beta2", 0.999f);
         config.epsilon = j["optimizer"].value("epsilon", 1e-8f);
+        config.optimizer_options = j["optimizer"].value("options", std::map<std::string, double>{});
     }
 
     if (j.contains("training")) {
@@ -273,9 +280,24 @@ nlohmann::json CyxModelFormat::HistoryToJson(const TrainingHistory& history) {
     j["learning_rate"] = history.learning_rate_history;
     j["timestamps"] = history.epoch_timestamps;
 
-    j["best"]["accuracy"] = history.best_accuracy;
-    j["best"]["loss"] = history.best_loss;
-    j["best"]["epoch"] = history.best_epoch;
+    // Always with what chose the best epoch: a file without it is an older
+    // Engine's, whose epoch counts from 0.
+    if (history.best_by.empty()) {
+        j["best"] = {{"by", kBestNotKnown}, {"epoch", 0}};
+    } else {
+        j["best"]["accuracy"] = history.best_accuracy;
+        j["best"]["loss"] = history.best_loss;
+        j["best"]["epoch"] = history.best_epoch;
+        j["best"]["by"] = history.best_by;
+    }
+
+    if (!history.measure.empty()) {
+        const std::string validation = "val_" + history.measure;
+        j["measure"] = history.measure;
+        j[history.measure] = MeasuresToJson(history.measure_history);
+        j[validation] = MeasuresToJson(history.val_measure_history);
+        if (history.best_val_measure) j["best"][validation] = *history.best_val_measure;
+    }
 
     return j;
 }
@@ -294,6 +316,16 @@ TrainingHistory CyxModelFormat::JsonToHistory(const nlohmann::json& j) {
         history.best_accuracy = j["best"].value("accuracy", 0.0f);
         history.best_loss = j["best"].value("loss", std::numeric_limits<float>::max());
         history.best_epoch = j["best"].value("epoch", 0);
+        history.best_by = j["best"].value("by", std::string());
+    }
+
+    history.measure = j.value("measure", std::string());
+    if (!history.measure.empty()) {
+        const std::string validation = "val_" + history.measure;
+        if (j.contains(history.measure)) history.measure_history = MeasuresFromJson(j[history.measure]);
+        if (j.contains(validation)) history.val_measure_history = MeasuresFromJson(j[validation]);
+        if (j.contains("best") && j["best"].contains(validation))
+            history.best_val_measure = j["best"][validation].get<float>();
     }
 
     return history;

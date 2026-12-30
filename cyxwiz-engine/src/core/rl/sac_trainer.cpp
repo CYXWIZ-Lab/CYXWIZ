@@ -102,10 +102,12 @@ SacLearner::CriticPass SacLearner::CriticsFused(const ReplayBuffer::Batch& batch
     const Tensor y = SacTarget(q1_next, q2_next, next.log_prob, batch.rewards, batch.dones, alpha, config_.gamma);
     // The critics on the batch's own actions, both in one launch each way
     const Tensor input = Tensor::Cat({batch.observations, batch.actions}, 1);
-    const auto [q1, q2] = FusedMlp::ForwardPair(*q1_fused_, *q2_fused_, input, true);
+    auto [q1, q2] = FusedMlp::ForwardPair(*q1_fused_, *q2_fused_, input, true);
     const SacCriticLoss critic = SacCriticLossAndGradients(q1, q2, y);
     auto grads = FusedMlp::BackwardPair(*q1_fused_, critic.grad_q1, *q2_fused_, critic.grad_q2);
     c.critic_loss = critic.loss;
+    c.q1 = std::move(q1);
+    c.q2 = std::move(q2);
     c.q1_grads = std::move(grads.first);
     c.q2_grads = std::move(grads.second);
     // The actor's draw on the batch, kept for its backward
@@ -132,8 +134,12 @@ SacLearner::CriticPass SacLearner::CriticsLayers(const ReplayBuffer::Batch& batc
                                batch.rewards, batch.dones, alpha, config_.gamma);
     // The critics on the batch's own actions
     const Tensor input = Tensor::Cat({batch.observations, batch.actions}, 1);
-    const SacCriticLoss critic = SacCriticLossAndGradients(n.q1->Forward(input), n.q2->Forward(input), y);
+    Tensor q1 = n.q1->Forward(input);
+    Tensor q2 = n.q2->Forward(input);
+    const SacCriticLoss critic = SacCriticLossAndGradients(q1, q2, y);
     n.q1->Backward(critic.grad_q1);
+    c.q1 = std::move(q1);
+    c.q2 = std::move(q2);
     c.q1_grads = n.q1->GetGradients();
     n.q2->Backward(critic.grad_q2);
     c.q2_grads = n.q2->GetGradients();
@@ -264,6 +270,7 @@ SacStepLosses SacLearner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
         }
     }
     if (!done) p = ActorLayers(batch, c, noise_pi, alpha);
+    health_ = {std::move(c.actions), std::move(c.q1), std::move(c.q2)};
     losses.actor_loss = p.loss;
     losses.mean_q = p.mean_q;
     StepOptimizers({{actor_optimizer_.get(), n.actor.get(), nullptr, &p.grads}}, actor_adam_tensors_);
@@ -283,6 +290,13 @@ bool SacLearner::ExportOptimizers(std::map<std::string, OptimizerState>& out, st
     if (ent_coef_optimizer_ && !ent_coef_optimizer_->ExportState(states["ent_coef"], error)) return false;
     out = std::move(states);
     return true;
+}
+
+bool SacLearner::ImportOptimizers(const std::map<std::string, OptimizerState>& states, std::string& error) {
+    std::vector<std::pair<const char*, Optimizer*>> optimizers{
+        {"actor", actor_optimizer_.get()}, {"q1", q1_optimizer_.get()}, {"q2", q2_optimizer_.get()}};
+    if (ent_coef_optimizer_) optimizers.push_back({"ent_coef", ent_coef_optimizer_.get()});
+    return ImportOptimizerStates(optimizers, states, error);
 }
 
 Tensor SacLearner::Explore(const Tensor& observations, const NextSeed& next_seed) {
@@ -306,6 +320,7 @@ void SacLearner::Learn(const ReplayBuffer::Batch& batch, int gradient_step, cons
 }
 
 void SacLearner::Report(OffPolicyUpdateMetrics& metrics) {
+    metrics.policy_health = health_.Take();
     if (since_report_ > 0) {
         const float k = static_cast<float>(since_report_);
         metrics.critic_loss = FirstValue(critic_sum_) / k;
@@ -317,6 +332,12 @@ void SacLearner::Report(OffPolicyUpdateMetrics& metrics) {
         metrics.ent_coef = config_.ent_coef_auto ? std::exp(FirstValue(log_ent_coef_)) : config_.ent_coef;
     }
     since_report_ = 0;
+}
+
+std::vector<Tensor> SacLearner::Weights() const {
+    std::vector<Tensor> weights = NetworkWeights(networks_.Named());
+    weights.push_back(log_ent_coef_);
+    return weights;
 }
 
 // ---------------------------------------------------------------- SacTrainer
@@ -340,10 +361,18 @@ bool SacTrainer::CheckSetup(std::string& error) const {
 
 std::unique_ptr<SacLearner> SacTrainer::MakeLearner(SacNetworks networks) {
     const auto& info = loop_.Environment().info;
-    return std::make_unique<SacLearner>(std::move(networks), static_cast<size_t>(info.observation_size),
-                                        static_cast<size_t>(info.action_size), config_, loop_.Environment().count);
+    return std::make_unique<SacLearner>(std::move(networks), static_cast<size_t>(info.ObservationSize()),
+                                        static_cast<size_t>(info.ActionSize()), config_, loop_.Environment().count);
 }
 
 void SacTrainer::TakeMore(SacLearner& learner, SacTrainedState& out) { out.log_ent_coef = learner.LogEntCoef(); }
+
+void SacTrainer::GiveMore(SacLearner& learner, const SacTrainedState& state) {
+    learner.SetLogEntCoef(state.log_ent_coef);
+}
+
+void SacTrainer::MoreParts(SacLearner& learner, PolicyParts& out) {
+    out.tensors.push_back({"log_ent_coef", learner.LogEntCoef()});
+}
 
 }  // namespace cyxwiz::rl

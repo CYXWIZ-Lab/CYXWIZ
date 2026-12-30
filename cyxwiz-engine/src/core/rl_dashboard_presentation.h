@@ -6,6 +6,7 @@
 // and out (no ImGui, no ArrayFire); the panel only draws it.
 
 #include "rl/engine_terms.h"
+#include "rl/policy_health.h"
 #include "rl_device_presentation.h"
 
 #include <cmath>
@@ -53,6 +54,7 @@ struct Update {
     // last 100 episodes as mean_return, in the order of RunFacts::reward_terms.
     // Empty: the environment names no terms, or no episode has finished.
     std::vector<double> reward_terms;
+    std::optional<rl::PolicyHealth> policy_health;
 };
 
 // A part of the reward the environment names (rl::RewardTermPart): "forward",
@@ -125,6 +127,7 @@ struct RunFacts {
     std::string waiting;  // why it waits for the GPU; empty: it does not
     End end = End::None;
     std::string end_message;  // the run's own words ("Stopped", the failure)
+    bool resumed = false;     // it goes on from a checkpoint: its earlier updates are here too
     bool has_policy = false;  // a trained policy to play or save
     rl_device::RunDevice device;
     std::string compute_path;  // "ArrayFire operations (...)"
@@ -231,5 +234,11 @@ std::string Duration(double seconds);
 // column per term ("reward_forward"), its part of an episode at that update.
 std::string UpdatesCsv(std::span<const Update> updates, bool off_policy = false,
                        std::span<const RewardTerm> reward_terms = {});
+
+// The hover text of Stop on a run that trains, on the dashboard and on the
+// graph's toolbar. off_policy: a SAC, TD3 or DQN run, which stops after a
+// step. keeps_checkpoints: the run writes resume checkpoints (Keep resume
+// checkpoints on its learner node is not 0), so its Stop saves one.
+std::string StopHelp(bool off_policy, bool keeps_checkpoints);
 
 }  // namespace cyxwiz::rl_dashboard

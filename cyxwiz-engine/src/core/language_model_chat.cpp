@@ -140,6 +140,7 @@ GenerationStops GenerationTokenizer::Stops(std::vector<std::string> texts) const
 }
 
 int64_t GenerationTokenizer::EosId() const { return package_->tokenizer->GetVocabulary().EosIndex(); }
+int64_t GenerationTokenizer::PadId() const { return package_->tokenizer->GetPadId(); }
 size_t GenerationTokenizer::VocabularySize() const { return package_->tokenizer->GetVocabulary().Size(); }
 
 LanguageModelPrompt BuildLanguageModelPrompt(
@@ -188,6 +189,7 @@ LanguageModelReply GenerateLanguageModelReply(
     config.max_new_tokens = prompt.new_tokens_fit;
     config.max_context_tokens = static_cast<size_t>(std::max(0, s.context));
     config.eos_token_id = options.ignore_stops ? -1 : tokenizer.EosId();
+    config.blocked_token_ids = BlockedGenerationTokenIds(tokenizer.PadId(), tokenizer.EosId());
     config.include_prompt = false;
     config.token_count = tokenizer.VocabularySize();
     config.should_cancel = cancel;

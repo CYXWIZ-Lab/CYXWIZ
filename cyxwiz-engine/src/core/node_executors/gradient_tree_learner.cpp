@@ -14,15 +14,18 @@ namespace cyxwiz {
 
 namespace {
 
-// A gain counts only above this share of the node's sum of g^2 / (h + l2), the most its rows could gain
-// if each had a leaf of its own. Two features that cut a node into the same two groups give gains that
-// differ only in the order their sums were added, and a node whose rows all carry the same g "gains" a
-// few units in the last place however it is cut. So a later candidate replaces the best so far only
-// when it is better by more than this floor, and a node splits only on a gain above it: splits that are
-// equal up to rounding go to the first in (feature, threshold) order with every compiler, and a gain
-// this small is no split. The floor is far above the rounding of these sums (at worst about rows x
-// 1e-16 of the same scale) and far below a gain that moves a prediction. It is measured against g as it
-// is, not g about its mean, so a node whose g differ by less than about 3e-5 of their size is a leaf.
+// A gain counts only above this share of the node's sum of g^2 / (mean h + l2): with one h for every
+// row, the most its rows could gain if each had a leaf of its own. The mean, not each row's own h: a
+// row whose h is almost 0 (an early event with a far lower risk than the rest, in the time-to-event
+// objective) would alone make that sum, and so the floor, larger than every real gain of its node. Two
+// features that cut a node into the same two groups give gains that differ only in the order their sums
+// were added, and a node whose rows all carry the same g "gains" a few units in the last place however
+// it is cut. So a later candidate replaces the best so far only when it is better by more than this
+// floor, and a node splits only on a gain above it: splits that are equal up to rounding go to the
+// first in (feature, threshold) order with every compiler, and a gain this small is no split. The floor
+// is far above the rounding of these sums (at worst about rows x 1e-16 of the same scale) and far below
+// a gain that moves a prediction. It is measured against g as it is, not g about its mean, so a node
+// whose g differ by less than about 3e-5 of their size is a leaf.
 constexpr double kGainTolerance = 1e-9;
 
 // Grows one tree depth first, numbering nodes as the model stores them: a node, its whole left subtree,
@@ -90,15 +93,12 @@ int TreeGrower::GrowNode(size_t begin, size_t end, int depth) {
     // exactly 0 stays +0, as the old sum of the residuals was).
     double sum_g = 0.0;
     double sum_h = 0.0;
-    double most_gain = 0.0;  // every row in a leaf of its own (see kGainTolerance)
+    double sum_g_squared = 0.0;
     for (size_t i = begin; i < end; ++i) {
         const double g = g_[order_[i]];
-        const double h = h_[order_[i]];
         sum_g += g;
-        sum_h += h;
-        if (h + options_.l2 > 0.0) {
-            most_gain += g * g / (h + options_.l2);
-        }
+        sum_h += h_[order_[i]];
+        sum_g_squared += g * g;
     }
     const double denominator = sum_h + options_.l2;
 
@@ -117,7 +117,9 @@ int TreeGrower::GrowNode(size_t begin, size_t end, int depth) {
         return node_index;
     }
 
-    const BestSplit split = FindSplit(begin, end, sum_g, sum_h, kGainTolerance * most_gain);
+    const double mean_denominator = sum_h / static_cast<double>(count) + options_.l2;  // above 0, as H + l2 is
+    const double gain_floor = kGainTolerance * (sum_g_squared / mean_denominator);     // see kGainTolerance
+    const BestSplit split = FindSplit(begin, end, sum_g, sum_h, gain_floor);
     if (!split.found) {
         return node_index;
     }

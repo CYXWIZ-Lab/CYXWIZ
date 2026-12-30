@@ -43,24 +43,29 @@ Stable-Baselines3's TD3 for continuous actions: keeps the last steps in a replay
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Run | Total steps | `total_timesteps` | Integer | `1000000` | `1-1000000000` | The run | Environment steps to train for, over all copies (total_timesteps) Required. |
+| Run | Total steps | `total_timesteps` | Integer | `1000000` | `1-1000000000` | The run | Environment steps to train for, over all copies (total_timesteps). Required. |
 | Run | Stop at a mean return | `stop_at_return` | On / off | `false` |   | The run | Stop early once the last 100 episodes average the target. |
 | Run | Target return | `target_return` | Number | `4000` |   | The run | Mean return of the last 100 episodes that stops the run. |
 | Run | Seed | `seed` | Integer | `1` | `0-2147483647` | The run | Seeds the copies, the network weights, the noise and the minibatches (seed) |
-| Replay buffer | Buffer size | `buffer_size` | Integer | `1000000` | `1-100000000` | The run | Steps the replay buffer keeps on the training device (buffer_size) Required. |
-| Replay buffer | Random steps first | `learning_starts` | Integer | `100` | `0-1000000000` | The run | Steps of uniform random actions before learning starts (learning_starts) Required. |
-| Updates | Batch size | `batch_size` | Integer | `256` | `1-1000000` | The run | Steps in one minibatch drawn from the buffer (batch_size) Required. |
-| Updates | Learning rate | `learning_rate` | Number | `0.001` |   | The run | Adam's learning rate for the policy and the Q networks (learning_rate) Required. |
+| Replay buffer | Buffer size | `buffer_size` | Integer | `1000000` | `1-100000000` | The run | Steps the replay buffer keeps on the training device (buffer_size). Required. |
+| Replay buffer | Random steps first | `learning_starts` | Integer | `100` | `0-1000000000` | The run | Steps of uniform random actions before learning starts (learning_starts). Required. |
+| Updates | Batch size | `batch_size` | Integer | `256` | `1-1000000` | The run | Steps in one minibatch drawn from the buffer (batch_size). Required. |
+| Updates | Learning rate | `learning_rate` | Number | `0.001` |   | The run | Adam's learning rate for the policy and the Q networks (learning_rate). Required. |
 | Updates | Discount | `gamma` | Number | `0.99` | `0-1` | The run | Discount of future rewards (gamma) |
 | Updates | Target update | `tau` | Number | `0.005` | `0-1` | The run | How far the target policy and Q networks move toward theirs at each policy update (tau) |
 | Updates | Train every | `train_freq` | Integer | `1` | `1-1000000` | The run | Environment steps between updates (train_freq) |
 | Updates | Gradient steps | `gradient_steps` | Integer | `1` | `1-1000000` | The run | Gradient steps each time it trains (gradient_steps) |
 | Updates | Policy every | `policy_delay` | Integer | `2` | `1-1000000` | The run | Q network updates for each policy update; the targets move with the policy (policy_delay) |
+| Updates | Actor warm-up | `actor_warmup_updates` | Integer | `0` | `0-1000000000` | The run | Increase the actor learning rate linearly over this many policy updates while the critics learn. Use 0 for a constant rate. Count actor updates after exploration, not environment steps. |
 | Exploration (noise) | Action noise | `action_noise` | Choice | `normal` | `normal` (Gaussian), `none` (None) | The run | Gaussian: noise of Noise std added to the policy's actions after the random steps (NormalActionNoise, as RL Zoo trains TD3); None: the policy's own actions (Stable-Baselines3's default) |
 | Exploration (noise) | Noise std | `action_noise_std` | Number | `0.1` |   | The run | The noise's standard deviation, on the actions scaled to [-1, 1] (NormalActionNoise sigma) |
 | Target smoothing | Noise | `target_policy_noise` | Number | `0.2` |   | The run | Noise on the target policy's actions when the Q targets are computed (target_policy_noise) |
 | Target smoothing | Clipped at | `target_noise_clip` | Number | `0.5` |   | The run | That noise clipped to plus or minus this (target_noise_clip) |
 | Normalise | Observations | `normalize_observations` | On / off | `false` |   | The run | Running mean and variance of the observations, as VecNormalize (norm_obs) |
+| Checkpoints | Save every (minutes) | `save_every_minutes` | Integer | `5` | `0-1440` | The run | Minutes between two checkpoints of the run. One is written while the run trains, between two updates, without holding it up; a run that is cut off goes on from the last one. 0: only at Stop and at the run's end. |
+| Checkpoints | Keep resume checkpoints | `keep_resume_checkpoints` | Integer | `2` | `0-100` | The run | Checkpoints kept in the run's folder: the newest this many stay. Each holds the policy, the optimizers, the statistics, where the run is and the replay buffer. 0: none is written, and a run that is cut off cannot go on. |
+| Checkpoints | Compare best and last | `compare_best_last` | On / off | `true` |   | The run | When a run ends by itself and the policy of its highest mean return over 100 episodes is not its last one, both play the same starts without exploration and the better one is kept. A difference within chance keeps the last one, which has trained longer. Off, or a run that is stopped: the last policy is kept. |
+| Checkpoints | Compared on (starts) | `compare_starts` | Integer | `100` | `10-1000` | The run | Starts each of the two policies plays in that comparison. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

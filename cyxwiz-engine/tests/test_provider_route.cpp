@@ -7,6 +7,7 @@
 // runs on ArrayFire CPU and never meets a real provider.
 
 #include "../../cyxwiz-backend/src/core/device_enumeration_count.h"
+#include "../src/core/arrayfire_backend_discovery_isolation.h"
 #include "../src/core/compute_path_evidence.h"
 #include "../src/core/compute_path_record.h"
 #include "../src/core/execution_device_preferences.h"
@@ -446,6 +447,51 @@ cyxwiz::DeviceInfo InventoryDevice(cyxwiz::DeviceType type, int device_id, const
     return device;
 }
 
+void TestStartupDeviceReorder() {
+    using namespace cyxwiz;
+    const auto original = Device::GetProcessDevice();
+    const auto before = detail::DeviceEnumerationCount();
+    const PendingExecutionDeviceSelection saved{DeviceType::OPENCL, 0, "pci:0000:01:00.0|selected"};
+    auto other = InventoryDevice(DeviceType::OPENCL, 0, "pci:0000:02:00.0|other");
+    auto moved = InventoryDevice(DeviceType::OPENCL, 1, saved.physical_fingerprint);
+    other.device_selectable = moved.device_selectable = true;
+    const auto process_is = [](DeviceType type, int id) {
+        const auto selected = Device::GetProcessDevice();
+        return selected && selected->type == type && selected->device_id == id;
+    };
+
+    CommitExecutionDeviceSelectionState(saved);
+    RefreshExecutionRouteResolution({other, moved});
+    Check(process_is(DeviceType::OPENCL, 0), "previewing a reorder leaves the process device alone");
+    ResolveSavedDeviceAtStartup({other});
+    auto duplicate = moved;
+    duplicate.device_id = 2;
+    ResolveSavedDeviceAtStartup({moved, duplicate});
+    moved.device_selectable = false;
+    ResolveSavedDeviceAtStartup({other, moved});
+    Check(process_is(DeviceType::OPENCL, 0), "missing, ambiguous and unselectable identities cannot redirect workers");
+
+    moved.device_selectable = true;
+    ResolveSavedDeviceAtStartup({other, moved});
+    const auto route = CachedExecutionRouteResolution();
+    Check(route && route->resolved && route->device_id == 1 && process_is(DeviceType::OPENCL, 1),
+          "startup resolves the same physical GPU for compilation and worker threads");
+    const auto selection = GetSavedExecutionDeviceSelection();
+    Check(selection && SameExecutionDeviceSelection(*selection, saved),
+          "resolving a device leaves the user's saved index hint and identity intact");
+    Device::RecordProcessDevice(DeviceType::CPU, 0);
+    ResolveSavedDeviceAtStartup({other, moved});
+    Check(process_is(DeviceType::CPU, 0), "a later explicit process device wins over the saved hint");
+    CommitExecutionDeviceSelectionState(saved);
+    SetPendingExecutionDeviceSelection(DeviceType::CUDA, 2);
+    ResolveSavedDeviceAtStartup({other, moved});
+    Check(process_is(DeviceType::OPENCL, 0), "an uncommitted pending route cannot redirect workers");
+    Check(detail::DeviceEnumerationCount() == before, "startup must reuse its existing device inventory");
+    ClearPendingExecutionDeviceSelection();
+    ClearSavedExecutionDeviceSelection();
+    if (original) Device::RecordProcessDevice(original->type, original->device_id);
+}
+
 // Compile's provider target never enumerates devices (Device::GetAvailableDevices
 // probes every ArrayFire backend; one of them crashes on activation on some
 // machines), and inside a run it is the run's bound device. The GUI Compile
@@ -704,6 +750,7 @@ void TestRunTarget() {
     Check(cyxwiz::SameNeuralDeviceTarget(compile_target, cuda),
           "Compile's provider target is the route chosen in Preferences > Devices");
     TestCompileTargetNeverEnumerates();
+    TestStartupDeviceReorder();
 }
 
 // The Adam part of an RL run's compute path once the joint step failed on
@@ -1086,7 +1133,7 @@ cyxwiz::RLTrainingConfiguration PpoPlanConfig() {
     c.copies = 8;
     c.observation_size = 17;
     c.policy_outputs = 6;
-    c.environment.discrete_actions = false;
+    c.environment.actions.assign(6, {.low = -1.0f, .high = 1.0f});
     for (auto* layers : {&c.policy_layers, &c.value_layers}) {
         for (int i = 0; i < 2; ++i) {
             cyxwiz::CompiledLayer dense;
@@ -1942,6 +1989,16 @@ void TestFusedWorkLimitFromEvidence() {
 }
 
 int main() {
+#ifdef _WIN32
+    const char* configured = std::getenv("AF_DISABLE_GRAPHICS");
+    const auto* enable = std::getenv("CYXWIZ_ENABLE_ARRAYFIRE_GRAPHICS");
+    const bool leave_unset = !configured && enable && std::string(enable) == "1";
+    const std::string expected = configured ? configured : "1";
+    Check(cyxwiz::ConfigureEngineArrayFireGraphics(), "Engine graphics configuration");
+    const auto* active = std::getenv("AF_DISABLE_GRAPHICS");
+    Check(leave_unset ? !active : active && expected == active, "Engine respects the ArrayFire graphics policy");
+    std::cout << "AF_DISABLE_GRAPHICS=" << (active ? active : "unset") << '\n';
+#endif
     if (!cyxwiz::test::BeginOracleTest("test_provider_route")) return 1;
     // With no device asked for, run where the stub provider serves (the
     // default device here may be a GPU).

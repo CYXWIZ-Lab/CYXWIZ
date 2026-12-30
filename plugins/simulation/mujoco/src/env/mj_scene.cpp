@@ -485,11 +485,16 @@ double RobotMass(const mjModel* m, const MjRobotSize& robot) {
 void KickRobot(const mjModel* m, mjData* d, const MjRobotSize& robot, const std::array<double, 3>& dv) {
     const int root = RobotRootBody(m, robot);
     if (root < 0) return;
+    bool placed = false;
     for (int j = m->body_jntadr[root]; j < m->body_jntadr[root] + m->body_jntnum[root]; ++j) {
         const int dof = m->jnt_dofadr[j];
         if (m->jnt_type[j] == mjJNT_FREE) {
             for (int i = 0; i < 3; ++i) d->qvel[dof + i] += dv[i];
         } else if (m->jnt_type[j] == mjJNT_SLIDE) {
+            // The axis as the state has it: what the last step left in the data is one model step old,
+            // and a copy taken back from saved bytes has it fresh (MjEnvBatch::RestoreState)
+            if (!placed) mj_kinematics(m, d);
+            placed = true;
             const mjtNum* axis = d->xaxis + 3 * j;
             d->qvel[dof] += axis[0] * dv[0] + axis[1] * dv[1] + axis[2] * dv[2];
         }
@@ -502,6 +507,9 @@ bool ThrowObject(const mjModel* m, mjData* d, const MjRobotSize& robot, int slot
     const int joint = m->body_jntadr[body];
     if (m->jnt_type[joint] != mjJNT_FREE) return false;
     const int root = RobotRootBody(m, robot);
+    // Where the robot is, from the state as it is now (see KickRobot)
+    mj_kinematics(m, d);
+    mj_comPos(m, d);
     double target[3] = {0.0, 0.0, 0.5};
     if (root >= 0) for (int i = 0; i < 3; ++i) target[i] = d->subtree_com[3 * root + i];
     double velocity[3];

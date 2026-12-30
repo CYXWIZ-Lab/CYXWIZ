@@ -1,5 +1,6 @@
 #include "data_loader_generation_tab.h"
 
+#include "generation_label.h"
 #include "generation_settings_widgets.h"
 
 #include "node_editor.h"
@@ -56,29 +57,10 @@ void Title(const char* text, const char* note = nullptr) {
     }
 }
 
-
-
-// `text` cut with "..." to fit `width` pixels.
-std::string FitText(const std::string& text, float width) {
-    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
-    std::string cut = text;
-    while (!cut.empty() && ImGui::CalcTextSize((cut + "...").c_str()).x > width) {
-        cut.pop_back();
-        while (!cut.empty() && (static_cast<unsigned char>(cut.back()) & 0xC0) == 0x80) cut.pop_back();
-    }
-    return cut + "...";
-}
-
 float SegmentedWidth(const char* const* labels, int count) {
     float total = 0.0f;
     for (int i = 0; i < count; ++i) total += ImGui::CalcTextSize(labels[i], nullptr, true).x + 24.0f;
     return total;
-}
-
-std::string FirstLine(const std::string& text, size_t max_chars) {
-    std::string line = text.substr(0, text.find('\n'));
-    if (line.size() > max_chars) line = line.substr(0, max_chars) + "...";
-    return line;
 }
 
 std::string CheckShort(const cyxwiz::GenerationPreviewCheck& check) {
@@ -223,12 +205,11 @@ bool DataLoaderGenerationTab::RenderPrompts() {
         ImGui::PushID(i);
         const float row_x = ImGui::GetCursorPosX();
         const float row_width = ImGui::GetContentRegionAvail().x;
-        const std::string short_check = FitText(CheckShort(prompts[i].check), row_width * 0.4f);
+        const std::string short_check = FitGenerationLabel(CheckShort(prompts[i].check), row_width * 0.4f);
         const float check_width = ImGui::CalcTextSize(short_check.c_str()).x;
-        const std::string label = FitText(std::to_string(i + 1) + "   " +
-                                              (prompts[i].text.empty() ? std::string("(empty)")
-                                                                       : FirstLine(prompts[i].text, 200)),
-                                          row_width - check_width - 24.0f);
+        const auto prompt = prompts[i].text.empty() ? std::string_view("(empty)") : std::string_view(prompts[i].text);
+        const std::string label = FitGenerationLabel(prompt, row_width - check_width - 24.0f,
+                                                     std::to_string(i + 1) + "   ");
         if (ImGui::Selectable((label + "##row").c_str(), selected_ == i)) selected_ = i;
         ImGui::SameLine(row_x + row_width - check_width);
         ImGui::TextColored(t.text_dim, "%s", short_check.c_str());

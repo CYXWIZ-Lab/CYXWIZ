@@ -54,8 +54,11 @@ Both branches remain part of that checkpoint.
 3. Return to the canvas and press **F5**. Wait for training to finish.
 4. In **Studio Debugger**, choose **Saved runs**. In **Overview > Runs**,
    choose **Compare** on the new training run.
-5. Open **Numerical differences > Backward history**. Keep your run in
-   **A**, leave **B** at **Inspect A only** and choose **Inspect**.
+5. Open **Numerical differences > Backward history**. The debugger reads
+   **A** on its own. In a narrow dock, expand **Choose runs and tolerances**
+   to change **A** or add **B**. Choose **Inspect** after changing A alone.
+6. Select an epoch and a pin. Check the event number and retained value
+   count in **Inspector**. The value at the selected offset follows the pin.
 
 The debugger records the first training batch in each of epochs 1–8.
 It keeps up to 512 pin observations per batch and the first 128 float32

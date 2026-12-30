@@ -56,7 +56,8 @@ public:
     // token table stores them: float). Throws TokenPaddingError naming the
     // role and the row (`row_ids`: the dataset rows) when a real id follows a
     // pad: rows must be padded at the end.
-    std::vector<int32_t> Count(const float* ids, size_t rows, size_t width, const int64_t* row_ids);
+    std::vector<int32_t> Count(const float* ids, size_t rows, size_t width, const int64_t* row_ids,
+                               bool clamp = true);
 
     // `lengths` as Batch::lengths: int32 [rows], recorded as the batch's upload.
     Tensor Upload(const std::vector<int32_t>& lengths) const;

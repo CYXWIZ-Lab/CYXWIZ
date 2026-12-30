@@ -1,5 +1,6 @@
 #include "cyxwiz/optimizers/lr_warmup.h"
 #include "cyxwiz/tensor.h"
+#include "optimizer_utils.h"
 
 #define _USE_MATH_DEFINES
 #include <cmath>
@@ -63,7 +64,7 @@ LRWarmup::LRWarmup(std::unique_ptr<Optimizer> optimizer, int warmup_steps,
     } else {
         base_lr_ = base_lr;
     }
-    if (!std::isfinite(base_lr_) || base_lr_ < 0.0) {
+    if (!optimizer_detail::ValidNonNegative(base_lr_)) {
         throw std::invalid_argument(
             "LRWarmup requires a finite non-negative base learning rate");
     }
@@ -77,6 +78,7 @@ void LRWarmup::Step(std::map<std::string, Tensor>& parameters,
                     const std::map<std::string, Tensor>& gradients) {
     // Match optimizer.step() followed by scheduler.step(): the current rate
     // belongs to this update, and the newly computed rate belongs to the next.
+    optimizer_detail::ValidateStep(current_step_, base_lr_, "LRWarmup::Step");
     optimizer_->Step(parameters, gradients);
     current_step_++;
 

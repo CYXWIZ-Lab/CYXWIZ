@@ -1044,26 +1044,46 @@ __kernel void cyx_ppo_gae(__global const float* rewards, __global const float* v
 // kAdamApplyTensors tensors (eight arguments each) per launch. The sum of
 // squares leaves one partial per work-group of each tensor, from a fixed
 // range, so its order does not change between runs; every work-group of the
-// update adds the partials in the same order and takes the clip's scale.
+// update merges the partials in the same order and takes the clip's scale.
 // Arrays are flat; a tensor's seven arrays have the same count.
 constexpr size_t kAdamSumsqTensors = 32;  // the gradients cyx_adam_sumsq lists
 constexpr size_t kAdamApplyTensors = 8;   // the tensors cyx_adam_apply lists
 constexpr size_t kAdamSumsqGroups = 8;    // work-groups per tensor in the sum of squares
 constexpr size_t kAdamApplyGroups = 64;   // at most, per tensor in the update
 constexpr size_t kAdamPartials = kAdamSumsqTensors * kAdamSumsqGroups;
+constexpr size_t kAdamWorkspaceBytes = kAdamPartials * sizeof(cl_float2);
 static_assert(kAdamSumsqTensors == NeuralOpRequest::kMaxAdamTensors, "kernel and request limits differ");
 constexpr const char* kAdamKernelSource = R"CLC(
-// The work-group's sum of v; every work-item calls it (it holds barriers).
+// A partial (peak, ssq) represents peak^2 * ssq. Only square ratios
+// bounded by one, even on devices without double precision. NaN wins
+// over infinity, and neither zero nor infinity is divided by itself.
+float2 adam_merge(float2 a, float2 b) {
+    if (isnan(a.x) || b.x == 0.0f) return a;
+    if (isnan(b.x) || a.x == 0.0f) return b;
+    if (a.x < b.x) {
+        const float2 tmp = a;
+        a = b;
+        b = tmp;
+    }
+    if (isinf(a.x)) return a;
+    const float ratio = b.x / a.x;
+    return (float2)(a.x, a.y + (b.y * ratio) * ratio);
+}
+
+// The work-group's combined partial. Every work-item calls it (it holds barriers).
 // The group's size is a power of two.
-float adam_group_sum(float v, __local float* sh) {
+float2 adam_group_sum(float2 v, __local float2* sh, int active) {
     const int t = get_local_id(0);
     sh[t] = v;
     barrier(CLK_LOCAL_MEM_FENCE);
     for (int s = get_local_size(0) / 2; s > 0; s >>= 1) {
-        if (t < s) sh[t] += sh[t + s];
+        // Zero-filled lanes beyond active cannot affect these levels.
+        // active is uniform, so the whole group skips the same barriers.
+        if (s >= active) continue;
+        if (t < s) sh[t] = adam_merge(sh[t], sh[t + s]);
         barrier(CLK_LOCAL_MEM_FENCE);
     }
-    const float total = sh[0];
+    const float2 total = sh[0];
     barrier(CLK_LOCAL_MEM_FENCE);
     return total;
 }
@@ -1078,7 +1098,7 @@ __kernel void cyx_adam_sumsq(ADAM_G(0), ADAM_G(1), ADAM_G(2), ADAM_G(3), ADAM_G(
                              ADAM_G(8), ADAM_G(9), ADAM_G(10), ADAM_G(11), ADAM_G(12), ADAM_G(13), ADAM_G(14),
                              ADAM_G(15), ADAM_G(16), ADAM_G(17), ADAM_G(18), ADAM_G(19), ADAM_G(20), ADAM_G(21),
                              ADAM_G(22), ADAM_G(23), ADAM_G(24), ADAM_G(25), ADAM_G(26), ADAM_G(27), ADAM_G(28),
-                             ADAM_G(29), ADAM_G(30), ADAM_G(31), __global float* partial, __local float* sh) {
+                             ADAM_G(29), ADAM_G(30), ADAM_G(31), __global float2* partial, __local float2* sh) {
     const int t = (int)get_group_id(1);
     __global const float* g = 0;
     long n = 0;
@@ -1089,13 +1109,19 @@ __kernel void cyx_adam_sumsq(ADAM_G(0), ADAM_G(1), ADAM_G(2), ADAM_G(3), ADAM_G(
         ADAM_PICK_G(21) ADAM_PICK_G(22) ADAM_PICK_G(23) ADAM_PICK_G(24) ADAM_PICK_G(25) ADAM_PICK_G(26) ADAM_PICK_G(27)
         ADAM_PICK_G(28) ADAM_PICK_G(29) ADAM_PICK_G(30) ADAM_PICK_G(31)
     }
-    float acc = 0.0f;
-    for (long k = get_global_id(0); k < n; k += get_global_size(0)) {
-        const float x = g[k];
-        acc += x * x;
+    const long first = (long)(get_group_id(0) * get_local_size(0));
+    const size_t slot = t * get_num_groups(0) + get_group_id(0);
+    if (first >= n) {
+        // The apply kernel still visits this slot. Clear stale scratch.
+        if (get_local_id(0) == 0) partial[slot] = (float2)(0.0f);
+        return;
     }
-    const float total = adam_group_sum(acc, sh);
-    if (get_local_id(0) == 0) partial[t * get_num_groups(0) + get_group_id(0)] = total;
+    float2 acc = (float2)(0.0f);
+    for (long k = get_global_id(0); k < n; k += get_global_size(0))
+        acc = adam_merge(acc, (float2)(fabs(g[k]), 1.0f));
+    const int active = (int)min((long)get_local_size(0), n - first);
+    const float2 total = adam_group_sum(acc, sh, active);
+    if (get_local_id(0) == 0) partial[slot] = total;
 }
 
 #define ADAM_T(i) __global const float* p##i, __global const float* g##i, __global const float* m##i, \
@@ -1108,19 +1134,9 @@ __kernel void cyx_adam_sumsq(ADAM_G(0), ADAM_G(1), ADAM_G(2), ADAM_G(3), ADAM_G(
 // none, and no clip). Unused tensors are null with a count of 0. norm_out:
 // null, or where the first work-group writes the norm (one launch passes it).
 __kernel void cyx_adam_apply(ADAM_T(0), ADAM_T(1), ADAM_T(2), ADAM_T(3), ADAM_T(4), ADAM_T(5), ADAM_T(6), ADAM_T(7),
-                             __global const float* partial, const int partials, const float max_norm, const float lr,
+                             __global const float2* partial, const int partials, const float max_norm, const float lr,
                              const float b1, const float b2, const float eps, const float bc1, const float bc2,
-                             __global float* norm_out, __local float* sh) {
-    float scale = 1.0f;
-    if (max_norm > 0.0f) {
-        float s = 0.0f;
-        for (int i = get_local_id(0); i < partials; i += get_local_size(0)) s += partial[i];
-        const float sum = adam_group_sum(s, sh);
-        if (norm_out && get_group_id(0) == 0 && get_group_id(1) == 0 && get_local_id(0) == 0) norm_out[0] = sqrt(sum);
-        // As torch's clip_grad_norm_: coef clamped at 1, a NaN kept (fmin would turn NaN into 1)
-        const float coef = max_norm / (sqrt(sum) + 1e-6f);
-        scale = coef >= 1.0f ? 1.0f : coef;
-    }
+                             __global float* norm_out, __local float2* sh) {
     __global const float *p = 0, *g = 0, *m = 0, *v = 0;
     __global float *po = 0, *mo = 0, *vo = 0;
     long n = 0;
@@ -1128,8 +1144,42 @@ __kernel void cyx_adam_apply(ADAM_T(0), ADAM_T(1), ADAM_T(2), ADAM_T(3), ADAM_T(
         ADAM_PICK_T(0) ADAM_PICK_T(1) ADAM_PICK_T(2) ADAM_PICK_T(3) ADAM_PICK_T(4) ADAM_PICK_T(5) ADAM_PICK_T(6)
         ADAM_PICK_T(7)
     }
+    // The launch covers the largest tensor in this group of up to eight.
+    // Smaller tensors need only a prefix of its work-groups. Return before
+    // the reduction, uniformly for every work-item in the group.
+    if ((long)(get_group_id(0) * get_local_size(0)) >= n) return;
+    float scale = 1.0f;
+    float divisor = 0.0f;
+    if (max_norm > 0.0f) {
+        float2 s = (float2)(0.0f);
+        for (int i = get_local_id(0); i < partials; i += get_local_size(0)) s = adam_merge(s, partial[i]);
+        const float2 total = adam_group_sum(s, sh, partials);
+        const float peak = total.x;
+        const float root = sqrt(total.y);
+        const float norm = peak * root;
+        if (norm_out && get_group_id(0) == 0 && get_group_id(1) == 0 && get_local_id(0) == 0) norm_out[0] = norm;
+        // The Intel OpenCL compiler can lower the comparison to a min
+        // that selects 1 for NaN. A NaN norm must reach every gradient.
+        if (isnan(peak)) {
+            scale = peak;
+        } else if (isinf(peak)) {
+            scale = 0.0f;
+        } else if (peak > 1.0f) {
+            // A finite input can have a norm above FLT_MAX. Compute the
+            // clip in units of peak, independent of the reported norm.
+            const float clipped_peak = max_norm / (root + 1e-6f / peak);
+            scale = fmin(1.0f, clipped_peak / peak);
+            if (scale < FLT_MIN) {
+                // Some devices flush a subnormal coefficient to zero.
+                divisor = peak;
+                scale = clipped_peak;
+            }
+        } else {
+            scale = fmin(1.0f, max_norm / (norm + 1e-6f));
+        }
+    }
     for (long k = get_global_id(0); k < n; k += get_global_size(0)) {
-        const float gk = g[k] * scale;
+        const float gk = (divisor > 0.0f ? g[k] / divisor : g[k]) * scale;
         const float mk = b1 * m[k] + (1.0f - b1) * gk;
         const float vk = b2 * v[k] + (1.0f - b2) * gk * gk;
         mo[k] = mk;
@@ -1810,7 +1860,7 @@ public:
         cl_kernel sumsq = nullptr;
         cl_kernel apply = nullptr;
         size_t group = 0;          // both kernels' work-group size: a power of two
-        cl_mem partial = nullptr;  // kAdamPartials sums of squares; the queue's barriers order its use
+        cl_mem partial = nullptr;  // kAdamPartials (peak, ssq) pairs, ordered by the queue's barriers
     };
     // The joint Adam step's kernels for ArrayFire's context/device, in their
     // own program built on first use. Caller holds Mutex().
@@ -1823,7 +1873,7 @@ public:
         adam_.sumsq = clCreateKernel(adam_program_, "cyx_adam_sumsq", &err);
         if (err == CL_SUCCESS) adam_.apply = clCreateKernel(adam_program_, "cyx_adam_apply", &err);
         if (err == CL_SUCCESS)
-            adam_.partial = clCreateBuffer(context, CL_MEM_READ_WRITE, kAdamPartials * sizeof(float), nullptr, &err);
+            adam_.partial = clCreateBuffer(context, CL_MEM_READ_WRITE, kAdamWorkspaceBytes, nullptr, &err);
         // Up to 256 work-items, the largest power of two both kernels take on this device
         size_t most = 256;
         for (cl_kernel kernel : {adam_.sumsq, adam_.apply}) {
@@ -2439,6 +2489,11 @@ public:
         // Same buffer plan as the CUDA provider (contract 0.6.0).
         NeuralResourceEstimate estimate;
         const size_t f = sizeof(float);
+        if (request.op == NeuralOp::AdamStep) {
+            // The provider allocates the reusable partial buffer at kernel creation, even with clipping off.
+            estimate.workspace_bytes = kAdamWorkspaceBytes;
+            return estimate;
+        }
         if (request.op == NeuralOp::Conv2dForward) return estimate;  // straight into the output
         if (request.op == NeuralOp::Conv2dBackward) {
             // The partial sums, for the largest work-group a device can have
@@ -3284,6 +3339,13 @@ private:
         if (!mismatch.empty()) return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract, mismatch);
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
+        // Each tensor has its own count. A count that fits in a Float32 buffer
+        // also fits cl_long with room for the last grid-stride increment.
+        for (size_t t = 0; t < r.adam_tensors; ++t) {
+            if (in[4 * t].elements > std::numeric_limits<size_t>::max() / sizeof(cl_float))
+                return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract,
+                            "adam_step tensor exceeds the Float32 buffer size range");
+        }
         const auto context = static_cast<cl_context>(buffers.queue.cl_context);
         const auto device = static_cast<cl_device_id>(buffers.queue.cl_device);
         const auto queue = static_cast<cl_command_queue>(buffers.queue.cl_queue);
@@ -3324,7 +3386,7 @@ private:
                 set_count(t < tensors ? in[4 * t + 1].elements : 0);
             }
             set_mem(kernels->partial);
-            set(local * sizeof(float), nullptr);  // the group's sums, in local memory
+            set(local * sizeof(cl_float2), nullptr);
             launch(kAdamSumsqGroups, tensors);
             barrier();
             partials = static_cast<int>(tensors * kAdamSumsqGroups);
@@ -3348,8 +3410,8 @@ private:
             for (const float* value : {&max_norm, &lr, &b1, &b2, &eps, &bc1, &bc2}) set(sizeof(float), value);
             // The norm, once: from the first launch
             set_mem(first == 0 && adam_contract::WantsNorm(r, buffers) ? mem(out[3 * tensors]) : nullptr);
-            set(local * sizeof(float), nullptr);
-            launch(std::min(kAdamApplyGroups, (most + local - 1) / local), here);
+            set(local * sizeof(cl_float2), nullptr);
+            launch(std::min(kAdamApplyGroups, 1 + (most - 1) / local), here);
         }
         barrier();
         return ok ? Ok() : ExecFail("adam_step launch failed");

@@ -1,8 +1,13 @@
 #include "test_predictions_table.h"
 
+#include "arrow_number.h"
+
 #include <arrow/api.h>
 #include <arrow/util/key_value_metadata.h>
+#include <nlohmann/json.hpp>
 
+#include <cmath>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -49,10 +54,21 @@ std::shared_ptr<arrow::Table> MakeTable(const TestPredictionsSource& source, con
     if (!source.dataset.empty()) put(kTestPredictionsSourceKey, source.dataset);
     if (!class_names.empty()) {
         std::string joined;
-        for (size_t i = 0; i < class_names.size(); ++i) joined += (i ? "\n" : "") + class_names[i];
-        put(kTestPredictionsClassNamesKey, joined);
+        bool multiline = false;
+        for (size_t i = 0; i < class_names.size(); ++i) {
+            if (i) joined.push_back('\n');
+            const auto& name = class_names[i];
+            if (name.find_first_of("\r\n") == std::string::npos) {
+                joined += name;
+            } else {
+                multiline = true;
+                for (char ch : name) joined += ch == '\r' || ch == '\n' ? ' ' : ch;
+            }
+        }
+        put(kTestPredictionsClassNamesKey, std::move(joined));
+        if (multiline) put(kTestPredictionsClassNamesJsonKey, nlohmann::json(class_names).dump());
     }
-    if (source.loss) put(kTestPredictionsLossKey, std::to_string(*source.loss));
+    if (source.loss && std::isfinite(*source.loss)) put(kTestPredictionsLossKey, std::to_string(*source.loss));
     if (source.seconds > 0.0) put(kTestPredictionsSecondsKey, std::to_string(source.seconds));
     if (source.partial) put(kTestPredictionsPartialKey, "true");
     if (source.model_serial != 0) put(kTestPredictionsModelSerialKey, std::to_string(source.model_serial));
@@ -105,7 +121,8 @@ std::shared_ptr<arrow::Table> BuildTestPredictionsTable(const std::vector<int>& 
                 !used.count("score_" + class_names[c])) {
                 name = "score_" + class_names[c];
             }
-            used.insert(name);
+            // The index fallback can itself be an earlier class's literal name.
+            while (!used.insert(name).second) name += "_";
             arrow::DoubleBuilder score;
             for (size_t i = 0; i < rows; ++i) {
                 if (!score.Append(class_probabilities[i * classes + c]).ok()) return nullptr;
@@ -149,6 +166,33 @@ std::shared_ptr<arrow::Table> BuildRegressionPredictionsTable(const std::vector<
     return MakeTable(source, {}, std::move(fields), columns);
 }
 
+
+// A column of whole numbers (a class index, a row id); false when it is not a
+// number column, has a missing value or a fraction.
+bool ReadPredictionIntegers(const arrow::Table& table, const std::string& name, std::vector<int64_t>& out) {
+    const auto column = table.GetColumnByName(name);
+    if (!column || !IsArrowNumber(column->type()->id()) || column->length() != table.num_rows()) return false;
+    out.clear();
+    out.reserve(static_cast<size_t>(column->length()));
+    for (const auto& chunk : column->chunks()) {
+        for (int64_t i = 0; i < chunk->length(); ++i) {
+            if (chunk->IsNull(i)) return false;
+            // A double cannot preserve every integer above 2^53.
+            if (chunk->type_id() == arrow::Type::INT64) {
+                out.push_back(static_cast<const arrow::Int64Array&>(*chunk).Value(i));
+            } else if (chunk->type_id() == arrow::Type::UINT64) {
+                const auto id = static_cast<const arrow::UInt64Array&>(*chunk).Value(i);
+                if (id > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) return false;
+                out.push_back(static_cast<int64_t>(id));
+            } else {
+                const double v = ArrowNumberAt(*chunk, i);
+                if (!std::isfinite(v) || v < -0x1p63 || v >= 0x1p63 || v != std::floor(v)) return false;
+                out.push_back(static_cast<int64_t>(v));
+            }
+        }
+    }
+    return true;
+}
 
 uint64_t TestPredictionsModelSerial(const arrow::Table& table) {
     const auto metadata = table.schema()->metadata();

@@ -99,7 +99,17 @@ std::vector<std::string> ValidateLanguageModelGenerationConfig(
     if (!std::isfinite(config.length_penalty)) {
         issues.emplace_back("length_penalty must be finite");
     }
+    if (config.eos_token_id >= 0 &&
+        std::find(config.blocked_token_ids.begin(), config.blocked_token_ids.end(), config.eos_token_id) !=
+            config.blocked_token_ids.end()) {
+        issues.emplace_back("blocked_token_ids must not hold the end token");
+    }
     return issues;
+}
+
+std::vector<int64_t> BlockedGenerationTokenIds(int64_t pad_token_id, int64_t eos_token_id) {
+    if (pad_token_id < 0 || pad_token_id == eos_token_id) return {};
+    return {pad_token_id};
 }
 
 void RequireValidLanguageModelGenerationConfig(
@@ -327,6 +337,9 @@ void ApplyLogitPenalties(std::vector<float>& logits, const std::vector<int64_t>&
             if (valid(banned)) logits[static_cast<size_t>(banned)] = -std::numeric_limits<float>::infinity();
         }
     }
+    // Last, so that no penalty above gives a blocked token a score again.
+    for (const int64_t id : config.blocked_token_ids)
+        if (valid(id)) logits[static_cast<size_t>(id)] = -std::numeric_limits<float>::infinity();
 }
 
 // The last position's logits as host values, checked for shape; the first `token_count` of them (0: all).

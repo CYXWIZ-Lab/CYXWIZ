@@ -20,7 +20,7 @@
 // 0 its training rows, 1 its validation part, 2 the rows it holds out. When
 // the graph has data steps before its Data Split, each fold runs them again
 // with its own marks (PrepareStepResult with a StepRunOverride), so the steps
-// that learn (scalers, Missing Value, encoders, the Cox Model, ...) learn
+// that learn (scalers, Missing Value, encoders, a model step, ...) learn
 // from the fold's training rows only (TOFIX272 272.1); otherwise the prepared
 // table in memory is marked. The fold's training table goes to training
 // marked (its Train batcher reads every row marked 0, its validation batcher
@@ -34,12 +34,16 @@
 // folds again, each with the next seed.
 //
 // A graph that trains nothing (no loss) and whose Data Split's training rows
-// come through a fitted model (a Cox Model: rows -> Cox Model -> Data Split;
-// TOFIX272 272.3) is cross-validated without training
-// (RunFittedModelCrossValidation): each fold runs the steps before the Data
-// Split again with its marks, so the Cox Model fits the fold's training rows
-// only, and the fold is scored by the C-index of the risk the model gives
-// its held-out rows. No epochs, so no validation part.
+// come through a fitted model step (a Cox Model, Gradient Boosting, a Random
+// Forest, a Decision Tree: rows -> Cox Model -> Data Split; TOFIX272 272.3,
+// TOFIX274 274.2c), or a Combine Predictions made from such steps (274.4b), is
+// cross-validated without training (RunFittedModelCrossValidation): each fold
+// runs the steps before the Data Split again with its marks, so the model
+// steps fit the fold's training rows only, and the fold is scored by the
+// answer they give its held-out rows (fitted_model_step.h says which): the
+// C-index of a risk, the accuracy and macro F1 of a class label, the MAE,
+// RMSE and R-squared of a number. No epochs, so no validation part, and no
+// loss: a fitted classifier gives a label, not probabilities.
 //
 // It never touches TrainingManager: the trained model in use, the Training
 // Dashboard's runs and the checkpoints stay as they are.
@@ -49,9 +53,10 @@
 // training and validation rows together, no validation part) and keeps its
 // test rows for Test. MarkAllRows, UseAllRows and PrepareAllRowsSteps give
 // that launch its table and settings; a graph that trains nothing fits its
-// Cox Model once on the pool instead (FitFittedModelOnAllRows).
+// model steps once on the pool instead (FitFittedModelOnAllRows).
 
 #include "concordance_index.h"
+#include "fitted_model_step.h"
 #include "graph_compiler.h"
 #include "training_input_preparation.h"
 
@@ -69,9 +74,6 @@ class Table;
 namespace cyxwiz {
 
 class ArrowDataset;
-
-// What a graph's folds are scored by: its target's kind.
-enum class CrossValidationTarget { Classes, Numbers, TimeToEvent };
 
 // The kind of a compiled graph: a time-to-event target, a continuous one, or
 // classes.
@@ -116,8 +118,10 @@ std::string TooFewEventsReason(int folds, int64_t smallest_fold_events);
 std::string TooFewValidationEventsReason(int fold, int repeat, int repeats, int64_t events);
 
 struct CrossValidationScores {
-    double accuracy = 0.0, macro_f1 = 0.0, loss = 0.0;  // classes
-    double mae = 0.0, rmse = 0.0, r2 = 0.0;             // numbers
+    // Classes. A fitted-model graph has no loss (its step gives a label, not
+    // probabilities): the outcome's `fitted` says so, and `loss` is not shown.
+    double accuracy = 0.0, macro_f1 = 0.0, loss = 0.0;
+    double mae = 0.0, rmse = 0.0, r2 = 0.0;  // numbers
     // Time to event: the C-index (inside each stratum, then their mean, when
     // the run has a strata column), its text, each stratum's, and the events
     // among the rows scored.
@@ -146,7 +150,8 @@ struct CrossValidationRun {
     double seconds = 0.0;
     // What the fold's fit said of its rows (a fitted-model graph): the columns
     // its Cox Model left out ("left out of the fit, one value in every row:
-    // 'flag' (coefficient 0)"); "" none.
+    // 'flag' (coefficient 0)"), for a blend each Cox Model's under its step's
+    // name ("'Risk A': left out of ..."); "" none.
     std::string note;
 };
 
@@ -210,8 +215,10 @@ struct CrossValidationOutcome {
     bool validation_part = false;          // each fold carved a validation part
     double validation_share = 0.0;         // of a fold's training rows
     // The folds fitted the graph's model in its data steps (a fitted-model
-    // graph): nothing trained, so no epochs.
+    // graph): nothing trained, so no epochs, and classes have no loss.
+    // `words`: how the texts name that model.
     bool fitted = false;
+    FittedModelWords words;
     std::vector<CrossValidationRun> runs;  // repeat by repeat, fold order; a learning curve share by share
     double seconds = 0.0;
     // What each training was given (a graph that trains): the graph's
@@ -241,28 +248,14 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                                          const CrossValidationCallbacks& callbacks = {},
                                          const CrossValidationGraph* graph = nullptr);
 
-// The fitted model a graph that trains nothing is cross-validated by: its
-// Data Split's training rows come through a Cox Model (the Data Split's
-// training input or a step after it) and it has no loss. `refusal` says why
-// it cannot be (more than one Cox Model before the Data Split). None for a
-// graph that trains (a loss: a Cox Model before its Data Split refits per
-// fold through RunCrossValidation) or has no Cox Model before its Data Split.
-struct FittedModelStep {
-    int node = -1;  // the Cox Model
-    std::string name;
-    std::string time_column, event_column;
-    std::string risk_column = "risk";
-    std::string refusal;
-};
-std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>& nodes,
-                                                 const std::vector<gui::NodeLink>& links);
-
 // The column whose shares a fitted-model cross-validation's folds keep when
-// stratified, read from the Data Input's table: the Cox Model's event column
-// when the table has it, else the Data Input's own Event column when it has
-// that (a data step renames the event), else "" (the steps make the event:
-// the folds keep no event shares).
-std::string FittedFoldEventsColumn(const arrow::Table& table, const FittedModelStep& step, const gui::MLNode& source);
+// stratified, read from the Data Input's table. Time to event: the model's
+// event column when the table has it, else the Data Input's own Event column
+// when it has that (a data step renames the event). Classes: the model's
+// target when the table has it, else the Data Input's own label column. Else ""
+// (the steps make the column: the folds keep no shares), as for numbers, whose
+// folds are never stratified (RunCrossValidation's rule).
+std::string FittedFoldSharesColumn(const arrow::Table& table, const FittedModelStep& step, const gui::MLNode& source);
 
 // The one Data Input the steps before `feeder` read (`source`, nullptr when
 // none); false with `error` when they read more than one, since the folds
@@ -288,14 +281,21 @@ std::optional<FoldsReadGraph> FoldsGraphWithoutTestInput(const std::vector<gui::
 // Cross-validates a fitted-model graph (FittedModelStepOf) without training:
 // for each fold the steps before the Data Split run again with its marks
 // (PrepareStepResult with a StepRunOverride: no prepared-data cache, every
-// file under a scratch folder, the project untouched), the Cox Model fits the
-// fold's training rows, and the fold's score is the C-index of its held-out
-// rows' risk (inside each group of `settings.strata_column` when set; there is
-// no Cox Loss to take one from). The rows are the training input's (one Data
+// file under a scratch folder, the project untouched), the model steps fit the
+// fold's training rows, and the fold is scored by the answer they give its
+// held-out rows. Time to event: the C-index of the risk (inside each group of
+// `settings.strata_column` when set; there is no Cox Loss to take one from).
+// Classes: accuracy and macro F1 as Test counts them, over the classes of all
+// the rows used, so a class the fit never saw is a wrong answer. Numbers: MAE,
+// RMSE and R-squared, R-squared NaN when the fold's numbers do not vary. Every
+// held-out row is scored: one with no label, number, time, event or answer is
+// refused with the count. The rows are the training input's (one Data
 // Input, in memory) less the graph's test rows. Refused in words: a graph
-// that is not one, a learning curve, a validation part asked for (On), and
-// as RunCrossValidation refuses (folds, repeats, given folds, too few events
-// for the folds, a strata column the table lacks). Blocking: run it on a task.
+// that is not one or whose answer cannot be scored (FittedModelStep::refusal),
+// a learning curve, a validation part asked for (On), a strata column for
+// classes or numbers, and as RunCrossValidation refuses (folds, repeats, given
+// folds, too few events for the folds, a strata column the table lacks).
+// Blocking: run it on a task.
 CrossValidationOutcome RunFittedModelCrossValidation(const CrossValidationGraph& graph,
                                                      const CrossValidationSettings& settings,
                                                      const CrossValidationCallbacks& callbacks = {});
@@ -303,7 +303,8 @@ CrossValidationOutcome RunFittedModelCrossValidation(const CrossValidationGraph&
 // The outcome's columns, one value per training, as the published table and
 // Export CSV hold them: repeat, fold, share, train_rows, val_rows; with a
 // validation part fit_val_rows and best_epoch; the held-out scores (classes:
-// val_accuracy, val_macro_f1, val_loss; numbers: val_mae, val_rmse, val_r2;
+// val_accuracy, val_macro_f1 and, but for a fitted-model graph, val_loss;
+// numbers: val_mae, val_rmse, val_r2;
 // time to event: val_events, val_c_index, one val_c_index_<stratum> per
 // stratum and, with a validation part, best_val_c_index); for a learning
 // curve the training rows' scores (train_...); epochs (not for a fitted-model
@@ -311,7 +312,7 @@ CrossValidationOutcome RunFittedModelCrossValidation(const CrossValidationGraph&
 struct OutcomeColumn {
     std::string name;
     bool whole = false;  // whole numbers
-    std::vector<double> values;  // NaN: none (a stratum a fold had no pair in)
+    std::vector<double> values;  // NaN: none (a stratum a fold had no pair in, the R-squared of one repeated number)
 };
 std::vector<OutcomeColumn> OutcomeColumns(const CrossValidationOutcome& outcome);
 
@@ -374,21 +375,25 @@ AllRowsSteps PrepareAllRowsSteps(const TrainingConfiguration& config, const Cros
                                  const std::function<bool()>& should_cancel = {});
 
 // A fitted-model graph (FittedModelStepOf) after its cross-validation: its
-// data steps run once with the pool marked Train, so the Cox Model fits every
-// row the folds used, and the graph's test rows are scored by the C-index of
-// the risk it gives them (inside each group of `strata_column`, "" none).
-// Nothing is kept: the fit's files go with its scratch folder. Blocking.
+// data steps run once with the pool marked Train, so the model steps fit every
+// row the folds used, and the graph's test rows are scored as a fold's
+// held-out rows are (time to event: inside each group of `strata_column`, ""
+// none; refused for classes and numbers). Nothing is kept: the fit's files go
+// with its scratch folder. Blocking.
 struct AllRowsFit {
     bool ok = false;
     bool cancelled = false;
     std::string error;
-    int64_t rows = 0, events = 0;            // the pool the Cox Model fitted
+    CrossValidationTarget kind = CrossValidationTarget::TimeToEvent;
+    FittedModelWords words;                  // how the texts name what was fitted
+    int64_t rows = 0, events = 0;            // the pool the model steps fitted; its events (time to event)
     int64_t test_rows = 0, test_events = 0;  // the graph's test rows, scored
-    std::optional<double> test_c_index;      // none without test rows
+    std::optional<double> test_c_index;      // time to event: none without test rows or a pair to compare
     std::string test_c_index_text;           // DescribeConcordance
     std::vector<StratumConcordance> strata;
+    CrossValidationScores test;  // classes and numbers: the test rows' scores
     std::string note;  // the columns the fit left out ("" none)
-    std::shared_ptr<arrow::Table> table;  // the steps' table (tests: the risk of every row)
+    std::shared_ptr<arrow::Table> table;  // the steps' table (tests: the answer of every row)
 };
 AllRowsFit FitFittedModelOnAllRows(const CrossValidationGraph& graph, const std::string& strata_column,
                                    const std::function<bool()>& should_cancel = {});

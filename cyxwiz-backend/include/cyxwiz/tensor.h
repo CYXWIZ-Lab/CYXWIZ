@@ -53,6 +53,8 @@ public:
     size_t NumBytes() const;
     DataType GetDataType() const { return dtype_; }
     int NumDimensions() const { return static_cast<int>(shape_.size()); }
+    // True when ReadData can use existing host storage without a device transfer.
+    bool HasCurrentHostData() const noexcept { return host_current_ && host_buffer_ != nullptr; }
 
     // Explicit host access. ReadData preserves a current device copy;
     // MutableData invalidates it because the caller may modify host memory.

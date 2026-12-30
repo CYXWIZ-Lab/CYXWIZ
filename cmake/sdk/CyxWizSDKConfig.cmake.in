@@ -33,6 +33,16 @@ if(NOT TARGET CyxWiz::PluginSDK)
         INTERFACE_COMPILE_FEATURES cxx_std_20)
 endif()
 
+# CyxWiz::EnvironmentSDK: the headers alone, for a plugin that is only
+# environments for reinforcement learning (plugin/environment_plugin.h). It
+# links nothing of CyxWiz, so any compiler with C++20 will do.
+if(NOT TARGET CyxWiz::EnvironmentSDK)
+    add_library(CyxWiz::EnvironmentSDK INTERFACE IMPORTED)
+    set_target_properties(CyxWiz::EnvironmentSDK PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${_cyxwiz_sdk_root}/include"
+        INTERFACE_COMPILE_FEATURES cxx_std_20)
+endif()
+
 # CyxWiz::PluginImGui: the Engine's own Dear ImGui (headers and static
 # library), for a plugin with panels (IPanelProvider). Link it beside
 # CyxWiz::PluginSDK; a panel built with any other ImGui is refused at load.

@@ -14,13 +14,14 @@ namespace cyxwiz::rl_rules {
 namespace {
 
 using plugin::PluginEnvironmentInfo;
-using plugin::PluginEnvironmentRule;
 using plugin::PluginRuleKind;
 using plugin::PluginTaskGroup;
 using rl_graph::Number;
 using rl_graph::Plural;
 
 constexpr const char* kDot = " \xC2\xB7 ";
+constexpr const char* kValueOnly = "only a value network sees it, while it trains";
+constexpr size_t kChoicesNamed = 6;  // more are counted, not listed
 
 // "0.04 s per action"; two physics ticks at 60 Hz are "0.0333 s"
 std::string StepText(double seconds) {
@@ -38,19 +39,27 @@ std::string Joined(std::initializer_list<std::string> parts) {
 }
 
 // "Joint positions (6 values, rad)". A unit of "1" is a number without one, as a quantity's is
-std::string RuleName(const PluginEnvironmentRule& rule) {
-    std::string beside = rule.size > 1 ? Plural(rule.size, "value", "values") : std::string();
-    if (!rule.unit.empty() && rule.unit != "1") beside += (beside.empty() ? "" : ", ") + rule.unit;
-    return beside.empty() ? rule.name : rule.name + " (" + beside + ")";
+std::string Titled(const std::string& name, int size, const std::string& unit) {
+    std::string beside = size > 1 ? Plural(size, "value", "values") : std::string();
+    if (!unit.empty() && unit != "1") beside += (beside.empty() ? "" : ", ") + unit;
+    return beside.empty() ? name : name + " (" + beside + ")";
 }
 
 // What the environment accepts for `size` actions from the `first` on
 std::string Bounds(const PluginEnvironmentInfo& info, size_t first, size_t size) {
-    if (info.discrete_actions) return "one of " + Plural(info.action_count, "choice", "choices");
-    if (size == 0 || first + size > info.action_low.size() || first + size > info.action_high.size()) return {};
-    const float low = info.action_low[first], high = info.action_high[first];
+    if (size == 0 || first + size > info.actions.size()) return {};
+    const float low = info.actions[first].low, high = info.actions[first].high;
+    const int choices = info.actions[first].choices;
     for (size_t i = first; i < first + size; ++i)
-        if (info.action_low[i] != low || info.action_high[i] != high) return "each value has its own bounds";
+        if (info.actions[i].low != low || info.actions[i].high != high || info.actions[i].choices != choices)
+            return "each value has its own bounds";
+    const auto& names = info.actions[first].choice_names;
+    if (size == 1 && !names.empty() && names.size() <= kChoicesNamed) {
+        std::string listed;
+        for (const auto& name : names) listed += (listed.empty() ? "one of " : ", ") + name;
+        return listed;
+    }
+    if (choices > 0) return (size > 1 ? "each one of " : "one of ") + Plural(choices, "choice", "choices");
     if (std::isfinite(low) && std::isfinite(high)) return Number(low) + " to " + Number(high);
     if (std::isfinite(low)) return Number(low) + " or more";
     if (std::isfinite(high)) return Number(high) + " or less";
@@ -62,14 +71,20 @@ std::vector<Line> Described(const Inputs& in, PluginRuleKind kind) {
     std::vector<Line> lines;
     if (!in.rules) return lines;
     size_t action = 0;
+    int64_t observed = 0;
     for (const auto& rule : in.rules->rules) {
         if (rule.kind != kind) continue;
-        std::string bounds;
+        std::string bounds, seen;
+        if (kind == PluginRuleKind::Observation) {
+            // What only a value network may see comes last
+            if (observed >= in.info.PolicyObservationSize()) seen = kValueOnly;
+            observed += rule.size;
+        }
         if (kind == PluginRuleKind::Action) {
             bounds = Bounds(in.info, action, static_cast<size_t>(rule.size));
             action += static_cast<size_t>(rule.size);
         }
-        lines.push_back({RuleName(rule), Joined({bounds, rule.text})});
+        lines.push_back({Titled(rule.name, rule.size, rule.unit), Joined({bounds, rule.text, seen})});
     }
     return lines;
 }
@@ -105,13 +120,25 @@ std::vector<Row> Rows(const Inputs& in) {
 
     Row observations{"Observations", Described(in, PluginRuleKind::Observation)};
     if (observations.lines.empty())
-        observations.lines.push_back({Plural(info.observation_size, "value", "values"), kNotDescribed});
-    Append(observations.lines, PythonLines(in, PluginTaskGroup::Observations));
+        for (const auto& group : info.observation)
+            observations.lines.push_back(
+                {Titled(group.name, group.size, group.unit), group.policy_sees ? "" : kValueOnly});
+    auto python = PythonLines(in, PluginTaskGroup::Observations);
+    if (observations.lines.empty() && python.empty()) observations.lines.push_back({"", kNotDescribed});
+    Append(observations.lines, std::move(python));
 
     Row action{"Action", Described(in, PluginRuleKind::Action)};
+    if (action.lines.empty() && std::any_of(info.actions.begin(), info.actions.end(),
+                                            [](const auto& one) { return !one.name.empty(); })) {
+        for (size_t k = 0; k < info.actions.size(); ++k) {
+            const auto& one = info.actions[k];
+            const std::string name = one.name.empty() ? "Action " + std::to_string(k + 1) : one.name;
+            action.lines.push_back({Titled(name, 1, one.unit), Bounds(info, k, 1)});
+        }
+    }
     if (action.lines.empty()) {
-        const std::string bounds = Bounds(info, 0, static_cast<size_t>(std::max(info.action_size, 0)));
-        action.lines.push_back({Plural(info.action_size, "value", "values"), Joined({bounds, kNotDescribed})});
+        const std::string bounds = Bounds(info, 0, static_cast<size_t>(std::max(info.ActionSize(), 0)));
+        action.lines.push_back({Plural(info.ActionSize(), "value", "values"), Joined({bounds, kNotDescribed})});
     }
 
     // Not every environment has any, so none is not missing
@@ -120,7 +147,7 @@ std::vector<Row> Rows(const Inputs& in) {
     Row reward{"Reward", Described(in, PluginRuleKind::Reward)};
     if (reward.lines.empty())
         for (const auto& term : info.reward_terms) reward.lines.push_back({term.name, term.note});
-    auto python = PythonLines(in, PluginTaskGroup::Rewards);
+    python = PythonLines(in, PluginTaskGroup::Rewards);
     if (reward.lines.empty() && !NothingBeside(in, python)) reward.lines.push_back({"", kNotDescribed});
     Append(reward.lines, std::move(python));
 
@@ -192,13 +219,13 @@ Page BuildPage(const Inputs& in) {
     if (!in.rules) page.description = info.description;
     page.problem = in.rules_problem;
 
-    int64_t observed = info.observation_size;
+    int64_t observed = info.PolicyObservationSize();
     for (const auto& term : in.engine_terms)
         if (term.kind.group == static_cast<int>(PluginTaskGroup::Observations)) observed += term.kind.size;
     page.flow = {{{"Environment", Plural(static_cast<int>(observed), "observation", "observations")},
-                  {"Engine policy", info.discrete_actions
-                                        ? "1 of " + Plural(info.action_count, "choice", "choices")
-                                        : Plural(info.action_size, "action", "actions")},
+                  {"Engine policy", info.OneChoice()
+                                        ? "1 of " + Plural(info.ChoiceCount(), "choice", "choices")
+                                        : Plural(info.ActionSize(), "action", "actions")},
                   {"Simulation", "Reward + state"}}};
     page.rows = Rows(in);
     page.learns = Learns(in.learner);

@@ -178,22 +178,30 @@ const cyxwiz::BackendPlacementEntry* FindPlacement(
 }
 
 // A step before the Data Split that learns from every row (K-Means here, behind
-// another step) is warned with CW-C-0206 (TOFIX178 S0-g5). Its own function:
-// main's frame is near the stack limit.
+// another step) is warned with CW-C-0206 (TOFIX178 S0-g5). A Decision Tree in
+// the same chain learns from the Train rows (TOFIX274 274.2a) and is not
+// warned. Its own function: main's frame is near the stack limit.
 void CheckEveryRowStepWarned(const gui::MLNode& source, const gui::MLNode& run_step,
                              const std::vector<gui::MLNode>& split_to_model) {
+    auto train_rows = Node(
+        69,
+        gui::NodeType::DecisionTreeClassifier,
+        "Tree",
+        {Pin(6901, gui::PinType::Dataset, "Data", true)},
+        {Pin(6902, gui::PinType::Dataset, "Predictions", false)});
     auto every_row = Node(
         68,
         gui::NodeType::KMeansCluster,
         "Group",
         {Pin(6801, gui::PinType::Dataset, "Data", true)},
         {Pin(6802, gui::PinType::Dataset, "Reduced", false)});
-    std::vector<gui::MLNode> nodes = {source, run_step, every_row};
+    std::vector<gui::MLNode> nodes = {source, run_step, train_rows, every_row};
     nodes.insert(nodes.end(), split_to_model.begin(), split_to_model.end());
     cyxwiz::GraphCompiler compiler;
     const auto config = compiler.Compile(nodes, {
         Link(1, 60, 6001, 66, 6601),
-        Link(2, 66, 6602, 68, 6801),
+        Link(2, 66, 6602, 69, 6901),
+        Link(9, 69, 6902, 68, 6801),
         Link(3, 68, 6802, 62, 6201),
         Link(4, 62, 6204, 63, 6301),
         Link(5, 63, 6302, 2, 201),
@@ -201,11 +209,16 @@ void CheckEveryRowStepWarned(const gui::MLNode& source, const gui::MLNode& run_s
         Link(7, 63, 6303, 14, 1402),
         Link(8, 14, 1403, 5, 501)}, true);
     bool warned = false;
-    for (const auto& issue : config.issues)
+    bool tree_warned = false;
+    for (const auto& issue : config.issues) {
         warned |= issue.level == cyxwiz::IssueLevel::Warning && issue.node_id == every_row.id &&
                   issue.error_code == std::string(cyxwiz::errors::Compiler::LearnsFromEveryRow) &&
                   issue.message.find("'Group' learns from every row before the Data Split") != std::string::npos;
+        tree_warned |= issue.node_id == train_rows.id &&
+                       issue.error_code == std::string(cyxwiz::errors::Compiler::LearnsFromEveryRow);
+    }
     Check(warned, "K-Means behind another step before the Data Split is warned (CW-C-0206)");
+    Check(!tree_warned, "a Decision Tree before the Data Split learns from the Train rows and is not warned");
 }
 
 // The Data Loader's Labels wired into a node of the model: the forward hands
@@ -938,6 +951,19 @@ int main() {
                        "learning_rate is authoritative"),
           "canonical learning_rate should win over a conflicting legacy lr");
 
+    auto overflow_optimizer = configured_optimizer;
+    overflow_optimizer.parameters = {{"learning_rate", "1e20"}, {"weight_decay", "1e20"}};
+    auto decay_config = compiler.Compile(
+        {data, dense, loss, overflow_optimizer},
+        {Link(1, 1, 101, 2, 201),
+         Link(2, 2, 202, 4, 401),
+         Link(3, 1, 102, 4, 402),
+         Link(4, 4, 403, 5, 501)},
+        true);
+    Check(!decay_config.is_valid && HasIssueText(decay_config, "weight_decay") &&
+              HasIssueCode(decay_config, cyxwiz::errors::Compiler::InvalidParameter),
+          "AdamW must reject overflow before model construction");
+
     configured_optimizer.parameters["beta1"] = "not-a-number";
     optimizer_config = compiler.Compile(
         {data, dense, loss, configured_optimizer},
@@ -1089,6 +1115,16 @@ int main() {
         {gui::NodeType::RMSprop, cyxwiz::OptimizerType::RMSprop, "RMSprop"},
         {gui::NodeType::Adagrad, cyxwiz::OptimizerType::AdaGrad, "Adagrad"},
         {gui::NodeType::NAdam, cyxwiz::OptimizerType::NAdam, "NAdam"},
+        {gui::NodeType::Adadelta, cyxwiz::OptimizerType::Adadelta, "Adadelta"},
+        {gui::NodeType::LAMB, cyxwiz::OptimizerType::LAMB, "LAMB"},
+        {gui::NodeType::Lion, cyxwiz::OptimizerType::Lion, "Lion"},
+        {gui::NodeType::Adamax, cyxwiz::OptimizerType::Adamax, "Adamax"},
+        {gui::NodeType::RAdam, cyxwiz::OptimizerType::RAdam, "RAdam"},
+        {gui::NodeType::Adafactor, cyxwiz::OptimizerType::Adafactor, "Adafactor"},
+        {gui::NodeType::Muon, cyxwiz::OptimizerType::Muon, "Muon"},
+        {gui::NodeType::ASGD, cyxwiz::OptimizerType::ASGD, "ASGD"},
+        {gui::NodeType::Rprop, cyxwiz::OptimizerType::Rprop, "Rprop"},
+        {gui::NodeType::LARS, cyxwiz::OptimizerType::LARS, "LARS"},
     };
 
     for (const auto& optimizer_case : optimizer_cases) {

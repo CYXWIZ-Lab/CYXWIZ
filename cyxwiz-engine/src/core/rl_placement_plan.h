@@ -52,7 +52,7 @@ inline size_t JointAdamTensors(const RLTrainingConfiguration& c) {
         case RLAlgorithm::TD3: return std::max(rl::Td3CriticsAdamTensors(q), rl::ActorAdamTensors(policy));
         case RLAlgorithm::PPO: break;
     }
-    return rl::PpoAdamTensors(policy, value, !c.environment.discrete_actions);
+    return rl::PpoAdamTensors(policy, value, !c.environment.OneChoice());
 }
 
 }  // namespace rl_placement_detail
@@ -135,7 +135,7 @@ inline ExecutionPlacementPlan BuildRLExecutionPlacementPlan(const RLTrainingConf
         NeuralOpRequest sample;
         sample.op = NeuralOp::PpoSample;
         sample.batch = copies;
-        sample.ppo_discrete = c.environment.discrete_actions;
+        sample.ppo_discrete = c.environment.OneChoice();
         sample.ppo_width = width;
         add_op("PPO sample", "RL.PPO.Sample", GpuOperationFamily::PpoSample, sample);
         NeuralOpRequest loss = sample;

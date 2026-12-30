@@ -17,10 +17,6 @@
 #include "interfaces/i_panel_provider.h"
 #include "interfaces/i_node_provider.h"
 #include "interfaces/i_simulation_provider.h"
-#include "interfaces/i_environment_provider.h"
-#include "interfaces/i_environment_evaluation_provider.h"
-#include "interfaces/i_environment_rules_provider.h"
-#include "interfaces/i_task_provider.h"
 #include "interfaces/i_tensor_node_provider.h"
 #include <cyxwiz/sequential.h>
 #include "interfaces/i_training_hook.h"
@@ -500,7 +496,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
         // offer is not registered and the reason is reported.
         const auto permitted = [&](PluginPermission permission, const char* what) {
             if (ctx->CheckPermission(permission, what)) return true;
-            plugin->skipped_nodes.push_back(std::string(what) + ": GetRequiredPermissions() does not include the " +
+            plugin->skipped_nodes.push_back(std::string(what) + ": the plugin does not ask for the " +
                                             ctx->PermissionLabel(permission) + " permission");
             return false;
         };
@@ -577,45 +573,33 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
             }
         }
 
-        // Register the environments for reinforcement learning (plugin API 1.4, with crash isolation)
-        auto* environment_provider = static_cast<IEnvironmentProvider*>(instance->QueryInterface("IEnvironmentProvider"));
-        if (environment_provider && !permitted(PluginPermission::Training, "IEnvironmentProvider")) environment_provider = nullptr;
-        if (auto* p = environment_provider) {
-            // Optional, under the same permission: their rules in words, and how to test a policy
-            auto* rules = static_cast<IEnvironmentRulesProvider*>(instance->QueryInterface("IEnvironmentRulesProvider"));
-            auto* evaluation =
-                static_cast<IEnvironmentEvaluationProvider*>(instance->QueryInterface("IEnvironmentEvaluationProvider"));
+        // Register the environments for reinforcement learning and the tasks built in the graph
+        // (plugin/environment_api.h; every call is crash-isolated in there). Without them the rest of the
+        // plugin still works: what is wrong is reported and it goes on, unless it crashed.
+        const auto* environments = static_cast<const CyxwizEnvironmentApi*>(instance->QueryInterface(CYXWIZ_ENVIRONMENT_API_NAME));
+        if (environments && permitted(PluginPermission::Training, "Environments")) {
             auto& lease = extension_leases_[plugin_id];
             if (!lease) lease = std::make_shared<ExtensionLease>();
-            auto reg_result = security::SafeExecute(plugin_id, "RegisterEnvironments", [&]() {
-                const auto environments = p->GetEnvironments();
-                for (const auto& environment : environments)
-                    PluginEnvironmentRegistry::Instance().Register(plugin_id, environment, p, lease, rules, evaluation);
-                spdlog::info("PluginManager: Registered {} environments for '{}'", environments.size(), plugin_id);
-            });
-            if (!reg_result.success) {
+            const auto added = [&](const char* what, const PluginOffer& offer) {
+                if (offer.reply == PluginReply::Done)
+                    spdlog::info("PluginManager: Registered {} {} for '{}'", offer.listed, what, plugin_id);
+                if (offer.reply == PluginReply::Refused) {
+                    spdlog::warn("PluginManager: the {} of '{}' are not added: {}", what, plugin_id, offer.words);
+                    plugin->skipped_nodes.push_back(std::string("Its ") + what + ": " +
+                                                    (offer.words.empty() ? "it does not say which it has" : offer.words));
+                }
+                if (offer.reply != PluginReply::Failed) return true;
                 plugin->state = PluginState::Failed;
-                plugin->error_message = reg_result.error_message;
+                plugin->error_message = offer.words;
                 return false;
-            }
-        }
-
-        // Register the tasks built in the graph (plugin API 1.7, with crash isolation)
-        auto* task_provider = static_cast<ITaskProvider*>(instance->QueryInterface("ITaskProvider"));
-        if (task_provider && !permitted(PluginPermission::Training, "ITaskProvider")) task_provider = nullptr;
-        if (auto* p = task_provider) {
-            auto& lease = extension_leases_[plugin_id];
-            if (!lease) lease = std::make_shared<ExtensionLease>();
-            auto reg_result = security::SafeExecute(plugin_id, "RegisterTasks", [&]() {
-                const auto description = p->DescribeTasks();
-                PluginTaskRegistry::Instance().Register(plugin_id, description, p, lease);
-                spdlog::info("PluginManager: Registered {} task term kinds for '{}'", description.kinds.size(), plugin_id);
-            });
-            if (!reg_result.success) {
-                plugin->state = PluginState::Failed;
-                plugin->error_message = reg_result.error_message;
+            };
+            if (!added("environments", PluginEnvironmentRegistry::Instance().Register(plugin_id, environments, lease)) ||
+                !added("task term kinds", PluginTaskRegistry::Instance().Register(plugin_id, environments, lease)))
                 return false;
-            }
+        } else if (!environments && instance->QueryInterface("IEnvironmentProvider")) {
+            // The author did as for the other interfaces: without this, nothing would show and nothing say why
+            plugin->skipped_nodes.push_back("Its environments: QueryInterface must return them through PluginEnvironments "
+                                            "(plugin/environment_plugin.h), not as an IEnvironmentProvider");
         }
 
         // Register nodes (with crash isolation)

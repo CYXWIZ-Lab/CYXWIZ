@@ -1750,14 +1750,17 @@ TrainingConfig ModelExporter::CreateTrainingConfig(
     TrainingConfig config;
 
     if (optimizer) {
-        // Get optimizer type name
-        // Note: This is a simplified implementation
-        // In a full implementation, we'd have a proper type system
-        config.optimizer_type = "Adam";  // Default, should be extracted from optimizer
+        // The training path supplies trained_config. A standalone export
+        // may have only the optimizer, so use its exact checkpoint identity.
         config.learning_rate = static_cast<float>(optimizer->GetLearningRate());
-
-        // Get other optimizer parameters if available
-        // This depends on the optimizer interface
+        OptimizerState snapshot;
+        std::string error;
+        if (optimizer->ExportState(snapshot, error)) {
+            config.optimizer_type = snapshot.optimizer_type;
+            config.optimizer_options = std::move(snapshot.hyperparameters);
+        } else {
+            config.optimizer_type = "Unknown";
+        }
     }
 
     if (metrics) {
@@ -1776,12 +1779,31 @@ TrainingHistory ModelExporter::CreateTrainingHistory(const TrainingMetrics* metr
         history.accuracy_history = metrics->accuracy_history;
         history.val_loss_history = metrics->val_loss_history;
         history.val_accuracy_history = metrics->val_accuracy_history;
+        const RunMeasure* const measure = metrics->measure.get();
+        if (measure) {
+            history.measure = measure->key;
+            history.measure_history = metrics->measure_history;
+            history.val_measure_history = metrics->val_measure_history;
+            history.best_val_measure = metrics->best_val_measure;
+        }
 
-        // Compute best metrics
+        // The best epoch as the run judged it: by its own measure, else by its
+        // validation loss, else (no validation) by the training loss.
+        if (measure && measure->judges_run && !metrics->val_measure_history.empty()) {
+            history.best_by = "val_" + measure->key;
+            history.best_epoch = metrics->best_measure_epoch;
+        } else if (!metrics->val_loss_history.empty()) {
+            history.best_by = "val_loss";
+            history.best_epoch = metrics->best_loss_epoch;
+        }
+
         if (!history.loss_history.empty()) {
             auto min_it = std::min_element(history.loss_history.begin(), history.loss_history.end());
             history.best_loss = *min_it;
-            history.best_epoch = static_cast<int>(std::distance(history.loss_history.begin(), min_it));
+            if (history.best_by.empty()) {
+                history.best_by = "loss";
+                history.best_epoch = static_cast<int>(std::distance(history.loss_history.begin(), min_it)) + 1;
+            }
         }
 
         if (!history.accuracy_history.empty()) {

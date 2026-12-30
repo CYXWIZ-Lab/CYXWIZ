@@ -671,28 +671,45 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Action(f, "train.compile", "Compile Graph", "Checks the graph and reports every problem found."));
         i.push_back(Action(f, "train.local_debug", "Local Debug", "Runs a short debug pass on this machine."));
         i.push_back(Sep());
+        // The canvas's RL run is a training as any other: the same entries
+        // act on it. It says in its own words why nothing else may start
+        // (its learner; that it compares its two policies).
+        const bool rl = !idle && in.rl_run;
+        const bool rl_words = !in.rl_busy.empty() && (idle || in.rl_run);
+        const bool rl_comparing = rl && in.rl_comparing;
+        const bool rl_saves = rl && in.run_keeps_checkpoints && !rl_comparing;
         i.push_back(Action(f, "train.start", "Start Training", "Compiles the graph and starts training.",
-                           Opts{idle ? "" : "Training is already running. Stop it first."}));
+                           Opts{rl_words ? in.rl_busy : idle ? "" : "Training is already running. Stop it first."}));
         if (paused) {
             i.push_back(Action(f, "train.resume", "Resume Training", "Continues the paused run."));
         } else if (!waiting_for_gpu) {  // a run waiting for the GPU can only be stopped
             i.push_back(Action(f, "train.pause", "Pause Training", "Pauses the run.",
-                               Opts{idle ? "No training is running." : ""}));
+                               Opts{idle           ? "No training is running."
+                                    : rl_comparing ? "The run has ended: it compares its best policy with its last one."
+                                                   : ""}));
         }
-        i.push_back(Action(f, "train.stop", "Stop Training", "Stops the run.",
+        i.push_back(Action(f, "train.stop", "Stop Training",
+                           rl_comparing ? "Skips the comparison: the run keeps its last policy."
+                           : rl_saves   ? "Stops the run. It saves a resume checkpoint where it stops; Resume a run "
+                                          "continues it."
+                                        : "Stops the run.",
                            Opts{idle ? "No training is running." : ""}));
         i.push_back(Action(f, "train.stop_keep_checkpoint", "Stop and keep a checkpoint",
-                           "Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. Between "
-                           "two steps of a gradient accumulation nothing is saved: it continues from the newest one.",
+                           rl ? "Stops the run, which saves a resume checkpoint where it stops, as Stop Training does for "
+                                "a reinforcement learning run; Resume a run continues it."
+                              : "Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. "
+                                "With gradient accumulation it first finishes the step it is in.",
                            Opts{idle ? "No training is running."
-                                     : in.run_keeps_checkpoints ? ""
+                                : rl_comparing
+                                    ? "The run has ended: Stop Training skips the comparison of its two policies."
+                                : in.run_keeps_checkpoints ? ""
+                                : rl ? "This run keeps no resume checkpoints: its learner node's Keep resume "
+                                       "checkpoints is 0."
                                      : "This run keeps no resume checkpoints: its Data Loader's Keep resume "
                                        "checkpoints is 0."}));
         i.push_back(Action(f, "train.resume_run", "Resume a run...",
                            "Lists this graph's runs that kept a resume checkpoint and continues the one you pick.",
-                           Opts{!idle            ? "Training is running. Stop it first."
-                                : in.rl_training ? "A PPO run is training. Stop it first."
-                                                 : ""}));
+                           Opts{rl_words ? in.rl_busy : idle ? std::string() : std::string("Training is running. Stop it first.")}));
         i.push_back(Sep());
         i.push_back(Sub("train.test", "Test", "Test a trained model.",
                         {Action(f, "train.run_test", "Run Test", "Tests the trained model on the test split."),
@@ -712,7 +729,7 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Sep());
         i.push_back(Action(f, "train.dashboard", "Training Dashboard", "Opens the Training panel."));
         i.push_back(Action(f, "train.rl_dashboard", "RL Training Dashboard",
-                           "Opens the RL Training Dashboard: a PPO run's episodes, policy figures and policy."));
+                           "Opens the RL Training Dashboard: a reinforcement learning run's episodes, policy figures and policy."));
         i.push_back(Action(f, "train.optimizer_settings", "Optimizer Settings...", "Shows the graph's optimizer node in Properties."));
         i.push_back(Action(f, "train.hyperparam_search", "Hyperparameter Search",
                            "Opens the Hyperparameter Search panel."));

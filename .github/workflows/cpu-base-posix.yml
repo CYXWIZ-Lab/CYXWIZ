@@ -86,6 +86,10 @@ jobs:
             echo "ArrayFire self-extractor returned $installer_status after a complete validated extraction"
           fi
 
+      - name: Select Xcode with C++20 thread cancellation
+        if: runner.os == 'macOS'
+        run: bash scripts/checks/select_macos_xcode.sh
+
       - name: Install macOS build dependencies
         if: runner.os == 'macOS'
         run: |
@@ -246,6 +250,7 @@ jobs:
           cyxwiz-cli
           pycyxwiz
           data_formats
+          motor_environment
           -- -k 0
 
       - name: Normalize ArrayFire redistribution input

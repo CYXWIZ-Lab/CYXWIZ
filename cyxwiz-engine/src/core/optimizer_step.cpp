@@ -4,8 +4,11 @@
 
 #include <spdlog/spdlog.h>
 
+#include <arrayfire.h>
+
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace cyxwiz {
 
@@ -60,6 +63,8 @@ bool StepAdamTogether(AdamRoute& route, const std::vector<AdamOptimizer::Group>&
 
 GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
                                 std::map<std::string, Tensor>& gradients, const OptimizerStepSettings& settings) {
+    if (!std::isfinite(settings.grad_clip_norm) || settings.grad_clip_norm < 0.0f)
+        throw std::invalid_argument("Gradient clipping limit must be finite and nonnegative");
     // Frozen layers are neither stepped nor written back (their weights stay
     // as loaded; no penalty, no optimizer state).
     auto params = model.GetTrainableParameters();
@@ -72,9 +77,10 @@ GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
         for (auto& [name, grad] : gradients) {
             const auto found = params.find(name);
             if (found == params.end()) continue;
-            const Tensor weight = found->second.Shape() == grad.Shape()
-                ? found->second
-                : found->second.Reshape(grad.Shape());
+            const Tensor& parameter = found->second;
+            std::optional<Tensor> reshaped;
+            if (parameter.Shape() != grad.Shape()) reshaped.emplace(parameter.Reshape(grad.Shape()));
+            const Tensor& weight = reshaped ? *reshaped : parameter;
             if (l1 > 0.0f) grad = grad + weight.Sign() * l1;
             if (l2 > 0.0f) grad = grad + weight * (2.0f * l2);
         }
@@ -93,13 +99,19 @@ GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
 
     GradientNorm norm;
     const bool clip = settings.grad_clip_norm > 0.0f;
-    // A clip limit that is not finite is refused by the per-tensor clip, as before
-    AdamRoute* joint = clip && !std::isfinite(settings.grad_clip_norm) ? nullptr : settings.joint_adam;
+    AdamRoute* joint = settings.joint_adam;
     if (joint && joint->together) {
         // It holds every new weight and moment beside the old ones, for fewer
         // launches: they are the time of a small model's step only.
         size_t bytes = 0;
-        for (const auto& [name, param] : params) bytes += param.NumBytes();
+        for (const auto& [name, param] : params) {
+            const size_t size = param.NumBytes();
+            if (size >= kJointAdamLimitBytes - bytes) {
+                bytes = kJointAdamLimitBytes;
+                break;
+            }
+            bytes += size;
+        }
         if (bytes >= kJointAdamLimitBytes)
             TurnOff(*joint, "a model of this size steps layer by layer, which holds less memory", "Training");
     }
@@ -122,7 +134,14 @@ GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
         }
     }
 
-    if (clip) norm.host = ClipGradientsByGlobalNorm(gradients, settings.grad_clip_norm);
+    if (clip) {
+        if (af::getActiveBackend() == AF_BACKEND_CPU) {
+            norm.host = ClipGradientsByGlobalNorm(gradients, settings.grad_clip_norm);
+        } else {
+            // As with joint Adam, only a reporting batch needs the scalar on the host.
+            norm.device = ClipGradientsByGlobalNormOnDevice(gradients, settings.grad_clip_norm);
+        }
+    }
 
     StepLayerByLayer(model, optimizer, params, gradients);
     return norm;

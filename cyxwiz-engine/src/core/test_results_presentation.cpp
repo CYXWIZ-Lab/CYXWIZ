@@ -44,7 +44,19 @@ std::string ShortMeasure(const TestingMetrics& m) {
                                                                   : MeasureTestWords(*m.measure, m.test_measure);
 }
 
-void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
+}  // namespace
+
+Comparison CompareRuns(const TestingMetrics& a, const TestingMetrics& b) {
+    if (IsFailedRun(a) || IsFailedRun(b)) return {};
+    Comparison v;
+    if (a.regression_mode != b.regression_mode || a.causal_lm_mode != b.causal_lm_mode ||
+        a.preference_mode != b.preference_mode || a.metric_learning_mode != b.metric_learning_mode ||
+        a.time_to_event_mode != b.time_to_event_mode ||
+        MeasuredInsteadOfAccuracy(a.measure) != MeasuredInsteadOfAccuracy(b.measure) ||
+        (a.measure && b.measure && a.measure->key != b.measure->key)) {
+        v.note = "The two tests use different tasks or measures. Run the same kind of test again to compare results.";
+        return v;
+    }
     struct Row {
         const char* name;
         double previous, latest;
@@ -79,7 +91,7 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
             row.change = (change < 0.0 ? "-" : "+") + MeasureChangeText(measure, change);
             if (change != 0.0) row.change_tone = BetterMeasure(measure, *now, *before) ? Tone::Ok : Tone::Warning;
         }
-        v.comparison.push_back(std::move(row));
+        v.rows.push_back(std::move(row));
     };
     for (const Row& r : rows) {
         if (!r.show) {
@@ -100,16 +112,15 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
         std::snprintf(text, sizeof(text), r.percent ? "%+.2f%%" : "%+.4f", delta);
         out.change = text;
         if (delta != 0.0) out.change_tone = (r.lower_is_better ? delta < 0.0 : delta > 0.0) ? Tone::Ok : Tone::Warning;
-        v.comparison.push_back(std::move(out));
+        v.rows.push_back(std::move(out));
         if (&r == &rows[0]) add_measure();
     }
     if (a.partial || b.partial)
-        v.comparison_note = a.partial && b.partial ? "Both runs were quick tests (first batches only)."
-                            : b.partial            ? "The latest run was a quick test (first batches only)."
-                                                   : "The previous run was a quick test (first batches only).";
+        v.note = a.partial && b.partial ? "Both runs were quick tests (first batches only)."
+               : b.partial              ? "The latest run was a quick test (first batches only)."
+                                        : "The previous run was a quick test (first batches only).";
+    return v;
 }
-
-}  // namespace
 
 bool IsFailedRun(const TestingMetrics& m) {
     return !m.is_complete && !m.status_message.empty();
@@ -319,23 +330,41 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         m.regression_truth.size() == m.regression_predictions.size()) {
         const size_t width = static_cast<size_t>(m.regression_width);
         const size_t rows = m.regression_truth.size() / width;
-        std::vector<double> row_error(rows, 0.0);
+        // Keep rows with no measured targets last. NaN in the sort
+        // comparison would also break the ordering of measured rows.
+        std::vector<double> row_error(rows, -1.0);
         double bias = 0.0;
-        for (size_t i = 0; i < rows * width; ++i) {
-            const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
-            bias += e;
-            row_error[i / width] += std::abs(e) / static_cast<double>(width);
+        size_t measured = 0;
+        for (size_t row = 0; row < rows; ++row) {
+            double absolute = 0.0;
+            size_t count = 0;
+            for (size_t target = 0; target < width; ++target) {
+                const size_t i = row * width + target;
+                const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
+                if (!std::isfinite(e)) continue;
+                bias += e;
+                absolute += std::abs(e);
+                ++count;
+            }
+            if (count) row_error[row] = absolute / static_cast<double>(count);
+            measured += count;
         }
-        bias /= static_cast<double>(rows * width);
-        v.facts.emplace_back("Bias", (bias >= 0.0 ? "+" : "") + Fixed(bias, 4) +
-                                         (bias > 0.0 ? " (predicts high)" : bias < 0.0 ? " (predicts low)" : ""));
+        if (measured) {
+            bias /= static_cast<double>(measured);
+            v.facts.emplace_back("Bias", (bias >= 0.0 ? "+" : "") + Fixed(bias, 4) +
+                                             (bias > 0.0 ? " (predicts high)" : bias < 0.0 ? " (predicts low)" : ""));
+        }
         v.largest_errors.resize(rows);
         for (size_t i = 0; i < rows; ++i) v.largest_errors[i] = static_cast<int>(i);
         std::stable_sort(v.largest_errors.begin(), v.largest_errors.end(),
                          [&row_error](int a, int b) { return row_error[static_cast<size_t>(a)] > row_error[static_cast<size_t>(b)]; });
     }
 
-    if (previous && !IsFailedRun(*previous)) AddComparison(v, *previous, m);
+    if (previous) {
+        auto comparison = CompareRuns(*previous, m);
+        v.comparison = std::move(comparison.rows);
+        v.comparison_note = std::move(comparison.note);
+    }
     return v;
 }
 

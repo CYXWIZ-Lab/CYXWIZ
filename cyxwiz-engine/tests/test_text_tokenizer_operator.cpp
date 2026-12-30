@@ -221,6 +221,40 @@ void CheckPublishedTokenizer() {
           "a tokenizer the Engine cannot read is refused with the reason (got '" + reason + "')");
 }
 
+void CheckTokenizerParameters(const std::shared_ptr<arrow::Table>& input) {
+    using Params = std::map<std::string, std::string>;
+    std::string error;
+    cyxwiz::TextTokenizerOperator op;
+    for (const char* key : {"max_length", "tokenizer_type", "min_word_freq", "max_vocab_size", "pad_value"}) {
+        for (const char* value : {"1.5", "1x", "  ", "+", "+-1", "2147483648", "-2147483649"}) {
+            Check(!op.Configure({{"text_col", "text"}, {key, value}}, error) &&
+                      error.find(key) != std::string::npos,
+                  std::string("reject malformed or overflowing tokenizer ") + key + " " + value);
+        }
+    }
+    for (const char* value : {"0", "-1"}) {
+        Check(!op.Configure({{"text_col", "text"}, {"max_length", value}}, error) &&
+                  error.find("max_length") != std::string::npos,
+              "tokenizer width must be positive");
+    }
+    for (const char* length : {"", " +0004 "}) {
+        Check(op.Configure({{"text_col", "text"}, {"max_length", length}}, error), error);
+        auto output = op.Apply(input);
+        Check(output.ok() && output.ValueOrDie()->num_columns() == (length[0] == '\0' ? 256 : 4),
+              "empty and saved decimal lengths match graph compilation");
+    }
+
+    // Check the Arrow boundary during configuration only. No token matrix
+    // or builders for the extreme widths should be allocated by this test.
+    Params wide = {{"text_col", "text"}, {"max_length", "2147483647"}};
+    Check(op.Configure(wide, error), "INT_MAX token columns fit without a label");
+    wide["label_col"] = "label";
+    Check(!op.Configure(wide, error) && error.find("max_length plus label_col") != std::string::npos,
+          "the extra label must fit the Arrow column count");
+    wide["max_length"] = "2147483646";
+    Check(op.Configure(wide, error), "INT_MAX-1 tokens and a label fit");
+}
+
 int main() {
     CheckUtf8Words();
     CheckPublishedTokenizer();
@@ -236,6 +270,7 @@ int main() {
         arrow::field("label", arrow::utf8()),
     });
     auto input = arrow::Table::Make(schema, {text, label}, 3);
+    CheckTokenizerParameters(input);
 
     cyxwiz::TextTokenizerOperator op;
     std::map<std::string, std::string> params = {
@@ -262,6 +297,7 @@ int main() {
           "TextTokenizer should emit materialization progress events");
     Check(progress_events.front().stage == "TextTokenizer memory preflight",
           "TextTokenizer first progress event should be memory preflight");
+    Check(progress_events.front().total_items == 3ULL * 5ULL, "memory preflight counts the label with the tokens");
     Check(progress_events.front().status == "running",
           "safe TextTokenizer preflight should stay in running status");
     Check(progress_events.front().memory_risk_level == "safe",

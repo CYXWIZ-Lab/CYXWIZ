@@ -12,8 +12,9 @@ writes:
 - docs/reference/nodes/categories/<category>.md: one page per category;
 - docs/reference/nodes/<category>/<node>.md: one page per node, with what it
   does, its input and output pins, every setting (type, default, allowed
-  values, whether a run reads it or only the editor), where it runs, its
-  support, usage, tips and the committed example graphs that use it.
+  values, whether a run reads it or only the editor, when it is shown or
+  called something else), where it runs, its support, usage, tips and the
+  committed example graphs that use it.
 
 Nodes that cannot run yet (templates, blocked nodes, previews) and deprecated
 nodes are listed as such. Only nodes of dropped features (DROPPED_FEATURE) are
@@ -111,7 +112,7 @@ def sentence(text):
 def clean(text):
     """Code text made safe for Markdown prose: no ticket numbers, no stray HTML or emphasis."""
     text = drop_tickets(text or "").strip()
-    text = text.replace("<", "&lt;").replace("*", "\\*")
+    text = text.replace("<", "&lt;").replace("*", "\\*").replace("__", "\\_\\_")
     return re.sub(r"[ \t]+\n", "\n", text)
 
 
@@ -263,6 +264,22 @@ def allowed_values(param, labels):
     return "; ".join(parts) or " "
 
 
+def follow_sentences(node, name):
+    """What another setting does to this one: when it is shown, and what it is called then."""
+    ref = node["reference"]
+    params = {p["name"]: p for p in node["properties"]["declared"]}
+    out = []
+    for rule in ref["follow_rules"]:
+        if rule["parameter"] != name:
+            continue
+        leader = params[rule["follows"]]
+        words = dict(zip(leader["choices"], ref["choice_labels"].get(leader["name"], [])))
+        when = "when {} is {}.".format(cell(leader["display_name"] or leader["name"]),
+                                       " or ".join(cell(words.get(v, v)) for v in rule["values"]))
+        out.append("Reads {} {}".format(cell(rule["label"]), when) if rule["label"] else "Shown " + when)
+    return out
+
+
 def setting_rows(node, legacy_params):
     ref = node["reference"]
     params = node["properties"]["declared"]
@@ -273,12 +290,15 @@ def setting_rows(node, legacy_params):
     rows = [head, "|" + " --- |" * (head.count("|") - 1)]
     for p in params:
         meaning = p["description"] or legacy_params.get(p["name"], "")
-        flags = []
+        flags = follow_sentences(node, p["name"])
         if p["required"]:
             flags.append("Required.")
         if p["advanced"]:
             flags.append("Advanced.")
-        meaning = " ".join([sentence(cell(meaning))] + flags).strip() or " "
+        meaning = sentence(cell(meaning))
+        if flags and meaning.endswith(")") and meaning[-2:-1] not in (".", "!", "?"):
+            meaning += "."  # "... or a number (numbers). Required."
+        meaning = " ".join([meaning] + flags).strip() or " "
         row = "| {} | {} | {} | {} | {} | {} | {} |".format(
             cell(p["display_name"] or p["name"]), code(p["name"]), TYPE_WORDS.get(p["type"], cell(p["type"])),
             code(p["default"]), allowed_values(p, ref["choice_labels"].get(p["name"], [])),

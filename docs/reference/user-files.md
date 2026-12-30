@@ -85,7 +85,8 @@ running Engine moves files.
 A run's checkpoints are folders in its run folder, `checkpoints/<run>/`: its
 best (`best-0003`, the epoch it holds; a newer best replaces it) and its
 resume checkpoints (`resume-0004-0000000`: continue at epoch 4, batch 0).
-A run stopped with a checkpoint inside an epoch keeps the batches it trained
+A run stopped with a checkpoint inside an epoch, or one whose epoch goes on
+for longer than **Checkpoint every (minutes)**, keeps the batches it trained
 (`resume-0004-0000120`: continue epoch 4 after its batch 120), for every kind
 of data: tables in memory or on disk, text, series, images, audio, sparse
 features and token windows. The resumed run reads past those batches (images

@@ -27,10 +27,13 @@
 #include "../src/core/training_export_metadata.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_checkpoint.h"
+#include "../src/core/training_pass.h"
 #include "route_qualification_test_fixture.h"
 
 #include <cyxwiz/device.h>
 
+#include <limits>
+#include <stdexcept>
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
@@ -605,6 +608,53 @@ gui::NodeType BuilderFor(const std::string& kind) {
     return kind == "triplet" ? gui::NodeType::TripletDatasetBuilder : gui::NodeType::PairDatasetBuilder;
 }
 
+void CheckClassificationCounts() {
+    using cyxwiz::ClassificationDecisionMode;
+    using cyxwiz::CountClassificationDecisionScalars;
+    const auto mode = ClassificationDecisionMode::MulticlassScores;
+    const float scores[] = {3.f, 3.f, 0.f, 1.f, 1.f, 2.f, 7.f, 7.f};
+    const cyxwiz::Tensor predictions({4, 2}, scores);
+    // Both 64-bit labels alias legal 32-bit values if narrowed: zero
+    // (a spurious hit) and -100 (a spurious ignored row).
+    const int64_t labels[] = {int64_t{1} << 32, (int64_t{1} << 32) - 100, 1, -100};
+    const cyxwiz::Tensor ids({4}, labels, cyxwiz::DataType::Int64);
+    const auto counts = CountClassificationDecisionScalars(predictions, ids, 4, 2, mode, -100);
+    Check(counts.correct == 1 && counts.total == 3, "metrics compare full-width class IDs before masking");
+    const int32_t ordinary[] = {0, 1, 1, 0};
+    const auto tied = CountClassificationDecisionScalars(
+        predictions, cyxwiz::Tensor({4}, ordinary, cyxwiz::DataType::Int32), 4, 2, mode);
+    Check(tied.correct == 4 && tied.total == 4, "the first maximum decides ties without an ignore index");
+    const auto masked = CountClassificationDecisionScalars(
+        predictions, cyxwiz::Tensor({4}, ordinary, cyxwiz::DataType::Int32), 4, 2, mode, 0);
+    Check(masked.correct == 2 && masked.total == 2, "an ignored in-range class cannot count as a hit");
+    bool overflow = false;
+    try {
+        (void)CountClassificationDecisionScalars(predictions, ids, (std::numeric_limits<size_t>::max)() / 2 + 5,
+                                                  2, mode);
+    } catch (const std::overflow_error&) {
+        overflow = true;
+    }
+    Check(overflow, "row count times width cannot wrap to a valid element count");
+
+    const float tokens[] = {-0x1p63f, -100.0f, 1.0f};
+    Check(cyxwiz::CountValidTargetTokens(cyxwiz::Tensor({3}, tokens), -100) == 2,
+          "valid integral Float32 tokens keep the lower Int64 boundary");
+    const auto rejects_token = [](const cyxwiz::Tensor& target) {
+        try {
+            (void)cyxwiz::CountValidTargetTokens(target, -100);
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    for (float id : {0.5f, 0x1p63f, -0x1p64f, std::numeric_limits<float>::infinity(),
+                     std::numeric_limits<float>::quiet_NaN()}) {
+        Check(rejects_token(cyxwiz::Tensor({1}, &id)), "invalid floating token rejected before conversion");
+    }
+    Check(rejects_token(cyxwiz::Tensor::Ones({1}, cyxwiz::DataType::Float64)),
+          "Float64 targets cannot be reinterpreted as Float32 token IDs");
+}
+
 gui::NodeType LossFor(const std::string& kind) {
     if (kind == "triplet") return gui::NodeType::TripletLoss;
     return kind == "contrastive" ? gui::NodeType::ContrastiveLoss : gui::NodeType::CosineEmbeddingLoss;
@@ -614,6 +664,7 @@ gui::NodeType LossFor(const std::string& kind) {
 
 int RunChecks(char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_metric_graph_training")) return 1;
+    CheckClassificationCounts();
     namespace fs = std::filesystem;
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return false; };

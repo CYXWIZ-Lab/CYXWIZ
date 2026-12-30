@@ -887,6 +887,9 @@ int main(int argc, char** argv) {
               early_stop_model.checkpoint_path ==
                   early_stop_metrics.checkpoint_used,
           "active model should identify the restored checkpoint path");
+    // What an exported model's training history names as the best epoch.
+    Check(manager.GetActiveModelSnapshot().metrics->best_loss_epoch == 1,
+          "the trained model's metrics name the epoch the validation loss chose");
     CheckTerminalTrace(early_stop_metrics, "early_stopped");
 
     // Checkpoint admission must fail closed on device activation failure,
@@ -915,6 +918,8 @@ int main(int argc, char** argv) {
     Check(reloaded.model_device && reloaded.model_device->type == owner.type &&
               reloaded.model_device->device_id == owner.device_id,
           "checkpoint load publishes the actual weight owner for later testing");
+    Check(manager.GetActiveModelSnapshot().metrics->best_loss_epoch == 1,
+          "a loaded checkpoint's metrics name its run's best epoch");
     cyxwiz::Device::RecordProcessDevice(selected.type, selected.device_id);
     // A kept decision (TOFIX129 D11) goes into the checkpoint and comes back with it.
     {

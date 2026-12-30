@@ -157,14 +157,15 @@ CrossValidationSettings FoldsView::Settings() {
     }
     s.repeats = repeats_;
     s.stratified = stratified_ == 0;
-    // A fitted model (a Cox Model before the Data Split of a graph that trains
-    // nothing) has no epochs to pick, and its control is not shown: the
+    // A fitted model (a model step before the Data Split of a graph that
+    // trains nothing) has no epochs to pick, and its control is not shown: the
     // default (auto: none for such a graph) runs, and is what Add to the
-    // graph writes, so a Cox Loss added later keeps the default.
+    // graph writes, so a loss added later keeps the default.
     s.validation_part = target_.fitted || validation_part_ < 0 ? ValidationPart::ByTarget
                         : validation_part_ == 0                ? ValidationPart::On
                                                                : ValidationPart::Off;
-    s.strata_column = strata_;
+    // Only a C-index is scored inside strata; the picker shows for it alone.
+    if (target_.kind == CrossValidationTarget::TimeToEvent) s.strata_column = strata_;
     return s;
 }
 
@@ -222,11 +223,9 @@ void FoldsView::Render() {
 
 void FoldsView::RenderLocked() {
     const ui::Tokens& t = ui::CurrentTokens();
-    // A graph that trains nothing: its Cox Model is fitted per fold (target_
-    // is the open graph's, read by the settings row each frame).
-    Wrapped(t.text_dim, mode_ == Mode::CrossValidation && target_.fitted
-                            ? "Fits the open graph's Cox Model once per fold on the other folds' rows, and scores the fold it "
-                              "did not see by the C-index of its risk. Nothing trains; the graph's own test rows stay out."
+    // A graph that trains nothing: its model steps are fitted per fold
+    // (target_ is the open graph's, read by the settings row each frame).
+    Wrapped(t.text_dim, mode_ == Mode::CrossValidation && target_.fitted ? folds_view::FittedFoldsSentence(*target_.fitted)
                         : mode_ == Mode::CrossValidation
                             ? "Trains the open graph once per fold with fresh weights, each time on the other folds, and scores "
                               "the fold it did not see. Epochs, batch size, optimiser and device come from the graph; the "
@@ -321,8 +320,12 @@ void FoldsView::RenderSettings(bool running) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", time_to_event
                                             ? "Each fold keeps the table's share of events (stratified by the event column). In a "
-                                              "Cox Model graph whose data steps make that column, by the Data Input's own Event "
-                                              "column; with none, the folds are not stratified"
+                                              "graph that fits a model step and whose data steps make that column, by the Data "
+                                              "Input's own Event column; with none, the folds are not stratified"
+                                        : target_.fitted
+                                            ? "Classes: each fold keeps the table's class shares (stratified by the model's target "
+                                              "column). When the data steps make that column, by the Data Input's own Label column; "
+                                              "with none, the folds are not stratified"
                                             : "Classes: each fold keeps the table's class shares (stratified)");
         }
         // The validation part: on by default for time to event (owner D6). A

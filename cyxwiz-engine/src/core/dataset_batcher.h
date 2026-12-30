@@ -22,7 +22,8 @@
 #include <string>
 
 namespace cyxwiz {
-
+namespace sample_trace { struct Facts; }
+namespace backward_history { struct BatchReceipt; }
 
 /** Owning, batch-local CSR payload for a first Linear projection. */
 struct SparseFeatureBatch {
@@ -138,6 +139,8 @@ struct Batch {
     Tensor paired_data;
     Tensor paired_labels;
     Tensor paired_lengths;
+    // Travels with the produced batch through prefetch, never keyed just by a row id.
+    std::shared_ptr<backward_history::BatchReceipt> trace;
 
     bool IsValid() const { return size > 0; }
     bool HasPair() const { return !paired_data.Shape().empty(); }
@@ -242,7 +245,16 @@ struct TrainChannelMoments {
 };
 
 class IBatcher {
+    size_t trace_rows_ = 0;
+protected:
+    bool TakeTrace(size_t rows) noexcept {
+        if (!trace_rows_ || !rows) return false;
+        trace_rows_ -= std::min(rows, trace_rows_);
+        return rows <= 65536;
+    }
 public:
+    // Only after Reset, before starting the producer.
+    void TracePrefix(size_t rows) noexcept { trace_rows_ = std::min<size_t>(rows, 128); }
     virtual ~IBatcher() = default;
 
     virtual Batch GetNextBatch() = 0;
@@ -524,6 +536,8 @@ public:
     size_t FeatureCount() const { return num_features_; }
     // Original split membership, before class balancing repeats or drops rows.
     size_t PartitionRowCount() const { return base_indices_.size(); }
+    bool SharesSource(const ArrowDatasetBatcher& other) const { return dataset_ == other.dataset_; }
+    void DescribePartition(sample_trace::Facts& facts) const;
 
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
@@ -568,7 +582,6 @@ private:
     std::mt19937 rng_;
     std::mt19937 balance_rng_;
     std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
-    uint32_t balance_seed_ = 42;
     bool balance_classes_ = false;
     std::string balance_mode_ = "none";
     std::string balance_target_ = "max";

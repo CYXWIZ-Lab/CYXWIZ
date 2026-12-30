@@ -59,8 +59,8 @@ inline constexpr size_t kJointAdamLimitBytes = size_t{64} << 20;
 // The gradients' global norm before clipping, as the step left it; neither
 // value with clipping off.
 struct GradientNorm {
-    float host = -1.0f;            // the per-tensor clip's, already read
-    std::optional<Tensor> device;  // the joint step's: one value, still on the device
+    float host = -1.0f;            // CPU clipping
+    std::optional<Tensor> device;  // GPU or joint clipping, read only when reporting
 };
 
 // gradients: averaged over the batch, by parameter name (changed in place by

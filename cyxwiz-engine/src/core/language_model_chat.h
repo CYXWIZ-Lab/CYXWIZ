@@ -39,6 +39,7 @@ public:
     std::string TokenText(int64_t id) const;                    // One token, for the token inspector.
     int64_t EosId() const;
     GenerationStops Stops(std::vector<std::string> texts) const;
+    int64_t PadId() const;  // Negative when the tokenizer has no padding token.
     size_t VocabularySize() const;
     const std::string& Kind() const { return kind_; }      // "Byte BPE", "Word", ...
     const std::string& Sha256() const { return sha256_; }  // Of the vocabulary text.

@@ -1,5 +1,8 @@
 #include "checkpoint_manifest.h"
 
+#include "checkpoint_integer.h"
+#include "path_text.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -78,7 +81,7 @@ CheckpointManifestV2 FromJson(const json& value) {
     }
 
     CheckpointManifestV2 manifest;
-    manifest.schema_version = value.at("schema_version").get<int>();
+    manifest.schema_version = CheckpointInt(value, "schema_version");
     // A manifest without a kind predates best checkpoints in this format:
     // only resume checkpoints were written then.
     manifest.kind = value.value("kind", std::string("resume"));
@@ -102,10 +105,10 @@ CheckpointManifestV2 FromJson(const json& value) {
     manifest.precision = value.at("precision").get<std::string>();
 
     const auto& cursor = value.at("cursor");
-    manifest.completed_epoch = cursor.at("completed_epoch").get<int>();
-    manifest.next_batch = cursor.at("next_batch").get<int>();
-    manifest.optimizer_step = cursor.at("optimizer_step").get<int>();
-    manifest.accumulation_step = cursor.at("accumulation_step").get<int>();
+    manifest.completed_epoch = CheckpointInt(cursor, "completed_epoch");
+    manifest.next_batch = CheckpointInt(cursor, "next_batch");
+    manifest.optimizer_step = CheckpointInt(cursor, "optimizer_step");
+    manifest.accumulation_step = CheckpointInt(cursor, "accumulation_step");
 
     const auto& runtime = value.at("runtime_state");
     manifest.rng_state_present = runtime.at("rng_present").get<bool>();
@@ -143,6 +146,9 @@ std::string ToString(CheckpointPayloadKind kind) {
         case CheckpointPayloadKind::DatasetManifest: return "dataset_manifest";
         case CheckpointPayloadKind::PreparationManifest: return "preparation_manifest";
         case CheckpointPayloadKind::Tokenizer: return "tokenizer";
+        case CheckpointPayloadKind::RLRunState: return "rl_run_state";
+        case CheckpointPayloadKind::ReplayBuffer: return "replay_buffer";
+        case CheckpointPayloadKind::EnvironmentState: return "environment_state";
     }
     return "unknown";
 }
@@ -158,6 +164,9 @@ std::optional<CheckpointPayloadKind> CheckpointPayloadKindFromString(
     if (value == "dataset_manifest") return CheckpointPayloadKind::DatasetManifest;
     if (value == "preparation_manifest") return CheckpointPayloadKind::PreparationManifest;
     if (value == "tokenizer") return CheckpointPayloadKind::Tokenizer;
+    if (value == "rl_run_state") return CheckpointPayloadKind::RLRunState;
+    if (value == "replay_buffer") return CheckpointPayloadKind::ReplayBuffer;
+    if (value == "environment_state") return CheckpointPayloadKind::EnvironmentState;
     return std::nullopt;
 }
 
@@ -281,8 +290,7 @@ bool SaveCheckpointManifestV2Atomic(
 
     const fs::path manifest_path = checkpoint_directory / "manifest.json";
     if (fs::exists(manifest_path)) {
-        error = "checkpoint v2 manifest already exists and is immutable: " +
-                manifest_path.string();
+        error = "checkpoint v2 manifest already exists and is immutable: " + PathText(manifest_path);
         return false;
     }
 
@@ -328,8 +336,7 @@ std::optional<CheckpointManifestV2> LoadCheckpointManifestV2(
     try {
         std::ifstream input(manifest_path, std::ios::binary);
         if (!input.is_open()) {
-            error = "checkpoint v2 manifest is unreadable: " +
-                    manifest_path.string();
+            error = "checkpoint v2 manifest is unreadable: " + PathText(manifest_path);
             return std::nullopt;
         }
         json value;

@@ -82,6 +82,11 @@ struct LanguageModelGenerationConfig {
     // The tokenizer's size when the model gives more scores than that (some
     // published models are wider): an id without a token is never chosen. 0 = all.
     size_t token_count = 0;
+    // Token IDs that are never chosen, by greedy, sampling or beam search:
+    // their logits become -infinity after the penalties. IDs outside the
+    // vocabulary are ignored; the end token is refused. Callers that hold a
+    // tokenizer fill it with BlockedGenerationTokenIds.
+    std::vector<int64_t> blocked_token_ids;
 };
 
 struct NextTokenCandidate {
@@ -127,6 +132,15 @@ std::vector<std::string> ValidateLanguageModelGenerationConfig(
 
 void RequireValidLanguageModelGenerationConfig(
     const LanguageModelGenerationConfig& config);
+
+// What generation must never write for a tokenizer with this padding token.
+// The padding token is not text: it decodes to nothing, so an answer that
+// holds it silently loses a piece. A model can still prefer it: an Embedding
+// keeps its padding row at zero, and an output layer tied to that table
+// (logits = h E^T, no bias) therefore scores the padding token exactly 0 at
+// every position, above every real token wherever those all score below 0.
+// Empty when there is no padding token (negative) or it is the end token.
+std::vector<int64_t> BlockedGenerationTokenIds(int64_t pad_token_id, int64_t eos_token_id);
 
 std::vector<NextTokenCandidate> BuildNextTokenDistribution(
     const std::vector<float>& logits,

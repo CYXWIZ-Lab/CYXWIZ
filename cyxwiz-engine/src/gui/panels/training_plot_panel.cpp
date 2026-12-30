@@ -1088,6 +1088,8 @@ void TrainingPlotPanel::ClearLocked() {
     has_checkpoint_validation_metrics_ = false;
     checkpoint_val_loss_ = 0.0f;
     checkpoint_val_accuracy_ = 0.0f;
+    checkpoint_measure_.reset();
+    checkpoint_val_measure_.reset();
     active_checkpoint_loaded_ = false;
     run_dataset_.clear();
     run_train_rows_ = run_validation_rows_ = run_test_rows_ = 0;
@@ -1158,6 +1160,7 @@ void TrainingPlotPanel::SetTrainingComplete(float total_time_seconds,
     has_checkpoint_validation_metrics_ = has_validation_metrics;
     checkpoint_val_loss_ = checkpoint_val_loss;
     checkpoint_val_accuracy_ = checkpoint_val_accuracy;
+    checkpoint_val_measure_.reset();
     checkpoint_epoch_ = checkpoint_epoch;
     checkpoint_step_ = 0;
     last_executed_epoch_ = checkpoint_epoch;
@@ -1211,6 +1214,10 @@ void TrainingPlotPanel::SetTrainingComplete(
     const bool restored = metrics.active_model_provenance == "restored_best_checkpoint";
     checkpoint_val_loss_ = restored ? metrics.restored_checkpoint_val_loss : metrics.val_loss;
     checkpoint_val_accuracy_ = restored ? metrics.restored_checkpoint_val_accuracy : metrics.val_accuracy;
+    // The value that made this epoch the best, when the run's own measure judged it.
+    checkpoint_val_measure_.reset();
+    if (restored && metrics.best_measure_epoch == metrics.restored_checkpoint_epoch)
+        checkpoint_val_measure_ = metrics.best_val_measure;
     active_checkpoint_loaded_ = false;
     if (metrics.train_sample_count > 0) {
         run_train_rows_ = metrics.train_sample_count;
@@ -1248,7 +1255,9 @@ void TrainingPlotPanel::SetActiveCheckpointLoaded(
     int checkpoint_epoch,
     float validation_loss,
     float validation_accuracy,
-    bool has_validation_metrics) {
+    bool has_validation_metrics,
+    const std::string& measure,
+    std::optional<float> validation_measure) {
     std::lock_guard<std::mutex> lock(data_mutex_);
     is_training_ = false;
     is_preparing_ = false;
@@ -1258,6 +1267,9 @@ void TrainingPlotPanel::SetActiveCheckpointLoaded(
     checkpoint_val_loss_ = validation_loss;
     checkpoint_val_accuracy_ = validation_accuracy;
     has_checkpoint_validation_metrics_ = has_validation_metrics;
+    const auto known = RunMeasureByKey(measure);
+    checkpoint_measure_ = known ? std::make_shared<const RunMeasure>(*known) : nullptr;
+    checkpoint_val_measure_ = validation_measure;
     checkpoint_step_ = 0;
     has_test_metrics_ = false;  // the test was the run's model, not this one
     active_checkpoint_loaded_ = true;
@@ -2795,12 +2807,15 @@ training_dashboard::HeaderFacts TrainingPlotPanel::HeaderFactsNow() const {
     h.has_checkpoint_validation = has_checkpoint_validation_metrics_;
     h.checkpoint_val_loss = checkpoint_val_loss_;
     h.checkpoint_val_accuracy = checkpoint_val_accuracy_;
+    h.checkpoint_val_measure = checkpoint_val_measure_;
     // A regression run reports MAE / RMSE and no accuracy.
     for (const auto& metric : custom_metrics_) {
         if (IsRegressionMetricName(metric.name) && !metric.values.empty()) h.classification = false;
     }
-    // A run's own measure, in place of its accuracy or beside it.
-    h.measure = measure_ ? measure_->what : run_measure_;
+    // A run's own measure, in place of its accuracy or beside it. A checkpoint
+    // loaded for testing has its own run's, not that of the run before it.
+    if (active_checkpoint_loaded_) h.measure = checkpoint_measure_;
+    else h.measure = measure_ ? measure_->what : run_measure_;
     if (MeasuredInsteadOfAccuracy(h.measure)) h.classification = false;
     h.test_measure = test_measure_;
     h.has_test = has_test_metrics_;
@@ -2914,8 +2929,8 @@ void TrainingPlotPanel::RenderTrainingStatus() {
             if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Stop and keep a checkpoint", nullptr, false, keeps))
                 tm.StopTrainingWithCheckpoint();
             ui::Tooltip(keeps ? "Saves a resume checkpoint where the run stops (the batch it is on), then stops. "
-                                "Train > Resume a run... continues it from there. Between two steps of a "
-                                "gradient accumulation nothing is saved: it continues from the newest one."
+                                "Train > Resume a run... continues it from there. With gradient accumulation it "
+                                "first finishes the step it is in; Stop ends it at once."
                               : "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints "
                                 "is 0.");
             ImGui::Separator();

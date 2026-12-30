@@ -212,6 +212,57 @@ int main() try {
         registry.ClearAllTabularDatasets();
     }
 
+    // TOFIX260 R3: Data Output writes a file and passes the SQL result through.
+    // Only Save publishes a separate registry entry that survives graph changes.
+    for (bool adopt : {false, true}) {
+        auto graph = nlohmann::json::parse(R"({
+            "nodes":[
+                {"id":1,"type":"DataInput","name":"Source","parameters":{"source_type":"file","type":"csv","has_header":"true"}},
+                {"id":18,"type":"SaveDataset","name":"Save","parameters":{"name":"saved_view"}}
+            ],
+            "links":[{"start_node":12,"end_node":18}]
+        })");
+        graph["nodes"][0]["parameters"]["file_path"] = csv_path.string();
+        for (int id : {12, 14, 16}) {
+            graph["nodes"].push_back({{"id", id}, {"type", "SQLQuery"}, {"name", "View " + std::to_string(id)},
+                                      {"parameters", {{"sql_contract_version", "1"}, {"input_alias", "input"},
+                                                      {"query", "SELECT * FROM input"}}}});
+            graph["nodes"].push_back({{"id", id + 1}, {"type", "DataOutput"}, {"name", "Export " + std::to_string(id)},
+                                      {"parameters", {{"format", "parquet"}}}});
+            graph["links"].push_back({{"start_node", id == 12 ? 1 : 12}, {"end_node", id}});
+            graph["links"].push_back({{"start_node", id}, {"end_node", id + 1}});
+        }
+        const auto exports = work_dir / (adopt ? "adopted" : "direct");
+        fs::create_directory(exports);
+        cyxwiz::PipelineExecutor run;
+        run.SetIngestionCacheRoot((work_dir / "ingestion").string());
+        run.SetExportRoot(exports.string());
+        if (!run.ExecutePipeline(graph.dump())) throw std::runtime_error("SQL export run: " + run.GetLastError());
+        for (int id : {12, 14, 16}) {
+            const auto name = "ds_sql_" + std::to_string(id);
+            Check(Held(name) && run.NodeResults().at(id + 1) == name, "Data Output passes through " + name);
+        }
+        if (adopt) {
+            cyxwiz::PipelineExecutor owner;
+            owner.AdoptOwnership(run);
+            run.ReleaseAll();
+            owner.ReleaseNodes({12});
+            Check(Held("ds_sql_12"), "a surviving Data Output still uses the SQL result");
+            owner.ReleaseNodes({13});
+            Check(!Held("ds_sql_12"), "removing the last Data Output releases its adopted SQL result");
+            owner.ReleaseAll({"ds_sql_14"});
+        } else {
+            run.ReleaseAll();
+        }
+        Check(!Held("ds_sql_12") && !Held("ds_sql_16"), "graph replacement releases exported SQL results");
+        Check(Held("ds_sql_14") == adopt, "only an explicit keep preserves an exported SQL result");
+        Check(Held("saved_view"), "graph replacement preserves a named Save result");
+        for (int id : {12, 14, 16})
+            Check(fs::file_size(exports / ("ds_sql_" + std::to_string(id) + ".parquet")) > 0,
+                  "graph replacement preserves each exported file");
+        registry.ClearAllTabularDatasets();
+    }
+
     // Training reads the canvas run's result while it is current (TOFIX178
     // S0-d): Data Input -> Standard Scaler -> Min-Max Scaler.
     {

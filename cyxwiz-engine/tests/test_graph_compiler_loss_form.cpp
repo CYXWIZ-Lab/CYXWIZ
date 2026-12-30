@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -194,6 +195,43 @@ void CheckCell(const std::string& what, gui::NodeType loss_type, size_t width,
 using T = gui::NodeType;
 
 void CheckTable() {
+    // A typed zero must mean the same as 0.0. The focal defaults apply
+    // only when the graph does not supply the corresponding number.
+    for (const std::string text : {"", "0", "0.0", " 0 "}) {
+        Graph g = MakeGraph(T::FocalLoss, 3, {});
+        for (auto& node : g.nodes) {
+            if (node.id == g.loss_id && !text.empty())
+                node.parameters = {{"alpha", text}, {"gamma", text}};
+        }
+        const auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+        Check(config.is_valid, "Focal graph compiles" + IssuesText(config));
+        const auto settings = cyxwiz::ResolveLossConfiguration(config);
+        Check(settings.alpha == (text.empty() ? 0.25f : 0.f) && settings.gamma == (text.empty() ? 2.f : 0.f),
+              "Focal must preserve both numeric zeros in '" + text + "'");
+    }
+    {
+        cyxwiz::TrainingConfiguration config;
+        config.loss_type = T::SmoothL1Loss;
+        config.loss_params["beta"] = "0";
+        Check(cyxwiz::ResolveLossConfiguration(config).beta == 0.f, "SmoothL1 beta zero is L1");
+        config.loss_type = T::HuberLoss;
+        bool failed = false;
+        try {
+            (void)cyxwiz::ResolveLossConfiguration(config);
+        } catch (const std::runtime_error&) {
+            failed = true;
+        }
+        Check(failed, "explicit invalid Huber beta must not silently select the default");
+        config.loss_type = T::BCEWithLogits;
+        config.loss_params = {{"pos_weight", "0"}};
+        failed = false;
+        try {
+            (void)cyxwiz::ResolveLossConfiguration(config);
+        } catch (const std::runtime_error&) {
+            failed = true;
+        }
+        Check(failed, "BCE pos_weight requires a positive value regardless of zero spelling");
+    }
     // Cross Entropy, Focal and the Preference Loss: raw scores; Softmax left
     // out; Sigmoid warned.
     for (const T loss : {T::CrossEntropyLoss, T::FocalLoss, T::PreferencePairLoss}) {

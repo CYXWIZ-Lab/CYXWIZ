@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -24,6 +24,19 @@ the most common of them ships in every release package as `KNOWN_ISSUES.md`, nex
 
 An entry is removed when its fix ships. Problems that are not bugs but
 limits of a feature are described on the feature's page.
+
+## Training
+
+### Earlier text runs can have shuffled splits
+
+Earlier builds could miss the selected text label before tokenization.
+An affected run requested stratification but assigned rows by shuffling.
+The total sizes can still be correct. Reopening a run preserves its
+original assignments.
+
+In the current build, start a new training run with the source label
+selected. [Check the new split evidence](tutorials/studio-debugger-sample-trace.md#check-split-evidence)
+before comparing it with an older run.
 
 ## GPU runtimes
 
@@ -281,6 +294,24 @@ limits of a feature are described on the feature's page.
   and optimizer), and compare the exported model's layers with the graph before
   you train it. See
   [What each framework writes](concepts/model-formats.md#what-each-framework-writes).
+- **Status:** open.
+
+## Data pipeline
+
+### Clustering and most classic model nodes learn from every row
+
+- **Affects:** **K-Means**, **DBSCAN**, **Hierarchical Clustering**, **GMM
+  Clustering**, **Linear Regression**, **Polynomial Regression**, **Naive
+  Bayes**, **KNN Classifier**, **Logistic Regression**, **SVM Classifier**
+  and **SVM Regressor**, placed before a Data Split.
+- **What happens:** these nodes fit on every row they are given, the
+  Validation and Test rows too, so the scores of those rows read better
+  than new data would. Compile warns (*CW-C-0206*). The **Decision Tree**,
+  **Random Forest**, **Gradient Boosting** and **Cox Model** fit on the
+  Train rows and are not affected.
+- **What to do:** put the node after the Data Split, or give the model and
+  a model predictor separate inputs. See
+  [Steps learn from the Train rows](concepts/steps-learn-from-train-rows.md).
 - **Status:** open.
 
 ## Tools

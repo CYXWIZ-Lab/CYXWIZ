@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-27
 related:
   - plot-node.md
   - model-result-plots.md
@@ -28,7 +28,7 @@ class, and every wrong prediction is ringed.
 
 - A classifier node fitted in the graph: **SVM Classifier**, **KNN
   Classifier**, **Logistic Regression**, **Naive Bayes**, **Decision Tree**,
-  **Random Forest** or **Gradient Boosting**. For a network you train in the
+  **Random Forest** or **Gradient Boosting** (with **Objective** Classes). For a network you train in the
   Engine, see [A network trained in the Engine](#a-network-trained-in-the-engine).
 - Optional: a **Classic Model Predictor** whose **Model** input is linked
   from the classifier's **Model** output and whose **Data** input reads other
@@ -187,7 +187,7 @@ default with *(default)*.
 | Message | What to do |
 | --- | --- |
 | A decision boundary needs a fitted classifier | Link the Plot to a classifier's **Model** output, not its **Predictions**. |
-| ... predicts numbers, not classes | An **SVM Regressor** has no classes to draw. |
+| ... predicts numbers, not classes | An **SVM Regressor**, or **Gradient Boosting** with **Objective** Numbers or Time to event, has no classes to draw. |
 | Decision boundary not available for this model | The reason follows. Images: two pixels say nothing about how a model tells images apart; link a layer into a **Projector**. A network that is a regressor, reads sequences, has several inputs, learns a metric or reads sparse rows has no grid of two columns to draw. |
 | No test rows: link the Model output into a Classic Model Predictor | Add one with its **Data** input on other rows, then **Refresh**. |
 | Not trained yet | A network: click **Train** in the banner (or the canvas toolbar). |
@@ -199,9 +199,15 @@ default with *(default)*.
 | The rows the model was trained on ... are not loaded | Open its Data Input and **Apply**, then **Refresh**. |
 | **Shading** shows **Class** after you chose **Probability** | The model gives classes only: an SVM fitted without **Probability columns**, or a tree model. The caption and the **Shading** tooltip say which; refit the SVM with **Probability columns** on to shade by how sure it is. |
 
-The classic classifiers fit on every row they get. To keep the test rows out
-of the fit, give the classifier and the Classic Model Predictor separate
-inputs, as the example does.
+The classic classifiers fit on every row they get, except the tree models:
+after a Data Split a **Decision Tree**, **Random Forest** or **Gradient
+Boosting** fits on the Train rows only (see
+[Steps learn from the Train rows](../../concepts/steps-learn-from-train-rows.md)).
+The plot does not tell those rows apart yet: for a tree model after a Data
+Split, **Median** and **Training sample** read every row of its table, the
+Validation and Test rows too. To keep the test rows out of the fit, give the
+classifier and the Classic Model Predictor separate inputs, as the example
+does.
 
 ## Related
 

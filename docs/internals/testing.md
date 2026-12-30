@@ -117,6 +117,16 @@ python -m unittest redist.tests.test_package_release   # release packaging, one 
 python scripts/checks/check_random_sources.py .    # also ctest random_sources_check
 ```
 
+### The Engine's own commands
+
+Two ctest entries run the built Engine itself, so they need the target
+`cyxwiz-engine`. It opens no window for them and needs no graphics card:
+
+| ctest name | What it checks |
+| --- | --- |
+| `export_package_command` | `cyxwiz-engine --export-package` on the example graph with two tables: exit code 0, what it prints and the package's files. On a graph it cannot export: exit code 1, the reason on the error stream and no folder left |
+| `export_package_command_python` | The package that command wrote scores the example's new rows as the Engine does. Registered when CMake is given `-DCYXWIZ_PACKAGE_PYTHON=<python with duckdb, pyarrow and numpy>` |
+
 ## Devices
 
 A test proves only the devices it ran on. One switch picks the ArrayFire
@@ -125,10 +135,15 @@ back end for every test, C++ and Python alike:
 | `CYXWIZ_TEST_ARRAYFIRE_BACKEND` | The tests run on |
 | --- | --- |
 | unset, empty or `cpu` | The ArrayFire CPU back end. Every GPU stack is hidden |
-| `cuda` | CUDA device 0. OpenCL and oneAPI are hidden |
+| `cuda` | CUDA device `CYXWIZ_CUDA_TEST_DEVICE` (default 0). OpenCL and oneAPI are hidden |
 | `opencl` | OpenCL device `CYXWIZ_OPENCL_TEST_DEVICE` (default 0). oneAPI is hidden; CUDA stays visible, because NVIDIA's OpenCL lists the CUDA driver's devices |
-| `oneapi` | oneAPI device 0. CUDA and OpenCL are hidden |
+| `oneapi` | oneAPI device `CYXWIZ_ONEAPI_TEST_DEVICE` (default 0). CUDA and OpenCL are hidden |
 | `default` | Whatever ArrayFire picks; nothing is hidden or selected |
+
+The index is local to the selected ArrayFire backend. An unset or empty
+index selects zero. Malformed, negative or overflowing values fail the
+test. A valid index with no matching device produces a skip (exit 77).
+The CPU and `default` settings ignore GPU indices.
 
 The CPU is the default so that a machine with a GPU never computes on it by
 accident, and so that a test run without a GPU (CI) behaves the same.

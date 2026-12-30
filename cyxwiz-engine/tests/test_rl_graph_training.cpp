@@ -45,6 +45,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <cstring>
 #include <filesystem>
 #include <random>
@@ -103,7 +104,7 @@ std::vector<double> Play(cyxwiz::rl::TrainedPolicy& policy, int episodes) {
     std::vector<double> returns;
     if (!batch) return returns;
     const auto& info = batch->Info();
-    std::vector<float> obs(info.observation_size), final_obs(info.observation_size);
+    std::vector<float> obs(info.ObservationSize()), final_obs(info.ObservationSize());
     float reward = 0.0f;
     uint8_t terminated = 0, truncated = 0;
     const cyxwiz::plugin::PluginEnvironmentStepBuffers out{obs.data(), &reward, &terminated, &truncated,
@@ -139,6 +140,33 @@ void CheckSaveAndLoad(cyxwiz::rl::TrainedPolicy& trained, const std::filesystem:
     const auto path = std::filesystem::temp_directory_path() / file;
     std::string error;
     Check(cyxwiz::rl::SaveTrainedPolicy(trained, path, error), "the policy saves: " + error);
+    std::string saved;
+    Check(cyxwiz::formats::CyxModelFormat().ExtractRLPolicy(cyxwiz::PathText(path), saved),
+          "the saved policy metadata can be extracted");
+    const auto record = nlohmann::json::parse(saved);
+    const auto description = nlohmann::json::parse(record.at("description").get<std::string>());
+    const auto& acting = record.at("acting");
+    const auto& info = trained.config.environment;
+    Check(description.at("id") == info.id && description.at("actions").size() == info.actions.size() &&
+              description.at("observation").size() == info.observation.size(),
+          "the policy carries the environment contract");
+    Check(acting.at("version") == 1 && acting.at("inputs") == trained.config.observation_size &&
+              acting.at("network") == (trained.IsDqn() ? "q" : trained.IsOffPolicy() ? "actor" : "policy") &&
+              acting.at("output") == (trained.IsSac() ? "tanh_scale" : trained.IsTd3() ? "scale" :
+                                      info.OneChoice() ? "highest" : "limits") &&
+              acting.at("layers").back().at("kind") == (trained.IsTd3() ? "tanh" : "dense"),
+          "the acting chain exports the correct head for the learner");
+    // Optional cross-repository fixture. The simulator tests these without linking to the Engine.
+    if (const auto* folder = std::getenv("CYXWIZ_POLICY_FIXTURES"); folder && *folder) {
+        const auto root = cyxwiz::PathFromText(folder);
+        std::filesystem::create_directories(root);
+        const auto observations = SampleObservations(32, trained.config.observation_size);
+        const auto actions = cyxwiz::rl::PolicyActions(trained, observations, 32, true, 0);
+        std::filesystem::copy_file(path, root / file, std::filesystem::copy_options::overwrite_existing);
+        std::ofstream expected((root / file).replace_extension(".json"));
+        expected << nlohmann::json{{"observations", observations}, {"actions", actions}};
+        Check(expected.good(), "wrote reference observations and actions");
+    }
     SelectCpu();  // loading follows the Engine's device choice, here the CPU the run trained on
     auto loaded = cyxwiz::rl::LoadTrainedPolicy(path, error);
     Check(loaded != nullptr, "the policy loads: " + error);
@@ -154,6 +182,13 @@ void CheckSaveAndLoad(cyxwiz::rl::TrainedPolicy& trained, const std::filesystem:
     if (loaded) {
         const size_t width = trained.config.observation_size;
         const auto obs = SampleObservations(32, width);
+        bool rejected = false;
+        try {
+            (void)cyxwiz::rl::PolicyActions(trained, obs, 33, true, 0);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        Check(rejected, "reject incomplete observation rows before reading the input tensor");
         Check(cyxwiz::rl::PolicyActions(trained, obs, 32, true, 0) == cyxwiz::rl::PolicyActions(*loaded, obs, 32, true, 0),
               "the loaded policy takes the same best actions");
         Check(cyxwiz::rl::PolicyActions(trained, obs, 32, false, 9) == cyxwiz::rl::PolicyActions(*loaded, obs, 32, false, 9),
@@ -653,7 +688,7 @@ void CheckContinuous(const std::filesystem::path& plugin) {
             const auto& info = trained->config.environment;
             const auto actions = cyxwiz::rl::PolicyActions(*trained, SampleObservations(16, 4), 16, false, 3);
             bool bounded = actions.size() == 16;
-            for (const float a : actions) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+            for (const float a : actions) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
             Check(bounded, "sampled actions stay within the bounds");
             CheckSaveAndLoad(*trained, "cyxwiz_rl_pendulum_policy_test.cyxmodel");
             CheckStressRun(trained);
@@ -753,8 +788,8 @@ void CheckSac(const rl_graph_test::Graph& ppo_graph) {
     const auto sampled = cyxwiz::rl::PolicyActions(*trained, obs, 16, false, 3);
     const auto best = cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 0);
     bool bounded = sampled.size() == 16 && best.size() == 16;
-    for (const float a : sampled) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
-    for (const float a : best) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+    for (const float a : sampled) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
+    for (const float a : best) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
     Check(bounded, "SAC's actions are scaled into the bounds");
     Check(best == cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 99) && sampled != best,
           "its best actions are deterministic, its sampled ones are not");
@@ -863,8 +898,8 @@ void CheckTd3(const rl_graph_test::Graph& ppo_graph) {
     const auto sampled = cyxwiz::rl::PolicyActions(*trained, obs, 16, false, 3);
     const auto best = cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 0);
     bool bounded = sampled.size() == 16 && best.size() == 16;
-    for (const float a : sampled) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
-    for (const float a : best) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+    for (const float a : sampled) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
+    for (const float a : best) bounded = bounded && a >= info.actions[0].low && a <= info.actions[0].high;
     Check(bounded, "TD3's actions are scaled into the bounds");
     Check(best == cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 99) && sampled != best,
           "its own actions are deterministic, with its exploration noise they are not");

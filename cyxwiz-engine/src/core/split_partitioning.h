@@ -745,7 +745,14 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
                  : options.quantile_bins ? std::string("stratified (target quantile bins) ")
                                          : std::string("stratified "),
                  counts[0], counts[1], counts[2]);
-    return split_partition_detail::AppendPartitionColumn(table, partitions);
+    ARROW_ASSIGN_OR_RAISE(auto result, split_partition_detail::AppendPartitionColumn(table, partitions));
+    // Preserve which policy actually assigned these rows, including across a tokenizer.
+    const int index = result->schema()->GetFieldIndex(kSplitPartitionColumn);
+    const std::string applied = options.stratified ? (options.quantile_bins ? "Quantile bins" : "By class")
+                                                   : (options.shuffle ? "Shuffled" : "Ordered");
+    const auto field = result->field(index)->WithMetadata(arrow::key_value_metadata(
+        {"cyxwiz.partition.method"}, {applied}));
+    return result->SetColumn(index, field, result->column(index));
 }
 
 // The rows a step learns from (TOFIX178 S0-g3): the Train rows (partition
@@ -768,6 +775,29 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> TrainRowsOf(const std::share
     ARROW_RETURN_NOT_OK(keep.Finish(&mask));
     ARROW_ASSIGN_OR_RAISE(auto filtered, arrow::compute::Filter(table, mask));
     return filtered.table();
+}
+
+// TrainRowsOf for a step that reads only `columns` of the table (its features
+// and its target): the Train rows of those columns, so that the columns it
+// does not read (a long text column, say) are not copied. An unmarked table
+// comes back as it is; a name the table lacks is left to the step's reader.
+inline arrow::Result<std::shared_ptr<arrow::Table>> TrainRowsOf(const std::shared_ptr<arrow::Table>& table,
+                                                                const std::vector<std::string>& columns) {
+    if (!table) return table;
+    const int partition = table->schema()->GetFieldIndex(kSplitPartitionColumn);
+    if (partition < 0) return table;
+    std::vector<bool> taken(static_cast<size_t>(table->num_columns()), false);
+    taken[static_cast<size_t>(partition)] = true;
+    std::vector<int> indices;
+    for (const auto& name : columns) {
+        const int index = table->schema()->GetFieldIndex(name);
+        if (index < 0 || taken[static_cast<size_t>(index)]) continue;
+        taken[static_cast<size_t>(index)] = true;
+        indices.push_back(index);
+    }
+    indices.push_back(partition);
+    ARROW_ASSIGN_OR_RAISE(auto narrow, table->SelectColumns(indices));
+    return TrainRowsOf(narrow);
 }
 
 // `marked` (a training input's rows with their partition) followed by the
@@ -840,7 +870,7 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> CarryPartition(const std::sh
     if (!column || !output || output->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) return output;
     if (output->num_rows() != input->num_rows())
         return arrow::Status::Invalid(std::string(kSplitPartitionColumn) + ": the output has another row count");
-    return output->AddColumn(output->num_columns(), arrow::field(kSplitPartitionColumn, arrow::int8()), column);
+    return output->AddColumn(output->num_columns(), input->schema()->GetFieldByName(kSplitPartitionColumn), column);
 }
 
 // Each row's partition of a marked table (0 train, 1 validation, 2 test);

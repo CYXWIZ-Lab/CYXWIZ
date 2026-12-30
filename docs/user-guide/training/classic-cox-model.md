@@ -24,7 +24,9 @@ coefficient, a hazard ratio and a p-value, and each row gets a **risk**
 lifelines' `CoxPHFitter`.
 
 For a network that learns its own features, see
-[Train a time-to-event model](time-to-event.md).
+[Train a time-to-event model](time-to-event.md); for boosted trees that
+learn the same kind of risk, see
+[With boosted trees](time-to-event.md#with-boosted-trees).
 
 ## Before you start
 
@@ -50,8 +52,10 @@ For a network that learns its own features, see
 2. In **Properties**, set **Time column** (`duration`) and **Event column**
    (`event`).
 3. Optional: set **Feature columns** (`x1,x2,x3`). Empty uses every number
-   column except the time and the event; name them when the table has a
-   numeric ID column.
+   column except the time, the event and the columns earlier model steps
+   added (another model's prediction, class probabilities or risk); name
+   them when the table has a numeric ID column. A column you name is read
+   even when a model step added it.
 4. Optional: set **Penalizer**. 0 is the plain Cox model. Try 0.01 to
    0.1 when features are collinear or one feature separates the events. The
    value means what lifelines' `penalizer` means: the fit subtracts rows x
@@ -89,13 +93,16 @@ C-index.
 To see how far one split's C-index can be trusted, cross-validate the graph:
 each fold fits the Cox Model on its own training rows and is scored on the
 rows it holds out. See
-[A Cox Model graph](../evaluation/cross-validation-and-learning-curves.md#a-cox-model-graph).
+[A graph that fits a model step](../evaluation/cross-validation-and-learning-curves.md#a-graph-that-fits-a-model-step).
 
 **Predictions** keeps every input column, the ID column included, so the
 risks can be written out with the rows' IDs: see
 [Publish a dataset](../data-studio/publish-a-dataset.md). A trained network's
 test rows are written as `<id>,prediction` from **Results > Test**; see
 [Read test results](../evaluation/test-results.md).
+
+To score new rows on a computer without CyxWiz, export the graph as a folder:
+see [Run a table model without the Engine](../deployment/run-a-table-model-without-the-engine.md).
 
 ## Set weak coefficients to 0
 
@@ -183,10 +190,17 @@ likelihood**: scale the features or raise the penalizer.
 - The C-index is reported for the fitted, Validation and Test rows; the node
   gives no survival curves. For curves, see
   [Compare time to event in Explore](../data-studio/time-to-event.md).
+- An empty **Feature columns** leaves out the columns earlier model steps
+  added because each such column carries a mark. A step between them that
+  gives such a column another name (in an SQL query, say) makes a new
+  column without the mark, and a result too large to stay in memory loses
+  the marks; the column then counts as a plain number column: name the
+  features in that case.
 
 ## Related
 
 - [Train a time-to-event model](time-to-event.md)
+- [Combine predictions](combine-predictions.md)
 - [Compare time to event in Explore](../data-studio/time-to-event.md)
 - [Read test results](../evaluation/test-results.md)
 - [Analytics nodes](../../reference/nodes/categories/analytics.md)

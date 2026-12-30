@@ -1,5 +1,7 @@
 #include "graph_document.h"
 
+#include <unordered_map>
+
 #include "data_input_parameters.h"
 #include "extension_node_document.h"
 #include "fitted_state_link.h"
@@ -477,10 +479,14 @@ bool BuildGraphDocument(const nlohmann::json& document, const nlohmann::json& co
 
         if (options.restore_extra_pins) options.restore_extra_pins(out.nodes, next_pin_id);
 
-        const auto find_loaded_node = [&out](int node_id) -> const MLNode* {
-            const auto it = std::find_if(out.nodes.begin(), out.nodes.end(),
-                                         [node_id](const MLNode& node) { return node.id == node_id; });
-            return it == out.nodes.end() ? nullptr : &*it;
+        // Index after pin restoration, which can change the vector. Keep
+        // the first match for each saved ID, like the former linear scan.
+        std::unordered_map<int, const MLNode*> by_id;
+        by_id.reserve(out.nodes.size());
+        for (const auto& node : out.nodes) by_id.emplace(node.id, &node);
+        const auto find_loaded_node = [&by_id](int node_id) -> const MLNode* {
+            const auto it = by_id.find(node_id);
+            return it == by_id.end() ? nullptr : it->second;
         };
 
         out.links.reserve(content["links"].size());
@@ -516,6 +522,19 @@ bool BuildGraphDocument(const nlohmann::json& document, const nlohmann::json& co
     }
 }
 
+bool HasSubgraphs(const nlohmann::json& document) {
+    if (document.contains("subgraphs")) return true;
+    const auto nodes = document.find("nodes");
+    if (nodes == document.end()) return false;
+    // Type-checked: a node whose type is not a number (a pattern template's
+    // node, a hand-written file) is reported by BuildGraphDocument, not thrown here
+    return std::any_of(nodes->begin(), nodes->end(), [](const nlohmann::json& node) {
+        const auto type = node.find("type");  // end() when node is not an object
+        return type != node.end() && type->is_number_integer() &&
+               type->get<int>() == static_cast<int>(gui::NodeType::Subgraph);
+    });
+}
+
 bool ParseGraphDocument(const std::string& json_text, GraphDocument& out, std::string& error) {
     out = {};
     nlohmann::json root;
@@ -530,19 +549,9 @@ bool ParseGraphDocument(const std::string& json_text, GraphDocument& out, std::s
         error = "the graph has no nodes and links arrays";
         return false;
     }
-    if (root.contains("subgraphs")) {
+    if (HasSubgraphs(root)) {
         error = "the graph contains subgraphs; expand them in the Engine before running it here";
         return false;
-    }
-    // Type-checked: a node whose type is not a number (a pattern template's
-    // node, a hand-written file) is reported by BuildGraphDocument, not thrown here
-    for (const auto& node : root["nodes"]) {
-        const auto type = node.find("type");  // end() when node is not an object
-        if (type != node.end() && type->is_number_integer() &&
-            type->get<int>() == static_cast<int>(gui::NodeType::Subgraph)) {
-            error = "the graph contains subgraphs; expand them in the Engine before running it here";
-            return false;
-        }
     }
     if (!BuildGraphDocument(root, root, {}, out, error)) {
         error = "the graph could not be loaded: " + error;

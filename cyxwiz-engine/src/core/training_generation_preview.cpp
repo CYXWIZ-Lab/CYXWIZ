@@ -89,6 +89,7 @@ bool TrainingGenerationPreview::Run(SequentialModel& model,const GenerationPrevi
                   run_id,point.kind,point.epoch,point.step,point.weights,prompt_ids_.size());
     const auto vocabulary_size=static_cast<int64_t>(tokenizer_.GetVocabulary().Size());
     const auto eos=tokenizer_.GetVocabulary().EosIndex();
+    const auto blocked=BlockedGenerationTokenIds(tokenizer_.GetPadId(),eos);
     const auto decode=[&](const std::vector<int64_t>& ids) {
         std::vector<int> values;
         values.reserve(ids.size());
@@ -111,6 +112,7 @@ bool TrainingGenerationPreview::Run(SequentialModel& model,const GenerationPrevi
                 config.max_context_tokens=static_cast<size_t>(s.context);
                 config.eos_token_id=eos;
                 config.token_count=static_cast<size_t>(vocabulary_size);
+                config.blocked_token_ids=blocked;
                 config.should_cancel=should_stop;
                 ApplyGenerationDecoding(s,config);
                 std::string matched;

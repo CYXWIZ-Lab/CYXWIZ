@@ -43,16 +43,16 @@ Stable-Baselines3's PPO: collects steps per copy from every copy, estimates adva
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Run | Total steps | `total_timesteps` | Integer | `100000` | `1-1000000000` | The run | Environment steps to train for, over all copies (total_timesteps) Required. |
+| Run | Total steps | `total_timesteps` | Integer | `100000` | `1-1000000000` | The run | Environment steps to train for, over all copies (total_timesteps). Required. |
 | Run | Stop at a mean return | `stop_at_return` | On / off | `false` |   | The run | Stop early once the last 100 episodes average the target. |
 | Run | Target return | `target_return` | Number | `475` |   | The run | Mean return of the last 100 episodes that stops the run. |
 | Run | Seed | `seed` | Integer | `1` | `0-2147483647` | The run | Seeds the copies, the network weights, the actions and the minibatches (seed) |
-| Rollout | Steps per copy | `n_steps` | Integer | `2048` | `1-1000000` | The run | Steps from every copy in one rollout (n_steps) Required. |
+| Rollout | Steps per copy | `n_steps` | Integer | `2048` | `1-1000000` | The run | Steps from every copy in one rollout (n_steps). Required. |
 | Rollout | Discount | `gamma` | Number | `0.99` | `0-1` | The run | Discount of future rewards (gamma) |
 | Rollout | GAE lambda | `gae_lambda` | Number | `0.95` | `0-1` | The run | GAE lambda: bias against variance of the advantages (gae_lambda) |
-| Update | Epochs | `n_epochs` | Integer | `10` | `1-1000` | The run | Passes over each rollout (n_epochs) Required. |
-| Update | Minibatch size | `batch_size` | Integer | `64` | `1-1000000` | The run | Steps in one minibatch (batch_size) Required. |
-| Update | Learning rate | `learning_rate` | Number | `0.0003` |   | The run | Adam's learning rate, eps 1e-5 (learning_rate) Required. |
+| Update | Epochs | `n_epochs` | Integer | `10` | `1-1000` | The run | Passes over each rollout (n_epochs). Required. |
+| Update | Minibatch size | `batch_size` | Integer | `64` | `1-1000000` | The run | Steps in one minibatch (batch_size). Required. |
+| Update | Learning rate | `learning_rate` | Number | `0.0003` |   | The run | Adam's learning rate, eps 1e-5 (learning_rate). Required. |
 | Update | Clip range | `clip_range` | Number | `0.2` |   | The run | How far one update may move the policy (clip_range) |
 | Update | Value clip | `clip_range_vf` | Number | `0` |   | The run | Clip of the value change; 0 is off (clip_range_vf) |
 | Update | Entropy weight | `ent_coef` | Number | `0` |   | The run | Weight of the entropy bonus (ent_coef) |
@@ -61,6 +61,10 @@ Stable-Baselines3's PPO: collects steps per copy from every copy, estimates adva
 | Update | Normalise advantages | `normalize_advantage` | On / off | `true` |   | The run | Normalise the advantages of each minibatch (normalize_advantage) |
 | Normalise | Observations | `normalize_observations` | On / off | `false` |   | The run | Running mean and variance of the observations, as VecNormalize (norm_obs) |
 | Normalise | Rewards | `normalize_rewards` | On / off | `false` |   | The run | Rewards scaled by the running deviation of the return, as VecNormalize (norm_reward) |
+| Checkpoints | Save every (minutes) | `save_every_minutes` | Integer | `5` | `0-1440` | The run | Minutes between two checkpoints of the run. One is written while the run trains, between two updates, without holding it up; a run that is cut off goes on from the last one. 0: only at Stop and at the run's end. |
+| Checkpoints | Keep resume checkpoints | `keep_resume_checkpoints` | Integer | `2` | `0-100` | The run | Checkpoints kept in the run's folder: the newest this many stay. Each holds the policy, the optimizers, the statistics and where the run is. 0: none is written, and a run that is cut off cannot go on. |
+| Checkpoints | Compare best and last | `compare_best_last` | On / off | `true` |   | The run | When a run ends by itself and the policy of its highest mean return over 100 episodes is not its last one, both play the same starts without exploration and the better one is kept. A difference within chance keeps the last one, which has trained longer. Off, or a run that is stopped: the last policy is kept. |
+| Checkpoints | Compared on (starts) | `compare_starts` | Integer | `100` | `10-1000` | The run | Starts each of the two policies plays in that comparison. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

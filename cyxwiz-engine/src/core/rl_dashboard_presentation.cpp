@@ -136,17 +136,7 @@ double TrainingSeconds(std::span<const Update> updates) {
     return seconds;
 }
 
-std::string Duration(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0) return kDash;
-    if (seconds < 59.95) {
-        std::string s = Fixed(seconds, 1);
-        if (s.size() > 2 && s.compare(s.size() - 2, 2, ".0") == 0) s.resize(s.size() - 2);
-        return s + " s";
-    }
-    const long long total = std::llround(seconds);
-    if (total < 3600) return std::to_string(total / 60) + " m " + std::to_string(total % 60) + " s";
-    return std::to_string(total / 3600) + " h " + std::to_string((total % 3600) / 60) + " m";
-}
+std::string Duration(double seconds) { return rl_playback::Duration(seconds); }
 
 Header BuildHeader(const RunFacts& f) {
     Header h;
@@ -371,6 +361,25 @@ std::vector<Card> BuildCards(const RunFacts& f) {
             Card actor{"##kpi_actor", "Actor loss", value(learning ? learning->actor_loss : NAN, 4)};
             actor.series = 10;
             if (learning && std::isfinite(learning->mean_q)) actor.line2 = "mean Q " + General(learning->mean_q, 4);
+            // Unlike averaged losses, these readings expire on the next report.
+            if (last && last->policy_health) {
+                const auto& h = *last->policy_health;
+                const std::string batch = "Latest actor update, " + Thousands(static_cast<double>(h.rows)) + " replay rows. ";
+                critic.line3 = "Mean Q gap " + General(h.critic_gap, 3);
+                critic.tooltip = batch + "Q1 " + General(h.q1, 4) + ", Q2 " + General(h.q2, 4) +
+                                 ". The gap averages the absolute difference on each stored action.";
+                actor.line3 = Fixed(100 * h.near_limit, 1) + "% near limits";
+                if (h.Concentrated()) {
+                    actor.change = "Check action bias";
+                    actor.change_tone = Tone::Caution;
+                }
+                actor.tooltip = batch + (o.td3 ? "Policy actions" : "Sampled actions") +
+                                " within 1% of either normalized limit. Highest share on any one control at the lower "
+                                "limit was " + Fixed(100 * h.lower, 1) + "%, upper " + Fixed(100 * h.upper, 1) + "%.";
+                if (h.Concentrated())
+                    actor.tooltip += " At least 95% of this batch favored one limit. Check return and replay "
+                                     "before changing training settings.";
+            }
             learner = {critic, actor};
             if (o.td3) {
                 const auto noise = rl_playback::Td3ExplorationCard(o.action_noise, o.action_noise_std,
@@ -400,6 +409,11 @@ std::vector<Card> BuildCards(const RunFacts& f) {
     if (last) {
         const double seconds = TrainingSeconds(f.updates);
         time.value = Duration(seconds);
+        if (f.resumed) {  // the updates before the checkpoint it went on from count too
+            time.change = "both parts together";
+            time.change_tone = Tone::Faint;
+            time.tooltip += " This run was resumed: the time before its checkpoint and the time since, together.";
+        }
         const double average = seconds > 0 ? last->steps / seconds : 0.0;
         if (ended) {
             time.line2 = Thousands(average) + " steps/s on average";
@@ -551,6 +565,11 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::sp
             "report,steps,gradient_steps,mean_return,mean_episode_length,critic_loss,actor_loss,mean_q,ent_coef,"
             "exploration_rate,buffer_size,steps_per_second,reached_target";
         term_columns(out);
+        const bool health = std::any_of(updates.begin(), updates.end(),
+                                        [](const Update& u) { return u.policy_health.has_value(); });
+        if (health)
+            out += ",policy_rows,action_dimensions,near_limit,max_lower_fraction,max_upper_fraction,"
+                   "concentrated,q1,q2,critic_gap";
         out += '\n';
         for (const Update& u : updates) {
             out += std::to_string(u.update);
@@ -567,6 +586,20 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::sp
             put(out, u.steps_per_second);
             out += u.reached_target ? ",1" : ",0";
             term_cells(out, u);
+            if (health && u.policy_health) {
+                const auto& h = *u.policy_health;
+                put(out, static_cast<double>(h.rows));
+                put(out, static_cast<double>(h.dimensions));
+                put(out, h.near_limit);
+                put(out, h.lower);
+                put(out, h.upper);
+                put(out, h.Concentrated() ? 1 : 0);
+                put(out, h.q1);
+                put(out, h.q2);
+                put(out, h.critic_gap);
+            } else if (health) {
+                out += ",,,,,,,,,";
+            }
             out += '\n';
         }
         return out;
@@ -595,6 +628,15 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::sp
         out += '\n';
     }
     return out;
+}
+
+std::string StopHelp(bool off_policy, bool keeps_checkpoints) {
+    std::string text = off_policy ? "Stops after the step in progress" : "Stops after the update in progress";
+    text += keeps_checkpoints ? " and saves a resume checkpoint. The policy so far stays to play or save, and Train > "
+                                "Resume a run... goes on with the run."
+                              : "; the policy so far stays to play or save. The run writes no resume checkpoints "
+                                "(Keep resume checkpoints is 0 on its learner node), so it cannot go on later.";
+    return text;
 }
 
 }  // namespace cyxwiz::rl_dashboard

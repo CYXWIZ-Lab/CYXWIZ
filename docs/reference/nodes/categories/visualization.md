@@ -116,7 +116,9 @@ node cannot draw sparse features and says to connect a Dashboard.
 
 The summary strip shows rows (filtered, *of* all rows), columns, missing
 cells, duplicate rows and the target's mean (or most frequent value), with
-*all* for the unfiltered figure when a filter is on.
+*all* for the unfiltered figure when a filter is on. `NaN` counts as a
+missing value, as in Data Studio: the target's figure and the KPIs (sum,
+mean, median, min, max, distinct) leave it out.
 
 Click a bar, a pie slice or a histogram bin: every **other** widget shows
 only those rows (the clicked widget keeps all its values, so you can pick

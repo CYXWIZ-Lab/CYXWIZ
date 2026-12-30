@@ -90,7 +90,7 @@ Tensor BCELoss::Forward(const Tensor& predictions, const Tensor& targets) {
                           (1.0f - target) * log_complement);
         loss.eval();
 
-        loss = ApplyReduction(loss, reduction_);
+        loss = loss_detail::ReduceAndTrace(this, "BCE", loss, reduction_);
 
         return AfToTensor(
             loss,
@@ -154,7 +154,7 @@ Tensor BCEWithLogitsLoss::Forward(const Tensor& predictions, const Tensor& targe
             log_weight * softplus_negative;
         loss.eval();
 
-        loss = ApplyReduction(loss, reduction_);
+        loss = loss_detail::ReduceAndTrace(this, "BCE with logits", loss, reduction_);
 
         return AfToTensor(
             loss,

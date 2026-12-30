@@ -5,7 +5,7 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-26.
+Last updated: 2026-12-27.
 
 ## GPU runtimes
 
@@ -60,6 +60,15 @@ Last updated: 2026-12-26.
   issues.
 - **PyCyxWiz code's training loop does not run** (it calls names pycyxwiz does not have). Keep the
   exported model and write the loop as the Python library's training-loop guide shows.
+
+## Data pipeline
+
+- **Clustering and most classic model nodes learn from every row, the Validation and Test rows
+  too** (K-Means, DBSCAN, Hierarchical Clustering, GMM Clustering, Linear Regression, Polynomial
+  Regression, Naive Bayes, KNN, Logistic Regression, SVM Classifier, SVM Regressor). Placed before a
+  Data Split, their scores on the Validation and Test rows read better than new data would; Compile
+  warns. Put them after the Data Split. The Decision Tree, Random Forest, Gradient Boosting and Cox
+  Model learn from the Train rows.
 
 ## Tools
 

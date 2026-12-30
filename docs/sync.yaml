@@ -86,5 +86,5 @@ tutorials:
 # node_reference_docs fails when the pages differ from the code; this marker
 # records when the hand notes in _notes/ were last checked.
 reference-nodes:
-  code: [cyxwiz-engine/src/core/node_metadata*, cyxwiz-engine/src/core/node_palette*, cyxwiz-engine/src/core/pipeline_runtime_capabilities*, cyxwiz-engine/src/gui/node_documentation*, cyxwiz-engine/resources/node_templates/**, cyxwiz-engine/tests/node_contract_inventory*, cyxwiz-engine/tests/tool_node_reference_dump.cpp, cyxwiz-engine/tests/workflow_evidence_manifest.json, scripts/docs/generate_node_reference.py]
+  code: [cyxwiz-engine/src/core/node_metadata*, cyxwiz-engine/src/core/node_palette*, cyxwiz-engine/src/core/parameter_visibility*, cyxwiz-engine/src/core/pipeline_runtime_capabilities*, cyxwiz-engine/src/gui/node_documentation*, cyxwiz-engine/resources/node_templates/**, cyxwiz-engine/tests/node_contract_inventory*, cyxwiz-engine/tests/tool_node_reference_dump.cpp, cyxwiz-engine/tests/workflow_evidence_manifest.json, scripts/docs/generate_node_reference.py]
   synced_at: 49c4d9607

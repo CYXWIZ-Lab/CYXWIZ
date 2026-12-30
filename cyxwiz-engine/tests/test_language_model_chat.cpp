@@ -179,6 +179,15 @@ void TestReplies() {
     const auto eos = cyxwiz::GenerateLanguageModelReply(model, *tokenizer, s, "one", prompt, Seed(7), {}, {});
     Require(eos.text == "two" && cyxwiz::LanguageModelReplyStopLabel(eos) == "Stopped by itself", "end of sequence");
 
+    // The model's most likely next token is [PAD] (0), then "two", then the
+    // end: the padding token is never written.
+    logits->script = {0, 5, 3};
+    logits->produced = 0;
+    const auto padded = cyxwiz::GenerateLanguageModelReply(model, *tokenizer, s, "one", prompt, Seed(7), {}, {});
+    bool wrote_padding = padded.new_token_ids.empty();
+    for (const int64_t id : padded.new_token_ids) wrote_padding |= id == 0;
+    Require(!wrote_padding, "the padding token is never written");
+
     logits->script = {4};
     logits->produced = 0;
     const auto limit = cyxwiz::GenerateLanguageModelReply(model, *tokenizer, s, "one", prompt, Seed(7), {}, {});

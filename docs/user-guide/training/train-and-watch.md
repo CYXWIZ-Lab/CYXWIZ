@@ -96,10 +96,14 @@ The Console shows the same run as log lines, one per epoch
 | Stop | **Stop**, or **Train > Stop Training** | The run ends at the next batch and keeps the model as it is then. The state reads *Stopped*. |
 
 A paused run lives in the Engine's memory only. Closing the Engine ends
-it; there is no way to continue a local run after the Engine closes or
-crashes. To keep training a model later, start a new run from its
-checkpoint; see
+it. **Train > Resume a run...** continues a run that ended this way, or in a
+crash, from its newest resume checkpoint; see
 [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md).
+
+The Engine's window may be covered or minimised while a run trains. On
+macOS, which slows covered applications down, the Engine asks for full speed
+for as long as a run or a task is active, and the computer does not go to
+sleep on its own meanwhile (closing the lid still puts it to sleep).
 
 While a graph trains, the graph and project are locked: loading another
 graph, clearing the canvas, and **File > New Project**, **Open Project** and

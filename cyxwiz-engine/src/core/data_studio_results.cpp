@@ -1,6 +1,7 @@
 #include "data_studio_results.h"
 
 #include "arrow_number.h"
+#include "test_predictions_table.h"
 
 #include <arrow/api.h>
 
@@ -10,7 +11,9 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <limits>
 #include <map>
+#include <numeric>
 
 namespace cyxwiz::studio {
 
@@ -41,36 +44,76 @@ TestRowErrors RowErrorsFromPredictions(const std::shared_ptr<arrow::Table>& tabl
         return out;
     }
     if (const auto metadata = table->schema()->metadata()) {
-        const int at = metadata->FindKey("source_dataset");
+        const int at = metadata->FindKey(kTestPredictionsSourceKey);
         if (at >= 0) out.source_dataset = metadata->value(at);
     }
-    for (double id : ArrowNumbers(table->GetColumnByName("row_id")))
-        out.row_ids.push_back(std::isnan(id) ? -1 : static_cast<int64_t>(id));
-    if (out.row_ids.empty() || out.source_dataset.empty()) {
+    if (out.source_dataset.empty() || table->num_rows() == 0 || !table->GetColumnByName("row_id")) {
         out.error = "this test run did not record which rows of the dataset it tested";
         return out;
     }
-    const size_t rows = static_cast<size_t>(table->num_rows());
+    if (!ReadPredictionIntegers(*table, "row_id", out.row_ids) ||
+        std::any_of(out.row_ids.begin(), out.row_ids.end(), [](int64_t id) { return id < 0; })) {
+        out.error = "row_id must contain non-negative whole numbers";
+        return out;
+    }
+    const size_t rows = out.row_ids.size();
     out.errors.assign(rows, 0.0);
     out.classifier = table->GetColumnByName("true_class") != nullptr;
     if (out.classifier) {
-        const std::vector<double> truth = ArrowNumbers(table->GetColumnByName("true_class"));
-        const std::vector<double> pred = ArrowNumbers(table->GetColumnByName("predicted_class"));
-        if (truth.size() != rows || pred.size() != rows) {
-            out.error = "the table has no true_class / predicted_class columns";
+        std::vector<int64_t> truth, pred;
+        if (!ReadPredictionIntegers(*table, "true_class", truth) ||
+            !ReadPredictionIntegers(*table, "predicted_class", pred)) {
+            out.error = "true_class and predicted_class must contain whole numbers";
             return out;
         }
-        for (size_t i = 0; i < rows; ++i) out.errors[i] = truth[i] == pred[i] ? 0.0 : 1.0;
-    } else {
-        const std::vector<std::string> names = ErrorColumns(table);
-        for (const auto& name : names) {
-            const std::vector<double> e = ArrowNumbers(table->GetColumnByName(name));
-            if (e.size() != rows) {
-                out.error = "'" + name + "' is not a number column";
+        for (size_t i = 0; i < rows; ++i) {
+            if (truth[i] < 0 || pred[i] < 0) {
+                out.error = "a class index is negative";
                 return out;
             }
-            for (size_t i = 0; i < rows; ++i)
-                if (!std::isnan(e[i])) out.errors[i] += std::abs(e[i]) / static_cast<double>(names.size());
+            out.errors[i] = truth[i] == pred[i] ? 0.0 : 1.0;
+        }
+    } else {
+        const auto names = ErrorColumns(table);
+        if (names.empty()) {
+            out.error = "the table has no regression error columns";
+            return out;
+        }
+        // Accumulate each chunk directly. Keep row alignment even when a
+        // target is missing, so gathering still uses the original row IDs.
+        std::vector<size_t> counts(rows);
+        for (const auto& name : names) {
+            const auto column = table->GetColumnByName(name);
+            if (!IsArrowNumber(column->type()->id()) || column->length() != table->num_rows()) {
+                out.error = "'" + name + "' is not a complete number column";
+                return out;
+            }
+            size_t row = 0;
+            for (const auto& chunk : column->chunks()) {
+                for (int64_t i = 0; i < chunk->length(); ++i, ++row) {
+                    const double value = ArrowNumberAt(*chunk, i);
+                    if (std::isnan(value)) continue;
+                    if (!std::isfinite(value)) {
+                        out.error = "'" + name + "' contains an infinite error";
+                        return out;
+                    }
+                    out.errors[row] += std::abs(value);
+                    ++counts[row];
+                }
+            }
+        }
+        bool measured = false;
+        for (size_t i = 0; i < rows; ++i) {
+            if (counts[i]) {
+                out.errors[i] /= static_cast<double>(counts[i]);
+                measured = true;
+            } else {
+                out.errors[i] = std::numeric_limits<double>::quiet_NaN();
+            }
+        }
+        if (!measured) {
+            out.error = "no test row has a measured error";
+            return out;
         }
     }
     out.ok = true;
@@ -118,8 +161,15 @@ std::string IntegerDigits(const arrow::Array& array, int64_t i) {
 
 ColumnGatherer::ColumnGatherer(const std::vector<int64_t>& row_ids, bool exact_integers)
     : row_ids_(row_ids), order_(row_ids.size()), exact_integers_(exact_integers) {
-    for (size_t i = 0; i < order_.size(); ++i) order_[i] = i;
-    std::stable_sort(order_.begin(), order_.end(), [&](size_t a, size_t b) { return row_ids_[a] < row_ids_[b]; });
+    // Monotone selections already have a traversal order. Equal IDs
+    // land in separate output slots and can be visited in either order.
+    if (std::is_sorted(row_ids_.rbegin(), row_ids_.rend())) {
+        std::iota(order_.rbegin(), order_.rend(), size_t{0});
+    } else {
+        std::iota(order_.begin(), order_.end(), size_t{0});
+        if (!std::is_sorted(row_ids_.begin(), row_ids_.end()))
+            std::stable_sort(order_.begin(), order_.end(), [&](size_t a, size_t b) { return row_ids_[a] < row_ids_[b]; });
+    }
     column_.valid.assign(row_ids_.size(), 0);
 }
 
@@ -172,7 +222,8 @@ bool ColumnGatherer::Add(const std::shared_ptr<arrow::ChunkedArray>& piece, std:
 
 bool ColumnGatherer::Finish(GatheredColumn& out, std::string& error) {
     if (cursor_ < order_.size()) {
-        error = "the test used row " + std::to_string(row_ids_[order_[cursor_]] + 1) + ", but the table has " +
+        error = "the test used row " + std::to_string(static_cast<uint64_t>(row_ids_[order_[cursor_]]) + 1) +
+                ", but the table has " +
                 std::to_string(offset_) + " rows now (it changed since the test)";
         return false;
     }
@@ -210,9 +261,6 @@ ErrorSlices SliceErrors(const GatheredColumn& column, const std::vector<double>&
     const size_t rows = std::min(errors.size(), column.valid.size());
     if (rows == 0) return out;
     double total = 0.0;
-    for (size_t i = 0; i < rows; ++i) total += errors[i];
-    out.overall = total / static_cast<double>(rows);
-
     struct Acc {
         int64_t rows = 0;
         double sum = 0.0;
@@ -226,11 +274,16 @@ ErrorSlices SliceErrors(const GatheredColumn& column, const std::vector<double>&
     std::map<double, Acc> by_number;
     std::map<std::string, Acc> by_label;
     for (size_t i = 0; i < rows; ++i) {
+        if (!std::isfinite(errors[i])) continue;
+        total += errors[i];
+        ++out.measured_rows;
         Acc& a = !column.valid[i] ? missing : column.numeric ? by_number[column.numbers[i]] : by_label[column.labels[i]];
         ++a.rows;
         a.sum += errors[i];
     }
 
+    if (!out.measured_rows) return out;
+    out.overall = total / static_cast<double>(out.measured_rows);
     if (column.numeric && by_number.size() > max_values && bins > 1) {
         // Ranges of about rows / bins each; a value never splits across two.
         out.binned = true;

@@ -60,10 +60,10 @@ Reads GloVe / fastText / word2vec vectors (.txt, .vec, .bin) and fastText models
 | Training | Minimum count | `min_count` | Integer | `5` |   | The run | Words seen fewer times are left out (word2vec, GloVe and fastText) |
 | word2vec | Negative samples | `negative` | Integer | `5` |   | The run | Noise words per example (negative sampling) |
 | word2vec | Epochs | `epochs` | Integer | `5` |   | The run | Passes over the text. |
-| word2vec | Down-sampling | `sample` | Number | `1e-3` |   | The run | Down-sampling threshold for frequent words (0: off) Advanced. |
+| word2vec | Down-sampling | `sample` | Number | `1e-3` |   | The run | Down-sampling threshold for frequent words (0: off). Advanced. |
 | word2vec | Learning rate | `alpha` | Number | `0.025` |   | The run | Starting learning rate. Advanced. |
 | word2vec | Final learning rate | `min_alpha` | Number | `0.0001` |   | The run | Learning rate at the end. Advanced. |
-| word2vec | Batch | `batch_size` | Integer | `2048` |   | The run | Examples per device step (word2vec and fastText) Advanced. |
+| word2vec | Batch | `batch_size` | Integer | `2048` |   | The run | Examples per device step (word2vec and fastText). Advanced. |
 | Training | Seed | `train_seed` | Integer | `1` |   | The run | Seed of the initial vectors and the sampling (word2vec, GloVe and fastText); the same seed repeats a run. |
 | GloVe | Window | `glove_window` | Integer | `10` |   | The run | GloVe: largest distance between two counted words (a pair d apart counts 1/d) |
 | GloVe | Epochs | `glove_epochs` | Integer | `25` |   | The run | GloVe: passes over the word pairs. |
@@ -73,7 +73,7 @@ Reads GloVe / fastText / word2vec vectors (.txt, .vec, .bin) and fastText models
 | GloVe | Batch | `glove_batch` | Integer | `8192` |   | The run | GloVe: word pairs per device step. Advanced. |
 | fastText | Pieces from | `min_n` | Integer | `3` |   | The run | fastText: shortest character n-gram of "&lt;word>". |
 | fastText | Pieces to | `max_n` | Integer | `6` |   | The run | fastText: longest character n-gram. |
-| fastText | Buckets | `bucket` | Integer | `2000000` |   | The run | fastText: rows the n-grams are hashed into (4 x vector size bytes each on the device) Advanced. |
+| fastText | Buckets | `bucket` | Integer | `2000000` |   | The run | fastText: rows the n-grams are hashed into (4 x vector size bytes each on the device). Advanced. |
 | Outputs | Save vectors | `vectors_path` | File | (empty) | `*.vec` | The run | Where the vectors are saved (word2vec .vec text); empty saves them in the project's artifacts. |
 | Outputs | Row vectors | `row_vectors` | On / off | `false` |   | The run | Also output each row's mean word vector as columns emb_0 .. emb_{d-1} (Rows pin) |
 

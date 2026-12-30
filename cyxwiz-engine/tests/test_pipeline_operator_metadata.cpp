@@ -1,6 +1,7 @@
 #include "../src/core/node_executors/pipeline_operator_factory.h"
 #include "../src/core/node_metadata_registry.h"
 #include "../src/core/fitted_state_link.h"
+#include "../src/core/dense_optimizer_node.h"
 #include "../src/core/data_convert_formats.h"
 #include "../src/core/activation_codegen_contract.h"
 #include "../src/core/pipeline_runtime_capabilities.h"
@@ -11,6 +12,7 @@
 #include <cyxwiz/layers/transformer.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -28,6 +30,13 @@ void Check(bool condition, const std::string& message) {
         std::exit(1);
     }
 }
+
+constexpr gui::NodeType kOptimizerTypes[] = {
+    gui::NodeType::SGD, gui::NodeType::Adam, gui::NodeType::AdamW, gui::NodeType::RMSprop,
+    gui::NodeType::Adagrad, gui::NodeType::NAdam, gui::NodeType::Adadelta, gui::NodeType::LAMB,
+    gui::NodeType::Lion, gui::NodeType::Adamax, gui::NodeType::RAdam, gui::NodeType::Adafactor,
+    gui::NodeType::Muon, gui::NodeType::ASGD, gui::NodeType::Rprop, gui::NodeType::LARS,
+};
 
 std::string TypeId(gui::NodeType type) {
     return std::to_string(static_cast<int>(type));
@@ -799,12 +808,6 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
-        gui::NodeType::Adam,
-        gui::NodeType::SGD,
-        gui::NodeType::AdamW,
-        gui::NodeType::RMSprop,
-        gui::NodeType::Adagrad,
-        gui::NodeType::NAdam,
         gui::NodeType::Output,
         gui::NodeType::CrossEntropyLoss,
         gui::NodeType::ExportCSV,
@@ -812,6 +815,9 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
         gui::NodeType::ExportJSON,
         gui::NodeType::TreeModelPredictor,
     };
+    for (const auto type : kOptimizerTypes) {
+        Check(ContainsNodeType(specialized, type), "optimizer should expose its settings: " + TypeId(type));
+    }
     for (const auto type : expected_specialized) {
         Check(ContainsNodeType(specialized, type),
               "the baseline specialized coverage misses node: " +
@@ -3247,11 +3253,62 @@ void CheckClassicalTreeFamilyContract(
               ParameterMatches(forest, "max_features", "enum", "sqrt") &&
               ParameterMatches(forest, "seed", "int", "42"),
           "RandomForest metadata should match every consumed operator field");
-    Check(boosting->parameters.size() == 9 &&
+    Check(boosting->parameters.size() == 16 &&
+              ParameterMatches(boosting, "objective", "enum", "classes") &&
+              ParameterMatches(boosting, "event_column", "string", "") &&
+              FindParameter(boosting, "event_column")->required &&
               ParameterMatches(boosting, "n_estimators", "int", "100") &&
               ParameterMatches(boosting, "learning_rate", "float", "0.1") &&
-              ParameterMatches(boosting, "max_depth", "int", "3"),
+              ParameterMatches(boosting, "max_depth", "int", "3") &&
+              ParameterMatches(boosting, "min_samples_split", "int", "2") &&
+              ParameterMatches(boosting, "min_samples_leaf", "int", "1") &&
+              ParameterMatches(boosting, "min_child_weight", "float", "1") &&
+              ParameterMatches(boosting, "l2", "float", "0") &&
+              ParameterMatches(boosting, "subsample", "float", "1") &&
+              ParameterMatches(boosting, "colsample", "float", "1") &&
+              ParameterMatches(boosting, "seed", "int", "42"),
           "GradientBoosting metadata should match every consumed operator field");
+    // Properties groups in the order Model, Columns, Output, Trees, Artifact
+    // (a group shows where its first field is), each field with its label.
+    {
+        const std::vector<std::array<std::string, 3>> expected = {
+            {"objective", "Objective", "Model"},
+            {"target_col", "Target column", "Columns"},
+            {"event_column", "Event column", "Columns"},
+            {"feature_cols", "Feature columns", "Columns"},
+            {"prediction_col", "Prediction column", "Output"},
+            {"n_estimators", "Rounds", "Trees"},
+            {"learning_rate", "Learning rate", "Trees"},
+            {"max_depth", "Max depth", "Trees"},
+            {"min_samples_split", "Min rows to split", "Trees"},
+            {"min_samples_leaf", "Min rows in a leaf", "Trees"},
+            {"min_child_weight", "Min leaf weight", "Trees"},
+            {"l2", "L2 on leaves", "Trees"},
+            {"subsample", "Row share per round", "Trees"},
+            {"colsample", "Column share per tree", "Trees"},
+            {"seed", "Seed", "Trees"},
+            {"model_path", "Save model path", "Artifact"},
+        };
+        Check(boosting->parameters.size() == expected.size(),
+              "GradientBoosting metadata lists every field once");
+        for (size_t i = 0; i < expected.size() && i < boosting->parameters.size(); ++i) {
+            const auto& parameter = boosting->parameters[i];
+            Check(parameter.name == expected[i][0] &&
+                      parameter.display_name == expected[i][1] &&
+                      parameter.group == expected[i][2],
+                  "GradientBoosting field " + std::to_string(i) + " should be " +
+                      expected[i][0] + " '" + expected[i][1] + "' in " +
+                      expected[i][2] + ", not " + parameter.name + " '" +
+                      parameter.display_name + "' in " + parameter.group);
+        }
+        const auto* objective = FindParameter(boosting, "objective");
+        Check(objective != nullptr &&
+                  objective->enum_values ==
+                      std::vector<std::string>{"classes", "numbers", "time_to_event"} &&
+                  objective->enum_labels ==
+                      std::vector<std::string>{"classes", "numbers", "time to event"},
+              "GradientBoosting objective offers classes, numbers and time to event");
+    }
     Check(predictor != nullptr && predictor->inputs.size() == 1 &&
               predictor->outputs.size() == 1 &&
               predictor->parameters.size() == 3 &&
@@ -3711,14 +3768,7 @@ void CheckLossFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
 }
 
 void CheckOptimizerFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
-    for (const auto type : {
-             gui::NodeType::SGD,
-             gui::NodeType::Adam,
-             gui::NodeType::AdamW,
-             gui::NodeType::RMSprop,
-             gui::NodeType::Adagrad,
-             gui::NodeType::NAdam,
-         }) {
+    for (const auto type : kOptimizerTypes) {
         const auto* meta = metadata.GetMetadata(type);
         Check(meta != nullptr && meta->IsImplemented() &&
                   cyxwiz::CanAddNodeToGraph(*meta),
@@ -3732,6 +3782,20 @@ void CheckOptimizerFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
                   !meta->outputs[0].required,
               "optimizer pins should expose one loss input and optional state output: " +
                   TypeId(type));
+        Check(HasParameter(meta, "learning_rate") && HasParameter(meta, "lr_schedule") &&
+                  HasParameter(meta, "warmup_ratio") && HasParameter(meta, "min_lr_ratio") &&
+                  HasParameter(meta, "grad_clip_norm"),
+              "optimizer exposes rate, schedule and clipping controls: " + TypeId(type));
+        if (const auto dense = cyxwiz::DenseOptimizerType(type)) {
+            const auto& spec = cyxwiz::GetDenseOptimizerSpec(*dense);
+            Check(ParameterMatches(meta, "learning_rate", "float", spec.rate),
+                  "optimizer default rate matches the backend: " + TypeId(type));
+            for (const auto& field : spec.fields) {
+                const bool iterations = std::string(field.key) == "ns_steps";
+                Check(ParameterMatches(meta, field.key, iterations ? "int" : "float", field.initial),
+                      "optimizer field matches backend: " + TypeId(type) + " " + field.key);
+            }
+        }
     }
 
     Check(ParameterMatches(metadata.GetMetadata(gui::NodeType::SGD),
@@ -3772,6 +3836,21 @@ void CheckOptimizerFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
               ParameterMatches(adagrad, "epsilon", "float", "1e-10") &&
               !HasParameter(adagrad, "lr_decay"),
           "Adagrad should not advertise unsupported learning-rate decay");
+
+    const auto* adadelta = metadata.GetMetadata(gui::NodeType::Adadelta);
+    Check(ParameterMatches(adadelta, "learning_rate", "float", "1.0") &&
+              ParameterMatches(adadelta, "rho", "float", "0.9") &&
+              ParameterMatches(adadelta, "epsilon", "float", "1e-6"),
+          "Adadelta exposes its direct constructor defaults");
+
+    const auto* lamb = metadata.GetMetadata(gui::NodeType::LAMB);
+    Check(ParameterMatches(lamb, "learning_rate", "float", "0.001") &&
+              ParameterMatches(lamb, "beta1", "float", "0.9") &&
+              ParameterMatches(lamb, "beta2", "float", "0.999") &&
+              ParameterMatches(lamb, "epsilon", "float", "1e-6") &&
+              ParameterMatches(lamb, "weight_decay", "float", "0.01") &&
+              !HasParameter(lamb, "weight_decay_exclude"),
+          "LAMB exposes its supported parameters");
 }
 
 void CheckDenseActivationCodegenContract() {
@@ -5971,7 +6050,7 @@ int main() {
         gui::NodeType node_type;
         const char* role;
     };
-    const std::vector<TrainingRoleCase> training_role_cases = {
+    std::vector<TrainingRoleCase> training_role_cases = {
         {gui::NodeType::Dense, "model_layer"},
         {gui::NodeType::Dropout, "model_layer"},
         {gui::NodeType::BatchNorm, "model_layer"},
@@ -6008,13 +6087,8 @@ int main() {
         {gui::NodeType::SoftDiceLoss, "loss"},
         {gui::NodeType::TverskyLoss, "loss"},
         {gui::NodeType::JaccardLoss, "loss"},
-        {gui::NodeType::SGD, "optimizer"},
-        {gui::NodeType::Adam, "optimizer"},
-        {gui::NodeType::AdamW, "optimizer"},
-        {gui::NodeType::RMSprop, "optimizer"},
-        {gui::NodeType::Adagrad, "optimizer"},
-        {gui::NodeType::NAdam, "optimizer"},
     };
+    for (const auto type : kOptimizerTypes) training_role_cases.push_back({type, "optimizer"});
     for (const auto& role_case : training_role_cases) {
         const auto* meta = metadata.GetMetadata(role_case.node_type);
         Check(cyxwiz::IsPipelineSupportedTrainingRoleNode(role_case.node_type),
@@ -6717,6 +6791,26 @@ int main() {
               "PipelineStepLearnsFromTrainRows misses operator " + (op ? op->GetName() : std::string("?")));
         Check(!(cyxwiz::PipelineStepLearnsFromEveryRow(type) && cyxwiz::PipelineStepLearnsFromTrainRows(type)),
               "a step learns from every row and from the Train rows: " + (op ? op->GetName() : std::string("?")));
+    }
+    // The tree models fit on the Train rows (TOFIX274 274.2a), as the Cox
+    // Model does; the other classic models and the clustering steps still
+    // learn from every row.
+    for (const auto type : {gui::NodeType::DecisionTreeClassifier, gui::NodeType::RandomForestClassifier,
+                            gui::NodeType::GradientBoostingClassifier, gui::NodeType::CoxModel}) {
+        const auto op = cyxwiz::PipelineOperatorFactory::Instance().Create(type);
+        Check(op && !op->LearnsFromEveryRow() && !cyxwiz::PipelineStepLearnsFromEveryRow(type) &&
+                  cyxwiz::PipelineStepLearnsFromTrainRows(type),
+              "a tree model or the Cox Model learns from the Train rows: " + TypeId(type));
+    }
+    for (const auto type : {gui::NodeType::KMeansCluster, gui::NodeType::DBSCANCluster,
+                            gui::NodeType::HierarchicalCluster, gui::NodeType::GMMCluster,
+                            gui::NodeType::TSNENode, gui::NodeType::UMAPNode,
+                            gui::NodeType::LinearRegressionNode, gui::NodeType::PolynomialRegressionNode,
+                            gui::NodeType::NaiveBayesClassifier, gui::NodeType::KNNClassifier,
+                            gui::NodeType::LogisticRegressionNode, gui::NodeType::SVMClassifier,
+                            gui::NodeType::SVMRegressor}) {
+        Check(cyxwiz::PipelineStepLearnsFromEveryRow(type) && !cyxwiz::PipelineStepLearnsFromTrainRows(type),
+              "still learns from every row: " + TypeId(type));
     }
     std::cout << "Pipeline operator metadata drift guard passed\n";
     return 0;

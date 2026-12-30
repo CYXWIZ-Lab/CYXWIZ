@@ -82,8 +82,10 @@ Td3ActorLoss Td3ActorLossAndGradient(const Tensor& q1_pi) {
     const float b = static_cast<float>(rows);
     const af::array q1 = Column(q1_pi, rows, "Q1");
     Td3ActorLoss out;
-    out.mean_q = Make(Total(q1) / b, {1});
-    out.loss = Make(-Total(q1) / b, {1});
+    // Reduce Q once on the learner device for both reported quantities.
+    const af::array sum_q = Total(q1);
+    out.mean_q = Make(sum_q / b, {1});
+    out.loss = Make(-sum_q / b, {1});
     out.grad_q1 = Make(af::constant(-1.0f / b, static_cast<dim_t>(rows), 1), {rows, 1});
     return out;
 }

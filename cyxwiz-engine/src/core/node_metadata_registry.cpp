@@ -1,5 +1,6 @@
 #include "node_metadata_registry.h"
 #include "audio_features.h"
+#include "dense_optimizer_node.h"
 #include "global_pool_statistics.h"
 #include "user_folders.h"
 #include "frozen_layers.h"
@@ -11,9 +12,12 @@
 #include "pipeline_runtime_capabilities.h"
 #include "training_parameter_contract.h"
 #include "simulation_runtime_capabilities.h"
+#include "rl/run_keeping.h"
+#include "node_executors/gradient_boosting_trainer.h"
 #include "../gui/icons.h"
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -25,6 +29,13 @@
 namespace cyxwiz {
 
 namespace {
+
+// A default the code that reads it owns, as Properties writes a number ("1", "0.5").
+std::string DefaultNumber(double value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.6g", value);
+    return text;
+}
 
 NodeCategory ParseTemplateCategory(const std::string& category_name) {
     if (category_name == "I/O" || category_name == "Data Sources") return NodeCategory::DataSources;
@@ -791,7 +802,7 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
     apply_workflow_lane_guidance(
         NodeType::GradientBoostingClassifier,
         "classic_ml",
-        "Table-path boosted classical ML classifier for numeric tabular features.");
+        "Table-path boosted classical ML trees for a class, a number or a time to event from numeric tabular features.");
     apply_workflow_lane_guidance(
         NodeType::NaiveBayesClassifier,
         "classic_ml",
@@ -1401,7 +1412,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"save_best_checkpoint", "bool", "true", "Save best validation checkpoint: each better validation loss saves best-<epoch> in the run's folder with the weights, the optimizer and the learning rate schedule of that epoch (the older best goes), and the run ends on it, all three put back", {}, "", "", "Checkpoint", false, true},
          {"early_stopping_patience", "int", "5", "Early stopping patience in validation checks", {}, "0-10000", "", "Checkpoint", false, true},
          {"checkpoint_dir", "directory", "", "Checkpoint output directory: each run writes its checkpoints into <this folder>/<run>/ (best-<epoch>, resume checkpoints); empty = the project's checkpoints folder, or with no project open the Engine's own checkpoints cache", {}, "", "", "Checkpoint", false, true},
-         {"keep_resume_checkpoints", "int", "1", "Resume checkpoints kept in the run's folder: one is written at each epoch end (resume-<next epoch>-0000000: the weights, the optimizer, the learning rate schedule, the seeds and where the run is) and the newest this many stay; Stop and keep a checkpoint writes one where the run stops. Train > Resume a run... lists each one kept and continues the one you pick. 0 = none: a stopped run cannot be continued. A new Data Loader starts with Preferences > Training > Resume checkpoints", {}, "0-100", "Keep resume checkpoints", "Checkpoint", false, true},
+         {"keep_resume_checkpoints", "int", "1", "Resume checkpoints kept in the run's folder: one is written at each epoch end (resume-<next epoch>-0000000: the weights, the optimizer, the learning rate schedule, the seeds and where the run is) and the newest this many stay; Stop and keep a checkpoint writes one where the run stops, and a long epoch keeps one inside it (Checkpoint every). Train > Resume a run... lists each one kept and continues the one you pick. 0 = none: a stopped run cannot be continued. A new Data Loader starts with Preferences > Training > Resume checkpoints", {}, "0-100", "Keep resume checkpoints", "Checkpoint", false, true},
+         {"resume_checkpoint_every_minutes", "int", "15", "With resume checkpoints kept, also write one inside an epoch once this many minutes have passed since the last one, at the next finished optimizer step: a crash or a power cut in a long epoch then costs minutes, not the epoch. The next checkpoint replaces it, so it takes no place among the epoch ends Keep resume checkpoints counts. 0 = only at epoch ends", {}, "0-1440", "Checkpoint every (minutes)", "Checkpoint", false, true},
          {"initialize_from_checkpoint", "directory", "",
           "A checkpoint folder from an earlier run (for example checkpoints/train-<id>/best-0007), or the run's folder (its best). Its weights become this model's starting point (warm start): every layer starts from the trained values and keeps training on this run's data (full fine-tuning; no layers are frozen). Only the weights are loaded: the optimizer, learning-rate schedule, epochs and random seed start fresh. Layer names and shapes, and for language models the tokenizer, must match the checkpoint exactly, or the run stops with the reason and the model is left untouched. New checkpoints record this folder as initialized_from. Empty = start from random weights.",
           {}, "", "Start from", "Checkpoint", false, true},
@@ -1436,7 +1448,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"val_ratio", "float", "0.1", "Validation fraction", {}, "0-1", "Validation", "Split", false, false},
          {"test_ratio", "float", "0.1", "Held-out test fraction", {}, "0-1", "Test", "Split", false, false},
          parts_of,
-         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class); the Data Input's rows with an empty label are a group of their own, so a Row Filter or Missing Value step after it can drop or fill them. With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk; rows with no event value are a group of their own, so a step after the Data Input can drop or fill them. So does a graph that trains nothing whose Data Split's rows come through a Cox Model, by the Cox Model's Event column (the Data Input's Event column when a data step makes the Cox Model's), unless the Data Split names its own Event column (then by it) or its own Label Column other than the Cox Model's time and event columns (then by that label's classes, for a classifier after the Split). An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
+         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class); the Data Input's rows with an empty label are a group of their own, so a Row Filter or Missing Value step after it can drop or fill them. With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk; rows with no event value are a group of their own, so a step after the Data Input can drop or fill them. So does a graph that trains nothing whose Data Split's rows come through a time-to-event model step (a Cox Model, Gradient Boosting with that objective, or a Combine Predictions of them), by the model's Event column (the Data Input's Event column when a data step makes the model's), unless the Data Split names its own Event column (then by it) or its own Label Column other than the model's time and event columns (then by that label's classes, for a classifier after the Split). When that model step learns classes or numbers and neither the Data Split nor the Data Input names a label: by the model's target column, a number by its quantile bins. A model's column that the Data Input's rows cannot be grouped by (a data step makes it, or turns its text into numbers) leaves the split unstratified, with a warning in the log. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
          {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
          {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false},
@@ -1488,7 +1500,9 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Transform the input table with one read-only SQL SELECT", "", "",
         {{"Input", PinType::Dataset, false, "Input table, named by input_alias in the query"}},
         {{"Result", PinType::Dataset, true, "Query result"}},
-        {{"query", "string", "SELECT * FROM input", "Read-only SELECT over the input table", {}, ""},
+        {{"query", "string", "SELECT * FROM input", "Read-only SELECT over the input table. In a graph with a Data Split a query that "
+          "lists its columns must list __partition__ too (SELECT * has it): it holds each row's Train, Validation or Test "
+          "mark, and without it the steps after this one learn from every row", {}, ""},
          {"input_alias", "string", "input", "Table name for the input inside the query", {}, ""},
          {"input_aliases", "string", "",
           "Several inputs: comma-separated table names, one input pin each (e.g. chapters, manifest)",
@@ -1689,7 +1703,7 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         {{"Table", PinType::Dataset, true, "Input"}},
         {{"Grouped", PinType::Dataset, true, "Aggregated"}},
         {{"group_columns", "string", "", "Comma-separated grouping columns", {}, "", "Group columns", "Grouping", true},
-         {"aggregations", "string", "", "Comma-separated COUNT, SUM, AVG, MIN, MAX, MEDIAN, MODE or STRING_AGG(column) expressions; optional AS alias", {}, "", "Aggregations", "Grouping", true},
+         {"aggregations", "string", "", "Comma-separated COUNT, SUM, AVG, MIN, MAX, MEDIAN, MODE or STRING_AGG(column) expressions; optional AS alias. A SUM of whole numbers is a whole number.", {}, "", "Aggregations", "Grouping", true},
          {"text_order_by", "string", "", "Required for STRING_AGG: comma-separated numeric/text columns, ascending, nulls last. Equal keys use text as tie-break. Null text is skipped; all-null groups return null.", {}, "", "Text order columns", "Text aggregation"},
          {"text_separator", "string", " ", "Literal separator for STRING_AGG; default is one space. Empty joins without a separator.", {}, "", "Text separator", "Text aggregation"}},
         NodeImplementationStatus::Implemented});
@@ -2396,7 +2410,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Fits K-Means to selected numeric features and appends an Int32 cluster_id column to the input table.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Clustered", PinType::Dataset, true, "Input table plus cluster_id"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional label column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_clusters", "int", "8", "Number of clusters", {}, "1-2147483647"},
          {"max_iter", "int", "300", "Maximum fit iterations", {}, "1-2147483647"},
@@ -2413,7 +2427,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Runs DBSCAN on selected numeric features and appends an Int32 cluster_id column; noise rows receive -1.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Clustered", PinType::Dataset, true, "Input table plus cluster_id"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional label column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"eps", "float", "0.5", "Positive neighborhood radius", {}, ""},
          {"min_samples", "int", "5", "Minimum neighborhood size for a core point", {}, "1-2147483647"},
@@ -2427,7 +2441,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Clusters selected numeric features and appends an Int32 cluster_id column. Ward linkage requires Euclidean distance.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Clustered", PinType::Dataset, true, "Input table plus cluster_id"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional label column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_clusters", "int", "3", "Number of clusters", {}, "1-2147483647"},
          {"linkage", "enum", "ward", "Linkage method", {"ward", "complete", "average", "single"}, ""},
@@ -2458,7 +2472,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "Exact t-SNE of the chosen numeric columns (scikit-learn's method=exact, init=pca), standardised by default; adds tsne_0..tsne_n beside the input (null on rows missing a feature). Every row is compared with every other, so large tables need sampling first.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Embedded", PinType::Dataset, true, "Input plus tsne_* columns, or tsne_* alone"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_components", "int", "2", "Output dimensions (2 or 3)", {}, "2-3"},
          {"perplexity", "int", "30", "About how many neighbours each row keeps close; below the rows used", {}, "1-2147483647"},
@@ -2473,7 +2487,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "UMAP of the chosen numeric columns (umap-learn's fuzzy graph and a / b curve, PCA start), standardised by default; adds umap_0..umap_n beside the input (null on rows missing a feature).", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Embedded", PinType::Dataset, true, "Input plus umap_* columns, or umap_* alone"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_components", "int", "2", "Output dimensions (2 or 3)", {}, "2-3"},
          {"n_neighbors", "int", "15", "Neighbours (the row itself included) that shape the layout", {}, "2-2147483647"},
@@ -2485,13 +2499,17 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
     // Classification
     RegisterNode({NodeType::DecisionTreeClassifier, NodeCategory::Analytics, "Decision Tree", ICON_FA_SITEMAP,
         {"decision", "tree", "classifier", "classification", "classic ml"}, 0, false, "Decision Tree classifier",
-        "Learns decision rules from tabular features and appends a prediction column.", "",
+        "Learns decision rules from tabular features. It learns from the Train rows when a Data Split marked them "
+        "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
+        "of the Train rows and of the Validation and Test rows, and the tree's nodes and depth. Train > "
+        "Cross-validate scores a graph that trains nothing (rows -> Decision Tree -> Data Split): each fold fits the "
+        "tree on its own training rows and is scored by the accuracy and macro F1 of the rows it holds out.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted tree artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"max_depth", "int", "10", "Maximum tree depth", {}, "1-2147483647"},
          {"min_samples_split", "int", "2", "Minimum samples required to split a node", {}, "2-2147483647"},
@@ -2501,13 +2519,17 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
 
     RegisterNode({NodeType::RandomForestClassifier, NodeCategory::Analytics, "Random Forest", ICON_FA_CUBES,
         {"random", "forest", "ensemble", "classification", "classic ml"}, 0, false, "Random Forest ensemble",
-        "Fits a bagged ensemble of decision trees and appends a prediction column.", "",
+        "Fits a bagged ensemble of decision trees. It learns from the Train rows when a Data Split marked them "
+        "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
+        "of the Train rows and of the Validation and Test rows, and the number of trees. Train > Cross-validate "
+        "scores a graph that trains nothing (rows -> Random Forest -> Data Split): each fold fits the forest on its "
+        "own training rows and is scored by the accuracy and macro F1 of the rows it holds out.", "",
         {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted forest artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"n_estimators", "int", "100", "Number of trees", {}, "1-2147483647"},
          {"max_depth", "int", "10", "Maximum depth per tree", {}, "1-2147483647"},
@@ -2518,31 +2540,61 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"seed", "int", "42", "Random seed", {}, "0-2147483647"}},
         NodeImplementationStatus::Implemented});
 
+    // Objective classes, numbers or time to event, and the Trees options
+    // (TOFIX274 274.2b1, 274.2b2). Which settings follow the objective is in
+    // parameter_visibility.cpp.
+    ParameterDefinition boosting_objective{"objective", "enum", "classes",
+        "What the trees learn. Classes: a class label, as before. Numbers: a number. Time to event: a time column and "
+        "an event column (1 = the event happened, 0 = censored); the trees learn each row's risk, higher = the event "
+        "sooner, as the Cox Model's.",
+        {"classes", "numbers", "time_to_event"}, "", "Objective", "Model"};
+    boosting_objective.enum_labels = {"classes", "numbers", "time to event"};
     RegisterNode({NodeType::GradientBoostingClassifier, NodeCategory::Analytics, "Gradient Boosting", ICON_FA_CHART_LINE,
-        {"gradient", "boosting", "classifier", "trees", "classic ml"}, 0, false, "Gradient Boosted Trees classifier",
-        "Fits one-vs-rest boosted regression trees and appends a prediction column.", "",
-        {{"Data", PinType::Dataset, true, "Input table with features and target column"}},
-        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
+        {"gradient", "boosting", "classifier", "regression", "trees", "time to event", "survival", "censored", "risk",
+         "classic ml"}, 0, false,
+        "Gradient Boosted Trees that learn a class, a number or a time to event",
+        "Fits boosted regression trees: with the objective Classes one tree per class each round, one against the "
+        "rest, and the class with the largest score is the prediction; with Numbers one tree each round on the "
+        "squared error, and the prediction is a number; with Time to event one tree each round on the Cox partial "
+        "likelihood (Breslow ties, as xgboost's survival:cox), and the prediction is the row's risk, higher = the "
+        "event sooner. It learns from the Train rows when a Data Split marked them "
+        "(every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy "
+        "(Classes), the RMSE (Numbers) or the C-index (Time to event) of the Train rows and of the Validation and "
+        "Test rows, and the number of rounds. Train > Cross-validate scores a graph that trains nothing (rows -> "
+        "Gradient Boosting -> Data Split): each fold fits the trees on its own training rows and is scored by the "
+        "rows it holds out, with their accuracy and macro F1 (Classes), their MAE, RMSE and R-squared (Numbers) or "
+        "their C-index (Time to event).", "",
+        {{"Data", PinType::Dataset, true, "Input table with the features and the target column (Time to event: the time and the event column)"}},
+        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class (Classes), a Float64 number (Numbers) or the Float64 risk (Time to event)"},
          {"Model", PinType::Parameters, false, "Fitted tree model; link it to a Plot to draw the trees"}},
-        {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
-         {"model_path", "string", "", "JSON path to save the fitted boosting artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
-         {"n_estimators", "int", "100", "Number of boosting rounds", {}, "1-2147483647"},
-         {"learning_rate", "float", "0.1", "Positive shrinkage applied to each boosting round", {}, ""},
-         {"max_depth", "int", "3", "Maximum depth of each regression tree", {}, "1-2147483647"},
-         {"min_samples_split", "int", "2", "Minimum samples required to split a node", {}, "2-2147483647"},
-         {"min_samples_leaf", "int", "1", "Minimum samples retained in a leaf", {}, "1-2147483647"}},
+        {boosting_objective,
+         {"target_col", "string", "", "The column to learn: a class label (classes), a number (numbers) or the time (time to event).", {}, "", "Target column", "Columns", true},
+         {"event_column", "string", "", "1 = the event happened at that time, 0 = censored (no event yet when follow-up ended). Used with the time-to-event objective.", {}, "", "Event column", "Columns", true},
+         {"feature_cols", "string", "", "Comma-separated number columns; empty uses every number column except the target (the time and the event) and the columns earlier model steps added.", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
+         {"n_estimators", "int", "100", "Number of boosting rounds", {}, "1-2147483647", "Rounds", "Trees"},
+         {"learning_rate", "float", "0.1", "Positive shrinkage applied to each boosting round", {}, "", "Learning rate", "Trees"},
+         {"max_depth", "int", "3", "Maximum depth of each regression tree", {}, "1-2147483647", "Max depth", "Trees"},
+         {"min_samples_split", "int", "2", "Minimum rows required to split a node", {}, "2-2147483647", "Min rows to split", "Trees"},
+         {"min_samples_leaf", "int", "1", "Minimum rows kept in a leaf", {}, "1-2147483647", "Min rows in a leaf", "Trees"},
+         {"min_child_weight", "float", DefaultNumber(kDefaultMinChildWeight), "The least total row weight a leaf may hold (the sum of the loss's second derivatives). 0 = no limit. Time to event only; with classes and numbers each row weighs 1, so Min rows in a leaf is the same limit.", {}, "0-3.402823e38", "Min leaf weight", "Trees"},
+         {"l2", "float", "0", "Shrinks each leaf's value towards 0; 0 = none.", {}, "0-3.402823e38", "L2 on leaves", "Trees"},
+         {"subsample", "float", "1", "The share of the Train rows each round draws. 1 = all. Below 1 the draw follows Seed.", {}, "0.000001-1", "Row share per round", "Trees"},
+         {"colsample", "float", "1", "The share of the features each tree may split on. 1 = all. Below 1 the draw follows Seed.", {}, "0.000001-1", "Column share per tree", "Trees"},
+         {"seed", "int", "42", "Seeds the row and column draws: the same seed gives the same model. Not used when both shares are 1.", {}, "0-2147483647", "Seed", "Trees"},
+         {"model_path", "string", "", "JSON path to save the fitted boosting artifact; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::TreeModelPredictor, NodeCategory::Analytics, "Tree Model Predictor", ICON_FA_FILE_IMPORT,
         {"tree", "model", "predict", "predictor", "inference", "artifact", "classic ml"}, 0, false, "Saved tree model inference",
-        "Loads a native CyxWiz tree-family model artifact and appends a prediction column.", "",
+        "Loads a native CyxWiz tree-family model artifact and appends a prediction column: the class, or, for a "
+        "Gradient Boosting model, a Float64 number (saved with the objective Numbers) or each row's Float64 risk, "
+        "higher = the event sooner (Time to event).", "",
         {{"Data", PinType::Dataset, true, "Input table with compatible numeric feature columns"}},
-        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"}},
+        {{"Predictions", PinType::Dataset, true, "Input table plus prediction column: the class, or a Float64 number or risk (Gradient Boosting, Numbers or Time to event)"}},
         {{"model_path", "string", "", "Saved JSON tree-family artifact to load", {}, "", "Model path", "Artifact", true},
          {"feature_cols", "string", "", "Comma-separated numeric features; empty uses the artifact's saved feature order", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"}},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::SVMClassifier, NodeCategory::Analytics, "SVM Classifier", ICON_FA_BORDER_ALL,
@@ -2553,8 +2605,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted SVM (support vectors, coefficients and kernel)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"random_state", "int", "0", "Seed of the 5-fold split that calibrates the probabilities (scikit-learn random_state); used with Probability columns", {}, "0-2147483647", "Random state", "Model"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
@@ -2574,8 +2626,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted KNN model (its training rows and settings)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"n_neighbors", "int", "5", "Training rows that vote for each prediction", {}, "", "Neighbours", "Model"},
@@ -2591,8 +2643,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted naive Bayes model (class means, variances and priors)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"var_smoothing", "float", "1e-9", "Share of the largest feature variance added to every variance (scikit-learn var_smoothing)", {}, "", "Variance smoothing", "Model"}},
@@ -2606,8 +2658,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted logistic model (coefficients and intercepts)"}},
         {{"target_col", "string", "", "Target label column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"C", "float", "1.0", "Inverse of the L2 regularisation strength; smaller is stronger", {}, "", "Regularisation (C)", "Model"},
@@ -2646,8 +2698,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"},
          {"Model", PinType::Parameters, false, "Fitted SVR (support vectors, coefficients and kernel)"}},
         {{"target_col", "string", "", "Numeric target column in the input table", {}, "", "Target column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target", {}, "", "Feature columns", "Columns"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"C", "float", "1.0", "Penalty for errors beyond epsilon; smaller is smoother", {}, "", "Regularisation (C)", "Model"},
          {"epsilon", "float", "0.1", "Errors smaller than this cost nothing (the width of the tube)", {}, "", "Epsilon", "Model"},
@@ -2680,7 +2732,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Coefficients", PinType::Dataset, false, "One row per feature: coefficient, hazard_ratio, standard_error, z, p_value"}},
         {{"target_col", "column", "", "Time column: the time to the event, or to the end of follow-up for a censored row; a number above 0 on every row", {}, "", "Time column", "Columns", true},
          {"event_column", "column", "", "Event column: 1 = the event happened at that time, 0 = censored (no event yet when follow-up ended)", {}, "", "Event column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time and the event (name the features when the table has a numeric id column). A feature with one value in every fitted row is left out of the fit (coefficient 0) and named on the outcome line", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time, the event and the columns earlier model steps added (name the features when the table has a numeric id column). A feature with one value in every fitted row is left out of the fit (coefficient 0) and named on the outcome line", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "risk", "Name of the appended risk column (log partial hazard; higher = the event sooner)", {}, "", "Risk column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"penalizer", "float", "0.0", "Penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x ((1 - L1 share) x 0.5 x sum of squared coefficients + L1 share x sum of absolute coefficients) of the standardised features (the elastic net, as lifelines and scikit-learn compute it), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer", "Model"},
@@ -2696,7 +2748,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"Data", PinType::Dataset, true, "Input table containing the artifact's predictor columns"},
          {"Model", PinType::Parameters, true, "Fitted regression artifact from a regression node"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus a Float32 prediction column"}},
-        {{"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"}},
+        {{"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::ClassicModelPredictor, NodeCategory::Analytics, "Classic Model Predictor", ICON_FA_FILE_IMPORT,
@@ -2709,8 +2761,43 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Model", PinType::Parameters, false, "Fitted model from a classic ML node; when connected it is used instead of the saved model file"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus prediction column"}},
         {{"model_path", "file", "", "Saved classic model (.cyxclassic.json) to use when the Model input is not connected", {}, "*.cyxclassic.json;*.json", "Saved model", "Artifact"},
-         {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
+         {"prediction_col", "string", "prediction", "Name of the appended prediction column; it must be a new one, so two model steps in a row need two names", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"}},
+        NodeImplementationStatus::Implemented});
+
+    // A blend of several model steps' predictions (TOFIX274 274.4a): an SQL
+    // step that learns nothing.
+    ParameterDefinition combine_by{"method", "enum", "rank_average",
+        "Rank average: each column's rank inside its group, scaled to 0 .. 1, then the weighted mean of the ranks, "
+        "rounded to 12 decimals so that equal rank sums are ties. "
+        "Mean: the weighted mean of the columns as they are, for predictions on one scale; the group column is not used.",
+        {"rank_average", "mean"}, "", "Combine by", "Method", false, false};
+    combine_by.enum_labels = {"rank average", "mean"};
+    RegisterNode({NodeType::CombinePredictions, NodeCategory::Analytics, "Combine Predictions", ICON_FA_CHART_LINE,
+        {"combine", "blend", "ensemble", "rank average", "mean", "prediction", "risk", "score", "time to event"}, 0, false,
+        "Blends several prediction columns into one",
+        "Blends the prediction columns earlier model steps added (a risk, a score) into one new column, higher = the "
+        "event sooner. Rank average (the default) ranks each column, ties taking their average rank, divides the rank "
+        "by the rows with a value (0 .. 1, as pandas' rank(pct=True)), and writes the weighted mean of the ranks, "
+        "rounded to 12 decimals: rows whose rank sums are equal get the same value, a tie. With "
+        "Rank inside each set, the ranks are taken inside each value of that column. Mean writes the weighted mean of "
+        "the columns as they are, not rounded. A column listed in Lower means sooner (a predicted time) is turned round first. "
+        "Weights are scaled to sum to 1. A row has no value when one of its prediction columns has none (empty or "
+        "NaN), or when its group value is empty. Rows keep their order and every input column passes through. The "
+        "step learns nothing: it ranks every row of a group, whatever part of a Data Split it is in. The new column "
+        "is marked as a model output, so a later step that picks its features itself leaves it out. Train > "
+        "Cross-validate scores a graph that trains nothing and whose Data Split's rows come through this node by the "
+        "combined column: each fold fits the model steps behind it on its own training rows. They must learn the same "
+        "thing: risks of the same time and event columns (scored by the C-index), or numbers of the same target with "
+        "Combine by set to mean (MAE, RMSE and R-squared).", "",
+        {{"Data", PinType::Dataset, true, "Input table with the prediction columns"}},
+        {{"Combined", PinType::Dataset, true, "Input table plus the combined column"}},
+        {{"columns", "string", "", "The columns to blend, comma-separated: each one a risk or score an earlier model step added.", {}, "", "Prediction columns", "Columns", true, false},
+         {"lower_is_sooner", "string", "", "Those of the prediction columns where a lower value means the event sooner (a predicted time, say), comma-separated. They are turned round before blending. Empty = higher means sooner in every column.", {}, "", "Lower means sooner", "Columns", false, false},
+         {"weights", "string", "", "One weight per prediction column, comma-separated, in the same order. Empty = equal weights.", {}, "", "Weights", "Columns", false, false},
+         {"group_col", "string", "", "A column whose values split the rows into groups: ranks are taken inside each group. Empty = one ranking of all rows.", {}, "", "Rank inside each", "Columns", false, false},
+         combine_by,
+         {"output_col", "string", "combined", "Name of the column the blend is written to. Higher = the event sooner.", {}, "", "Combined column", "Output", false, false}},
         NodeImplementationStatus::Implemented});
 }
 
@@ -2771,8 +2858,10 @@ void NodeMetadataRegistry::InitializeEvaluationNodes() {
         "on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its "
         "training rows only, so the fold never shapes them. A time-to-event graph (Cox Loss) is scored by each fold's "
         "C-index, with the best epoch picked on a validation part of its training rows. A graph with no loss whose "
-        "Data Split's rows come through a Cox Model trains nothing: each fold fits the Cox Model on its training rows "
-        "and is scored by the C-index of the rows it holds out (no epochs, no validation part). Repeats draw new folds "
+        "Data Split's rows come through a model step (Cox Model, Gradient Boosting, Random Forest, Decision Tree, or a "
+        "Combine Predictions of such steps) trains nothing: each fold fits the model steps on its training rows and is "
+        "scored by their answer on the rows it holds out: the C-index of a risk, the accuracy and macro F1 of a class, "
+        "the MAE, RMSE and R-squared of a number (no epochs, no validation part, no loss). Repeats draw new folds "
         "and train them all again. Data passes through unchanged, so Train trains as usual; the fold table is the "
         "second output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
@@ -2784,24 +2873,24 @@ void NodeMetadataRegistry::InitializeEvaluationNodes() {
           "Repeats, 1 to 10: each draws new folds (the next seed) and trains every fold again, so the mean leans less on "
           "one draw of the folds. Folds x repeats trainings in all.", {}, ""},
          {"stratified", "bool", "true",
-          "Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column; "
-          "in a Cox Model graph whose data steps make that column, by the Data Input's Event column, and not stratified "
-          "when the Data Input names none).",
+          "Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column). "
+          "In a graph that fits a model step and whose data steps make the class or event column, by the Data Input's "
+          "own Label or Event column, and not stratified when it names none. Numbers have no shares to keep.",
           {}, ""},
          {"validation_part", "enum", "auto",
           "Carve a validation part from each fold's training rows (the Data Split's validation share of its training "
           "and validation rows) that picks the best epoch and drives early stopping; the fold is scored with that "
           "epoch's weights. A time-to-event graph's part keeps the event share even with stratified off. auto: on for "
           "a time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs). "
-          "A Cox Model graph that trains nothing has no epochs and no validation part.",
+          "A graph that trains nothing (it fits a Cox Model, trees or a blend) has no epochs and no validation part.",
           {"auto", "on", "off"}, ""},
          {"by_strata", "bool", "true",
           "Time to event: score each C-index inside the groups of a strata column (Strata column, else the Cox Loss's), "
           "then average them. Off: one C-index over all the rows.", {}, "", "By strata"},
          {"strata_column", "column", "",
           "Time to event, with By strata on: the column whose groups each C-index is scored inside, then averaged, "
-          "with one score per group in the table. Empty: the Cox Loss's strata column (none for a Cox Model graph that "
-          "trains nothing).",
+          "with one score per group in the table. Empty: the Cox Loss's strata column (none for a graph that trains "
+          "nothing). A graph that fits classes or numbers has no C-index, so a column named here is refused.",
           {}, "", "Strata column"},
          {"seed", "int", "42", "Seed for the folds (repeat n uses seed + n - 1).", {}, ""},
          {"results_table", "string", "cross_validation_results", "Name the last run's table is published under", {}, ""}},
@@ -2863,7 +2952,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Scaled", PinType::Dataset, true, "Standardized data"},
          {"State", PinType::State, false, "The fitted values (mean and scale of each column)"}},
-        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
            {"label_col", "string", "", "Label column to exclude", {}, ""},
            {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"with_mean", "bool", "true", "Center data", {}, ""},
@@ -2879,7 +2968,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Scaled", PinType::Dataset, true, "Normalized data"},
          {"State", PinType::State, false, "The fitted values (minimum and maximum of each column)"}},
-        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"min", "float", "0.0", "Target range minimum", {}, ""},
@@ -2898,7 +2987,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Scaled", PinType::Dataset, true, "Scaled data"},
          {"State", PinType::State, false, "The fitted values (median and interquartile range of each column)"}},
-        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to scale (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"with_centering", "bool", "true", "Subtract median", {}, ""},
@@ -2915,7 +3004,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Scaled", PinType::Dataset, true, "Scaled data"},
          {"State", PinType::State, false, "The fitted values (largest absolute value of each column)"}},
-        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
@@ -2928,7 +3017,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Transformed", PinType::Dataset, true, "Transformed data"},
          {"State", PinType::State, false, "The fitted values (quantiles of each column)"}},
-        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"output_distribution", "enum", "uniform", "Shape of the output", {"uniform", "normal"}, ""},
@@ -2943,7 +3032,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Transformed", PinType::Dataset, true, "Transformed data"},
          {"State", PinType::State, false, "The fitted values (lambda of each column)"}},
-        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"family", "enum", "yeo-johnson", "Box-Cox needs values above 0; Yeo-Johnson takes any value", {"box-cox", "yeo-johnson"}, ""},
@@ -2986,7 +3075,7 @@ void NodeMetadataRegistry::InitializePreprocessingNodes() {
         "in an is_outlier column, clips the values into the bounds, or drops those rows.", "",
         {{"Data", PinType::Dataset, true, "Input data"}},
         {{"Result", PinType::Dataset, true, "Input data flagged, clipped or without its outlier rows"}},
-        {{"columns", "string", "all", "Columns to inspect", {}, ""},
+        {{"columns", "string", "all", "Columns to inspect (all = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"method", "dropdown", "iqr", "Rule: IQR fences, Z-score, or Modified Z (median and MAD)", {"iqr", "zscore", "modified_z"}, ""},
          {"threshold", "float", "1.5", "The rule's factor: IQR multiple (1.5), z (3), modified z (3.5)", {}, ""},
@@ -4812,15 +4901,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
           "Gradient Clip Norm", "Schedule", false, false}},
         NodeImplementationStatus::Implemented});
 
-    RegisterNode({NodeType::NAdam, NodeCategory::Training, "NAdam", ICON_FA_GRADUATION_CAP,
-        {"nadam", "nesterov adam", "adam", "optimizer", "optimization", "training"},
-        0, false, "Nesterov-accelerated Adam optimizer", "", "",
-        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
-        {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
-        {{"learning_rate", "float", "0.002", "Positive parameter-update step size", {}, ""},
-         {"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)", {}, ""},
-         {"beta2", "float", "0.999", "Second-moment decay coefficient in [0, 1)", {}, ""},
-         {"epsilon", "float", "1e-8", "Positive denominator stability constant", {}, ""},
+    const std::vector<ParameterDefinition> optimizer_schedule = {
          {"lr_schedule", "enum", "none", "Learning-rate schedule over optimizer updates. none: constant learning_rate. warmup_cosine (the usual LLM recipe): rise linearly from 0 to learning_rate over warmup_ratio of the updates, then follow a cosine down to min_lr_ratio x learning_rate. warmup_linear: linear decay instead. warmup_constant: warmup, then constant. one_cycle (torch OneCycleLR, the usual CNN recipe with SGD): a cosine from learning_rate / 25 up to learning_rate over warmup_ratio of the updates (0.3 is usual), then a cosine down to learning_rate / 250,000; min_lr_ratio is not used.", {"none", "warmup_cosine", "warmup_linear", "warmup_constant", "one_cycle"}, "",
           "LR Schedule", "Schedule", false, false},
          {"warmup_ratio", "float", "0.02", "Fraction of all optimizer updates used for linear warmup (0.01-0.05 is typical). With one_cycle: the share of the updates the rate rises over (0.3 is usual).", {}, "0.0-0.99",
@@ -4828,8 +4909,50 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"min_lr_ratio", "float", "0.1", "Where the decay ends, as a fraction of learning_rate (0.1 is common).", {}, "0.0-1.0",
           "Minimum LR Ratio", "Schedule", false, false},
          {"grad_clip_norm", "float", "0", "Clip gradients by their global L2 norm before each update (1.0 is the usual LLM value); 0 = off. Language-model (sequence) training shows the norm in its training log.", {}, "0.0-1000000.0",
-          "Gradient Clip Norm", "Schedule", false, false}},
-        NodeImplementationStatus::Implemented});
+          "Gradient Clip Norm", "Schedule", false, false}
+    };
+    const auto add_optimizer = [&](NodeType type, const char* name, const char* description,
+                                   const char* rate, std::vector<ParameterDefinition> settings,
+                                   std::vector<std::string> keywords = {}) {
+        keywords.insert(keywords.end(), {name, "optimizer", "optimization", "training"});
+        settings.insert(settings.begin(), ParameterDefinition{
+            "learning_rate", "float", rate, "Positive parameter-update step size"});
+        settings.insert(settings.end(), optimizer_schedule.begin(), optimizer_schedule.end());
+        RegisterNode({type, NodeCategory::Training, name, ICON_FA_GRADUATION_CAP,
+            std::move(keywords), 0, false, description, "", "",
+            {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
+            {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
+            std::move(settings), NodeImplementationStatus::Implemented});
+    };
+    add_optimizer(NodeType::NAdam, "NAdam", "Nesterov-accelerated Adam optimizer", "0.002",
+        {{"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)"},
+         {"beta2", "float", "0.999", "Second-moment decay coefficient in [0, 1)"},
+         {"epsilon", "float", "1e-8", "Positive denominator stability constant"}},
+        {"nesterov adam", "adam"});
+    add_optimizer(NodeType::Adadelta, "Adadelta",
+        "Scale updates using running averages of squared gradients and squared updates.", "1.0",
+        {{"rho", "float", "0.9", "Decay of both running averages in [0, 1)"},
+         {"epsilon", "float", "1e-6", "Positive stability constant added before taking square roots"}},
+        {"adaptive delta"});
+    add_optimizer(NodeType::LAMB, "LAMB",
+        "Scale Adam updates by the ratio of each parameter tensor's norm to its update norm.", "0.001",
+        {{"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)"},
+         {"beta2", "float", "0.999", "Second-moment decay coefficient in [0, 1)"},
+         {"epsilon", "float", "1e-6", "Positive denominator stability constant"},
+         {"weight_decay", "float", "0.01", "Nonnegative weight decay applied before trust scaling"}},
+        {"layer-wise adaptive moments", "large batch"});
+    for (const auto type : {NodeType::Lion, NodeType::Adamax, NodeType::RAdam, NodeType::Adafactor,
+                            NodeType::Muon, NodeType::ASGD, NodeType::Rprop, NodeType::LARS}) {
+        const auto& spec = GetDenseOptimizerSpec(DenseOptimizerType(type).value());
+        std::vector<ParameterDefinition> settings;
+        settings.reserve(spec.fields.size() + 1 + optimizer_schedule.size());
+        for (const auto& field : spec.fields) {
+            const bool steps = std::string_view(field.key) == "ns_steps";
+            settings.push_back({field.key, steps ? "int" : "float", field.initial, field.help, {},
+                                steps ? "1-10" : "", field.label});
+        }
+        add_optimizer(type, spec.name, spec.description, spec.rate, std::move(settings));
+    }
 
     // Learning-rate schedulers (TOFIX140 A3): fed by the optimizer's State
     // output; GraphCompiler turns the one on the training optimizer into
@@ -5400,7 +5523,7 @@ void NodeMetadataRegistry::InitializeTimeSeriesNodes() {
         {"seasonal", "naive", "baseline", "forecast", "rolling"}, 0, false,
         "Repeat the latest seasonal cycle as a deterministic forecast baseline", "", "",
         {{"Windowed", PinType::Dataset, true, "Sliding Window output with x_* history and ordered y targets"}},
-        {{"Predictions", PinType::Dataset, true, "Long-form actual/prediction rows for filtering and Regression Metrics"}},
+        {{"Predictions", PinType::Dataset, true, "Long-form actual/prediction rows for filtering and Regression Metrics. An empty feature list in a later step leaves prediction and error out"}},
         {{"seasonal_period", "int", "1", "Observations in one seasonal cycle", {}, ""}},
         NodeImplementationStatus::Implemented});
 
@@ -5411,7 +5534,7 @@ void NodeMetadataRegistry::InitializeTimeSeriesNodes() {
         "log(1 + x) keeps zeros; plain log needs values above 0.", "",
         {{"Data", PinType::Dataset, true, "Input table"}},
         {{"Transformed", PinType::Dataset, true, "Input table with the columns transformed"}},
-        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect)", {}, ""},
+        {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"base", "enum", "natural", "Log base: e (natural), 10 or 2", {"natural", "log10", "log2"}, ""},
@@ -6038,6 +6161,34 @@ ParameterDefinition NormalizeObservationsParameter() {
             "Normalise"};
 }
 
+// What a run keeps of itself (TOFIX262 RL-3, rl/run_keeping.h): the same four
+// settings on every learner. replay: the learner has a replay buffer, which
+// its checkpoints hold too.
+std::vector<ParameterDefinition> RunKeepingParameters(bool replay) {
+    namespace keeping = rl_keeping;
+    const auto up_to = [](int least, int most) { return std::to_string(least) + "-" + std::to_string(most); };
+    return {{keeping::kSaveEveryMinutes, "int", std::to_string(keeping::kDefaultSaveEveryMinutes),
+             "Minutes between two checkpoints of the run. One is written while the run trains, between two updates, "
+             "without holding it up; a run that is cut off goes on from the last one. 0: only at Stop and at the "
+             "run's end",
+             {}, up_to(0, keeping::kMaxSaveEveryMinutes), "Save every (minutes)", "Checkpoints"},
+            {keeping::kKeep, "int", std::to_string(keeping::kDefaultKeep),
+             std::string("Checkpoints kept in the run's folder: the newest this many stay. Each holds the policy, "
+                         "the optimizers, the statistics") +
+                 (replay ? ", where the run is and the replay buffer" : " and where the run is") +
+                 ". 0: none is written, and a run that is cut off cannot go on",
+             {}, up_to(0, keeping::kMaxKeep), "Keep resume checkpoints", "Checkpoints"},
+            {keeping::kCompare, "bool", keeping::kDefaultCompare ? "true" : "false",
+             "When a run ends by itself and the policy of its highest mean return over 100 episodes is not its last "
+             "one, both play the same starts without exploration and the better one is kept. A difference within "
+             "chance keeps the last one, which has trained longer. Off, or a run that is stopped: the last policy is "
+             "kept",
+             {}, "", "Compare best and last", "Checkpoints"},
+            {keeping::kCompareStarts, "int", std::to_string(keeping::kDefaultCompareStarts),
+             "Starts each of the two policies plays in that comparison", {},
+             up_to(keeping::kMinCompareStarts, keeping::kMaxCompareStarts), "Compared on (starts)", "Checkpoints"}};
+}
+
 // The parts, in order, as one list
 std::vector<ParameterDefinition> Joined(std::initializer_list<std::vector<ParameterDefinition>> parts) {
     std::vector<ParameterDefinition> out;
@@ -6194,7 +6345,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
          {"Value", PinType::Tensor, true, "From the Value Head."}},
         {{"Trained policy", PinType::Parameters, true, "The trained policy and value networks."}},
-        {{"total_timesteps", "int", "100000", "Environment steps to train for, over all copies (total_timesteps)", {},
+        Joined({{{"total_timesteps", "int", "100000", "Environment steps to train for, over all copies (total_timesteps)", {},
           "1-1000000000", "Total steps", "Run", true},
          {"stop_at_return", "bool", "false", "Stop early once the last 100 episodes average the target", {}, "",
           "Stop at a mean return", "Run"},
@@ -6228,6 +6379,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
          {"normalize_rewards", "bool", "false",
           "Rewards scaled by the running deviation of the return, as VecNormalize (norm_reward)", {}, "", "Rewards",
           "Normalise"}},
+                RunKeepingParameters(false)}),
         NodeImplementationStatus::Implemented});
 
     // TOFIX216: a SAC graph is Environment -> ordinary layers -> Policy Head /
@@ -6284,7 +6436,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
                  {"target_entropy", "float", "-1",
                   "The entropy the learned weight aims for, when typed (target_entropy)", {}, "", "Target",
                   "Exploration (entropy)"},
-                 NormalizeObservationsParameter()}}),
+                 NormalizeObservationsParameter()},
+                RunKeepingParameters(true)}),
         NodeImplementationStatus::Implemented});
 
     // TOFIX216 TD3: the same graph shape as SAC's, a deterministic actor,
@@ -6318,6 +6471,10 @@ void NodeMetadataRegistry::InitializeRLNodes() {
                 {{"policy_delay", "int", "2",
                   "Q network updates for each policy update; the targets move with the policy (policy_delay)", {},
                   "1-1000000", "Policy every", "Updates"},
+                 {"actor_warmup_updates", "int", "0",
+                  "Increase the actor learning rate linearly over this many policy updates while the critics learn. "
+                  "Use 0 for a constant rate. Count actor updates after exploration, not environment steps.", {},
+                  "0-1000000000", "Actor warm-up", "Updates"},
                  action_noise,
                  {"action_noise_std", "float", "0.1",
                   "The noise's standard deviation, on the actions scaled to [-1, 1] (NormalActionNoise sigma)", {}, "",
@@ -6327,7 +6484,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
                   "", "Noise", "Target smoothing"},
                  {"target_noise_clip", "float", "0.5", "That noise clipped to plus or minus this (target_noise_clip)",
                   {}, "", "Clipped at", "Target smoothing"},
-                 NormalizeObservationsParameter()}}),
+                 NormalizeObservationsParameter()},
+                RunKeepingParameters(true)}),
         NodeImplementationStatus::Implemented});
 
     // TOFIX216 DQN: a Q Head and the Environment, no Policy Head (the policy is
@@ -6369,7 +6527,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
                  {"exploration_fraction", "float", "0.1",
                   "Share of the run over which the random choices fall from Start to End (exploration_fraction)", {},
                   "0-1", "Over", "Exploration (epsilon)"},
-                 NormalizeObservationsParameter()}}),
+                 NormalizeObservationsParameter()},
+                RunKeepingParameters(true)}),
         NodeImplementationStatus::Implemented});
 }
 
@@ -6898,7 +7057,7 @@ void NodeMetadataRegistry::InitializeTimeSeriesAnalysisNodes() {
         {"arima", "forecast", "prediction", "time", "series"}, 0, false,
         "ARIMA(p, d, q) by exact maximum likelihood: fitted and residual columns, and future rows with forecast / low / high", "", "",
         {{"Data", PinType::Dataset, true, "Input table"}},
-        {{"Forecast", PinType::Dataset, true, "Input rows plus fitted / residual, then horizon rows with forecast / low / high"}},
+        {{"Forecast", PinType::Dataset, true, "Input rows plus fitted / residual, then horizon rows with forecast / low / high. An empty feature list in a later step leaves the added columns out"}},
         {{"signal_col", "string", "", "Numeric signal column", {}, ""},
          {"time_col", "string", "", "Date or numeric column continued over the future rows", {}, ""},
          {"p", "int", "-1", "AR order (-1 chooses by AIC)", {}, ""},
@@ -6912,7 +7071,7 @@ void NodeMetadataRegistry::InitializeTimeSeriesAnalysisNodes() {
         {"exponential", "smoothing", "holt", "winters", "forecast"}, 0, false,
         "Simple, Holt or Holt-Winters smoothing: fitted and residual columns, and future rows with forecast / low / high", "", "",
         {{"Data", PinType::Dataset, true, "Input table"}},
-        {{"Forecast", PinType::Dataset, true, "Input rows plus fitted / residual, then horizon rows with forecast / low / high"}},
+        {{"Forecast", PinType::Dataset, true, "Input rows plus fitted / residual, then horizon rows with forecast / low / high. An empty feature list in a later step leaves the added columns out"}},
         {{"signal_col", "string", "", "Numeric signal column", {}, ""},
          {"time_col", "string", "", "Date or numeric column continued over the future rows", {}, ""},
          {"method", "dropdown", "holt_winters", "Method", {"simple", "holt", "holt_winters"}, ""},
@@ -7050,7 +7209,7 @@ void NodeMetadataRegistry::InitializeAdditionalTextNodes() {
         "Fits a Gaussian mixture to selected numeric features and appends Int32 cluster_id; with Probabilities on, also probability_0..k-1 (each row's chance of each component). Rows missing a feature get nulls.", "",
         {{"Data", PinType::Dataset, true, "Input table containing numeric features"}},
         {{"Clustered", PinType::Dataset, true, "Input table plus cluster_id"}},
-        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns", {}, "", "Feature columns", "Columns"},
+        {{"feature_cols", "string", "", "Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Optional label column excluded from automatic feature detection", {}, "", "Label column", "Columns"},
          {"n_components", "int", "3", "Number of mixture components", {}, "1-2147483647"},
          {"covariance_type", "enum", "full", "Covariance model", {"full", "tied", "diag", "spherical"}, ""},

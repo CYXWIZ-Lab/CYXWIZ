@@ -1,5 +1,6 @@
 #include "debug_recommendation_engine.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace cyxwiz {
@@ -245,7 +246,8 @@ std::vector<DebugRecommendation> DebugRecommendationEngine::Build(
             trace.role == DebugTraceRole::Gradient &&
             PayloadString(trace, "diagnostic_phase") == "local_debug_backward" &&
             PayloadBool(trace, "has_gradient", true) &&
-            PayloadBool(trace, "is_zero", false)) {
+            PayloadBool(trace, "gradient_check_available", true) &&
+            !PayloadBool(trace, "score_shift", false) && PayloadBool(trace, "is_zero", false)) {
             Add(out, DebugRecommendationSeverity::Warning, trace.node_id,
                 "Gradients", "Local Debug gradient is zero",
                 "A Local Debug gradient trace reported a zero parameter norm.",
@@ -339,13 +341,16 @@ std::vector<DebugRecommendation> DebugRecommendationEngine::Build(
         }
     }
 
-    if (smoke_result.supported) {
+    if (smoke_result.supported && !smoke_result.stopped) {
         if (!smoke_result.success) {
             Add(out, DebugRecommendationSeverity::Warning, -1,
                 "Smoke Run", "Smoke Run needs attention",
                 smoke_result.summary,
                 "Do not start full training until the Smoke Run passes on real data.");
-        } else if (smoke_result.last_accuracy < 0.15f) {
+        } else if (smoke_result.last_accuracy < 0.15f &&
+                   std::any_of(traces.begin(), traces.end(), [](const DebugTraceRecord& t) {
+                       return t.phase == "SmokeRun.Loss" && t.payload.contains("accuracy");
+                   })) {
             Add(out, DebugRecommendationSeverity::Info, -1,
                 "Smoke Run", "Low initial smoke accuracy",
                 "Initial accuracy is low, which can be normal before training but is worth tracking.",
@@ -377,13 +382,8 @@ std::vector<DebugRecommendation> DebugRecommendationEngine::Build(
         }
     }
 
-    if (out.empty()) {
-        Add(out, DebugRecommendationSeverity::Info, -1,
-            "Summary", "No immediate debugger recommendations",
-            "Preflight, local debug, and smoke traces did not trigger the current rules.",
-            "Proceed to a short controlled training run and compare metrics.");
-    }
-
+    // The empty state belongs to the view. A summary here would be
+    // counted and persisted as a fix even when there was nothing to fix.
     return out;
 }
 

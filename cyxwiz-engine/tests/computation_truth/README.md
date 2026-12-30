@@ -53,7 +53,8 @@ device: cpu 0 (float64)
   device (CPU when nothing is asked) with the Strict policy, and check at the
   end that every training and test run bound it, Strict:
   `training device: every run (N) on arrayfire_cpu 0, strict`.
-- Host-only oracles (text, utilities, VecNormalize) print `device: host`.
+- Host-only oracles (text, utilities, VecNormalize, Gradient Boosting's time to
+  event) print `device: host`.
 - `test_computation_truth_tfidf_loss` goes over its devices itself (CPU, then
   each CUDA / OpenCL route); with the variable set it checks only that device.
 
@@ -88,6 +89,105 @@ cache variable `CYXWIZ_ORACLE_DEVICES`: `cpu` by default, and a machine with
 GPUs configures `-DCYXWIZ_ORACLE_DEVICES="cpu;cuda;opencl"`. GPU entries run
 one at a time per device. `test_transformer_dropout` gets its device and an
 output file (`<build>/oracle/transformer_dropout_<device>.json`) as arguments.
+
+## Training loop benchmark
+
+Use the same device switch as the oracle. For example, with the Release
+runtime and its dependencies on your path, run the following from the repository root.
+
+```text
+python cyxwiz-engine/tests/computation_truth/reference/verify_training_loop.py build/bin/Release/cyxwiz-bench-training-loop.exe
+```
+
+The check rejects malformed and overflowing options, then runs two epochs
+with 33 batches each. Four batches per update give eight full windows and
+one short window per epoch. The benchmark checks the strict device binding
+and actual step count. A failed run or incomplete epoch exits unsuccessfully.
+
+For a throughput comparison use the same seed, backend, index and inputs in
+each process. Use `--warmup 1 --epochs 4 --checkpoint 0` and compare the
+three epochs marked `warmup: false`. The `seconds` field measures training
+and validation together. The `train_samples_per_second` field covers training.
+The first epoch includes first-use costs and is reported separately.
+
+## First-batch profiling
+
+Run `test_oracle_train --profile-first-batch` to isolate the MLP with batch
+normalization. It checks five updates against the same PyTorch weights and
+losses, then runs the higher-rate negative control. Both runs must bind the
+requested device with strict execution. The regular test still runs the full
+model suite. The device switch runs before main, so the reactivation time
+excludes initial backend discovery.
+
+Set `CYXWIZ_PROFILE_STAGE_SYNC=1` to wait for device work at stage boundaries
+and `AF_TRACE=jit` to see kernel compilation and disk loads. Layer and health
+timings nest inside the training stages. Avoid summing nested and parent
+times. Use a fresh process to measure disk reuse.
+
+For a Windows GPU build, run the following from the repository root. Set
+`--device` to the desired index and use `--backend cuda` for the CUDA check.
+Add dependency folders with `--dll-dir` as needed. The check changes the
+temporary directory between launches, verifies the cache location and
+reuse, then tests an explicit override and a blocked profile path.
+
+```
+python cyxwiz-engine/tests/computation_truth/reference/verify_windows_kernel_cache.py --runtime build/bin/Release --backend opencl --device 0
+```
+
+### Reusing kernels in isolated Windows tests
+
+A runner that replaces both `TEMP` and `LOCALAPPDATA` on every launch loses
+the normal per-user ArrayFire cache. Set `AF_JIT_KERNEL_CACHE_DIRECTORY` to
+an absolute, writable directory in a trusted, persistent build workspace
+before starting the processes. Keep separate directories for CUDA and
+OpenCL. The desktop application already chooses a per-user cache on Windows.
+Leave an existing explicit setting in place.
+
+To test a runner, use the Python interpreter that matches the SDK. The
+following check starts the loss tests and the first-batch training oracle
+twice. All four processes have separate profiles and temporary directories.
+The second pair must read cached binaries without another ArrayFire compile
+or rewrite. Durations include Python or Engine startup and checks. Driver and
+system load can affect durations. Compare kernel events first.
+
+```powershell
+$cache = Join-Path (Resolve-Path build) "Testing/ArrayFire/OpenCL"
+python cyxwiz-engine/tests/computation_truth/reference/verify_windows_kernel_cache.py --runtime build/bin/Release --python-dir build/lib/Release --backend opencl --device 0 --shared-cache $cache
+```
+
+Use the device index for the intended GPU. Omit `--python-dir` if the module
+is beside the training executable. To reuse the same directory for separate
+test launches, set `$env:AF_JIT_KERNEL_CACHE_DIRECTORY = $cache` in the test
+shell. Normal user settings and other test output stay outside this cache.
+
+## Optimizer trajectories and schedule exports
+
+`test_computation_truth_optimizer_trajectory` checks the 16 optimizer types
+available on the training canvas. It runs the two SGD configurations and the
+other 15 types on tiny gradients and on a stream with exact zeros. Each
+Float32 case compares a 4 × 5 parameter at updates 1, 5, 10, 25 and 50 against
+a CPU PyTorch reference. The test restores the optimizer into a fresh instance
+after update 25. ASGD also checks the running average against PyTorch's
+`ax`. The absolute and relative tolerances are 2e-6 and 2e-5. Float64 cases
+check the Engine's type refusal when the device supports Float64.
+
+The references use `torch.optim` where the algorithms agree. Lion, LAMB,
+LARS and the Float32 matrix variant of Muon use separate tensor equations.
+For the 12 configurations with epsilon, the test also requires one stream
+to miss by more than ten tolerances after multiplying epsilon by ten.
+
+To regenerate or exercise these checks from the repository root, use the
+same torch version recorded in the fixture. The last command uses the
+built `test_code_export` to compare PyTorch and native rates at every update,
+including warmup ties and zero or one rising update in a one-cycle schedule.
+Add `--dll-dir` for dependency directories if needed.
+
+```
+python cyxwiz-engine/tests/computation_truth/reference/generate_optimizer_trajectory_fixtures.py
+python scripts/checks/check_oracle_fixtures.py . --update optimizer_trajectory_pytorch.json
+python scripts/checks/check_oracle_coverage.py .
+python cyxwiz-engine/tests/computation_truth/reference/verify_optimizer_schedules.py --runtime build/bin/Release
+```
 
 ## Level 2: a model trained against its own PyTorch export
 
@@ -252,6 +352,24 @@ split port's `counts_per_class`), `fixtures/grouped_split_reference.json`: each
 row's part in nine cases (four speakers in the spoken digits' row order,
 shuffled and not; drawn groups of uneven sizes; rows alone; one large group;
 fewer groups than parts; a part not asked for; ratios not adding up to 1).
+
+Exported table packages (`test_table_package`, on the CPU device only, ctest
+`oracle_table_package`): what the export refuses, the package's files, and one
+folder per case under `<build>/oracle/table_package` with the Engine's own
+answers. The ctest `oracle_table_package_python`
+(`tests/table_package/check_table_package.py`) then scores every case with the
+package's own programs, as a process with no network and nothing of the Engine
+on its path, and compares: 1e-6 for numbers; types, text, whole numbers and
+missing values exact. It is registered when CMake is given
+`-DCYXWIZ_PACKAGE_PYTHON=<python with duckdb, pyarrow and numpy>`, in the
+versions a package's `requirements.txt` names; without it only the C++ half
+runs. The case `example_two_tables` is the example graph
+`examples/cyxgraph/time_to_event/time_to_event_two_tables.cyxgraph` with its
+files of new rows. The ctest `export_package_command` exports that graph with
+the built Engine's `--export-package` command, and `export_package_command_python`
+scores the same case with the package the command wrote. These two have no
+`oracle` label: they need the whole Engine, which the per-push job does not
+build.
 
 A paired speech source (`test_paired_speech_source`, ctest
 `oracle_paired_speech_source_<device>`): recordings with their transcripts in
@@ -521,6 +639,49 @@ The PyTorch export writes these layers and the loss as classes of its own.
 text from `core/code_export.cpp` and runs it on the same cases: run it after a change
 to either.
 
+For the PyCyxWiz sequence export, build `test_code_export` and `pycyxwiz`
+and place the current extension and its runtime libraries in the test binary
+directory. From this folder run
+`python reference/verify_sequence_export.py --runtime <build>/bin/Release --backend cpu`.
+On Windows, add `--dll-dir <path>` for each extra runtime DLL folder. Repeat
+with `--backend cuda` on a CUDA device. Use a trusted local build because the
+test executes the generated source.
+
+The test exports bidirectional RNN, GRU and LSTM graphs with last-state
+regression or attentive pooling and a cosine classifier. It compares scores,
+loss, input and parameter gradients with packed PyTorch using identical
+weights. It changes padding, checks margin growth and reloads saved weights
+into a fresh instance. The speaker path uses the PyTorch classes checked by
+`verify_speaker_code_export.py`, so run that fixture check too.
+
+The same test verifies an untied TimeDistributed GRU tagger with an explicit
+ignore index and invalid IDs in padding. It generates PCM WAV files with mixed
+rates and channel counts and runs four speaker exports through training and
+prediction. It compares waveform, power spectrum, HTK Mel and MFCC values
+with NumPy, including 2:1 resampling, and verifies mixed-batch outputs against
+individual reads. A pipeline fixture also compares stratified and
+grouped partitions, shuffle order and crop draws with native C++ results.
+It checks gain and noise level, real-frame normalization against NumPy,
+train-only fitting with unavailable held-out files, mask replay, clean
+prediction and restoration of weights with fitted statistics. A second
+audio fixture checks recorded and generated rooms, cyclic noise, preemphasis,
+PCEN, first and second differences and five frame measurements. It compares
+the waveform and feature values to NumPy and checks clean prediction after
+reloading without the auxiliary files.
+
+The build needs libsndfile. On Windows compare the hash
+of the staged `pycyxwiz.pyd` with the newly built ABI-tagged file under
+`lib/Release` before starting Python.
+
+For a synchronized audio measurement, run
+`python reference/benchmark_audio_batch.py --runtime <build>/bin/Release --backend cpu`
+with the same DLL folders, then repeat on CUDA. Each batch reads six five-second
+WAVs and returns three-second log Mel windows to NumPy. The script separates
+first-call latency from the median after two warm-ups. Device memory is a
+snapshot after the timed batches, so it cannot establish a peak. For a
+numerical comparison, add `--save-dir <folder>` on the baseline and
+`--compare-dir <folder>` on the candidate with the same backend.
+
 `test_oracle_pair_verification` (ctest
 `oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`
 (`core/metric_learning_metrics.h`): every pair of rows compared, the equal error
@@ -720,6 +881,31 @@ Initial target cases:
   a resume, a warm start and a checkpoint loaded for testing take them.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
 
+`test_computation_truth_classic_ml`
+
+- Consumes `fixtures/classic_ml_sklearn.json`, generated by
+  `reference/generate_classic_ml_fixtures.py` with scikit-learn 1.8.0
+  (`python generate_classic_ml_fixtures.py` in the reference environment).
+  The classic model cases are kept as first generated: a newer numpy and
+  scipy move one probability of one logistic case by 1e-16.
+- Verifies Gaussian Naive Bayes, KNN, Logistic Regression, the SVM classifier
+  (with probabilities) and regressor against scikit-learn, and their refusals.
+- Verifies Gradient Boosting with the objective numbers (the trainer itself,
+  on the CPU) against `GradientBoostingRegressor(loss="squared_error",
+  criterion="squared_error", subsample=1.0, max_features=None)` in the
+  `boosted_numbers` section, within 1e-9, printing the worst difference:
+  depth 1 with min_samples_leaf 1, depth 3 with min_samples_leaf 5, and
+  min_samples_split 20. Features are exact float32 values. Every case compares
+  the training rows. scikit-learn orders the features at random even with
+  every feature, so a tie between two features is broken differently: a case
+  compares held-out rows only when the generator fitted it with random_state
+  0..7 and the 8 held-out prediction sets agreed within 1e-12 (those cases keep
+  min_samples_leaf >= 5); the min_samples_leaf 1 case compares the training
+  rows only and says so in its entry. The generator also asserts no split of
+  a node with exactly 2 x min_samples_leaf rows (the Engine does not split
+  it) and no split gain near the Engine's floor. The test fails in words when
+  the fixture has no `boosted_numbers` section.
+
 `test_computation_truth_time_to_event`
 
 - Consumes `fixtures/time_to_event_pytorch_lifelines.json`, generated by
@@ -747,6 +933,48 @@ Initial target cases:
   rows x penalizer x (L1 share x |b| + 0.5 x (1 - L1 share) x b^2); its
   documentation writes the half on both parts.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
+
+`test_gradient_boosting_time_to_event`
+(`tests/test_gradient_boosting_time_to_event.cpp`, ctest
+`oracle_gradient_boosting_time_to_event`)
+
+- Consumes `fixtures/gradient_boosting_time_to_event.json`, generated by
+  `reference/generate_gradient_boosting_time_to_event_fixtures.py` with torch
+  2.10, lifelines 0.30.3 and xgboost 3.4.1 (`reference/requirements.txt`).
+- Verifies the row gradients of Gradient Boosting's objective time to event
+  (`CoxRowGradients`, core/cox_model.h: g and the second derivative h of the
+  Breslow negative log partial likelihood, summed over the events) against
+  PyTorch autograd in float64, within 1e-9: distinct and tied times, heavy
+  censoring, every row an event, large and zero margins, one event. The g add
+  up to 0, and a constant of 1000 on every margin changes nothing.
+- Verifies the whole fit (`GradientBoostingTrainer::FitTimeToEvent`) against
+  xgboost's `survival:cox` with `tree_method="exact"`: each row's risk minus
+  the mean risk within 2e-5 (xgboost sums in float32), the C-index within 1e-6
+  and the number of splits exactly, over five settings of depth, rounds,
+  learning rate, L2 and least leaf weight. No time is tied in these tables:
+  xgboost adds up a tie row by row, which is not the exact Breslow gradient.
+  The generator also asserts that no node of two rows was split (the Engine
+  does not split one).
+- Host only.
+
+`test_combine_predictions` (`tests/test_combine_predictions.cpp`, ctest
+`oracle_combine_predictions_<device>`)
+
+- Consumes `fixtures/combine_predictions_pandas.json`, generated by
+  `reference/generate_combine_predictions_fixtures.py` with pandas 2.3.3
+  (numpy and pandas only).
+- Runs the Combine Predictions node in a pipeline (rows -> Combine
+  Predictions) on the fixture's 200 rows and checks each row's blend against
+  pandas within 1e-12: three prediction columns with ties and missing values,
+  one of them lower-means-sooner (whole numbers, read as integers), a group
+  column of three unequal groups with seven rows that have none. Rank
+  average inside the groups (`groupby(g).rank(pct=True)`) with weights
+  3, 2, 1, one ranking of every row (`rank(pct=True)`) with equal weights,
+  the weighted mean, and two columns inside the groups. A row with a missing
+  term, or without a group when ranking inside groups, has no blend. The
+  rows keep their order.
+- The same test checks the query builder's refusals and three small tables
+  whose blends are worked by hand in its comments.
 
 `test_computation_truth_text_vectorizers`
 

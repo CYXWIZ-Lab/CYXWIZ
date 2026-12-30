@@ -17,11 +17,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pycyxwiz_test_env import Checks, import_pycyxwiz  # noqa: E402
 
-cyx = import_pycyxwiz()
+cyx = import_pycyxwiz(initialize=True)
 check = Checks()
 s = cyx.system
-
-cyx.initialize()
 
 # ---- What the process holds on its device
 before = s.device_memory_held()

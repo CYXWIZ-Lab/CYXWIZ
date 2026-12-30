@@ -24,8 +24,9 @@ views of Data Studio's **Results** job.
 ## Before you start
 
 - The graph compiles and trains with **Train** (F5), or it trains nothing
-  and its Data Split's rows come through a Cox Model (see
-  [A Cox Model graph](#a-cox-model-graph)).
+  and its Data Split's rows come through a model step (a Cox Model,
+  Gradient Boosting, a Random Forest, a Decision Tree or a blend of them;
+  see [A graph that fits a model step](#a-graph-that-fits-a-model-step)).
 - The Data Split's **Parts are made of** is **Rows**. With **Whole
   classes** the run is refused: the folds are drawn from the rows, so every
   class would be in every fold.
@@ -93,10 +94,10 @@ would leave a fold's validation part with fewer than 2 events. There are no accu
 F1 or loss columns. The learning curve does not report a C-index yet and
 refuses a time-to-event graph.
 
-### A Cox Model graph
+### A graph that fits a model step
 
-A graph with no loss whose Data Split's training rows come through a
-**Cox Model** (for example *rows -> Cox Model -> Data Split*, the
+A graph with no loss whose Data Split's training rows come through a model
+step (for example *rows -> Cox Model -> Data Split*, the
 `time_to_event_cox_model` example) is cross-validated without training.
 Run skips the compile check (there is no network to compile). Data that is
 not loaded is loaded first: the Data Inputs that feed the training rows (a
@@ -105,34 +106,89 @@ one cannot be loaded, nothing runs and the view says which and why, for
 example *Could not finish: Not started: could not load Rows (the file was
 not found).* Then,
 for each fold, the graph's data steps run
-again with that fold's marks: the Cox Model is fitted on the fold's
-training rows only, and the fold is scored by the C-index of the risk it
-gives the rows the fold holds out. Each fold has the same data checks as a
-pipeline run, keeps no files (not the Cox Model's model file either) and
+again with that fold's marks: the model is fitted on the fold's
+training rows only, and the fold is scored by the model's answer for the
+rows the fold holds out. Each fold has the same data checks as a
+pipeline run, keeps no files (not the model file either) and
 leaves the project's prepared data as it is.
+
+| Model step | A fold's scores |
+| --- | --- |
+| **Cox Model**, **Gradient Boosting** with **Objective** time to event | C-index of the risk |
+| **Gradient Boosting** with **Objective** numbers | MAE, RMSE, R² |
+| **Gradient Boosting** with **Objective** classes, **Random Forest**, **Decision Tree** | accuracy, macro F1 |
+| **Combine Predictions** of such steps | the scores of what they predict, for the combined column |
+
+**One answer is scored**: the prediction column that no later step uses. A
+model step uses an earlier answer when its **Feature columns** name it, a
+**Combine Predictions** node when its **Prediction columns** do. With *Cox
+Model -> Random Forest* where the forest's features name the risk, the
+forest's classes are scored. Two model steps that do not use each other give
+two answers, and Run refuses the graph and names both: keep one, or blend
+them. The steps that learn from every row (KNN, the SVMs, K-Means and the
+others in
+[Steps learn from the Train rows](../../concepts/steps-learn-from-train-rows.md))
+cannot give the answer: they have seen the rows a fold holds out. For the
+same reason a model step that reads what one of them gave (a KNN's class, a
+cluster id, a UMAP's columns, a regression's residual) is refused, also when
+it reads it through another model step or a blend, and so is a blend that
+ranks inside a cluster id. A model step with no **Feature columns** takes a
+cluster id or a UMAP's columns, as it takes any number column. When a data
+step stands between such a step and the model, Run refuses the graph too,
+because that step may have given the column another name: move the KNN or
+K-Means after the model step. (A Row Count Check changes no table, so it is no
+reason.)
+
+An answer is followed by its column's name. A blend has to name the column
+the model step wrote: a copy of it under another name (a **Rename Columns** or
+a SQL step in between) is a data column to the blend.
+
+**A blend** is scored by its combined column; each fold fits every model
+step behind it. The steps must learn the same thing: risks of the same time
+and event columns, or numbers of the same target with **Combine by** set to
+**mean** (a rank average of numbers is not on the target's scale). A model
+step's risk cannot be listed in **Lower means sooner**: a higher risk means
+the event sooner already. Class labels cannot be combined. A blend may also
+name a column of the data beside the model steps' answers. The rank average
+ranks every row of a group in the fold's table, whatever part the row is in,
+as in a pipeline run. The example graph
+`examples/cyxgraph/time_to_event/time_to_event_blend.cyxgraph` blends a Cox
+Model and boosted trees; its README compares the blend with each of them.
 
 - There are no epochs, so there is no **Validation part** (the setting is
   not shown) and the results have no best-epoch or epoch columns.
+- A model step gives a class, not probabilities, so classes have no loss: no
+  *val loss* in the results, the table or the CSV. A fold stands out by a
+  low accuracy instead.
 - **Keep event shares** keeps the table's share of events in each fold, by
-  the Cox Model's **Event column**. When a data step makes that column (a
+  the model's **Event column**. When a data step makes that column (a
   **Rename Columns** before the Cox Model), the folds keep the shares of the
   Data Input's own **Event column**; when the Data Input names none, the
   folds are not stratified. The settings line from a Cross-Validation node
   says which (*event shares kept by the Data Input's 'status' (the data
   steps make 'event')*, or *event shares not kept*); before the rows are
   loaded it says *event shares kept if the rows hold an event column*.
-- **Strata column** is the setting's alone (there is no Cox Loss to take one
-  from): **None** gives one C-index per fold.
+- **Keep class shares** does the same for classes, by the model's **Target
+  column**, else by the Data Input's own **Label column**. Numbers have no
+  shares to keep.
+- **Strata column** (time to event) is the setting's alone (there is no Cox
+  Loss to take one from): **None** gives one C-index per fold. A strata
+  column asked for with classes or numbers (in a Cross-Validation node) is
+  refused.
 - A fold too small for its events is refused as above (*Too few events for
-  5 folds...*). The learning curve refuses a Cox Model graph.
+  5 folds...*). The learning curve refuses a graph that fits a model step.
+- Every row a fold holds out is scored. A row with no label, number, time or
+  event, or with no answer (a feature with no value), stops the run, which
+  says how many: fill or drop such rows before the model step.
 - A column with one value in a fold's training rows is left out of that
-  fold's fit (coefficient 0). The results' note says which fold and which
-  column (*Fold 2: left out of the fit, one value in every row: 'flag'
-  (coefficient 0).*).
+  fold's Cox Model fit (coefficient 0). The results' note says which fold and
+  which column (*Fold 2: left out of the fit, one value in every row: 'flag'
+  (coefficient 0).*), for a blend with the name of the step.
 
-A graph that trains a network after a Cox Model (*Cox Model -> Data
-Split -> Dense ... Cox Loss*) is a time-to-event graph as above: each fold
-refits its Cox Model on the fold's training rows, then trains.
+A graph that trains a network after a model step (*Cox Model -> Data
+Split -> Dense ... Cox Loss*) is not such a graph: its loss says what is
+scored, as above. Each fold refits its model steps on the fold's training
+rows, then trains.
 
 A Data Split with a separate **Validation** input cannot be
 cross-validated (each fold carves its rows from the training rows): Run
@@ -177,7 +233,10 @@ time-to-event graph (scored by lifelines), every fold's held-out C-index,
 plain and inside the strata, falls inside the spread of 8 seeds; and from
 the same starting weights as one PyTorch run, the validation C-index after
 every epoch, the best epoch, the best validation C-index and the held-out
-C-index match that run.
+C-index match that run. For a graph that fits model steps, each fold's
+scores agree with other packages fitted on the same folds: lifelines for the
+Cox Model, xgboost for boosted trees with a time to event, scikit-learn for
+boosted numbers and the Decision Tree, and pandas' ranks for a blend.
 
 ## Train on all rows
 
@@ -222,21 +281,23 @@ in time order, so train it with **Train**. With a separate Test input on
 the Data Split, the card names it (*test rows from the Test input (299)
 kept out*). Every row of the table trains, and Test scores that input.
 
-**A Cox Model graph** trains nothing, so the button reads **Fit on all
-rows...**. **Fit** runs the graph's data steps once with every row the
-folds used as the training rows. The Cox Model is fitted on them, and the
-graph's test rows (its own share, or a separate Test input) are scored by
-the C-index of the risk it gives them. A separate Test input that is not
+**A graph that fits a model step** trains nothing, so the button reads **Fit
+on all rows...**. **Fit** runs the graph's data steps once with every row the
+folds used as the training rows. The model (for a blend, every model step) is
+fitted on them, and the graph's test rows (its own share, or a separate Test
+input) are scored by its answer as a fold's rows are: the C-index, accuracy
+and macro F1, or MAE, RMSE and R². A separate Test input that is not
 loaded yet is loaded for the fit. No fold reads that input, so loading or
 changing it is no change to the graph: the run still stands. When the run
 had a strata column
 the C-index is scored inside its groups. While it fits, the card shows
 *Fitting on all rows...* with **Cancel**. Then it shows the result
 (*Fitted on all rows: 1,201 rows (736 events). C-index on the 299 test rows
-(183 events): 0.720.*). Nothing is kept: the trained model in use, the
-project's prepared data and the Cox Model's model file stay as they are.
-Checked against lifelines on the same rows: the coefficients and the test
-rows' C-index agree to 1e-6.
+(183 events): 0.720.*; for classes *Accuracy on the 299 test rows: 91.6%,
+macro F1 0.914.*). Nothing is kept: the trained model in use, the
+project's prepared data and the model steps' files stay as they are.
+Checked against lifelines on the same rows: the Cox Model's coefficients and
+the test rows' C-index agree to 1e-6.
 
 ## Draw a learning curve
 
@@ -280,7 +341,8 @@ per training (`repeat`, `fold`, `share`, `train_rows`, `val_rows`; with a
 validation part `fit_val_rows`, `best_epoch` and (classes and numbers) `best_val_loss`; the validation scores,
 for time to event `val_events`, `val_c_index`, one `val_c_index_<group>`
 per strata group and `best_val_c_index`; a learning curve's training
-scores; `epochs`, `seconds`). It is the
+scores; `epochs`, `seconds`). A graph that fits a model step has no
+`epochs` column, and for classes no `val_loss`. It is the
 node's second output (**Results**), so a Plot or Data Output node can use
 it, and Data Studio lists it like any table.
 

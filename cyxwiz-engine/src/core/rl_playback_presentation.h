@@ -75,6 +75,8 @@ inline constexpr const char* kWatchHint =
     "The preview plays a copy of the networks on its own copy of the environment, so training is not slowed or "
     "changed (a little GPU time each update it is taken). Raw training copy shows copy 0 of the training as it "
     "learns: at training pace, with the exploring (sampled) actions.";
+// "46.5 s", "23 s" (tenths under a minute, without ".0"), "1 m 55 s", "2 h 5 m"; a dash for a time that is not one
+std::string Duration(double seconds);
 // Which networks a preview plays: a PPO run's "update 1,580"; a SAC run
 // (by_steps: it copies them at a report, every so many steps) "step 212,000"
 std::string NetworksAt(int update, int64_t steps, bool by_steps);

@@ -33,6 +33,7 @@ bool ClassicModelPredictorOperator::CollectCacheDependencies(std::vector<Pipelin
 arrow::Result<std::shared_ptr<arrow::Table>> ClassicModelPredictorOperator::Apply(
     const std::shared_ptr<arrow::Table>& input) {
     if (!input) return arrow::Status::Invalid(GetName() + ": input table is null");
+    ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, prediction_col_, GetName()));
     ClassicModelArtifact artifact;
     std::string error;
     if (!LoadClassicModelArtifact(model_path_, artifact, &error))

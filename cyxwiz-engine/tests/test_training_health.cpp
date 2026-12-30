@@ -15,7 +15,7 @@
 #include "../src/core/training_executor.h"
 #include "../src/core/training_health.h"
 #include "../src/core/training_health_presentation.h"
-#include "route_qualification_test_fixture.h"
+#include "oracle/training_oracle_test.h"
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/sequential.h>
@@ -227,20 +227,73 @@ cyxwiz::TrainingConfiguration CompileGraph() {
     return config;
 }
 
-void SelectArrayFireCpu() {
-    const auto devices = cyxwiz::Device::GetAvailableDevices();
-    const auto cpu = std::find_if(devices.begin(), devices.end(),
-                                  [](const cyxwiz::DeviceInfo& device) { return device.type == cyxwiz::DeviceType::CPU; });
-    Check(cpu != devices.end(), "an ArrayFire CPU route is required");
-    cyxwiz::test::InstallQualifiedRouteSnapshot(devices);
-    cyxwiz::ClearPendingExecutionDeviceSelection();
-    cyxwiz::SetPendingExecutionDeviceSelection(cyxwiz::DeviceType::CPU, cpu->device_id);
-    cyxwiz::ClearSessionExecutionPolicy();
-    cyxwiz::SetSessionExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
+void CheckNormRange() {
+    for (float scale : {1.0e20f, 1.0e-25f, 4.0e37f, 8.0e37f}) {
+        const float values[] = {3.f * scale, 0.f, 0.f, 4.f * scale};
+        const std::map<std::string, cyxwiz::Tensor> tensors = {
+            {"layer0.weight", cyxwiz::Tensor({2, 2}, values)}};
+        cyxwiz::TrainingHealthRecorder recorder;
+        recorder.OnStep(tensors);
+        recorder.OnStep(tensors);
+        const auto health = recorder.EndEpoch(1, tensors);
+        const auto& weight = health.weights.at(0);
+        const double expected = 5.0 * scale;
+        Check(std::abs(weight.norm / expected - 1.0) < 1e-5, "weight norm survives squaring large and tiny values");
+        Check(std::abs(weight.mean_gradient_norm / expected - 1.0) < 1e-5,
+              "mean gradient norm survives squaring large and tiny values");
+    }
+}
+
+// A model of many weight tensors, sampled more than once. On a GPU that takes
+// 1024 bytes of kernel parameters the second sample was refused when sixteen
+// weights went into one launch (a small language model's run stopped at its
+// second progress report). Run it on that GPU to guard it:
+// CYXWIZ_TEST_ARRAYFIRE_BACKEND=opencl.
+void CheckManyWeights() {
+    const float values[] = {3.f, 0.f, 0.f, 4.f};
+    const cyxwiz::Tensor weight({2, 2}, values);
+    std::map<std::string, cyxwiz::Tensor> tensors;
+    for (int i = 0; i < 40; ++i) tensors.emplace("layer" + std::to_string(i) + ".weight", weight);
+    cyxwiz::TrainingHealthRecorder recorder;
+    try {
+        for (int sample = 0; sample < 3; ++sample) recorder.OnStep(tensors);
+        const auto health = recorder.EndEpoch(1, tensors);
+        bool all = health.weights.size() == 40;
+        for (const auto& w : health.weights) all = all && Near(w.mean_gradient_norm, 5.0) && Near(w.norm, 5.0);
+        Check(all, "40 weight tensors keep their mean gradient norm over three samples");
+    } catch (const std::exception& e) {
+        Check(false, std::string("40 weight tensors, three samples: ") + e.what());
+    }
+}
+
+void CheckPartialGradients() {
+    Check(cyxwiz::HealthLayerIndex("layer" + std::string(100, '9') + ".weight") == std::string::npos &&
+              cyxwiz::HealthLayerIndex("layer.weights") == std::string::npos &&
+              cyxwiz::HealthLayerIndex("layer0.weight") == 0,
+          "invalid or oversized layer indices are unmapped without throwing");
+
+    const float values[] = {3.f, 0.f, 0.f, 4.f};
+    const float zeros[] = {0.f, 0.f, 0.f, 0.f};
+    const cyxwiz::Tensor weight({2, 2}, values);
+    const cyxwiz::Tensor zero({2, 2}, zeros);
+    const std::map<std::string, cyxwiz::Tensor> parameters = {
+        {"layer0.weight", weight}, {"layer1.weight", weight}, {"layer2.weight", weight}};
+    cyxwiz::TrainingHealthRecorder recorder;
+    recorder.OnStep({{"layer0.weight", weight}});
+    recorder.OnStep({{"layer1.weight", weight}});
+    recorder.OnStep({{"layer0.weight", zero}});
+    const auto health = recorder.EndEpoch(1, parameters);
+    Check(health.weights.size() == 3 && Near(health.weights[0].mean_gradient_norm, 2.5) &&
+              Near(health.weights[1].mean_gradient_norm, 5.0) && health.weights[2].mean_gradient_norm == 0.0,
+          "per-weight means count observed zeros, skip absent gradients and handle no samples");
+    recorder.OnStep({{"layer0.weight", weight}});
+    const auto next = recorder.EndEpoch(2, parameters);
+    Check(next.weights.size() == 3 && Near(next.weights[0].mean_gradient_norm, 5.0) &&
+              next.weights[1].mean_gradient_norm == 0.0,
+          "per-weight samples and totals reset at the epoch boundary");
 }
 
 void CheckExecutor() {
-    SelectArrayFireCpu();
     auto config = CompileGraph();
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
     executor.Train(3, 10, nullptr, nullptr, nullptr);
@@ -308,7 +361,7 @@ void CheckExecutor() {
     auto range = CompileGraph();
     range.learning_rate_range.enabled = true;
     range.learning_rate_range.steps = 4;
-    SelectArrayFireCpu();
+    cyxwiz::test::PinTrainingDevice();
     cyxwiz::TrainingExecutor range_executor(range, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
     range_executor.Train(4, 10, nullptr, nullptr, nullptr);
     Check(range_executor.GetMetrics().health.epochs.empty(), "a range test records no health");
@@ -375,11 +428,17 @@ void CheckView() {
 }  // namespace
 
 int main(int, char** argv) {
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_training_health")) return 1;
+    CheckNormRange();
+    CheckManyWeights();
+    CheckPartialGradients();
     std::ifstream in(FixturePath(argv[0]));
     Check(in.good(), "the fixture opens");
     if (in.good()) CheckRecorder(json::parse(in));
     CheckView();
     CheckExecutor();
+    const auto problem = cyxwiz::test::TrainingDeviceProblem();
+    Check(problem.empty(), "strict device for all health runs: " + problem);
     if (failures > 0) {
         std::cerr << failures << " of " << checks << " checks failed\n";
         return 1;

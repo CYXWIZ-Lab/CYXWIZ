@@ -7,6 +7,7 @@
 
 #include "application.h"
 #include "core/frame_pace.h"
+#include "core/rl/rl_training_run.h"
 #include "gui/appearance_settings.h"
 #include "gui/main_window.h"
 #include "gui/node_editor.h"
@@ -865,6 +866,13 @@ void CyxWizApp::Update(float delta_time) {
 
     // Process async task completion callbacks
     cyxwiz::AsyncTaskManager::Instance().ProcessCompletedCallbacks();
+    // A run or a task the user waits for goes on at full speed while the
+    // window is covered or minimised.
+    if (cyxwiz::TrainingManager::Instance().IsTrainingActive() || cyxwiz::rl::RLTrainingRun::AnyActive() ||
+        cyxwiz::AsyncTaskManager::Instance().HasActiveTasks())
+        work_activity_.Begin(cyxwiz::AppActivity::Kind::Work, "The Engine is training or running a task");
+    else
+        work_activity_.End();
     // Dataset changes (loaded, replaced, removed) to their subscribers, on this thread.
     // Each change is logged once (one subscriber for the app's lifetime), with
     // its bytes and what loaded data holds after the batch (one report a batch).

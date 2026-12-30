@@ -20,6 +20,7 @@
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/image_batchers.h"
 #include "../src/core/image_dataset_batcher.h"
+#include "../src/core/gradient_window_weights.h"
 #include "../src/core/label_policy.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/model_builder.h"
@@ -84,13 +85,13 @@ json LoadFixture() {
 // A table of two features and `labels`; `parts` (0 Train, 1 Validation,
 // 2 Test) marks the rows as a pipeline run does, when given.
 std::shared_ptr<cyxwiz::ArrowDataset> TableOf(const std::vector<int64_t>& labels, const std::string& name,
-                                              const std::vector<int8_t>& parts = {}) {
+                                              const std::vector<int8_t>& parts = {}, bool zero_features = false) {
     arrow::FloatBuilder x0, x1;
     arrow::Int64Builder label;
     arrow::Int8Builder part;
     for (size_t row = 0; row < labels.size(); ++row) {
-        (void)x0.Append(0.2f * static_cast<float>(row) - 0.5f);
-        (void)x1.Append(labels[row] > 0 ? 0.75f : -0.25f + 0.1f * static_cast<float>(row));
+        (void)x0.Append(zero_features ? 0.f : 0.2f * static_cast<float>(row) - 0.5f);
+        (void)x1.Append(zero_features ? 0.f : (labels[row] > 0 ? 0.75f : -0.25f + 0.1f * static_cast<float>(row)));
         (void)label.Append(labels[row]);
         if (!parts.empty()) (void)part.Append(parts[row]);
     }
@@ -179,6 +180,60 @@ Trained Train(cyxwiz::TrainingExecutor& executor, int batch_size) {
     if (run.error.empty() && run.metrics.terminal_status == "failed") run.error = run.metrics.terminal_reason;
     run.policy = executor.GetLabelPolicy();
     return run;
+}
+
+// A share of 1e-48 is below Float32, but its contribution is representable.
+// Exercise both arrival orders and a zero denominator without a host divisor.
+void TestExtremeWindowShares() {
+    using cyxwiz::training_detail::NextGradientWeights;
+    const auto mass = [](float value) {
+        return cyxwiz::Tensor({1}, &value, cyxwiz::DataType::Float32);
+    };
+    for (const bool tiny_first : {true, false}) {
+        const auto first = NextGradientWeights(mass(tiny_first ? 1e-24f : 1e24f), nullptr, true);
+        const auto second = NextGradientWeights(mass(tiny_first ? 1e24f : 1e-24f), &first.total, true);
+        const af::array large = mass(1e30f).GetSemanticArray();
+        auto result = cyxwiz::Tensor::FromSemanticArray(
+            tiny_first ? second.ScalePrevious(large) : second.ScaleCurrent(large), {1});
+        Check(std::abs(result.ReadData<float>()[0] / 1e-18f - 1.f) < 2e-6f,
+              "a representable weighted gradient survives an underflowing ratio");
+    }
+    const auto zero = NextGradientWeights(mass(0.f), nullptr, true);
+    const auto empty = NextGradientWeights(mass(0.f), &zero.total, true);
+    const af::array ones = mass(1.f).GetSemanticArray();
+    auto sum = cyxwiz::Tensor::FromSemanticArray(empty.ScalePrevious(ones) + empty.ScaleCurrent(ones), {1});
+    Check(sum.ReadData<float>()[0] == 0.f, "zero window gives no contribution");
+}
+
+// The zero inputs and zero initial biases give two equal logits. Each
+// single-row mean is log(2), with gradients [-.5,.5] and [.5,-.5]. The
+// short final window has gradient [.1,-.1] regardless of the weight scale.
+void TestWeightedGradientWindow(const fs::path& work) {
+    for (const auto& [name, weights] : {std::pair{"ordinary_window", "[2,3]"},
+                                        std::pair{"large_window", "[2e38,3e38]"}}) {
+        auto config = BalancedConfig(work, name);
+        config.loss_params["class_weight"] = "manual";
+        config.loss_params["class_weights"] = weights;
+        config.batch_size = 1;
+        config.grad_accum_steps = 3;
+        config.momentum = 0.f;
+        const auto dataset = TableOf({0, 1}, name, {}, true);
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        const Trained run = Train(executor, 1);
+        const std::string what = std::string(name) + ": ";
+        Check(run.error.empty() && run.metrics.optimizer_step_count == 1,
+              what + "two microbatches close one short window (" + run.error + ")");
+        if (!run.error.empty() || !executor.GetModel()) continue;
+        Check(std::abs(run.metrics.train_loss - std::log(2.0)) < 1e-6,
+              what + "weighted mean loss is log(2), got " + Shown(run.metrics.train_loss));
+        const auto parameters = executor.GetModel()->GetParameters();
+        const auto bias = parameters.find("layer0.bias");
+        Check(bias != parameters.end() && bias->second.NumElements() == 2, what + "classifier bias is present");
+        if (bias == parameters.end() || bias->second.NumElements() != 2) continue;
+        const float* b = bias->second.ReadData<float>();
+        Check(std::abs(b[0] + 0.01f) < 1e-6f && std::abs(b[1] - 0.01f) < 1e-6f,
+              what + "the weighted SGD bias update is [-0.01, 0.01], got [" + Shown(b[0]) + ", " + Shown(b[1]) + "]");
+    }
 }
 
 // The class of each item of a batch's targets: class index (int32 or float
@@ -580,6 +635,8 @@ int main() {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_class_weights")) return 1;
 
     const json fixture = LoadFixture();
+    TestExtremeWindowShares();
+    TestWeightedGradientWindow(work);
     TestDebugStepLossIsTrainsFirstBatchLoss(work);
     if (!fixture.empty()) {
         TestTablesAgainstPyTorch(work, fixture);

@@ -93,6 +93,8 @@ int main() {
     trained.batch_size=1;trained.epochs=20;trained.dataset_name="actual_training";
     trained.input_shape={256};trained.output_size=tokenizer.GetVocabulary().Size();
     trained.learning_rate=.0003f;
+    trained.optimizer_type = gui::NodeType::Lion;
+    trained.dense_options = {{"beta1", 0.75}, {"beta2", 0.95}, {"weight_decay", 0.01}};
     trained.sequence_batch.enabled=true;trained.sequence_batch.create_causal_lm_targets=true;
     trained.sequence_batch.max_sequence_length=256;
     trained.sequence_batch.tokenizer_config_json=R"({"effective":{"tokenizer_type":3,"lowercase":false,"max_length":256}})";
@@ -118,6 +120,8 @@ int main() {
     const auto assets=cyxwiz::formats::CyxModelArchive::Read(snapshot_path);
     const auto& config_bytes=assets.at("config.json");
     auto saved=nlohmann::json::parse(config_bytes.begin(),config_bytes.end());
+    Check(saved["optimizer"]["type"] == "Lion" && saved["optimizer"]["options"] == trained.dense_options &&
+          saved["optimizer"]["beta1"] == 0.75, "the exported file must retain the actual optimizer and settings");
     Check(saved["training"]["batch_size"]==1,"export must use captured actual batch size");
     Check(saved["data"]["dataset_name"]=="actual_training","export must retain dataset identity");
     Check(saved["training"]["loss_function"]=="CrossEntropy","export must retain loss identity");

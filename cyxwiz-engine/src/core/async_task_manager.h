@@ -98,6 +98,8 @@ public:
     // A graph preparation task starts its trace after checking the source.
     // Other tasks keep the trace identity captured at submission.
     void BeginTrainingTrace(const std::string& run_id);
+    // Bind before submission. Concurrent UI jobs can be observed, but cannot own training status.
+    void AttachTrainingTrace(long long start) { training_owner_.store(start); }
     long long TraceStart() const { return trace_start_.load(); }
 
 protected:
@@ -121,6 +123,7 @@ private:
     void Trace(const char* stage, float progress, const std::string& message,
                const std::string& status, bool unsuccessful = false) const;
     std::atomic<long long> trace_start_{0};
+    std::atomic<long long> training_owner_{0};
     bool owns_preparation_ = false;  // only read on worker failure/cancellation
 
     // Runs after execution, skipped dispatch or rejection, outside manager locks.

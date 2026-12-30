@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <set>
 
@@ -309,17 +310,58 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     const uint64_t batch = static_cast<uint64_t>(out.batch_size);
 
     std::map<std::string, uint64_t> trained;  // bytes by name, in the step's order
-    uint64_t largest_tensor = 0;
+    out.optimizer_tensors_per_parameter = optimizer->StateTensorsPerParameter();
+    uint64_t largest_tensor = 0, muon_workspace = 0;
     std::map<size_t, uint64_t> frozen;  // elements by module
     for (const CutState& tensor : layers.state) {
-        const uint64_t count = ElementCount(*tensor.shape);
+        const auto limit = (std::numeric_limits<uint64_t>::max)();
+        if (!tensor.shape || tensor.shape->empty()) {
+            out.unavailable_reason = "Missing parameter shape for the memory estimate";
+            return out;
+        }
+        const auto& shape = *tensor.shape;
+        uint64_t count = 1;
+        for (size_t axis : shape) {
+            if (!axis || count > limit / kFloat / axis) {
+                out.unavailable_reason = "Invalid or unrepresentable training tensor size";
+                return out;
+            }
+            count *= axis;
+        }
         const bool trains = tensor.role == ModelStateRole::Trainable;
+        if (count > limit / kFloat - out.trained_elements - out.state_elements) {
+            out.unavailable_reason = "Training tensors exceed the memory estimate range";
+            return out;
+        }
         (trains ? out.trained_elements : out.state_elements) += count;
-        if (trains) trained[tensor.name] = count * kFloat;
+        if (trains) {
+            trained[tensor.name] = count * kFloat;
+            auto copies = out.optimizer_tensors_per_parameter;
+            uint64_t elements = count;
+            if (config.optimizer_type == gui::NodeType::Adafactor) {
+                // One vector, or the last two axes reduced separately.
+                copies = 1;
+                if (shape.size() >= 2 && count)
+                    elements = count / shape.back() + count / shape[shape.size() - 2];
+            } else if (config.optimizer_type == gui::NodeType::Muon && shape.size() == 2) {
+                copies = 1;
+                const uint64_t side = (std::min)(shape[0], shape[1]);
+                // A direction and the smaller Gram matrix and its polynomial.
+                if (count > limit / (3 * kFloat)) {
+                    out.unavailable_reason = "Muon working space exceeds the memory estimate range";
+                    return out;
+                }
+                muon_workspace = (std::max)(muon_workspace, (count + 2 * side * side) * kFloat);
+            }
+            if (copies && elements > (limit - out.optimizer_bytes) / kFloat / copies) {
+                out.unavailable_reason = "Optimizer state exceeds the memory estimate range";
+                return out;
+            }
+            out.optimizer_bytes += elements * copies * kFloat;
+        }
         if (tensor.role == ModelStateRole::Frozen) frozen[std::stoul(tensor.name.substr(5, tensor.name.find('.') - 5))] += count;
         if (tensor.role != ModelStateRole::Statistic) largest_tensor = (std::max)(largest_tensor, count);
     }
-    out.optimizer_tensors_per_parameter = optimizer->StateTensorsPerParameter();
 
     const Outputs outputs = OutputsOf(config, layers);
     const Held held = HeldByModules(config, layers);
@@ -349,7 +391,6 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
         else largest_frozen = (std::max)(largest_frozen, own->second);
     }
     out.gradient_bytes = (out.trained_elements + kept_frozen + largest_frozen) * kFloat;
-    out.optimizer_bytes = out.trained_elements * out.optimizer_tensors_per_parameter * kFloat;
     out.state_bytes = out.state_elements * kFloat;
     out.activation_bytes = out.activation_elements_per_sample * batch * kFloat;
 
@@ -376,13 +417,20 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     }
     const bool in_turn =
         config.optimizer_type == gui::NodeType::Adam || config.optimizer_type == gui::NodeType::AdamW;
+    out.optimizer_step_bytes += muon_workspace;
     out.optimizer_step_bytes += StepsTogether(config, trained, out.parameter_bytes)
                                     ? (1 + out.optimizer_tensors_per_parameter) * out.parameter_bytes
                                     : LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter, in_turn,
                                                             af::getActiveBackend() == AF_BACKEND_CPU);
 
-    out.total_bytes = out.parameter_bytes + out.gradient_bytes + out.optimizer_bytes + out.state_bytes +
-                      out.activation_bytes + (std::max)(out.backward_bytes, out.optimizer_step_bytes);
+    for (uint64_t part : {out.parameter_bytes, out.gradient_bytes, out.optimizer_bytes, out.state_bytes,
+                          out.activation_bytes, (std::max)(out.backward_bytes, out.optimizer_step_bytes)}) {
+        if (part > (std::numeric_limits<uint64_t>::max)() - out.total_bytes) {
+            out.unavailable_reason = "Training peak exceeds the memory estimate range";
+            return out;
+        }
+        out.total_bytes += part;
+    }
 
     out.not_counted = outputs.unknown;
     for (const std::string& name : layers.silent_extensions)

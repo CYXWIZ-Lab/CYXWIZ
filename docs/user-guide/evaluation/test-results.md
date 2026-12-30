@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-30
 related:
   - test-a-trained-model.md
   - threshold-and-calibration.md
@@ -134,6 +134,9 @@ for any model: the file a scoring site or another tool reads.
 2. Check **ID column**: it starts on the tested table's column with the ID
    role (set in Data Studio's **Profile**), else on one named `id` or ending
    in `_id`. **(dataset row)** writes each row's number in the table, from 1.
+   What you pick stays for the next tests of the same tested table, while it
+   has that column. Another table starts on its own ID column, and so does
+   another project.
 3. For a classifier, pick **Prediction**: **Class** (the predicted class, by
    name) or **Probability** (P(class 1) for two classes, one column per class
    for more).

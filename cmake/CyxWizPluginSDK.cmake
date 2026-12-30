@@ -14,6 +14,8 @@
 # <folder>/examples/python-nodes  ten built-in layers as Python nodes (examples/python_nodes)
 # <folder>/examples/plugins/data-formats  a dataset format and analytic (plugins/examples/data_formats),
 #                                         source and built/ (ready to install)
+# <folder>/examples/plugins/motor-environment  a plugin that is only an environment
+#                                         (plugins/examples/motor_environment), source and built/
 # <folder>/LICENSE, NOTICE  Apache-2.0 for every file in the SDK
 
 include(CMakePackageConfigHelpers)
@@ -41,6 +43,11 @@ set(CYXWIZ_SDK_BUILT_WITH "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION
 add_library(cyxwiz-plugin-sdk-backend INTERFACE)
 target_link_libraries(cyxwiz-plugin-sdk-backend INTERFACE cyxwiz-plugin-sdk cyxwiz-backend)
 add_library(CyxWiz::PluginSDK ALIAS cyxwiz-plugin-sdk-backend)
+# For a plugin that is only environments: the plugin headers and nothing to link
+add_library(cyxwiz-environment-sdk INTERFACE)
+target_include_directories(cyxwiz-environment-sdk INTERFACE "${CYXWIZ_PLUGIN_SDK_INCLUDE_DIR}")
+target_compile_features(cyxwiz-environment-sdk INTERFACE cxx_std_20)
+add_library(CyxWiz::EnvironmentSDK ALIAS cyxwiz-environment-sdk)
 add_library(cyxwiz-plugin-imgui INTERFACE)
 target_link_libraries(cyxwiz-plugin-imgui INTERFACE imgui::imgui)
 target_compile_definitions(cyxwiz-plugin-imgui INTERFACE CYXWIZ_PLUGIN_IMGUI=1)
@@ -107,6 +114,18 @@ install(FILES "${_cyxwiz_sdk_data_example}/plugin.json"
         DESTINATION examples/plugins/data-formats/built COMPONENT plugin_sdk EXCLUDE_FROM_ALL)
 install(FILES "$<TARGET_FILE:data_formats>"
         DESTINATION examples/plugins/data-formats/built/bin COMPONENT plugin_sdk EXCLUDE_FROM_ALL)
+# The environment example, the same way
+set(_cyxwiz_sdk_motor_example "${CMAKE_SOURCE_DIR}/plugins/examples/motor_environment")
+install(FILES
+            "${_cyxwiz_sdk_motor_example}/CMakeLists.txt"
+            "${_cyxwiz_sdk_motor_example}/plugin.json"
+            "${_cyxwiz_sdk_motor_example}/motor_environment.cpp"
+            "${_cyxwiz_sdk_motor_example}/README.md"
+        DESTINATION examples/plugins/motor-environment COMPONENT plugin_sdk EXCLUDE_FROM_ALL)
+install(FILES "${_cyxwiz_sdk_motor_example}/plugin.json"
+        DESTINATION examples/plugins/motor-environment/built COMPONENT plugin_sdk EXCLUDE_FROM_ALL)
+install(FILES "$<TARGET_FILE:motor_environment>"
+        DESTINATION examples/plugins/motor-environment/built/bin COMPONENT plugin_sdk EXCLUDE_FROM_ALL)
 # Apache-2.0 (owner 2026-10-17, the plugin-SDK part of TOFIX142).
 install(FILES "${CMAKE_SOURCE_DIR}/cmake/sdk/LICENSE" "${CMAKE_SOURCE_DIR}/cmake/sdk/NOTICE"
         DESTINATION . COMPONENT plugin_sdk EXCLUDE_FROM_ALL)

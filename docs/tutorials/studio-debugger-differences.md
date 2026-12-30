@@ -34,7 +34,9 @@ Use the same project copy. A CPU is enough.
    Check that both **Training** entries have three snapshots for the
    three-epoch example. Choose **Compare** on the earlier entry.
 4. Switch from **Snapshots** to **Numerical differences > Forward outputs**. Check the run
-   IDs. Set **A** to the reference and **B** to the repeat. Press **Compare**.
+   IDs. The selected recording starts in **A**. Choose the repeat in
+   **B** and press **Compare**. To remove the second recording, open
+   **B** and choose **Clear selection**.
 
 ## 2. Check what lined up
 

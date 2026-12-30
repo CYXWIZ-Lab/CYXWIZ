@@ -8,8 +8,9 @@
 //   CYXWIZ_TEST_ARRAYFIRE_BACKEND = cpu | cuda | opencl | oneapi | default
 //
 // Unset or empty means cpu: CI has no GPU, and a machine with one must not
-// compute on it by accident. CYXWIZ_OPENCL_TEST_DEVICE=N picks the OpenCL
-// device (0 by default). `default` selects nothing: ArrayFire's own choice.
+// compute on it by accident. CYXWIZ_CUDA_TEST_DEVICE, CYXWIZ_OPENCL_TEST_DEVICE
+// or CYXWIZ_ONEAPI_TEST_DEVICE selects an index within its backend (default 0).
+// `default` leaves backend and device selection to ArrayFire.
 //
 // Before ArrayFire loads, the GPU stacks the switch does not name are hidden
 // from this process and its children (cpu hides them all), so a thread or a
@@ -43,7 +44,7 @@ struct TestDeviceRequest {
 };
 
 // Reads CYXWIZ_TEST_ARRAYFIRE_BACKEND (unset or empty: cpu). False, with the
-// reason in `error`, when it names no backend.
+// reason in `error`, for an unknown backend or invalid device index.
 bool ReadTestDeviceSwitch(TestDeviceRequest& out, std::string& error);
 
 // The switch this process started with (read before main()).

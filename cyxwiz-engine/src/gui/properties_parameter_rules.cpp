@@ -4,8 +4,12 @@
 #include "../core/image_cv_steps.h"
 #include "properties_parameter_rules.h"
 #include "../core/normalize_statistics.h"
+#include "../core/parameter_visibility.h"
+#include "../core/rl/run_keeping.h"
 #include "../core/speaker_layers.h"
 #include <algorithm>
+#include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -24,14 +28,23 @@ bool TryParseDoubleStrict(const std::string& text, double& value) {
     return end != text.c_str() && end && *end == '\0' && std::isfinite(value);
 }
 
+// Keep the entered magnitude until the same Float32 validation as training.
+// Six significant digits can turn a valid beta just below one into one.
+std::string FormatOptimizerSetting(double value) {
+    char text[64];
+    const auto result = std::to_chars(text, text + sizeof(text), value, std::chars_format::general);
+    return std::string(text, result.ptr);
+}
+
 bool TryParseIntStrict(const std::string& text, int& value) {
     if (text.empty()) {
         return false;
     }
 
     char* end = nullptr;
+    errno = 0;  // On Windows, long and int have the same range.
     long parsed = std::strtol(text.c_str(), &end, 10);
-    if (end == text.c_str() || !end || *end != '\0') {
+    if (errno == ERANGE || end != text.c_str() + text.size()) {
         return false;
     }
     if (parsed < std::numeric_limits<int>::min() || parsed > std::numeric_limits<int>::max()) {
@@ -105,6 +118,11 @@ bool ShouldHideGenericParameter(
     const MLNode& node,
     const cyxwiz::ParameterDefinition& param) {
     const NodeType type = node.type;
+    // A field that follows another (parameter_visibility.h).
+    if (!cyxwiz::ParameterShownFor(type, param.name, node.parameters)) {
+        return true;
+    }
+
     if (IsInternalParameterName(param.name)) {
         return true;
     }
@@ -169,6 +187,13 @@ bool ShouldHideGenericParameter(
         // The typed target entropy: only when the mode asks for one (auto is shown as a fact)
         const auto it = node.parameters.find("target_entropy_mode");
         return it == node.parameters.end() || it->second != "typed";
+    }
+
+    if ((type == NodeType::PPO || type == NodeType::SAC || type == NodeType::TD3 || type == NodeType::DQN) &&
+        param.name == cyxwiz::rl_keeping::kCompareStarts) {
+        // The starts best and last are compared on: only when they are compared (as Compile reads it)
+        const auto it = node.parameters.find(cyxwiz::rl_keeping::kCompare);
+        return it != node.parameters.end() && !it->second.empty() && it->second != "true";
     }
 
     if (type == NodeType::SqueezeExcitation) {

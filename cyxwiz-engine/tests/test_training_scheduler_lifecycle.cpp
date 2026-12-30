@@ -14,12 +14,15 @@
 #include <cyxwiz/scheduler.h>
 
 #include <arrow/api.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
 #include <map>
 #include <memory>
 #include <optional>
@@ -530,6 +533,96 @@ void TestGraphLearningRateScheduleAndRecipe(
     CheckNear(params.at("bias").Data<float>()[0], 1.0, 1e-6, "excluded parameter keeps its value");
 }
 
+// Exercise the checkpoint boundaries with scalars, without training billions of batches.
+void TestScheduleBoundaries() {
+    using namespace cyxwiz;
+    constexpr int last = (std::numeric_limits<int>::max)();
+    std::string error;
+    int failed = 0;
+    const auto expect = [&](bool ok, const char* why) {
+        if (!ok) {
+            ++failed;
+            std::cerr << "schedule boundary: " << why << '\n';
+        }
+    };
+    const auto refused = [&](auto call, const char* why) {
+        try {
+            call();
+            expect(false, why);
+        } catch (const std::invalid_argument&) {
+        } catch (const std::out_of_range&) {
+        } catch (const std::overflow_error&) {
+        }
+    };
+
+    TrainingConfiguration recipe;
+    recipe.lr_schedule = "warmup_linear";
+    recipe.warmup_ratio = 0.5f;
+    refused([&] { OptimizerNodeScheduleSpec(recipe, static_cast<long long>(last) + 1); },
+            "too many updates narrowed to int");
+    refused([&] { OptimizerNodeScheduleSpec(recipe, 0); }, "zero updates");
+    recipe.warmup_ratio = 1.0f;
+    refused([&] { OptimizerNodeScheduleSpec(recipe, 10); }, "invalid warmup ratio");
+    recipe.lr_schedule = "one_cycle";
+    recipe.warmup_ratio = 0;
+    refused([&] { OptimizerNodeScheduleSpec(recipe, -1); }, "negative cycle length");
+
+    SGDOptimizer opt(0.1);
+    SchedulerState saved;
+    WarmupDecayLR warm(&opt, 0.1, 1, last, "linear", 0.25);
+    warm.Step(last);
+    expect(std::abs(warm.GetLR() - 0.025) < 1e-12, "last warmup update restarted the schedule");
+    Check(warm.ExportState(saved, error), "warmup state");
+    warm.Reset();
+    expect(warm.ImportState(saved, error) && std::abs(opt.GetLearningRate() - 0.025) < 1e-12,
+           "warmup restore overflowed at the last update");
+
+    opt.SetLearningRate(0.1);
+    StepLR step(&opt, 1, 1e20);
+    refused([&] { step.Step(2); }, "scheduled rate above Float32");
+    expect(step.ExportState(saved, error) && saved.last_step == 0 && opt.GetLearningRate() == 0.1,
+           "rate rejection moved the optimizer or scheduler");
+    saved.current_learning_rate = 1e-100;
+    expect(!step.ImportState(saved, error), "restored nonzero rate rounded to zero");
+    saved.current_learning_rate = 1e100;
+    expect(!step.ImportState(saved, error), "restored rate above Float32");
+    opt.SetLearningRate(0.1);
+    refused([&] { OneCycleLR cycle(&opt, 1.0, 20, 0.3, 1e-100); }, "cycle division overflow");
+    opt.SetLearningRate(0.1);
+    ReduceLROnPlateau plateau(&opt, "min", 0.5, 0, 0.0, 0.2);
+    plateau.Step(1, 1.0f);
+    plateau.Step(2, 1.0f);
+    expect(plateau.GetLR() == 0.1 && opt.GetLearningRate() == 0.1, "plateau raised its own rate above the optimizer");
+    Check(plateau.ExportState(saved, error), "plateau state");
+    saved.values["num_bad_epochs"] = 1;
+    expect(!plateau.ImportState(saved, error), "bad epoch count greater than patience");
+    saved.values["num_bad_epochs"] = static_cast<double>(last) + 1;
+    expect(!plateau.ImportState(saved, error), "bad epoch count outside int range");
+
+    opt.SetLearningRate(0.1);
+    TrainingSchedulerController controller(StepLRSchedulerSpec{1, 1.0});
+    TrainingSchedulerResumeState state;
+    Check(controller.Attach(opt, std::nullopt, error) && controller.ExportResumeState(state, error),
+          "controller setup");
+    state.completed_epochs = state.completed_optimizer_steps = state.scheduler_state.last_step = last;
+    const auto encoded = nlohmann::json::parse(SchedulerResumeStateJson(state));
+    for (const auto& invalid : std::vector<nlohmann::json>{-1, 1.5, 4294967297ULL, true, "3"}) {
+        auto corrupt = encoded;
+        corrupt["completed_optimizer_steps"] = invalid;
+        expect(!SchedulerResumeStateFromJson(corrupt.dump(), error), "invalid scheduler JSON counter");
+        corrupt = encoded;
+        corrupt["state"]["last_step"] = invalid;
+        expect(!SchedulerResumeStateFromJson(corrupt.dump(), error), "invalid scheduler JSON last_step");
+    }
+    const auto valid = SchedulerResumeStateFromJson(encoded.dump(), error);
+    Check(valid && controller.Restore(*valid, error), "restore last representable cursors");
+    expect(!controller.OnOptimizerStep().ok && controller.GetCompletedOptimizerSteps() == last,
+           "optimizer cursor wrapped");
+    expect(!controller.OnEpochCompleted(std::nullopt).ok && controller.GetCompletedEpochs() == last,
+           "epoch cursor wrapped");
+    Check(failed == 0, "optimizer schedule boundary checks");
+}
+
 }  // namespace
 
 int main() {
@@ -542,6 +635,7 @@ int main() {
         work_dir / "debug_runs");
 
     const auto dataset = MakeDataset();
+    TestScheduleBoundaries();
     TestEpochSchedulerFamilyBindings();
     TestExplicitResumeRequiresSchedulerState();
     TestEpochCadencePersistedResume(dataset, work_dir);

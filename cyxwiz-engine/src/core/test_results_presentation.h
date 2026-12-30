@@ -62,6 +62,13 @@ struct ComparisonRow {
     Tone change_tone = Tone::Neutral;
 };
 
+// Retain the comparison without retaining the previous test's per-row data.
+struct Comparison {
+    std::vector<ComparisonRow> rows;
+    std::string note;
+};
+Comparison CompareRuns(const TestingMetrics& previous, const TestingMetrics& latest);
+
 struct View {
     std::string kind;              // "classification", "regression", "causal_lm", "metric_learning"; RunMeasure::task
     bool classification = false;   // the class tabs apply

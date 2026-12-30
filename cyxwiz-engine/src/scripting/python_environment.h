@@ -46,6 +46,10 @@ PythonEnvironment DescribePythonEnvironment(const std::filesystem::path& interpr
 std::string InPlaceSwitchBlocker(const PythonEnvironment& from, const PythonEnvironment& to,
                                  int running_major, int running_minor);
 
+// After PythonEngine has built sys.path, apply the initial venv prefix and
+// its .pth directory entries without executing startup code. Needs the GIL.
+void ConfigureInitialVenv(const std::string& prefix, const std::string& site_packages);
+
 // Moves the running interpreter from `from` to `to`: the modules loaded from
 // the old environment and the old scripts folder are forgotten, sys.path
 // swaps both for the new ones (with the new site-packages' .pth files), and

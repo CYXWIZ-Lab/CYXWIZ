@@ -1,4 +1,5 @@
 #include "training_trace_collector.h"
+#include "training_run_scores_json.h"
 #include <cyxwiz/neural_provider_dispatch.h>
 #include "atomic_json_file.h"
 #include "debug_run_paths.h"
@@ -344,6 +345,8 @@ nlohmann::json EventToJson(const TrainingTraceEvent& event) {
             {"conversion_ms", v.conversion_ms}
         };
     }
+    if (event.reading) result["reading"] = *event.reading;
+    if (event.training_task) result["training_task"] = true;
     return result;
 }
 
@@ -390,6 +393,8 @@ TrainingTraceEvent EventFromJson(const nlohmann::json& j) {
     event.status = j.value("status", "ok");
     event.message = j.value("message", "");
     event.metric_scope = j.value("metric_scope", "");
+    event.training_task = j.value("training_task", false);
+    if (j.contains("reading")) event.reading = std::make_shared<RunScore>(j.at("reading").get<RunScore>());
     event.checkpoint_path = j.value("checkpoint_path", "");
     event.is_best_checkpoint = j.value("is_best_checkpoint", false);
     event.terminal_reason = j.value("terminal_reason", "");
@@ -493,6 +498,28 @@ bool IsSuccessfulTerminalStatus(const std::string& status) {
 
 bool IsFailureStatus(const std::string& status) {
     return status == "warning" || status == "error" || status == "failed";
+}
+
+void PopulateLatestResult(TrainingTraceSummary& summary) {
+    const auto& train = summary.scores.train;
+    const auto& events = summary.recent_events;
+    const auto latest = std::find_if(events.rbegin(), events.rend(), [](const auto& e) {
+        return e.metric_scope != "background";
+    });
+    if (latest != events.rend()) {
+        summary.latest_stage = latest->stage;
+        summary.latest_timestamp = latest->timestamp;
+        summary.latest_epoch = latest->epoch;
+        summary.latest_batch = latest->batch;
+        summary.latest_total_batches = latest->total_batches;
+        summary.latest_loss = latest->loss;
+        summary.latest_accuracy = latest->accuracy;
+    }
+    if (train.epoch) {
+        summary.latest_epoch = std::max(train.epoch, summary.latest_epoch);
+        summary.latest_loss = train.loss;
+        summary.latest_accuracy = ScoreIsPercent(summary.scores.kind) ? train.value.value_or(0.f) : 0.f;
+    }
 }
 
 void PopulateRunLevelTraceSummary(TrainingTraceSummary& summary) {
@@ -705,6 +732,7 @@ long long TrainingTraceCollector::StartRun(const std::string& run_id) {
     events_.clear();
     loader_events_.clear();
     next_sequence_ = 0;
+    scores_ = {};
     materialization_events_.clear();
     warnings_.clear();
     execution_context_event_ = TrainingTraceEvent{};
@@ -829,6 +857,18 @@ void TrainingTraceCollector::RecordStage(TrainingTraceStage stage,
     // A training stage names no node and no output boundary: the event goes
     // to the recent events only (moved: a batch records several).
     event.sequence = ++next_sequence_;
+    if (stage == TrainingTraceStage::BatchCallback && scores_.kind != RunMetric::Unknown) {
+        RunScore reading;
+        reading.epoch = epoch;
+        reading.loss = loss;
+        reading.sequence = event.sequence;
+        if (ScoreIsPercent(scores_.kind)) reading.value = accuracy;
+        scores_.train = reading;
+        scores_.batch_pending = true;
+        scores_.validation_skipped = false;
+        event.metric_scope = "batch";
+        event.reading = std::make_shared<RunScore>(reading);
+    }
     if (loader) {
         event.loader = *loader;
         loader_events_.push_back(event);
@@ -1241,7 +1281,8 @@ void TrainingTraceCollector::RecordTaskProgress(
     event.stage = task_stage.empty() ? "TaskProgress" : task_stage;
     event.status = status.empty() ? "running" : status;
     event.message = message;
-    event.metric_scope = "task";
+    event.training_task = trace_start.has_value() || node_id >= 0;
+    event.metric_scope = event.training_task ? "task" : "background";
     event.task_id = task_id;
     event.task_name = task_name;
     event.task_stage = task_stage;
@@ -1280,23 +1321,20 @@ void TrainingTraceCollector::RecordTaskEvent(TrainingTraceEvent event,
         event.epoch = latest.epoch;
         event.batch = latest.batch;
         event.total_batches = latest.total_batches;
-        event.loss = latest.loss;
-        event.accuracy = latest.accuracy;
-        event.validation_loss = latest.validation_loss;
-        event.validation_accuracy = latest.validation_accuracy;
     }
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
     event.sequence = ++next_sequence_;
 
-    if (event.node_id >= 0) {
+    // Only explicitly scoped run-level preparation may omit a node.
+    if (event.node_id >= 0 || (trace_start && event.metric_scope == "materialization")) {
         materialization_events_.push_back(event);
         while (materialization_events_.size() > settings_.max_recent_events) {
             materialization_events_.pop_front();
         }
     }
 
-    if (IsTrainingTaskAttentionStatus(event.status) &&
+    if (event.metric_scope != "background" && IsTrainingTaskAttentionStatus(event.status) &&
         !event.message.empty()) {
         warnings_.push_back(event.task_name + ": " + event.message);
         if (warnings_.size() > 50) {
@@ -1311,40 +1349,58 @@ void TrainingTraceCollector::RecordTaskEvent(TrainingTraceEvent event,
     MaybePersistLocked(force);
 }
 
-void TrainingTraceCollector::RecordValidationMetrics(
-    int epoch,
-    float train_loss,
-    float train_accuracy,
-    float validation_loss,
-    float validation_accuracy,
-    float duration_ms) {
+void TrainingTraceCollector::SetRunMetric(RunMetric kind) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (run_id_.empty()) {
-        return;
-    }
+    scores_.kind = kind;
+    ++revision_;
+}
 
+TrainingRunScores TrainingTraceCollector::Scores() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return scores_;
+}
+
+void TrainingTraceCollector::RecordEpochMetrics(RunScore train, RunScore validation, float duration_ms) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (run_id_.empty()) return;
     TrainingTraceEvent event;
     event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
-    event.stage = "ValidationCompleted";
+    event.sequence = ++next_sequence_;
     event.thread_id = TraceThreadIdText();
-    event.epoch = epoch;
-    event.loss = train_loss;
-    event.accuracy = train_accuracy;
-    event.validation_loss = validation_loss;
-    event.validation_accuracy = validation_accuracy;
+    event.epoch = train.epoch;
+    event.loss = train.loss;
+    const bool measured = validation.epoch > 0;
+    event.stage = "TrainingEpochCompleted";
+    event.metric_scope = "train";
     event.duration_ms = duration_ms;
-    event.metric_scope = "validation";
+    train.sequence = event.sequence;
+    scores_.train = train;
+    scores_.batch_pending = false;
+    scores_.validation_skipped = !measured;
+    if (ScoreIsPercent(scores_.kind)) event.accuracy = train.value.value_or(0.f);
+    event.reading = std::make_shared<RunScore>(train);
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
-    event.sequence = ++next_sequence_;
     events_.push_back(event);
-    while (events_.size() > settings_.max_recent_events) {
-        events_.pop_front();
-    }
 
-    MaybePersistLocked(true);
+    // The epoch clock covers both passes. Do not attribute it to validation alone.
+    event.duration_ms = -1.f;
+    event.stage = measured ? "ValidationCompleted" : "ValidationSkipped";
+    event.metric_scope = "validation";
+    event.sequence = ++next_sequence_;
+    event.reading.reset();
+    if (measured) {
+        validation.sequence = event.sequence;
+        scores_.validation = validation;
+        event.validation_loss = validation.loss;
+        if (ScoreIsPercent(scores_.kind)) event.validation_accuracy = validation.value.value_or(0.f);
+        event.reading = std::make_shared<RunScore>(validation);
+    }
+    events_.push_back(std::move(event));
+    while (events_.size() > settings_.max_recent_events) events_.pop_front();
+    MaybePersistLocked(measured);
 }
 
 void TrainingTraceCollector::RecordCheckpointSaved(
@@ -1370,6 +1426,17 @@ void TrainingTraceCollector::RecordCheckpointSaved(
     event.metric_scope = "checkpoint";
     event.checkpoint_path = checkpoint_path;
     event.is_best_checkpoint = is_best_checkpoint;
+    RunScore saved;
+    if (scores_.validation.epoch == epoch) saved = scores_.validation;
+    saved.epoch = epoch;
+    saved.loss = validation_loss;
+    saved.sequence = next_sequence_ + 1;
+    if (ScoreIsPercent(scores_.kind)) saved.value = validation_accuracy;
+    event.reading = std::make_shared<RunScore>(saved);
+    if (is_best_checkpoint) {
+        scores_.best = saved;
+        scores_.best_path = checkpoint_path;
+    }
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
     event.sequence = ++next_sequence_;
@@ -1385,7 +1452,9 @@ void TrainingTraceCollector::RecordCheckpointRestored(
     int epoch,
     const std::string& checkpoint_path,
     float validation_loss,
-    float validation_accuracy) {
+    float validation_accuracy,
+    std::optional<float> best_c_index,
+    int64_t step) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (run_id_.empty()) {
         return;
@@ -1401,6 +1470,22 @@ void TrainingTraceCollector::RecordCheckpointRestored(
     event.validation_loss = validation_loss;
     event.validation_accuracy = validation_accuracy;
     event.metric_scope = "active_model";
+    RunScore active;
+    if (scores_.best.epoch == epoch) active = scores_.best;
+    active.epoch = epoch;
+    active.loss = validation_loss;
+    active.step = step;
+    if (ScoreIsPercent(scores_.kind)) active.value = validation_accuracy;
+    if (scores_.kind == RunMetric::Concordance && best_c_index && *best_c_index >= 0.f)
+        active.value = best_c_index;
+    // A resumed run can restore a checkpoint saved before this trace started.
+    if (!scores_.best.epoch) {
+        scores_.best = active;
+        scores_.best_path = checkpoint_path;
+    }
+    active.sequence = next_sequence_ + 1;
+    scores_.restored = active;
+    event.reading = std::make_shared<RunScore>(active);
     event.checkpoint_path = checkpoint_path;
     event.is_best_checkpoint = true;
     event.message = "Active model restored from best validation checkpoint";
@@ -1416,9 +1501,7 @@ void TrainingTraceCollector::RecordCheckpointRestored(
 }
 
 void TrainingTraceCollector::RecordHeldOutTestMetrics(
-    int epoch,
-    float test_loss,
-    float test_accuracy,
+    RunScore test,
     const std::string& active_model_provenance,
     const std::string& checkpoint_path) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1432,9 +1515,12 @@ void TrainingTraceCollector::RecordHeldOutTestMetrics(
     event.run_id = run_id_;
     event.stage = "HeldOutTestCompleted";
     event.thread_id = TraceThreadIdText();
-    event.epoch = epoch;
-    event.loss = test_loss;
-    event.accuracy = test_accuracy;
+    event.epoch = test.epoch;
+    event.loss = test.loss;
+    if (ScoreIsPercent(scores_.kind)) event.accuracy = test.value.value_or(0.f);
+    test.sequence = next_sequence_ + 1;
+    scores_.test = test;
+    event.reading = std::make_shared<RunScore>(test);
     event.metric_scope = "test";
     event.checkpoint_path = checkpoint_path;
     event.message = "Held-out Test evaluated active model provenance: " +
@@ -1479,6 +1565,10 @@ void TrainingTraceCollector::RecordTerminalEvent(
     event.status = terminal_status.empty() ? "completed" : terminal_status;
     event.message = terminal_reason;
     event.terminal_reason = terminal_reason;
+    if (scores_.train.epoch == epoch && epoch > 0) {
+        event.metric_scope = scores_.batch_pending ? "batch" : "train";
+        event.reading = std::make_shared<RunScore>(scores_.train);
+    }
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
     event.sequence = ++next_sequence_;
@@ -1566,6 +1656,7 @@ TrainingTraceSummary TrainingTraceCollector::SnapshotLocked() const {
     TrainingTraceSummary summary;
     summary.available = !run_id_.empty();
     summary.run_id = run_id_;
+    summary.scores = scores_;
     summary.randomness = randomness_;
     summary.status = status_;
     summary.warnings = warnings_;
@@ -1651,16 +1742,7 @@ TrainingTraceSummary TrainingTraceCollector::SnapshotLocked() const {
             execution_context_event_.preflight_error_code;
         summary.execution_policy = execution_context_event_.execution_policy;
     }
-    if (!events_.empty()) {
-        const auto& latest = events_.back();
-        summary.latest_stage = latest.stage;
-        summary.latest_timestamp = latest.timestamp;
-        summary.latest_epoch = latest.epoch;
-        summary.latest_batch = latest.batch;
-        summary.latest_total_batches = latest.total_batches;
-        summary.latest_loss = latest.loss;
-        summary.latest_accuracy = latest.accuracy;
-    }
+    PopulateLatestResult(summary);
     return summary;
 }
 
@@ -1721,6 +1803,7 @@ nlohmann::json TraceFileDocument(TrainingTraceSummary summary) {
     return {
         {"run_id", summary.run_id},
         {"randomness", summary.randomness},
+        {"run_scores", summary.scores},
         {"status", summary.status},
         {"events", std::move(events)},
         {"loader_events", std::move(requests)},
@@ -1900,6 +1983,7 @@ std::optional<TrainingTraceSummary> TrainingTraceCollector::LoadLastTrace() {
         TrainingTraceSummary summary;
         summary.available = true;
         summary.run_id = j.value("run_id", "");
+        summary.scores = j.value("run_scores", TrainingRunScores{});
         if (j.contains("randomness")) summary.randomness = j.at("randomness").get<TrainingRandomness>();
         summary.status = j.value("status", "");
         summary.warnings = j.value("warnings", std::vector<std::string>{});
@@ -2010,16 +2094,7 @@ std::optional<TrainingTraceSummary> TrainingTraceCollector::LoadLastTrace() {
                 }
             }
         }
-        if (!summary.recent_events.empty()) {
-            const auto& latest = summary.recent_events.back();
-            summary.latest_stage = latest.stage;
-            summary.latest_timestamp = latest.timestamp;
-            summary.latest_epoch = latest.epoch;
-            summary.latest_batch = latest.batch;
-            summary.latest_total_batches = latest.total_batches;
-            summary.latest_loss = latest.loss;
-            summary.latest_accuracy = latest.accuracy;
-        }
+        PopulateLatestResult(summary);
         PopulateRunLevelTraceSummary(summary);
         return summary;
     } catch (...) {

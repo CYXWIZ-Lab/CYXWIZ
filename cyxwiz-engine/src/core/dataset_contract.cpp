@@ -150,7 +150,8 @@ ColumnRole InferRole(const ColumnFacts& f, std::string* reason) {
     const std::string lname = Lower(f.name);
     const bool id_name = IdColumnName(f.name);
     const bool text = f.type == ColumnFacts::Type::Text;
-    const bool unique = f.non_null > 1 && f.distinct == f.non_null;
+    // An estimate that meets the number of values does not show that they differ.
+    const bool unique = f.distinct_exact && f.non_null > 1 && f.distinct == f.non_null;
     if (f.type == ColumnFacts::Type::Temporal) {
         say("date type");
         return ColumnRole::DateTime;

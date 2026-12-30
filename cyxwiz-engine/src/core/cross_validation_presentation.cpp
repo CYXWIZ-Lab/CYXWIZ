@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <sstream>
 
 namespace cyxwiz::folds_view {
@@ -117,6 +118,9 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
     v.kind = o.kind;
     const bool numbers = o.kind == CrossValidationTarget::Numbers;
     const bool time_to_event = o.kind == CrossValidationTarget::TimeToEvent;
+    // Classes have a loss when the folds trained; a fitted model step gives a
+    // label, and no loss.
+    const bool with_loss = o.kind == CrossValidationTarget::Classes && !o.fitted;
     const bool repeats = o.repeats > 1;
     std::vector<const CrossValidationRun*> runs;
     for (const auto& run : o.runs)
@@ -134,7 +138,15 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
         second.push_back(numbers ? r->val.rmse : r->val.macro_f1);
         third.push_back(numbers ? r->val.r2 : r->val.loss);
     }
-    const Stats a = Of(main), b = Of(second), c = Of(third);
+    // A fold whose numbers do not vary has no R-squared (NaN): it is left out
+    // of the mean, as in the mean row, and its cell is a dash. A loss that is
+    // not finite is a fold that went wrong, and is said.
+    std::vector<double> third_scored;
+    std::copy_if(third.begin(), third.end(), std::back_inserter(third_scored), [](double v) { return std::isfinite(v); });
+    const Stats a = Of(main), b = Of(second), c = Of(third_scored);
+    const auto third_text = [&third, numbers](size_t at) {
+        return std::isfinite(third[at]) ? Fixed(third[at], 3) : std::string(numbers ? "-" : "not finite");
+    };
     const std::string over = " over " + std::to_string(o.folds) + " fold" + (o.folds == 1 ? "" : "s") +
                              (repeats ? " \xC3\x97 " + std::to_string(o.repeats) + " repeats" : std::string());
     v.percent = o.kind == CrossValidationTarget::Classes;
@@ -182,14 +194,21 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
                      " on new rows.";
     } else if (numbers) {
         v.headline = "MAE " + Num(a.mean) + " \xC2\xB1 " + Num(a.sd) + over;
-        v.pills = {"RMSE " + Num(b.mean) + " \xC2\xB1 " + Num(b.sd), "R\xC2\xB2 " + Fixed(c.mean, 3) + " \xC2\xB1 " + Fixed(c.sd, 3),
+        v.pills = {"RMSE " + Num(b.mean) + " \xC2\xB1 " + Num(b.sd),
+                   third_scored.empty() ? std::string("R\xC2\xB2 not defined")
+                                        : "R\xC2\xB2 " + Fixed(c.mean, 3) + " \xC2\xB1 " + Fixed(c.sd, 3),
                    "range " + Num(a.low) + " .. " + Num(a.high)};
         v.sentence = "Each fold's MAE is " + Num(a.low) + " to " + Num(a.high) + ", so expect an error of about " + Num(a.mean) +
                      " on new rows.";
     } else {
         v.headline = "Accuracy " + Percent(a.mean) + " \xC2\xB1 " + Fixed(a.sd * 100.0, 1) + over;
-        v.pills = {"macro F1 " + Fixed(b.mean, 3) + " \xC2\xB1 " + Fixed(b.sd, 3), "val loss " + Fixed(c.mean, 3) + " \xC2\xB1 " + Fixed(c.sd, 3),
-                   "range " + Percent(a.low) + " .. " + Percent(a.high)};
+        v.pills = {"macro F1 " + Fixed(b.mean, 3) + " \xC2\xB1 " + Fixed(b.sd, 3)};
+        if (with_loss)
+            v.pills.push_back(third_scored.size() == third.size()
+                                  ? "val loss " + Fixed(c.mean, 3) + " \xC2\xB1 " + Fixed(c.sd, 3)
+                                  : "val loss not finite in " + std::to_string(third.size() - third_scored.size()) + " of " +
+                                        std::to_string(third.size()) + " trainings");
+        v.pills.push_back("range " + Percent(a.low) + " .. " + Percent(a.high));
         v.sentence = "Each fold scores " + Percent(a.low) + " to " + Percent(a.high) + ", so expect about " +
                      Percent(std::round(a.mean * 100.0) / 100.0, 0) + " on new rows.";
     }
@@ -247,13 +266,15 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
         static const char* const kNumbers[] = {"MAE", "RMSE", "R\xC2\xB2"};
         static const char* const kClasses[] = {"accuracy", "macro F1", "val loss"};
         for (const char* name : numbers ? kNumbers : kClasses) v.headers.push_back(name);
-        v.watch_column = static_cast<int>(first) + (numbers ? 0 : 2);
+        if (!numbers && !with_loss) v.headers.pop_back();
+        v.watch_column = static_cast<int>(first) + (with_loss ? 2 : 0);
     }
 
     // A fold that stands well apart: a high loss (classes) or MAE (numbers),
-    // a low C-index (time to event).
-    const std::vector<double>& watch = numbers || time_to_event ? main : third;
-    const Stats w = numbers || time_to_event ? a : c;
+    // a low C-index (time to event), a low accuracy (classes without a loss).
+    const std::vector<double>& watch = with_loss ? third : main;
+    const Stats w = with_loss ? c : a;
+    const bool low_stands_out = !numbers && !with_loss;
     std::vector<double> mean_counts(4, 0.0);
     std::vector<int> shown_epochs;
     int shown = 0;
@@ -261,7 +282,7 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
         const auto* r = runs[static_cast<size_t>(i)];
         const double score = watch[static_cast<size_t>(i)];
         const bool flagged = k >= 3 && w.sd > 0.0 &&
-                             (time_to_event ? score < w.mean - 1.5 * w.sd : score > w.mean + 1.5 * w.sd);
+                             (low_stands_out ? score < w.mean - 1.5 * w.sd : score > w.mean + 1.5 * w.sd);
         const bool in_filter = v.filter == 0 || r->repeat == v.filter;
         v.bar_shown.push_back(in_filter);
         v.bar_flagged.push_back(flagged);
@@ -269,6 +290,8 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
             if (time_to_event) {
                 v.note = RunName(*r, repeats) + " scores " + Fixed(score, 3) + ", below the mean less 1.5 standard deviations (" +
                          Fixed(w.mean - 1.5 * w.sd, 3) + "): its rows are harder to rank.";
+            } else if (low_stands_out) {
+                v.note = RunName(*r, repeats) + "'s accuracy (" + Percent(score) + ") stands apart: its rows are harder to classify.";
             } else {
                 // High loss with an accuracy that is not low: a few mistakes made with
                 // great confidence.
@@ -311,9 +334,10 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
             }
             const size_t at = static_cast<size_t>(i);
             if (numbers) {
-                row.cells.insert(row.cells.end(), {Num(main[at]), Num(second[at]), Fixed(third[at], 3)});
+                row.cells.insert(row.cells.end(), {Num(main[at]), Num(second[at]), third_text(at)});
             } else {
-                row.cells.insert(row.cells.end(), {Percent(main[at]), Fixed(second[at], 3), Fixed(third[at], 3)});
+                row.cells.insert(row.cells.end(), {Percent(main[at]), Fixed(second[at], 3)});
+                if (with_loss) row.cells.push_back(third_text(at));
             }
         }
         ++shown;
@@ -356,8 +380,12 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
         const auto m1 = mean_over_shown([&](const CrossValidationRun& r) { return std::optional<double>(numbers ? r.val.mae : r.val.accuracy); });
         const auto m2 = mean_over_shown([&](const CrossValidationRun& r) { return std::optional<double>(numbers ? r.val.rmse : r.val.macro_f1); });
         const auto m3 = mean_over_shown([&](const CrossValidationRun& r) { return std::optional<double>(numbers ? r.val.r2 : r.val.loss); });
-        if (numbers) v.mean.cells.insert(v.mean.cells.end(), {m1 ? Num(*m1) : "-", m2 ? Num(*m2) : "-", shown_text(m3, 3)});
-        else v.mean.cells.insert(v.mean.cells.end(), {m1 ? Percent(*m1) : "-", shown_text(m2, 3), shown_text(m3, 3)});
+        if (numbers) {
+            v.mean.cells.insert(v.mean.cells.end(), {m1 ? Num(*m1) : "-", m2 ? Num(*m2) : "-", shown_text(m3, 3)});
+        } else {
+            v.mean.cells.insert(v.mean.cells.end(), {m1 ? Percent(*m1) : "-", shown_text(m2, 3)});
+            if (with_loss) v.mean.cells.push_back(shown_text(m3, 3));
+        }
     }
 
     // A stratum lower than another in most folds (time to event): the gap is
@@ -658,9 +686,9 @@ std::string OutcomeCsv(const CrossValidationOutcome& o) {
 
 GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     GraphTarget target;
-    // A graph that trains nothing, its Data Split fed through a Cox Model.
+    // A graph that trains nothing, its Data Split fed through a model step.
     target.fitted = FittedModelStepOf(nodes, links);
-    if (target.fitted) target.kind = CrossValidationTarget::TimeToEvent;
+    if (target.fitted) target.kind = target.fitted->kind;
     bool split = false;
     for (const auto& node : nodes) {
         switch (node.type) {
@@ -720,23 +748,47 @@ std::string FoldSettingsBlocker(const GraphTarget& target, const CrossValidation
 
 namespace {
 
-// The settings line's words on a time-to-event graph's event shares: kept;
-// kept by the Data Input's own event column (the data steps make the Cox
-// Model's); or not kept (the steps make it and the Data Input names none).
-std::string EventSharesWords(const GraphTarget& target) {
-    if (!target.fitted || (target.fold_events_column && *target.fold_events_column == target.fitted->event_column))
-        return ", event shares kept";
+// The settings line's words on the shares the folds keep, a time-to-event
+// graph's events or the classes: kept; kept by the Data Input's own column
+// (the data steps make the model's); or not kept (the steps make it and the
+// Data Input names none).
+std::string SharesWords(const GraphTarget& target) {
+    const bool time_to_event = target.kind == CrossValidationTarget::TimeToEvent;
+    const std::string shares = time_to_event ? ", event shares " : ", class shares ";
+    if (!target.fitted) return shares + "kept";
+    const std::string& column = time_to_event ? target.fitted->event_column : target.fitted->target_column;
+    const char* own = time_to_event ? "event column" : "label column";
     // A fitted graph whose rows are not loaded yet: the folds' column is
-    // read from them (FittedFoldEventsColumn).
-    if (!target.fold_events_column) return ", event shares kept if the rows hold an event column";
+    // read from them (FittedFoldSharesColumn).
+    if (!target.fold_events_column)
+        return shares + "kept if the rows hold " + (time_to_event ? "an " : "a ") + own;
+    if (*target.fold_events_column == column) return shares + "kept";
     if (target.fold_events_column->empty())
-        return ", event shares not kept (the data steps make '" + target.fitted->event_column +
-               "', and the Data Input's rows hold no event column of their own)";
-    return ", event shares kept by the Data Input's '" + *target.fold_events_column + "' (the data steps make '" +
-           target.fitted->event_column + "')";
+        return shares + "not kept (the data steps make '" + column + "', and the Data Input's rows hold no " + own +
+               " of their own)";
+    return shares + "kept by the Data Input's '" + *target.fold_events_column + "' (the data steps make '" + column + "')";
+}
+
+// What a fitted model's fold is scored by.
+const char* FittedScores(CrossValidationTarget kind) {
+    return kind == CrossValidationTarget::TimeToEvent ? "C-index"
+           : kind == CrossValidationTarget::Numbers   ? "MAE, RMSE and R\xC2\xB2"
+                                                      : "accuracy and macro F1";
 }
 
 }  // namespace
+
+std::string FittedFoldsSentence(const FittedModelStep& step) {
+    if (!step.refusal.empty()) return Capitalised(step.refusal) + ".";
+    const FittedModelWords words = step.Words();
+    const char* answer = step.kind == CrossValidationTarget::TimeToEvent ? "its risk"
+                         : step.kind == CrossValidationTarget::Numbers   ? "its numbers"
+                                                                         : "its classes";
+    return "Fits the open graph's " + words.fitted + " once per fold on the other folds' rows, and scores the fold " +
+           (words.several ? "they" : "it") + " did not see by the " + FittedScores(step.kind) + " of " +
+           (step.IsBlend() ? "'" + words.blend + "'" : std::string(answer)) +
+           ". Nothing trains; the graph's own test rows stay out.";
+}
 
 std::string NodeSettingsLine(const std::string& node_name, const CrossValidationSettings& s, const GraphTarget& target,
                              bool learning_curve) {
@@ -746,8 +798,7 @@ std::string NodeSettingsLine(const std::string& node_name, const CrossValidation
     } else {
         const bool time_to_event = target.kind == CrossValidationTarget::TimeToEvent;
         if (s.repeats > 1) line += " \xC3\x97 " + std::to_string(s.repeats) + " repeats";
-        if (s.stratified && target.kind != CrossValidationTarget::Numbers)
-            line += time_to_event ? EventSharesWords(target) : ", class shares kept";
+        if (s.stratified && target.kind != CrossValidationTarget::Numbers) line += SharesWords(target);
         // A fitted model has no epochs to pick: no validation part.
         if (!target.fitted && UsesValidationPart(s.validation_part, target.kind))
             line += ", validation part " + Fixed(target.validation_share * 100.0, 0) + "% of the training rows";
@@ -761,10 +812,28 @@ std::string NodeSettingsLine(const std::string& node_name, const CrossValidation
 
 namespace {
 
-// "1,275 rows (781 events)".
-std::string RowsAndEvents(int64_t rows, int64_t events) {
-    return Count(static_cast<double>(rows)) + (rows == 1 ? " row (" : " rows (") + Count(static_cast<double>(events)) +
-           (events == 1 ? " event)" : " events)");
+// "1,275 rows", with its events " (781 events)" for time to event.
+std::string RowsAndEvents(int64_t rows, int64_t events, CrossValidationTarget kind) {
+    const std::string text = Count(static_cast<double>(rows)) + (rows == 1 ? " row" : " rows");
+    if (kind != CrossValidationTarget::TimeToEvent) return text;
+    return text + " (" + Count(static_cast<double>(events)) + (events == 1 ? " event)" : " events)");
+}
+
+// The scores a fit on all rows gives its test rows: "C-index on the 225 test
+// rows (117 events): 0.643", "Accuracy on the 225 test rows: 91.6%, macro F1
+// 0.914"; a blend's under its name, "C-index of 'Blend' on the ...".
+std::string TestScores(const AllRowsFit& fit) {
+    const bool time_to_event = fit.kind == CrossValidationTarget::TimeToEvent;
+    const std::string rows = (fit.words.blend.empty() ? std::string() : " of '" + fit.words.blend + "'") + " on the " +
+                             Count(static_cast<double>(fit.test_rows)) + (fit.test_rows == 1 ? " test row" : " test rows");
+    if (time_to_event)
+        return "C-index" + rows + " (" + Count(static_cast<double>(fit.test_events)) +
+               (fit.test_events == 1 ? " event): " : " events): ") +
+               (fit.test_c_index ? fit.test_c_index_text : std::string("no comparable pairs"));
+    if (fit.kind == CrossValidationTarget::Numbers)
+        return "MAE" + rows + ": " + Num(fit.test.mae) + ", RMSE " + Num(fit.test.rmse) + ", R\xC2\xB2 " +
+               (std::isfinite(fit.test.r2) ? Fixed(fit.test.r2, 3) : std::string("not defined (the test rows hold one value)"));
+    return "Accuracy" + rows + ": " + Percent(fit.test.accuracy) + ", macro F1 " + Fixed(fit.test.macro_f1, 3);
 }
 
 std::string Epochs(int n) { return std::to_string(n) + (n == 1 ? " epoch" : " epochs"); }
@@ -831,16 +900,23 @@ AllRowsCard BuildAllRowsCard(const CrossValidationOutcome& o) {
     card.close = "Close";
     card.unavailable = "Not available.";
     if (o.fitted) {
-        // Nothing trains: the Cox Model is fitted once, through the data steps.
+        // Nothing trains: the model is fitted once, through the data steps.
+        const FittedModelWords& words = o.words;
+        const std::string scores = FittedScores(o.kind);
+        const std::string by = words.blend.empty() ? "its " + scores : "the " + scores + " of '" + words.blend + "'";
         card.button = "Fit on all rows...";
-        card.button_hint = "Fit the graph's Cox Model once on the rows these folds used, and score the graph's test rows "
-                           "by its C-index. Nothing is kept.";
+        card.button_hint = "Fit the graph's " + words.fitted + " once on the rows these folds used, and score the graph's test "
+                           "rows by " + by + ". Nothing is kept.";
         card.title = "Fit on all rows";
-        card.paragraph = "Fits the graph's Cox Model once on the " + pool + ", through the graph's data steps. " +
-                         (subject.empty() ? std::string("The graph has no test rows, so there is no C-index to score.")
-                                          : subject + " stay out of the fit and are scored by its C-index.");
-        card.warning = "Nothing is kept: the trained model in use, the project's prepared data and the Cox Model's model "
-                       "file stay as they are.";
+        card.paragraph = "Fits the graph's " + words.fitted + " once on the " + pool + ", through the graph's data steps. " +
+                         (subject.empty() ? "The graph has no test rows, so there is no " +
+                                                std::string(time_to_event                              ? "C-index"
+                                                            : o.kind == CrossValidationTarget::Numbers ? "error"
+                                                                                                       : "accuracy") +
+                                                " to score."
+                                          : subject + " stay out of the fit and are scored by " + by + ".");
+        card.warning = "Nothing is kept: the trained model in use, the project's prepared data and the " + words.fitted +
+                       (words.several ? "' model files" : "'s model file") + " stay as they are.";
         card.action = "Fit";
         card.action_hint = "Run the graph's data steps once with these rows as the training rows";
         card.busy = "Fitting on all rows...";
@@ -902,15 +978,8 @@ AllRowsFitLine AllRowsFittedLine(const AllRowsFit& fit) {
         out.text = "Could not fit on all rows: " + fit.error;
         return out;
     }
-    out.text = "Fitted on all rows: " + RowsAndEvents(fit.rows, fit.events) + ". ";
-    if (fit.test_rows == 0) {
-        out.text += "The graph has no test rows to score.";
-    } else {
-        out.text += "C-index on the " + Count(static_cast<double>(fit.test_rows)) +
-                    (fit.test_rows == 1 ? " test row (" : " test rows (") + Count(static_cast<double>(fit.test_events)) +
-                    (fit.test_events == 1 ? " event): " : " events): ") +
-                    (fit.test_c_index ? fit.test_c_index_text : std::string("no comparable pairs")) + ".";
-    }
+    out.text = "Fitted on all rows: " + RowsAndEvents(fit.rows, fit.events, fit.kind) + ". ";
+    out.text += fit.test_rows == 0 ? std::string("The graph has no test rows to score.") : TestScores(fit) + ".";
     if (!fit.note.empty()) out.text += " " + Capitalised(fit.note) + ".";
     return out;
 }

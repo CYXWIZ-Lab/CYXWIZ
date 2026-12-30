@@ -8,6 +8,8 @@
 // session (data_loaded, loaded_rows, memory_bytes, dataset_name, the node's
 // "file.csv / N rows" line) is not a change to the saved graph. A real edit
 // still is. Headless: no frame loop, the check is called directly.
+#include "../src/core/async_task_manager.h"
+#include "../src/core/project_data_path.h"
 #include "../src/core/data_input_parameters.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/graph_run_identity.h"
@@ -33,6 +35,17 @@
 
 namespace gui {
 struct SavedGraphTestAccess {
+    static bool PipelineFinished(NodeEditor& editor) {
+        editor.SyncPipelineExecutionVisualization();
+        return !editor.pipeline_execution_active_;
+    }
+    static bool HasError(const NodeEditor& editor, int id, const std::string& reason) {
+        const auto& states = editor.node_execution_states_;
+        const auto& errors = editor.node_execution_errors_;
+        return states.contains(id) && states.at(id) == NodeExecutionState::Error &&
+               errors.contains(id) && errors.at(id) == reason;
+    }
+    static bool Refused(const NodeEditor& editor) { return editor.load_refusal_pending_; }
     static std::string OpenStep(cyxwiz::PrepareView& view, int id) {
         view.Select(id);
         view.LoadStep(view.selected_);
@@ -240,6 +253,89 @@ void CheckPrepareSwitches() {
     Check(!SavedGraphTestAccess::SaveStep(view) && editor.FindStep(13)->parameters.at("query") == "SELECT 42",
           "saving a stale draft does not overwrite a newer query");
     Check(open(13) == "SELECT 42" && open(12) == draft, "reset accepts the external edit and keeps saved Alpha");
+}
+
+void CheckAsyncGraphOpen(const fs::path& table, const fs::path& other) {
+    using cyxwiz::studio_toolbar::ReplaceAnswer;
+    auto& tasks = cyxwiz::AsyncTaskManager::Instance();
+    tasks.Initialize(1);
+    const auto pump = [&](auto done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        do {
+            tasks.ProcessCompletedCallbacks();
+            if (done()) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        } while (std::chrono::steady_clock::now() < deadline);
+        Check(false, "graph read completed on the UI thread in time");
+    };
+    const auto broken = other.parent_path() / "broken.cyxgraph";
+    std::ofstream(broken) << "{";
+    int opened = 0;
+    const auto ui = std::this_thread::get_id();
+    const auto success = [&] {
+        Check(std::this_thread::get_id() == ui, "only the UI thread finishes opening the graph");
+        ++opened;
+    };
+    {
+        gui::NodeEditor editor;
+        Check(editor.LoadGraphFromString(GraphText(table)), "initial graph for a deferred open");
+        Check(editor.RequestGraphOpen(other.string(), success) && SavedGraphTestAccess::Asking(editor),
+              "async open asks before reading over unsaved edits");
+        editor.AnswerReplaceQuestion(ReplaceAnswer::DontSave);
+        Check(StillFirstGraph(editor) && !opened, "dispatch does not replace the current graph inline");
+        editor.GetNodeForConfiguration(kDenseId)->parameters["units"] = "77";
+        pump([&] { return SavedGraphTestAccess::Asking(editor); });
+        Check(StillFirstGraph(editor) && !opened, "a new edit requires a fresh decision");
+        editor.AnswerReplaceQuestion(ReplaceAnswer::KeepWorking);
+        Check(StillFirstGraph(editor) && !opened, "the later edit survives Keep working");
+        Check(editor.RequestGraphOpen(other.string(), success), "retry accepted");
+        editor.AnswerReplaceQuestion(ReplaceAnswer::DontSave);
+        pump([&] { return opened == 1; });
+        Check(editor.GetCurrentFilePath() == other.string() && editor.GetNodeForConfiguration(7),
+              "the accepted graph replaces the canvas once");
+        const auto previous = cyxwiz::GraphDataSearchDirectory();
+        Check(editor.RequestGraphOpen(broken.string(), success), "bad JSON can be queued");
+        pump([&] { return SavedGraphTestAccess::Refused(editor); });
+        Check(opened == 1 && editor.GetCurrentFilePath() == other.string() && editor.GetNodeForConfiguration(7) &&
+                  cyxwiz::GraphDataSearchDirectory() == previous, "a failed read leaves the graph and data root alone");
+    }
+    {
+        gui::NodeEditor editor;
+        Check(editor.RequestGraphOpen(other.string(), success), "start a superseded read");
+        Check(editor.RequestGraphOpen(broken.string(), success), "request a different file before delivery");
+        pump([&] { return SavedGraphTestAccess::Refused(editor); });
+        Check(editor.GetNodes().empty() && opened == 1, "latest request wins even if it fails");
+        Check(editor.RequestGraphOpen(other.string(), success), "queue a read before editor destruction");
+    }
+    {
+        // One worker processes earlier submissions before this sentinel.
+        gui::NodeEditor editor;
+        Check(editor.RequestGraphOpen(other.string(), success), "queue a read before a new graph");
+        Check(editor.LoadGraphFromString(GraphText(table)), "replace the graph before callback delivery");
+        gui::NodeEditor sentinel;
+        Check(sentinel.RequestGraphOpen(broken.string()), "submit sentinel");
+        pump([&] { return SavedGraphTestAccess::Refused(sentinel); });
+        Check(StillFirstGraph(editor) && opened == 1, "destroyed and replaced editors ignore old completions");
+    }
+    {
+        // Exercise the real worker, editor snapshot and badge, including
+        // validation errors raised before the first data step starts.
+        gui::NodeEditor editor;
+        auto doc = nlohmann::json::parse(GraphText(table));
+        auto& orphan = doc["nodes"][1];
+        const int orphan_id = orphan.at("id").get<int>();
+        orphan["type"] = static_cast<int>(gui::NodeType::Normalize);
+        orphan["name"] = "Orphan Normalize";
+        orphan["parameters"] = {{"axis", "column"}};
+        Check(editor.LoadGraphFromString(doc.dump()), "load graph with disconnected Normalize");
+        Check(editor.ExecuteDataPipeline(), "submit graph through the editor");
+        pump([&] { return SavedGraphTestAccess::PipelineFinished(editor); });
+        const auto& facts = editor.GetNodeRunFacts();
+        Check(facts.contains(orphan_id) && facts.at(orphan_id).error.find("requires an input connection") !=
+                  std::string::npos && SavedGraphTestAccess::HasError(editor, orphan_id, facts.at(orphan_id).error),
+              "canvas badge and Studio facts show the same error from the asynchronous run");
+    }
+    tasks.Shutdown();
 }
 
 void CheckOpeningAsksFirst(const fs::path& table, const fs::path& other) {
@@ -542,6 +638,7 @@ int main() {
             Check(SavedGraphTestAccess::Save(written, other.string()), "the other graph saves");
         }
         CheckOpeningAsksFirst(table, other);
+        CheckAsyncGraphOpen(table, other);
         CheckPrepareSwitches();
         {
             gui::NodeEditor editor;
