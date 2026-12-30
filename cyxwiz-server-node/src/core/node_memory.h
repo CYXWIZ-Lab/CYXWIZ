@@ -1,5 +1,5 @@
 // node_memory.h - what the node remembers over a restart: whose it is, what it
-// lends and whether it takes part. The node alone reads and writes the file;
+// lends, whether it takes part and which models it serves. The node alone reads and writes the file;
 // the window and the commands ask the node.
 #pragma once
 
@@ -30,6 +30,20 @@ struct ChosenDevice {
     bool operator==(const ChosenDevice&) const = default;
 };
 
+// A model that the node serves, for its owner's own programs. Its file stays where it is.
+struct ServedModel {
+    std::string id;
+    std::string name;
+    std::string path;    // UTF-8
+    std::string format;  // "cyxmodel", "onnx", "gguf"
+    int gpu_layers = 0;    // of a language model; 0: none
+    int context_size = 0;  // the same; 0: the usual one
+    std::uint64_t file_bytes = 0;  // the file as it was when the model was loaded
+    std::int64_t file_time = 0;
+    std::uint64_t memory = 0;  // what it took, in bytes; 0: it was not loaded
+    bool operator==(const ServedModel&) const = default;
+};
+
 struct NodeMemory {
     std::string server;    // the central server that knows this node by node_id and sign_in
     std::string accounts;  // the accounts service that gave sign_in and machine_key
@@ -42,6 +56,7 @@ struct NodeMemory {
     std::string machine_id;
     std::string machine_key;      // renews the sign-in; empty: not registered there
     std::string machine_account;  // whose machine it is there, as the sign-in names them
+    std::vector<ServedModel> models;  // that come back by themselves
     std::string signed_out;       // why the service ended the sign-in, in its words; empty: it did not
     bool operator==(const NodeMemory&) const = default;
 };
@@ -56,8 +71,8 @@ public:
     ~NodeMemoryFile() { Finish(); }
 
     // Reads the file. What the node got at another server, or from another accounts
-    // service, is for those alone: only the choice of devices is kept then, in the
-    // file after Save(). A file from before `accounts` was in it belongs to the ones
+    // service, is for those alone: only the choice of devices and the models are kept
+    // then, in the file after Save(). A file from before `accounts` was in it belongs to the ones
     // given here.
     NodeMemory Load(const std::string& server, const std::string& accounts);
     // Load alone writes nothing: a second node started by mistake must not

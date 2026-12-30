@@ -93,10 +93,8 @@ ctest --test-dir build/cyxwiz-server-node -C Debug --output-on-failure
 
 Two names differ from their programs: `P2PServiceTests` is
 `test_job_execution_service`, and `SecurityTests` is `test_security`.
-`ONNXLoaderTests` (`test_onnx_loader`) is there only when ONNX support is found.
-`test_cyxwiz_loader_extension` (a model package that uses extension nodes
-the manifest does not list is refused) is built but not registered; run it
-directly from `build\bin`.
+`test_served_models` has a check with a real language model that ctest leaves out:
+run the program with `[gguf]`, and `CYXWIZ_TEST_GGUF` set to a small GGUF file.
 
 ### Other suites
 

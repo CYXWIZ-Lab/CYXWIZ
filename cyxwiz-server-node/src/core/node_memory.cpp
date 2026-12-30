@@ -22,6 +22,18 @@ nlohmann::json ToJson(const NodeMemory& memory) {
                            {"cores_lent", device.cores_lent},
                            {"priority", device.priority}});
     }
+    auto models = nlohmann::json::array();
+    for (const auto& model : memory.models) {
+        models.push_back({{"id", model.id},
+                          {"name", model.name},
+                          {"path", model.path},
+                          {"format", model.format},
+                          {"gpu_layers", model.gpu_layers},
+                          {"context_size", model.context_size},
+                          {"file_bytes", model.file_bytes},
+                          {"file_time", model.file_time},
+                          {"memory", model.memory}});
+    }
     return {{"server", memory.server},
             {"accounts", memory.accounts},
             {"node_id", memory.node_id},
@@ -29,6 +41,7 @@ nlohmann::json ToJson(const NodeMemory& memory) {
             {"takes_part", memory.takes_part},
             {"offline_since", memory.offline_since},
             {"devices", std::move(devices)},
+            {"models", std::move(models)},
             {"machine_id", memory.machine_id},
             {"machine_key", memory.machine_key},
             {"machine_account", memory.machine_account},
@@ -54,6 +67,19 @@ NodeMemory FromJson(const nlohmann::json& json) {
         device.cores_lent = item.value("cores_lent", 0);
         device.priority = item.value("priority", 0);
         memory.devices.push_back(std::move(device));
+    }
+    for (const auto& item : json.value("models", nlohmann::json::array())) {
+        ServedModel model;
+        model.id = item.value("id", "");
+        model.name = item.value("name", "");
+        model.path = item.value("path", "");
+        model.format = item.value("format", "");
+        model.gpu_layers = item.value("gpu_layers", 0);
+        model.context_size = item.value("context_size", 0);
+        model.file_bytes = item.value("file_bytes", std::uint64_t{0});
+        model.file_time = item.value("file_time", std::int64_t{0});
+        model.memory = item.value("memory", std::uint64_t{0});
+        memory.models.push_back(std::move(model));
     }
     memory.machine_id = json.value("machine_id", "");
     memory.machine_key = json.value("machine_key", "");
@@ -86,6 +112,7 @@ NodeMemory NodeMemoryFile::Load(const std::string& server, const std::string& ac
         NodeMemory anew;
         anew.server = server;
         anew.devices = std::move(memory_.devices);
+        anew.models = std::move(memory_.models);
         memory_ = std::move(anew);
     }
     if (memory_.accounts != accounts) {

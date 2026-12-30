@@ -21,6 +21,11 @@ service DaemonService {
     rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
     rpc StreamJobUpdates(StreamJobUpdatesRequest) returns (stream JobUpdate);
 
+    // Models that the owner's own programs ask
+    rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+    rpc StopModel(StopModelRequest) returns (StopModelResponse);
+    rpc TryModelAgain(TryModelAgainRequest) returns (TryModelAgainResponse);
+
     // Configuration
     rpc GetConfig(GetConfigRequest) returns (GetConfigResponse);
     rpc SetConfig(SetConfigRequest) returns (SetConfigResponse);
@@ -199,7 +204,7 @@ message GetStatusResponse {
     ConnectionStatus central_server_status = 3;
     int64 uptime_seconds = 4;
     int32 active_jobs = 5;
-    int32 active_deployments = 6;
+    int32 active_deployments = 6;  // models that answer
     SystemMetrics metrics = 7;
     string gpu_name = 8;
     int32 gpu_count = 9;
@@ -249,6 +254,77 @@ message JobUpdate {
     reserved 3;
 }
 
+// Models that the node serves
+enum ModelState {
+    MODEL_STATE_UNSPECIFIED = 0;
+    MODEL_STATE_LOADING = 1;
+    MODEL_STATE_ANSWERS = 2;
+    MODEL_STATE_FAILED = 3;
+}
+
+// What a request gives the model, and the smallest one that it answers
+message ModelInput {
+    string name = 1;
+    repeated int64 shape = 2;      // of that request; empty: a text
+    int32 example = 3;             // the number that it is made of
+}
+
+message ServedModel {
+    string id = 1;
+    string name = 2;               // no two have the same
+    ModelState state = 3;
+    string problem = 4;            // why it failed, for the owner
+    string format = 5;             // "cyxmodel", "onnx", "gguf"
+    string runs_on = 6;            // the device's name
+    uint64 memory_bytes = 7;       // reckoned: the model, and what a request needs besides; 0: it has none
+    int64 since = 8;               // it answers since then (Unix seconds)
+    uint64 requests = 9;           // that it answered
+    int64 last_request = 10;
+    double average_ms = 11;        // for one of them
+    repeated ModelInput inputs = 12;
+    string path = 13;              // its file
+    uint64 rows_at_once = 14;      // that one request can have; 0: rows are not what limits it
+}
+
+// The lent memory of one device, which models and jobs share
+message LentRoom {
+    string device = 1;
+    uint64 lent_bytes = 2;
+    uint64 models_bytes = 3;
+    uint64 jobs_bytes = 4;
+    int32 jobs = 5;                // that have a part of it
+}
+
+message ListModelsRequest {}
+
+message ListModelsResponse {
+    bool serving = 1;              // the owner's setting
+    string address = 2;            // where programs ask them, "http://localhost:8082/v1/predict"
+    bool only_this_machine = 3;    // no other computer reaches that address
+    repeated ServedModel models = 4;
+    repeated LentRoom rooms = 5;   // the device that jobs train on, then others with a model; none: nothing is lent
+}
+
+message StopModelRequest {
+    string model = 1;              // its id, or its name
+}
+
+message StopModelResponse {
+    bool success = 1;              // False: no such model is served
+    string error_message = 2;
+    string name = 3;
+    uint64 memory_bytes = 4;       // that is free again
+}
+
+message TryModelAgainRequest {
+    string model = 1;
+}
+
+message TryModelAgainResponse {
+    bool success = 1;
+    string error_message = 2;
+}
+
 // Configuration
 message GetConfigRequest {}
 
@@ -265,9 +341,13 @@ message GetConfigResponse {
     string auth_api_url = 13;
     int32 http_api_port = 14;
     bool restart_required = 15;  // some of this counts from the node's next start
+    bool serve_models = 16;
+    uint64 memory_for_models_mb = 17;        // that all models together may take; 0: the usual
+    uint64 usual_memory_for_models_mb = 18;  // a quarter of what is lent of the device that jobs train on
+    bool serve_models_again = 19;            // after a restart
 }
 
-// The daemon saves these to its settings file. Jobs and the log follow at once;
+// The daemon saves these to its settings file. Jobs, models and the log follow at once;
 // restart_required says when a changed one waits for the daemon's next start.
 message SetConfigRequest {
     string node_name = 1;
@@ -282,6 +362,9 @@ message SetConfigRequest {
     optional string server_ca_file = 12;
     optional string auth_api_url = 13;
     optional int32 http_api_port = 14;
+    optional bool serve_models = 15;
+    optional uint64 memory_for_models_mb = 16;
+    optional bool serve_models_again = 17;
 }
 
 message SetConfigResponse {

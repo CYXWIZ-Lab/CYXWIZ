@@ -12,6 +12,7 @@
 #include "execution.grpc.pb.h"
 #include "auth/p2p_jwt_validator.h"
 #include "core/job_admission.h"
+#include "core/lent_memory.h"
 #include "stop_reason.h"
 
 // Forward declarations - JobExecutor is in servernode namespace
@@ -73,6 +74,11 @@ public:
     // `wait` also one that gets in this moment. Without, it never waits: while
     // the jobs are busy it is the answer of the last time.
     std::int64_t ReservedUntil(bool wait) const;
+
+    // Calls `look` with what the jobs take of their device, and when the last running
+    // reservation ends. With `wait` no job comes or goes until it returns; without,
+    // it never waits, and both can be those of the last time.
+    void HoldJobs(bool wait, const std::function<void(const cyxwiz::servernode::core::JobsNow&)>& look) const;
 
     // ========== gRPC Service Methods ==========
 
@@ -221,6 +227,14 @@ private:
     // Waits until the runs that `session` replaced have ended: they use the job's
     // folders. False: one still runs after a minute.
     bool WaitForEarlierRuns(JobSession& session, const std::string& job_id);
+    // The jobs that hold memory, of other reservations than `but`, and how many
+    // reservations and assigned jobs there are. Call with jobs_mutex_ held.
+    struct JobsHere {
+        std::size_t busy = 0;
+        std::uint64_t bytes = 0;
+        int with_memory = 0;  // jobs
+    };
+    JobsHere Jobs(Moment moment, const std::string& but, const std::string& but_job) const;
     // What admission judges a job against (TOFIX118 P4b).
     cyxwiz::AdmissionFacts GatherAdmissionFacts(const cyxwiz::protocol::JobConfig& config, std::uint64_t in_use) const;
 
@@ -250,6 +264,8 @@ private:
 
     mutable std::mutex jobs_mutex_;
     mutable std::atomic<std::int64_t> reserved_until_{0};
+    mutable std::atomic<std::uint64_t> jobs_bytes_{0};  // these too: of the last look
+    mutable std::atomic<int> jobs_count_{0};
     std::unordered_map<std::string, std::shared_ptr<JobSession>> active_jobs_;  // job_id -> session
     // Each reservation's latest session, also when it left the list above and
     // only waits for the reservation's end. Guarded by jobs_mutex_.

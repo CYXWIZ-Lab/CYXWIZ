@@ -37,6 +37,9 @@ namespace ipc {
 using EndDaemon = std::function<void(bool again)>;
 // Stops a job for the node's owner; false: there is no such job
 using StopJob = std::function<bool(const std::string& job_id)>;
+// Opens the services for the models and loads those served before, or closes them.
+// Returns what failed; empty: done.
+using ServeModels = std::function<std::string(bool on)>;
 // When the last running reservation ends (Unix time); 0: none runs. With `wait`
 // also one that gets in this moment; without, the answer never waits.
 using ReservedUntil = std::function<std::int64_t(bool wait)>;
@@ -64,6 +67,13 @@ public:
     }
     // Before Start. Without one the devices cannot be checked from here.
     void SetDeviceCheck(DeviceCheck& check) { device_check_ = &check; }
+    // Before Start. `address`: where programs ask the models; `only_this_machine`: no
+    // other computer reaches it.
+    void SetServeModels(ServeModels serve, std::string address, bool only_this_machine) {
+        serve_models_ = std::move(serve);
+        models_address_ = std::move(address);
+        models_for_this_machine_ = only_this_machine;
+    }
     // Whether the node shows its icon now
     void SetHasIcon(bool has_icon) { has_icon_ = has_icon; }
     // The owner's choice, for every way to it. Returns why not; empty: done.
@@ -86,7 +96,8 @@ public:
     // After a start and before any port opens, so that no job gets in on another
     // device: lends what was lent before, and offers it when the node took part
     // then. NodeClient::StartHeartbeat brings it online. Also after a check of the
-    // devices, which can change what passes and what is fastest.
+    // devices, which can change what passes and what is fastest, and after a change of
+    // what models take of the memory.
     void GoOn();
 
     // Start the gRPC server
@@ -115,6 +126,19 @@ public:
     grpc::Status StreamJobUpdates(grpc::ServerContext* context,
         const cyxwiz::daemon::StreamJobUpdatesRequest* request,
         grpc::ServerWriter<cyxwiz::daemon::JobUpdate>* writer) override;
+
+    // Models
+    grpc::Status ListModels(grpc::ServerContext* context,
+        const cyxwiz::daemon::ListModelsRequest* request,
+        cyxwiz::daemon::ListModelsResponse* response) override;
+
+    grpc::Status StopModel(grpc::ServerContext* context,
+        const cyxwiz::daemon::StopModelRequest* request,
+        cyxwiz::daemon::StopModelResponse* response) override;
+
+    grpc::Status TryModelAgain(grpc::ServerContext* context,
+        const cyxwiz::daemon::TryModelAgainRequest* request,
+        cyxwiz::daemon::TryModelAgainResponse* response) override;
 
     // Configuration
     grpc::Status GetConfig(grpc::ServerContext* context,
@@ -202,6 +226,9 @@ private:
     mutable std::atomic<std::int64_t> not_free_until_{0};  // seconds since 1970; the main loop asks every few seconds
     DeviceCheck* device_check_ = nullptr;
     MachineAccount* machine_account_ = nullptr;
+    ServeModels serve_models_;
+    std::string models_address_;
+    bool models_for_this_machine_ = true;
     std::atomic<bool> ending_{false};
 
     std::unique_ptr<grpc::Server> server_;

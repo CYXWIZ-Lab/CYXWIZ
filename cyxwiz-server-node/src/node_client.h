@@ -32,6 +32,7 @@ struct DeviceAllocation {
     int cores_allocated;       // CPU cores allocated (CPU only)
     uint64_t memory_total;     // Total memory in bytes
     int compute_units;         // Compute units (GPU cores)
+    bool operator==(const DeviceAllocation&) const = default;
 };
 
 // Hardware information collector
@@ -66,7 +67,7 @@ public:
 
     // The owner lends these devices, until Disconnect(). The thread of
     // StartHeartbeat registers the node, and again when the central server has
-    // lost it.
+    // lost it. Nothing happens when they are the ones it knows.
     void OfferDevices(const std::vector<DeviceAllocation>& allocations);
     // OfferDevices, and registers now, for an owner who waits for the answer.
     // refusal: the server's own words when it answered and said no; else unchanged.

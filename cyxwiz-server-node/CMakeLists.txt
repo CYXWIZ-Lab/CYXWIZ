@@ -103,23 +103,38 @@ set(NODE_COMMAND_SOURCES
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
 )
 
+# ========== Models for the owner's own programs ==========
+set(SERVING_SOURCES
+    src/deployment_manager.cpp
+    src/model_loader.cpp
+    src/model_loader_cyxwiz.cpp
+    src/model_tensors.cpp
+    src/core/lent_devices.cpp
+    src/core/lent_memory.cpp
+    src/core/node_memory.cpp
+)
+# The ports through which they are asked
+set(MODEL_SERVICE_SOURCES
+    src/deployment_handler.cpp
+    src/http/openai_api_server.cpp
+    src/inference_handler.cpp
+    src/model_services.cpp
+)
+
 # ========== Daemon-Specific Sources ==========
 set(DAEMON_SOURCES
+    ${SERVING_SOURCES}
+    ${MODEL_SERVICE_SOURCES}
     src/daemon_main.cpp
     src/core/end_requests.cpp
     src/core/folder_use.cpp
     src/core/node_log.cpp
     src/core/start_with_computer.cpp
-    src/deployment_handler.cpp
-    src/deployment_manager.cpp
-    src/model_loader.cpp
-    src/core/lent_devices.cpp
     src/core/node_jobs.cpp
     src/core/node_status.cpp
-    src/core/node_memory.cpp
+    src/core/node_words.cpp
     src/node_client.cpp
     src/job_execution_service.cpp
-    src/node_server.cpp
     src/job_executor.cpp
     src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
@@ -129,10 +144,6 @@ set(DAEMON_SOURCES
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/route_qualification_service.cpp
     # API layer
     src/api/rate_limiter.cpp
-    # HTTP API server
-    src/http/openai_api_server.cpp
-    # gRPC InferenceService
-    src/inference_handler.cpp
     # Security
     src/security/docker_manager.cpp
     # P2P Authentication
@@ -481,7 +492,9 @@ if(CYXWIZ_BUILD_TESTS)
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/network/dataset_file_server.cpp
         src/core/folder_use.cpp
         src/core/lent_devices.cpp
+        src/core/lent_memory.cpp
         src/core/node_jobs.cpp
+        src/core/node_words.cpp
         src/job_execution_service.cpp
         src/job_executor.cpp
         src/remote_dataset_fetcher.cpp
@@ -764,11 +777,8 @@ if(CYXWIZ_BUILD_TESTS)
         ${IPC_SERVER_SOURCES}
         ${NODE_COMMAND_SOURCES}
         src/ipc/daemon_client.cpp
-        src/core/lent_devices.cpp
+        ${SERVING_SOURCES}
         src/core/node_log.cpp
-        src/deployment_manager.cpp
-        src/model_loader.cpp
-        src/core/node_memory.cpp
         src/node_client.cpp
         ${SHARED_CORE_SOURCES}
     )
@@ -942,78 +952,36 @@ if(CYXWIZ_BUILD_TESTS)
         )
     endif()
 
-    # CyxWizLoader refuses models with extension nodes (TOFIX125 P6)
-    add_executable(test_cyxwiz_loader_extension
-        tests/test_cyxwiz_loader_extension.cpp
-        src/model_loader.cpp
+    # Models for the owner's own programs, from the Engine's file to the answer
+    add_executable(test_served_models
+        tests/test_served_models.cpp
+        ${SERVING_SOURCES}
+        ${MODEL_SERVICE_SOURCES}
+        src/core/node_jobs.cpp
+        src/core/node_status.cpp
+        src/core/node_words.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/model_exporter.cpp
+        ${SHARED_CORE_SOURCES}
     )
-    target_include_directories(test_cyxwiz_loader_extension PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-protocol
-    )
-    target_link_libraries(test_cyxwiz_loader_extension PRIVATE
-        Catch2::Catch2
-        Catch2::Catch2WithMain
-        fmt::fmt
-        spdlog::spdlog
-        nlohmann_json::nlohmann_json
-        cyxwiz-backend
-        Threads::Threads
-    )
+    target_include_directories(test_served_models PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_served_models PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(test_served_models PRIVATE cyxwiz-training-core cyxwiz-backend cyxwiz-protocol
+        gRPC::grpc++ gRPC::grpc++_reflection protobuf::libprotobuf fmt::fmt spdlog::spdlog nlohmann_json::nlohmann_json
+        yaml-cpp::yaml-cpp httplib::httplib OpenSSL::SSL OpenSSL::Crypto Threads::Threads
+        Catch2::Catch2 Catch2::Catch2WithMain ${SHARED_CORE_PLATFORM_LIBS})
     if(CYXWIZ_HAS_ONNX)
-        target_link_libraries(test_cyxwiz_loader_extension PRIVATE onnxruntime::onnxruntime)
-        target_compile_definitions(test_cyxwiz_loader_extension PRIVATE CYXWIZ_HAS_ONNX)
+        target_link_libraries(test_served_models PRIVATE onnxruntime::onnxruntime)
+        target_compile_definitions(test_served_models PRIVATE CYXWIZ_HAS_ONNX)
     endif()
-    # model_loader.cpp defines NOMINMAX and WIN32_LEAN_AND_MEAN itself.
+    if(CYXWIZ_HAS_GGUF)
+        target_link_libraries(test_served_models PRIVATE llama)
+        target_compile_definitions(test_served_models PRIVATE CYXWIZ_HAS_GGUF)
+    endif()
     if(WIN32)
-        target_compile_definitions(test_cyxwiz_loader_extension PRIVATE NOGDI)
+        target_compile_definitions(test_served_models PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NOGDI PROTOBUF_USE_DLLS)
     endif()
-
-    # ONNX Loader Tests (conditional on ONNX support)
-    if(CYXWIZ_HAS_ONNX)
-        add_executable(test_onnx_loader
-            tests/test_onnx_loader.cpp
-            src/model_loader.cpp
-        )
-
-        target_include_directories(test_onnx_loader PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-            ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-protocol
-        )
-
-        target_link_libraries(test_onnx_loader PRIVATE
-            Catch2::Catch2
-            Catch2::Catch2WithMain
-            fmt::fmt
-            spdlog::spdlog
-            nlohmann_json::nlohmann_json
-            cyxwiz-backend
-            onnxruntime::onnxruntime
-            Threads::Threads
-        )
-
-        target_compile_definitions(test_onnx_loader PRIVATE
-            CYXWIZ_HAS_ONNX
-            "CYXWIZ_ONNX_TEST_MODEL_PATH=\"${CMAKE_SOURCE_DIR}/mnist.onnx\""
-        )
-
-        add_custom_command(TARGET test_onnx_loader POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:onnxruntime::onnxruntime>
-                $<TARGET_FILE_DIR:test_onnx_loader>
-        )
-
-        if(WIN32)
-            target_compile_definitions(test_onnx_loader PRIVATE
-                NOMINMAX
-                WIN32_LEAN_AND_MEAN
-                NOGDI
-            )
-        endif()
-
-        add_test(NAME ONNXLoaderTests COMMAND test_onnx_loader)
-        message(STATUS "Server Node ONNX Loader tests enabled")
-    endif()
+    target_compile_features(test_served_models PRIVATE cxx_std_20)
+    add_test(NAME test_served_models COMMAND test_served_models)
 
     # Register tests with CTest
     add_test(NAME P2PServiceTests COMMAND test_job_execution_service)

@@ -45,8 +45,13 @@ training:
   max_concurrent_jobs: 2
 
 deployment:
-  # false: model deployment, inference and the HTTP API are not opened
+  # Models that programs on this computer ask. false: model deployment, inference
+  # and the HTTP API are not opened
   enabled: true
+  # The most that all models may take of the memory you lend. 0: a quarter of it
+  memory_for_models_mb: 0
+  # They are loaded again when the node comes back
+  again_after_restart: true
 
 logging:
   # trace, debug, info, warn, error or off

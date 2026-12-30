@@ -51,6 +51,8 @@ NodeMemory Lending(const std::string& server) {
     memory.machine_key = "a key";
     memory.machine_account = "ada";
     memory.signed_out = "This account is suspended";
+    memory.models = {{"model-1", "Flowers", "D:/models/Bl\xC3\xBCten.cyxmodel", "cyxmodel", 0, 0, 812345, 1798300000, 432013312},
+                     {"model-2", "Answers", "/home/ada/small.gguf", "gguf", 20, 4096, 90000000, 1798300001, 0}};
     return memory;
 }
 
@@ -74,7 +76,7 @@ TEST_CASE("The node remembers over a restart", "[node_memory]") {
 #endif
 }
 
-TEST_CASE("Another server gets a new node with the same choice of devices", "[node_memory]") {
+TEST_CASE("Another server gets a new node with the same devices and models", "[node_memory]") {
     TempDir dir;
     const auto path = dir.path / "node.json";
     NodeMemoryFile(path).Change([](NodeMemory& memory) { memory = Lending("https://one.example"); });
@@ -85,6 +87,7 @@ TEST_CASE("Another server gets a new node with the same choice of devices", "[no
     CHECK(memory.sign_in.empty());
     CHECK_FALSE(memory.takes_part);
     CHECK(memory.devices == Lending("").devices);
+    CHECK(memory.models == Lending("").models);  // its owner's own, whatever the server
     CHECK(memory.machine_id.empty());
     CHECK(memory.machine_key.empty());
     CHECK(memory.machine_account.empty());
@@ -111,10 +114,11 @@ TEST_CASE("What one accounts service gave goes to no other one", "[node_memory]"
     auto expected = Anew();
     expected.accounts = "https://two.example/api";
     expected.devices = Lending("").devices;
+    expected.models = Lending("").models;
     CHECK(NodeMemoryFile(path).Load("https://one.example", "https://two.example/api") == expected);
 }
 
-TEST_CASE("A file of the version before the machine's key and the accounts service still counts", "[node_memory]") {
+TEST_CASE("A file of the version before the machine's key, the accounts service and the models still counts", "[node_memory]") {
     TempDir dir;
     fs::create_directories(dir.path);
     const auto path = dir.path / "node.json";
@@ -133,6 +137,7 @@ TEST_CASE("A file of the version before the machine's key and the accounts servi
 })";
     auto expected = Lending("https://one.example");
     expected.machine_id = expected.machine_key = expected.machine_account = expected.signed_out = "";
+    expected.models.clear();
     {
         NodeMemoryFile file(path);
         CHECK(file.Load("https://one.example", kAccounts) == expected);  // its owner stays signed in
@@ -161,7 +166,7 @@ TEST_CASE("A broken file starts the node anew instead of stopping it", "[node_me
     TempDir dir;
     fs::create_directories(dir.path);
     const auto path = dir.path / "node.json";
-    for (const char* text : {"", "{\"sign_in\": \"a tok", "[]", "{\"sign_in\": 5}", "{\"devices\": [7]}"}) {
+    for (const char* text : {"", "{\"sign_in\": \"a tok", "[]", "{\"sign_in\": 5}", "{\"devices\": [7]}", "{\"models\": [{\"id\": 5}]}"}) {
         INFO(text);
         std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
         NodeMemoryFile file(path);

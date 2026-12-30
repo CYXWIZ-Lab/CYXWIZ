@@ -28,6 +28,8 @@
 #include "ipc/daemon_client.h"
 #include "ipc/daemon_service.h"
 #include "ipc/job_messages.h"
+#include "core/lent_memory.h"
+#include "deployment_manager.h"
 #include "device_check.h"
 #include "job_limits.h"
 #include "machine_account.h"
@@ -87,14 +89,15 @@ struct Daemon {
     std::unique_ptr<Calls> calls;
 
     explicit Daemon(const std::string& central = "127.0.0.1:1", core::NodeMemoryFile& remembers = Nothing(),
-                    core::ConfigManager* settings = nullptr, std::vector<std::string> arguments = {})
+                    core::ConfigManager* settings = nullptr, std::vector<std::string> arguments = {},
+                    DeploymentManager* models = nullptr)
         : memory(remembers), server(central, "node"), service("node", [this](const std::string& id) {
               const auto job = core::JobsOfThisNode().Find(id);
               if (!job || core::HasEnded(job->phase)) return false;
               stopped.push_back(id);
               core::JobsOfThisNode().RunEnded(id, JobPhase::Stopped, "CANCELLED", "It was stopped on this node.");
               return true;
-          }, [this](bool) { return reserved_until; }, nullptr, &server, remembers, nullptr, settings) {
+          }, [this](bool) { return reserved_until; }, models, &server, remembers, nullptr, settings) {
         memory.Load(central, "");
         server.RememberIn(memory);
         service.SetStarted({{}, {}, std::move(arguments), {}});
@@ -408,6 +411,103 @@ TEST_CASE("Everybody hears the same number of the memory that is lent", "[daemon
     };
     CHECK(lend(4000) == 4000);
     CHECK(lend(8600) == 8000);
+}
+
+TEST_CASE("The server hears what models leave free for jobs", "[daemon_service][models]") {
+    Checked machine(true);
+    Central central;
+    core::NodeMemoryFile memory;
+    memory.Load("nowhere", "");
+    Daemon daemon(central.Address(), memory);
+    daemon.server.SetAuthToken(Token());
+    REQUIRE(daemon.Lend(TheCard()).success());
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return central.card_mb == 4000; }));
+    daemon.server.StartHeartbeat(60);
+    const int before = central.registered;
+
+    // As the manager does it: the model takes its part, and what follows is asked again
+    const core::ModelClaim card{"on-the-card", cyxwiz::DeviceType::OPENCL, 0, 1000 * core::kMegabyte};
+    REQUIRE(core::TakeForModel(card, std::time(nullptr)).empty());
+    daemon.service.GoOn();
+    CHECK(Within(std::chrono::seconds(10), [&] { return central.card_mb == 3000; }));
+    CHECK(core::LentDeviceBytes(cyxwiz::DeviceType::OPENCL, 0) == 4000 * core::kMegabyte);  // it lends as much as before
+    CHECK(memory.Get().devices.front().memory_lent_mb == 4000);
+    CHECK(daemon.Ask(&Calls::GetDevices).devices(0).memory_for_jobs_mb() == 4000);  // what its owner lends
+
+    // The server has nothing to hear of a model beside the jobs' device
+    const int then = central.registered;
+    CHECK(then > before);
+    core::TakeForModelAgain({"on-the-processor", cyxwiz::DeviceType::CPU, 0, 500 * core::kMegabyte});
+    daemon.service.GoOn();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(central.registered == then);
+
+    core::GiveBackOfModel("on-the-card");
+    core::GiveBackOfModel("on-the-processor");
+    daemon.service.GoOn();
+    CHECK(Within(std::chrono::seconds(10), [&] { return central.card_mb == 4000; }));
+}
+
+TEST_CASE("The window reads the models, stops one and has one tried again", "[daemon_service][models]") {
+    Checked machine(true);
+    TempDir dir;
+    std::filesystem::create_directories(dir.path);
+    core::NodeMemoryFile memory(dir.path / "node.json");
+    memory.Load("nowhere", "");
+    DeploymentManager models(memory);
+    Daemon daemon("127.0.0.1:1", memory, nullptr, {}, &models);
+    daemon.service.SetServeModels([](bool) { return std::string(); }, "http://localhost:8082/v1/predict", true);
+
+    CHECK_FALSE(daemon.Ask(&Calls::ListModels).serving());
+    models.SetServing(true);
+    auto list = daemon.Ask(&Calls::ListModels);
+    CHECK(list.serving());
+    CHECK(list.address() == "http://localhost:8082/v1/predict");
+    CHECK(list.only_this_machine());
+    CHECK(list.rooms().empty());  // nothing is lent
+
+    std::ofstream(dir.path / "flowers.cyxmodel") << "no model";
+    core::ServedModel flowers;
+    flowers.name = "Flowers";
+    flowers.path = (dir.path / "flowers.cyxmodel").string();
+    REQUIRE_FALSE(models.Serve(flowers).id.empty());
+    REQUIRE(Within(std::chrono::seconds(60), [&] {
+        list = daemon.Ask(&Calls::ListModels);
+        return list.models(0).state() == wire::MODEL_STATE_FAILED;
+    }));
+    CHECK(list.models(0).name() == "Flowers");
+    CHECK(list.models(0).format() == "cyxmodel");
+    CHECK_FALSE(list.models(0).problem().empty());
+    CHECK(daemon.Status().active_deployments() == 0);  // none answers
+
+    // The memory that models and jobs share
+    core::SetLentPaths({{cyxwiz::DeviceType::OPENCL, 0, true, 0, 0}});
+    core::TakeForModelAgain({"other", cyxwiz::DeviceType::OPENCL, 0, 412 * core::kMegabyte});
+    core::SetHoldJobs([](bool, const auto& look) { look({2900 * core::kMegabyte, 1, 0}); });
+    list = daemon.Ask(&Calls::ListModels);
+    core::SetHoldJobs({});
+    core::GiveBackOfModel("other");
+    REQUIRE(list.rooms_size() == 1);
+    CHECK(list.rooms(0).device() == "Card");
+    CHECK(list.rooms(0).lent_bytes() == 8000 * core::kMegabyte);
+    CHECK(list.rooms(0).models_bytes() == 412 * core::kMegabyte);
+    CHECK(list.rooms(0).jobs_bytes() == 2900 * core::kMegabyte);
+    CHECK(list.rooms(0).jobs() == 1);
+
+    wire::TryModelAgainRequest again;
+    again.set_model("Flowers");
+    CHECK(daemon.Ask(&Calls::TryModelAgain, again).success());
+    again.set_model("Trees");
+    CHECK_FALSE(daemon.Ask(&Calls::TryModelAgain, again).error_message().empty());
+
+    wire::StopModelRequest stop;
+    stop.set_model("Trees");
+    CHECK(daemon.Ask(&Calls::StopModel, stop).error_message() == "No model \"Trees\" is served here.");
+    stop.set_model("Flowers");
+    const auto stopped = daemon.Ask(&Calls::StopModel, stop);
+    CHECK(stopped.success());
+    CHECK(stopped.name() == "Flowers");
+    CHECK(daemon.Ask(&Calls::ListModels).models().empty());
 }
 
 TEST_CASE("A node that its owner took offline is offered to nobody, also after a restart", "[daemon_service]") {
@@ -957,6 +1057,41 @@ TEST_CASE("The window changes the node's settings through the node", "[daemon_se
     CHECK(node.Change().success());
     CHECK(node.Saved().cyxwiz_server == "https://cloud.example.com");
     CHECK(node.Saved().http_api_port == 8181);
+}
+
+TEST_CASE("The settings of the models count at once", "[daemon_service][settings][models]") {
+    Settings node("deployment:\n  enabled: false\n");
+    std::vector<bool> served;
+    std::string failure;
+    node.daemon->service.SetServeModels([&](bool on) { served.push_back(on); return failure; }, "", true);
+    auto now = node.Now();
+    CHECK_FALSE(now.serve_models());
+    CHECK(now.serve_models_again());
+    CHECK(now.memory_for_models_mb() == 0);  // a quarter of what is lent
+
+    // A window that does not know them leaves them alone
+    CHECK(node.Change().success());
+    CHECK_FALSE(node.Saved().deployment_enabled);
+
+    node.request.set_serve_models(true);
+    node.request.set_memory_for_models_mb(1800);
+    node.request.set_serve_models_again(false);
+    const auto answer = node.Change();
+    CHECK(answer.success());
+    CHECK_FALSE(answer.restart_required());
+    CHECK(served.back());
+    CHECK(core::MemoryForModels() == 1800 * core::kMegabyte);
+    now = node.Now();
+    CHECK(now.serve_models());
+    CHECK(now.memory_for_models_mb() == 1800);
+    CHECK_FALSE(now.serve_models_again());
+    CHECK(node.Saved().memory_for_models_mb == 1800);
+    CHECK_FALSE(node.Saved().serve_models_again);
+
+    failure = "A port for the models is not free: 8082 (network.http_api_port).";
+    CHECK(node.Change().error_message() ==
+          failure + " The settings are saved; the node tries it again at its next start.");
+    core::SetMemoryForModels(0);
 }
 
 TEST_CASE("The accounts service is judged like the server: the sign-in goes there", "[daemon_service][settings]") {

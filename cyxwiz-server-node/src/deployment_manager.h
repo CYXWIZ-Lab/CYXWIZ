@@ -1,139 +1,121 @@
+// deployment_manager.h - the models that this node serves to its owner's own programs
 #pragma once
 
-#include <memory>
-#include <string>
-#include <unordered_map>
-#include <mutex>
-#include <thread>
-#include <atomic>
-#include <vector>
-#include <queue>
-#include <condition_variable>
-#include <future>
-#include "deployment.pb.h"
+#include "core/node_memory.h"
 #include "model_loader.h"
-#include <cyxwiz/tensor.h>
 
-namespace cyxwiz {
-namespace servernode {
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
 
-// Inference request structure
-struct InferenceRequest {
-    std::string request_id;
-    std::unordered_map<std::string, cyxwiz::Tensor> inputs;
-    std::promise<std::pair<bool, std::unordered_map<std::string, cyxwiz::Tensor>>> promise;
+namespace cyxwiz::servernode {
+
+enum class ModelState { Loading, Answers, Failed };
+
+// A served model, as it is at this moment
+struct ServedModelInfo {
+    core::ServedModel model;
+    ModelState state = ModelState::Loading;
+    std::string problem;       // why it failed, for its owner
+    std::string runs_on;       // the device's name; empty: not known yet
+    ModelPlace place;
+    std::uint64_t memory = 0;  // in bytes: it, and what a request needs besides; 0: it has none
+    std::int64_t since = 0;    // it answers since then (Unix time)
+    std::uint64_t requests = 0;
+    std::int64_t last_request = 0;
+    double mean_ms = 0;        // of the requests it answered
+    std::size_t rows_at_once = 0;
+    std::vector<TensorSpec> inputs;
+    std::vector<TensorSpec> outputs;
 };
 
-// Represents a single deployment instance
-struct DeploymentInstance {
-    std::string id;
-    std::string model_id;
-    protocol::DeploymentType type;
-    protocol::DeploymentStatus status;
-    protocol::DeploymentConfig config;
-    std::unique_ptr<ModelLoader> model_loader;
-    std::thread worker_thread;
-    std::atomic<bool> should_stop{false};
+using Tensors = std::unordered_map<std::string, cyxwiz::Tensor>;
 
-    // Request queue for inference
-    std::queue<std::shared_ptr<InferenceRequest>> request_queue;
-    std::mutex queue_mutex;
-    std::condition_variable queue_cv;
-
-    // Metrics
-    std::atomic<uint64_t> request_count{0};
-    std::atomic<double> total_latency_ms{0.0};
-    std::chrono::system_clock::time_point created_at;
-    std::chrono::system_clock::time_point started_at;
+struct ModelAnswer {
+    enum class Kind { Given, NoSuchModel, NotReady, WrongRequest, Failed };
+    Kind kind = Kind::Failed;
+    std::string problem;
+    std::string id;    // of the model that was asked
+    std::string name;
+    Tensors outputs;
+    double ms = 0;     // the model's own time
+    bool Given() const { return kind == Kind::Given; }
 };
 
-// Metrics snapshot for a deployment
-struct DeploymentMetrics {
-    int64_t timestamp_ms;        // Unix timestamp in milliseconds
-    double cpu_usage;
-    double gpu_usage;
-    double memory_usage;
-    uint64_t request_count;
-    double avg_latency_ms;
-};
-
-// Manages all deployments on this Server Node
 class DeploymentManager {
 public:
-    explicit DeploymentManager(const std::string& node_id);
-    ~DeploymentManager();
+    explicit DeploymentManager(core::NodeMemoryFile& memory) : memory_(memory) {}
+    ~DeploymentManager() { SetServing(false); }
 
-    // Accept a new deployment from Central Server
-    std::string AcceptDeployment(
-        const std::string& model_id,
-        protocol::DeploymentType type,
-        const protocol::DeploymentConfig& config
-    );
+    // Called after what models take has changed, on any thread
+    void SetOnChange(std::function<void()> on_change);
 
-    // Stop a running deployment
-    void StopDeployment(const std::string& deployment_id);
+    // Off: every model leaves the memory, and is remembered. On: those come back.
+    // The node starts with it off, and `anew` forgets them.
+    void SetServing(bool on, bool anew = false);
+    bool Serving() const;
 
-    // Remove a deployment completely (must be stopped first)
-    bool RemoveDeployment(const std::string& deployment_id);
-
-    // Get deployment status
-    protocol::DeploymentStatus GetDeploymentStatus(const std::string& deployment_id) const;
-
-    // Get deployment metrics
-    std::vector<DeploymentMetrics> GetDeploymentMetrics(const std::string& deployment_id) const;
-
-    // Get node ID
-    const std::string& GetNodeId() const { return node_id_; }
-
-    // Get number of active deployments
-    size_t GetActiveDeploymentCount() const;
-
-    // Check if deployment exists
-    bool HasDeployment(const std::string& deployment_id) const;
-
-    // Run inference on a deployment (thread-safe, queues request)
-    // Returns true if inference succeeded, outputs are populated
-    bool RunInference(
-        const std::string& deployment_id,
-        const std::unordered_map<std::string, cyxwiz::Tensor>& inputs,
-        std::unordered_map<std::string, cyxwiz::Tensor>& outputs
-    );
-
-    // Get input/output specifications for a deployment
-    std::vector<servernode::TensorSpec> GetInputSpecs(const std::string& deployment_id) const;
-    std::vector<servernode::TensorSpec> GetOutputSpecs(const std::string& deployment_id) const;
-
-    // Get list of all deployments (for ListDeployments RPC)
-    struct DeploymentInfo {
-        std::string id;
-        std::string model_id;
-        protocol::DeploymentType type;
-        protocol::DeploymentStatus status;
+    struct Taken {
+        std::string id;       // empty: refused
+        std::string problem;  // why
     };
-    std::vector<DeploymentInfo> GetAllDeployments() const;
+    // Loads a model on a thread of its own and serves it. Its id and a free name are given to it.
+    Taken Serve(core::ServedModel model);
+    // For one that failed: again, with its file as it is now. Returns why not; empty: it loads.
+    std::string TryAgain(const std::string& id_or_name);
+    struct Stopped {
+        bool found = false;
+        std::string name;
+        std::uint64_t memory = 0;  // that is free again
+    };
+    // Takes a model off the list and out of the memory. Requests that wait for it are told.
+    Stopped Stop(const std::string& id_or_name);
+
+    std::vector<ServedModelInfo> List() const;
+    std::size_t Answering() const;  // so many of them
+
+    // Asks a model and waits for its answer
+    ModelAnswer Run(const std::string& id_or_name, Tensors inputs);
 
 private:
-    // Execute a deployment (runs in worker thread)
-    void ExecuteDeployment(DeploymentInstance* instance);
+    struct Request {
+        Tensors inputs;
+        std::promise<ModelAnswer> answer;
+    };
+    struct Served {
+        ServedModelInfo info;
+        bool as_remembered = false;  // its file has to be the one from before the restart
+        std::atomic<bool> leaves{false};
+        std::deque<Request> waiting;
+        std::condition_variable news;
+        std::unique_ptr<ModelLoader> loader;  // its thread's; for others only to Leave(), under the lock
+        std::thread thread;
+    };
 
-    // Load model for deployment
-    bool LoadModel(DeploymentInstance* instance);
+    std::shared_ptr<Served> Find(const std::string& id_or_name) const;  // with the lock
+    void Start(const std::shared_ptr<Served>& served);                  // with the lock
+    void End(const std::shared_ptr<Served>& served);                    // without
+    void Work(const std::shared_ptr<Served>& served);
+    // Returns why it cannot be served; empty: it can
+    std::string Load(Served& served);
+    void Answer(Served& served, Request request);
+    void Remember();  // with the lock
+    void Changed() const;
 
-    // Run inference loop for deployment
-    void RunInferenceLoop(DeploymentInstance* instance);
-
-    // Cleanup deployment resources
-    void CleanupDeployment(DeploymentInstance* instance);
-
-    // Generate unique deployment ID
-    std::string GenerateDeploymentId() const;
-
-private:
-    std::string node_id_;
-    std::unordered_map<std::string, std::unique_ptr<DeploymentInstance>> deployments_;
-    mutable std::mutex deployments_mutex_;
-    std::atomic<bool> shutdown_{false};
+    core::NodeMemoryFile& memory_;
+    mutable std::mutex mutex_;  // over everything below, and every Served
+    std::vector<std::shared_ptr<Served>> models_;  // in the order they came
+    bool serving_ = false;
+    std::function<void()> on_change_;
 };
 
-} // namespace servernode
-} // namespace cyxwiz
+}  // namespace cyxwiz::servernode

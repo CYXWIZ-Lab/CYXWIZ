@@ -524,6 +524,7 @@ bool NodeClient::OffersJobs() const {
 void NodeClient::OfferDevices(const std::vector<DeviceAllocation>& allocations) {
     {
         std::lock_guard<std::mutex> round(round_mutex_);
+        if (takes_part_ && is_registered_ && devices_ == allocations) return;
         devices_ = allocations;
         must_register_ = true;
         takes_part_ = true;

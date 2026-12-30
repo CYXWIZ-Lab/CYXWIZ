@@ -47,8 +47,8 @@
 #include <mach-o/dyld.h>
 #endif
 
-#include "deployment_handler.h"
 #include "deployment_manager.h"
+#include "model_services.h"
 #include "core/node_memory.h"
 #include "machine_account.h"
 #include "node_client.h"
@@ -68,14 +68,13 @@
 #include "core/metrics_collector.h"
 #include "core/config_manager.h"
 #include "core/lent_devices.h"
+#include "core/lent_memory.h"
 #include "core/node_jobs.h"
 #include "core/node_log.h"
 #include "core/node_options.h"
 #include "job_limits.h"
 #include "node_data_dir.h"
 #include "ipc/daemon_service.h"
-#include "http/openai_api_server.h"
-#include "inference_handler.h"
 
 // Global flag for shutdown
 std::atomic<bool> g_shutdown{false};
@@ -631,7 +630,7 @@ int main(int argc, char** argv) {
         auto job_executor = std::make_shared<cyxwiz::servernode::JobExecutor>(node_id);
 
         // Create deployment manager
-        auto deployment_manager = std::make_shared<cyxwiz::servernode::DeploymentManager>(node_id);
+        auto deployment_manager = std::make_unique<cyxwiz::servernode::DeploymentManager>(node_memory);
 
         // The P2P service: Engines' jobs, and the one check of every job
         auto p2p_service = std::make_unique<cyxwiz::server_node::JobExecutionServiceImpl>();
@@ -697,6 +696,29 @@ int main(int argc, char** argv) {
         // What was lent before counts again before the first job can come
         daemon_service->GoOn();
 
+        // Models for the owner's own programs. Those served before have their memory again
+        // before a job can come, and the central server hears what is left.
+        cyxwiz::servernode::core::SetMemoryForModels(static_cast<std::uint64_t>(std::max(node_config.memory_for_models_mb, 0)));
+        cyxwiz::servernode::core::SetHoldJobs([&](bool wait, const auto& look) {
+            p2p_service->HoldJobs(wait, [&](cyxwiz::servernode::core::JobsNow jobs) {
+                jobs.reserved_until = std::max(jobs.reserved_until, node_client->ReservedUntil());
+                look(jobs);
+            });
+        });
+        deployment_manager->SetOnChange([&] { daemon_service->GoOn(); });
+        cyxwiz::servernode::ModelServices model_services({daemon_config.deployment_address, daemon_config.inference_address,
+                                                          daemon_config.http_address, daemon_config.http_port},
+                                                         *deployment_manager);
+        daemon_service->SetServeModels([&](bool on) { return model_services.Serve(on); }, model_services.Address(),
+                                       model_services.OnlyThisMachine());
+        if (node_config.deployment_enabled) {
+            if (const auto problem = model_services.Serve(true, !node_config.serve_models_again); !problem.empty()) {
+                spdlog::error("{} Is another cyxwiz-server-daemon already running?", problem);
+                cyxwiz::Shutdown();
+                return 1;
+            }
+        }
+
         // Once the port is this node's own, and before a job can use the folders
         std::optional<cyxwiz::servernode::core::FolderUse> data_folder;
         const auto use_data_folder = [&data_folder] {
@@ -710,50 +732,16 @@ int main(int argc, char** argv) {
         if (!p2p_service->StartServer(daemon_config.p2p_address, use_data_folder)) {
             spdlog::error("Failed to start the job service on {}; is the port in use (another "
                           "cyxwiz-server-daemon already running)?", daemon_config.p2p_address);
+            model_services.Serve(false);
             cyxwiz::Shutdown();
             return 1;
         }
         spdlog::info("P2P JobExecutionService started on {}", daemon_config.p2p_address);
 
-        // The model services: model deployment, the HTTP API and inference. Off
-        // (deployment.enabled) opens none of them.
-        cyxwiz::servernode::DeploymentHandler deployment_handler(
-            daemon_config.deployment_address,
-            deployment_manager
-        );
-        auto http_server = std::make_unique<cyxwiz::servernode::OpenAIAPIServer>(
-            daemon_config.http_address,
-            daemon_config.http_port,
-            deployment_manager.get()
-        );
-        auto inference_server = std::make_unique<cyxwiz::servernode::InferenceServer>(
-            daemon_config.inference_address,
-            deployment_manager.get()
-        );
-        const auto stop_model_services = [&] {
-            inference_server->Stop();
-            http_server->Stop();
-            deployment_handler.Stop();
-        };
-
-        if (node_config.deployment_enabled) {
-            const char* failed = !deployment_handler.Start()  ? "deployment handler"
-                                 : !http_server->Start()      ? "HTTP REST API server"
-                                 : !inference_server->Start() ? "InferenceService"
-                                                              : nullptr;
-            if (failed) {
-                spdlog::error("Failed to start the {}", failed);
-                stop_model_services();
-                p2p_service->StopServer();
-                cyxwiz::Shutdown();
-                return 1;
-            }
-        }
-
         // For the window, the terminal and the commands
         if (!daemon_service->Start(daemon_config.ipc_address)) {
             spdlog::error("Failed to start IPC daemon service");
-            stop_model_services();
+            model_services.Serve(false);
             p2p_service->StopServer();
             cyxwiz::Shutdown();
             return 1;
@@ -917,7 +905,8 @@ int main(int argc, char** argv) {
         spdlog::info("The jobs are saved, and every server that answers knows that this node goes");
 
         spdlog::info("Stopping the model services...");
-        stop_model_services();
+        model_services.Serve(false);
+        cyxwiz::servernode::core::SetHoldJobs({});
 
         // Last: who asked for the node's end sees by it that the ports are free, the
         // checkpoints there and the node's file written

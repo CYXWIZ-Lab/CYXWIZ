@@ -49,9 +49,11 @@ struct NodeConfig {
     bool training_enabled = true;
     int max_concurrent_jobs = 2;
 
-    // Deployment: off opens none of the model services (deployment, inference,
-    // HTTP API)
+    // Models for the owner's own programs: off opens none of the model services
+    // (deployment, inference, HTTP API)
     bool deployment_enabled = true;
+    int memory_for_models_mb = 0;  // that they may take together; 0: a quarter of what is lent
+    bool serve_models_again = true;  // after a restart
 
     // Logging
     std::string log_level = "info";

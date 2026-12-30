@@ -263,23 +263,32 @@ cyxwiz::AdmissionFacts JobExecutionServiceImpl::GatherAdmissionFacts(
     facts.route_verified = cyxwiz::servernode::JobRouteVerified(route);
     facts.job_memory = MemoryOf(config);
     const auto whole = cyxwiz::servernode::core::NodeDeviceBytes(type, device_id);
-    const auto lent = cyxwiz::servernode::core::LentDeviceBytes(type, device_id);
+    const auto room = cyxwiz::servernode::core::RoomOn(type, device_id, in_use);
     // 0 says "not known" here, so a device with nothing left counts as one byte
-    facts.device_memory = lent == 0 ? 0 : (lent > in_use ? lent - in_use : 1);
-    if (in_use > 0) {
+    facts.device_memory = room.lent == 0 ? 0 : std::max<std::uint64_t>(room.Free(), 1);
+    if (room.jobs > 0) {
         facts.memory_note = " free for jobs, beside the ones it has";
-    } else if (lent < whole) {
+    } else if (room.models > 0) {
+        facts.memory_note = " free for jobs, beside what its owner uses";
+    } else if (room.lent < whole) {
         facts.memory_note = " lent by its owner";
     }
     return facts;
 }
 
 std::int64_t JobExecutionServiceImpl::ReservedUntil(bool wait) const {
+    std::int64_t until = 0;
+    HoldJobs(wait, [&](const cyxwiz::servernode::core::JobsNow& jobs) { until = jobs.reserved_until; });
+    return until;
+}
+
+void JobExecutionServiceImpl::HoldJobs(
+    bool wait, const std::function<void(const cyxwiz::servernode::core::JobsNow&)>& look) const {
     std::unique_lock<std::mutex> lock(jobs_mutex_, std::defer_lock);
     if (wait) {
         lock.lock();
     } else if (!lock.try_lock()) {
-        return reserved_until_;
+        return look({jobs_bytes_, jobs_count_, reserved_until_});
     }
     std::int64_t until = 0;
     for (const auto& [id, latest] : reservations_) {
@@ -287,7 +296,38 @@ std::int64_t JobExecutionServiceImpl::ReservedUntil(bool wait) const {
         if (session) until = std::max(until, session->reservation_expires.load());
     }
     reserved_until_ = until;
-    return until;
+    const auto jobs = Jobs(Moment::Accept, {}, {});
+    jobs_bytes_ = jobs.bytes;
+    jobs_count_ = jobs.with_memory;
+    look({jobs.bytes, jobs.with_memory, until});
+}
+
+JobExecutionServiceImpl::JobsHere JobExecutionServiceImpl::Jobs(Moment moment, const std::string& but,
+                                                                const std::string& but_job) const {
+    JobsHere here;
+    std::set<std::string> streamed;  // runs that belong to a session
+    for (const auto& [reservation, latest] : reservations_) {
+        const auto session = latest.lock();
+        if (!session) continue;
+        streamed.insert(session->job_config.job_id());
+        streamed.insert(session->earlier_runs.begin(), session->earlier_runs.end());
+        if (!but.empty() && reservation == but) continue;
+        ++here.busy;
+        if (moment == Moment::Accept ? !session->waiting_for_new_job : session->is_running.load()) {
+            here.bytes += MemoryOf(session->job_config);
+            ++here.with_memory;
+        }
+    }
+    // Jobs the central server assigned run without a session
+    if (job_executor_) {
+        for (const auto& [id, memory] : job_executor_->ActiveJobMemory()) {
+            if ((!but_job.empty() && id == but_job) || streamed.count(id)) continue;
+            ++here.busy;
+            here.bytes += memory;
+            ++here.with_memory;
+        }
+    }
+    return here;
 }
 
 bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std::string& job_id) {
@@ -367,35 +407,20 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
         }
     }
 
-    std::size_t busy = 0;
-    std::uint64_t in_use = 0;
-    std::set<std::string> streamed;  // runs that belong to a session
     for (const auto& [reservation, latest] : reservations_) {
         const auto session = latest.lock();
-        if (!session) continue;
-        streamed.insert(session->job_config.job_id());
-        streamed.insert(session->earlier_runs.begin(), session->earlier_runs.end());
-        if (reservation == reservation_id) continue;
-        if (accepting && (session->job_id == config.job_id() || session->job_config.job_id() == config.job_id())) {
+        if (!accepting || !session || reservation == reservation_id) continue;
+        if (session->job_id == config.job_id() || session->job_config.job_id() == config.job_id()) {
             return refuse("This job still runs here in another reservation. Try again when it has ended.");
         }
-        ++busy;
-        if (accepting ? !session->waiting_for_new_job : session->is_running.load()) in_use += MemoryOf(session->job_config);
     }
-    // Jobs the central server assigned run without a session
-    if (job_executor_) {
-        for (const auto& [id, memory] : job_executor_->ActiveJobMemory()) {
-            if (id == config.job_id() || streamed.count(id)) continue;
-            ++busy;
-            in_use += memory;
-        }
-    }
+    const auto here = Jobs(moment, reservation_id, config.job_id());
     const auto most = static_cast<std::size_t>(limits.max_concurrent_jobs.load());
-    if (accepting && busy >= most) {
+    if (accepting && here.busy >= most) {
         return refuse(fmt::format("Node at capacity: it takes {} job{} at once and has {}. Try again when one ends.", most,
-                                  most == 1 ? "" : "s", busy));
+                                  most == 1 ? "" : "s", here.busy));
     }
-    const auto decision = cyxwiz::EvaluateJobAdmission(GatherAdmissionFacts(config, in_use));
+    const auto decision = cyxwiz::EvaluateJobAdmission(GatherAdmissionFacts(config, here.bytes));
     return decision.accepted ? Refusal{} : Refusal{decision.failure, decision.reason};
 }
 

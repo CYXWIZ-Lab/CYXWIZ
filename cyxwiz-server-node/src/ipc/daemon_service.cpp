@@ -29,6 +29,8 @@
 #include "core/log_level.h"
 #include "core/node_log.h"
 #include "core/lent_devices.h"
+#include "core/lent_memory.h"
+#include "model_tensors.h"
 
 #include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/device.h>
@@ -36,6 +38,7 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <ctime>
 #include <thread>
 #include <tuple>
@@ -226,7 +229,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
     // Job/deployment counts
     response->set_active_jobs(static_cast<int32_t>(core::JobsOfThisNode().List(false).size()));
     if (deployment_manager_) {
-        response->set_active_deployments(static_cast<int32_t>(deployment_manager_->GetActiveDeploymentCount()));
+        response->set_active_deployments(static_cast<int32_t>(deployment_manager_->Answering()));
     }
 
     // Metrics
@@ -315,6 +318,102 @@ grpc::Status DaemonServiceImpl::StreamJobUpdates(
 }
 
 // ============================================================================
+// Models
+// ============================================================================
+
+namespace {
+
+void Fill(daemon::ServedModel* message, const ServedModelInfo& info) {
+    message->set_id(info.model.id);
+    message->set_name(info.model.name);
+    message->set_state(info.state == ModelState::Answers   ? daemon::MODEL_STATE_ANSWERS
+                       : info.state == ModelState::Loading ? daemon::MODEL_STATE_LOADING
+                                                           : daemon::MODEL_STATE_FAILED);
+    message->set_problem(info.problem);
+    message->set_format(info.model.format);
+    message->set_runs_on(info.runs_on);
+    message->set_memory_bytes(info.memory);
+    message->set_since(info.since);
+    message->set_requests(info.requests);
+    message->set_last_request(info.last_request);
+    message->set_average_ms(info.mean_ms);
+    message->set_path(info.model.path);
+    message->set_rows_at_once(info.rows_at_once);
+    for (const auto& spec : info.inputs) {
+        auto* input = message->add_inputs();
+        input->set_name(spec.name);
+        if (spec.dtype == "string") continue;
+        for (const auto size : ExampleShape(spec)) input->add_shape(static_cast<std::int64_t>(size));
+        input->set_example(spec.example);
+    }
+}
+
+}  // namespace
+
+grpc::Status DaemonServiceImpl::ListModels(
+    grpc::ServerContext* /*context*/,
+    const ListModelsRequest* /*request*/,
+    ListModelsResponse* response) {
+
+    response->set_serving(deployment_manager_ && deployment_manager_->Serving());
+    response->set_address(models_address_);
+    response->set_only_this_machine(models_for_this_machine_);
+    std::vector<ModelPlace> places;
+    if (const auto route = NodeJobRoute()) places.push_back({route->type, route->device_id});
+    if (deployment_manager_) {
+        for (const auto& info : deployment_manager_->List()) {
+            Fill(response->add_models(), info);
+            if (info.memory > 0) places.push_back(info.place);
+        }
+    }
+
+    const auto lent = core::GetLentPaths();
+    if (!lent) return grpc::Status::OK;
+    const auto jobs = core::JobsOfThisMoment();
+    std::vector<std::size_t> shown;  // devices of the owner's choice
+    for (const auto& place : places) {
+        const auto path = std::find_if(lent->begin(), lent->end(), [&](const auto& one) {
+            return one.type == place.type && one.device_id == place.device_id;
+        });
+        if (path == lent->end() || std::find(shown.begin(), shown.end(), path->device) != shown.end()) continue;
+        const auto room = core::RoomOn(place.type, place.device_id, jobs.bytes);
+        if (room.lent == 0) continue;
+        shown.push_back(path->device);
+        auto* message = response->add_rooms();
+        message->set_device(cyxwiz::DeviceDisplayName(core::NodeDeviceName(place.type, place.device_id)));
+        message->set_lent_bytes(room.lent);
+        message->set_models_bytes(room.models);
+        message->set_jobs_bytes(room.jobs);
+        if (core::JobsTrainOn(place.type, place.device_id)) message->set_jobs(jobs.count);
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status DaemonServiceImpl::StopModel(
+    grpc::ServerContext* /*context*/,
+    const StopModelRequest* request,
+    StopModelResponse* response) {
+
+    const auto stopped = deployment_manager_ ? deployment_manager_->Stop(request->model()) : DeploymentManager::Stopped{};
+    response->set_success(stopped.found);
+    response->set_name(stopped.name);
+    response->set_memory_bytes(stopped.memory);
+    if (!stopped.found) response->set_error_message("No model \"" + request->model() + "\" is served here.");
+    return grpc::Status::OK;
+}
+
+grpc::Status DaemonServiceImpl::TryModelAgain(
+    grpc::ServerContext* /*context*/,
+    const TryModelAgainRequest* request,
+    TryModelAgainResponse* response) {
+
+    const auto problem = deployment_manager_ ? deployment_manager_->TryAgain(request->model()) : "This node serves no models.";
+    response->set_success(problem.empty());
+    response->set_error_message(problem);
+    return grpc::Status::OK;
+}
+
+// ============================================================================
 // Configuration
 // ============================================================================
 
@@ -364,6 +463,10 @@ grpc::Status DaemonServiceImpl::GetConfig(
     response->set_auth_api_url(cfg.auth_api_url);
     response->set_http_api_port(cfg.http_api_port);
     response->set_restart_required(CountsFromTheNextStart(cfg, options_));
+    response->set_serve_models(cfg.deployment_enabled);
+    response->set_memory_for_models_mb(cfg.memory_for_models_mb);
+    response->set_usual_memory_for_models_mb(core::UsualMemoryForModels());
+    response->set_serve_models_again(cfg.serve_models_again);
 
     return grpc::Status::OK;
 }
@@ -423,6 +526,11 @@ grpc::Status DaemonServiceImpl::SetConfig(
         if (request->has_server_ca_file()) cfg.server_ca_file = request->server_ca_file();
         if (request->has_auth_api_url()) cfg.auth_api_url = request->auth_api_url();
         if (request->has_http_api_port()) cfg.http_api_port = request->http_api_port();
+        if (request->has_serve_models()) cfg.deployment_enabled = request->serve_models();
+        if (request->has_memory_for_models_mb()) {
+            cfg.memory_for_models_mb = static_cast<int>(std::min<std::uint64_t>(request->memory_for_models_mb(), INT_MAX));
+        }
+        if (request->has_serve_models_again()) cfg.serve_models_again = request->serve_models_again();
     };
     const auto before = config_->GetConfig();
     auto after = before;
@@ -446,6 +554,13 @@ grpc::Status DaemonServiceImpl::SetConfig(
     const auto saved_config = config_->GetConfig();
     core::SetNodeLogLevel(saved_config.log_level);
     SetJobLimits(saved_config.training_enabled, saved_config.max_concurrent_jobs);
+    core::SetMemoryForModels(static_cast<std::uint64_t>(std::max(saved_config.memory_for_models_mb, 0)));
+    if (serve_models_ && !ending_) {
+        if (const auto failed = serve_models_(saved_config.deployment_enabled); !failed.empty()) {
+            response->set_error_message(failed + " The settings are saved; the node tries it again at its next start.");
+            return grpc::Status::OK;
+        }
+    }
 
     response->set_success(true);
     response->set_restart_required(CountsFromTheNextStart(saved_config, options_));
@@ -803,7 +918,7 @@ std::string DaemonServiceImpl::Lend(const std::vector<core::ChosenDevice>& chose
     }
 
     // What the central server hears of them: it sends jobs by the device's type
-    constexpr std::uint64_t kMegabyte = 1024 * 1024;
+    using core::kMegabyte;
     for (size_t i = 0; i < chosen.size(); ++i) {
         const auto& path = choice.best[i];
         if (!path) continue;
@@ -815,8 +930,10 @@ std::string DaemonServiceImpl::Lend(const std::vector<core::ChosenDevice>& chose
         device.device_name = chosen[i].name;
         device.is_enabled = true;
         device.vram_total_mb = known ? bytes / kMegabyte : chosen[i].memory_total_mb;
-        device.vram_allocated_mb =
-            known ? core::LentDeviceBytes(path->type, path->device_id) / kMegabyte : chosen[i].memory_lent_mb;
+        // Its models have a part of it, and 0 would say that all of it is lent
+        device.vram_allocated_mb = known ? std::max<std::uint64_t>(
+                                               core::RoomOn(path->type, path->device_id, 0).Free() / kMegabyte, 1)
+                                         : chosen[i].memory_lent_mb;
         device.cores_allocated = chosen[i].cores_lent;
         device.memory_total = device.vram_total_mb * kMegabyte;
         in_service.push_back(device);
@@ -826,6 +943,7 @@ std::string DaemonServiceImpl::Lend(const std::vector<core::ChosenDevice>& chose
 
 void DaemonServiceImpl::GoOn() {
     std::lock_guard<std::mutex> lock(account_mutex_);
+    if (ending_) return;
     const auto before = memory_.Get();
     JobLimits().offline_since = before.offline_since;
     if (std::none_of(before.devices.begin(), before.devices.end(), [](const auto& device) { return device.lent; })) return;

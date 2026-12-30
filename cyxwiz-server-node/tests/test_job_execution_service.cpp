@@ -1379,6 +1379,60 @@ TEST_CASE("Every job counts from the moment it is accepted", "[p2p][job]") {
     }
 }
 
+TEST_CASE("Jobs get what the owner's models leave free", "[p2p][job][models]") {
+    namespace core = cyxwiz::servernode::core;
+    JobExecutionServiceTest test;
+    LendAll lend_all;
+    constexpr std::uint64_t kGigabyte = 1024ull * 1024 * 1024;
+    const auto route = cyxwiz::servernode::NodeJobRoute();
+    REQUIRE(route);
+    core::SetNodeDeviceMemory({{route->type, route->device_id, 8 * kGigabyte}});
+    core::SetMemoryForModels(8192);
+    core::SetHoldJobs([&](bool wait, const auto& look) { test.service->HoldJobs(wait, look); });
+    struct Restore {
+        ~Restore() {
+            core::GiveBackOfModel("flowers");
+            core::SetHoldJobs({});
+            core::SetMemoryForModels(0);
+        }
+    } restore;
+    const auto job = [](const char* id, std::uint64_t gigabytes) {
+        JobConfig config;
+        config.set_job_id(id);
+        config.set_job_type(JOB_TYPE_TRAINING);
+        config.set_epochs(1);
+        config.set_batch_size(4);
+        config.set_dataset_uri("remote://engine");
+        config.set_estimated_memory(static_cast<std::int64_t>(gigabytes * kGigabyte));
+        return config;
+    };
+    const auto now = std::time(nullptr);
+    core::ModelClaim flowers{"flowers", route->type, route->device_id, 3 * kGigabyte};
+
+    SECTION("a model first") {
+        REQUIRE(core::TakeForModel(flowers, now) == "");
+        const auto why = SendJobAs(test, job("beside_a_model", 6));
+        INFO(why);
+        CHECK(why.find("5.0 GB free for jobs, beside what its owner uses") != std::string::npos);
+        CHECK(why.find("flowers") == std::string::npos);  // whoever rents hears of no model
+        CHECK(SendJobAs(test, job("beside_a_model", 3)) == "");
+    }
+    SECTION("a job first") {
+        REQUIRE(SendJobAs(test, job("before_a_model", 4)) == "");
+        core::JobsNow jobs;
+        test.service->HoldJobs(true, [&](const core::JobsNow& here) { jobs = here; });
+        CHECK(jobs.count == 1);
+        CHECK(jobs.bytes == 4 * kGigabyte);
+        CHECK(jobs.reserved_until > now);
+        // What was free when somebody reserved the device is theirs to the end
+        CHECK(core::TakeForModel(flowers, now).find("This computer is reserved until ") == 0);
+        CHECK(core::TakeForModel(flowers, jobs.reserved_until + 1) == "");
+        flowers.bytes = 5 * kGigabyte;
+        CHECK(core::TakeForModel(flowers, jobs.reserved_until + 1) ==
+              "It needs about 5,120 MB, and 4,096 MB of the 8,192 MB that you lend are free, beside the job that trains.");
+    }
+}
+
 TEST_CASE("A job with a very long id is refused", "[p2p][job]") {
     JobExecutionServiceTest test;
     RemoteGraphJob files;
