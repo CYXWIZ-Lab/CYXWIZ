@@ -3,10 +3,19 @@
 #pragma once
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
 
+#include <cstdint>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace cyxwiz::local_http {
+
+// JSON whose numbers have the digits that a float32 needs: 0.1, and not 0.10000000149011612.
+// Read back as float32 each is the number it was. By way of a double too, but for one:
+// 7.038531e-26 comes out one step beside it.
+using FloatJson = nlohmann::basic_json<std::map, std::vector, std::string, bool, std::int64_t, std::uint64_t, float>;
 
 // "localhost" of "localhost:8082", "[::1]" of "[::1]:8082"
 inline std::string HostOf(const std::string& address) {
@@ -42,6 +51,9 @@ inline bool HasIPv6() {
 
 // Its port is its own: usually another program could listen there too, and get the requests
 inline void OwnThePort(httplib::Server& server) {
+    // An answer goes out in two parts. Without this the second waits until the caller has
+    // confirmed the first, which it does after up to 200 ms.
+    server.set_tcp_nodelay(true);
 #ifdef _WIN32
     server.set_idle_interval(1, 0);  // else it looks for callers a thousand times a second
 #endif

@@ -7,6 +7,8 @@
 #include "../core/bert_encoder_contract.h"
 #include "../core/language_model_generation.h"
 #include "../core/model_importer.h"
+#include "../core/path_text.h"
+#include "../core/spatial_batch_layout.h"
 #include "../core/formats/cyxmodel_format.h"
 #include "../core/sequence_inference_response.h"
 #include "../core/sequence_model_input.h"
@@ -30,6 +32,7 @@
 namespace cyxwiz {
 
 using json = nlohmann::json;
+using local_http::FloatJson;
 namespace fs = std::filesystem;
 
 namespace {
@@ -137,10 +140,10 @@ bool ParseIntIdVector(const json& input,
 
 // Populate the final response once. The wire format uses Float32 values
 // even for double and integer model outputs.
-json TensorValuesToJson(const Tensor& tensor) {
+FloatJson TensorValuesToJson(const Tensor& tensor) {
     const size_t size = tensor.NumElements();
-    json output = json::array();
-    auto& values = output.get_ref<json::array_t&>();
+    FloatJson output = FloatJson::array();
+    auto& values = output.get_ref<FloatJson::array_t&>();
     values.reserve(size);
     const auto append = [&](const auto* data) {
         for (size_t i = 0; i < size; ++i)
@@ -193,7 +196,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
     if (!PrepareModelChange()) return false;
     std::lock_guard<std::mutex> lock(model_mutex_);
 
-    if (!fs::exists(model_path)) {
+    if (!fs::exists(PathFromText(model_path))) {
         last_error_ = "Model file not found: " + model_path;
         spdlog::error("{}", last_error_);
         return false;
@@ -284,6 +287,21 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
                 new_has_tokenizer_package ? &new_tokenizer_package : nullptr,
                 model_path);
         new_tokenizer = std::move(new_tokenizer_package.tokenizer);
+        if (new_language_model_contract.compatible) {
+            // One token says whether the model gives scores for the tokens of its tokenizer
+            std::string problem;
+            try {
+                const int64_t token = 0;
+                const auto scores = ValidateLanguageModelRuntimeOutput(
+                    new_model->Forward(Tensor({1, 1}, &token, DataType::Int64)), 1,
+                    new_language_model_contract.tokenizer_vocabulary_size);
+                problem = scores.error;
+            } catch (const std::exception& e) {
+                problem = e.what();
+            }
+            new_language_model_contract.compatible = problem.empty();
+            new_language_model_contract.error = problem;
+        }
         new_has_sequence_model = probe.has_sequence;
         new_sequence_batch_first = probe.sequence_batch_first;
         new_sequence_create_causal_lm_targets = probe.sequence_create_causal_lm_targets;
@@ -364,6 +382,8 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         sequence_batch_first_ = new_sequence_batch_first;
         served_lengths_ = std::move(new_served_lengths);
         embedding_modules_ = new_embedding_modules;
+        picture_shape_ = std::move(assets.picture_shape);
+        cached_token_ids_.clear();
         if (served_lengths_.Active())
             spdlog::info("Loaded model reads each token row's length ({} layer(s), pad id {})",
                          served_lengths_.reader_modules.size(), *served_lengths_.pad_id);
@@ -379,6 +399,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         pair_score_defaults_ = new_pair_score_defaults;
         decision_ = new_decision;
         model_path_ = model_path;
+        has_model_ = true;
 
         spdlog::info("Loaded model: {} ({} layers) on {}", GetModelName(), model_->Size(),
                      model_context_->route_identity);
@@ -394,6 +415,12 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
 void LocalInferenceServer::UnloadModel() {
     if (!PrepareModelChange()) return;
     std::lock_guard<std::mutex> lock(model_mutex_);
+    has_model_ = false;
+    if (model_context_) {
+        // ArrayFire frees an array with the device of the thread that lets go of it, and any thread may do this
+        const auto target = NeuralTargetOfExecutionContext(*model_context_);
+        (void)Device(target.platform, target.device_id).ActivateExact(false);
+    }
     model_.reset();
     model_context_.reset();
     text_tokenizer_.reset();
@@ -407,6 +434,8 @@ void LocalInferenceServer::UnloadModel() {
     sequence_batch_first_ = true;
     served_lengths_ = {};
     embedding_modules_ = 0;
+    picture_shape_.clear();
+    cached_token_ids_.clear();
     sequence_create_causal_lm_targets_ = false;
     sequence_max_sequence_length_ = 0;
     sequence_word_pad_id_ = 0;
@@ -421,14 +450,9 @@ void LocalInferenceServer::UnloadModel() {
     model_path_.clear();
 }
 
-bool LocalInferenceServer::HasModel() const {
-    std::lock_guard<std::mutex> lock(model_mutex_);
-    return model_ != nullptr;
-}
-
 std::string LocalInferenceServer::GetModelName() const {
     if (model_path_.empty()) return "";
-    return fs::path(model_path_).filename().string();
+    return PathText(PathFromText(model_path_).filename());
 }
 
 std::string LocalInferenceServer::GetEndpointUrl() const {
@@ -586,9 +610,8 @@ void LocalInferenceServer::HandleHealth(const httplib::Request&, httplib::Respon
 }
 
 void LocalInferenceServer::HandleModelInfo(const httplib::Request&, httplib::Response& res) {
-    std::lock_guard<std::mutex> lock(model_mutex_);
-
-    if (!model_) {
+    // Without model_mutex_, which a request holds while the model works: what is read here stays as it is until Stop
+    if (!HasModel()) {
         json error = {{"error", "No model loaded"}};
         res.status = 404;
         res.set_content(error.dump(), "application/json");
@@ -849,7 +872,8 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                 shape = {1, input_data.size()};
             }
         } else {
-            auto parsed = ParseNumericInferenceRows(input_json);
+            const auto given = request_body.find("shape");
+            auto parsed = ParseNumericInferenceInput(input_json, "input", given == request_body.end() ? nullptr : &*given);
             input_data = std::move(parsed.data);
             shape = std::move(parsed.shape);
         }
@@ -866,7 +890,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                                              "; the model reads each row up to its length, so pad each row at "
                                              "the end");
             }
-            input_tensor = Tensor(shape, input_data.data());
+            input_tensor = AsTrained(Tensor(shape, input_data.data()));
         }
 
     } catch (const std::exception& e) {
@@ -908,6 +932,8 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                 throw std::runtime_error(output_contract.error);
             }
         }
+        // The device may do the work only now, for this request and with the model to itself
+        (void)output_tensor.ReadData();
         request_count_++;
 
     } catch (const std::exception& e) {
@@ -929,7 +955,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
 
     // Format response
     const auto& output_shape = output_tensor.Shape();
-    json response;
+    FloatJson response;
     try {
         response["output"] = TensorValuesToJson(output_tensor);
     } catch (const std::exception& e) {
@@ -952,7 +978,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
     if (decision_ && output_shape.size() == 2 && output_tensor.GetDataType() == DataType::Float32) {
         const float* raw = output_tensor.ReadData<float>();
         const size_t rows = static_cast<size_t>(output_shape[0]), width = static_cast<size_t>(output_shape[1]);
-        json probabilities = json::array(), predicted = json::array();
+        FloatJson probabilities = FloatJson::array(), predicted = FloatJson::array();
         for (size_t r = 0; r < rows; ++r) {
             std::vector<float> p = DecisionProbabilities(*decision_, raw + r * width, width);
             predicted.push_back(ApplyModelDecision(*decision_, p));
@@ -1039,6 +1065,8 @@ void LocalInferenceServer::HandleEmbeddings(const httplib::Request& req,
     MetricEmbeddingInferenceInput input;
     try {
         input = ParseMetricEmbeddingInferenceInput(request_body);
+        std::lock_guard<std::mutex> lock(model_mutex_);
+        input.input = AsTrained(std::move(input.input));
     } catch (const std::exception& e) {
         json error = {
             {"error", {
@@ -1078,7 +1106,7 @@ void LocalInferenceServer::HandleEmbeddings(const httplib::Request& req,
     try {
         const auto output = BuildEmbeddingOutputResponse(
             embeddings, input.sample_ids, input.class_ids);
-        json response = EmbeddingOutputResponseToJson(output);
+        auto response = EmbeddingOutputResponseToJson<FloatJson>(output);
         auto end_time = std::chrono::high_resolution_clock::now();
         response["latency_ms"] = std::chrono::duration<double, std::milli>(
             end_time - start_time).count();
@@ -1099,7 +1127,20 @@ void LocalInferenceServer::HandleEmbeddings(const httplib::Request& req,
 
 Tensor LocalInferenceServer::ForwardEmbeddings(const Tensor& input) {
     served_lengths_.Give(*model_, input);
-    return embedding_modules_ > 0 ? model_->ForwardModules(input, 0, embedding_modules_) : model_->Forward(input);
+    Tensor embeddings = embedding_modules_ > 0 ? model_->ForwardModules(input, 0, embedding_modules_) : model_->Forward(input);
+    (void)embeddings.ReadData();  // the device may do the work only now, with the model to itself
+    return embeddings;
+}
+
+Tensor LocalInferenceServer::AsTrained(Tensor rows) const {
+    if (picture_shape_.empty()) return rows;
+    try {
+        return SpatialBatchFromRows(rows, picture_shape_);
+    } catch (const std::invalid_argument&) {
+        const auto size = [this](size_t dimension) { return std::to_string(picture_shape_.at(dimension)); };
+        throw std::invalid_argument("the model takes [N, " + size(0) + ", " + size(1) + ", " + size(2) +
+                                    "] (height, width, channels), or N rows of the same numbers in that order");
+    }
 }
 
 void LocalInferenceServer::HandlePairScore(const httplib::Request& req,
@@ -1138,6 +1179,9 @@ void LocalInferenceServer::HandlePairScore(const httplib::Request& req,
     MetricPairScoreInferenceInput input;
     try {
         input = ParseMetricPairScoreInferenceInput(request_body);
+        std::lock_guard<std::mutex> lock(model_mutex_);
+        input.input_a = AsTrained(std::move(input.input_a));
+        input.input_b = AsTrained(std::move(input.input_b));
     } catch (const std::exception& e) {
         json error = {
             {"error", {
@@ -1362,30 +1406,12 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
             return;
         }
 
-        Tensor contract_input({1, prompt_ids.size()},
-                              prompt_ids.data(),
-                              DataType::Int64);
-        const Tensor contract_logits = model_->Forward(contract_input);
-        const auto runtime_contract = ValidateLanguageModelRuntimeOutput(
-            contract_logits,
-            prompt_ids.size(),
-            language_model_contract_.tokenizer_vocabulary_size);
-        if (!runtime_contract.compatible) {
-            json error = {
-                {"error", {
-                    {"message", std::string("Model output contract failed: ") +
-                                    runtime_contract.error},
-                    {"type", "invalid_request_error"},
-                    {"code", "generation_output_contract_error"}
-                }}
-            };
-            res.status = 400;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
         LanguageModelGenerationConfig generation_config;
         generation_config.max_new_tokens = max_new_tokens;
+        generation_config.max_context_tokens = language_model_contract_.max_sequence_length;
+        generation_config.keep_steps = false;
+        generation_config.reuse_cache = &cached_token_ids_;
+        generation_config.should_cancel = req.is_connection_closed;
         generation_config.eos_token_id = eos_token_id;
         // The padding token is never written unless the request lists what to
         // block itself (an empty list blocks nothing).
@@ -1491,6 +1517,7 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
 
         const LanguageModelGenerationResult generation =
             GenerateTokenIdsWithReport(*model_, prompt_ids, generation_config, seed);
+        if (generation.stop_reason == LanguageModelGenerationStopReason::UserCancelled) return;  // nobody reads an answer
         const std::vector<int64_t>& generated_ids = generation.token_ids;
         const std::vector<int64_t>& new_token_ids = generation.new_token_ids;
 

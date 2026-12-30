@@ -15,12 +15,9 @@ struct NumericInferenceInput {
     std::vector<size_t> shape;
 };
 
-// One numeric row or a rectangular, nonempty batch of numeric rows.
-NumericInferenceInput ParseNumericInferenceRows(
-    const nlohmann::json& value, const std::string& path = "input");
-
-// The legacy /predict contract flattens nested arrays and accepts an optional
-// explicit shape. Without shape it retains the historical [1, element_count].
-NumericInferenceInput ParseLegacyNumericInferenceInput(const nlohmann::json& body);
+// A list of numbers is one row. Lists in lists are a batch in the shape that they are nested in,
+// up to 8 deep. `shape` is the request's own for the same numbers, in place of that.
+NumericInferenceInput ParseNumericInferenceInput(
+    const nlohmann::json& value, const std::string& path = "input", const nlohmann::json* shape = nullptr);
 
 }  // namespace cyxwiz

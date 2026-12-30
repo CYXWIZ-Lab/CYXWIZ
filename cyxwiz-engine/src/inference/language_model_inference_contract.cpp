@@ -140,8 +140,10 @@ LanguageModelPromptContract ValidateLanguageModelPromptIds(
             break;
         }
     }
-    if (max_sequence_length > 0 && prompt_ids.size() > max_sequence_length) {
-        AddIssue(issues, "prompt length exceeds tokenizer max sequence length");
+    if (max_sequence_length > 0 && prompt_ids.size() >= max_sequence_length) {
+        AddIssue(issues, "the prompt must leave room for a new token: the model reads up to " +
+                             std::to_string(max_sequence_length) + " tokens, and the prompt has " +
+                             std::to_string(prompt_ids.size()));
     }
 
     FinishContract(contract.compatible, contract.error, issues);

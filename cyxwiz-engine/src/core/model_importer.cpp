@@ -4,6 +4,7 @@
 #include "error_codes.h"
 #include "model_graph_compile.h"
 #include "path_text.h"
+#include "spatial_sequential_head.h"
 #include "model_builder.h"
 #include "weight_file.h"
 #include <cyxwiz/sequential.h>
@@ -136,11 +137,13 @@ static bool BuildModelFromGraph(
     const std::vector<int64_t>& trained_shape,
     SequentialModel& model,
     std::string& error_message,
-    std::vector<std::string>& warnings
+    std::vector<std::string>& warnings,
+    std::vector<size_t>& picture_shape
 ) {
     TrainingConfiguration config;
     if (!CompileModelGraph(graph_json, config, error_message, trained_shape)) return false;
     warnings = ExtensionWarnings(config);
+    if (UsesSpatialSequentialInput(config)) picture_shape = config.input_shape;
     if (config.RunsOnGraphRuntime()) {
         error_message = "the package holds a graph with branches; it loads as a graph model "
                         "(ModelImporter::ImportExecutableModel), not as a layer stack";
@@ -624,7 +627,8 @@ ImportResult ModelImporter::ImportCyxModel(
         if (!graph_json.empty()) {
             std::string build_error;
             std::vector<std::string> extension_warnings;
-            if (!BuildModelFromGraph(graph_json, config.input_shape, model, build_error, extension_warnings)) {
+            std::vector<size_t> picture_shape;
+            if (!BuildModelFromGraph(graph_json, config.input_shape, model, build_error, extension_warnings, picture_shape)) {
                 // A saved architecture is authoritative. Shape guessing can replace
                 // a transformer with unrelated Dense layers and obscure the cause.
                 result.success = false;
@@ -634,6 +638,7 @@ ImportResult ModelImporter::ImportCyxModel(
                 return result;
             } else {
                 model_built = true;
+                if (serving) serving->picture_shape = std::move(picture_shape);
                 result.warnings.insert(result.warnings.end(), extension_warnings.begin(),
                                        extension_warnings.end());
             }

@@ -70,7 +70,7 @@ public:
     /**
      * Check if a model is loaded
      */
-    bool HasModel() const;
+    bool HasModel() const { return has_model_; }
 
     /**
      * Start serving on the specified port of this computer (127.0.0.1 and ::1);
@@ -162,6 +162,13 @@ private:
     size_t embedding_modules_ = 0;
     // One forward for embeddings, up to that layer; model_mutex_ held.
     Tensor ForwardEmbeddings(const Tensor& input);
+    // Height, width and channels of one sample, for a model that takes it like that; else empty.
+    std::vector<size_t> picture_shape_;
+    // A request's rows as the first layer had them in training. Throws when they are no such samples.
+    Tensor AsTrained(Tensor rows) const;
+    // The tokens of the last text that the model's key/value cache still holds: a chat sends all
+    // of itself again with each message, and only its end is read. model_mutex_ held.
+    std::vector<int64_t> cached_token_ids_;
     bool sequence_create_causal_lm_targets_ = false;
     size_t sequence_max_sequence_length_ = 0;
     int64_t sequence_word_pad_id_ = 0;
@@ -178,6 +185,7 @@ private:
     std::optional<ModelDecision> decision_;
 
     std::string model_path_;
+    std::atomic<bool> has_model_{false};  // for whoever asks while the model works
     int port_ = 0;
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> request_count_{0};
