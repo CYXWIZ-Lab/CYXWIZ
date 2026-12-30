@@ -22,6 +22,10 @@
 #include "core/training_export_metadata.h"
 #include "core/training_pass.h"
 
+#ifdef CYXWIZ_HAS_GGUF
+#include <gguf.h>
+#endif
+
 #include <arrayfire.h>
 #include <catch2/catch_test_macros.hpp>
 #include <grpcpp/grpcpp.h>
@@ -383,6 +387,33 @@ TEST_CASE("A language model writes, and an impossible request does no harm", "[.
     CHECK_FALSE(loader.Infer({{"numbers", cyxwiz::Tensor({2}, unknown)}}, outputs));
     const float ids[] = {1, 100, 200};
     CHECK(loader.Infer({{"input_ids", cyxwiz::Tensor({3}, ids)}}, outputs));
+}
+
+TEST_CASE("A language model whose head says nonsense is refused", "[served_models][gguf]") {
+    TempDir dir;
+    // A GGUF file without weights: what it says of itself, each value with its type
+    const auto head = [&](const std::string& name, const std::vector<std::pair<std::string, std::uint32_t>>& numbers) {
+        std::ofstream file(dir.path / name, std::ios::binary);
+        const auto put = [&](auto value) { file.write(reinterpret_cast<const char*>(&value), sizeof(value)); };
+        file << "GGUF";
+        put(std::uint32_t{3});
+        put(std::int64_t{0});
+        put(static_cast<std::int64_t>(numbers.size()));
+        for (const auto& [key, number] : numbers) {
+            put(static_cast<std::uint64_t>(key.size()));
+            file << key;
+            put(std::int32_t{GGUF_TYPE_UINT32});
+            put(number);
+        }
+        return cyxwiz::PathText(dir.path / name);
+    };
+    // A number where a name, and one where the list of its words belongs
+    for (const auto& path : {head("name.gguf", {{"general.architecture", 7}}), head("words.gguf", {{"tokenizer.ggml.tokens", 7}})}) {
+        GGUFLoader loader;
+        CHECK(loader.MemoryToLoad(path) > 0);
+        CHECK_FALSE(loader.Load(path));
+        CHECK(loader.Problem().find("llama.cpp cannot load it") == 0);
+    }
 }
 #endif
 

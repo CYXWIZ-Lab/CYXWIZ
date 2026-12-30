@@ -526,17 +526,22 @@ uint64_t GGUFLoader::MemoryToLoad([[maybe_unused]] const std::string& model_path
         Refuse("Its file cannot be read as GGUF.");
         return 0;
     }
-    const auto key = gguf_find_key(file.get(), "general.architecture");
+    // Asked for as another type than it is, a value ends the program
+    const auto of_type = [&](const std::string& name, gguf_type type) {
+        const auto id = gguf_find_key(file.get(), name.c_str());
+        return id >= 0 && gguf_get_kv_type(file.get(), id) == type ? id : -1;
+    };
+    const auto key = of_type("general.architecture", GGUF_TYPE_STRING);
     const std::string architecture = key < 0 ? "" : gguf_get_val_str(file.get(), key);
     const auto number = [&](const std::string& name) -> uint64_t {
-        const auto id = gguf_find_key(file.get(), (architecture + "." + name).c_str());
-        return id >= 0 && gguf_get_kv_type(file.get(), id) == GGUF_TYPE_UINT32 ? gguf_get_val_u32(file.get(), id) : 0;
+        const auto id = of_type(architecture + "." + name, GGUF_TYPE_UINT32);
+        return id < 0 ? 0 : gguf_get_val_u32(file.get(), id);
     };
     const uint64_t layers = number("block_count"), width = number("embedding_length"), heads = number("attention.head_count");
     const uint64_t shared_heads = number("attention.head_count_kv");  // 0: each head has its own
     const uint64_t kept = heads == 0 ? 0 : width / heads * (shared_heads ? shared_heads : heads);
     constexpr uint64_t kKeyAndValue = 2 * 2;  // of two bytes each
-    const auto words = gguf_find_key(file.get(), "tokenizer.ggml.tokens");
+    const auto words = of_type("tokenizer.ggml.tokens", GGUF_TYPE_ARRAY);
     const uint64_t scores = (words < 0 ? 0 : gguf_get_arr_n(file.get(), words)) * llama_context_default_params().n_ubatch * sizeof(float);
     return weights + layers * kept * static_cast<uint64_t>(impl_->n_ctx) * kKeyAndValue + scores;
 #endif
