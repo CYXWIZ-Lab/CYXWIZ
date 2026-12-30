@@ -128,7 +128,7 @@
 #define ICON_FA_LIST_UL             "\xef\x83\x8a"  // U+F0CA - unordered list
 
 // Cloud/Download
-#define ICON_FA_CLOUD_ARROW_DOWN    "\xef\x83\x80"  // U+F0ED - cloud download
+#define ICON_FA_CLOUD_ARROW_DOWN    "\xef\x83\xad"  // U+F0ED - cloud download
 
 // Network/Connection
 #define ICON_FA_NETWORK_WIRED       "\xef\x9b\xbf"  // U+F6FF
