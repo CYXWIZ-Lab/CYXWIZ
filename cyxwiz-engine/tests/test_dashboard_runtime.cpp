@@ -231,6 +231,31 @@ int main() {
         r = engine.Run(StripQuery("Spotify", spec.filters, profile, "album_type", false));
         Check(r.ok, "summary with a category target (most frequent value): " + r.error);
 
+        // NaN is a missing value in every count of a dashboard, as in Data
+        // Studio's profile: 1, NaN, NULL, 4 has two.
+        {
+            arrow::DoubleBuilder values;
+            (void)values.Append(1.0);
+            (void)values.Append(NAN);
+            (void)values.AppendNull();
+            (void)values.Append(4.0);
+            std::shared_ptr<arrow::Array> column;
+            (void)values.Finish(&column);
+            const auto readings = arrow::Table::Make(arrow::schema({arrow::field("reading", arrow::float64())}), {column});
+            Check(engine.AttachArrow("Readings", 1, readings, &error), "attach NaN: " + error);
+            const DatasetProfile nan_profile = ProfileTable("Readings", run);
+            Check(nan_profile.ok() && nan_profile.MissingCells() == 2, "NaN: the profile counts it: " + nan_profile.error);
+            r = engine.Run(MissingQuery(miss, "Readings", FilterState{}, {"reading"}, {}));
+            Check(r.ok && D(r, "m0") == 2, "NaN: the Missing card counts it: " + r.error);
+            r = engine.Run(StripQuery("Readings", FilterState{}, nan_profile, "", false));
+            Check(r.ok && D(r, "missing_now") == 2, "NaN: the summary strip counts it: " + r.error);
+            WidgetSpec share = kpi;
+            share.measure = Measure::MissingPct;
+            share.field = "reading";
+            r = engine.Run(KpiQuery(share, "Readings", FilterState{}));
+            Check(r.ok && D(r, "value") == 50.0, "NaN: the missing share counts it: " + r.error);
+        }
+
         // Bindings: fine, a missing field with a rename candidate, a type change.
         std::map<std::string, std::string> known;
         for (const auto& c : contract.columns) known[c.name] = c.type;

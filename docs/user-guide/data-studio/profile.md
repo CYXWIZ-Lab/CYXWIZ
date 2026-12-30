@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-30
 related:
   - explore.md
   - missing-values-and-outliers.md
@@ -42,7 +42,8 @@ missing cells).
 The table has a row per column: type, **role**, where the role comes from,
 the values (range, dates from - to, or distinct values), missing (count and
 share), mean, std, median and outliers (outside 1.5 times the interquartile
-range).
+range). Empty cells and `NaN` count as missing, as they do in training, and
+the figures are those of the other values.
 
 ## Set a column's role
 
@@ -83,7 +84,8 @@ Example (Spotify, 8,582 rows): `track_id` and `album_id` are ID;
 ## Look at one column
 
 Click a column for its distribution (a histogram for numbers, the most
-frequent values otherwise) and its figures: non-missing, missing, distinct,
+frequent values otherwise) and its figures: non-missing, missing (with how
+many of them are `NaN`), distinct,
 min, quartiles, max, mean, std, outliers, text length and type. The
 strongest correlations between number columns (Pearson) are listed under
 the details (Spotify: `artist_popularity` and `artist_followers` +0.64).

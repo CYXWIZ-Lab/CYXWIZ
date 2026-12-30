@@ -249,6 +249,10 @@ void MissingView::RenderColumn(const ExploreContext& context) {
     ImGui::TextColored(t.warning, "%s", ev::Count(c->missing, "row", "rows").c_str());
     ImGui::SameLine(0.0f, 4.0f);
     ImGui::Text("missing (%s)", ev::Share(c->missing, p.rows).c_str());
+    if (c->missing_nan) {
+        ImGui::SameLine();
+        ImGui::TextColored(t.text_faint, "%s as NaN", ev::Number(c->missing_nan).c_str());
+    }
     if (c->missing_text) {
         ImGui::SameLine();
         ImGui::TextColored(t.text_faint, "%s as text", ev::Number(c->missing_text).c_str());
@@ -256,18 +260,19 @@ void MissingView::RenderColumn(const ExploreContext& context) {
     Bullets(ev::MissingAdvice(100.0 * static_cast<double>(c->missing) / static_cast<double>(std::max<size_t>(1, p.rows))));
 
     const auto& texts = TextsFor(context, column_);
+    const bool has_nan = c->missing_nan > 0;
     const std::string blocker = !on_drop_rows ? "Prepare is not available" : drop_blocker ? drop_blocker() : std::string();
     const std::string drop_reason = blocker.empty() ? std::string() : blocker;
     if (ui::SecondaryButton("Drop these rows in Prepare", blocker.empty(), drop_reason.c_str())) {
-        message_ = on_drop_rows(column_, texts);
+        message_ = on_drop_rows(column_, texts, has_nan);
         message_error_ = message_.rfind("Added", 0) != 0;
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && blocker.empty())
-        ImGui::SetTooltip("%s", ev::StepTip("Keep rows", "the rows where " + column_ + " is not empty" +
+        ImGui::SetTooltip("%s", ev::StepTip("Keep rows", "the rows where " + column_ + " is not empty" + (has_nan ? " and is not NaN" : "") +
                                                               (texts.empty() ? "" : " and is not one of the texts marked as missing")).c_str());
     ImGui::SameLine();
     if (ui::LinkButton("Open in Query", static_cast<bool>(on_open_query)))
-        on_open_query(ev::MissingRowsSql(context.shown, column_, texts));
+        on_open_query(ev::MissingRowsSql(context.shown, column_, texts, has_nan));
     // Fill in Prepare (TOFIX129 D7a G2): a Fill Missing Values step on this
     // column. Numbers take a statistic or a constant; other columns the mode
     // or a constant. The step learns the statistic from the Train rows.
@@ -303,8 +308,9 @@ void MissingView::RenderColumn(const ExploreContext& context) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && fill_reason.empty()) {
             const std::string with = constant ? std::string(" with ") + fill_value_
                                               : " with the " + std::string(strategies[fill_strategy_]) + " of its Train rows";
-            ImGui::SetTooltip("%s\nIt fills the empty cells of %s%s; texts marked as missing are values to it (drop those rows, or make them empty first).",
-                              ev::StepTip("Fill Missing Values", column_ + " with its empty cells filled").c_str(), column_.c_str(), with.c_str());
+            ImGui::SetTooltip("%s\nIt fills the empty cells%s of %s%s; texts marked as missing are values to it (drop those rows, or make them empty first).",
+                              ev::StepTip("Fill Missing Values", column_ + " with its empty cells filled").c_str(), has_nan ? " and NaN" : "",
+                              column_.c_str(), with.c_str());
         }
     }
     if (!message_.empty()) {

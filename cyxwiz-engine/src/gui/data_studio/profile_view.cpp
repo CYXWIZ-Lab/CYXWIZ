@@ -529,7 +529,8 @@ void ProfileView::RenderDetail() {
                 ImGui::TextUnformatted(value.c_str());
             };
             row("Non-missing", Thousands(c.facts.non_null));
-            row("Missing", Thousands(c.missing) + (c.missing_text ? " (" + Thousands(c.missing_text) + " as text)" : std::string()));
+            row("Missing", Thousands(c.missing) + (c.missing_nan ? " (" + Thousands(c.missing_nan) + " as NaN)" : std::string()) +
+                               (c.missing_text ? " (" + Thousands(c.missing_text) + " as text)" : std::string()));
             if (c.empty_text) row("Empty text", Thousands(c.empty_text) + " (not counted as missing)");
             row("Distinct", Thousands(c.facts.distinct) + (profile_->exact ? "" : " (about)"));
             if (c.numeric) {

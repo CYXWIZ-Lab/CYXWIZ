@@ -2,6 +2,7 @@
 
 #include "data_budget.h"
 #include "graph_compiler_dataset_hooks.h"
+#include "nan_as_null_sql.h"
 #include "normalize_from_training.h"
 
 #include <algorithm>
@@ -45,6 +46,9 @@ bool IsNumber(ColumnFacts::Type t) {
     return t == ColumnFacts::Type::Integer || t == ColumnFacts::Type::Float;
 }
 
+// The types that have a NaN (a DECIMAL reads as Float above and has none).
+bool HoldsNan(const std::string& sql_type) { return sql_type == "FLOAT" || sql_type == "DOUBLE"; }
+
 // A cell of a one-row (or any) result by column name.
 std::shared_ptr<arrow::Scalar> Cell(const std::shared_ptr<arrow::Table>& t, const std::string& name, int64_t row = 0) {
     if (!t) return nullptr;
@@ -72,6 +76,11 @@ std::string AsText(const std::shared_ptr<arrow::Scalar>& s) {
 }
 
 }  // namespace
+
+std::string ValueSql(const ProfiledColumn& column) {
+    const std::string quoted = Q::QuoteIdentifier(column.facts.name);
+    return HoldsNan(column.sql_type) ? NanAsNullSql(quoted) : quoted;
+}
 
 std::vector<ColumnFacts> DatasetProfile::Facts() const {
     std::vector<ColumnFacts> out;
@@ -175,9 +184,10 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
         const size_t end = std::min(p.columns.size(), b + kBatch);
         for (size_t i = b; i < end; ++i) {
             const auto& c = p.columns[i];
-            const std::string col = Q::QuoteIdentifier(c.facts.name);
+            const std::string col = ValueSql(c);
             const std::string k = "c" + std::to_string(i) + "_";
             sql += ", count(" + col + ") AS " + k + "nn";
+            if (HoldsNan(c.sql_type)) sql += ", count_if(isnan(" + Q::QuoteIdentifier(c.facts.name) + ")) AS " + k + "nan";
             sql += wide ? ", approx_count_distinct(" + col + ") AS " + k + "d" : ", count(DISTINCT " + col + ") AS " + k + "d";
             auto mt = options.missing_text.find(c.facts.name);
             if (mt != options.missing_text.end() && !mt->second.empty()) {
@@ -209,6 +219,7 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
             auto& c = p.columns[i];
             const std::string k = "c" + std::to_string(i) + "_";
             const size_t nn = AsCount(Cell(r.table, k + "nn"));
+            c.missing_nan = AsCount(Cell(r.table, k + "nan"));
             c.missing_text = AsCount(Cell(r.table, k + "mt"));
             c.missing = p.rows - std::min(p.rows, nn) + c.missing_text;
             c.facts.rows = p.rows;
@@ -219,6 +230,8 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
                 const auto& texts = options.missing_text.at(c.facts.name);
                 c.facts.distinct -= std::min(c.facts.distinct, texts.size());
             }
+            // An approximate count can come out above the values it counted.
+            c.facts.distinct = std::min(c.facts.distinct, c.facts.non_null);
             if (c.numeric) {
                 c.min = AsDouble(Cell(r.table, k + "min"));
                 c.max = AsDouble(Cell(r.table, k + "max"));
@@ -277,7 +290,7 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
         }
         progress(0.6f + 0.3f * static_cast<float>(i) / static_cast<float>(detail), "Values of " + p.columns[i].facts.name);
         auto& c = p.columns[i];
-        const std::string col = Q::QuoteIdentifier(c.facts.name);
+        const std::string col = ValueSql(c);
         if (!c.numeric || c.facts.distinct <= 50) {
             // Approximate: approx_top_k's candidates (fixed memory), each
             // then counted exactly; a GROUP BY over every value would not fit.
@@ -328,7 +341,7 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
         for (size_t j = b; j < end; ++j) {
             const auto& c = p.columns[nums[j]];
             const double iqr = c.q3 - c.q1;
-            const std::string col = Q::QuoteIdentifier(c.facts.name);
+            const std::string col = ValueSql(c);
             sql += ", count_if(" + col + " < " + Num(c.q1 - 1.5 * iqr) + " OR " + col + " > " + Num(c.q3 + 1.5 * iqr) + ") AS o" +
                    std::to_string(nums[j]);
         }
@@ -382,16 +395,20 @@ ColumnCorrelations Correlate(const std::string& table, const std::vector<std::st
     m.pairs.assign(n * n, 0);
     for (size_t i = 0; i < n; ++i) m.r[i * n + i] = 1.0;
     if (n < 2) return m;
+    // Each column's value once, NaN as NULL (corr fails on one); the pairs read these.
+    std::string values;
+    for (size_t i = 0; i < n; ++i)
+        values += (i ? ", " : "") + NanAsNullSql("CAST(" + Q::QuoteIdentifier(columns[i]) + " AS DOUBLE)") + " AS v" + std::to_string(i);
     std::string sql = "SELECT 1 AS one";
     for (size_t a = 0; a < n; ++a)
         for (size_t b = a + 1; b < n; ++b) {
-            const std::string ca = Q::QuoteIdentifier(columns[a]), cb = Q::QuoteIdentifier(columns[b]);
+            const std::string va = "v" + std::to_string(a), vb = "v" + std::to_string(b);
             const std::string k = std::to_string(a) + "_" + std::to_string(b);
-            sql += ", corr(CAST(" + ca + " AS DOUBLE), CAST(" + cb + " AS DOUBLE)) AS r" + k;
-            sql += ", count_if(" + ca + " IS NOT NULL AND " + cb + " IS NOT NULL) AS n" + k;
+            sql += ", corr(" + va + ", " + vb + ") AS r" + k;
+            sql += ", count_if(" + va + " IS NOT NULL AND " + vb + " IS NOT NULL) AS n" + k;
         }
     QueryRequest req;
-    req.sql = sql + " FROM " + Q::QuoteIdentifier(table);
+    req.sql = sql + " FROM (SELECT " + values + " FROM " + Q::QuoteIdentifier(table) + ")";
     req.inputs = {table};
     req.label = "Correlations";
     req.cache = cache;

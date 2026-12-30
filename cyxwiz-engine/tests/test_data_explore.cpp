@@ -28,16 +28,16 @@ void Check(bool condition, const std::string& message) {
 bool Near(double a, double b, double tol = 1e-9) { return std::fabs(a - b) <= tol * std::max(1.0, std::fabs(b)); }
 
 // 12 rows (1-based row numbers below):
-//   a: 1..10, NULL at 11, 100 at 12 (the outlier)
+//   a: 1..10, NULL (or NaN) at 11, 100 at 12 (the outlier)
 //   b: 2 x row, NULL at 3 and 11
 //   s: "x", "N/A" at 5 (a missing text), NULL at 11
 //   c: 7 everywhere (no spread)
-std::shared_ptr<arrow::Table> Table() {
+std::shared_ptr<arrow::Table> Table(bool nan_at_11 = false) {
     arrow::DoubleBuilder a;
     arrow::Int64Builder b, c;
     arrow::StringBuilder s;
     for (int row = 1; row <= 12; ++row) {
-        if (row == 11) (void)a.AppendNull();
+        if (row == 11) (void)(nan_at_11 ? a.Append(NAN) : a.AppendNull());
         else (void)a.Append(row == 12 ? 100.0 : row);
         if (row == 3 || row == 11) (void)b.AppendNull();
         else (void)b.Append(2 * row);
@@ -225,6 +225,32 @@ int main() {
         Check(p.correlations.size() == 1 && Near(std::get<2>(p.correlations[0]), r, 1e-9), "strongest pairs from the matrix");
         const ColumnCorrelations chosen = Correlate("t", {"b", "a", "c"}, run, false);
         Check(chosen.ok() && Near(chosen.At(0, 1), r, 1e-9) && std::isnan(chosen.At(0, 2)), "chosen columns; no spread is NaN");
+
+        // The same table with a NaN where a had its NULL: NaN is missing too,
+        // so every answer is the same.
+        Check(engine.AttachArrow("u", 1, Table(true), &error), "attach with NaN: " + error);
+        const DatasetProfile q = ProfileTable("u", run, options);
+        Check(q.ok() && q.Find("a")->missing == 1 && q.Find("a")->missing_nan == 1, "NaN: profiled, one missing in a: " + q.error);
+        const explore::MissingSummary mq = explore::SummariseMissing(q, texts, run);
+        Check(mq.ok() && mq.incomplete_rows == 3 && mq.patterns.size() == 3 &&
+                  mq.patterns[0].columns == std::vector<std::string>{"a", "b", "s"},
+              "NaN: the same incomplete rows and patterns: " + mq.error);
+        Check(RowNumbers(explore::MissingRows("u", "a", {}, 0, run)) == std::vector<int64_t>{11}, "NaN: row 11 is listed as missing");
+        const ProfiledColumn* aq = q.Find("a");
+        const auto nq = explore::CountOutliers("u", *aq, iqr, run);
+        Check(nq.ok() && nq.low == 0 && nq.high == 1, "NaN: not counted as a high outlier");
+        Check(RowNumbers(explore::OutlierRows("u", *aq, explore::OutlierRule::Iqr, iqr, 0, run)) == std::vector<int64_t>{12},
+              "NaN: not listed as an outlier");
+        Check(Near(explore::MedianAbsoluteDeviation("u", *aq, run, &error), 3.0), "NaN: MAD of a is still 3: " + error);
+        const explore::ColumnFigures fq = explore::Figures("u", "a", true, run);
+        Check(fq.ok() && fq.count == 11 && Near(fq.mean, mean) && Near(fq.std, sd) && Near(fq.max, 100) && std::isfinite(fq.skewness) &&
+                  std::isfinite(fq.kurtosis) && Near(fq.whisker_hi, 10),
+              "NaN: the figures of the 11 values: " + fq.error);
+        const explore::Bins bq = explore::CountBins("u", "a", 1.0, 100.0, 3, run);
+        Check(bq.ok() && bq.counts == std::vector<size_t>{10, 0, 1}, "NaN: in no bin: " + bq.error);
+        const explore::ColumnFit fit = explore::FitColumn("u", "a", 11, run);
+        Check(fit.ok() && fit.values.size() == 11, "NaN: not a value to fit: " + fit.error);
+        Check(Near(q.correlation.At(0, 1), r, 1e-9) && q.correlation.PairRows(0, 1) == 10, "NaN: the pair leaves its row out");
     }
     fs::remove_all(root, ec);
     std::cout << "data explore: all checks passed\n";
