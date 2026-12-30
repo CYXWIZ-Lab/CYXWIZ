@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-30
 related:
   - ../security/index.md
   - ../security/server-node-hardening.md
@@ -17,9 +17,9 @@ redirect_from: []
 
 **The Engine sends nothing on its own.** It has no telemetry, no usage
 statistics, no update check and no crash upload. It contacts a server only
-when you sign in, use a cloud or remote feature, install something, or use a
-plugin that downloads. This page lists every such contact found in the
-source code.
+when you sign in, use a cloud or remote feature, download a dataset, install
+something, or use a plugin that downloads. This page lists every such contact
+found in the source code.
 
 ## The Engine
 
@@ -29,6 +29,9 @@ source code.
 | You stay signed in | The same address | Every 5 minutes the Engine checks the token's expiry on your computer. When less than 2 hours remain it sends the token to `/auth/refresh` for a new one. |
 | You open the server settings in **Preferences** | The server address shown there | A request to each CyxWiz service at that address, to say whether it answers. |
 | You open the Cloud Browser or the cloud dataset manager while signed in, or load a cloud dataset in Data Input | The CyxCloud gateway | Your sign-in token, then the dataset listings you ask for and the files of a dataset you load or train on. |
+| You click **Show files**, **Download** or **Download again** for a Kaggle dataset in Data Input | `api.kaggle.com`, then the storage address that Kaggle gives for a file | The name of the dataset or competition you typed, the version and the names of the files you ticked. Your Kaggle token, when you saved one, goes to Kaggle's own addresses only (`api.kaggle.com` and `www.kaggle.com`), never to the storage address. |
+| You click the same buttons for a Hugging Face dataset | `huggingface.co`, then the storage address that Hugging Face gives for a file | The dataset's name, the version and the names of the files you ticked. Your Hugging Face token, when you saved one, goes to Hugging Face's own addresses only (`huggingface.co` and `hf.co`), never to the storage address. |
+| You click **Test** on **Preferences > Data sources** | `api.kaggle.com` or `huggingface.co` | The saved token of that provider, to ask whether it is accepted. |
 | You share a cloud dataset with a person in the Cloud Browser | The sign-in address, then the CyxCloud gateway | The email address you typed and your sign-in token, to `/users/find`; then the found account's id, what they may do, and the address as the label only you see. |
 | You make a cloud dataset public | The CyxCloud gateway | The description, the license and your confirmation. Every signed-in account can then read the data and sees your username. |
 | You use **Server Connection**, reserve a node or train remotely | The central server, then the reserved server node | Your sign-in token and the reservation; the job (the graph and its settings) and its dataset to the node, or the dataset to CyxCloud. Metrics and the trained model come back. |
@@ -37,7 +40,12 @@ source code.
 | You run a Python script | Whatever the script contacts | Whatever the script sends. |
 | You click a Help link, **Create an account** or a download link | Your web browser opens the page | Nothing from the Engine itself. |
 
-The token is stored on your computer in `session.json`:
+Requests to Kaggle and Hugging Face carry the user agent `CyxWiz-Engine/1.0`
+and nothing else about you or your project. Where their tokens are kept
+depends on your system; see
+[Where a token is kept](../main-window/preferences.md#where-a-token-is-kept).
+
+The sign-in token is stored on your computer in `session.json`:
 `%APPDATA%\CyxWiz\Engine` on Windows and `~/.cyxwiz/Engine` on Linux and
 macOS, where only your user can read it (the folder is `0700`, the file
 `0600`).

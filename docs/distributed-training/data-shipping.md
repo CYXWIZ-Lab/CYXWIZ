@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: remote
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-30
 related:
   - run-a-remote-job.md
   - cloud-datasets.md
@@ -65,7 +65,10 @@ See [Train from a CyxCloud dataset](cloud-datasets.md).
 
 ## What is sent and what stays
 
-- The training and validation inputs are sent.
+- The training and validation inputs are sent. When one of them reads a file
+  downloaded from Kaggle or Hugging Face, the Engine names it and its licence
+  and asks before a new job starts. A resumed job asks when it would send
+  such a file that you have not allowed for it in this reservation.
 - A supplied **Test** input (the Data Split's third pin) never leaves the
   Engine, whether it is a local file or in CyxCloud: test the trained model
   in the Engine.

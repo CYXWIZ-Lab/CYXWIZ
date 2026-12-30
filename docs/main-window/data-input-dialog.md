@@ -7,11 +7,12 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-30
 related:
   - node-dialogs.md
   - data-input-formats.md
   - ../user-guide/data-studio/bring-in-data.md
+  - ../user-guide/data-studio/download-a-dataset.md
   - ../concepts/loaded-data.md
 redirect_from: []
 ---
@@ -58,7 +59,15 @@ the selected label column, rename one before reading the distribution.
 
 ## Source: the file or folder, then how its rows are used
 
-**1. Source** has one field, **File or folder**, with **Browse file...**
+**1. Source** begins with where the data is:
+
+| Choice | What it is |
+| --- | --- |
+| **This computer** | A file or folder, described in this section |
+| **CyxCloud** | A file of a dataset in your account; see [Train from a CyxCloud dataset](../distributed-training/cloud-datasets.md) |
+| **Kaggle**, **Hugging Face** | Files that the dialog downloads into the project; see [the next section](#kaggle-and-hugging-face) |
+
+**This computer** has one field, **File or folder**, with **Browse file...**
 and **Browse folder...**. Under it, **Detected** says what it is:
 
 - a file: its format and columns (*CSV table, 30.0 MB, 3 columns:
@@ -99,6 +108,50 @@ from this node. The label column is the one you pick: **(none)** means the
 table has no label, and nothing takes a column by its name for you. How
 training reads it, and when it refuses it, is in [How training reads the
 label](../user-guide/training/labels-and-targets.md).
+
+### Kaggle and Hugging Face
+
+These two choices list a dataset's files and download the ones you tick into
+the project's datasets folder. Then the dialog goes back to **This computer**
+with the first of them. The steps are in [Download a dataset from Kaggle or
+Hugging Face](../user-guide/data-studio/download-a-dataset.md). They need an
+open project.
+
+| Control | What it does |
+| --- | --- |
+| **Web address or name** | The dataset's page, or its short name. Only the name in it is used. Each provider keeps its own text |
+| **Read as** | What the text names, or why it names nothing |
+| **Token** | Whether your token for the provider is saved, with a link to **Preferences > Data sources**. A public dataset needs none |
+| **Show files** | Asks the provider for the file list; **Stop** ends it |
+| The file table | A box for each file, its size, and what the Data Input reads it as. The box in the heading ticks every file whose name says that it is data; a README, a licence and a file of unknown type are ticked by hand |
+| **Read the rules** | Opens the dataset's page, or the competition's rules, in your browser |
+| **Change address** | Goes back to the address. What a cancelled download left of a file is deleted, also from an earlier session, unless another Data Input keeps it |
+| **Download** | Downloads the ticked files. Over your size limit it asks first |
+| **Cancel download** | Stops it, and keeps what has arrived for the next time, unless the provider gives no version of the file to go on from |
+| **Use the downloaded files** | Shown when a download ended while the node had got another source. Takes the files in place of that source |
+
+While one of these is chosen, **Apply** is off: there is nothing to load
+before the files are here. Looking at the other provider deletes nothing: the
+list and the ticks are there when you come back. A download goes on when the
+dialog is closed. Opened again, the dialog shows where it stands and takes
+the files that are finished: the first for itself, each other one in a new
+Data Input. A new Data Input opens on the provider you used last; choosing
+**This computer** or **CyxCloud** yourself ends that.
+
+**Apply** and **OK** with a source on this computer decide the source: what a
+cancelled download left of a file is deleted then, unless another Data Input
+keeps it to go on from, and finished files stay in the project. The hover of both buttons says so when there is something to
+decide.
+
+A file whose type is not known gets no Data Input of its own; the dialog
+names it. Ticked alone, it becomes this dialog's source.
+
+A source that was downloaded shows **From** under **Detected**: the dataset,
+its version and the day. **Download again** gets the same files once more,
+downloads only what is missing or changed, goes on from what a cancelled
+download left, and keeps the choices in the dialog. The graph keeps the
+dataset, the version and the file, never a token. They do not count as a
+change of the graph when a run is resumed. Another data file does.
 
 ### Sequence columns for token tagging
 
@@ -219,4 +272,5 @@ or with a [Row Filter](row-filter-dialog.md) or SQL Query node.
 - [Data Input formats](data-input-formats.md)
 - [Node dialogs](node-dialogs.md)
 - [Bring data into Data Studio](../user-guide/data-studio/bring-in-data.md)
+- [Download a dataset from Kaggle or Hugging Face](../user-guide/data-studio/download-a-dataset.md)
 - [Loaded data](../concepts/loaded-data.md)
