@@ -94,7 +94,8 @@ sudo usermod -aG render,video "$USER"
 Nobody sees a node that starts without a window. Its
 [log](commands.md#commands) says what was wrong, also when the node ended
 before it was ready: a settings file that is missing or cannot be read, a
-missing secret file, or a port that another program has.
+missing secret file, or a port that another program has. Only a port for
+[models](serve-models.md) does not end it: the node then works on without them.
 
 - Windows: `%APPDATA%\CyxWiz\server-node\logs\server-node.log`
 - Linux: `~/.config/cyxwiz/server-node/logs/server-node.log`

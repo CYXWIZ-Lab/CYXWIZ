@@ -11,6 +11,7 @@
 #include "core/processor.h"
 #include "core/sign_in_presentation.h"
 #include "core/stay_awake.h"
+#include "core/utf8_text.h"
 #include "device_check.h"
 #include "ipc/job_messages.h"
 #include "machine_account.h"
@@ -130,7 +131,7 @@ static void Fill(cyxwiz::daemon::SystemMetrics* message, const core::SystemMetri
     for (const auto& gpu : m.gpus) {
         auto* one = message->add_gpus();
         one->set_device_id(gpu.device_id);
-        one->set_name(gpu.name);
+        one->set_name(core::Utf8(gpu.name));
         one->set_vendor(gpu.vendor);
         one->set_usage_3d(gpu.usage_3d);
         one->set_usage_known(gpu.usage_known);
@@ -161,7 +162,7 @@ core::NodeStatus DaemonServiceImpl::Status() const {
         facts.device_verified = JobRouteVerified(*route);
     }
     if (memory_.Get().takes_part) facts.devices_problem = core::LentProblem();  // else nobody wants them lent
-    facts.jobs = static_cast<int>(core::JobsOfThisNode().List(false).size());
+    facts.jobs = static_cast<int>(core::JobsOfThisNode().NotEnded());
     facts.reserved_until = HeldUntil(false);
     facts.offline = JobLimits().offline_since > 0;
     facts.on_battery = core::OnBattery();
@@ -169,6 +170,10 @@ core::NodeStatus DaemonServiceImpl::Status() const {
         const auto check = device_check_->Now();
         facts.checking = check.running;
         facts.check_step = check.now;
+    }
+    {
+        std::lock_guard<std::mutex> lock(models_problem_mutex_);
+        facts.models_problem = models_problem_;
     }
     facts.not_free_until = not_free_until_;
     const auto now = static_cast<std::int64_t>(std::time(nullptr));
@@ -199,8 +204,8 @@ grpc::Status DaemonServiceImpl::GetStatus(
     }
     if (machine_account_) {
         response->set_machine_known(machine_account_->Known());
-        response->set_machine_problem(machine_account_->Problem());
-        response->set_machine_name(machine_account_->Name());
+        response->set_machine_problem(core::Utf8(machine_account_->Problem()));
+        response->set_machine_name(core::Utf8(machine_account_->Name()));
     }
     auto* started = response->mutable_started();
     started->set_program(cyxwiz::PathText(start_.program));
@@ -216,7 +221,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
     static_assert(static_cast<int>(core::NodeStep::OtherAccount) == NODE_STEP_OTHER_ACCOUNT);
     node->set_state(static_cast<NodeState>(static_cast<int>(status.state) + 1));
     node->set_title(status.title);
-    node->set_text(status.text);
+    node->set_text(core::Utf8(status.text));
     node->set_next_step(status.next_step);
     node->set_since(status.since);
     node->set_step(static_cast<NodeStep>(status.step));
@@ -227,7 +232,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_).count());
 
     // Job/deployment counts
-    response->set_active_jobs(static_cast<int32_t>(core::JobsOfThisNode().List(false).size()));
+    response->set_active_jobs(static_cast<int32_t>(core::JobsOfThisNode().NotEnded()));
     if (deployment_manager_) {
         response->set_active_deployments(static_cast<int32_t>(deployment_manager_->Answering()));
     }
@@ -239,7 +244,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
 
         // GPU info from first GPU or default
         if (!m.gpus.empty()) {
-            response->set_gpu_name(m.gpus[0].name);
+            response->set_gpu_name(core::Utf8(m.gpus[0].name));
             response->set_gpu_count(m.gpu_count);
         } else {
             response->set_gpu_name("Unknown GPU");
@@ -263,21 +268,10 @@ grpc::Status DaemonServiceImpl::ListJobs(
     const ListJobsRequest* request,
     ListJobsResponse* response) {
 
-    for (const auto& job : core::JobsOfThisNode().List(request->include_completed())) {
-        if (request->limit() > 0 && response->jobs_size() >= request->limit()) break;
-        FillJobInfo(job, !core::HasEnded(job.phase), *response->add_jobs());
+    const auto most = static_cast<std::size_t>(std::max(request->limit(), 0));
+    for (const auto& job : core::JobsOfThisNode().List(request->include_completed(), most)) {
+        FillJobInfo(job, *response->add_jobs());
     }
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::GetJob(
-    grpc::ServerContext* /*context*/,
-    const GetJobRequest* request,
-    GetJobResponse* response) {
-
-    const auto job = core::JobsOfThisNode().Find(request->job_id());
-    if (!job) return grpc::Status(grpc::StatusCode::NOT_FOUND, "There is no job " + request->job_id() + " on this node.");
-    FillJobInfo(*job, true, *response->mutable_job());
     return grpc::Status::OK;
 }
 
@@ -295,28 +289,6 @@ grpc::Status DaemonServiceImpl::CancelJob(
     return grpc::Status::OK;
 }
 
-grpc::Status DaemonServiceImpl::StreamJobUpdates(
-    grpc::ServerContext* context,
-    const StreamJobUpdatesRequest* /*request*/,
-    grpc::ServerWriter<JobUpdate>* writer) {
-
-    const auto& jobs = core::JobsOfThisNode();
-    std::uint64_t seen = 0;
-    bool first = true;
-    while (!context->IsCancelled() && running_.load()) {
-        // Wakes each second to see that the reader left
-        for (const auto& job : jobs.ChangedSince(seen, std::chrono::seconds(1))) {
-            if (first && core::HasEnded(job.phase)) continue;
-            JobUpdate update;
-            update.set_job_id(job.id);
-            FillJobInfo(job, !core::HasEnded(job.phase), *update.mutable_job());
-            if (!writer->Write(update)) return grpc::Status::OK;
-        }
-        first = false;
-    }
-    return grpc::Status::OK;
-}
-
 // ============================================================================
 // Models
 // ============================================================================
@@ -325,11 +297,11 @@ namespace {
 
 void Fill(daemon::ServedModel* message, const ServedModelInfo& info) {
     message->set_id(info.model.id);
-    message->set_name(info.model.name);
+    message->set_name(core::Utf8(info.model.name));
     message->set_state(info.state == ModelState::Answers   ? daemon::MODEL_STATE_ANSWERS
                        : info.state == ModelState::Loading ? daemon::MODEL_STATE_LOADING
                                                            : daemon::MODEL_STATE_FAILED);
-    message->set_problem(info.problem);
+    message->set_problem(core::Utf8(info.problem));
     message->set_format(info.model.format);
     message->set_runs_on(info.runs_on);
     message->set_memory_bytes(info.memory);
@@ -337,7 +309,7 @@ void Fill(daemon::ServedModel* message, const ServedModelInfo& info) {
     message->set_requests(info.requests);
     message->set_last_request(info.last_request);
     message->set_average_ms(info.mean_ms);
-    message->set_path(info.model.path);
+    message->set_path(core::Utf8(info.model.path));
     message->set_rows_at_once(info.rows_at_once);
     for (const auto& spec : info.inputs) {
         auto* input = message->add_inputs();
@@ -350,6 +322,15 @@ void Fill(daemon::ServedModel* message, const ServedModelInfo& info) {
 
 }  // namespace
 
+std::string DaemonServiceImpl::Serve(bool on, bool anew) {
+    std::lock_guard<std::mutex> one_at_a_time(serve_mutex_);
+    const std::string problem = serve_models_ ? serve_models_(on, anew) : "";
+    if (!problem.empty()) spdlog::error("This node serves no models: {}", problem);
+    std::lock_guard<std::mutex> lock(models_problem_mutex_);
+    models_problem_ = problem;
+    return problem;
+}
+
 grpc::Status DaemonServiceImpl::ListModels(
     grpc::ServerContext* /*context*/,
     const ListModelsRequest* /*request*/,
@@ -358,6 +339,10 @@ grpc::Status DaemonServiceImpl::ListModels(
     response->set_serving(deployment_manager_ && deployment_manager_->Serving());
     response->set_address(models_address_);
     response->set_only_this_machine(models_for_this_machine_);
+    {
+        std::lock_guard<std::mutex> lock(models_problem_mutex_);
+        response->set_problem(core::Utf8(models_problem_));
+    }
     std::vector<ModelPlace> places;
     if (const auto route = NodeJobRoute()) places.push_back({route->type, route->device_id});
     if (deployment_manager_) {
@@ -555,10 +540,9 @@ grpc::Status DaemonServiceImpl::SetConfig(
     core::SetNodeLogLevel(saved_config.log_level);
     SetJobLimits(saved_config.training_enabled, saved_config.max_concurrent_jobs);
     core::SetMemoryForModels(static_cast<std::uint64_t>(std::max(saved_config.memory_for_models_mb, 0)));
-    if (serve_models_ && !ending_) {
-        if (const auto failed = serve_models_(saved_config.deployment_enabled); !failed.empty()) {
-            response->set_error_message(failed + " The settings are saved; the node tries it again at its next start.");
-            return grpc::Status::OK;
+    if (!ending_) {
+        if (const auto failed = Serve(saved_config.deployment_enabled); !failed.empty()) {
+            response->set_problem(core::Utf8(failed + " The node tries again at its next start."));
         }
     }
 
@@ -575,7 +559,8 @@ grpc::Status DaemonServiceImpl::SetConfig(
 static void Fill(cyxwiz::daemon::LogEntry* entry, const core::NodeLogLine& line) {
     entry->set_timestamp(line.time);
     entry->set_level(line.level);
-    entry->set_message(line.text);
+    entry->set_message(core::Utf8(line.text));
+    entry->set_number(line.number);
 }
 
 grpc::Status DaemonServiceImpl::GetLogs(
@@ -584,7 +569,7 @@ grpc::Status DaemonServiceImpl::GetLogs(
     GetLogsResponse* response) {
 
     const std::size_t most = request->limit() > 0 ? request->limit() : 100;
-    for (const auto& line : core::NodeLogLines(0, most, request->level_filter())) {
+    for (const auto& line : core::NodeLogLines(request->after(), most, request->level_filter())) {
         if (line.time >= request->since_timestamp()) Fill(response->add_entries(), line);
     }
     return grpc::Status::OK;
@@ -679,6 +664,7 @@ grpc::Status DaemonServiceImpl::SignIn(
     }
     std::lock_guard<std::mutex> lock(account_mutex_);
     response->set_success(node_client_->SignIn(token));
+    OfflineAsRemembered();
     if (response->success()) {
         ++account_changes_;
     } else {
@@ -736,6 +722,7 @@ grpc::Status DaemonServiceImpl::SignInWithCode(grpc::ServerContext* context, con
         std::lock_guard<std::mutex> lock(account_mutex_);
         signed_in = !context->IsCancelled() && over().empty() &&
                     node_client_->SignIn(answer.token, {answer.machine_id, answer.machine_key});
+        OfflineAsRemembered();
         return signed_in;
     };
     for (auto next = Clock::now() + pause; !context->IsCancelled();) {
@@ -772,7 +759,9 @@ grpc::Status DaemonServiceImpl::SignOut(grpc::ServerContext* /*context*/, const 
                                         SignOutResponse* response) {
     std::lock_guard<std::mutex> lock(account_mutex_);
     ++account_changes_;
-    if (node_client_ && !node_client_->SignOut()) {
+    const bool kept = node_client_ && !node_client_->SignOut();
+    OfflineAsRemembered();
+    if (kept) {
         response->set_problem("The node is signed out, but the sign-in is still in its file: the disk does not answer. "
                               "The node goes on trying to remove it.");
     }
@@ -794,23 +783,36 @@ std::vector<core::ChosenDevice> DaemonServiceImpl::FindDevices() const {
     return found;
 }
 
+std::shared_ptr<const cyxwiz::MachineCapability> DaemonServiceImpl::Capability() {
+    std::error_code ignored;  // no file: nothing was measured
+    const auto measured = std::filesystem::last_write_time(cyxwiz::GetTrainingBenchmarkCachePath(), ignored);
+    std::lock_guard<std::mutex> lock(capability_mutex_);
+    if (!capability_ || measured != measured_) {
+        capability_ = std::make_shared<const cyxwiz::MachineCapability>(cyxwiz::DetectMachineCapability());
+        measured_ = measured;
+    }
+    return capability_;
+}
+
 grpc::Status DaemonServiceImpl::GetDevices(grpc::ServerContext* /*context*/, const GetDevicesRequest* /*request*/,
                                            GetDevicesResponse* response) {
+    response->set_uses_all_threads(!core::CanLimitThreads());
     for (const auto& device : core::DescribeDevices(FindDevices(), core::ProcessorThreads(), memory_.Get().devices,
-                                                    cyxwiz::DetectMachineCapability())) {
+                                                    *Capability())) {
         auto* message = response->add_devices();
         auto* choice = message->mutable_choice();
         choice->set_device_type(device.choice.gpu ? DEVICE_TYPE_GPU : DEVICE_TYPE_CPU);
         choice->set_device_id(device.choice.device_id);
-        choice->set_device_name(device.choice.name);
+        choice->set_device_name(core::Utf8(device.choice.name));
         choice->set_is_enabled(device.choice.lent);
         choice->set_vram_total_mb(device.choice.memory_total_mb);
         choice->set_vram_allocated_mb(device.choice.memory_lent_mb);
         choice->set_cores_total(device.threads_total);
-        choice->set_cores_allocated(device.choice.cores_lent);
+        // Remembered from another system it can be a part, which this one would refuse
+        choice->set_cores_allocated(core::CanLimitThreads() ? device.choice.cores_lent : device.threads_total);
         choice->set_priority(static_cast<AllocationPriority>(device.choice.priority));
         message->set_check(static_cast<DeviceCheckResult>(device.check));
-        message->set_problem(device.problem);
+        message->set_problem(core::Utf8(device.problem));
         message->set_path(device.path);
         message->set_tokens_per_second(device.tokens_per_second);
         message->set_memory_for_jobs_mb(device.memory_for_jobs_mb);
@@ -818,8 +820,8 @@ grpc::Status DaemonServiceImpl::GetDevices(grpc::ServerContext* /*context*/, con
     if (device_check_) {
         const auto check = device_check_->Now();
         response->set_checking(check.running);
-        response->set_check_step(check.now);
-        response->set_check_problem(check.problem);
+        response->set_check_step(core::Utf8(check.now));
+        response->set_check_problem(core::Utf8(check.problem));
     }
     return grpc::Status::OK;
 }
@@ -842,7 +844,7 @@ grpc::Status DaemonServiceImpl::CheckDevices(grpc::ServerContext* /*context*/, c
             if (NodeInGroup()) return "This machine trains in a group. Check the devices when the group has ended.";
             // First: a job that got in just before jobs were kept out is on the list after it
             const auto until = HeldUntil(true);
-            if (!core::JobsOfThisNode().List(false).empty()) {
+            if (core::JobsOfThisNode().NotEnded() > 0) {
                 return "A job is on this machine. Check the devices when it has ended.";
             }
             if (const auto now = static_cast<std::int64_t>(std::time(nullptr)); until > now) {
@@ -865,20 +867,28 @@ grpc::Status DaemonServiceImpl::SetOffline(grpc::ServerContext* /*context*/, con
     return grpc::Status::OK;
 }
 
+// Without account_mutex_: who holds that may be waiting for the central server, and a
+// machine goes offline at once. What is remembered decides, and changes in one step.
 std::string DaemonServiceImpl::GoOffline(bool offline) {
-    std::lock_guard<std::mutex> lock(account_mutex_);
     if (ending_) return kNodeStopsRefusal;
-    if (offline && !memory_.Get().takes_part) return "This node is not lent to others, so nobody can reserve it as it is.";
-    auto& since = JobLimits().offline_since;
-    if (!offline) {
-        since = 0;
-    } else if (since == 0) {  // told again: the first time counts
-        since = static_cast<std::int64_t>(std::time(nullptr));
-    }
-    memory_.Change([&](core::NodeMemory& memory) { memory.offline_since = since; });
+    bool lent = true;
+    memory_.Change([&](core::NodeMemory& memory) {
+        lent = memory.takes_part;
+        if (!offline) {
+            memory.offline_since = 0;
+        } else if (lent && memory.offline_since == 0) {  // told again: the first time counts
+            memory.offline_since = static_cast<std::int64_t>(std::time(nullptr));
+        }
+        JobLimits().offline_since = memory.offline_since;
+    });
+    if (offline && !lent) return "This node is not lent to others, so nobody can reserve it as it is.";
     spdlog::info(offline ? "Offline by its owner's choice: nobody new gets in" : "Online again");
     if (node_client_) node_client_->BeatNow();
     return {};
+}
+
+void DaemonServiceImpl::OfflineAsRemembered() {
+    memory_.Change([](core::NodeMemory& memory) { JobLimits().offline_since = memory.offline_since; });
 }
 
 grpc::Status DaemonServiceImpl::AskServer(grpc::ServerContext* /*context*/, const AskServerRequest* /*request*/,
@@ -900,7 +910,7 @@ std::string DaemonServiceImpl::Lend(const std::vector<core::ChosenDevice>& chose
     for (const auto& device : chosen) {
         offered.push_back({device.gpu, device.name, device.lent, device.memory_total_mb, device.memory_lent_mb});
     }
-    const auto choice = core::ResolveLentDevices(offered, core::PathsForJobs(cyxwiz::DetectMachineCapability()));
+    const auto choice = core::ResolveLentDevices(offered, core::PathsForJobs(*Capability()));
     if (!choice.refusal.empty()) {
         if (next_step) *next_step = " " + choice.next_step;
         return choice.refusal;
@@ -942,10 +952,14 @@ std::string DaemonServiceImpl::Lend(const std::vector<core::ChosenDevice>& chose
 }
 
 void DaemonServiceImpl::GoOn() {
+    {
+        std::lock_guard<std::mutex> lock(capability_mutex_);
+        capability_.reset();  // the devices may have been checked anew
+    }
     std::lock_guard<std::mutex> lock(account_mutex_);
     if (ending_) return;
+    OfflineAsRemembered();
     const auto before = memory_.Get();
-    JobLimits().offline_since = before.offline_since;
     if (std::none_of(before.devices.begin(), before.devices.end(), [](const auto& device) { return device.lent; })) return;
     std::vector<DeviceAllocation> in_service;
     if (const auto problem = Lend(before.devices, in_service); !problem.empty()) {
@@ -986,7 +1000,7 @@ grpc::Status DaemonServiceImpl::SetAllocations(
     const auto refuse = [&](const std::string& reason) {
         spdlog::warn("SetAllocations refused: {}", reason);
         response->set_success(false);
-        response->set_error_message(reason);
+        response->set_error_message(core::Utf8(reason));
         answer();
         return grpc::Status::OK;
     };
@@ -1008,7 +1022,10 @@ grpc::Status DaemonServiceImpl::SetAllocations(
     std::vector<DeviceAllocation> in_service;
     std::string next_step;
     if (const auto problem = Lend(chosen, in_service, &next_step); !problem.empty()) return refuse(problem + next_step);
-    memory_.Change([&](core::NodeMemory& memory) { memory.devices = std::move(chosen); });
+    memory_.Change([&](core::NodeMemory& memory) {
+        memory.devices = std::move(chosen);
+        memory.takes_part = true;  // so that its owner can already go offline while the server is asked
+    });
 
     std::string refusal;
     node_client_->TakePart(in_service, &refusal);
@@ -1034,6 +1051,7 @@ grpc::Status DaemonServiceImpl::DisconnectFromCentral(
         return grpc::Status::OK;
     }
     node_client_->Disconnect();
+    OfflineAsRemembered();
     if (!request->allocations().empty()) {
         memory_.Change([&](core::NodeMemory& memory) { memory.devices = Chosen(request->allocations()); });
     }

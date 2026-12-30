@@ -4,7 +4,6 @@
 #include <cmath>
 #include <fstream>
 #include <string>
-#include <thread>
 #include <tuple>
 
 #include "core/node_jobs.h"
@@ -359,23 +358,26 @@ TEST_CASE("A loss that is not a number is kept as one that is not known", "[node
     CHECK(std::isnan(jobs.Find("nan")->losses[0]));
 }
 
-TEST_CASE("Whoever watches hears each change", "[node_jobs]") {
+TEST_CASE("A list has as many jobs as were asked for, and a curve only while one trains", "[node_jobs]") {
     NodeJobs jobs;
-    jobs.RunStarted("a", "", 1);
-    std::uint64_t seen = 0;
-    CHECK(jobs.ChangedSince(seen, std::chrono::milliseconds(0)).size() == 1);
-    CHECK(jobs.ChangedSince(seen, std::chrono::milliseconds(20)).empty());
-    jobs.Add(Job("b"));
-    CHECK(jobs.ChangedSince(seen, std::chrono::seconds(10)).front().id == "b");
-    std::thread later([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        jobs.EpochDone("a", Epoch(1, 1.0));
-    });
-    const auto changed = jobs.ChangedSince(seen, std::chrono::seconds(10));
-    later.join();
-    REQUIRE(changed.size() == 1);
-    CHECK(changed[0].id == "a");
-    CHECK(changed[0].last.epoch == 1);
+    for (const char* id : {"a", "b", "c"}) {
+        jobs.RunStarted(id, "", 2);
+        jobs.EpochDone(id, Epoch(1, 1.0));
+    }
+    CHECK(jobs.NotEnded() == 3);
+    jobs.RunEnded("b", JobPhase::Finished);
+    CHECK(jobs.NotEnded() == 2);
+
+    const auto newest = jobs.List(true, 2);
+    REQUIRE(newest.size() == 2);
+    CHECK(newest[0].id == "c");
+    CHECK(newest[0].losses.size() == 1);
+    CHECK(newest[1].id == "b");
+    CHECK(newest[1].losses.empty());
+    const auto running = jobs.List(false, 2);  // the ended one between them counts for nothing
+    REQUIRE(running.size() == 2);
+    CHECK(running[1].id == "a");
+    CHECK(jobs.List(true, 10).size() == 3);
 }
 
 TEST_CASE("A job is the same on both sides of the daemon's messages", "[node_jobs]") {
@@ -397,7 +399,7 @@ TEST_CASE("A job is the same on both sides of the daemon's messages", "[node_job
                              JobPhase::Finished, JobPhase::Stopped, JobPhase::Failed}) {
         job.phase = phase;
         cyxwiz::daemon::JobInfo sent, received;
-        cyxwiz::servernode::ipc::FillJobInfo(job, true, sent);
+        cyxwiz::servernode::ipc::FillJobInfo(job, sent);
         REQUIRE(received.ParseFromString(sent.SerializeAsString()));
         const auto read = cyxwiz::servernode::ipc::ReadJobInfo(received);
         CHECK(read.phase == phase);
@@ -410,7 +412,4 @@ TEST_CASE("A job is the same on both sides of the daemon's messages", "[node_job
         CHECK(std::tie(read.received_at, read.started_at, read.ended_at, read.data_seconds) ==
               std::tie(job.received_at, job.started_at, job.ended_at, job.data_seconds));
     }
-    cyxwiz::daemon::JobInfo listed;
-    cyxwiz::servernode::ipc::FillJobInfo(job, false, listed);
-    CHECK(listed.loss_history_size() == 0);
 }

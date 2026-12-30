@@ -1,10 +1,11 @@
 #include "job_messages.h"
+#include "core/utf8_text.h"
 
 namespace cyxwiz::servernode::ipc {
 
 namespace {
 
-using core::JobPhase;
+using core::JobPhase, core::Utf8;
 
 constexpr struct {
     JobPhase phase;
@@ -19,30 +20,9 @@ constexpr struct {
     {JobPhase::Failed, cyxwiz::daemon::JOB_STATUS_FAILED},
 };
 
-// A message's text must be valid UTF-8; a reason can hold a file name that is not.
-std::string Utf8(const std::string& text) {
-    std::string valid;
-    for (std::size_t i = 0; i < text.size();) {
-        const auto lead = static_cast<unsigned char>(text[i]);
-        const std::size_t length = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : (lead & 0xF0) == 0xE0 ? 3
-                                 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
-        bool whole = length > 0 && i + length <= text.size();
-        for (std::size_t k = 1; whole && k < length; ++k) whole = (static_cast<unsigned char>(text[i + k]) & 0xC0) == 0x80;
-        if (whole && length > 2) {
-            const auto second = static_cast<unsigned char>(text[i + 1]);
-            whole = !(lead == 0xE0 && second < 0xA0) && !(lead == 0xED && second > 0x9F) &&
-                    !(lead == 0xF0 && second < 0x90) && !(lead == 0xF4 && second > 0x8F);
-        }
-        if (whole) valid.append(text, i, length);
-        else valid += '?';
-        i += whole ? length : 1;
-    }
-    return valid;
-}
-
 }  // namespace
 
-void FillJobInfo(const core::NodeJob& job, bool with_curve, cyxwiz::daemon::JobInfo& message) {
+void FillJobInfo(const core::NodeJob& job, cyxwiz::daemon::JobInfo& message) {
     message.set_id(Utf8(job.id));
     message.set_type("training");
     for (const auto& entry : kStatus) {
@@ -67,11 +47,9 @@ void FillJobInfo(const core::NodeJob& job, bool with_curve, cyxwiz::daemon::JobI
     message.set_reason_code(job.reason_code);
     message.set_reason(Utf8(job.reason));
     message.clear_loss_history();
-    if (with_curve) {
-        message.mutable_loss_history()->Add(job.losses.begin(), job.losses.end());
-        message.set_loss_history_from(job.losses_from);
-        message.set_loss_history_step(job.losses_step);
-    }
+    message.mutable_loss_history()->Add(job.losses.begin(), job.losses.end());
+    message.set_loss_history_from(job.losses_from);
+    message.set_loss_history_step(job.losses_step);
 }
 
 core::NodeJob ReadJobInfo(const cyxwiz::daemon::JobInfo& message) {

@@ -92,7 +92,8 @@ std::optional<bool> OfflineChoice(const NodeStatus& node) {
     return !node.offline;
 }
 
-NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
+// How it is with the central server and those who use the machine
+static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
     using Link = ServerLink::State;
     const auto& link = facts.link;
     NodeStatus status;
@@ -183,6 +184,7 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         status.text = "Training is switched off in the settings, so this node refuses every job.";
         status.next_step = "Switch it on in the settings.";
         status.step = NodeStep::AllowTraining;
+        status.since = 0;  // the server's time says nothing of when this began
         return status;
     }
     if (!facts.device_verified) {
@@ -192,12 +194,14 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
                                 ", which has not passed its check on this machine. Until then this node refuses them.";
         status.next_step = "Check the devices.";
         status.step = NodeStep::CheckDevices;
+        status.since = 0;
         return status;
     }
     if (!facts.devices_problem.empty()) {
         status.text = facts.devices_problem;
         status.next_step = "Check the devices, or choose again what you lend.";
         status.step = NodeStep::CheckOrChoose;
+        status.since = 0;
         return status;
     }
     if (link.state == Link::Refused) {
@@ -250,6 +254,13 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
             status.next_step = "Choose what you lend, then apply it.";
             status.step = NodeStep::ChooseDevices;
     }
+    return status;
+}
+
+NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
+    auto status = StatusAtTheServer(facts, now);
+    // Its owner's own models: whatever the state is, others can use the machine as before
+    if (!facts.models_problem.empty()) status.text += " It serves no models: " + facts.models_problem;
     return status;
 }
 

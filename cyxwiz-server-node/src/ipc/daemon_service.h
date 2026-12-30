@@ -1,6 +1,7 @@
 // daemon_service.h - gRPC service for daemon management (IPC)
 #pragma once
 
+#include "core/machine_capability.h"
 #include "core/node_options.h"
 #include "core/node_status.h"
 #include "core/start_with_computer.h"
@@ -11,6 +12,7 @@
 #include <string>
 #include <atomic>
 #include <ctime>
+#include <filesystem>
 #include <mutex>
 #include <vector>
 #include <functional>
@@ -38,8 +40,8 @@ using EndDaemon = std::function<void(bool again)>;
 // Stops a job for the node's owner; false: there is no such job
 using StopJob = std::function<bool(const std::string& job_id)>;
 // Opens the services for the models and loads those served before, or closes them.
-// Returns what failed; empty: done.
-using ServeModels = std::function<std::string(bool on)>;
+// `anew`: those are forgotten. Returns what failed; empty: done.
+using ServeModels = std::function<std::string(bool on, bool anew)>;
 // When the last running reservation ends (Unix time); 0: none runs. With `wait`
 // also one that gets in this moment; without, the answer never waits.
 using ReservedUntil = std::function<std::int64_t(bool wait)>;
@@ -74,6 +76,9 @@ public:
         models_address_ = std::move(address);
         models_for_this_machine_ = only_this_machine;
     }
+    // Models for the owner's own programs, from now on or no more. What failed is also in
+    // the log and in the node's state: it goes on without them.
+    std::string Serve(bool on, bool anew = false);
     // Whether the node shows its icon now
     void SetHasIcon(bool has_icon) { has_icon_ = has_icon; }
     // The owner's choice, for every way to it. Returns why not; empty: done.
@@ -115,17 +120,9 @@ public:
         const cyxwiz::daemon::ListJobsRequest* request,
         cyxwiz::daemon::ListJobsResponse* response) override;
 
-    grpc::Status GetJob(grpc::ServerContext* context,
-        const cyxwiz::daemon::GetJobRequest* request,
-        cyxwiz::daemon::GetJobResponse* response) override;
-
     grpc::Status CancelJob(grpc::ServerContext* context,
         const cyxwiz::daemon::CancelJobRequest* request,
         cyxwiz::daemon::CancelJobResponse* response) override;
-
-    grpc::Status StreamJobUpdates(grpc::ServerContext* context,
-        const cyxwiz::daemon::StreamJobUpdatesRequest* request,
-        grpc::ServerWriter<cyxwiz::daemon::JobUpdate>* writer) override;
 
     // Models
     grpc::Status ListModels(grpc::ServerContext* context,
@@ -211,6 +208,13 @@ private:
     std::string Lend(const std::vector<core::ChosenDevice>& chosen, std::vector<DeviceAllocation>& in_service,
                      std::string* next_step = nullptr);
 
+    // What this machine can do. Kept until GoOn, which follows each check of the devices,
+    // or until they are measured anew: the window asks for it every few seconds.
+    std::shared_ptr<const cyxwiz::MachineCapability> Capability();
+    // Offline or not, as the node remembers it: after a start, and after what makes it
+    // leave the server, which ends that choice
+    void OfflineAsRemembered();
+
     std::string node_id_;
     StopJob stop_job_;
     ReservedUntil reserved_until_;
@@ -229,6 +233,9 @@ private:
     ServeModels serve_models_;
     std::string models_address_;
     bool models_for_this_machine_ = true;
+    std::mutex serve_mutex_;  // closing waits for the requests that the models still answer
+    mutable std::mutex models_problem_mutex_;
+    std::string models_problem_;  // why they are not served though they should be
     std::atomic<bool> ending_{false};
 
     std::unique_ptr<grpc::Server> server_;
@@ -239,8 +246,12 @@ private:
     std::atomic<bool> has_icon_{false};
     std::mutex callback_mutex_;
 
-    // One at a time: signing in, registering and leaving the central server.
+    // One at a time: signing in, registering and leaving the central server. Whoever has
+    // it can wait for that server for some seconds.
     std::mutex account_mutex_;
+    std::mutex capability_mutex_;
+    std::shared_ptr<const cyxwiz::MachineCapability> capability_;
+    std::filesystem::file_time_type measured_;  // the file with the speeds in it
     // Grows with every sign-in, sign-out and new code: only the newest code signs in
     std::atomic<std::uint64_t> account_changes_{0};
 };

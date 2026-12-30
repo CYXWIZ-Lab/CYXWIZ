@@ -9,9 +9,7 @@
 
 namespace cyxwiz::servernode::ipc {
 
-// With the loss of every epoch only where someone looks at the job: 200 ended
-// jobs in a list do not need it.
-void FillJobInfo(const core::NodeJob& job, bool with_curve, cyxwiz::daemon::JobInfo& message);
+void FillJobInfo(const core::NodeJob& job, cyxwiz::daemon::JobInfo& message);
 core::NodeJob ReadJobInfo(const cyxwiz::daemon::JobInfo& message);
 core::NodeStatus ReadNodeStatus(const cyxwiz::daemon::NodeStatus& message);
 

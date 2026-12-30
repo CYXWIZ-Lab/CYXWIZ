@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
+#include <spdlog/fmt/std.h>
 
 namespace cyxwiz::servernode::core {
 
@@ -106,7 +107,7 @@ void NodeJobs::KeepHistoryIn(const std::filesystem::path& file) {
     std::ifstream in(file);
     std::error_code ec;
     if (!in && std::filesystem::exists(file, ec)) {
-        spdlog::warn("The job history {} cannot be read; the jobs of this run are not kept", file.string());
+        spdlog::warn("The job history {} cannot be read; the jobs of this run are not kept", file);
         return;
     }
     std::string line;
@@ -119,7 +120,7 @@ void NodeJobs::KeepHistoryIn(const std::filesystem::path& file) {
             known.push_back(std::move(job));
         } catch (const std::exception& e) {
             // The last line of a node that lost its power, or a hand's edit
-            spdlog::warn("Job history {}: line {} is not a job ({}); it is left out", file.string(), line_number,
+            spdlog::warn("Job history {}: line {} is not a job ({}); it is left out", file, line_number,
                          e.what());
         }
     }
@@ -170,7 +171,7 @@ void NodeJobs::WriteHistory() {
     ec.clear();
     if (out) std::filesystem::rename(fresh, history_, ec);
     if (!out || ec) {
-        spdlog::warn("The job history {} could not be written", history_.string());
+        spdlog::warn("The job history {} could not be written", history_);
     } else {
         history_lines_ = by_end.size();
     }
@@ -186,7 +187,7 @@ void NodeJobs::AppendHistory(const NodeJob& job) {
     out << Line(job);
     out.flush();
     ++history_lines_;
-    if (!out) spdlog::warn("The job history {} could not be written", history_.string());
+    if (!out) spdlog::warn("The job history {} could not be written", history_);
 }
 
 // The job of this id that has not ended, when it does (or does not) run.
@@ -198,7 +199,6 @@ NodeJob* NodeJobs::Current(const std::string& id, bool runs) {
 
 void NodeJobs::Touch(NodeJob& job) {
     job.change = ++change_;
-    changed_.notify_all();
 }
 
 void NodeJobs::AddLocked(NodeJob job) {
@@ -324,11 +324,14 @@ void NodeJobs::EndLocked(NodeJob& job, JobPhase phase, const std::string& reason
                                  [&](const NodeJob& a, const NodeJob& b) { return key(a) < key(b); }));
 }
 
-std::vector<NodeJob> NodeJobs::List(bool with_ended) const {
+std::vector<NodeJob> NodeJobs::List(bool with_ended, std::size_t most) const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<NodeJob> list;
-    for (auto it = jobs_.rbegin(); it != jobs_.rend(); ++it) {
-        if (with_ended || !HasEnded(it->phase)) list.push_back(*it);
+    for (auto it = jobs_.rbegin(); it != jobs_.rend() && (most == 0 || list.size() < most); ++it) {
+        const bool ended = HasEnded(it->phase);
+        if (ended && !with_ended) continue;
+        list.push_back(*it);
+        if (ended) list.back().losses.clear();
     }
     return list;
 }
@@ -339,15 +342,9 @@ std::optional<NodeJob> NodeJobs::Find(const std::string& id) const {
     return it == jobs_.rend() ? std::nullopt : std::make_optional(*it);
 }
 
-std::vector<NodeJob> NodeJobs::ChangedSince(std::uint64_t& seen, std::chrono::milliseconds limit) const {
-    std::unique_lock<std::mutex> lock(mutex_);
-    changed_.wait_for(lock, limit, [&] { return change_ > seen; });
-    std::vector<NodeJob> list;
-    for (const auto& job : jobs_) {
-        if (job.change > seen) list.push_back(job);
-    }
-    seen = change_;
-    return list;
+std::size_t NodeJobs::NotEnded() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return static_cast<std::size_t>(std::count_if(jobs_.begin(), jobs_.end(), [](const NodeJob& job) { return !HasEnded(job.phase); }));
 }
 
 NodeJobs& JobsOfThisNode() {

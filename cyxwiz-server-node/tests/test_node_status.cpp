@@ -143,6 +143,33 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
     CHECK(status.step == kind);
 }
 
+TEST_CASE("What the owner has to put right has no time of its own", "[node_status]") {
+    auto facts = Working();  // it is connected since a minute, and that is not when this began
+    SECTION("training is switched off") { facts.training_allowed = false; }
+    SECTION("no device is checked") { facts.device_verified = false; }
+    SECTION("what was lent before cannot be lent now") { facts.devices_problem = "Old card is not there."; }
+    const auto status = StatusOf(facts, kNow);
+    CHECK(status.title == "Needs attention");
+    CHECK(status.since == 0);
+
+    auto refused = Working();
+    refused.link = {Link::Refused, "This node is not registered", kNow - 5};
+    CHECK(StatusOf(refused, kNow).since == kNow - 5);  // the server's no has one
+}
+
+TEST_CASE("A node without a port for its models works on, and says so", "[node_status]") {
+    auto facts = Working();
+    facts.models_problem = "A port for the models is not free.";
+    auto status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Online);
+    CHECK(Says(status.text, "takes their job by itself. It serves no models: A port for the models is not free."));
+    CHECK(status.next_step.empty());
+    facts.jobs = 1;
+    status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Training);
+    CHECK(Says(status.text, "It serves no models: "));
+}
+
 TEST_CASE("Offline by choice is no missing server, and says so while that is away too", "[node_status]") {
     auto facts = Working();
     facts.offline = true;

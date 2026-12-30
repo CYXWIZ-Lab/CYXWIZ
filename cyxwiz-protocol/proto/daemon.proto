@@ -17,9 +17,7 @@ service DaemonService {
 
     // Job Management
     rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
-    rpc GetJob(GetJobRequest) returns (GetJobResponse);
     rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
-    rpc StreamJobUpdates(StreamJobUpdatesRequest) returns (stream JobUpdate);
 
     // Models that the owner's own programs ask
     rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
@@ -229,14 +227,6 @@ message ListJobsResponse {
     repeated JobInfo jobs = 1;
 }
 
-message GetJobRequest {
-    string job_id = 1;
-}
-
-message GetJobResponse {
-    JobInfo job = 1;
-}
-
 message CancelJobRequest {
     string job_id = 1;
 }
@@ -244,15 +234,6 @@ message CancelJobRequest {
 message CancelJobResponse {
     bool success = 1;
     string error_message = 2;
-}
-
-// The jobs that have not ended, then every job each time it changes.
-message StreamJobUpdatesRequest {}
-
-message JobUpdate {
-    string job_id = 1;
-    JobInfo job = 2;
-    reserved 3;
 }
 
 // Models that the node serves
@@ -299,11 +280,12 @@ message LentRoom {
 message ListModelsRequest {}
 
 message ListModelsResponse {
-    bool serving = 1;              // the owner's setting
+    bool serving = 1;
     string address = 2;            // where programs ask them, "http://localhost:8082/v1/predict"
     bool only_this_machine = 3;    // no other computer reaches that address
     repeated ServedModel models = 4;
     repeated LentRoom rooms = 5;   // the device that jobs train on, then others with a model; none: nothing is lent
+    string problem = 6;            // why it serves none though its owner wants it to; empty: it does, or they do not
 }
 
 message StopModelRequest {

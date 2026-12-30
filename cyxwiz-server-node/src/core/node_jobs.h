@@ -2,7 +2,6 @@
 // terminal and the commands, with where each job is and why it ended.
 #pragma once
 
-#include <condition_variable>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -83,10 +82,11 @@ public:
     void RunEnded(const std::string& id, JobPhase phase, const std::string& reason_code = {},
                   const std::string& reason = {});
 
-    std::vector<NodeJob> List(bool with_ended) const;  // the newest first
+    // The newest first, at most `most` of them; 0: all. Those that have ended come without
+    // their curve: nobody shows it.
+    std::vector<NodeJob> List(bool with_ended, std::size_t most = 0) const;
+    std::size_t NotEnded() const;  // how many wait, load their data or train
     std::optional<NodeJob> Find(const std::string& id) const;
-    // The jobs that changed after `seen`, which moves on. Waits for one, at most `limit`.
-    std::vector<NodeJob> ChangedSince(std::uint64_t& seen, std::chrono::milliseconds limit) const;
 
 private:
     NodeJob* Current(const std::string& id, bool runs);
@@ -97,7 +97,6 @@ private:
     void Touch(NodeJob& job);
 
     mutable std::mutex mutex_;
-    mutable std::condition_variable changed_;
     std::vector<NodeJob> jobs_;  // the oldest first
     std::filesystem::path history_;
     std::size_t history_lines_ = 0;

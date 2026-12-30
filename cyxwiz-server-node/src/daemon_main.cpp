@@ -711,15 +711,19 @@ int main(int argc, char** argv) {
         cyxwiz::servernode::ModelServices model_services({daemon_config.deployment_address, daemon_config.inference_address,
                                                           daemon_config.http_address, daemon_config.http_port},
                                                          *deployment_manager);
-        daemon_service->SetServeModels([&](bool on) { return model_services.Serve(on); }, model_services.Address(),
-                                       model_services.OnlyThisMachine());
-        if (node_config.deployment_enabled) {
-            if (const auto problem = model_services.Serve(true, !node_config.serve_models_again); !problem.empty()) {
-                spdlog::error("{} Is another cyxwiz-server-daemon already running?", problem);
-                cyxwiz::Shutdown();
-                return 1;
-            }
+        daemon_service->SetServeModels([&](bool on, bool anew) { return model_services.Serve(on, anew); },
+                                       model_services.Address(), model_services.OnlyThisMachine());
+
+        // For the window, the terminal and the commands. Its port comes first: a second node
+        // that is started by mistake ends here, before it changes what the first one remembers.
+        if (!daemon_service->Start(daemon_config.ipc_address)) {
+            spdlog::error("Failed to start the service for the window and the commands on {}; is the port in use (another "
+                          "cyxwiz-server-daemon already running)?", daemon_config.ipc_address);
+            cyxwiz::Shutdown();
+            return 1;
         }
+        // Without a port for them the node goes on, and says so
+        if (node_config.deployment_enabled) daemon_service->Serve(true, !node_config.serve_models_again);
 
         // Once the port is this node's own, and before a job can use the folders
         std::optional<cyxwiz::servernode::core::FolderUse> data_folder;
@@ -734,20 +738,12 @@ int main(int argc, char** argv) {
         if (!p2p_service->StartServer(daemon_config.p2p_address, use_data_folder)) {
             spdlog::error("Failed to start the job service on {}; is the port in use (another "
                           "cyxwiz-server-daemon already running)?", daemon_config.p2p_address);
+            daemon_service->Stop();
             model_services.Serve(false);
             cyxwiz::Shutdown();
             return 1;
         }
         spdlog::info("P2P JobExecutionService started on {}", daemon_config.p2p_address);
-
-        // For the window, the terminal and the commands
-        if (!daemon_service->Start(daemon_config.ipc_address)) {
-            spdlog::error("Failed to start IPC daemon service");
-            model_services.Serve(false);
-            p2p_service->StopServer();
-            cyxwiz::Shutdown();
-            return 1;
-        }
 
         // The jobs of earlier runs of this node. Now that the ports are its
         // own: a second node started by mistake leaves the file alone.
@@ -760,12 +756,13 @@ int main(int argc, char** argv) {
         spdlog::info("Server Daemon is ready!");
         spdlog::info("  IPC service (GUI):    {}", daemon_config.ipc_address);
         spdlog::info("  P2P service (Engine): {}", daemon_config.p2p_address);
-        if (node_config.deployment_enabled) {
+        if (deployment_manager->Serving()) {
             spdlog::info("  Deployment endpoint:  {}", daemon_config.deployment_address);
             spdlog::info("  HTTP REST API:        http://{}:{}", daemon_config.http_address, daemon_config.http_port);
             spdlog::info("  Inference gRPC:       {}", daemon_config.inference_address);
         } else {
-            spdlog::info("  Model services:       off (deployment.enabled)");
+            spdlog::info("  Model services:       {}", node_config.deployment_enabled ? "not running, for the reason above"
+                                                                                       : "off (deployment.enabled)");
         }
         if (node_config.training_enabled) {
             spdlog::info("  Training jobs:        up to {} at once", cyxwiz::servernode::JobLimits().max_concurrent_jobs.load());
