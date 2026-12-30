@@ -273,7 +273,9 @@ jobs:
       # The whole tree is built here on all three systems, so the tests that
       # need neither a compute device nor the network run here too: downloads
       # against a server on the runner, the providers' answers, unpacking, and
-      # the token store. Elsewhere only Windows developers run them.
+      # the token store. Elsewhere only Windows developers run them. This job
+      # configures without CYXWIZ_BUILD_TESTS, so ctest knows none of them:
+      # the programs are run by name, and a missing one fails the step.
       - name: Run the data-source tests
         shell: bash
         run: |
@@ -288,9 +290,17 @@ jobs:
               export PATH="/c/Program Files/ArrayFire/v3/lib:$PATH"
               ;;
           esac
-          ctest --test-dir build --build-config Release --output-on-failure \
-            --timeout 300 \
-            -R '^(https_download|hub_datasets|archive_extract|credential_store|data_sources_presentation)$'
+          bin=build/bin
+          if [ -d build/bin/Release ]; then bin=build/bin/Release; fi
+          status=0
+          for name in test_https_download test_hub_datasets test_archive_extract \
+                      test_credential_store test_data_sources_presentation; do
+            program="$bin/$name"
+            if [ -f "$program.exe" ]; then program="$program.exe"; fi
+            echo "== $name"
+            "$program" || { echo "FAILED: $name"; status=1; }
+          done
+          exit $status
 
       - name: Upload compiler warning evidence
         if: always()
