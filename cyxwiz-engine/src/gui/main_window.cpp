@@ -1,5 +1,6 @@
 #include "../core/image_batchers.h"
 #include "../core/studio_recording.h"
+#include "../core/studio_controlled_replay.h"
 #include "../core/normalize_from_training.h"
 #include "../core/cloud_dataset_file_format.h"
 #include "../core/cloud_connection.h"
@@ -1276,6 +1277,10 @@ MainWindow::MainWindow()
                 }
             }
             return graph;
+        };
+        studio_debugger_panel_->controlled_recipe = [this]() {
+            if (!node_editor_) return cyxwiz::controlled::Recipe{};
+            return cyxwiz::controlled::Describe(studio_debugger_panel_->current_graph(), node_editor_->GetNodes());
         };
         studio_debugger_panel_->load_replay_data = [this]() -> std::string {
             if (!node_editor_) return {};

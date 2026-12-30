@@ -123,6 +123,8 @@ void StudioDebuggerPanel::SelectSection(StudioDebuggerSection section) {
     }
 
     replay_.playing = false;
+    replay_.controlled.reset();
+    replay_.experiment = false;
     active_section_ = section;
     switch (section) {
         case StudioDebuggerSection::Overview:
@@ -1451,6 +1453,7 @@ void StudioDebuggerPanel::SetFullSize(bool on) {
 void StudioDebuggerPanel::Render() {
     if (!visible_) {
         if (live_ && live_->Armed()) live_->Release(false);
+        replay_.controlled.reset();
         replay_.playing = false;
         SetFullSize(false);
         return;
@@ -1480,6 +1483,7 @@ void StudioDebuggerPanel::Render() {
     }
     ImGui::End();
     // Full size lasts while the debugger's tab is the one shown.
+    if (!visible_) replay_.controlled.reset();
     if (!shown || !visible_) { replay_.playing = false; SetFullSize(false); }
     ImGui::PopStyleVar();
 }

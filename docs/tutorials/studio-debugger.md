@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-29
+last_reviewed: 2026-12-30
 related:
   - studio-debugger-differences.md
   - studio-debugger-backward.md
@@ -399,6 +399,64 @@ New graph files save the identities of every pin, including unused inputs.
 Older files may lack enough information to verify a match after reopening.
 If that happens, inspect the recording before editing any wires. Two nodes
 with the same name can represent different computations.
+
+### Try one change in Controlled replay
+
+Use the [two-head classifier](studio-debugger-backward.md#1-record-a-training-batch)
+for this exercise. The sequence model above has recurrent state that
+Controlled replay cannot reproduce.
+
+1. Open the branching classifier and choose **Layer capture > Next run**.
+   Keep activations and parameters at training epochs. Choose a small
+   fixed sample and check that the snapshot budget covers every layer.
+   Train with **F5** and wait for training to finish.
+2. In **Studio Debugger**, choose the training recording under **Saved runs**.
+   Open **Replay > Controlled replay**, pick a saved epoch and select
+   **Verify baseline**. Keep the original project and graph open.
+3. Look for **Matched**. The debugger recomputes the calls from the
+   recorded inputs and weights. It compares every input and output
+   against the saved tensor. The largest allowed absolute error is
+   `0.00001`. If verification fails, follow **Inspect mismatch** to
+   the first differing value. Its offset and coordinates start at zero.
+   Item numbers start at one.
+4. Select **Mask a branch** and choose the main Dense input just after
+   the shared ReLU. Select **Run experiment**. On the evaluation path,
+   choose that Dense call and **Inspect values > Input**. Its trial
+   input is zero for every item. Switch to **Output** to see the bias
+   that remains. The auxiliary branch still receives the shared signal.
+5. In **Predictions**, switch heads and select an item. Compare the
+   predicted classes and the probability of the target. A change from
+   80% to 60% is a drop of 20 percentage points. **Weighted loss**
+   always covers all fixed items, even when you inspect just one.
+6. Select **Clear**. Choose **Change a loss weight**, select the
+   auxiliary loss and enter zero. Run again. The predicted classes
+   stay the same. The new total is the main head's contribution alone.
+   Each contribution is the head's mean cross-entropy times its weight.
+7. To test a saved ReLU output, choose **Replace an activation** and
+   select a second run at the same epoch. The project, graph, call,
+   pins, shapes, weights, biases, item order, inputs and labels must
+   agree. Both baselines must pass. Identical captures can give an
+   unchanged result.
+
+In a narrow dock, switch between **Setup**, **Path** and **Results**.
+**Recording details** shows the device, time and tensor sizes. The time
+includes reading the snapshot and checking the baseline. Trials use
+private copies. They leave the live graph, optimizer and checkpoints
+unchanged. The reported loss concerns the fixed items only.
+
+This first version supports one data loader, float32 Dense and ReLU
+calls with two-dimensional inputs and outputs, and mean cross-entropy
+heads with shared class labels. It requires distinct pins and one
+captured call per layer. Class weighting, label smoothing, missing
+parameters and truncated snapshots block the calculation.
+
+For a large model, reduce the fixed item count in **Layer capture**
+before recording again. Each snapshot can hold up to 64 MiB of tensor
+data for this check. The evaluator accepts up to 128 layer calls, 16
+loss heads and 4,096 label values. It checks at most 1,048,576 input
+and output values in total. A shared output counts again at each
+consumer input. Use **Node replay** or **Sample trace** to inspect calls
+outside these limits.
 
 ## Clean up and continue
 

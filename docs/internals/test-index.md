@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 560 | 417 |
+| Engine tests | 565 | 422 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -136,6 +136,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_route_probe_environment_child` | *No description in the source yet.* | yes |
 | `test_sac_trainer` | The Engine's SAC, headless. | yes |
 | `test_simulation_commands` | The graph run's commands (core/simulation_commands). | no |
+| `test_studio_controlled_replay` | Verify saved Dense and ReLU paths, isolated branch masks, loss weights and reference substitutions. | yes |
 | `test_td3_trainer` | The Engine's TD3, headless. | yes |
 
 ### Benchmarks and speed
@@ -613,6 +614,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_studio_compare_presentation` | Checks `core/studio_compare_presentation.h` *(no description in the source yet)* | no |
 | `test_studio_health_presentation` | Checks `core/debug_run_paths.h` *(no description in the source yet)* | no |
 | `test_studio_toolbar_presentation` | The Studio window's words, rules and folding (core/studio_toolbar_presentation). | yes |
+| `test_studio_update_presentation` | Checks `core/studio_update_presentation.h` *(no description in the source yet)* | yes |
 | `test_studio_visuals_presentation` | Checks fixed prediction comparisons, per-pin gradient coverage, backward graph connections, keyboard stepping and fitted event labels in a 320 px dock. | yes |
 | `test_task_list_presentation` | What the Background Tasks window says. | yes |
 | `test_test_results_presentation` | Test Results wording and exports. | yes |
@@ -628,6 +630,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_installer_product_removal` | Checks `installer/installer_external_session.h` *(no description in the source yet)* | yes |
 | `test_installer_verification_summary` | Checks `core/backend_pack_decision_reconciliation.h` *(no description in the source yet)* | yes |
 | `test_round_update_codec` | The update codec against the PyTorch reference's fixtures (tests/computation_truth/reference/generate_round_training_fixtures.py). | no |
+| `test_studio_update_capture` | Exercise the real training path and read back the small update attachment. | yes |
+| `test_update_history` | Checks `core/debug_run_paths.h` *(no description in the source yet)* | yes |
 
 ### Engine core: projects, files, tasks and errors
 
@@ -685,6 +689,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sound_pieces` | A sound of any length through a model that takes a piece at a time. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
 | `test_studio_result_trace` | Checks saved result traversal, branch sums, ambiguity, failure evidence and compact rendering. | yes |
+| `test_studio_rolling_capture` | Exercise real directed calls without training a full model. | yes |
 | `test_time_to_event_target` | Time to event: the target a graph with a Cox Loss compiles to, its compile checks, the batchers' [B, 2] (time, event) targets, the end-of-pass row checks and the strata read by row. | yes |
 | `test_tiny_tts_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
 | `test_tiny_tts_pitch_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |

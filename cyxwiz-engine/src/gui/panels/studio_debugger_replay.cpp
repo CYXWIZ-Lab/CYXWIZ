@@ -762,6 +762,11 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         RenderSampleTrace(inspector);
         return;
     }
+    if (training && curves && cursor.experiment && !cursor.samples && inspector &&
+        active_section_ == StudioDebuggerSection::Replay) {
+        RenderControlledReplay(true);
+        return;
+    }
     if (inspector && !ready) {
         ImGui::TextWrapped("No saved tensor at this selection.");
         if (!training && selected_trace_index_ >= 0) RenderSelectedTraceDetails();
@@ -775,17 +780,22 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                       !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive();
     if (!inspector) {
         if (training && curves) {
-            const char* const views[] = {"Node replay", "Sample trace"};
-            int view = cursor.samples ? 1 : 0;
-            SubViewSelector("##replayLens", views, 2, &view);
-            if (cursor.samples != (view == 1)) {
+            const char* const views[] = {"Node replay", "Sample trace", "Controlled replay"};
+            int view = cursor.samples ? 1 : cursor.experiment ? 2 : 0;
+            SubViewSelector("##replayLens", views, 3, &view);
+            if (cursor.samples != (view == 1) || cursor.experiment != (view == 2)) {
                 cursor.samples = view == 1;
+                cursor.experiment = view == 2;
+                if (!cursor.experiment) cursor.controlled.reset();
                 cursor.playing = false;
-                // Compact layouts already have an inline sample inspector below the curve.
-                inspector_pending_ = !cursor.samples || inspector_beside_workspace_;
-                if (cursor.samples) cursor.scope = 0;
+                inspector_pending_ = view == 0 || inspector_beside_workspace_;
+                if (view != 0) cursor.scope = 0;
             }
-            Tip("Sample trace connects an epoch to the retained training rows, evaluation items and split evidence.");
+            Tip("Follow samples, inspect a recorded call or try one isolated change on fixed evaluation items.");
+            if (cursor.experiment) {
+                RenderControlledReplay(false);
+                return;
+            }
         }
         const bool events = !training && !session_.traces.empty();
         if ((!training || (shown_training_read_ && !curves)) && cursor.scope == 0) cursor.scope = 1;

@@ -41,6 +41,7 @@ struct StudioOptimizerView;
 struct StudioDifferenceView;
 struct StudioHealthView;
 struct StudioRollingView;
+namespace controlled { struct Recipe; }
 class DebugModelSession;
 struct ItemsRun;
 namespace occlusion {
@@ -125,6 +126,7 @@ public:
     void SetRunStatusMessage(std::string message) { run_status_message_ = std::move(message); }
     void SetRunCompletedCallback(RunCompletedCallback callback) { run_completed_callback_ = std::move(callback); }
     std::function<StudioRecording()> current_graph;
+    std::function<controlled::Recipe()> controlled_recipe;
     std::function<std::shared_ptr<StudioRestart>(const std::string&, bool)> restart_recipe;
     // Start or join the open graph's missing file loads. Returns pending input names.
     std::function<std::string()> load_replay_data;
@@ -214,6 +216,8 @@ private:
     void RenderSectionBar();
     void RenderDebuggerOutline();
     void RenderReplay(bool inspector);
+    struct ControlledView;
+    void RenderControlledReplay(bool inspector);
     bool ViewingCaptureHistory() const;
     void RenderTrainingHistory(bool gradients);
     void RenderSavedPath();
@@ -231,6 +235,8 @@ private:
     struct ReplayPreviews;
     struct ReplayCursor {
         std::shared_ptr<ReplayPreviews> previews;
+        std::shared_ptr<ControlledView> controlled;
+        bool experiment = false;
         std::shared_ptr<SampleTraceView> trace;
         bool samples = false;
         int trace_tab = 0;
