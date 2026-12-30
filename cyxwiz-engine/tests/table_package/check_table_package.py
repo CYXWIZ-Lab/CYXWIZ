@@ -3,6 +3,10 @@
 compares the result with the Engine's answers.
 
     python -I check_table_package.py <build>/oracle/table_package
+    python -I check_table_package.py <build>/oracle/table_package <case> <package>
+
+The second form scores one case with another package of its graph, the one the
+Engine's --export-package command wrote.
 
 A case is a folder with a package, files of new rows and case.json, which holds
 the inputs, the file to write, what the program must say, and either the
@@ -117,9 +121,12 @@ def difference(name: str, expected: pa.ChunkedArray, found: pa.ChunkedArray, tex
     return largest
 
 
-def check(case: Path, work: Path) -> str:
-    """Runs one case in `work`, and says how close it came."""
+def check(case: Path, work: Path, other_package: Path | None = None) -> str:
+    """Runs one case in `work`, with `other_package` in place of its own when there is one, and says how close it came."""
     shutil.copytree(case, work)
+    if other_package:
+        shutil.rmtree(work / "package")
+        shutil.copytree(other_package, work / "package")
     asked = json.loads((work / "case.json").read_text(encoding="utf-8"))
     package = files_in(work / "package")
     arguments = [part for text in asked["inputs"] for part in ("--input", text)] + ["--output", asked["output"]]
@@ -338,21 +345,25 @@ CHECKS = (check_reads, check_whole_numbers, check_misfits, check_header_alone, c
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        sys.exit("usage: check_table_package.py <folder of cases>")
-    cases = sorted(path.parent for path in Path(sys.argv[1]).glob("*/case.json"))
+    if len(sys.argv) not in (2, 4):
+        sys.exit("usage: check_table_package.py <folder of cases> [<case> <package>]")
+    name, package = (sys.argv[2], Path(sys.argv[3])) if len(sys.argv) == 4 else ("*", None)
+    cases = sorted(path.parent for path in Path(sys.argv[1]).glob(f"{name}/case.json"))
     if not cases:
         sys.exit(f"{sys.argv[1]} holds no case: run test_table_package first")
+    if package and not package.is_dir():
+        sys.exit(f"there is no package at {package}: run the test export_package_command first")
+    checks = () if package else CHECKS
     sys.stdout.reconfigure(errors="backslashreplace")  # what a program said may hold any letter
     failures = 0
     with tempfile.TemporaryDirectory(prefix="table_package_") as scratch:
         for case in cases:
             try:
-                print(f"  ok   {case.name}: {check(case, Path(scratch) / case.name)}")
+                print(f"  ok   {case.name}: {check(case, Path(scratch) / case.name, package)}")
             except Failure as failure:
                 failures += 1
                 print(f"  FAIL {case.name}: {failure}")
-        for one in CHECKS:
+        for one in checks:
             place = Path(scratch) / one.__name__
             place.mkdir()
             try:
@@ -360,7 +371,7 @@ def main() -> int:
             except (Failure, prepare.PackageError) as failure:
                 failures += 1
                 print(f"  FAIL {one.__name__}: {failure}")
-    print(f"table package, its own programs: {len(cases)} cases and {len(CHECKS)} checks, {failures} failed")
+    print(f"table package, its own programs: {len(cases)} cases and {len(checks)} checks, {failures} failed")
     return 1 if failures else 0
 
 

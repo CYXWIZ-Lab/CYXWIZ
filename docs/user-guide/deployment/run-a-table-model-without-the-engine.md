@@ -153,6 +153,11 @@ What to know about such a chain:
 The package's `README.md` lists its Data Inputs, the columns each needs and
 the exact command.
 
+To try all of it, follow
+[the example with two tables](../../../examples/cyxgraph/time_to_event/README.md#score-new-rows-without-the-engine):
+a graph that joins units with their readings, files of new rows for both Data
+Inputs, and what each command prints.
+
 ## What to expect
 
 - **The same answers.** Numbers agree with the Engine's to 1e-6 on the same
@@ -199,12 +204,23 @@ the rows.
 ## If something goes wrong
 
 When the graph cannot be exported, the Engine lists every reason at once and
-writes nothing.
+writes nothing. A step that is not in the list in
+[Before you start](#before-you-start) is named with why a package cannot hold
+it and what to do instead.
 
-**cannot be exported: a package has no translation of this step yet**: the
-step is not in the list in [Before you start](#before-you-start). Replace it
-with an **SQL Query**, or run it in a graph of its own that writes a file and
-read that file here.
+**cannot be exported: a package has no translation of it**: the rest of the
+message says what to use for that step. Most often it is an **SQL Query** that
+does the same. Where no query can, run the step in a graph of its own that
+writes a file, read that file here, and export with `--stop-at-table`: new rows
+then need the columns that step makes.
+
+**cannot be exported: it reads the rows before each row**, or **it goes by the
+places of the rows**: the step depends on the order of the rows. Write it as an
+**SQL Query** with a window (`OVER`), or go by the values of a column.
+
+**cannot be exported: it works out its answer from all the rows it is given
+together**: a clustering or a t-SNE map would give new rows alone other
+answers. Take the step off the path to the Data Split.
 
 **cannot be exported: it applies a model from a file or another step**: a
 package holds the models its own steps fit. Put the step that fits the model

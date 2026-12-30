@@ -58,18 +58,19 @@ struct TablePackageResult {
 // looked up from its own folder.
 TablePackageResult ExportTablePackage(const TablePackageRequest& request, const std::function<bool()>& cancelled = {});
 
-// How a step goes into a package, by its node's type. A type that is not in
-// the table has no translation yet, and its graph is refused by the step's
-// name.
+// How a step goes into a package, by its node's type. Every type the data
+// pipeline runs has its row (test_table_package walks them): one without a
+// translation is refused by the step's name, with why and what to do instead.
 struct PackageStepRule {
     gui::NodeType type;
+    // "source": a Data Input, whose file is new rows or another graph's table.
     // "sql": its query runs in the package. "scale": a scaler's saved values
     // are applied. "rename": columns get other names. "cox", "trees": the
     // arithmetic of the model it fitted. "skip": it changes no row, and is left
     // out. "": it is refused. (The plan has one kind more, "read": a Data Input
     // whose rows another graph of the package gives.)
     const char* kind;
-    const char* reason;  // why it is left out or refused; "" for the others
+    const char* reason;  // why it is left out, or why it is refused and what to do; "" for the others
 };
 const std::vector<PackageStepRule>& PackageStepRules();
 

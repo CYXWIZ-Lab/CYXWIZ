@@ -264,7 +264,13 @@ on its path, and compares: 1e-6 for numbers; types, text, whole numbers and
 missing values exact. It is registered when CMake is given
 `-DCYXWIZ_PACKAGE_PYTHON=<python with duckdb, pyarrow and numpy>`, in the
 versions a package's `requirements.txt` names; without it only the C++ half
-runs.
+runs. The case `example_two_tables` is the example graph
+`examples/cyxgraph/time_to_event/time_to_event_two_tables.cyxgraph` with its
+files of new rows. The ctest `export_package_command` exports that graph with
+the built Engine's `--export-package` command, and `export_package_command_python`
+scores the same case with the package the command wrote. These two have no
+`oracle` label: they need the whole Engine, which the per-push job does not
+build.
 
 A paired speech source (`test_paired_speech_source`, ctest
 `oracle_paired_speech_source_<device>`): recordings with their transcripts in

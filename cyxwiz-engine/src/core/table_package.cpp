@@ -673,8 +673,9 @@ std::vector<std::string> RefusalsOnThePath(PackageGraph& from) {
         }
         const PackageStepRule* rule = RuleOf(node.type);
         if (!rule || !*rule->kind) {
+            // Every step the pipeline runs has a rule (test_table_package).
             refusals.push_back(Named(node) + " cannot be exported: " +
-                               (rule ? rule->reason : "a package has no translation of this step yet"));
+                               (rule ? rule->reason : "the data pipeline does not run it: take it off the path to the Data Split"));
             continue;
         }
         // The step that fits them is none the package holds, so nothing here
@@ -1663,9 +1664,8 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
 const std::vector<PackageStepRule>& PackageStepRules() {
     using gui::NodeType;
     constexpr const char* kWrites = "it writes the table it is given";
-    constexpr const char* kFittedElsewhere =
-        "it applies a model from a file or another step, and a package holds the models its own steps fit";
-    static const std::vector<PackageStepRule> rules = {
+    static const std::vector<PackageStepRule> held = {
+        {NodeType::DataInput, "source", ""},
         {NodeType::SQLQuery, "sql", ""},
         {NodeType::FilterRows, "sql", ""},
         {NodeType::SelectColumns, "sql", ""},
@@ -1694,10 +1694,90 @@ const std::vector<PackageStepRule>& PackageStepRules() {
         {NodeType::ExportJSON, "skip", kWrites},
         {NodeType::ExportExcel, "skip", kWrites},
         {NodeType::ExportSQL, "skip", kWrites},
-        {NodeType::TreeModelPredictor, "", kFittedElsewhere},
-        {NodeType::ClassicModelPredictor, "", kFittedElsewhere},
-        {NodeType::PluginCustom, "", "it runs an extension's own code, which a package does not carry"},
     };
+    // Why a step is refused and what to do about it, and the types it is true of.
+    static const std::pair<const char*, std::vector<NodeType>> refused[] = {
+        // Rows it could hold, written another way.
+        {"a package has no translation of it: write it as an SQL Query",
+         {NodeType::LogTransform, NodeType::PolynomialFeaturesNode, NodeType::RuleEngine, NodeType::UnitConverter,
+          NodeType::StringManipulation, NodeType::RowAppender, NodeType::Unpivot}},
+        {"a package has no translation of it: write its weighted sums as an SQL Query", {NodeType::LinearProjection}},
+        {"it reads the rows before each row, and a package has no translation of that: write it as an SQL Query with a window "
+         "(lag, sum or avg with OVER)",
+         {NodeType::TimeSeriesSegment, NodeType::TimeSeriesFeatures, NodeType::TimeSeriesLag, NodeType::Differencing}},
+        {"its bins follow the rows it is given, so new rows would get other bins: write the edges of the bins as a CASE in an "
+         "SQL Query",
+         {NodeType::BinningNode}},
+        {"it numbers the values it finds in the rows it is given, so new rows could get other numbers: write the numbers as a "
+         "CASE in an SQL Query",
+         {NodeType::LabelEncoder, NodeType::OrdinalEncoder}},
+        {"it goes by the places of the rows in their table, and a new row stands in another place: go by the values of a column, "
+         "in a Row Filter or an SQL Query",
+         {NodeType::SampleRows, NodeType::TableCropper, NodeType::CellUpdater}},
+        {"it sets two tables side by side by the places of their rows, and new rows can stand in another order: join them by a "
+         "key column with a Joiner",
+         {NodeType::ColumnAppender}},
+        {"it takes the column names from a row, and a file of new rows need not hold that row: write the names into the first "
+         "line of the file, where the Data Input reads them",
+         {NodeType::RowToColumnNames}},
+        // What it learned has no translation.
+        {"a package has no translation of the curve it learns: use a Standard, MinMax, Robust or Max-Abs Scaler",
+         {NodeType::QuantileTransform, NodeType::PowerTransform}},
+        {"a package has no translation of the means it learns: write each value's mean as a CASE in an SQL Query",
+         {NodeType::TargetEncoder}},
+        {"a package has no translation of the bounds it learns: write the bounds into an SQL Query", {NodeType::OutlierDetector}},
+        {"a package holds Cox Models and trees and no other model: fit a Gradient Boosting in its place, which learns a class or "
+         "a number",
+         {NodeType::LinearRegressionNode, NodeType::PolynomialRegressionNode, NodeType::RegressionModelPredictor,
+          NodeType::NaiveBayesClassifier, NodeType::KNNClassifier, NodeType::LogisticRegressionNode, NodeType::SVMClassifier,
+          NodeType::SVMRegressor}},
+        {"it applies a model from a file or another step, and a package holds the models its own steps fit: put the step that "
+         "fits the model in its place",
+         {NodeType::TreeModelPredictor, NodeType::ClassicModelPredictor}},
+        {"it works out its answer from all the rows it is given together, so new rows alone would get other answers: take it off "
+         "the path to the Data Split",
+         {NodeType::KMeansCluster, NodeType::DBSCANCluster, NodeType::HierarchicalCluster, NodeType::GMMCluster,
+          NodeType::TSNENode, NodeType::UMAPNode}},
+        // Columns another program must make for the new rows.
+        {"a package has no translation of it: run it in a graph of its own and export the graph that reads its file with "
+         "--stop-at-table (new rows then need the columns it makes)",
+         {NodeType::PCANode, NodeType::TruncatedSVD, NodeType::Whitening, NodeType::TFIDFVectorizer, NodeType::CountVectorizer,
+          NodeType::SentimentAnalyzer, NodeType::WordEmbeddings, NodeType::TextCleanNode, NodeType::Convolution1D,
+          NodeType::FilterDesigner, NodeType::WaveletTransform, NodeType::TimeSeriesDecomposition}},
+        {"it runs an extension's own code, which a package does not carry: run it in a graph of its own and export the graph "
+         "that reads its file with --stop-at-table (new rows then need the columns it makes)",
+         {NodeType::PluginCustom}},
+        // No step before a model that scores rows one file at a time.
+        {"it continues one series past its end, and new rows are no part of that series: take it off the path to the Data Split",
+         {NodeType::ARIMAForecaster, NodeType::ExponentialSmoothing}},
+        {"it cuts a series into windows for a network, and a package holds no network: write the earlier values as columns with "
+         "an SQL Query (lag with OVER)",
+         {NodeType::TimeSeriesWindow}},
+        {"it divides a series by time, and a package's models learn from the parts of a Data Split: use a Data Split in its place",
+         {NodeType::TimeSeriesSplit}},
+        {"it prepares text for a network, and a package holds no network: take it off the path to the Data Split",
+         {NodeType::TextTokenizer, NodeType::TokenVocabulary, NodeType::POSVocabulary, NodeType::NERTagVocabulary,
+          NodeType::NERSequenceBuilder}},
+        {"it gives a table of results in place of the rows: take it off the path to the Data Split, and write what the model "
+         "needs from it as an SQL Query",
+         {NodeType::LinearSolve, NodeType::PortfolioWeights, NodeType::FFTNode, NodeType::IFFTNode, NodeType::HypothesisTest,
+          NodeType::ACFNode, NodeType::PACFNode, NodeType::StationarityTest, NodeType::SeasonalityDetector,
+          NodeType::SeasonalNaive, NodeType::CalculatorNode, NodeType::JSONPathExtractor, NodeType::RegexTester,
+          NodeType::CellExtractor, NodeType::DataProfiler, NodeType::DataValidator, NodeType::ValueCounts,
+          NodeType::DescribeStats, NodeType::CorrelationMatrix, NodeType::RegressionMetricsNode,
+          NodeType::ClassificationMetricsNode, NodeType::TestEvaluationNode, NodeType::ConfusionMatrixNode,
+          NodeType::ROCCurveNode, NodeType::PRCurveNode}},
+        {"it changes no row, so a package needs none of it: take it out, and wire what comes before it to what comes after it",
+         {NodeType::Identity, NodeType::DeployToNodeEditorNode, NodeType::LearningCurvesNode}},
+        {"a package reads its files as Data Inputs do: read the file with a Data Input",
+         {NodeType::CSVFile, NodeType::ParquetFile, NodeType::DataConvert}},
+    };
+    static const std::vector<PackageStepRule> rules = [] {
+        std::vector<PackageStepRule> all = held;
+        for (const auto& [reason, types] : refused)
+            for (const NodeType type : types) all.push_back({type, "", reason});
+        return all;
+    }();
     return rules;
 }
 

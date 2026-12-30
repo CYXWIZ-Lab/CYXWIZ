@@ -1,14 +1,16 @@
 // A table graph exported as a package that scores new rows without the Engine
 // (ExportTablePackage, TOFIX188 188.1a).
 //  - What cannot be exported is refused with its reason, every reason at once,
-//    and nothing is written then.
+//    and nothing is written then. Every type of step the pipeline runs has a
+//    rule, or a refusal that says what to do instead.
 //  - The package holds the files it should, the same bytes each time, and no
 //    path of this computer.
 //  - For the Python half (tests/table_package/check_table_package.py) it writes
 //    a folder per case under CYXWIZ_TABLE_PACKAGE_CASES: the package, files of
 //    new rows, and the Engine's own answers for them. The answers come from the
 //    graph's run, not from the export: the same rows, new rows as the Data
-//    Split's Test input, and Fit on all rows.
+//    Split's Test input, new files given to what the steps learned, and Fit on
+//    all rows.
 //  - Every kind of step a package holds has its case: the queries, the scalers,
 //    Rename Columns, the Cox Model, the trees and the blends of them.
 //  - A file another graph wrote is followed back to that graph: the package
@@ -16,10 +18,13 @@
 #include "../src/core/cox_model.h"
 #include "../src/core/cross_validation_runner.h"
 #include "../src/core/dataset_lineage.h"
+#include "../src/core/fitted_state_link.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_topology_utils.h"
 #include "../src/core/node_executors/classic_model_artifact.h"
 #include "../src/core/pipeline_executor.h"
+#include "../src/core/pipeline_runtime_capabilities.h"
+#include "../src/core/pipeline_type_names.h"
 #include "../src/core/project_data_path.h"
 #include "../src/core/scratch_folder.h"
 #include "../src/core/split_partitioning.h"
@@ -213,6 +218,37 @@ Table EngineTable(const fs::path& file) {
     const auto policy = cyxwiz::TrainingSplitPolicyOf(graph.nodes, graph.links, /*in_order_too=*/true);
     if (!policy) throw std::runtime_error("'" + file.filename().string() + "' has no split the Engine can make");
     return TableOfStep(graph, cyxwiz::TrainingInputFeeder(graph.nodes, graph.links), policy);
+}
+
+// The table the graph gives for other files, by the names of its Data Inputs:
+// its steps apply what they learned from its own files, a Missing Value in
+// Transform Only mode and a Cox Model through a Classic Model Predictor. For a
+// graph of several Data Inputs, which takes no new rows as its Split's Test
+// input.
+Table EngineTableFor(cyxwiz::GraphDocument graph, const std::map<std::string, fs::path>& files) {
+    const auto policy = cyxwiz::TrainingSplitPolicyOf(graph.nodes, graph.links, /*in_order_too=*/true);
+    const int last = cyxwiz::TrainingInputFeeder(graph.nodes, graph.links);
+    const cyxwiz::RemoveAfter scratch{cyxwiz::NewFoldsScratch("table_package_test_")};
+    cyxwiz::StepRunCapture learned;
+    std::string error;
+    if (!policy ||
+        !cyxwiz::CaptureStepRun(graph.nodes, graph.links, last, policy, Roots(scratch.path), scratch.path, {}, learned, error))
+        throw std::runtime_error("the Engine cannot run the graph: " + error);
+    for (const auto& ran : learned.steps) {
+        for (auto& step : graph.nodes) {
+            if (step.id != ran.node) continue;
+            if (const auto file = files.find(step.name); file != files.end()) {
+                step.parameters["file_path"] = file->second.string();
+            } else if (!ran.fitted_state.empty()) {
+                step.parameters["operation_mode"] = "transform_only";
+                step.parameters["state_path"] = ran.fitted_state;
+            } else if (!ran.model_file.empty()) {
+                step.type = gui::NodeType::ClassicModelPredictor;
+                step.parameters = {{"model_path", ran.model_file}, {"prediction_col", step.parameters.at("prediction_col")}};
+            }
+        }
+    }
+    return TableOfStep(graph, last, std::nullopt);
 }
 
 // ---- The cases ----
@@ -1058,9 +1094,11 @@ void CheckInfiniteValues() {
                &by_rank);
 }
 
+fs::path ExampleFolder() { return fs::path(CYXWIZ_SOURCE_ROOT) / "examples" / "cyxgraph" / "time_to_event"; }
+
 // The example graph with a blend, as it stands in the repository.
 void CheckExampleBlend() {
-    const fs::path folder = fs::path(CYXWIZ_SOURCE_ROOT) / "examples" / "cyxgraph" / "time_to_event";
+    const fs::path folder = ExampleFolder();
     const fs::path graph = folder / "time_to_event_blend.cyxgraph";
     // It names its data file without a folder: the one of the open graph.
     cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(graph.string());
@@ -1074,6 +1112,31 @@ void CheckExampleBlend() {
                "",
                {"1500 rows read", "'combined' ranks each row among these 1500 rows. Score all rows you want to compare in one file."}},
               Without(table, kMarks));
+}
+
+// The example graph with two tables and its files of new rows, asked as its
+// README asks. The package the Engine's own command writes is scored on this
+// case too (tests/table_package/export_package_command.cmake).
+void CheckExampleTwoTables() {
+    const std::string name = "example_two_tables";
+    const fs::path folder = ExampleFolder();
+    const fs::path graph = folder / "time_to_event_two_tables.cyxgraph";
+    cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(graph.string());
+    const Table answers =
+        EngineTableFor(ReadGraph(graph), {{"Units", folder / "new_units.csv"}, {"Readings", folder / "new_readings.csv"}});
+    cyxwiz::SetGraphDataSearchDirectoryFromGraphFile("");
+    Check(answers->num_rows() == 40, name + ": the Engine's answers for the 40 new units");
+    ExportCase(name, graph);
+    CheckFiles(name, {"model/n6_cox.json"});
+    for (const char* file : {"new_units.csv", "new_readings.csv"}) fs::copy_file(folder / file, CaseFolder(name) / file);
+    WriteCase(name,
+              {{"Units=new_units.csv", "Readings=new_readings.csv"},
+               "predictions.parquet",
+               "",
+               {"Worked out over several rows at a time, the new rows alone: 'Readings per unit'. Score all rows that belong "
+                "together in one file.",
+                "40 rows of 'Units', 114 rows of 'Readings' read, 40 scored, 0 without a prediction"}},
+              answers);
 }
 
 // ---- What is refused ----
@@ -1121,6 +1184,11 @@ void Fails(const std::string& what, const TablePackageRequest& request, const st
     Check(NothingAt(request.out), what + ": nothing is written");
 }
 
+// "Row Filter (node type 47)".
+std::string StepType(gui::NodeType type) {
+    return cyxwiz::FittingNodeKind(type) + " (node type " + std::to_string(static_cast<int>(type)) + ")";
+}
+
 void CheckRefusedBeforeTheRun() {
     const Step rows = Input("Rows", "rows.parquet");
     Refused("A graph with a loss", {rows, Cox("risk"), Split(), {gui::NodeType::CoxLoss, "Loss", {}}}, {{1, 2}, {2, 3}},
@@ -1166,16 +1234,36 @@ void CheckRefusedBeforeTheRun() {
     const Step join = {gui::NodeType::JoinTables, "Join", {{"join_type", "left"}, {"left_on", "kind"}, {"right_on", "key"}}};
     Refused("Two Data Inputs with one name", {rows, Input("Rows", "groups.parquet"), join, Cox("risk"), Split()},
             {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}}, {"two Data Inputs are named 'Rows'"});
+}
 
-    const std::set<std::string> kinds = {"sql", "scale", "rename", "cox", "trees"};
-    std::set<gui::NodeType> seen;
+// A step the data pipeline runs without a rule here would be refused with no
+// reason that helps. The pipeline itself says which steps it runs.
+void CheckEveryStepHasARule() {
+    const std::set<std::string> kinds = {"source", "sql", "scale", "rename", "cox", "trees"};
+    std::set<gui::NodeType> with_rule;
     for (const auto& rule : cyxwiz::PackageStepRules()) {
         const std::string kind = rule.kind, reason = rule.reason;
-        const std::string row = "the rule of node type " + std::to_string(static_cast<int>(rule.type));
-        Check(seen.insert(rule.type).second, row + ": there is one");
+        const std::string row = "the rule of " + StepType(rule.type);
+        Check(with_rule.insert(rule.type).second, row + ": there is one");
         Check(kinds.count(kind) > 0 || ((kind == "skip" || kind.empty()) && !reason.empty()),
               row + ": a kind the package's programs know, or a reason");
+        // "why: what to do instead".
+        Check(!kind.empty() || Holds(reason, ": "), row + ": a refusal says what to do");
     }
+    int run = 0;
+    std::string without;
+    for (int number = 0; number < static_cast<int>(gui::NodeType::Unknown); ++number) {
+        const auto type = static_cast<gui::NodeType>(number);
+        if (!cyxwiz::ResolvePipelineRuntimeSupport(cyxwiz::PipelineTypeName(type)).pipeline_executor_supported) continue;
+        ++run;
+        if (!with_rule.count(type)) without += "\n         " + StepType(type);
+    }
+    Check(run > 0, "the pipeline runs " + std::to_string(run) + " types of steps");
+    Check(without.empty(), "each of them has a rule" +
+                               (without.empty() ? without
+                                                : "; these have none, add a row for each to PackageStepRules in "
+                                                  "src/core/table_package.cpp (a kind, or why a package cannot hold the step "
+                                                  "and what to do instead):" + without));
 }
 
 // New rows are all marked as test rows: a step that decides by the marks would
@@ -1629,10 +1717,10 @@ int main() {
     for (void (*const check)() : {CheckSameRows, CheckNewRows, CheckAllRows, CheckSeveralInputs, CheckMarksHandedOn,
                                   CheckSeveralRows, CheckCsv, CheckWiderNumbers, CheckWholeNumbersAsDecimals, CheckDroppedRows,
                                   CheckAnswerColumns, CheckAnswersByInput, CheckScalers, CheckRename, CheckTrees, CheckWiderNumbersInSteps,
-                                  CheckModelsInARow, CheckBlends, CheckInfiniteValues, CheckExampleBlend,
-                                  CheckRefusedBeforeTheRun, CheckRefusedMarks, CheckRefusedAfterTheRun, CheckFailures, CheckFromRawFiles,
-                                  CheckThreeGraphs, CheckNoRowFromBefore, CheckOtherOrder, CheckRefusedEarlierGraphs,
-                                  CheckTableMatch}) {
+                                  CheckModelsInARow, CheckBlends, CheckInfiniteValues, CheckExampleBlend, CheckExampleTwoTables,
+                                  CheckRefusedBeforeTheRun, CheckEveryStepHasARule, CheckRefusedMarks, CheckRefusedAfterTheRun,
+                                  CheckFailures, CheckFromRawFiles, CheckThreeGraphs, CheckNoRowFromBefore, CheckOtherOrder,
+                                  CheckRefusedEarlierGraphs, CheckTableMatch}) {
         try {
             check();
         } catch (const std::exception& e) {

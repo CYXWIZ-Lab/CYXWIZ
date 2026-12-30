@@ -1,0 +1,152 @@
+{
+ "version": "2.1",
+ "data_boundary_version": 2,
+ "data_validator_contract_version": 2,
+ "evaluation_table_contract_version": 2,
+ "classical_tree_table_contract_version": 2,
+ "framework": 0,
+ "execution_mode": 1,
+ "workflow_description": "Time to event from two tables: Units holds one row per unit (two measures, the time and the event), Readings holds several readings of each unit. Readings per unit gives the mean and the number of each unit's readings, Join puts them beside the unit, Missing Value fills in the mean of a unit without a reading with the Train rows' mean, and the Cox Model gives each unit its risk. Run the pipeline, or write the graph as a folder that scores new units without the Engine (cyxwiz-engine --export-package; the README beside this graph has the commands and the files of new units).",
+ "groups": [],
+ "annotations": [],
+ "nodes": [
+  {
+   "id": 1,
+   "type": 157,
+   "name": "Units",
+   "pos_x": 0,
+   "pos_y": 0,
+   "parameters": {
+    "dataset_name": "units",
+    "source_type": "file",
+    "file_path": "units.csv",
+    "file_type": "csv",
+    "file_category": "tabular",
+    "has_header": "true",
+    "label_column": "duration",
+    "event_column": "event"
+   }
+  },
+  {
+   "id": 2,
+   "type": 157,
+   "name": "Readings",
+   "pos_x": 0,
+   "pos_y": 200,
+   "parameters": {
+    "dataset_name": "readings",
+    "source_type": "file",
+    "file_path": "readings.csv",
+    "file_type": "csv",
+    "file_category": "tabular",
+    "has_header": "true"
+   }
+  },
+  {
+   "id": 3,
+   "type": 184,
+   "name": "Readings per unit",
+   "pos_x": 260,
+   "pos_y": 200,
+   "parameters": {
+    "group_columns": "unit_id",
+    "aggregations": "AVG(reading) AS reading_mean, COUNT(*) AS readings"
+   }
+  },
+  {
+   "id": 4,
+   "type": 162,
+   "name": "Join",
+   "pos_x": 520,
+   "pos_y": 0,
+   "parameters": {
+    "sql_contract_version": "1",
+    "input_aliases": "units, per_unit",
+    "query": "SELECT u.*, p.reading_mean, COALESCE(p.readings, 0) AS readings FROM units u LEFT JOIN per_unit p ON u.unit_id = p.unit_id ORDER BY u.unit_id"
+   }
+  },
+  {
+   "id": 5,
+   "type": 186,
+   "name": "Missing Value",
+   "pos_x": 780,
+   "pos_y": 0,
+   "parameters": {
+    "strategy": "mean",
+    "columns": "reading_mean"
+   }
+  },
+  {
+   "id": 6,
+   "type": 398,
+   "name": "Cox Model",
+   "pos_x": 1040,
+   "pos_y": 0,
+   "parameters": {
+    "target_col": "duration",
+    "event_column": "event",
+    "feature_cols": "x1,x2,reading_mean",
+    "penalizer": "0.0",
+    "ties": "efron",
+    "prediction_col": "risk"
+   }
+  },
+  {
+   "id": 7,
+   "type": 106,
+   "name": "Data Split",
+   "pos_x": 1300,
+   "pos_y": 0,
+   "parameters": {
+    "train_ratio": "0.7",
+    "val_ratio": "0.15",
+    "test_ratio": "0.15",
+    "seed": "7"
+   }
+  }
+ ],
+ "links": [
+  {
+   "id": 1,
+   "from_node": 1,
+   "to_node": 4,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 2,
+   "from_node": 2,
+   "to_node": 3,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 3,
+   "from_node": 3,
+   "to_node": 4,
+   "from_pin_index": 0,
+   "to_pin_index": 1
+  },
+  {
+   "id": 4,
+   "from_node": 4,
+   "to_node": 5,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 5,
+   "from_node": 5,
+   "to_node": 6,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 6,
+   "from_node": 6,
+   "to_node": 7,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  }
+ ]
+}

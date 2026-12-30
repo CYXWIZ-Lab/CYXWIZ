@@ -10906,8 +10906,18 @@ foreach(_oracle_test IN LISTS CYXWIZ_ORACLE_TESTS)
     cyxwiz_oracle_test(${_oracle_test})
     add_dependencies(cyxwiz-oracle-tests ${_oracle_test})
 endforeach()
+# The command cyxwiz-engine --export-package, as a user runs it, on the example
+# with two tables. It needs the built Engine, which the per-push oracle job does
+# not build, so it has no oracle label.
+add_test(NAME export_package_command
+    COMMAND ${CMAKE_COMMAND}
+        "-DENGINE=$<TARGET_FILE:cyxwiz-engine>"
+        "-DEXAMPLE=${CMAKE_SOURCE_DIR}/examples/cyxgraph/time_to_event"
+        "-DWORK=${CMAKE_BINARY_DIR}/export_package_command"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/table_package/export_package_command.cmake")
 # The second half of test_table_package: every package it wrote, run by its own
-# programs in this Python. A package missing there fails the test.
+# programs in this Python. A package missing there fails the test. The package
+# the command wrote is run the same way.
 set(CYXWIZ_PACKAGE_PYTHON "" CACHE FILEPATH
     "Python 3.10 or later with duckdb, pyarrow and numpy, for the comparison of exported table packages")
 if(CYXWIZ_PACKAGE_PYTHON)
@@ -10918,6 +10928,13 @@ if(CYXWIZ_PACKAGE_PYTHON)
     set_tests_properties(oracle_table_package_python PROPERTIES
         LABELS "oracle;cpu;host"
         FIXTURES_REQUIRED table_package_cases)
+    add_test(NAME export_package_command_python
+        COMMAND "${CYXWIZ_PACKAGE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/table_package/check_table_package.py"
+                "${CMAKE_BINARY_DIR}/oracle/table_package" example_two_tables
+                "${CMAKE_BINARY_DIR}/export_package_command/package")
+    set_tests_properties(export_package_command PROPERTIES FIXTURES_SETUP exported_package)
+    set_tests_properties(export_package_command_python PROPERTIES
+        FIXTURES_REQUIRED "table_package_cases;exported_package")
 else()
     message(STATUS "CYXWIZ_PACKAGE_PYTHON is not set: exported table packages are written by the tests, "
         "and their own programs' answers are not compared")
