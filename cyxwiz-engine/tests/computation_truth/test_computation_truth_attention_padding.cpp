@@ -23,6 +23,7 @@
 
 #include <cyxwiz/layers/attention.h>
 #include <cyxwiz/layers/recurrent.h>
+#include <cyxwiz/layers/transformer.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/sequence_lengths.h>
@@ -35,6 +36,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -250,6 +252,127 @@ void CountFused(const cyxwiz::NeuralDispatchEvent& event) {
     if (event.op == cyxwiz::NeuralOpName(cyxwiz::NeuralOp::AttentionBackward)) ++g_fused_backward;
 }
 
+// A large common score offset can round away log(2) in the saved FP32
+// log-sum-exp. Two valid keys must still share the gradient equally.
+void CheckEqualScoreOffsets() {
+    using namespace cyxwiz;
+    const ScopedNeuralProviderFailurePolicy strict(NeuralProviderFailurePolicy::Fail);
+    const int32_t length = 2;
+    const float x[12] = {0, 0, 0, 0, 2, 0, 0, 0, 20};
+    const float dy[12] = {1};
+    const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    for (const float offset : {0.0f, 10000.0f, -10000.0f}) {
+        MultiHeadAttentionModule module(4, 1, 0.0f, true);
+        auto params = module.GetParameters();
+        for (auto& entry : params) entry.second = Tensor::Zeros(entry.second.Shape());
+        const float q[4] = {offset}, k[4] = {10000.0f};
+        params.at("b_q") = Tensor(params.at("b_q").Shape(), q);
+        params.at("b_k") = Tensor(params.at("b_k").Shape(), k);
+        params.at("W_o") = Tensor({4, 4}, identity);
+        params.at("W_v") = Tensor({4, 4}, identity);
+        module.SetParameters(params);
+        module.SetTraining(true);
+        module.SetSequenceLengths(std::make_shared<const SequenceLengths>(
+            Tensor({1}, &length, DataType::Int32), 3));
+        const auto y = Host(module.Forward(Tensor({1, 3, 4}, x)));
+        const auto dx = Host(module.Backward(Tensor({1, 3, 4}, dy)));
+        const auto gradients = module.GetGradients();
+        const auto label = "equal-score attention with Q bias " + std::to_string(offset);
+        Check(Near(y.at(0), 1.0f) && Near(y.at(4), 1.0f) && Near(y.at(8), 1.0f), label + ": mean");
+        Check(Near(dx.at(0), 0.5f) && Near(dx.at(4), 0.5f) && dx.at(8) == 0.0f, label + ": input gradient");
+        Check(Near(Host(gradients.at("W_k")).at(0), offset * 0.5f), label + ": key gradient");
+        Check(Near(Host(gradients.at("W_v")).at(0), 1.0f) && Near(Host(gradients.at("b_v")).at(0), 1.0f),
+              label + ": value gradients");
+    }
+}
+
+// Check rectangular attention (Sq != Sk) and the mask policy independently
+// for each block. Explicit zero masks give an equivalent ArrayFire reference.
+void CheckCrossAttentionRoutes() {
+    using namespace cyxwiz;
+    const auto target = CaptureCurrentNeuralDeviceTarget();
+    const bool served = (target.platform == DeviceType::CUDA || target.platform == DeviceType::OPENCL) &&
+                        !NeuralProviderRegistry::Instance().ListServing(target).empty();
+    const ScopedNeuralDispatchObserver observer(&CountFused);
+    const ScopedNeuralProviderFailurePolicy strict(NeuralProviderFailurePolicy::Fail);
+    const auto check_route = [&](int expected, const std::string& name) {
+        if (served || expected == 0) {
+            Check(g_fused_forward == expected && g_fused_backward == expected,
+                  name + ": expected " + std::to_string(expected) + " fused forward/backward pairs, got " +
+                      std::to_string(g_fused_forward) + "/" + std::to_string(g_fused_backward));
+        }
+        g_fused_forward = g_fused_backward = 0;
+    };
+    g_fused_forward = g_fused_backward = 0;
+    double worst = 0.0;
+    const auto compare = [&](const Tensor& a, const Tensor& b, const std::string& name) {
+        bool equal = a.Shape() == b.Shape() && a.NumElements() > 0;
+        const auto av = Host(a), bv = Host(b);
+        for (size_t i = 0; equal && i < av.size(); ++i) {
+            const double diff = std::abs(static_cast<double>(av[i]) - bv[i]);
+            worst = (std::max)(worst, diff);
+            equal = diff <= 2e-4 + 2e-4 * std::abs(bv[i]);
+        }
+        Check(equal, name + ": agrees with ArrayFire");
+    };
+    constexpr size_t q = 3, k = 5;
+    const auto sample = [](size_t steps, unsigned seed) {
+        const auto data = Values(kBatch * steps * kWidth, seed);
+        return Tensor({kBatch, steps, kWidth}, data.data());
+    };
+    const std::vector<Tensor> inputs{sample(q, 41), sample(k, 42), sample(k, 43)};
+    const Tensor dy = sample(q, 44);
+    const Tensor zero_q = Tensor::Zeros({q, q}), zero_k = Tensor::Zeros({q, k});
+    CrossAttentionModule cross(kWidth, 2);
+    MultiHeadAttentionLayer reference(kWidth, 2);
+    cross.SetTraining(true);
+    reference.SetTraining(true);
+    reference.SetParameters(cross.GetParameters());
+    const Tensor output = cross.ForwardInputs(inputs);
+    const auto grads = cross.BackwardInputs(dy);
+    check_route(1, "Cross Attention node");
+    compare(output, reference.Forward(inputs[0], inputs[1], inputs[2], &zero_k), "Cross Attention output");
+    compare(grads.at(0), reference.Backward(dy), "Cross Attention dQ");
+    compare(grads.at(1), reference.GetLastKeyGradient(), "Cross Attention dK");
+    compare(grads.at(2), reference.GetLastValueGradient(), "Cross Attention dV");
+    check_route(0, "Cross Attention additive mask");
+
+    TransformerDecoderLayer decoder(kWidth, 2, 16, 0.0f, true);
+    decoder.SetTraining(true);
+    const auto run = [&](const Tensor* tgt, const Tensor* memory, int expected) {
+        const Tensor y = decoder.Forward(inputs[0], inputs[1], tgt, memory);
+        const Tensor dx = decoder.Backward(dy);
+        check_route(expected, "Transformer Decoder");
+        return std::vector<Tensor>{y, dx, decoder.GetLastMemoryGradient()};
+    };
+    const auto baseline = run(&zero_q, &zero_k, 0);
+    // Decoder-only mode sets a causal mask. The next full decoder invocation
+    // must restore noncausal self-attention when no target mask is supplied.
+    decoder.Forward(inputs[0]);
+    decoder.Backward(dy);
+    check_route(1, "Decoder-only causal attention");
+    const auto open = run(nullptr, nullptr, 2);
+    const Tensor causal = TransformerDecoderLayer::GenerateCausalMask(q);
+    const auto masked_target = run(&causal, nullptr, 1);
+    const auto causal_reference = run(&causal, &zero_k, 0);
+    std::vector<float> bias(q * k, 0.0f);
+    for (size_t i = 0; i < q; ++i) bias[(i + 1) * k - 1] = -std::numeric_limits<float>::infinity();
+    const Tensor padded({q, k}, bias.data());
+    const auto masked_memory = run(nullptr, &padded, 1);
+    const auto padded_reference = run(&zero_q, &padded, 0);
+    for (size_t i = 0; i < baseline.size(); ++i) {
+        compare(open[i], baseline[i], "Unmasked decoder");
+        compare(masked_target[i], causal_reference[i], "Decoder with causal target mask");
+        compare(masked_memory[i], padded_reference[i], "Decoder with padded memory");
+    }
+    const auto dm = Host(masked_memory[2]);
+    for (size_t b = 0; b < kBatch; ++b)
+        for (size_t d = 0; d < kWidth; ++d)
+            Check(dm.at((b * k + k - 1) * kWidth + d) == 0.0f, "padded memory receives zero gradient");
+    std::cout << "cross attention (provider served=" << served << ") worst difference from ArrayFire: "
+              << worst << std::endl;
+}
+
 struct Pass {
     std::vector<float> y, dx;
     std::map<std::string, std::vector<float>> gradients;
@@ -436,9 +559,12 @@ int main(int, char** argv) {
     }
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
     CheckLengthsAreOneShot();
+    CheckCrossAttentionRoutes();
+    CheckEqualScoreOffsets();
     CheckFusedRoute("fused Multi-Head Attention (head width 4)", kBatch, kSteps, kWidth, 2, kLengths);
     CheckFusedRoute("fused Multi-Head Attention (70 steps, head width 32)", 3, 70, 64, 2, {70, 33, 1});
     CheckFusedRoute("fused Multi-Head Attention (head width 64)", 2, 40, 128, 2, {17, 40});
+    CheckFusedRoute("fused Multi-Head Attention (head width 128)", 2, 33, 128, 1, {19, 33});
     CheckFusedRoute("fused causal Multi-Head Attention (70 steps, head width 32)", 3, 70, 64, 2, {70, 33, 1}, true);
     CheckMultiHeadAttentionAgainstPyTorch(FixturePath(argv[0]));
     char worst[32];

@@ -209,8 +209,11 @@ int main(int argc,char**argv) {
         Check(argc==3,"Usage: test_transformer_dropout cpu|cuda|opencl output.json");
         std::string backend=argv[1];
         Check(backend=="cpu"||backend=="cuda"||backend=="opencl","backend");
+        std::optional<cyxwiz::test::RequestedTestDevice> requested;
+        Check(cyxwiz::test::ReadRequestedTestDevice(requested),"CYXWIZ_TEST_ARRAYFIRE_BACKEND");
+        const int device_id = requested && requested->name == backend ? requested->id : 0;
         auto activation=cyxwiz::Device(backend=="cpu"?cyxwiz::DeviceType::CPU:
-            backend=="cuda"?cyxwiz::DeviceType::CUDA:cyxwiz::DeviceType::OPENCL,0).ActivateExact(true);
+            backend=="cuda"?cyxwiz::DeviceType::CUDA:cyxwiz::DeviceType::OPENCL,device_id).ActivateExact(true);
         Check(activation.success && activation.execution_validated,activation.message);
         std::printf("device: %s %d\n",backend.c_str(),activation.effective_device_id);
         auto policy=cyxwiz::ExecutionPolicy::Strict;

@@ -1565,7 +1565,7 @@ bool IsShapeOpNode(NodeType type) {
 }
 
 void AddCoreLayerTruth(NodeTruthReport& report, const MLNode& node) {
-    const auto add_executable_configuration = [&]() {
+    const auto add_executable_configuration = [&](PropertyTruth* field = nullptr) {
         PropertyTruth configuration;
         configuration.label = "Executable configuration";
         configuration.canonical_key = "normalization_regularization_contract";
@@ -1578,6 +1578,13 @@ void AddCoreLayerTruth(NodeTruthReport& report, const MLNode& node) {
             configuration.effective_value = "rejected";
             configuration.message = *error;
             AddStatus(configuration, TruthStatus::Unsupported);
+            // A rate can pass the double range check but round to a different
+            // dropout mode in Float32. Surface that error on the field too.
+            if (field && HasStatus(field->statuses, TruthStatus::OK)) {
+                field->statuses.clear();
+                AddStatus(*field, TruthStatus::Unsupported);
+                field->message = *error;
+            }
         } else {
             configuration.effective_value = "validated exact construction";
             AddStatus(configuration, TruthStatus::OK);
@@ -1644,7 +1651,7 @@ void AddCoreLayerTruth(NodeTruthReport& report, const MLNode& node) {
             "Dropout preserves tensor shape and randomly zeros activations during training.");
         RequireFloatInRange(rate, "rate", 0.0, 1.0, true, true);
         report.properties.push_back(std::move(rate));
-        add_executable_configuration();
+        add_executable_configuration(&report.properties.back());
         return;
     }
 

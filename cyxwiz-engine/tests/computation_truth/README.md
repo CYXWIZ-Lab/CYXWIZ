@@ -100,9 +100,15 @@ python cyxwiz-engine/tests/computation_truth/reference/verify_training_loop.py b
 ```
 
 The check rejects malformed and overflowing options, then runs two epochs
-with 33 batches each. Four batches per update give eight full windows and
-one short window per epoch. The benchmark checks the strict device binding
-and actual step count. A failed run or incomplete epoch exits unsuccessfully.
+of 33 batches per configuration. It verifies the strict device binding,
+optimizer step count and both dropout layers in the forward trace. Four
+batches per update give eight full windows and one short window per epoch.
+With one update per batch, expect 33 steps. A failed run or incomplete
+epoch exits unsuccessfully.
+
+The benchmark uses the graph's dropout `rate` parameter. The default is 0.3.
+Use `--dropout 0.5` when comparing with older builds that set only the
+compiled field and therefore ran with the graph default of 0.5.
 
 For a throughput comparison use the same seed, backend, index and inputs in
 each process. Use `--warmup 1 --epochs 4 --checkpoint 0` and compare the

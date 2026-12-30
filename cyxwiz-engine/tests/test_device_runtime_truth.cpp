@@ -7,6 +7,7 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -17,7 +18,37 @@ void Check(bool condition, const std::string& message) {
     }
 }
 
-void CheckExactActivation() {
+void CheckMetadataQueries(const cyxwiz::Device& active, const std::vector<cyxwiz::DeviceInfo>& inventory) {
+    using namespace cyxwiz;
+    Check(active.IsActive(), "metadata test starts on the selected device");
+    bool checked_active = false;
+    for (const auto& expected : inventory) {
+        // Include alternate indices and the CPU backend when a GPU is selected.
+        if (expected.type != active.GetType() && expected.type != DeviceType::CPU) continue;
+        const auto info = Device(expected.type, expected.device_id).GetInfo();
+        Check(active.IsActive(), "metadata queries must preserve the caller's backend and index");
+        // Free memory is live telemetry and may have changed since discovery.
+        Check(info.backend_available && info.device_selectable &&
+                  info.type == expected.type && info.device_id == expected.device_id &&
+                  info.metadata_status == expected.metadata_status &&
+                  info.kind == expected.kind && info.name == expected.name && info.provider == expected.provider &&
+                  info.physical_fingerprint_known == expected.physical_fingerprint_known &&
+                  info.physical_fingerprint == expected.physical_fingerprint &&
+                  info.supports_fp64_known == expected.supports_fp64_known &&
+                  info.supports_fp64 == expected.supports_fp64 &&
+                  info.supports_fp16_known == expected.supports_fp16_known &&
+                  info.supports_fp16 == expected.supports_fp16,
+              "metadata must match discovery for " + expected.name);
+        if (info.type == active.GetType() && info.device_id == active.GetDeviceId()) checked_active = true;
+    }
+    Check(checked_active, "the active device must be queried");
+    const auto invalid = Device(active.GetType(), (std::numeric_limits<int>::max)()).GetInfo();
+    Check(invalid.backend_available && !invalid.device_selectable &&
+              invalid.metadata_status == DeviceMetadataStatus::NotQueried && active.IsActive(),
+          "an invalid index must not borrow active device metadata or change the selection");
+}
+
+void CheckExactActivation(const std::vector<cyxwiz::DeviceInfo>& inventory) {
     using namespace cyxwiz;
     test::TestDeviceRequest request;
     std::string error;
@@ -28,6 +59,7 @@ void CheckExactActivation() {
     Check(verified.success && verified.execution_validated && verified.effective_type == request.type &&
               verified.effective_device_id == request.id && target.IsActive(),
           "the probe must execute on the requested backend and index");
+    CheckMetadataQueries(target, inventory);
     const Device invalid(request.type, (std::numeric_limits<int>::max)());
     const auto refused = invalid.ActivateExact(true);
     Check(!refused.success && !refused.execution_validated && target.IsActive(),
@@ -88,17 +120,11 @@ int main() {
         Check(initialized_device != nullptr,
               "initialized ArrayFire runtime should expose an active device");
 
+        // GetCurrentDevice returns a thread-local object refreshed by IsActive.
+        // Keep an independent snapshot so an unexpected device switch fails.
+        const cyxwiz::Device initial(initialized_device->GetType(), initialized_device->GetDeviceId());
         const auto available = cyxwiz::Device::GetAvailableDevices();
-        bool active_is_available = false;
-        for (const auto& device : available) {
-            if (device.type == initialized_device->GetType() &&
-                device.device_id == initialized_device->GetDeviceId()) {
-                active_is_available = true;
-                break;
-            }
-        }
-        Check(active_is_available,
-              "active runtime device should appear in device discovery");
+        CheckMetadataQueries(initial, available);
 
         {
             cyxwiz::Device temporary_cpu(cyxwiz::DeviceType::CPU, 0);
@@ -136,7 +162,7 @@ int main() {
         Check(worker_sees_process_device,
               "a worker thread must see the process device selected on the main thread");
 
-        CheckExactActivation();
+        CheckExactActivation(available);
         if (initialized_here) {
             cyxwiz::Shutdown();
         }
