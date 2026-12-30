@@ -390,8 +390,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "scaled to length 1 and leave together, with the learned scale of their scores, for a Matching Pairs Loss.",
         "score of row i of A with row j of B = scale x cos(A_i, B_j), plus a learned bias in the Sigmoid form",
         {
-            {"form", "Softmax (each row picks its partner in the batch) or Sigmoid (each pair on its own)"},
-            {"start_scale", "The scale training starts from, above 0 and at most 100 (14.29 is usual, 10 for Sigmoid)"},
+            {"form", "Sigmoid (each pair on its own) or Softmax (each row picks its partner in the batch)"},
+            {"start_scale", "The scale training starts from, above 0 and at most 100 (10 is usual, 14.29 for Softmax)"},
             {"start_bias", "The bias training starts from (Sigmoid only; -10 is usual)"}
         },
         {

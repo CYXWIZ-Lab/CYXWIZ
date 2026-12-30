@@ -29,9 +29,11 @@ inline constexpr std::array<const char*, 2> kPairFormWords{"softmax", "sigmoid"}
 inline constexpr const char* kPairStartScaleParameter = "start_scale";
 inline constexpr const char* kPairStartBiasParameter = "start_bias";
 
+// The defaults, SigLIP's: they found more of the partners than Softmax did, in
+// each of three runs on 5,024 recordings (examples/cyxgraph/matching_pairs).
 struct PairedEmbeddingsSettings {
-    MatchingPairsForm form = MatchingPairsForm::Softmax;
-    float start_scale = 14.285714f;  // 1 / 0.07
+    MatchingPairsForm form = MatchingPairsForm::Sigmoid;
+    float start_scale = 10.0f;
     float start_bias = -10.0f;  // Sigmoid only
 };
 // Empty, or the parameter that cannot be used and why.

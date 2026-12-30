@@ -3159,17 +3159,18 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
     }
 
     {
-        ParameterDefinition form{kPairFormParameter, "enum", kPairFormWords.front(),
-                                 "How a pair is told from the others. Softmax (CLIP): each row picks its partner among all "
-                                 "the rows of the batch, in both directions. Sigmoid (SigLIP): each pair matches or not on "
-                                 "its own, with a learned bias. The Matching Pairs Loss after this layer takes the form "
-                                 "from here",
+        ParameterDefinition form{kPairFormParameter, "enum",
+                                 kPairFormWords[static_cast<size_t>(PairedEmbeddingsSettings{}.form)],
+                                 "How a pair is told from the others. Sigmoid (SigLIP): each pair matches or not on its own, "
+                                 "with a learned bias. Softmax (CLIP): each row picks its partner among all the rows of the "
+                                 "batch, in both directions; it gains more from large batches. The Matching Pairs Loss after "
+                                 "this layer takes the form from here",
                                  {kPairFormWords.begin(), kPairFormWords.end()}, "", "Form", "Layer", false, false};
         form.enum_labels = {"Softmax", "Sigmoid"};
-        ParameterDefinition scale{kPairStartScaleParameter, "float", "14.285714",
+        ParameterDefinition scale{kPairStartScaleParameter, "float", "10.0",
                                   "The scale training starts from. It says how sharply the best partner is told from the "
-                                  "others, and it is learned; it never goes above 100. Usual: 14.29 (1 / 0.07) for "
-                                  "Softmax, 10 for Sigmoid",
+                                  "others, and it is learned; it never goes above 100. Usual: 10 for Sigmoid, 14.29 "
+                                  "(1 / 0.07) for Softmax",
                                   {}, "0.000001-100", "Start scale", "Layer", false, false};
         ParameterDefinition bias{kPairStartBiasParameter, "float", "-10.0",
                                  "The bias training starts from, for Sigmoid only; it is learned. A batch has far more "

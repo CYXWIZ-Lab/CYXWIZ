@@ -4231,10 +4231,10 @@ int main() {
         }
         const auto* pairs = metadata.GetMetadata(gui::NodeType::PairedEmbeddings);
         Check(HasInputType(pairs, "A", gui::PinType::Tensor) && HasInputType(pairs, "B", gui::PinType::Tensor) &&
-                  ParameterMatches(pairs, "form", "enum", "softmax") &&
-                  ParameterMatches(pairs, "start_scale", "float", "14.285714") &&
+                  ParameterMatches(pairs, "form", "enum", "sigmoid") &&
+                  ParameterMatches(pairs, "start_scale", "float", "10.0") &&
                   ParameterMatches(pairs, "start_bias", "float", "-10.0"),
-              "Paired Embeddings: Softmax, from a scale of 1 / 0.07");
+              "Paired Embeddings: Sigmoid, from a scale of 10 and a bias of -10");
         const auto* matching = metadata.GetMetadata(gui::NodeType::MatchingPairsLoss);
         Check(HasInputType(matching, "Predictions", gui::PinType::Tensor) &&
                   HasInputType(matching, "Same item", gui::PinType::Labels),

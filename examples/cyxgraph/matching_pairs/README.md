@@ -103,10 +103,11 @@ Validation epoch, and the scale and the bias are of the same weights:
 Every start does far better than length alone, and always has the right one among
 its first five of 36. They differ only in how often it comes first.
 
-**Neither form wins here.** The three seeds average 96.9 % for Softmax, 97.7 % for
-Sigmoid from -10 and 95.2 % for Sigmoid from -3.43, and Softmax alone moves by 4.6
-points from one seed to another. Sigmoid has its best epoch earlier in every run,
-at 19 to 57 of 60 against 59 or 60.
+**Neither form wins on these made-up sounds.** The three seeds average 96.9 % for
+Softmax, 97.7 % for Sigmoid from -10 and 95.2 % for Sigmoid from -3.43, and Softmax
+alone moves by 4.6 points from one seed to another. Sigmoid has its best epoch
+earlier in every run, at 19 to 57 of 60 against 59 or 60. On
+[a real voice](#a-real-voice) the difference is larger.
 
 The last three rows are the Sigmoid graph with another **Start bias**. The papers
 start at -10 for batches of thousands of pairs, where almost every pair is wrong.
@@ -155,9 +156,30 @@ python examples/datasets/make_ljspeech_voice.py
 1. Double-click **Tiny speech** and choose
    `examples/datasets/ljspeech/utterances.csv`. **Sample rate** 8000 can stay: the
    recordings are brought to it, at telephone quality. Select **Apply**.
-2. Select **Train**. An epoch has 126 batches, and the split keeps about 500
-   recordings for Test, so luck gives about 1 %.
+2. Set **Epochs** to 40 on the Data Loader and select **Train**. An epoch has 126
+   batches, and the split keeps 502 recordings for Test, so luck gives a mean
+   recall of 1.1 %, and the lengths alone 5.6 %.
 
-Its lengths say something too, and a sentence needs a larger audio encoder than
-one-second sounds do: more Conv1D layers with a larger **Dilation**, or a GRU.
-Nothing was measured on it yet.
+Both graphs, otherwise as they are, from three seeds of the Data Loader on an Intel
+Iris Xe (OpenCL), about 20 seconds an epoch:
+
+| Start | Seed | Mean recall | Text to audio @1 / @5 / @10 | Audio to text @1 / @5 / @10 | Best epoch | Scale | Bias |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Softmax | 7 | 88.4 % | 74.7 / 92.8 / 97.0 % | 76.3 / 92.8 / 96.8 % | 40 | 59.5 | |
+| Softmax | 1 | 89.2 % | 75.1 / 95.0 / 97.2 % | 77.3 / 93.8 / 96.8 % | 40 | 59.0 | |
+| Softmax | 2 | 84.7 % | 68.7 / 90.4 / 95.4 % | 69.5 / 89.6 / 94.2 % | 38 | 56.1 | |
+| Sigmoid, bias from -10 | 7 | 92.9 % | 83.1 / 97.0 / 98.4 % | 83.7 / 96.6 / 98.4 % | 39 | 22.6 | -12.5 |
+| Sigmoid, bias from -10 | 1 | 92.9 % | 83.1 / 96.4 / 98.4 % | 85.1 / 96.4 / 98.2 % | 39 | 22.9 | -12.6 |
+| Sigmoid, bias from -10 | 2 | 88.8 % | 75.1 / 94.2 / 97.0 % | 75.1 / 93.8 / 97.6 % | 40 | 21.8 | -12.4 |
+| Sigmoid, bias from -3.43 | 7 | 87.3 % | 73.5 / 92.4 / 95.6 % | 71.9 / 93.4 / 96.6 % | 40 | 31.9 | -6.1 |
+| Sigmoid, bias from -3.43 | 1 | 89.3 % | 75.5 / 94.6 / 98.6 % | 75.5 / 95.0 / 96.8 % | 40 | 34.1 | -6.1 |
+| Sigmoid, bias from -3.43 | 2 | 87.1 % | 71.7 / 92.6 / 96.0 % | 72.3 / 93.2 / 96.8 % | 38 | 32.2 | -6.0 |
+
+**Here Sigmoid from -10 wins**, by about 4 points over Softmax with each seed (91.5 %
+against 87.4 % on average), and it is the default of a new **Paired Embeddings**.
+Sigmoid from -3.43 averages 87.9 %. All were still getting better at the end, and
+the batches had 32 rows: with more epochs or larger batches the order can change.
+
+It is one voice, and the encoders were made for one-second sounds. A sentence has
+room for a larger audio encoder: more Conv1D layers with a larger **Dilation**, or a
+GRU.

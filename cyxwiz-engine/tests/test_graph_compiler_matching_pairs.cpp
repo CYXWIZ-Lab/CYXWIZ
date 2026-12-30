@@ -203,11 +203,13 @@ void CheckAccepted() {
     // The two nodes as the palette makes them.
     cyxwiz::PairedEmbeddingsSettings read;
     MatchingPairs fresh = MatchingPairsGraph();
-    Check(cyxwiz::ReadPairedEmbeddings(fresh.g.Node(fresh.pairs).parameters, read).empty() && read.form == cyxwiz::MatchingPairsForm::Softmax &&
-              read.start_scale == cyxwiz::PairedEmbeddingsSettings{}.start_scale &&
-              read.start_bias == cyxwiz::PairedEmbeddingsSettings{}.start_bias &&
-              std::abs(read.start_scale - 1.0f / 0.07f) < 1e-5f,
-          "a new Paired Embeddings: Softmax, from a scale of 1 / 0.07");
+    Check(cyxwiz::ReadPairedEmbeddings(fresh.g.Node(fresh.pairs).parameters, read).empty() && read.form == cyxwiz::MatchingPairsForm::Sigmoid &&
+              read.start_scale == 10.0f && read.start_bias == -10.0f,
+          "a new Paired Embeddings: Sigmoid, from a scale of 10 and a bias of -10");
+    cyxwiz::PairedEmbeddingsSettings unset;
+    Check(cyxwiz::ReadPairedEmbeddings({}, unset).empty() && unset.form == read.form && unset.start_scale == read.start_scale &&
+              unset.start_bias == read.start_bias,
+          "and one without settings is the same");
     Says("a new pair of nodes", fresh.g, {});
 }
 
@@ -330,7 +332,7 @@ void CheckSides() {
     }
     // At the edge, and a bias the Softmax form does not read (Properties hides it).
     Says("a scale of 100", MatchingPairsGraph({{"start_scale", "100"}}).g, {});
-    Says("a bias in the Softmax form", MatchingPairsGraph({{"start_bias", "none"}}).g, {});
+    Says("a bias in the Softmax form", MatchingPairsGraph({{"form", "softmax"}, {"start_bias", "none"}}).g, {});
 }
 
 void CheckSameItem() {

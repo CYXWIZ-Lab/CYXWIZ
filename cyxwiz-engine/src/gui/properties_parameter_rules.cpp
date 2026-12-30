@@ -211,10 +211,10 @@ bool ShouldHideGenericParameter(
         const auto it = node.parameters.find(cyxwiz::kCosineClassesParameter);
         return it == node.parameters.end() || it->second != cyxwiz::kCosineClassesTyped;
     }
-    // The Softmax form has no bias (matching_pairs.h).
+    // The Softmax form has no bias; without a form it is the Sigmoid (matching_pairs.h).
     if (type == NodeType::PairedEmbeddings && param.name == cyxwiz::kPairStartBiasParameter) {
         const auto it = node.parameters.find(cyxwiz::kPairFormParameter);
-        return it == node.parameters.end() || it->second == cyxwiz::kPairFormWords.front();
+        return it != node.parameters.end() && it->second == cyxwiz::kPairFormWords.front();
     }
     if (type == NodeType::DataSplit && param.name == "stratified") return cyxwiz::SplitsWholeClasses(node.parameters);
     if (type == NodeType::PairMetrics && param.name == "threshold") return cyxwiz::ComparesEveryPair(node.parameters);

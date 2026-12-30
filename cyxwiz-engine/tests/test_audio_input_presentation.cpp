@@ -1364,7 +1364,7 @@ void TestMatchingPairs() {
     const auto is = [&](const std::vector<view::Row>& rows, const std::string& label, const std::string& wanted) {
         Check(value(rows, label) == wanted, label + ": " + value(rows, label));
     };
-    auto m = paired::MatchingPairsGraph({}, {{"batch_size", "64"}});
+    auto m = paired::MatchingPairsGraph({{"form", "softmax"}}, {{"batch_size", "64"}});
     const auto softmax = paired::Compile(m.g);
     const auto layer = view::WhatItDoes(m.g.Node(m.pairs), &softmax, &m.g.nodes, &m.g.links);
     is(layer, "Computes", "Each row of A and of B at length 1. The score of two rows is the scale times the cosine of the "

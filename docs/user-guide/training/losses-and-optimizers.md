@@ -111,9 +111,15 @@ such a run has no accuracy. It has its loss and its **mean recall**:
   checkpoint and early stopping follow the highest validation value. Read it
   beside the number of rows and what luck gives: see
   [Read the recall of matching pairs](recall-of-matching-pairs.md).
+- The **Form** is set on the **Paired Embeddings** before the loss. **Sigmoid**, the
+  default, asks of each pair on its own whether it matches. **Softmax** lets each
+  row pick its partner among the rows of the batch, and gains more from large
+  batches. On 5,024 recordings of a real voice, in batches of 32, Sigmoid found
+  more partners in each of three runs
+  (`examples/cyxgraph/matching_pairs/README.md`, "A real voice").
 - In the Softmax form a model that guesses has a loss of ln(batch size), 2.08 for
-  a batch of 8. The loss depends on the batch size, so compare the losses of runs
-  with the same one.
+  a batch of 8. The loss depends on the batch size in both forms, so compare the
+  losses of runs with the same one.
 - With **Drop last** on, the Train part needs at least one full batch; Compile
   refuses the graph otherwise.
 - **Run Test** gives the recalls and the loss over the test rows and keeps no
