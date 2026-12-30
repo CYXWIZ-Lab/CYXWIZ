@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - fine-tuning.md
   - use-a-published-tokenizer.md
@@ -142,6 +142,8 @@ Two groups of settings are added to those of `config.json`:
 - The package holds a 16-bit download in 16 bits, with no value changed. Once
   loaded the weights are in Float32 and take twice as much. A package holds at
   most 2,147,483,647 parameters.
+- The package opens in CyxWiz 1.0.8 and later. Earlier versions do not have the
+  layers these models are built from, so they refuse it.
 - **Cancel** takes effect between two steps.
 - Quantized weights are not read.
 

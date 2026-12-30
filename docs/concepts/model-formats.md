@@ -52,7 +52,7 @@ flowchart TB
 
 Weights are stored in Float32, the type the Engine computes in. A model whose
 values all fit 16 bits exactly, as an imported one's do, is stored in 16 bits
-and takes half the space. Older versions cannot open such a package.
+and takes half the space. Versions before 1.0.8 cannot open such a package.
 
 The assets depend on the model:
 
