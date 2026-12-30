@@ -90,8 +90,10 @@ Scores Score(const af::array& pairs, const Tensor& items, const SequenceLengths*
     keys.eval();
     af::array left_out = !Partner(keys.dims(0));
     for (int c = 0; c < static_cast<int>(keys.dims(1)); ++c) left_out = left_out && SameValues(keys.col(c));
-    out.scores = af::select(left_out, -std::numeric_limits<double>::infinity(), DeviceMatMulNT(out.p, out.q));
+    // Written into the one table: a select would hold a second beside it.
+    out.scores = DeviceMatMulNT(out.p, out.q);
     out.scores.eval();
+    af::replace(out.scores, !left_out, -std::numeric_limits<double>::infinity());
     return out;
 }
 
@@ -113,9 +115,12 @@ struct ShareRule {
     }
 };
 
-// What the log sigmoid is of, negated: the partner's score with its sign turned,
-// the others' as they are (a left-out one costs nothing: softplus(-inf) is 0).
-af::array Against(const af::array& scores) { return af::select(Partner(scores.dims(0)), -scores, scores); }
+// [N, N], not evaluated: -1 at a row's own partner, 1 elsewhere. The Sigmoid form
+// is the log sigmoid of each score times -Turn: the partner's with its sign
+// turned, the others' as they are (a left-out one costs nothing: softplus(-inf)
+// is 0). A factor and not a select, which makes whole tables of its parts on the
+// CPU.
+af::array Turn(dim_t rows) { return 1.0f - 2.0f * Partner(rows).as(f32); }
 
 }  // namespace
 
@@ -144,7 +149,7 @@ Tensor MatchingPairsLoss::Forward(const Tensor& predictions, const Tensor& targe
             const af::array own = scores(af::seq(0.0, rows * rows - 1.0, rows + 1.0));
             per_row = 0.5f * (forward_->both_ways[0].LogSumExp() + forward_->both_ways[1].LogSumExp()) - own;
         } else {
-            per_row = af::sum(Softplus(Against(scores)), 1);
+            per_row = af::sum(Softplus(scores * Turn(scores.dims(0))), 1);
         }
         af::array loss = loss_detail::ApplyReduction(per_row, reduction_);
         loss.eval();
@@ -164,17 +169,18 @@ Tensor MatchingPairsLoss::Backward(const Tensor& predictions, const Tensor& targ
                            loss_detail::SameDeviceBuffer(forward->predictions, pairs) &&
                            loss_detail::SameDeviceBuffer(forward->items, targets.GetSemanticArray());
         const Scores s = reuse ? forward->scores : Score(pairs, targets, lengths_.get());
-        const af::array partner = Partner(s.scores.dims(0));
+        const dim_t rows = s.scores.dims(0);
         af::array to_scores;
         if (form_ == MatchingPairsForm::Softmax) {
             const std::vector<ShareRule> both_ways =
                 reuse ? forward->both_ways : std::vector<ShareRule>{ShareRule(s.scores, 1), ShareRule(s.scores, 0)};
-            to_scores = 0.5f * (both_ways[0].Shares(s.scores) + both_ways[1].Shares(s.scores)) - partner.as(f32);
+            to_scores = 0.5f * (both_ways[0].Shares(s.scores) + both_ways[1].Shares(s.scores)) -
+                        Partner(rows).as(f32);
         } else {
-            const af::array slope = af::sigmoid(Against(s.scores));
-            to_scores = af::select(partner, -slope, slope);
+            const af::array turn = Turn(rows);
+            to_scores = af::sigmoid(s.scores * turn) * turn;
         }
-        if (reduction_ == Reduction::Mean) to_scores = to_scores / static_cast<float>(s.scores.dims(0));
+        if (reduction_ == Reduction::Mean) to_scores = to_scores / static_cast<float>(rows);
         to_scores.eval();
         return Tensor::FromSemanticArray(
             JoinPairSides(DeviceMatMul(to_scores, s.q), DeviceMatMulTN(to_scores, s.p)), predictions.Shape());
