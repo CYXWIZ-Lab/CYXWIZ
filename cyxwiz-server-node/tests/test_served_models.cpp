@@ -28,6 +28,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -746,6 +747,40 @@ TEST_CASE("Models come back by themselves after a restart", "[served_models][res
         CHECK(node.models->List().size() == 0);
         CHECK(Settled(*node.models, node.models->Serve(Named("Blobs", engine.file)).id).state == ModelState::Answers);
     }
+}
+
+TEST_CASE("A model that still loads when the node ends comes back too", "[served_models][restart]") {
+    TempDir dir;
+    Lent lent(4096);
+    EngineModel engine(TableGraph(), {2}, dir.path / "blobs.cyxmodel");
+    const auto memory_file = dir.path / "node.json";
+    std::string id;
+    {
+        // It has its weights, and gets no further before the node ends
+        std::promise<void> reached, go;
+        const auto wait = go.get_future().share();
+        std::atomic<int> asked{0};
+        core::SetHoldJobs([&](bool, const auto& look) {
+            if (++asked == 2) {
+                reached.set_value();
+                wait.wait();
+            }
+            look(core::JobsNow{});
+        });
+        Node node(memory_file);
+        node.models->SetServing(true);
+        id = node.models->Serve(Named("Blobs", engine.file)).id;
+        REQUIRE(reached.get_future().wait_for(kLong) == std::future_status::ready);
+        auto ends = std::async(std::launch::async, [&] { node.models->SetServing(false); });
+        while (node.models->Serving()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        go.set_value();
+        ends.get();
+        core::SetHoldJobs({});
+    }
+    Node node(memory_file);
+    node.models->SetServing(true);
+    REQUIRE(node.models->List().size() == 1);
+    CHECK(Settled(*node.models, id).state == ModelState::Answers);
 }
 
 // ---- how programs ask them ---------------------------------------------------

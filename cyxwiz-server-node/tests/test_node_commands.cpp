@@ -464,7 +464,7 @@ TEST_CASE("models lists what the node serves, and stops one", "[commands]") {
     const auto stopped = Ran(&node, {"models", "stop", "Flowers, image classifier"});
     CHECK(stopped.code == cli::kDone);
     CHECK(node.stopped_model == "Flowers, image classifier");
-    CHECK(stopped.out == "Stopped. Its 412 MB are free again.\n");
+    CHECK(stopped.out == "Stopped, with 412 MB free again.\n");
     Ran(&node, {"models", "stop", "House", "prices"});  // a name without its quotes
     CHECK(node.stopped_model == "House prices");
     node.refusal = "No model \"x\" is served here.";

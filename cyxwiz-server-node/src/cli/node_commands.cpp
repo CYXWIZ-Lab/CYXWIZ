@@ -420,7 +420,7 @@ public:
         const auto answer = Call(&Stub::StopModel, request, 60);  // the request it answers now comes first
         if (!answer.success()) throw Refused{answer.error_message()};
         if (options_.json) return Json(answer);
-        out_ << "Stopped." << (answer.memory_bytes() > 0 ? " Its " + core::MegabyteWords(answer.memory_bytes()) + " are free again." : "")
+        out_ << "Stopped" << (answer.memory_bytes() > 0 ? ", with " + core::MegabyteWords(answer.memory_bytes()) + " free again." : ".")
              << "\n";
     }
 

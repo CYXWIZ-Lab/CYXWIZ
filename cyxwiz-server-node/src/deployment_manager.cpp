@@ -77,6 +77,7 @@ void DeploymentManager::Changed() const {
 }
 
 void DeploymentManager::Remember() {
+    if (!serving_) return;  // they left the list to come back: one that still loaded then has nothing to add
     std::vector<core::ServedModel> models;
     for (const auto& served : models_) models.push_back(served->info.model);
     memory_.Change([&](core::NodeMemory& memory) { memory.models = std::move(models); });
