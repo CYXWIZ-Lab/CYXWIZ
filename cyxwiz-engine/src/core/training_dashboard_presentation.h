@@ -297,6 +297,11 @@ struct Header {
     std::vector<DetailRow> run_rows;
 };
 Header BuildHeader(const RunFacts& run, const HeaderFacts& facts);
+
+// Whose weights a model holds, from TrainingMetrics::active_model_provenance
+// and that state's epoch (0: not known): "the best validation checkpoint, epoch
+// 10", "the final state of the run, epoch 12". Empty for another provenance.
+std::string ActiveModelWords(const std::string& provenance, int epoch);
 // Only these states consume the last trace's route, warnings and run details.
 bool ShowsRunTrace(const RunFacts& run, const HeaderFacts& facts);
 // The engine tasks as rows: up to three ("Engine task": "name · 55% · status"),

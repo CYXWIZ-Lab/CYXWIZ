@@ -70,8 +70,7 @@ void AddLearnedFigures(IExecutableModel& model, const TrainingConfiguration& con
         figure.name = number.name;
         figure.text = LearnedText(number, figure.value);
         if (known)
-            figure.detail = number.key == "bias" ? "Start bias " + LearnedStartText(start.start_bias)
-                                                 : "Start scale " + LearnedStartText(start.start_scale);
+            figure.detail = "started at " + LearnedStartText(number.key == "bias" ? start.start_bias : start.start_scale);
         value.figures.push_back(std::move(figure));
     }
 }

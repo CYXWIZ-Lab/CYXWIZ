@@ -59,8 +59,9 @@ and reselect any custom mapping.
 
 The header shows the headline figure (accuracy for classification, 1-NN
 accuracy for metric learning, MAE for regression, token accuracy for
-sequence models), how many rows were tested and how long it took, and the
-other figures as chips (loss, macro and weighted F1, AUC; RMSE and R² for
+sequence models), whose weights were tested (after a run, the best validation
+checkpoint with its epoch, or the final state), how many rows of which
+dataset and how long it took, and the other figures as chips (loss, macro and weighted F1, AUC; RMSE and R² for
 numbers). A table read as a test has no loss or time, so they are not
 shown.
 
@@ -95,7 +96,7 @@ the model learned.
 | Plots | Regression only: predicted vs actual, residuals vs predicted, residual histogram. |
 | Predictions | Every row with its dataset row (an image test: its file, the full path on hover), or the mistakes, most confident first (regression: the largest errors first). |
 | By column value | The error by the values (or ranges) of a column of the tested table. |
-| Comparison | The latest test beside the one before (**Train > Test > Compare Test Results...**). Shown for the latest test only. |
+| Comparison | The latest test beside the one before (**Train > Test > Compare Test Results...**), with the change of a percentage in points: 90 % to 92 % is 2 points. Shown for the latest test only. |
 
 Metric-learning tests have no Errors, Curves or Calibration sections.
 Class names come from the data, for every kind of data Run Test reads: a

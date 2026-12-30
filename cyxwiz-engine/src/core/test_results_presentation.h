@@ -75,7 +75,9 @@ struct View {
     bool classification = false;   // the class tabs apply
     std::string headline;          // "Accuracy 61.04%", "MAE 0.1234", "Token accuracy 41.20%"
     Tone headline_tone = Tone::Neutral;
-    std::string subtitle;          // "5,311 test samples, 1.50 s"
+    // "The best validation checkpoint, epoch 26, on 36 test samples of
+    // tiny_speech, 0.04 s"; without what is not known "5,311 test samples, 1.50 s"
+    std::string subtitle;
     std::string note;              // quick test, 1-NN explanation
     Tone note_tone = Tone::Neutral;  // Warning: a part was tested, or a figure is missing
     std::vector<Chip> chips;

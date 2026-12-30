@@ -108,7 +108,7 @@ Comparison CompareRuns(const TestingMetrics& a, const TestingMetrics& b) {
         out.latest = format(r.latest);
         const double delta = (r.latest - r.previous) * scale;
         char text[64];
-        std::snprintf(text, sizeof(text), r.percent ? "%+.2f%%" : "%+.4f", delta);
+        std::snprintf(text, sizeof(text), r.percent ? "%+.2f points" : "%+.4f", delta);
         out.change = text;
         if (delta != 0.0) out.change_tone = (r.lower_is_better ? delta < 0.0 : delta > 0.0) ? Tone::Ok : Tone::Warning;
         v.rows.push_back(std::move(out));
@@ -141,8 +141,13 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
            : MeasuredInsteadOfAccuracy(m.measure) ? m.measure->task
            : m.metric_learning_mode ? "metric_learning" : "classification";
     v.classification = m.Classifies();
-    v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples") +
-                 (m.total_time_seconds > 0.0f ? ", " + Fixed(m.total_time_seconds, 2) + " s" : std::string());
+    v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples");
+    if (!m.tested_dataset.empty()) v.subtitle += " of " + m.tested_dataset;
+    if (m.total_time_seconds > 0.0f) v.subtitle += ", " + Fixed(m.total_time_seconds, 2) + " s";
+    if (!m.tested_model.empty()) {
+        v.subtitle = m.tested_model + ", on " + v.subtitle;
+        v.subtitle[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(v.subtitle[0])));
+    }
     if (m.partial && m.pair_scores)
         v.note = "Quick test: " + Count(static_cast<long long>(m.pair_scores->rows)) +
                  " rows, spread evenly over the Test part. Train > Test > Run Test covers the whole test split.";

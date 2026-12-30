@@ -32,7 +32,7 @@ std::string LearnedText(const LearnedNumber& number, double value);
 std::string LearnedStartText(double value);
 
 // The model's learned numbers as figures of a pass, beside where the graph's
-// node starts them ("Scale", "25.6", "Start scale 14.3").
+// node starts them ("Scale", "25.6", "started at 14.3").
 void AddLearnedFigures(IExecutableModel& model, const TrainingConfiguration& config, RunMeasureValue& value);
 
 }  // namespace cyxwiz

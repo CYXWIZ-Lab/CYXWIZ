@@ -118,8 +118,10 @@ void CheckWords() {
     Check(MeasureText(gain, 9.46) == "+9.5 dB" && MeasureText(gain, -0.26) == "-0.3 dB",
           "a signed value in dB: " + MeasureText(gain, 9.46) + ", " + MeasureText(gain, -0.26));
     Check(MeasureText(err, 0.094) == "9.4 %", "a fraction in percent: " + MeasureText(err, 0.094));
-    Check(MeasureChangeText(gain, -1.24) == "1.2 dB" && MeasureChangeText(c, 0.021) == "0.0210",
-          "a change without its sign: " + MeasureChangeText(gain, -1.24) + ", " + MeasureChangeText(c, 0.021));
+    Check(MeasureChangeText(gain, -1.24) == "1.2 dB" && MeasureChangeText(c, 0.021) == "0.0210" &&
+              MeasureChangeText(err, -0.014) == "1.4 points",
+          "a change without its sign, of percent in points: " + MeasureChangeText(gain, -1.24) + ", " +
+              MeasureChangeText(c, 0.021) + ", " + MeasureChangeText(err, -0.014));
     Check(BetterMeasure(c, 0.8, 0.7) && !BetterMeasure(c, 0.7, 0.8) && BetterMeasure(err, 0.1, 0.2) &&
               !BetterMeasure(err, 0.2, 0.1) && !BetterMeasure(err, 0.1, 0.1),
           "better is higher for the one and lower for the other, never equal");
@@ -306,7 +308,7 @@ void CheckRunTest() {
     // Lower is better, beside accuracy.
     const TestingMetrics worse = Tested(ErrorRate(), 0.12), better = Tested(ErrorRate(), 0.10);
     const test_report::View e = test_report::BuildView(worse, &better);
-    Check(row(e, "Error rate").change == "+2.0 %" && row(e, "Error rate").change_tone == test_report::Tone::Warning &&
+    Check(row(e, "Error rate").change == "+2.0 points" && row(e, "Error rate").change_tone == test_report::Tone::Warning &&
               !row(e, "Accuracy").metric.empty() && Contains(e.headline, "Accuracy"),
           "a higher error rate is worse, and accuracy stays: " + row(e, "Error rate").change);
 
@@ -684,8 +686,8 @@ void CheckMeanRecall() {
               v.measure_table->row_title == "Its own partner is among the" &&
               v.measure_table->columns == std::vector<std::string>{"first 1", "first 5", "first 10"} &&
               v.measure_table->rows.size() == 2 &&
-              row(v.measure_table->rows[0]) == "text -> audio: 50.0 % 100.0 % 100.0 %" &&
-              row(v.measure_table->rows[1]) == "audio -> text: 50.0 % 100.0 % 100.0 %" &&
+              row(v.measure_table->rows[0]) == "text \xE2\x86\x92 audio: 50.0 % 100.0 % 100.0 %" &&
+              row(v.measure_table->rows[1]) == "audio \xE2\x86\x92 text: 50.0 % 100.0 % 100.0 %" &&
               row(v.measure_table->chance) == "Chance: 25.0 % 100.0 % 100.0 %" && v.measure_table->warning.empty(),
           "the six recalls stand in a table with what a guess gives");
     Check(Contains(v.note, "Recall@10 of 4 rows is always 100 %."), "and that so few rows say little: " + v.note);

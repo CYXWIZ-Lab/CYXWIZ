@@ -171,7 +171,8 @@ bool BecomesBest(const RunMeasure& measure, const std::optional<double>& value, 
 // decimals there.
 std::string MeasureText(const RunMeasure& measure, double value);
 std::string FineMeasureText(const RunMeasure& measure, double value);
-// A change between two values: "1.2 dB", "0.0210" (without its sign).
+// A change between two values: "1.2 dB", "0.0210", "1.4 points" of a measure in
+// percent (without its sign).
 std::string MeasureChangeText(const RunMeasure& measure, double change);
 // A pass's value in words, none_log when it has none.
 const std::string& MeasureWords(const RunMeasure& measure, const RunMeasureValue& value);

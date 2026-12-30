@@ -118,7 +118,7 @@ ImVec4 TestToneColour(test_report::Tone tone) {
     return t.text_dim;
 }
 
-void TestView::SetResults(const TestingMetrics& results) {
+void TestView::SetResults(TestingMetrics results) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (test_report::IsFailedRun(results)) {
         // The last successful results stay (and stay what Comparison compares).
@@ -126,7 +126,7 @@ void TestView::SetResults(const TestingMetrics& results) {
         spdlog::warn("Results > Test: the test failed: {}", results.status_message);
     } else {
         if (has_results_) comparison_ = test_report::CompareRuns(results_, results);
-        results_ = results;
+        results_ = std::move(results);
         has_results_ = true;
         failure_.clear();
     }

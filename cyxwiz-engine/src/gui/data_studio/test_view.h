@@ -55,7 +55,7 @@ public:
     ~TestView();
     // A finished test (any thread). A failed run shows its message and keeps
     // the last successful results; it never becomes the run compared against.
-    void SetResults(const TestingMetrics& results);
+    void SetResults(TestingMetrics results);
     bool HasResults() const;
     // The latest successful test's main score: accuracy, MAE (regression)
     // or the C-index (time to event), with its kind.

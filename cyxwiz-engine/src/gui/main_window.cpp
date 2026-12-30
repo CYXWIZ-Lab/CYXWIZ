@@ -65,6 +65,7 @@
 #include "panels/toolbar.h"
 #include "panels/asset_browser.h"
 #include "panels/training_dashboard.h"
+#include "../core/training_dashboard_presentation.h"
 #include "../core/rl_device_presentation.h"
 #include "../core/rl_graph_compile.h"
 #include "panels/training_plot_panel.h"
@@ -1737,7 +1738,10 @@ MainWindow::MainWindow()
             }
         }
         if (data_studio_panel_) {
-            data_studio_panel_->GetTestView()->SetResults(metrics);
+            cyxwiz::TestingMetrics shown = metrics;
+            shown.tested_model = tested_model_;
+            shown.tested_dataset = tested_dataset_;
+            data_studio_panel_->GetTestView()->SetResults(std::move(shown));
             data_studio_panel_->ShowResults(cyxwiz::ResultsView::View::Test);
         }
         if (!success) {
@@ -6966,6 +6970,15 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     const auto& active_model_info = *snapshot.info;
     test_model_serial_ = active_model_info.serial;  // kept with the test's rows
     test_checkpoint_ = active_model_info.checkpoint_path;
+    tested_model_.clear();
+    if (active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint) {
+        tested_model_ = cyxwiz::training_dashboard::ActiveModelWords("loaded_checkpoint_for_testing",
+                                                                    active_model_info.checkpoint_metadata.epoch);
+    } else if (const auto& run = snapshot.metrics) {
+        tested_model_ = cyxwiz::training_dashboard::ActiveModelWords(
+            run->active_model_provenance,
+            run->restored_checkpoint_epoch > 0 ? run->restored_checkpoint_epoch : run->last_executed_epoch);
+    }
     if (active_model_info.origin ==
             cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         !active_model_info.graph_fingerprint.empty()) {
@@ -7021,8 +7034,10 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     for (auto* role : {&config.dataset_roles.dev, &config.dataset_roles.test}) {
         if (role->IsSupplied() && role->label_column.empty()) role->label_column = label_column;
     }
+    const bool own_test = config.dataset_roles.test.IsSupplied() && !config.dataset_roles.test.joined_to_training;
+    tested_dataset_ = own_test ? config.dataset_roles.test.dataset_name : dataset_name;
     spdlog::info("StartTestingFromGraph: dataset '{}', test part: {}", dataset_name,
-                 config.dataset_roles.test.IsSupplied() && !config.dataset_roles.test.joined_to_training
+                 own_test
                      ? "the supplied Test dataset '" + config.dataset_roles.test.dataset_name + "'"
                      : std::string("the rows the run left out"));
 

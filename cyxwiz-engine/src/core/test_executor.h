@@ -98,6 +98,11 @@ struct TestingMetrics {
     bool partial = false;     // true when the quick test stopped before the end
     int64_t correct_predictions = 0;
 
+    // Whose weights were tested ("the best validation checkpoint, epoch 26",
+    // ActiveModelWords) and the data's name, for the results' first line.
+    // Empty: not known, as for results read from a file.
+    std::string tested_model, tested_dataset;
+
     // Overall metrics
     float test_loss = 0.0f;  // with several losses, their total (each times its weight)
     // A graph with several losses: each loss's test loss, in the losses'

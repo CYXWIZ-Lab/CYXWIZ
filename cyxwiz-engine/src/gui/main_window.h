@@ -223,6 +223,8 @@ private:
     std::shared_ptr<cyxwiz::AsyncTask> test_preparation_task_;
     uint64_t test_model_serial_ = 0;  // the tested model (ActiveModelInfo::serial), kept with its rows
     std::string test_checkpoint_;     // its checkpoint; empty: the model was not saved
+    std::string tested_model_;        // it in words (ActiveModelWords)
+    std::string tested_dataset_;      // the data its test reads
     std::shared_ptr<int> test_callback_lifetime_ = std::make_shared<int>(0);
     // A launch marked for another runner: Results > Cross-validation / Learning
     // curve (TOFIX129 D4), Hyperparameter Search and Neural Architecture

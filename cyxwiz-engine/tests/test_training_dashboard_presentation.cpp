@@ -209,6 +209,9 @@ int main() {
     Check(head.data == "digits_8x8 \xC2\xB7 1,433 training, 176 validation, 188 test rows \xC2\xB7 batches of 128",
           "data: " + head.data);
     Check(head.outcome == "Finished: every epoch ran." && head.outcome_tone == td::Tone::Good, "outcome");
+    Check(td::ActiveModelWords("run_final_state", 0) == "the final state of the run" &&
+              td::ActiveModelWords("", 3).empty(),
+          "a state without its epoch, and one nobody recorded");
     Check(head.active_model == "Active model: the best validation checkpoint, epoch 10" &&
               head.active_model_detail == "(validation loss 0.2554, accuracy 92.61%)",
           "active model: " + head.active_model + " " + head.active_model_detail);

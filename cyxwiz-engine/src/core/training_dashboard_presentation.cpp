@@ -737,6 +737,15 @@ bool ShowsRunTrace(const RunFacts& run, const HeaderFacts& h) {
     return state == RunState::Training || state == RunState::Paused || Ended(state);
 }
 
+std::string ActiveModelWords(const std::string& provenance, int epoch) {
+    std::string words;
+    if (provenance == "loaded_checkpoint_for_testing") words = "a checkpoint loaded for testing";
+    else if (provenance == "restored_best_checkpoint") words = "the best validation checkpoint";
+    else if (provenance == "run_final_state") words = "the final state of the run";
+    if (!words.empty() && epoch > 0) words += ", epoch " + std::to_string(epoch);
+    return words;
+}
+
 Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
     Header out;
     out.state = StateOf(run, h);
@@ -871,15 +880,12 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         const bool loaded = out.state == RunState::ModelLoaded || h.active_model_provenance == "loaded_checkpoint_for_testing";
         const bool restored = h.active_model_provenance == "restored_best_checkpoint" ||
                               (h.active_model_provenance.empty() && h.checkpoint_epoch > 0 && !h.checkpoint_path.empty());
-        const std::string epoch = h.checkpoint_epoch > 0 ? ", epoch " + std::to_string(h.checkpoint_epoch) : "";
-        if (loaded) {
-            out.active_model = "Active model: a checkpoint loaded for testing" + epoch;
-        } else if (restored) {
-            out.active_model = "Active model: the best validation checkpoint" + epoch;
-        } else if (ended && (!h.active_model_provenance.empty() || !h.checkpoint_path.empty())) {
-            out.active_model = "Active model: the final state of the run";
-            if (run.last_executed_epoch > 0) out.active_model += ", epoch " + std::to_string(run.last_executed_epoch);
-        }
+        if (loaded || restored)
+            out.active_model = "Active model: " + ActiveModelWords(loaded ? "loaded_checkpoint_for_testing"
+                                                                          : "restored_best_checkpoint",
+                                                                   h.checkpoint_epoch);
+        else if (ended && (!h.active_model_provenance.empty() || !h.checkpoint_path.empty()))
+            out.active_model = "Active model: " + ActiveModelWords("run_final_state", run.last_executed_epoch);
         if ((loaded || restored) && h.checkpoint_epoch > 0) {
             std::string figures;
             const auto add = [&figures](const std::string& figure) {

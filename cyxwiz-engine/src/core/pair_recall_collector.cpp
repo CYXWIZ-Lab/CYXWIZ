@@ -157,7 +157,7 @@ RunMeasureValue PairRecallCollector::Value(const std::vector<int32_t>& items, co
         const std::string name = sides[way] + " -> " + sides[1 - way];
         const std::string key = way == 0 ? "a_to_b_at_" : "b_to_a_at_";
         RunMeasureTable::Row& row = table->rows.emplace_back();
-        row.name = name;
+        row.name = sides[way] + " \xE2\x86\x92 " + sides[1 - way];  // for the screens; the log and the CSV keep "->"
         std::string ranks, recalls;
         for (size_t k = 0; k < kFirstRows.size(); ++k) {
             const double recall = static_cast<double>(searches[way].found[k]) / static_cast<double>(n);

@@ -133,7 +133,9 @@ std::string FineMeasureText(const RunMeasure& measure, double value) {
 }
 
 std::string MeasureChangeText(const RunMeasure& measure, double change) {
-    return Number(measure, std::abs(change), FineDecimals(measure), false);
+    const std::string text = Number(measure, std::abs(change), FineDecimals(measure), false);
+    // 95 % to 96 % is one point: "1 %" would read as a hundredth of it.
+    return measure.unit == "%" ? text.substr(0, text.size() - 1) + "points" : text;
 }
 
 const std::string& MeasureWords(const RunMeasure& measure, const RunMeasureValue& value) {
