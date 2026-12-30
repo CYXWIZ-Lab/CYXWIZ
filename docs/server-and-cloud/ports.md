@@ -56,7 +56,8 @@ datasets, the gateway named in each job.
 The Engine dials out only: to the central server, the CyxCloud gateway and
 sign-in (from the [server address](server-address.md)), and to a reserved
 node's P2P port (50052). It opens a port only while **Deploy > Model
-Serving** serves a model: 8080 by default, on every interface.
+Serving** serves a model: 8080 by default, for [programs on this
+computer](../user-guide/deployment/serve-a-model.md#who-can-ask) only (`127.0.0.1` and `::1`).
 
 ## The CyxWiz server side
 

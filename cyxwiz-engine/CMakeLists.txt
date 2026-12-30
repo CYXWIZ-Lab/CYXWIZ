@@ -1138,6 +1138,7 @@ set(ENGINE_HEADERS
     src/gui/panels/deployment_dialog.h
     src/gui/panels/python_settings_panel.h
     src/network/deployment_client.h
+    src/inference/local_http.h
     src/inference/local_inference_server.h
     src/inference/bert_encoder_inference_contract.h
     src/inference/language_model_inference_contract.h

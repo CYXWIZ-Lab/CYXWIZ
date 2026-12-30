@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: deployment
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-30
 related:
   - export-a-model.md
   - ../evaluation/language-model-generation.md
@@ -58,6 +58,18 @@ node](../../server-and-cloud/server-node/serve-models.md) on this computer.
    | `POST /v1/generate` | Continues a text prompt with a language model (below). |
 
 6. To stop, click **Stop** in **Active Deployments**, or quit the Engine.
+
+## Who can ask
+
+Programs on this computer: the server listens on `localhost` (`127.0.0.1` and `::1`), so
+other computers and phones cannot reach it. No key is checked. A request that a web page
+makes in your browser is refused with 403 and the code `not_a_program`: one with an
+`Origin` header, or one that calls this computer by another name than `localhost`,
+`127.0.0.1` or `[::1]`.
+
+To ask from another computer that you can sign in to this one from, let SSH carry the
+port: run `ssh -L 8080:localhost:8080 you@this-computer` there, and ask
+`http://localhost:8080` on that computer.
 
 ## Generate text
 
@@ -110,8 +122,10 @@ prompt is refused with `invalid_prompt`.
 - **Failed to load model: Failed to import model: ...**: the file is not a
   CyxWiz package the Engine can read, or its graph uses a node the server
   cannot rebuild. The reason follows the colon.
-- **Failed to start server: Could not create server listener**: the port is
-  in use. Pick another port.
+- **Failed to start server: The server cannot listen on port ...**: another program uses
+  the port. Pick another one.
+- A program gets 403 with `not_a_program`: a web page asked, or the program calls this
+  computer by another name than `localhost` ([Who can ask](#who-can-ask)).
 - `/v1/generate` answers `generation_contract_error` with "package is
   missing tokenizer/config.json": the package has no tokenizer. Export again
   from a graph whose Text Tokenizer node has a vocabulary file on disk.

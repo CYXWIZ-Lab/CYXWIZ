@@ -3,6 +3,7 @@
 #include "../core/grpc_listen.h"
 #include "../deployment_manager.h"
 #include "../model_tensors.h"
+#include "inference/local_http.h"
 
 #include <cyxwiz/tensor.h>
 #include <httplib.h>
@@ -41,22 +42,6 @@ void Give(httplib::Response& res, const Problem& problem) {
 }
 
 [[noreturn]] void WrongRequest(std::string message) { throw Problem{400, "invalid_request", std::move(message)}; }
-
-// "localhost" of "localhost:8082", "[::1]" of "[::1]:8082"
-std::string HostOf(const std::string& address) {
-    const auto end = address.starts_with('[') ? address.find(']') : address.find(':');
-    return address.substr(0, address.starts_with('[') && end != std::string::npos ? end + 1 : end);
-}
-
-bool NamesThisMachine(const std::string& host) { return host == "localhost" || host == "127.0.0.1" || host == "[::1]"; }
-
-// A page in this computer's browser is no program of its owner: another website must
-// not reach the models through it, neither openly nor under a name that leads here.
-bool FromAWebsite(const httplib::Request& req, bool only_this_machine) {
-    const auto host = req.get_header_value("Host");
-    if (only_this_machine && !NamesThisMachine(HostOf(host))) return true;
-    return req.has_header("Origin");  // only a page says that; the node has none
-}
 
 json Body(const httplib::Request& req) {
     auto body = json::parse(req.body, nullptr, false);
@@ -240,18 +225,6 @@ json Details(const ServedModelInfo& info) {
     return details;
 }
 
-// Whether this machine has ::1
-bool HasIPv6() {
-    const socket_t socket = ::socket(AF_INET6, SOCK_STREAM, 0);
-    if (socket == INVALID_SOCKET) return false;
-    sockaddr_in6 any_port{};
-    any_port.sin6_family = AF_INET6;
-    any_port.sin6_addr = in6addr_loopback;
-    const bool has = ::bind(socket, reinterpret_cast<const sockaddr*>(&any_port), sizeof(any_port)) == 0;
-    httplib::detail::close_socket(socket);
-    return has;
-}
-
 }  // namespace
 
 OpenAIAPIServer::OpenAIAPIServer(std::string address, int port, DeploymentManager& models)
@@ -261,10 +234,8 @@ OpenAIAPIServer::~OpenAIAPIServer() { Stop(); }
 
 bool OpenAIAPIServer::Start() {
     if (!listeners_.empty()) return true;
-    // "localhost" is both of these: with one alone, a program on Windows waits two seconds
-    // before each request, or asks another program that listens on the other
     const bool both = address_ == "127.0.0.1" || address_ == "localhost";
-    if (!Listen(both ? "127.0.0.1" : address_) || (both && HasIPv6() && !Listen("::1"))) {
+    if (!Listen(both ? "127.0.0.1" : address_) || (both && local_http::HasIPv6() && !Listen("::1"))) {
         spdlog::error("The HTTP API cannot listen on {}:{}. Does another program use the port?", address_, port_);
         Stop();
         return false;
@@ -276,19 +247,7 @@ bool OpenAIAPIServer::Start() {
 bool OpenAIAPIServer::Listen(const std::string& address) {
     auto server = std::make_unique<httplib::Server>();
     server->set_payload_max_length(kLargestRequest);
-#ifdef _WIN32
-    server->set_idle_interval(1, 0);  // else it looks for callers a thousand times a second
-#endif
-    // Its port is its own: usually another program could listen there too, and get the requests
-    server->set_socket_options([](socket_t socket) {
-        const int on = 1;
-#ifdef _WIN32
-        const int option = SO_EXCLUSIVEADDRUSE;
-#else
-        const int option = SO_REUSEADDR;  // again at once after a restart
-#endif
-        setsockopt(socket, SOL_SOCKET, option, reinterpret_cast<const char*>(&on), sizeof(on));
-    });
+    local_http::OwnThePort(*server);
     RegisterRoutes(*server);
     const int port = port_ == 0 ? server->bind_to_any_port(address) : server->bind_to_port(address, port_) ? port_ : -1;
     if (port < 0) return false;
@@ -310,7 +269,7 @@ void OpenAIAPIServer::Stop() {
 void OpenAIAPIServer::RegisterRoutes(httplib::Server& server) {
     // Asked once a request is read: one that is turned away unread gets no answer on Windows
     server.set_pre_request_handler([only_this_machine = core::OnlyThisMachine(address_)](const auto& req, auto& res) {
-        if (!FromAWebsite(req, only_this_machine)) return httplib::Server::HandlerResponse::Unhandled;
+        if (!local_http::FromAWebsite(req, only_this_machine)) return httplib::Server::HandlerResponse::Unhandled;
         Give(res, Problem{403, "not_a_program", "The node answers programs, not websites."});
         return httplib::Server::HandlerResponse::Handled;
     });

@@ -18,8 +18,8 @@
 // Forward declare httplib to avoid including in header
 namespace httplib {
 class Server;
-class Request;
-class Response;
+struct Request;
+struct Response;
 }
 
 namespace cyxwiz {
@@ -34,6 +34,7 @@ struct ExecutionDeviceContext;
  *
  * Provides REST API endpoints for running inference on loaded models
  * directly within the Engine process, without requiring a Server Node.
+ * It answers the programs of this computer only: not the network, no website.
  *
  * Endpoints:
  *   GET  /health       - Health check
@@ -72,7 +73,8 @@ public:
     bool HasModel() const;
 
     /**
-     * Start serving on the specified port; waits for listener readiness.
+     * Start serving on the specified port of this computer (127.0.0.1 and ::1);
+     * waits until both listen.
      * Call Start/Stop from the owning thread.
      * @param port Port number (e.g., 8080), or 0 for an available port
      * @return true if started successfully
@@ -131,15 +133,16 @@ private:
     void HandlePairScore(const httplib::Request& req, httplib::Response& res);
     void HandleGenerate(const httplib::Request& req, httplib::Response& res);
 
-    // Server thread function
-    void ServerThread();
-
-    // Register routes
-    void RegisterRoutes();
+    struct Listener {
+        std::unique_ptr<httplib::Server> server;
+        std::thread thread;
+    };
+    bool Listen(const char* address);  // false: another program has the port there
+    void CloseListeners();
+    void RegisterRoutes(httplib::Server& server);
 
 private:
-    std::unique_ptr<httplib::Server> server_;
-    std::unique_ptr<std::thread> server_thread_;
+    std::vector<Listener> listeners_;
     // Published with the model before Start, immutable until Stop joins.
     std::unique_ptr<const ExecutionDeviceContext> model_context_;
     std::unique_ptr<SequentialModel> model_;

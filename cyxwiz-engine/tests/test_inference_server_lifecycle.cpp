@@ -15,6 +15,7 @@
 #include "core/model_importer.h"
 #include "core/sequence_length_readers.h"
 #include "core/training_export_metadata.h"
+#include "inference/local_http.h"
 #include "inference/local_inference_server.h"
 #include "oracle/oracle_test.h"
 #include "core/execution_device_context.h"
@@ -61,11 +62,10 @@ void Check(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-// Reserve the same IPv4 wildcard address used by the production listener.
-// Readiness requests below still use loopback.
+// Another program that already listens on a port.
 class OccupiedPort {
 public:
-    OccupiedPort() {
+    explicit OccupiedPort(const char* address = "127.0.0.1") {
         // Override httplib's default SO_REUSEPORT/ADDR on every platform so a
         // second listener cannot intentionally share this fixture's port.
         server_.set_socket_options([](auto socket) {
@@ -79,8 +79,8 @@ public:
             (void)socket;
 #endif
         });
-        port = server_.bind_to_any_port("0.0.0.0");
-        Check(port > 0, "reserve fixture port on the listener's bind address");
+        port = server_.bind_to_any_port(address);
+        Check(port > 0, std::string("reserve a fixture port on ") + address);
         worker_ = std::thread([this] { server_.listen_after_bind(); });
         server_.wait_until_ready();
         Check(server_.is_running(), "fixture port is listening");
@@ -95,8 +95,8 @@ private:
     std::thread worker_;
 };
 
-void CheckHealth(int port) {
-    httplib::Client client("127.0.0.1", port);
+void CheckHealth(int port, const char* address = "127.0.0.1") {
+    httplib::Client client(address, port);
     client.set_connection_timeout(2);
     client.set_read_timeout(2);
     const auto response = client.Get("/health");
@@ -274,6 +274,95 @@ void TestLocal(int occupied_port, const std::filesystem::path& model) {
         Check(active.LoadModel(model.string()), "load active-destruction fixture");
         Check(active.Start(0), "local active destruction fixture");
     }
+}
+
+// "localhost" is two addresses, and a program may hold a port on every network
+void TestPortOfAnotherProgram(const std::filesystem::path& model) {
+    std::vector<const char*> addresses;
+    if (cyxwiz::local_http::HasIPv6()) addresses.push_back("::1");
+#ifndef __APPLE__  // macOS lets a program listen on one address of a port that another holds on all
+    addresses.push_back("0.0.0.0");
+#endif
+    for (const auto* address : addresses) {
+        cyxwiz::LocalInferenceServer server;
+        Check(server.LoadModel(model.string()), "load the fixture of a taken port");
+        int port = 0;
+        {
+            OccupiedPort other(address);
+            port = other.port;
+            Check(!server.Start(port), std::string("a port that is taken on ") + address + " is refused");
+            Check(!server.IsRunning() && server.GetEndpointUrl().empty(), "and nothing is left listening");
+            Check(server.GetLastError().find(std::to_string(port)) != std::string::npos, "the reason names the port");
+        }
+        Check(server.Start(port), std::string("the port is free again on ") + address + ": " + server.GetLastError());
+        CheckHealth(port);
+    }
+}
+
+// This computer's own address in its network, empty without one. Nothing is sent.
+std::string NetworkAddress() {
+    const socket_t probe = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (probe == INVALID_SOCKET) return {};
+    sockaddr_in far_away{};
+    far_away.sin_family = AF_INET;
+    far_away.sin_port = htons(9);
+    ::inet_pton(AF_INET, "192.0.2.1", &far_away.sin_addr);
+    sockaddr_in own{};
+    socklen_t size = sizeof(own);
+    char text[INET_ADDRSTRLEN] = {};
+    if (::connect(probe, reinterpret_cast<const sockaddr*>(&far_away), sizeof(far_away)) == 0 &&
+        ::getsockname(probe, reinterpret_cast<sockaddr*>(&own), &size) == 0) {
+        ::inet_ntop(AF_INET, &own.sin_addr, text, sizeof(text));
+    }
+    httplib::detail::close_socket(probe);
+    return text;
+}
+
+void TestOnlyThisComputer(const std::filesystem::path& model) {
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(model.string()) && server.Start(0), "serve on this computer");
+    const int port = server.GetPort();
+    CheckHealth(port, "127.0.0.1");
+    CheckHealth(port, "localhost");
+    if (cyxwiz::local_http::HasIPv6()) CheckHealth(port, "::1");
+
+    const auto network = NetworkAddress();
+    if (network.empty()) {
+        std::cout << "No network here: whether another computer can ask is not tested\n";
+    } else {
+        httplib::Client other(network, port);
+        other.set_connection_timeout(3);
+        Check(!other.Get("/health"), "the server is not reachable from the network");
+    }
+
+    // Websites in this computer's browser are not its user's programs
+    httplib::Client client("127.0.0.1", port);
+    client.set_connection_timeout(2);
+    client.set_read_timeout(20);
+    const auto here = "127.0.0.1:" + std::to_string(port);
+    const auto ask = [&](const httplib::Headers& headers) {
+        const auto answer = client.Post("/v1/predict", headers, R"({"input":[[2,3]]})", "application/json");
+        Check(answer != nullptr, "each request gets an answer");
+        for (const auto& [name, value] : answer->headers)
+            Check(name.find("Access-Control") == std::string::npos, "no page is allowed to read an answer");
+        if (answer->status == 403)
+            Check(nlohmann::json::parse(answer->body).at("error").at("code") == "not_a_program", "a refusal says why");
+        return answer->status;
+    };
+    for (const auto& host : {std::string("localhost:") + std::to_string(port), "[::1]:" + std::to_string(port), here})
+        Check(ask({{"Host", host}}) == 200, "a program reaches the model as " + host);
+    Check(server.GetRequestCount() == 3, "three programs asked the model");
+    for (const auto& headers : std::vector<httplib::Headers>{{{"Origin", "https://example.com"}},
+                                                             {{"Origin", "null"}},
+                                                             {{"Host", here}, {"Origin", "http://" + here}},
+                                                             {{"Host", "example.com:" + std::to_string(port)}},
+                                                             {{"Host", "localhost.example.com"}}})
+        Check(ask(headers) == 403, "a website is refused");
+    Check(client.Get("/health", {{"Origin", "https://example.com"}})->status == 403, "also what is no model question");
+    const auto options = client.Options("/v1/predict", {{"Origin", "https://example.com"}});
+    Check(options && options->status != 204 && !options->has_header("Access-Control-Allow-Origin"),
+          "no page is told that it may ask");
+    Check(server.GetRequestCount() == 3, "no website reached the model");
 }
 
 using json = nlohmann::json;
@@ -593,6 +682,8 @@ int main() {
         ModelFixture model;
         TestServingSelection(model.root);
         TestLocal(occupied.port, model.path);
+        TestPortOfAnotherProgram(model.path);
+        TestOnlyThisComputer(model.path);
         TestServingModel(model.path);
         TestLengthsContract();
         TestServingAssetsSnapshot();

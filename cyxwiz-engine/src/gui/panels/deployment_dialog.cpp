@@ -163,7 +163,7 @@ void DeploymentDialog::RenderModeSelector() {
         mode_ = DeploymentMode::Embedded;
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Run inference server directly in the Engine\n(No Server Node daemon required)");
+        ImGui::SetTooltip("Run inference server directly in the Engine, for the programs on this computer\n(No Server Node daemon required)");
     }
     if (is_embedded) {
         ImGui::PopStyleColor();
@@ -247,6 +247,10 @@ void DeploymentDialog::RenderEmbeddedConfig() {
 
     ImGui::SetNextItemWidth(150);
     ImGui::InputInt("Port", &embedded_port_);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Programs on this computer ask the model on this port.\n"
+                          "Other computers and websites cannot.");
+    }
     if (embedded_port_ < 1024) embedded_port_ = 1024;
     if (embedded_port_ > 65535) embedded_port_ = 65535;
     ImGui::SameLine();

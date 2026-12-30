@@ -1,5 +1,6 @@
 // local_inference_server.cpp - Embedded HTTP inference server implementation
 #include "local_inference_server.h"
+#include "local_http.h"
 #include "metric_learning_inference_input.h"
 #include "numeric_inference_input.h"
 #include "text_inference_input.h"
@@ -168,9 +169,7 @@ BertEncoderTask BertEncoderTaskFromContract(const std::string& task) {
 
 }  // namespace
 
-LocalInferenceServer::LocalInferenceServer()
-    : server_(std::make_unique<httplib::Server>()) {
-}
+LocalInferenceServer::LocalInferenceServer() = default;
 
 LocalInferenceServer::~LocalInferenceServer() {
     Stop();
@@ -185,7 +184,7 @@ bool LocalInferenceServer::PrepareModelChange() {
     }
     // A listener that ended on its own can still own a joinable thread.
     // Join outside model_mutex_ so a finishing request can release the model.
-    if (server_thread_) Stop();
+    Stop();
     last_error_.clear();
     return true;
 }
@@ -443,8 +442,7 @@ bool LocalInferenceServer::Start(int port) {
         return true;
     }
 
-    if (server_thread_ && server_thread_->joinable()) server_thread_->join();
-    server_thread_.reset();
+    CloseListeners();  // one that ended by itself
     if (port < 0 || port > 65535) {
         last_error_ = "Invalid server port";
         return false;
@@ -458,95 +456,93 @@ bool LocalInferenceServer::Start(int port) {
 
     port_ = port;
     last_error_.clear();
-    // Clear previous bind failure state and route registrations.
-    server_ = std::make_unique<httplib::Server>();
-    RegisterRoutes();
-
+    running_ = true;
+    bool listening = false;
     try {
-        server_thread_ = std::make_unique<std::thread>([this]() { ServerThread(); });
+        listening = Listen("127.0.0.1") && (!local_http::HasIPv6() || Listen("::1"));
     } catch (const std::exception& error) {
-        last_error_ = std::string("Could not create server listener: ") + error.what();
+        spdlog::error("Embedded inference listener failed: {}", error.what());
+    }
+    if (!listening) {
+        CloseListeners();
+        last_error_ = "The server cannot listen on port " + std::to_string(port_) + ". Does another program use it?";
+        spdlog::error("{}", last_error_);
         return false;
     }
-
-    server_->wait_until_ready();
-    const bool started = server_->is_running() && running_.load();
-    if (!started) {
-        server_thread_->join();
-        server_thread_.reset();
-        last_error_ = "Failed to start embedded server on port " + std::to_string(port_);
-        spdlog::error("{}", last_error_);
-    } else {
-        spdlog::info("LocalInferenceServer started on port {}", port_);
-    }
-    return started;
+    spdlog::info("LocalInferenceServer started on port {}", port_);
+    return true;
 }
 
 void LocalInferenceServer::Stop() {
-    if (!running_ && !server_thread_) return;
+    if (listeners_.empty()) return;
 
     spdlog::info("Stopping LocalInferenceServer...");
-    running_ = false;
-
-    if (server_) {
-        server_->stop();
-    }
-
-    if (server_thread_ && server_thread_->joinable()) {
-        server_thread_->join();
-    }
-    server_thread_.reset();
-
+    CloseListeners();
     spdlog::info("LocalInferenceServer stopped");
 }
 
-void LocalInferenceServer::ServerThread() {
-    try {
-        // Hold the runtime lease on the listener until its worker pool drains.
-        const ScopedActiveExecutionDeviceContext active;
-        const bool bound = port_ == 0
-            ? (port_ = server_->bind_to_any_port("0.0.0.0")) > 0
-            : server_->bind_to_port("0.0.0.0", port_);
-        if (bound) {
-            running_ = true;
-            if (!server_->listen_after_bind()) {
-                spdlog::error("Embedded inference listener failed on port {}", port_);
-            }
-        }
-    } catch (const std::exception& error) {
-        spdlog::error("Embedded inference listener failed: {}", error.what());
-        server_->decommission();
+void LocalInferenceServer::CloseListeners() {
+    for (auto& listener : listeners_) {
+        listener.server->stop();
+        if (listener.thread.joinable()) listener.thread.join();
     }
+    listeners_.clear();
     running_ = false;
 }
 
-void LocalInferenceServer::RegisterRoutes() {
-    // CORS headers
-    server_->set_default_headers({
-        {"Access-Control-Allow-Origin", "*"},
-        {"Access-Control-Allow-Methods", "GET, POST, OPTIONS"},
-        {"Access-Control-Allow-Headers", "Content-Type"}
+bool LocalInferenceServer::Listen(const char* address) {
+    auto server = std::make_unique<httplib::Server>();
+    local_http::OwnThePort(*server);
+    RegisterRoutes(*server);
+    const int port = port_ == 0 ? server->bind_to_any_port(address)
+                                : server->bind_to_port(address, port_) ? port_ : -1;
+    if (port < 0) return false;
+    port_ = port;
+    auto* listens = server.get();
+    listeners_.push_back({std::move(server), {}});
+    listeners_.back().thread = std::thread([this, listens] {
+        try {
+            // Hold the runtime lease on the listener until its worker pool drains.
+            const ScopedActiveExecutionDeviceContext active;
+            if (!listens->listen_after_bind()) {
+                spdlog::error("Embedded inference listener failed on port {}", port_);
+            }
+        } catch (const std::exception& error) {
+            spdlog::error("Embedded inference listener failed: {}", error.what());
+            listens->decommission();
+        }
+        running_ = false;
     });
+    listens->wait_until_ready();
+    return listens->is_running();
+}
 
-    // Handle preflight
-    server_->Options(".*", [](const httplib::Request&, httplib::Response& res) {
-        res.status = 204;
+void LocalInferenceServer::RegisterRoutes(httplib::Server& server) {
+    // Asked once a request is read: one that is turned away unread gets no answer on Windows
+    server.set_pre_request_handler([](const httplib::Request& req, httplib::Response& res) {
+        if (!local_http::FromAWebsite(req, true)) return httplib::Server::HandlerResponse::Unhandled;
+        const json error = {{"error", {{"message", "The Engine answers programs, not websites."},
+                                       {"type", "invalid_request_error"},
+                                       {"code", "not_a_program"}}}};
+        res.status = 403;
+        res.set_content(error.dump(), "application/json");
+        return httplib::Server::HandlerResponse::Handled;
     });
 
     // Health check
-    server_->Get("/health", [this](const httplib::Request& req, httplib::Response& res) {
+    server.Get("/health", [this](const httplib::Request& req, httplib::Response& res) {
         HandleHealth(req, res);
     });
 
     // Model info
-    server_->Get("/v1/model", [this](const httplib::Request& req, httplib::Response& res) {
+    server.Get("/v1/model", [this](const httplib::Request& req, httplib::Response& res) {
         HandleModelInfo(req, res);
     });
 
     // ArrayFire state belongs to each HTTP worker. Bind before the handlers
     // parse inputs, since that step can already construct device tensors.
-    const auto model_post = [this](const char* path, auto handler) {
-        server_->Post(path, [this, handler](const httplib::Request& req, httplib::Response& res) {
+    const auto model_post = [this, &server](const char* path, auto handler) {
+        server.Post(path, [this, handler](const httplib::Request& req, httplib::Response& res) {
             const auto target = NeuralTargetOfExecutionContext(*model_context_);
             const auto activation = Device(target.platform, target.device_id).ActivateExact(false);
             if (!activation.success) {
