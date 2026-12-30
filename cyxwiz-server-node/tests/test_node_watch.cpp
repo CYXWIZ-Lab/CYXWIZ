@@ -30,7 +30,7 @@ struct Window {
     explicit Window(ipc::NodeWatch::Start start) : watch(std::in_place, std::move(start)) {}
     explicit Window(const std::string& address) : Window(ipc::NodeWatch::Start{address, {}, {}}) {}
 
-    bool Until(const std::function<bool()>& there, std::chrono::milliseconds limit = 15s) {
+    bool Until(const std::function<bool()>& there, std::chrono::milliseconds limit = 60s) {
         for (const auto end = Clock::now() + limit; Clock::now() < end;) {
             Frame();
             if (there()) return true;

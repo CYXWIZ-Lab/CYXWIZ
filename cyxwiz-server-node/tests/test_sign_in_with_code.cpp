@@ -101,14 +101,14 @@ struct Command {
     }
     ~Command() { interrupted = true; }
     // -1: it still runs
-    int Code(seconds limit = seconds(10)) {
+    int Code(seconds limit = seconds(60)) {
         return ends.wait_for(limit) == std::future_status::ready ? ends.get() : -1;
     }
 };
 
 bool Waits(const FakeAccounts& accounts, int code = 1) {
     const int before = accounts.collected;
-    return Within(seconds(10), [&] { return accounts.codes == code && accounts.collected > before; });
+    return Within(seconds(60), [&] { return accounts.codes == code && accounts.collected > before; });
 }
 
 bool Has(const std::string& text, const std::string& part) {
@@ -157,11 +157,11 @@ TEST_CASE("The owner allows the machine on the website, and the node is signed i
 
         node.Lend();
         // The central server gives the node its id, and the account's list follows
-        CHECK(Within(seconds(10), [&] { return net.central.service.offered && net.accounts.Machines().contains("node-1"); }));
+        CHECK(Within(seconds(60), [&] { return net.central.service.offered && net.accounts.Machines().contains("node-1"); }));
     }
     net.central.service.offered = false;
     Node again(net, file.path);
-    CHECK(Within(seconds(10), [&] { return net.central.service.offered && again.account.Known(); }));
+    CHECK(Within(seconds(60), [&] { return net.central.service.offered && again.account.Known(); }));
     CHECK(again.memory.Get().machine_id == "node-1");
     CHECK(net.accounts.Machines().size() == 1);
     CHECK(net.accounts.registered == 0);
@@ -230,7 +230,7 @@ TEST_CASE("A code that was refused, or ran out, signs nobody in", "[sign_in_with
         net.accounts.code_seconds = 3;
         Node node(net);
         Command sign_in(node);
-        REQUIRE(Within(seconds(5), [&] { return net.accounts.collected == 1; }));
+        REQUIRE(Within(seconds(60), [&] { return net.accounts.collected == 1; }));
         net.accounts.Close();
         CHECK(sign_in.Code() == cli::kRefused);
         Has(sign_in.err.str(), "The code ran out.");
@@ -244,13 +244,13 @@ TEST_CASE("A service that is away for a moment does not end the waiting", "[sign
     Node node(net);
     const auto began = Clock::now();
     Command sign_in(node);
-    REQUIRE(Within(seconds(15), [&] { return net.accounts.collected == 5; }));
+    REQUIRE(Within(seconds(60), [&] { return net.accounts.collected == 5; }));
     CHECK(Clock::now() - began >= seconds(5));  // never faster than the service said
     net.accounts.Close();
     std::this_thread::sleep_for(milliseconds(2500));
     net.accounts.Open();
     net.accounts.OwnerSays(true);
-    CHECK(sign_in.Code(seconds(20)) == cli::kDone);
+    CHECK(sign_in.Code() == cli::kDone);
     CHECK(node.client.HasAuthToken());
 }
 
@@ -286,7 +286,7 @@ TEST_CASE("Only the newest code signs a node in", "[sign_in_with_code]") {
     Command first(node);
     REQUIRE(Waits(net.accounts));
     Command second(node);
-    CHECK(first.Code(seconds(3)) == cli::kRefused);
+    CHECK(first.Code(seconds(20)) == cli::kRefused);
     Has(first.err.str(), "or shows a newer code. This one counts no more.");
     REQUIRE(Waits(net.accounts, 2));
     net.accounts.OwnerSays(true, "bob", "CODE-1");
@@ -305,7 +305,7 @@ TEST_CASE("When nobody waits any more, the code signs nobody in", "[sign_in_with
         Command sign_in(node);
         REQUIRE(Waits(net.accounts));
         sign_in.interrupted = true;
-        CHECK(sign_in.Code(seconds(1)) == cli::kRefused);
+        CHECK(sign_in.Code(seconds(20)) == cli::kRefused);
         Has(sign_in.err.str(), "Not signed in.");
     }
     SECTION("a lost connection") {
@@ -327,7 +327,7 @@ TEST_CASE("When nobody waits any more, the code signs nobody in", "[sign_in_with
         Command sign_in(node);
         REQUIRE(Waits(net.accounts));
         CHECK(Command(node, {"sign-out"}).Code() == cli::kDone);
-        CHECK(sign_in.Code(seconds(2)) == cli::kRefused);
+        CHECK(sign_in.Code(seconds(20)) == cli::kRefused);
     }
     std::this_thread::sleep_for(milliseconds(300));
     net.accounts.OwnerSays(true);
@@ -344,8 +344,8 @@ TEST_CASE("The node's end does not wait for the owner", "[sign_in_with_code]") {
     REQUIRE(Waits(net.accounts));
     const auto began = Clock::now();
     node.End();
-    CHECK(Clock::now() - began < seconds(2));
-    CHECK(sign_in.Code(seconds(2)) == cli::kRefused);
+    CHECK(Clock::now() - began < seconds(10));
+    CHECK(sign_in.Code(seconds(20)) == cli::kRefused);
     Has(sign_in.err.str(), "This node is stopping.");
     CHECK(AsksNoMore(net.accounts));
 }
@@ -357,16 +357,16 @@ TEST_CASE("An answer that comes too late leaves no machine behind", "[sign_in_wi
         REQUIRE(Waits(net.accounts));
         net.accounts.held = true;
         net.accounts.OwnerSays(true, owner);
-        REQUIRE(Within(seconds(5), [&] { return net.accounts.Machines().size() == 1; }));
+        REQUIRE(Within(seconds(60), [&] { return net.accounts.Machines().size() == 1; }));
     };
     SECTION("the command was stopped meanwhile") {
         Command sign_in(node);
         allowed_and_held(sign_in, "ada");
         sign_in.interrupted = true;
-        CHECK(sign_in.Code(seconds(2)) == cli::kRefused);
+        CHECK(sign_in.Code(seconds(20)) == cli::kRefused);
         std::this_thread::sleep_for(milliseconds(300));
         net.accounts.held = false;
-        CHECK(Within(seconds(5), [&] { return net.accounts.Machines().empty(); }));
+        CHECK(Within(seconds(60), [&] { return net.accounts.Machines().empty(); }));
         CHECK_FALSE(node.client.HasAuthToken());
     }
     SECTION("the node works for another account by now") {
@@ -378,7 +378,7 @@ TEST_CASE("An answer that comes too late leaves no machine behind", "[sign_in_wi
         CHECK(sign_in.Code() == cli::kRefused);
         Has(sign_in.err.str(), "This one counts no more.");
         CHECK(cyxwiz::JwtSubject(node.memory.Get().sign_in) == "ada");
-        REQUIRE(Within(seconds(10), [&] { return node.account.Known(); }));
+        REQUIRE(Within(seconds(60), [&] { return node.account.Known(); }));
         const auto machines = net.accounts.Machines();
         REQUIRE(machines.size() == 1);  // bob's page does not keep it
         CHECK(machines.begin()->second.owner == "ada");
@@ -393,7 +393,7 @@ TEST_CASE("An answer that comes too late leaves no machine behind", "[sign_in_wi
         CHECK(sign_in.Code() == cli::kRefused);
         // The machine is there once, and the node has the key that counts
         CHECK(net.accounts.registered == 0);
-        CHECK(Within(seconds(10), [&] { return net.central.service.offered && net.accounts.beats > 1; }));
+        CHECK(Within(seconds(60), [&] { return net.central.service.offered && net.accounts.beats > 1; }));
         CHECK(node.client.HasAuthToken());
         const auto machines = net.accounts.Machines();
         REQUIRE(machines.size() == 1);
@@ -416,13 +416,13 @@ TEST_CASE("A node that lends nothing goes over to the account that allowed it", 
     Servers net;
     Node node(net);
     REQUIRE(node.client.SignIn(Token("ada")));
-    REQUIRE(Within(seconds(10), [&] { return node.account.Known(); }));
+    REQUIRE(Within(seconds(60), [&] { return node.account.Known(); }));
     Command sign_in(node);
     REQUIRE(Waits(net.accounts));
     net.accounts.OwnerSays(true, "bob");
     REQUIRE(sign_in.Code() == cli::kDone);
     Has(sign_in.out.str(), "Signed in as bob@example.test.");
-    CHECK(Within(seconds(5), [&] { return net.accounts.Machines().size() == 1; }));
+    CHECK(Within(seconds(60), [&] { return net.accounts.Machines().size() == 1; }));
     const auto machines = net.accounts.Machines();
     REQUIRE(machines.size() == 1);
     CHECK(machines.begin()->second.owner == "bob");

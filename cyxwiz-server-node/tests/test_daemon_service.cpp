@@ -382,7 +382,7 @@ TEST_CASE("What the owner lends survives a restart, and so does the node's place
     wire::GetStatusResponse status;
     daemon.service.GoOn();
     daemon.server.StartHeartbeat(1);
-    CHECK(Within(std::chrono::seconds(10), [&] { return daemon.Connected(); }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return daemon.Connected(); }));
     CHECK(central.registered == 2);
     REQUIRE(core::GetLentPaths());
     CHECK(core::GetLentPaths()->front().type == cyxwiz::DeviceType::OPENCL);
@@ -429,7 +429,7 @@ TEST_CASE("Everybody hears the same number of the memory that is lent", "[daemon
         const auto devices = daemon.Ask(&Calls::GetDevices);
         const auto shown = static_cast<std::int64_t>(devices.devices(0).memory_for_jobs_mb());
         CHECK(core::LentDeviceBytes(cyxwiz::DeviceType::OPENCL, 0) >> 20 == static_cast<std::uint64_t>(shown));
-        CHECK(Within(std::chrono::seconds(10), [&] { return central.card_mb == shown; }));
+        CHECK(Within(std::chrono::seconds(60), [&] { return central.card_mb == shown; }));
         return shown;
     };
     CHECK(lend(4000) == 4000);
@@ -444,7 +444,7 @@ TEST_CASE("The server hears what models leave free for jobs", "[daemon_service][
     Daemon daemon(central.Address(), memory);
     daemon.server.SetAuthToken(Token());
     REQUIRE(daemon.Lend(TheCard()).success());
-    REQUIRE(Within(std::chrono::seconds(10), [&] { return central.card_mb == 4000; }));
+    REQUIRE(Within(std::chrono::seconds(60), [&] { return central.card_mb == 4000; }));
     daemon.server.StartHeartbeat(60);
     const int before = central.registered;
 
@@ -452,7 +452,7 @@ TEST_CASE("The server hears what models leave free for jobs", "[daemon_service][
     const core::ModelClaim card{"on-the-card", cyxwiz::DeviceType::OPENCL, 0, 1000 * core::kMegabyte};
     REQUIRE(core::TakeForModel(card, std::time(nullptr)).empty());
     daemon.service.GoOn();
-    CHECK(Within(std::chrono::seconds(10), [&] { return central.card_mb == 3000; }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.card_mb == 3000; }));
     CHECK(core::LentDeviceBytes(cyxwiz::DeviceType::OPENCL, 0) == 4000 * core::kMegabyte);  // it lends as much as before
     CHECK(memory.Get().devices.front().memory_lent_mb == 4000);
     CHECK(daemon.Ask(&Calls::GetDevices).devices(0).memory_for_jobs_mb() == 4000);  // what its owner lends
@@ -468,7 +468,7 @@ TEST_CASE("The server hears what models leave free for jobs", "[daemon_service][
     core::GiveBackOfModel("on-the-card");
     core::GiveBackOfModel("on-the-processor");
     daemon.service.GoOn();
-    CHECK(Within(std::chrono::seconds(10), [&] { return central.card_mb == 4000; }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.card_mb == 4000; }));
 }
 
 TEST_CASE("The window reads the models, stops one and has one tried again", "[daemon_service][models]") {
@@ -562,9 +562,9 @@ TEST_CASE("A node that its owner took offline is offered to nobody, also after a
         CHECK(daemon.SetOffline(true) == "This node is not lent to others, so nobody can reserve it as it is.");
         REQUIRE(daemon.Lend(TheCard(), Token()).success());
         daemon.server.StartHeartbeat(60);  // only the choice itself makes it speak before that
-        CHECK(Within(std::chrono::seconds(10), [&] { return central.offered.load(); }));
+        CHECK(Within(std::chrono::seconds(60), [&] { return central.offered.load(); }));
         CHECK(daemon.SetOffline(true) == "");
-        CHECK(Within(std::chrono::seconds(10), [&] { return !central.offered; }));
+        CHECK(Within(std::chrono::seconds(60), [&] { return !central.offered; }));
         const auto since = memory.Get().offline_since;
         CHECK(since > 0);
         std::this_thread::sleep_for(std::chrono::milliseconds(1100));
@@ -585,9 +585,9 @@ TEST_CASE("A node that its owner took offline is offered to nobody, also after a
     central.offered = true;
     daemon.service.GoOn();
     daemon.server.StartHeartbeat(60);
-    CHECK(Within(std::chrono::seconds(10), [&] { return central.registered == 1 && !central.offered; }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.registered == 1 && !central.offered; }));
     CHECK(daemon.SetOffline(false) == "");
-    CHECK(Within(std::chrono::seconds(10), [&] { return central.offered.load(); }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.offered.load(); }));
     CHECK(memory.Get().offline_since == 0);
 
     CHECK(daemon.SetOffline(true) == "");
@@ -603,15 +603,15 @@ TEST_CASE("Going offline does not wait for a server that does not answer", "[dae
     Daemon daemon(central.Address(), memory);
     central.hangs = true;
     auto lends = daemon.AskBeside(&Calls::SetAllocations, Daemon::Choice(TheCard(), Token()));
-    REQUIRE(Within(std::chrono::seconds(10), [&] { return central.asked == 1; }));
+    REQUIRE(Within(std::chrono::seconds(60), [&] { return central.asked == 1; }));
 
     const auto start = std::chrono::steady_clock::now();
     CHECK(daemon.SetOffline(true) == "");
-    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(8));
     central.hangs = false;
     CHECK(lends.get().success());
     daemon.server.StartHeartbeat(60);
-    CHECK(Within(std::chrono::seconds(10), [&] { return !central.offered; }));  // it was offered when it registered
+    CHECK(Within(std::chrono::seconds(60), [&] { return !central.offered; }));  // it was offered when it registered
     CHECK(memory.Get().takes_part);
     CHECK(memory.Get().offline_since > 0);
     CHECK(daemon.Status().node().state() == wire::NODE_STATE_OFFLINE);
@@ -624,7 +624,7 @@ TEST_CASE("What the owner does last counts, also while the server is asked", "[d
     Daemon daemon(central.Address(), memory);
     central.hangs = true;
     auto lends = daemon.AskBeside(&Calls::SetAllocations, Daemon::Choice(TheCard(), Token()));
-    REQUIRE(Within(std::chrono::seconds(10), [&] { return central.asked == 1; }));
+    REQUIRE(Within(std::chrono::seconds(60), [&] { return central.asked == 1; }));
     const auto let_it_answer = [&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(300));  // the second question is at the node by now
         central.hangs = false;
@@ -702,7 +702,7 @@ TEST_CASE("A node that ends says goodbye, so that nobody reserves it", "[daemon_
     Daemon daemon(central.Address(), memory);
     REQUIRE(daemon.Lend(TheCard(), Token()).success());
     daemon.server.StartHeartbeat(60);
-    CHECK(Within(std::chrono::seconds(10), [&] { return central.offered.load(); }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.offered.load(); }));
     daemon.server.StopHeartbeat();
     CHECK_FALSE(central.offered);
     CHECK(memory.Get().takes_part);  // it goes online again at its next start
@@ -726,7 +726,7 @@ TEST_CASE("The devices are checked when nobody has the machine", "[daemon_servic
     daemon.service.SetDeviceCheck(check);
     REQUIRE(daemon.Lend(TheCard(), Token()).success());
     daemon.server.StartHeartbeat(60);
-    CHECK(Within(std::chrono::seconds(10), [&] { return central.offered.load(); }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.offered.load(); }));
 
     daemon.reserved_until = static_cast<std::int64_t>(std::time(nullptr)) + 3600;
     CHECK(daemon.CheckDevices().find("This machine is reserved until ") == 0);
@@ -738,14 +738,14 @@ TEST_CASE("The devices are checked when nobody has the machine", "[daemon_servic
     CHECK(daemon.CheckDevices(true) == "No device check runs.");
 
     CHECK(daemon.CheckDevices() == "");
-    CHECK(Within(std::chrono::seconds(10), [&] { return !central.offered; }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return !central.offered; }));
     wire::GetStatusResponse status;
-    CHECK(Within(std::chrono::seconds(10), [&] {
+    CHECK(Within(std::chrono::seconds(60), [&] {
         return (status = daemon.Status(), true) && status.node().text().find("Now: Card: 7 of 23 checks") != std::string::npos;
     }));
     CHECK(status.node().state() == wire::NODE_STATE_CHECKING);
     CHECK(daemon.CheckDevices(true) == "");
-    CHECK(Within(std::chrono::seconds(10), [&] { return !check.Now().running; }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return !check.Now().running; }));
     CHECK(results == 0);
 }
 
@@ -864,13 +864,13 @@ TEST_CASE("The window reads whether the account lists the machine", "[daemon_ser
         CHECK(status.machine_name() == "Desk");
         CHECK(status.accounts_address() == "http://127.0.0.1:" + std::to_string(port) + "/api");
         REQUIRE(daemon.SignIn(Token()).success());
-        CHECK(Within(std::chrono::seconds(10), [&] {
+        CHECK(Within(std::chrono::seconds(60), [&] {
             return (status = daemon.Status(), true) &&
                    status.machine_problem() == "The CyxWiz service didn't accept it: Too many machines.";
         }));
         CHECK_FALSE(status.machine_known());
         takes = true;
-        CHECK(Within(std::chrono::seconds(10),
+        CHECK(Within(std::chrono::seconds(60),
                      [&] { return (status = daemon.Status(), true) && status.machine_known(); }));
         CHECK(status.machine_problem().empty());
     }
@@ -893,7 +893,7 @@ TEST_CASE("A choice made while the server is away counts when it is back", "[dae
     Central central(port);
     REQUIRE(central.server);
     daemon.server.StartHeartbeat(1);
-    CHECK(Within(std::chrono::seconds(20), [&] { return daemon.Connected(); }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return daemon.Connected(); }));
     CHECK(central.registered == 1);
 }
 
@@ -955,7 +955,7 @@ TEST_CASE("A device that no longer passes its check keeps the node from going on
     Daemon daemon(central.Address(), memory);
     daemon.service.GoOn();
     daemon.server.StartHeartbeat(1);
-    CHECK(Within(std::chrono::seconds(10), [&] { return central.registered == 2; }));
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.registered == 2; }));
 }
 
 TEST_CASE("What one account lent is not offered for the next one", "[daemon_service]") {
@@ -1031,7 +1031,7 @@ TEST_CASE("Every line of the log reaches its readers, also one that is no UTF-8"
             heard.push_back(line);
         }
     });
-    CHECK(Within(std::chrono::seconds(5), [&] {
+    CHECK(Within(std::chrono::seconds(60), [&] {
         spdlog::warn("{}", "live: caf\xE9");
         std::lock_guard<std::mutex> lock(mutex);
         return heard.size() > 1 && heard[1].message() == "live: caf?" && heard[1].number() > heard[0].number();

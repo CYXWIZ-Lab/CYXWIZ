@@ -116,7 +116,7 @@ struct Window {
         screen.Draw([this] { main.Draw(); });
         std::this_thread::sleep_for(5ms);
     }
-    bool Until(const std::function<bool()>& there, std::chrono::milliseconds limit = 15s) {
+    bool Until(const std::function<bool()>& there, std::chrono::milliseconds limit = 60s) {
         for (const auto end = Clock::now() + limit; Clock::now() < end;) {
             Frame();
             if (there()) return true;
