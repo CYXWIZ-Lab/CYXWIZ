@@ -863,8 +863,8 @@ void NodeEditor::ShowToolbar() {
                 if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Stop and keep a checkpoint", nullptr, false, keeps))
                     training_mgr.StopTrainingWithCheckpoint();
                 ui::Tooltip(keeps ? "Saves a resume checkpoint where the run stops (the batch it is on), then stops. "
-                                    "Train > Resume a run... continues it from there. Between two steps of a "
-                                    "gradient accumulation nothing is saved: it continues from the newest one."
+                                    "Train > Resume a run... continues it from there. With gradient accumulation it "
+                                    "first finishes the step it is in; Stop ends it at once."
                                   : "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints "
                                     "is 0.");
                 ImGui::EndPopup();

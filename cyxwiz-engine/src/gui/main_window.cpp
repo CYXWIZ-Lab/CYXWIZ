@@ -5000,6 +5000,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                     }
                 }
                 plan.keep = config.keep_resume_checkpoints;
+                plan.every_minutes = config.resume_checkpoint_every_minutes;
                 plan.resume_from = resume_from;
                 if (!resume_from.empty() &&
                     (!config.initialize_from_checkpoint.empty() || !config.initialize_from_weights_file.empty())) {

@@ -16,11 +16,13 @@
 #include "core/sequence_length_readers.h"
 #include "core/training_export_metadata.h"
 #include "inference/local_inference_server.h"
+#include "inference/text_inference_input.h"
 #include "serving/inference_server.h"
 #include "oracle/oracle_test.h"
 #include "core/execution_device_context.h"
 
 #include <cyxwiz/sequential.h>
+#include <cyxwiz/tokenizer.h>
 #include <cyxwiz/utilities.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -36,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <utility>
 #include <vector>
 #include <stdexcept>
@@ -575,6 +578,90 @@ void TestServingModel(const std::filesystem::path& model) {
 }
 }  // namespace
 
+// A language model can write a byte token that is only part of a character
+// (0xA2, the end of a cent sign). JSON text cannot hold it: the reply has
+// U+FFFD in its place and the token IDs as generated. Before, the request
+// failed with a 500 and the whole answer was lost.
+static void TestGeneratedPartOfACharacter() {
+    const auto root = std::filesystem::temp_directory_path() /
+        ("cyxwiz-serving-bytes-" + cyxwiz::Utilities::GenerateUUIDs(1).front());
+    std::filesystem::create_directory(root);
+    cyxwiz::Tokenizer tokenizer(cyxwiz::TokenizerType::ByteBPE);
+    tokenizer.SetBPEFitPiecePolicy(cyxwiz::ByteBPEPiecePolicy::LeadingSpaceV2);
+    tokenizer.SetLowercase(false);
+    tokenizer.SetPadding(false);
+    tokenizer.Train({"In the beginning", "And God said"}, 1, 280);
+    const size_t width = tokenizer.GetVocabulary().Size();
+    const int64_t half = static_cast<int64_t>(tokenizer.Encode("\xC2\xA2").back());
+    Check(cyxwiz::DecodeGeneratedTokenIds(tokenizer, {half}) == "\xA2", "the token is one byte of a character");
+
+    const auto node = [](int id, gui::NodeType type, const json& parameters) {
+        return json{{"id", id}, {"name", "Bytes " + std::to_string(id)},
+                    {"type", static_cast<int>(type)}, {"parameters", parameters}};
+    };
+    const std::string words = std::to_string(width);
+    const json nodes = json::array({
+        node(1, gui::NodeType::DataInput, {{"shape", "[32]"}, {"dataset_name", "lifecycle_bytes"},
+                                           {"create_causal_lm_targets", "true"}, {"max_sequence_length", "32"}}),
+        node(2, gui::NodeType::Embedding, {{"num_embeddings", words}, {"embedding_dim", "4"}, {"padding_idx", "0"}}),
+        node(3, gui::NodeType::TransformerDecoder, {{"d_model", "4"}, {"num_heads", "2"}, {"dim_feedforward", "8"},
+                                                    {"dropout", "0"}, {"norm_first", "false"}}),
+        node(4, gui::NodeType::TimeDistributed, {{"units", words}}),
+        node(5, gui::NodeType::Output, {{"num_classes", words}}),
+        node(6, gui::NodeType::CrossEntropyLoss, json::object()),
+        node(7, gui::NodeType::Adam, {{"learning_rate", "0.001"}})});
+    const std::vector<std::pair<int, int>> edges = {{1, 2}, {2, 3}, {3, 4}, {4, 5}, {4, 6}, {1, 6}, {7, 6}};
+    json links = json::array();
+    for (size_t i = 0; i < edges.size(); ++i)
+        links.push_back(json{{"id", static_cast<int>(i + 1)}, {"from_node", edges[i].first}, {"to_node", edges[i].second}});
+
+    // Whatever it reads, this model writes that one byte
+    cyxwiz::SequentialModel model;
+    model.Add<cyxwiz::EmbeddingModule>(width, 4, 0);
+    model.Add<cyxwiz::TransformerDecoderModule>(4, 2, 8, 0.0f, false);
+    model.Add<cyxwiz::TimeDistributedDenseModule>(4, width, true);
+    auto head = model.GetModule(2)->GetParameters();
+    for (auto& [name, parameter] : head) {
+        float* values = parameter.MutableData<float>();
+        std::fill_n(values, parameter.NumElements(), 0.0f);
+        if (parameter.NumElements() == width) values[half] = 1.0f;
+    }
+    model.GetModule(2)->SetParameters(head);
+    model.SetTraining(false);
+
+    std::ostringstream vocabulary;
+    Check(tokenizer.GetVocabulary().SaveToStream(vocabulary), "the vocabulary is written");
+    cyxwiz::TrainingConfiguration config;
+    config.batch_size = 1;
+    config.input_shape = {32};
+    config.output_size = width;
+    config.sequence_batch.enabled = true;
+    config.sequence_batch.create_causal_lm_targets = true;
+    config.sequence_batch.max_sequence_length = 32;
+    config.sequence_batch.tokenizer_config_json =
+        R"({"effective":{"tokenizer_type":"3","lowercase":"false","max_length":32}})";
+    config.sequence_batch.tokenizer_vocabulary_artifact = vocabulary.str();
+    const auto saved = SaveTokenPackage(root, "bytes", model, json{{"nodes", nodes}, {"links", links}},
+                                        cyxwiz::TrainingExportMetadata(config));
+    {
+        cyxwiz::LocalInferenceServer server;
+        Check(server.LoadModel(saved.string()), "the byte model loads: " + server.GetLastError());
+        Check(server.Start(0), "the server starts: " + server.GetLastError());
+        httplib::Client client("127.0.0.1", server.GetPort());
+        client.set_read_timeout(30);
+        const json request = {{"input", "In the"}, {"max_new_tokens", 2}, {"eos_token_id", -1}};
+        const auto response = client.Post("/v1/generate", request.dump(), "application/json");
+        Check(response && response->status == 200,
+              "a generated part of a character is answered: " + (response ? response->body : "no response"));
+        const json answer = json::parse(response->body);
+        Check(answer.at("new_token_ids") == json::array({half, half}), "the token IDs are the generated ones");
+        Check(answer.at("new_text") == "\xEF\xBF\xBD\xEF\xBF\xBD", "each lone byte reads as U+FFFD");
+        server.Stop();
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+}
+
 static void TestServingSelection(const std::filesystem::path& root) {
     namespace fs = std::filesystem;
     using namespace std::chrono_literals;
@@ -625,6 +712,7 @@ int main() {
         TestLocal(occupied.port, model.path);
         TestServingModel(model.path);
         TestLengthsContract();
+        TestGeneratedPartOfACharacter();
         TestServingAssetsSnapshot();
         TestSequenceRequests(true);
         TestSequenceRequests(false);

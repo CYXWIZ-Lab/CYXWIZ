@@ -58,6 +58,9 @@ Engine runs the server in its own process; it stops when the Engine quits.
 
 6. To stop, click **Stop** in **Active Deployments**, or quit the Engine.
 
+The server answers at full speed with the Engine's window covered or
+minimised, on macOS too. It does not keep the computer awake.
+
 ## Generate text
 
 `POST /v1/generate` takes `input` (the prompt, required) and, all optional:
@@ -86,7 +89,9 @@ The reply holds `text` (the prompt followed by the continuation), `new_text`
 client), `prompt_token_ids`, `new_token_ids`, `generated_token_ids` (both
 together), `eos_token_id`, `blocked_token_ids`, `max_new_tokens`, `decoding`,
 `stop_reason` (`max_tokens`, `eos`, `stop_text`) and `latency_ms`. A value out
-of range is refused with `invalid_parameter` and a message naming the field.
+of range is refused with `invalid_parameter` and a message naming the field. A
+token that is only part of a character reads as `�` in the texts; the token
+IDs have it as generated.
 
 A stop text is checked on the decoded new tokens after every step, so a stop
 text that spans the end of the prompt and the first new token is not seen.

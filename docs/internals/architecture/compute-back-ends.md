@@ -114,6 +114,8 @@ The OpenCL provider is a module of its own too, `cyxwiz-opencl-provider`
 OpenCL SDK (headers and the `OpenCL` import library; the vcpkg port `opencl`
 or a GPU toolkit's). `cyxwiz-backend` imports no OpenCL library: the module
 imports the system's OpenCL ICD loader, which the GPU driver installs.
+Building `cyxwiz-engine` also builds the OpenCL and NVIDIA modules this
+configuration has: nothing links them, so an older one would stay in use.
 
 - **One loader for both modules.** The registry loads each module once per
   process, at its first use, from a two-row table

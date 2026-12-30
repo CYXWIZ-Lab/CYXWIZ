@@ -333,6 +333,7 @@ set(ENGINE_SOURCES
     src/core/storage_caches.cpp  # Preferences > Storage: measure and clear the prepared-data caches
     src/core/annotation_manager.cpp
     src/core/texture_manager.cpp
+    src/core/app_activity.cpp  # macOS: no App Nap while a run, a task or the model server is active
     src/core/async_task_manager.cpp
     src/core/backend_pack_catalog_adapter.cpp
     src/core/backend_pack_manager_model.cpp
@@ -1006,6 +1007,7 @@ set(ENGINE_HEADERS
     src/core/node_metadata.h       # Node Browser: node metadata structures
     src/core/node_metadata_registry.h  # Node Browser: metadata registry
     src/core/texture_manager.h
+    src/core/app_activity.h
     src/core/async_task_manager.h
     src/core/runtime_console_commands.h
     src/core/runtime_truth_query.h
@@ -1470,6 +1472,14 @@ add_custom_target(cyxwiz-node-templates
     VERBATIM
 )
 add_dependencies(cyxwiz-engine cyxwiz-node-templates)
+
+# The neural provider modules are loaded at run time, so nothing links them:
+# without this, a build of the Engine alone kept an older module beside it.
+foreach(_cyxwiz_provider cyxwiz-opencl-provider cyxwiz-nvidia-provider)
+    if(TARGET ${_cyxwiz_provider})
+        add_dependencies(cyxwiz-engine ${_cyxwiz_provider})
+    endif()
+endforeach()
 
 # Copy resources to build directory (use cyxwiz-engine's resources, not root)
 add_custom_command(TARGET cyxwiz-engine POST_BUILD
@@ -10208,6 +10218,13 @@ if(WIN32)
 endif()
 set_target_properties(test_monitor_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME MonitorPresentation COMMAND test_monitor_presentation)
+
+# Work told to macOS (core/app_activity), in a program without a window.
+add_executable(test_app_activity tests/test_app_activity.cpp src/core/app_activity.cpp)
+target_link_libraries(test_app_activity PRIVATE spdlog::spdlog)
+target_include_directories(test_app_activity PRIVATE src)
+set_target_properties(test_app_activity PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME AppActivity COMMAND test_app_activity)
 
 add_executable(test_frame_times tests/test_frame_times.cpp)
 target_link_libraries(test_frame_times PRIVATE cyxwiz-engine-lib)

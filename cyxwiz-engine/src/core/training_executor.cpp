@@ -1833,6 +1833,8 @@ void TrainingExecutor::Train(
     resume_epochs_without_improvement_ = epochs_without_improvement;
     pending_epoch_resume_.reset();
     last_mid_epoch_checkpoint_step_ = -1;
+    last_resume_save_ = std::chrono::steady_clock::now();
+    clock_checkpoint_.clear();
     if (!resume_from_.empty()) {
         // One reader (TOFIX242 2.6b): a checkpoint of runtime schema 1 is
         // refused here with the reason (it opens for testing only).
@@ -3261,19 +3263,20 @@ void TrainingExecutor::ClearGradientWindow() {
     gradient_accumulation_device_weight_initialized_ = false;
 }
 
-void TrainingExecutor::CloseGradientWindow(int epoch, int batch_num, int total_batches,
+bool TrainingExecutor::CloseGradientWindow(int epoch, int batch_num, int total_batches,
                                            float batch_loss, float current_acc) {
-    if (gradient_accumulated_batches_ == 0) return;
-    if (EndsUnfinished()) {
+    if (gradient_accumulated_batches_ == 0) return true;
+    if (EndsUnfinished() && !FinishesWindow()) {
         // The run ends here: a part window is not a step it took
         ClearGradientWindow();
-        return;
+        return false;
     }
     // The pass ended on a batch not marked last (a wrapper skipped the source's
     // last batch, or trailing empty units): its window is still this epoch's.
     spdlog::debug("TrainingExecutor: epoch {} ended with {} batch(es) of gradients pending; stepping them",
                   epoch, gradient_accumulated_batches_);
     StepGradientWindow(epoch, batch_num, total_batches, batch_loss, current_acc, true);  // the pass end reports
+    return true;
 }
 
 void TrainingExecutor::EnableLayerSnapshots(LayerSnapshotSchedule schedule) {
@@ -3596,8 +3599,25 @@ bool TrainingExecutor::SaveBestCheckpoint(int epoch, float val_loss) {
     return true;
 }
 
-bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
-                                            const std::optional<TrainingEpochProgress>& in_epoch) {
+bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch,
+                                            bool by_clock) {
+    // The clock counts from the end of a save, one that failed too
+    struct Clock {
+        std::chrono::steady_clock::time_point& last;
+        ~Clock() { last = std::chrono::steady_clock::now(); }
+    } clock{last_resume_save_};
+    if (!in_epoch && completed_epoch == (std::numeric_limits<int>::max)()) {
+        spdlog::warn("TrainingExecutor: reached the last representable epoch, no further resume is possible");
+        return false;
+    }
+    const auto directory = run_folder_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
+                                                    : TrainingResumeCheckpointName(completed_epoch + 1, 0));
+    // Kept already at this batch: a stop that came while the last one was
+    // being written. It is the stop's now: the clock does not replace it.
+    if (in_epoch && directory.string() == GetMetrics().last_resume_checkpoint) {
+        clock_checkpoint_.clear();
+        return true;
+    }
     std::string save_error;
     TrainingCheckpointState state;
     try {
@@ -3605,19 +3625,18 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
     } catch (const std::exception& e) {
         save_error = e.what();
     }
-    if (!in_epoch && completed_epoch == (std::numeric_limits<int>::max)()) {
-        spdlog::warn("TrainingExecutor: reached the last representable epoch, no further resume is possible");
-        return false;
-    }
-    const auto directory = run_folder_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
-                                                    : TrainingResumeCheckpointName(completed_epoch + 1, 0));
     if (!save_error.empty() ||
         !SaveTrainingCheckpoint(directory, CheckpointKind::Resume, *model_, *optimizer_, state, save_error)) {
         spdlog::warn("TrainingExecutor: resume checkpoint {} not saved: {}", directory.string(), save_error);
         TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Failed", save_error);
         return false;
     }
-    PruneRunCheckpoints(run_folder_, resume_keep_);
+    if (!clock_checkpoint_.empty() && clock_checkpoint_ != directory) {
+        std::error_code ignored;
+        std::filesystem::remove_all(clock_checkpoint_, ignored);
+    }
+    clock_checkpoint_ = by_clock ? directory : std::filesystem::path();
+    PruneRunCheckpoints(run_folder_, resume_keep_ + (by_clock ? 1 : 0));  // on top of the epoch ends
     UpdateMetrics([&](TrainingMetrics& m) { m.last_resume_checkpoint = directory.string(); });
     TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Saved", directory.string());
     if (resume_checkpoint_callback_) {
@@ -3724,14 +3743,19 @@ void TrainingExecutor::ApplySchedulerAdvance(
 }
 
 void TrainingExecutor::Stop() {
-    stop_requested_.store(true);
-    if (studio_live_) studio_live_->Release(false);
-    is_paused_.store(false);  // Unpause so thread can exit
+    stop_now_.store(true);
+    RequestStop();
 }
 
 void TrainingExecutor::StopWithCheckpoint() {
     checkpoint_on_stop_.store(true);
-    Stop();
+    RequestStop();
+}
+
+void TrainingExecutor::RequestStop() {
+    stop_requested_.store(true);
+    if (studio_live_) studio_live_->Release(false);
+    is_paused_.store(false);  // Unpause so thread can exit
 }
 
 void TrainingExecutor::Pause() {
@@ -4031,17 +4055,19 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     while (!batches.Complete()) {
         // A stop between batches, or one that ends a pause (WaitWhilePaused
         // returns false): the same stop, so a paused run stopped with a
-        // checkpoint keeps the batch it paused on.
-        if (ShouldStop() || !WaitWhilePaused()) {
+        // checkpoint keeps the batch it paused on. One that keeps a checkpoint
+        // first closes the window it landed in (FinishesWindow).
+        if ((ShouldStop() || !WaitWhilePaused()) && !FinishesWindow()) {
             // Keep the work done so far in this epoch (TOFIX118 gap 6): only
             // on a completed optimizer step, like the periodic checkpoint.
             if (checkpoint_on_stop_.load() && resume_enabled_ && batch_num > 0) {
                 if (gradient_accumulated_batches_ == 0) {
                     SaveResumeCheckpoint(epoch - 1, progress_now());
                 } else {
-                    // Inside a gradient-accumulation window the batches since
-                    // the last step are not in the weights yet: no checkpoint
-                    // can hold this batch, and the run says so.
+                    // A plain Stop (or a round's budget) cut the window short:
+                    // the batches since the last step are not in the weights
+                    // yet, no checkpoint can hold this batch, and the run says
+                    // so.
                     const std::string newest = GetMetrics().last_resume_checkpoint;
                     const std::string message =
                         "stopped inside a gradient-accumulation window (" +
@@ -4174,7 +4200,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 });
                 predictions = StepForward(step);
                 studio_live_->EndPass();
-                if (ShouldStop()) {
+                if (ShouldStop() && !StopKeepsBatch()) {
                     --batch_num;
                     sample_count -= step.size;
                     pass_samples -= step.size;
@@ -4237,7 +4263,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             if (reverse.model) {
                 backward();
                 studio_live_->EndPass(true);
-                if (ShouldStop()) {
+                if (ShouldStop() && !StopKeepsBatch()) {
                     --batch_num;
                     sample_count -= step.size;
                     pass_samples -= step.size;
@@ -4370,15 +4396,18 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - callback_start).count());
         }
 
-        // Mid-epoch resume checkpoint (TOFIX118 P4e-2): every N optimizer
-        // steps, only on a completed step (no accumulated gradients pending),
-        // not on the epoch's last batch (the epoch-end checkpoint covers it).
-        if (resume_every_steps_ > 0 && resume_enabled_ &&
-            gradient_accumulated_batches_ == 0 && !step.last && !ShouldStop()) {
+        // Mid-epoch resume checkpoint: every N optimizer steps (TOFIX118
+        // P4e-2) or once the clock's interval has passed, only on a completed
+        // step (no accumulated gradients pending), not on the epoch's last
+        // batch (the epoch-end checkpoint covers it).
+        if (resume_enabled_ && gradient_accumulated_batches_ == 0 && !step.last && !ShouldStop()) {
             const int steps = OptimizerSteps();
-            if (steps > 0 && steps % resume_every_steps_ == 0 && steps != last_mid_epoch_checkpoint_step_) {
+            const bool by_steps = resume_every_steps_ > 0 && steps > 0 && steps % resume_every_steps_ == 0;
+            const bool by_clock = resume_every_time_.count() > 0 &&
+                                  std::chrono::steady_clock::now() - last_resume_save_ >= resume_every_time_;
+            if ((by_steps || by_clock) && steps != last_mid_epoch_checkpoint_step_) {
                 last_mid_epoch_checkpoint_step_ = steps;
-                SaveResumeCheckpoint(epoch - 1, progress_now());
+                SaveResumeCheckpoint(epoch - 1, progress_now(), !by_steps);
             }
         }
 
@@ -4413,8 +4442,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                                         "the training rows");
     // A window still open when a stop came is dropped (CloseGradientWindow):
     // the epoch is then not whole. A round's budget steps it instead.
-    const bool window_dropped = gradient_accumulated_batches_ > 0 && EndsUnfinished();
-    CloseGradientWindow(epoch, batch_num, total, current_loss, current_acc);
+    const bool window_dropped = !CloseGradientWindow(epoch, batch_num, total, current_loss, current_acc);
     // The epoch trained to its end (its sums read above or on its last
     // batch): what a stop that comes before its validation ends keeps (Train).
     if (!stopped && !window_dropped && batch_num > 0) trained_epoch_ = progress_read();
