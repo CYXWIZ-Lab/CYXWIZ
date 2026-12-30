@@ -399,6 +399,23 @@ extern "C" __global__ void cyxwiz_conv_bias_grad(
 // passed to the kernels as ATTN_BR.
 constexpr unsigned kAttentionBlockThreads = 128;
 
+// The grid's Y/Z dimensions enumerate heads and batches. Both the delta
+// launch and every padded row/tile position are signed int in the kernels.
+bool AttentionFitsCuda(const NeuralOpRequest& r) {
+    constexpr size_t limit = (std::numeric_limits<int>::max)();
+    constexpr size_t max_elements = (std::numeric_limits<size_t>::max)() / sizeof(float);
+    if (!r.batch || !r.heads || !r.kv_heads || !r.head_dim || !r.kv_seq || !r.seq ||
+        r.batch > 65535 || r.heads > 65535 || r.kv_heads > 65535 ||
+        r.query_offset > limit - kAttentionBlockThreads ||
+        r.seq > limit - kAttentionBlockThreads - r.query_offset ||
+        r.kv_seq > limit - kAttentionBlockThreads || r.sliding_window > limit - (r.kv_seq - 1)) {
+        return false;
+    }
+    return r.seq <= limit / r.batch / r.heads &&
+           r.seq <= max_elements / r.batch / r.heads / r.head_dim &&
+           r.kv_seq <= max_elements / r.batch / r.kv_heads / r.head_dim;
+}
+
 constexpr const char* kAttentionKernelSource = R"(
 #ifndef ATTN_BR
 #define ATTN_BR 64
@@ -548,6 +565,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
     const float* __restrict__ dO, const float* __restrict__ LSE, const float* __restrict__ delta,
     const float* __restrict__ slopes, const float* __restrict__ key_lengths, float* __restrict__ dQ,
+    float* __restrict__ inv_mass,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -573,6 +591,9 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
     }
     const float lse = active ? LSE[row_index] : 0.0f;
     const float dl = active ? delta[row_index] : 0.0f;
+    // A large score offset can round away log(sum) in the Float32 LSE.
+    // Recover the common row factor while recomputing the probabilities.
+    float mass = 0.0f;
     const float slope = slopes ? slopes[h] : 0.0f;
     const int k_limit = key_lengths ? min(Sk, (int)key_lengths[b]) : Sk;
     const bool row_ok = active && lse > -CYX_INF;
@@ -608,6 +629,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
             float t;
             const float x = cyx_score(dot, scale, softcap, slopes ? slope * (float)(key - qpos) : 0.0f, &t);
             const float p = __expf(x - lse);
+            mass += p;  // pre-dropout, including keys dropped in the forward
             const float keep = cyx_keep(seed, drop_row + key, dropout);
             float ds = p * (dp * keep - dl);
             if (softcap > 0.0f) ds *= (1.0f - t * t);
@@ -618,8 +640,12 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
         __syncthreads();
     }
     if (active) {
+        // Both parts see the same reduced dot products. Only one writes
+        // the row scalar. A fully masked row keeps zero mass and zero dQ.
+        const float inv = mass > 0.0f ? 1.0f / mass : mass;
+        if (part == 0) inv_mass[row_index] = inv;
         #pragma unroll
-        for (int d = 0; d < ATTN_PART; ++d) dQ[q_base + d] = dq[d];
+        for (int d = 0; d < ATTN_PART; ++d) dQ[q_base + d] = dq[d] * inv;
     }
 }
 
@@ -629,7 +655,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
     const float* __restrict__ dO, const float* __restrict__ LSE, const float* __restrict__ delta,
     const float* __restrict__ slopes, const float* __restrict__ key_lengths,
-    float* __restrict__ dK, float* __restrict__ dV,
+    float* __restrict__ dK, float* __restrict__ dV, const float* __restrict__ inv_mass,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -637,6 +663,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     __shared__ float Gs[ATTN_BC][HEAD_DIM];
     __shared__ float Ls[ATTN_BC];
     __shared__ float Ds[ATTN_BC];
+    __shared__ float inv_masses[ATTN_BC];
     const int kvh = blockIdx.y;
     const int b = blockIdx.z;
     const int part = threadIdx.x % ATTN_SPLIT;
@@ -679,6 +706,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
                 const int row = i0 + i;
                 Ls[i] = row < Sq ? LSE[head_rows + row] : -CYX_INF;
                 Ds[i] = row < Sq ? delta[head_rows + row] : 0.0f;
+                inv_masses[i] = row < Sq ? inv_mass[head_rows + row] : 0.0f;
             }
             __syncthreads();
             for (int i = 0; i < ATTN_BC; ++i) {
@@ -697,7 +725,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
                 if (!valid) continue;
                 float t;
                 const float x = cyx_score(dot, scale, softcap, slopes ? slope * (float)(key - qpos) : 0.0f, &t);
-                const float p = __expf(x - Ls[i]);
+                const float p = __expf(x - Ls[i]) * inv_masses[i];
                 const float keep = cyx_keep(seed, (((unsigned long long)b * H + h) * Sq + row) * Sk + key, dropout);
                 float ds = p * (dp * keep - Ds[i]);
                 if (softcap > 0.0f) ds *= (1.0f - t * t);
@@ -1522,6 +1550,8 @@ public:
         for (auto& [dim, kernel] : attention_forward_) {
             if (kernel.module) cuModuleUnload(kernel.module);
         }
+        if (attention_mass_) cudaFree(attention_mass_);
+        if (attention_done_) cudaEventDestroy(attention_done_);
         if (workspace_) cudaFree(workspace_);
         if (cublas_) cublasDestroy(cublas_);
         if (module_) cuModuleUnload(module_);
@@ -1629,6 +1659,36 @@ public:
 
     CUfunction Probe() const { return probe_; }
 
+    // Ensure binds this state to one CUDA device. Keep a single attention
+    // scratch separate from the other operations' workspace. The caller
+    // serializes enqueue through RecordAttentionUse, including launch errors.
+    std::mutex& AttentionLaunchMutex() { return attention_launch_mutex_; }
+    float* AttentionWorkspace(size_t rows, CUstream stream) {
+        if (attention_failed_) return nullptr;
+        if (!attention_done_ && cudaEventCreateWithFlags(&attention_done_, cudaEventDisableTiming) != cudaSuccess)
+            return nullptr;
+        if (rows > attention_capacity_) {
+            // cudaFree of a cudaMalloc allocation retires prior users on
+            // growth. No host wait or allocation on steady-state reuse.
+            if (attention_mass_ && cudaFree(attention_mass_) != cudaSuccess) return nullptr;
+            attention_mass_ = nullptr;
+            attention_capacity_ = 0;
+            void* ptr = nullptr;
+            if (cudaMalloc(&ptr, rows * sizeof(float)) != cudaSuccess) return nullptr;
+            attention_mass_ = static_cast<float*>(ptr);
+            attention_capacity_ = rows;
+        } else if (stream != attention_stream_ || stream == CU_STREAM_PER_THREAD || !stream) {
+            if (cudaStreamWaitEvent(reinterpret_cast<cudaStream_t>(stream), attention_done_, 0) != cudaSuccess)
+                return nullptr;
+        }
+        return attention_mass_;
+    }
+    bool RecordAttentionUse(CUstream stream) {
+        attention_stream_ = stream;
+        attention_failed_ = cudaEventRecord(attention_done_, reinterpret_cast<cudaStream_t>(stream)) != cudaSuccess;
+        return !attention_failed_;
+    }
+
     // Attention kernels are compiled per head width (HEAD_DIM is a
     // compile-time constant so q/acc live in registers).
     CUfunction AttentionForward(int head_dim, std::string& failure) {
@@ -1711,6 +1771,12 @@ private:
     cublasHandle_t cublas_ = nullptr;
     float* workspace_ = nullptr;
     size_t workspace_floats_ = 0;
+    std::mutex attention_launch_mutex_;
+    float* attention_mass_ = nullptr;
+    size_t attention_capacity_ = 0;
+    CUstream attention_stream_ = nullptr;
+    cudaEvent_t attention_done_ = nullptr;
+    bool attention_failed_ = false;
     std::map<int, CompiledKernel> attention_forward_;
 };
 
@@ -1837,6 +1903,10 @@ public:
             request.device_resident) {
             capability.detail = attention_contract::Error(request);
             if (!capability.detail.empty()) return capability;
+            if (!AttentionFitsCuda(request)) {
+                capability.detail = "attention dimensions exceed CUDA grid, row or buffer limits";
+                return capability;
+            }
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
             return capability;
@@ -1914,6 +1984,12 @@ public:
         // backward ops are self-contained recompute-forward + BPTT calls,
         // so nothing is retained between forward and backward.
         NeuralResourceEstimate estimate;
+        if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
+            if (request.op == NeuralOp::AttentionBackward && AttentionFitsCuda(request)) {
+                estimate.workspace_bytes = request.seq * request.batch * request.heads * sizeof(float);
+            }
+            return estimate;
+        }
         if (request.op == NeuralOp::AdamStep) {
             estimate.workspace_bytes = request.adam_max_norm > 0.0f ? kAdamScratchBytes : 0;
             return estimate;
@@ -2676,6 +2752,12 @@ private:
         const auto* kernels = device_state_.AttentionKernels(static_cast<int>(r.head_dim), failure);
         if (!kernels) return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, failure);
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
+        // dQ produces one reciprocal per query for dK/dV on the same stream.
+        // Keep the public LSE input and delta output in their original units.
+        const std::lock_guard<std::mutex> launch_lock(device_state_.AttentionLaunchMutex());
+        float* inv_mass = device_state_.AttentionWorkspace(rows, stream);
+        if (!inv_mass)
+            return Fail(BackendFallbackReason::NvidiaProviderWorkspaceExhausted, "attention row workspace");
         void* q = in[0].handle; void* k = in[1].handle; void* v = in[2].handle;
         void* o = in[3].handle; void* go = in[4].handle; void* lse = in[5].handle;
         void* slopes = alibi ? in[6].handle : nullptr;
@@ -2693,11 +2775,10 @@ private:
         // Must match ATTN_SPLIT in the kernel source (rows split over 2 threads).
         const unsigned rows_per_block = (r.head_dim >= 64 && r.head_dim % 2 == 0) ? kRows / 2 : kRows;
         void* delta_args[] = {&o, &go, &delta, &row_count};
-        void* dq_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dq, &batch, &heads, &kv_heads, &sq, &sk,
-                           &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
-        void* dkdv_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dk, &dv, &batch, &heads, &kv_heads,
-                             &sq, &sk,
-                             &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
+        void* dq_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dq, &inv_mass, &batch,
+                           &heads, &kv_heads, &sq, &sk, &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
+        void* dkdv_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dk, &dv, &inv_mass, &batch,
+                             &heads, &kv_heads, &sq, &sk, &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
         const bool launched =
             cuLaunchKernel(kernels->delta, static_cast<unsigned>((rows + 255) / 256), 1, 1, 256, 1, 1, 0, stream,
                            delta_args, nullptr) == CUDA_SUCCESS &&
@@ -2707,7 +2788,7 @@ private:
             cuLaunchKernel(kernels->dkdv, static_cast<unsigned>((r.kv_seq + rows_per_block - 1) / rows_per_block),
                            static_cast<unsigned>(r.kv_heads), static_cast<unsigned>(r.batch), kRows, 1, 1, 0, stream,
                            dkdv_args, nullptr) == CUDA_SUCCESS;
-        if (!launched) {
+        if (!device_state_.RecordAttentionUse(stream) || !launched) {
             return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, "attention_backward launch failed");
         }
         return Ok();

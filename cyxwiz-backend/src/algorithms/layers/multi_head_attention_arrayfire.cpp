@@ -103,6 +103,18 @@ af::array JoinHeads(const af::array& heads) {
         af::dim4(heads.dims(2), heads.dims(0), heads.dims(1) * heads.dims(3)));
 }
 
+// A provider uses [D,S,B,H]. Exchange B and D directly with [B,S,D,H]
+// instead of allocating a temporary [S,D,B,H] at each projection boundary.
+af::array PackProviderHeads(const af::array& sequence, int head_dim, int heads) {
+    const af::dim4 split(sequence.dims(0), sequence.dims(1), head_dim, heads);
+    return af::reorder(af::moddims(sequence, split), 2, 1, 0, 3);
+}
+
+af::array JoinProviderHeads(const af::array& packed) {
+    const af::dim4 sequence(packed.dims(2), packed.dims(1), packed.dims(0) * packed.dims(3));
+    return af::moddims(af::reorder(packed, 2, 1, 0, 3), sequence);
+}
+
 // ALiBi bias slope(h) * (j - i) on [Sq, Sk, 1, H] scores (Press et al. 2022);
 // query i sits at position q_offset + i.
 af::array AlibiBias(const std::vector<float>& slopes, dim_t sq, dim_t sk, dim_t q_offset = 0) {
@@ -186,7 +198,7 @@ bool MultiHeadAttentionLayer::TryFusedAttention(const void* qh_ptr, const void* 
         spdlog::info("MultiHeadAttention: fused attention via {} (heads={}, kv_heads={}, head_dim={})",
                      provider_id, h, kvh, d);
     }
-    *static_cast<af::array*>(context_ptr) = af::reorder(outputs[0].GetSemanticArray(), 1, 0, 2, 3);
+    *static_cast<af::array*>(context_ptr) = JoinProviderHeads(outputs[0].GetSemanticArray());
     if (!incremental_) {
         fused_dropout_seed_ = drop ? request.dropout_seed : 0;
         cached_fused_q_ = std::move(q);
@@ -245,10 +257,10 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
     // the keys' lengths bound each row's keys there (TOFIX242 2.5h); a
     // provider that does not take them declines, and the masked path below runs.
     if (fused_declared_ && (fused_causal_ || mask == nullptr)) {
-        af::array context_heads;
+        af::array fused_context;
         if (TryFusedAttention(&qh, &kh, &vh, query.Shape()[0], query.Shape()[1], key.Shape()[1], 0,
-                              fused_causal_, fused_window_, lengths.get(), &context_heads)) {
-            Tensor context = Tensor::FromSemanticArray(JoinHeads(context_heads), query.Shape());
+                              fused_causal_, fused_window_, lengths.get(), &fused_context)) {
+            Tensor context = Tensor::FromSemanticArray(fused_context, query.Shape());
             Tensor output = project(context, W_o_, b_o_);
             output.GetSemanticArray().eval();
             save_inputs();
@@ -373,7 +385,6 @@ Tensor MultiHeadAttentionLayer::BackwardArrayFire(const Tensor& grad_output) {
     const int groups = num_heads_ / num_kv_heads_;
     Tensor gwo, gbo, gwq, gbq, gwk, gbk, gwv, gbv;
     const Tensor dc = backward_project(cached_context_, grad_output.GetSemanticArray(), W_o_, gwo, gbo);
-    const af::array dch = SplitHeads(dc.GetSemanticArray(), head_dim_, num_heads_);
     // Fused backward already has the rotated heads. Only RMS backward
     // needs the unscaled normalized projections on both routes.
     af::array q, k, q_n, k_n, q_inv_rms, k_inv_rms;
@@ -421,8 +432,8 @@ Tensor MultiHeadAttentionLayer::BackwardArrayFire(const Tensor& grad_output) {
         }
         const NeuralOpRequest request =
             AttentionProviderRequest(NeuralOp::AttentionBackward, CaptureCurrentNeuralDeviceTarget(), shape);
-        const Tensor grad_heads = Tensor::FromSemanticArray(af::reorder(dch, 1, 0, 2, 3),
-                                                            {d, sq, batch, request.heads});
+        const Tensor grad_heads = Tensor::FromSemanticArray(
+            PackProviderHeads(dc.GetSemanticArray(), head_dim_, num_heads_), {d, sq, batch, request.heads});
         std::vector<const Tensor*> inputs{&cached_fused_q_, &cached_fused_k_, &cached_fused_v_,
                                           &cached_fused_o_, &grad_heads, &cached_fused_lse_};
         if (alibi_) inputs.push_back(&fused_slopes_);
@@ -439,29 +450,35 @@ Tensor MultiHeadAttentionLayer::BackwardArrayFire(const Tensor& grad_output) {
             })) {
             throw std::runtime_error("MultiHeadAttention: the fused attention backward did not run on a provider");
         }
-        dq_heads = af::reorder(grads[0].GetSemanticArray(), 1, 0, 2, 3);
-        dk_heads = af::reorder(grads[1].GetSemanticArray(), 1, 0, 2, 3);
-        dv_heads = af::reorder(grads[2].GetSemanticArray(), 1, 0, 2, 3);
+        dq_heads = grads[0].GetSemanticArray();
+        dk_heads = grads[1].GetSemanticArray();
+        dv_heads = grads[2].GetSemanticArray();
+        // Rotary and QK normalization backward both operate on [S,D,B,H].
+        if (rope_ || qk_norm_) {
+            dq_heads = af::reorder(dq_heads, 1, 0, 2, 3);
+            dk_heads = af::reorder(dk_heads, 1, 0, 2, 3);
+        }
     } else {
-    k = ExpandKvHeads(k, groups);
-    const af::array v = ExpandKvHeads(SplitHeads(cached_V_.GetSemanticArray(), head_dim_, num_kv_heads_), groups);
-    const af::array a = cached_attn_weights_.GetSemanticArray();
-    af::array da = cyxwiz::DeviceMatMul(dch, v, AF_MAT_NONE, AF_MAT_TRANS);
-    af::array used_attention = a;
-    if (cached_attention_dropout_) {
-        const af::array multiplier = dropout_mask_.GetSemanticArray() * (1.0f / (1.0f - dropout_));
-        da = da * multiplier;
-        used_attention = a * multiplier;
-    }
-    af::array ds = a * (da - af::tile(af::sum(a * da, 1), af::dim4(1, k.dims(0)))) * scale_;
-    if (logit_softcap_ > 0.0f) {
-        // scores = cap * tanh(raw / cap): d raw = d scores * (1 - tanh^2).
-        const af::array t = af::tanh(cyxwiz::DeviceMatMul(q, k, AF_MAT_NONE, AF_MAT_TRANS) * (scale_ / logit_softcap_));
-        ds = ds * (1.0f - t * t);
-    }
-    dq_heads = cyxwiz::DeviceMatMul(ds, k);
-    dk_heads = ReduceKvHeads(cyxwiz::DeviceMatMul(ds, q, AF_MAT_TRANS), groups);
-    dv_heads = ReduceKvHeads(cyxwiz::DeviceMatMul(used_attention, dch, AF_MAT_TRANS), groups);
+        const af::array dch = SplitHeads(dc.GetSemanticArray(), head_dim_, num_heads_);
+        k = ExpandKvHeads(k, groups);
+        const af::array v = ExpandKvHeads(SplitHeads(cached_V_.GetSemanticArray(), head_dim_, num_kv_heads_), groups);
+        const af::array a = cached_attn_weights_.GetSemanticArray();
+        af::array da = cyxwiz::DeviceMatMul(dch, v, AF_MAT_NONE, AF_MAT_TRANS);
+        af::array used_attention = a;
+        if (cached_attention_dropout_) {
+            const af::array multiplier = dropout_mask_.GetSemanticArray() * (1.0f / (1.0f - dropout_));
+            da = da * multiplier;
+            used_attention = a * multiplier;
+        }
+        af::array ds = a * (da - af::tile(af::sum(a * da, 1), af::dim4(1, k.dims(0)))) * scale_;
+        if (logit_softcap_ > 0.0f) {
+            // scores = cap * tanh(raw / cap): d raw = d scores * (1 - tanh^2).
+            const af::array t = af::tanh(cyxwiz::DeviceMatMul(q, k, AF_MAT_NONE, AF_MAT_TRANS) * (scale_ / logit_softcap_));
+            ds = ds * (1.0f - t * t);
+        }
+        dq_heads = cyxwiz::DeviceMatMul(ds, k);
+        dk_heads = ReduceKvHeads(cyxwiz::DeviceMatMul(ds, q, AF_MAT_TRANS), groups);
+        dv_heads = ReduceKvHeads(cyxwiz::DeviceMatMul(used_attention, dch, AF_MAT_TRANS), groups);
     }
     if (rope_) {
         dq_heads = ApplyRotary(dq_heads, rope_base_, -1.0f, RotaryDims());
@@ -474,9 +491,11 @@ Tensor MultiHeadAttentionLayer::BackwardArrayFire(const Tensor& grad_output) {
         grad_q_gamma.eval();
         grad_k_gamma.eval();
     }
-    Tensor dq = backward_project(cached_query_, JoinHeads(dq_heads), W_q_, gwq, gbq);
-    Tensor dk = backward_project(cached_key_, JoinHeads(dk_heads), W_k_, gwk, gbk);
-    Tensor dv = backward_project(cached_value_, JoinHeads(dv_heads), W_v_, gwv, gbv);
+    const auto join_qk = cached_fused_ && !rope_ && !qk_norm_ ? JoinProviderHeads : JoinHeads;
+    const auto join_value = cached_fused_ ? JoinProviderHeads : JoinHeads;
+    Tensor dq = backward_project(cached_query_, join_qk(dq_heads), W_q_, gwq, gbq);
+    Tensor dk = backward_project(cached_key_, join_qk(dk_heads), W_k_, gwk, gbk);
+    Tensor dv = backward_project(cached_value_, join_value(dv_heads), W_v_, gwv, gbv);
     Tensor result = dq;
     if (cached_self_attention_) {
         result = Tensor::FromSemanticArray(
@@ -593,7 +612,7 @@ Tensor MultiHeadAttentionLayer::ForwardIncrementalArrayFire(const Tensor& input)
         TryFusedAttention(&qh, &keys, &values, shape[0], static_cast<size_t>(new_positions),
                           static_cast<size_t>(total), static_cast<size_t>(history), true, incremental_window_,
                           nullptr, &fused_context)) {
-        const af::array output = project(Tensor::FromSemanticArray(JoinHeads(fused_context), shape), W_o_, b_o_);
+        const af::array output = project(Tensor::FromSemanticArray(fused_context, shape), W_o_, b_o_);
         output.eval();
         save_cache();
         return Tensor::FromSemanticArray(output, shape);

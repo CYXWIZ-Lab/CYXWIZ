@@ -170,7 +170,9 @@ void RunRoundTrip(const std::string& label,
     fs::create_directories(root);
 
     cyxwiz::SequentialModel source;
-    source.Add<cyxwiz::TransformerDecoderModule>(4, 2, 8, 0.0f, norm_first, 0.0f, options);
+    const auto heads = decoder_parameters.find("num_heads");
+    const int query_heads = heads == decoder_parameters.end() ? 2 : std::stoi(heads->second);
+    source.Add<cyxwiz::TransformerDecoderModule>(4, query_heads, 8, 0.0f, norm_first, 0.0f, options);
     source.Add<cyxwiz::FlattenModule>();
     source.Add<cyxwiz::LinearModule>(16, 2, true);
 
@@ -284,7 +286,7 @@ int main() {
                   {"attention_bias", "false"}, {"qk_norm", "true"}},
                  modern, true);
 
-    // Groups 2-4: grouped-query attention, ALiBi, sandwich norm, soft-cap,
+    // Groups 2-4: multi-query attention, ALiBi, sandwich norm, soft-cap,
     // sliding window, residual init scale; key/value weights are narrower.
     cyxwiz::TransformerBlockOptions gemma = modern;
     gemma.position_encoding = cyxwiz::TransformerPositionEncoding::Alibi;
@@ -293,7 +295,7 @@ int main() {
     gemma.attn_logit_softcap = 2.0f;
     gemma.sliding_window = 3;
     gemma.residual_init_scale = 0.5f;
-    RunRoundTrip("gqa_alibi_sandwich",
+    RunRoundTrip("mqa_alibi_sandwich",
                  {{"norm_first", "true"}, {"norm_type", "rms_norm"}, {"ffn_type", "gated"},
                   {"ffn_activation", "squared_relu"}, {"ffn_bias", "false"}, {"position_encoding", "alibi"},
                   {"attention_bias", "false"}, {"qk_norm", "true"}, {"sandwich_norm", "true"},
@@ -313,6 +315,16 @@ int main() {
     // parameter. Repeat 1 is the plain block.
     {
         const auto cyx = gui::NodeType::CyxTransformerDecoder;
+        // Same model width, sequence and four query heads. Only K/V sharing
+        // changes. Verify both serialized projections and loaded predictions.
+        for (const int kv_heads : {0, 4, 2, 1}) {
+            cyxwiz::TransformerBlockOptions grouped;
+            grouped.repeat = 2;
+            grouped.num_kv_heads = kv_heads;
+            RunRoundTrip("cyx_repeat2_kv" + std::to_string(kv_heads),
+                         {{"num_heads", "4"}, {"num_kv_heads", std::to_string(kv_heads)}, {"repeat", "2"}},
+                         grouped, false, cyx);
+        }
         cyxwiz::TransformerBlockOptions looped;
         looped.repeat = 3;
         looped.step_signal = cyxwiz::TransformerStepSignal::StepEmbedding;
