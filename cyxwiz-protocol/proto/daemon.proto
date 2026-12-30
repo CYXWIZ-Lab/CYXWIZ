@@ -143,6 +143,7 @@ message LogEntry {
     string level = 2;              // trace, debug, info, warning, error, critical
     string message = 3;
     string source = 4;
+    uint64 number = 5;             // counts up with every line since the node started
 }
 
 // ============================================================================
@@ -371,6 +372,7 @@ message SetConfigResponse {
     bool success = 1;
     string error_message = 2;
     bool restart_required = 3;
+    string problem = 4;            // the settings are saved, and this does not work with them yet
 }
 
 // Logs
@@ -378,6 +380,7 @@ message GetLogsRequest {
     int32 limit = 1;               // Max entries to return
     string level_filter = 2;       // Optional: "ERROR", "WARN", etc.
     int64 since_timestamp = 3;
+    uint64 after = 4;              // Only lines with a higher number, for a reader that has the others
 }
 
 message GetLogsResponse {
@@ -516,6 +519,7 @@ message GetDevicesResponse {
     bool checking = 2;               // a check runs now
     string check_step = 3;           // and what it does, for example "Card (OpenCL): 7 of 23 checks"
     string check_problem = 4;        // why the last check left no result
+    bool uses_all_threads = 5;       // this system cannot limit a program's threads, so there is nothing to choose
 }
 
 // Checks every device for training, then measures those that passed. Takes some
