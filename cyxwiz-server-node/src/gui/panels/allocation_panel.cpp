@@ -114,6 +114,13 @@ void AllocationPanel::Device(pb::NodeDevice& device, int index) {
     Say(Face::Small, t.text_dim, gpu ? "Memory for jobs" : "Threads for jobs");
     Gap(5.0f);
     const int all = gpu ? static_cast<int>(choice.vram_total_mb()) : choice.cores_total();
+    if (!gpu && node_.Answers().devices && node_.Answers().devices->uses_all_threads()) {  // a part would be refused
+        ImGui::EndDisabled();
+        Say(Face::Body, t.text_dim, "All " + core::Grouped(all) + " threads");
+        EndCard();
+        ImGui::PopID();
+        return;
+    }
     int given = std::min(gpu ? static_cast<int>(choice.vram_allocated_mb()) : choice.cores_allocated(), all);
     ImGui::BeginDisabled(!lent);
     if (ui::NumberField("##amount", &given, 1, MostOf(all, gpu ? 2048 : 2, given), 0, Px(104.0f),

@@ -1,5 +1,6 @@
 #include "ipc/daemon_client.h"
 #include "ipc/job_messages.h"
+#include "ipc/node_channel.h"
 
 // Generated protobuf/gRPC headers
 #include <daemon.grpc.pb.h>
@@ -33,15 +34,7 @@ bool DaemonClient::Connect(const std::string& address) {
 
     address_ = address;
 
-    // Create channel arguments
-    grpc::ChannelArguments args;
-    args.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, 10000);
-    args.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, 5000);
-    // A restarted daemon is found within ~2 s (gRPC's default back-off grows to 2 min).
-    args.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 500);
-    args.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 2000);
-
-    channel_ = grpc::CreateCustomChannel(address, grpc::InsecureChannelCredentials(), args);
+    channel_ = ChannelToNode(address);
 
     if (!channel_) {
         spdlog::error("Failed to create channel to {}", address);
@@ -212,6 +205,7 @@ bool DaemonClient::GetLogs(std::vector<LogEntry>& entries, int limit) {
         entry.timestamp = e.timestamp();
         entry.level = e.level();
         entry.message = e.message();
+        entry.number = e.number();
         entries.push_back(entry);
     }
 

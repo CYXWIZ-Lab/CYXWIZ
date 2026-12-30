@@ -39,6 +39,7 @@ struct LogEntry {
     int64_t timestamp = 0;
     std::string level;
     std::string message;
+    uint64_t number = 0;  // counts up while the node runs
 };
 
 class DaemonClient {

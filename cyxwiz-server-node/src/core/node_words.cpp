@@ -61,6 +61,7 @@ std::string LentAmount(const pb::NodeDevice& device) {
     if (!choice.is_enabled()) return {};
     if (choice.device_type() == pb::DEVICE_TYPE_GPU) return Grouped(device.memory_for_jobs_mb()) + " MB";
     if (choice.cores_allocated() > 0 && choice.cores_total() > 0) {
+        if (choice.cores_allocated() >= choice.cores_total()) return "all " + std::to_string(choice.cores_total()) + " threads";
         return std::to_string(choice.cores_allocated()) + " of " + std::to_string(choice.cores_total()) + " threads";
     }
     return "yes";

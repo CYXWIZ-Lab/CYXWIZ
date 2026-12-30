@@ -15,7 +15,7 @@ std::string Took(std::int64_t seconds);               // "40 s", "31 min", "2 h 
 std::string When(std::int64_t at, std::int64_t now);  // "Today 17:05", "Yesterday 09:12", "24 Dec 17:05"
 std::string Capital(std::string words);               // its first letter
 
-// "6,048 MB" of a card, "6 of 8 threads" of the processor; empty: it is not lent
+// "6,048 MB" of a card, "6 of 8 threads" or "all 8 threads" of the processor; empty: it is not lent
 std::string LentAmount(const cyxwiz::daemon::NodeDevice& device);
 
 std::string JobName(const NodeJob& job);

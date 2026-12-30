@@ -58,7 +58,8 @@ struct TUIJobInfo {
 // Log entry
 struct LogEntry {
     std::int64_t at = 0;
-    std::string timestamp;  // the same, to read
+    std::uint64_t number = 0;  // counts up while the node runs
+    std::string timestamp;     // `at`, to read
     std::string level;
     std::string message;
 };
@@ -147,7 +148,8 @@ private:
     Shown shown_;  // the screen's thread only, as all below
     int selected_job_ = 0;
     std::string asked_to_stop_;  // the job whose end needs one more press
-    std::int64_t cleared_at_ = 0;  // log lines up to then are not shown any more
+    std::uint64_t cleared_number_ = 0;  // log lines up to this one are not shown any more
+    std::int64_t cleared_at_ = 0;       // when it came, by the node's clock
     int log_level_filter_ = 0;     // 0=All, 1=Error, 2=Warn, 3=Info, 4=Debug
 
     // Settings, as shown

@@ -61,8 +61,8 @@ The node remembers all of it: after a restart it goes online by itself.
 | `online` | Others can reserve the machine again. |
 | `jobs` | The last ten jobs, how each ended and why. `--last N` shows as many as you say. |
 | `stop-job [ID] --now` | Stops the job that runs, with a checkpoint. With several jobs, give the id it prints. Without `--now` it only says that this [lowers the machine's reputation score](run-a-server-node.md#leaving-a-reservation-early). |
-| `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors; also `debug`, `info`, `error`), `--follow` (goes on until Ctrl+C). |
-| `models` | The [models that the node serves](serve-models.md) to programs on this computer: since when each answers, where it runs, its memory, its requests and the mean time of one; or why it could not be loaded. Then the address that programs call. |
+| `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors; also `debug`, `info`, `error`), `--follow` (goes on until Ctrl+C; when the node stops it ends with 3). |
+| `models` | The [models that the node serves](serve-models.md) to programs on this computer: since when each answers, where it runs, its memory, its requests and the mean time of one; or why it could not be loaded. Then the address that programs call. When the node serves none, it says why. |
 | `models stop NAME` | Takes a model out of the memory. `NAME` is the one in the list, or its id. Its file stays. |
 | `sign-in` | Shows an address and a code, and waits until you have entered the code there and allowed the machine. See [Sign in with a code](sign-in.md#sign-in-with-a-code). Your account then lists the machine under [Devices](sign-in.md#your-machines-on-the-website). It works without a terminal, and with `--node` for another machine: nothing secret passes through it. |
 | `sign-in --password` | Asks for the email and password instead. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Only on the node's own machine. |
@@ -89,7 +89,7 @@ An option takes its value after a space or `=`: `--threads 4`, `--threads=4`.
 | 0 | Done |
 | 1 | The node refused, or it did not work; the reason is on the error output |
 | 2 | The command was written wrongly; nothing was asked |
-| 3 | No node runs at that address |
+| 3 | No node answers at that address |
 
 ```bash
 # Nobody new gets in while the backup runs. A node that lends nothing says that
@@ -105,6 +105,8 @@ An option takes its value after a space or `=`: `--threads 4`, `--threads=4`.
 of the processor's threads, on Windows and Linux. The first threads stay yours.
 macOS cannot limit a program's threads, so there the processor is lent whole or
 not at all; the same holds on Windows for a machine with more than 64 threads.
+There a smaller number is refused, and the window shows "All 8 threads" without a
+field.
 
 - With only a graphics card lent there is no limit: preparing the data for it may
   use the whole processor.

@@ -188,7 +188,7 @@ void TUIApplication::Refresh() {
             const auto time = static_cast<std::time_t>(log.timestamp);
             std::ostringstream ss;
             ss << std::put_time(std::localtime(&time), "%H:%M:%S");
-            now.logs.push_back({log.timestamp, ss.str(), ShownLevel(log.level), log.message});
+            now.logs.push_back({log.timestamp, log.number, ss.str(), ShownLevel(log.level), log.message});
         }
     } else if (auto* metrics = core::BackendManager::Instance().GetMetricsCollector()) {
         const auto m = metrics->GetCurrentMetrics();  // this machine's, while no node answers
@@ -199,7 +199,8 @@ void TUIApplication::Refresh() {
     }
 
     OnScreen([this, now = std::move(now)]() mutable {
-        std::erase_if(now.logs, [this](const LogEntry& log) { return log.at <= cleared_at_; });
+        // A node that started since counts from 1 again, and its lines are younger
+        std::erase_if(now.logs, [this](const LogEntry& log) { return log.number <= cleared_number_ && log.at <= cleared_at_; });
         shown_ = std::move(now);
         selected_job_ = std::clamp(selected_job_, 0, std::max(0, static_cast<int>(shown_.jobs.size()) - 1));
     });
@@ -238,7 +239,10 @@ void TUIApplication::TestConnection() {
 }
 
 void TUIApplication::ClearLogs() {
-    if (!shown_.logs.empty()) cleared_at_ = shown_.logs.back().at;  // by the node's clock
+    if (!shown_.logs.empty()) {
+        cleared_at_ = shown_.logs.back().at;
+        cleared_number_ = shown_.logs.back().number;
+    }
     shown_.logs.clear();
     status_message_ = "Logs cleared";
 }

@@ -7,6 +7,7 @@
 #include "core/path_text.h"
 #include "core/start_by_hand.h"
 #include "ipc/job_messages.h"
+#include "ipc/node_channel.h"
 
 #include <google/protobuf/util/json_util.h>
 #include <grpcpp/grpcpp.h>
@@ -103,6 +104,12 @@ struct Refused {
     std::string words;
 };
 struct NoNode {};
+
+// Whether an address is of the computer that this is typed on
+bool OnThisMachine(const std::string& node) {
+    const auto host = node.substr(0, node.rfind(':'));
+    return host == "localhost" || host == "127.0.0.1" || host == "[::1]";
+}
 
 int Number(const std::string& option, const std::string& text) {
     int value = 0;
@@ -223,13 +230,13 @@ public:
         : options_(options),
           terminal_(terminal),
           out_(terminal.out),
-          stub_(pb::DaemonService::NewStub(grpc::CreateChannel(options.node, grpc::InsecureChannelCredentials()))) {}
+          stub_(pb::DaemonService::NewStub(ipc::ChannelToNode(options.node))) {}
 
     void Status() {
         NoWords();
         const auto status = Call(&Stub::GetStatus, pb::GetStatusRequest());
         // Of the node on this machine only
-        const auto entry = terminal_.start_with_computer && OnThisMachine()
+        const auto entry = terminal_.start_with_computer && OnThisMachine(options_.node)
                                ? std::optional(terminal_.start_with_computer->Now())
                                : std::nullopt;
         if (options_.json) {
@@ -327,6 +334,10 @@ public:
         if (options_.threads && *options_.threads > choice.cores_total()) {
             throw WrongUse{"The processor has " + std::to_string(choice.cores_total()) + " threads."};
         }
+        if (options_.threads && answer.uses_all_threads() && *options_.threads < choice.cores_total()) {
+            throw WrongUse{"This system cannot limit a program's threads, so the processor is lent with all " +
+                           std::to_string(choice.cores_total()) + " threads or not at all."};
+        }
         choice.set_is_enabled(!off);
         if (options_.memory) choice.set_vram_allocated_mb(static_cast<std::uint64_t>(*options_.memory));
         if (options_.threads) choice.set_cores_allocated(*options_.threads);
@@ -393,7 +404,8 @@ public:
         const auto answer = Call(&Stub::ListModels, pb::ListModelsRequest());
         if (options_.json) return Json(answer);
         if (!answer.serving()) {
-            out_ << "This node serves no models: that is switched off in its settings.\n";
+            out_ << "This node serves no models: "
+                 << (answer.problem().empty() ? "that is switched off in its settings." : answer.problem()) << "\n";
             return;
         }
         if (answer.models().empty()) {
@@ -440,6 +452,7 @@ public:
         pb::StreamLogsRequest from_now;
         from_now.set_level_filter(options_.level);
         Follow(&Stub::StreamLogs, from_now, [&](const pb::LogEntry& entry) { Print(entry); });
+        if (!terminal_.interrupted()) throw NoNode{};  // the log ends with its node only
     }
 
     void SetOffline(bool offline) {
@@ -516,7 +529,7 @@ public:
     // `refusal`: when nobody is there to type
     void SignInWithPassword(const std::string& refusal = {}) {
         // The way to the node is not encrypted
-        if (!OnThisMachine()) {
+        if (!OnThisMachine(options_.node)) {
             throw WrongUse{"Sign in on the node's own machine, or through an ssh tunnel to it: the password would cross the "
                            "network unprotected."};
         }
@@ -595,7 +608,7 @@ public:
         if (options_.words.size() > 1 || (word != "" && word != "on" && word != "off")) {
             throw WrongUse{"service takes on or off, or nothing."};
         }
-        if (!OnThisMachine()) throw WrongUse{"service is about the computer it is typed on. Use it on the node's own machine."};
+        if (!OnThisMachine(options_.node)) throw WrongUse{"service is about the computer it is typed on. Use it on the node's own machine."};
         if (!terminal_.start_with_computer) throw Refused{"This system has no place for a program that starts with it."};
         auto& entry = *terminal_.start_with_computer;
         const auto running = Asked();
@@ -678,11 +691,6 @@ private:
                       (node.offline() ? "" : "To let nobody new in, and them go on to the end: cyxwiz-node offline\n") + how};
     }
 
-    bool OnThisMachine() const {
-        const auto host = options_.node.substr(0, options_.node.rfind(':'));
-        return host == "localhost" || host == "127.0.0.1" || host == "[::1]";
-    }
-
     // The node that runs here; nothing when none does
     std::optional<pb::GetStatusResponse> Asked() {
         try {
@@ -758,9 +766,9 @@ private:
             if (!over) context.TryCancel();
         });
         for (Message message; reader->Read(&message);) each(message);
+        const auto status = reader->Finish();  // waits too: after a message that cannot be read the node goes on
         over = true;
         watch.join();
-        const auto status = reader->Finish();
         if (status.ok() || terminal_.interrupted()) return;
         if (status.error_code() == grpc::StatusCode::CANCELLED) throw NoNode{};  // it ended
         Fail(status);
@@ -779,7 +787,7 @@ private:
 
     std::string JsonText(const google::protobuf::Message& message, bool one_line = false) const {
         google::protobuf::util::JsonPrintOptions print;
-        print.add_whitespace = !options_.follow && !one_line;  // a stream: one entry a line
+        print.add_whitespace = !one_line;
         print.always_print_fields_with_no_presence = true;
         std::string text;
         if (!google::protobuf::util::MessageToJsonString(message, &text, print).ok()) {
@@ -791,7 +799,7 @@ private:
 
     void Print(const pb::LogEntry& entry) {
         if (options_.json) {
-            Json(entry);
+            Json(entry, true);
         } else {
             out_ << When(entry.timestamp(), Now()) << "  " << Padded(Capital(entry.level()), 8) << "  " << entry.message() << "\n";
         }
@@ -829,8 +837,9 @@ std::optional<int> FindDevice(const google::protobuf::RepeatedPtrField<pb::NodeD
 }
 
 int Run(const std::vector<std::string>& arguments, const Terminal& terminal) {
+    Options options;
     try {
-        const auto options = Parse(arguments);
+        options = Parse(arguments);
         if (options.help || options.command == "help") {
             terminal.out << kUsage;
             return kDone;
@@ -863,8 +872,13 @@ int Run(const std::vector<std::string>& arguments, const Terminal& terminal) {
         terminal.err << refusal.words << "\n";
         return kRefused;
     } catch (const NoNode&) {
-        terminal.err << "No node runs on this machine. Start it with: cyxwiz-server-daemon\n"
-                        "Or now and with the computer: cyxwiz-node service on\n";
+        if (OnThisMachine(options.node)) {
+            terminal.err << "No node runs on this machine. Start it with: cyxwiz-server-daemon\n"
+                            "Or now and with the computer: cyxwiz-node service on\n";
+        } else {
+            terminal.err << "No node answers at " << options.node << ". A node answers other computers only when "
+                            "network.ipc_address in its settings lets it.\n";
+        }
         return kNoNode;
     }
 }

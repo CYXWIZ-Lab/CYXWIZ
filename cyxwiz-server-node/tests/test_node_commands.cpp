@@ -28,6 +28,7 @@ struct Node final : daemon::DaemonService::Service {
     daemon::GetDevicesResponse devices;
     daemon::ListJobsResponse jobs;
     std::vector<daemon::LogEntry> log, later;
+    bool stops = false;        // after the last line of `later`
     std::string refusal;       // of whatever is asked next
     std::uint64_t path_has_mb = 8128;  // of the card's memory
     int checks_left = 0;       // answers until the device check is over
@@ -172,7 +173,7 @@ struct Node final : daemon::DaemonService::Service {
     grpc::Status StreamLogs(grpc::ServerContext* context, const daemon::StreamLogsRequest*,
                             grpc::ServerWriter<daemon::LogEntry>* writer) override {
         for (const auto& line : later) writer->Write(line);
-        while (!context->IsCancelled()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        while (!stops && !context->IsCancelled()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         return grpc::Status::OK;
     }
     grpc::Status SignIn(grpc::ServerContext*, const daemon::SignInRequest* in, daemon::SignInResponse* out) override {
@@ -374,6 +375,22 @@ TEST_CASE("lend changes one device and sends the whole choice", "[commands]") {
     }
 }
 
+TEST_CASE("Where threads cannot be limited, the processor is lent with all of them", "[commands]") {
+    Node node;
+    node.devices.set_uses_all_threads(true);
+    node.devices.mutable_devices(1)->mutable_choice()->set_cores_allocated(8);
+    const auto part = Ran(&node, {"lend", "cpu", "--threads", "4"});
+    CHECK(part.code == cli::kWrongUse);
+    CHECK(part.err == "This system cannot limit a program's threads, so the processor is lent with all 8 threads or not at all.\n");
+    CHECK(node.lent.allocations().empty());
+
+    const auto all = Ran(&node, {"lend", "cpu"});
+    CHECK(all.code == cli::kDone);
+    CHECK(node.lent.allocations(1).cores_allocated() == 8);
+    Has(all.out, "i5-1135G7, all 8 threads\n");
+    CHECK(Ran(&node, {"lend", "cpu", "--threads", "8"}).code == cli::kDone);
+}
+
 TEST_CASE("A mistake is said, asks the node for nothing, and ends with 2", "[commands]") {
     Node node;
     node.Add(true, "Intel(R) UHD Graphics 630", false, 4096, 3072, daemon::DEVICE_CHECK_PASSED, "OpenCL", 0);
@@ -429,6 +446,9 @@ TEST_CASE("jobs says how each one ended, and why", "[commands]") {
 TEST_CASE("models lists what the node serves, and stops one", "[commands]") {
     Node node;
     Has(Ran(&node, {"models"}).out, "This node serves no models: that is switched off in its settings.");
+    node.models.set_problem("A port for the models is not free: the one programs use (network.http_api_port).");
+    Has(Ran(&node, {"models"}).out, "This node serves no models: A port for the models is not free");
+    node.models.clear_problem();
     node.models.set_serving(true);
     Has(Ran(&node, {"models"}).out, "Deploy > Deploy to Server Node");
 
@@ -496,6 +516,34 @@ TEST_CASE("logs prints the last lines, and follows until Ctrl+C", "[commands]") 
     CHECK(followed.code == cli::kDone);
     CHECK(std::count(followed.out.begin(), followed.out.end(), '\n') == 2);  // one line each, for a script
     CHECK(nlohmann::json::parse(followed.out.substr(followed.out.find('\n')))["message"] == "and now it is full");
+
+    node.log.push_back(line);
+    const auto lines = Ran(&node, {"logs", "--json"});
+    CHECK(std::count(lines.out.begin(), lines.out.end(), '\n') == 2);  // the same without --follow
+    CHECK(nlohmann::json::parse(lines.out.substr(0, lines.out.find('\n')))["message"] == "The disk is nearly full");
+}
+
+TEST_CASE("logs --follow says when the node has stopped", "[commands]") {
+    Node node;
+    daemon::LogEntry line;
+    line.set_level("info");
+    line.set_message("The node stops");
+    node.later = {line};
+    node.stops = true;
+    const auto followed = Ran(&node, {"logs", "--follow"});
+    Has(followed.out, "The node stops\n");
+    CHECK(followed.code == cli::kNoNode);  // a script must not take that for its own Ctrl+C
+}
+
+TEST_CASE("Ctrl+C ends logs --follow also after a line that cannot be read", "[commands]") {
+    Node node;
+    daemon::LogEntry line;
+    line.set_message("caf\xE9.log");  // no UTF-8, so no message for whoever reads it
+    node.later = {line};
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(Ran(&node, {"logs", "--follow"}, {}, [&] {
+        return std::chrono::steady_clock::now() - start > std::chrono::seconds(1);
+    }).code == cli::kDone);
 }
 
 TEST_CASE("offline and online show the state they led to", "[commands]") {
@@ -672,6 +720,11 @@ TEST_CASE("Without a node every command ends with 3", "[commands]") {
         CHECK(result.code == cli::kNoNode);
         CHECK(result.err.find("No node runs") != std::string::npos);
     }
+    // Of another machine nobody knows here how it is started
+    const auto elsewhere = Ran(nullptr, {"status", "--node", "nobody.invalid:50054"});
+    CHECK(elsewhere.code == cli::kNoNode);
+    Has(elsewhere.err, "No node answers at nobody.invalid:50054.");
+    CHECK(elsewhere.err.find("this machine") == std::string::npos);
 }
 
 // ===== service: the node starts with the computer =====
