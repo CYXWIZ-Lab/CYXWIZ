@@ -338,7 +338,26 @@ chain.
 replaces files.
 
 **this package needs DuckDB**: another version is installed. Run the `pip`
-command again, best in a virtual environment of its own.
+command again, best in a virtual environment of its own. The package holds to
+the version the Engine fitted with, because another version may order, round
+or name something another way.
+
+On a computer without a network, bring the packages along. On a computer
+with a network:
+
+```bash
+python -m pip download -r requirements.txt -d wheels
+```
+
+Copy the `wheels` folder to the other computer and install from it there:
+
+```bash
+python -m pip install --no-index --find-links wheels -r requirements.txt
+```
+
+When the two computers differ in system or Python version, download for the
+other one: `pip download` takes `--only-binary=:all:`, `--python-version` and
+`--platform` (once for each kind of file the other system accepts) for that.
 
 **PyArrow ... puts a filled value into another row**: the installed PyArrow
 has a fault that would give wrong answers (version 21.0.0 on Windows has it).
