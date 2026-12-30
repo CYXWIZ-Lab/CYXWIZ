@@ -43,8 +43,8 @@ Scales each row of A and of B to length 1, so only its direction counts, and hol
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Layer | Form | `form` | Choice | `softmax` | `softmax` (Softmax), `sigmoid` (Sigmoid) | The run | How a pair is told from the others. Softmax (CLIP): each row picks its partner among all the rows of the batch, in both directions. Sigmoid (SigLIP): each pair matches or not on its own, with a learned bias. The Matching Pairs Loss after this layer takes the form from here. |
-| Layer | Start scale | `start_scale` | Number | `14.285714` | `0.000001-100` | The run | The scale training starts from. It says how sharply the best partner is told from the others, and it is learned; it never goes above 100. Usual: 14.29 (1 / 0.07) for Softmax, 10 for Sigmoid. |
+| Layer | Form | `form` | Choice | `sigmoid` | `softmax` (Softmax), `sigmoid` (Sigmoid) | The run | How a pair is told from the others. Sigmoid (SigLIP): each pair matches or not on its own, with a learned bias. Softmax (CLIP): each row picks its partner among all the rows of the batch, in both directions; it gains more from large batches. The Matching Pairs Loss after this layer takes the form from here. |
+| Layer | Start scale | `start_scale` | Number | `10.0` | `0.000001-100` | The run | The scale training starts from. It says how sharply the best partner is told from the others, and it is learned; it never goes above 100. Usual: 10 for Sigmoid, 14.29 (1 / 0.07) for Softmax. |
 | Layer | Start bias | `start_bias` | Number | `-10.0` |   | The run | The bias training starts from, for Sigmoid only; it is learned. A batch has far more wrong pairs than right ones, so the usual start of -10 says no to every pair. |
 | Fine-tuning | Frozen | `frozen` | On / off | `false` |   | The run | Keeps this layer's weights as they are while the rest of the model trains: no gradient step, no weight decay, no optimizer memory. Use it on layers that start from a weights file (fine-tuning), then turn it off to train them too. |
 
