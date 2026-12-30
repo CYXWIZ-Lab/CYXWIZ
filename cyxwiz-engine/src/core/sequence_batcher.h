@@ -96,6 +96,18 @@ public:
           test_indices_(std::move(config_.test_indices)),
           rng_(config_.seed) {
         config_.batch_size = std::max<size_t>(1, config_.batch_size);
+        if (config_.create_causal_lm_targets) {
+            // A response mask covers shifted targets, one fewer than the input ids.
+            // Validate both sides before any batch can index a shortened mask.
+            const auto check_mask = [](const auto& ids, const auto& mask) {
+                if (!mask.empty() && mask.size() + 1 != ids.size())
+                    throw std::invalid_argument("causal sequence target mask must have one entry per shifted token");
+            };
+            for (const auto& sample : samples_) {
+                check_mask(sample.word_ids, sample.target_mask);
+                check_mask(sample.rejected_word_ids, sample.rejected_target_mask);
+            }
+        }
         sequence_length_ = ResolveSequenceLength();
         if (config_.pad_to_longest_row) {
             row_steps_.reserve(samples_.size());

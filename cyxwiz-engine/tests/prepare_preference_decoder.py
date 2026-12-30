@@ -1,6 +1,7 @@
 """Prepare an opt-in real decoder test. All files must already be local.
 
-Usage: python prepare_preference_decoder.py SOURCE OUTPUT
+Usage: python prepare_preference_decoder.py SOURCE OUTPUT [--graph]
+With --graph, build and run test_preference_graph OUTPUT NEW_RUN_DIRECTORY. The default produces the small step test.
 Requires NumPy and sentencepiece (validated with 0.2.1).
 Use the listed SHA-256 hashes and revisions. Do not commit the downloads or outputs.
 From https://huggingface.co/karpathy/tinyllamas at 0bd21da7698eaf29a0d7de3992de8a46ef624add
@@ -21,7 +22,8 @@ from pathlib import Path
 import numpy as np
 import sentencepiece as sp
 
-if len(sys.argv) != 3:
+graph = sys.argv[3:] == ["--graph"]
+if len(sys.argv) != 3 and not graph:
     raise SystemExit(__doc__)
 p = Path(sys.argv[1])
 destination = Path(sys.argv[2])
@@ -71,6 +73,13 @@ def examples(split, num):
 
 train = examples("train", 6)
 test = examples("test", 4)
+if graph:
+    # Both small-test splits are already in seen. Reserve test prompts before
+    # sampling train and validation so exact duplicates cannot cross splits.
+    test = examples("test", 48)
+    pool = examples("train", 160)
+    train, validation = pool[:128], pool[128:]
+    test = validation + test
 print(
     "Rows and token counts",
     [(i, list(map(len, row))) for i, row in train + test],
@@ -159,11 +168,16 @@ for i in range(L):
     }.items():
         params[f"layer{i + 1}." + key] = value
 destination.mkdir(parents=True, exist_ok=False)
+if graph:
+    vocabulary = [tok.id_to_piece(i) for i in range(V)]
+    (destination / "vocabulary.json").write_text(json.dumps(vocabulary), encoding="utf-8")
 with (
     (destination / "config.txt").open("w") as meta,
     (destination / "weights.bin").open("wb") as weights,
 ):
     print(d, h, L, n, g, V, C, tok.eos_id(), len(train), len(test), file=meta)
+    if graph:
+        print(len(validation), 96, file=meta)
     for k, a in sorted(params.items()):
         print(k, a.size, file=meta)
         weights.write(a.astype("<f4").tobytes())

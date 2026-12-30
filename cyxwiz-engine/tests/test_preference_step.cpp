@@ -8,6 +8,7 @@
 #include "preference_model_test_util.h"
 
 #include "core/preference_step.h"
+#include "core/sequence_batcher.h"
 #include "core/model_builder.h"
 #include "core/optimizer_step.h"
 #include "core/training_checkpoint.h"
@@ -86,6 +87,21 @@ void SetEntry(IExecutableModel& model, const std::string& name, size_t index, fl
 int main() {
     try {
         const TrainingConfiguration cfg = cyxwiz::test::PreferenceModelConfig();
+        for (bool rejected : {false, true}) {
+            SequenceSample sample;
+            sample.word_ids = {1, 2, 3, 4};
+            sample.rejected_word_ids = {1, 2, 4};
+            (rejected ? sample.rejected_target_mask : sample.target_mask) = {1};
+            SequenceBatcherConfig options;
+            options.create_causal_lm_targets = true;
+            bool refused = false;
+            try {
+                (void)SequenceBatcher({sample}, options);
+            } catch (const std::invalid_argument& e) {
+                refused = std::string(e.what()).find("target mask") != std::string::npos;
+            }
+            Require(refused, "refuse a shortened response mask before batching either side");
+        }
         const Batch batch = PairBatch();
         auto policy = BuildPolicy(cfg);
         std::string error;
@@ -263,6 +279,8 @@ int main() {
             // The metrics history a reopened run shows
             state.runtime.completed_epoch = 2;
             state.runtime.plan.validation_freq = 1;
+            state.identity.loss_type = "CrossEntropy";
+            state.runtime.plan.loss = "CrossEntropy";  // legacy preference checkpoint
             state.runtime.loss_history = {0.69f, 0.6f};
             state.runtime.val_loss_history = {0.68f, 0.62f};
             state.runtime.margin_history = {0.25f, -0.5f};
@@ -287,6 +305,9 @@ int main() {
             Require(opened.has_value(), "the checkpoint opens: " + open_error);
             if (opened) {
                 const TrainingResumeRuntime& runtime = opened->Runtime();
+                Require(runtime.plan.loss == "PreferencePairLoss" &&
+                            opened->Identity().loss_type == runtime.plan.loss,
+                        "recognize legacy preference history");
                 Require(runtime.margin_history == state.runtime.margin_history &&
                             runtime.reward_accuracy_history == state.runtime.reward_accuracy_history &&
                             runtime.val_margin_history == state.runtime.val_margin_history &&
@@ -307,6 +328,7 @@ int main() {
             const fs::path inside = fs::temp_directory_path() / "cyxwiz_preference_in_epoch_test";
             fs::remove_all(inside);
             TrainingCheckpointState in_epoch_state = state;
+            in_epoch_state.runtime.margin_history.clear();
             TrainingEpochProgress progress;
             progress.epoch = 3;
             progress.next_batch = 1;
@@ -319,6 +341,8 @@ int main() {
                                            inside_error),
                     "save a checkpoint inside an epoch: " + inside_error);
             const auto reopened = OpenCheckpoint(inside, inside_error);
+            Require(reopened && reopened->Runtime().plan.loss == "PreferencePairLoss",
+                    "recognize legacy preference pairs before the first completed epoch");
             Require(reopened && reopened->Runtime().in_epoch &&
                         reopened->Runtime().in_epoch->margins.pairs == 4 &&
                         reopened->Runtime().in_epoch->margins.preferred == 3 &&

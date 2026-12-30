@@ -6308,6 +6308,10 @@ add_test(NAME PreferenceStep COMMAND test_preference_step)
 add_executable(test_preference_decoder EXCLUDE_FROM_ALL tests/test_preference_decoder.cpp)
 configure_training_executor_harness(test_preference_decoder)
 
+add_executable(test_preference_graph EXCLUDE_FROM_ALL tests/test_preference_graph.cpp)
+configure_training_executor_harness(test_preference_graph)
+target_link_libraries(test_preference_graph PRIVATE cyxwiz-build-info)
+
 # ===== Test: sequence batches padded to their longest row =====
 add_executable(test_sequence_batch_padding tests/test_sequence_batch_padding.cpp)
 configure_training_executor_harness(test_sequence_batch_padding)

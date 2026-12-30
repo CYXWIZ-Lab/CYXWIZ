@@ -1173,6 +1173,14 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
             error = std::string("the checkpoint's runtime state is incomplete: ") + e.what();
             return std::nullopt;
         }
+        // Earlier preference checkpoints named the token helper. Pair statistics
+        // distinguish those runs from ordinary cross-entropy, also mid-epoch.
+        auto& runtime = state.runtime;
+        if (runtime.plan.loss == "CrossEntropy" && runtime.plan.losses.empty() &&
+            (!runtime.margin_history.empty() || (runtime.in_epoch && runtime.in_epoch->margins.pairs > 0))) {
+            runtime.plan.loss = "PreferencePairLoss";
+            if (state.identity.loss_type == "CrossEntropy") state.identity.loss_type = runtime.plan.loss;
+        }
         const auto& history = state.runtime.val_loss_history;
         if (view.summary_.kind == CheckpointKind::Best && state.runtime.best_val_loss_set) {
             view.summary_.val_loss = state.runtime.best_val_loss;

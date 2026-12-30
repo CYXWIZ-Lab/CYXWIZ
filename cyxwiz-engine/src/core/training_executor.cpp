@@ -3498,7 +3498,11 @@ void TrainingExecutor::FillRunPlan(int epochs, int batch_size) {
         run_plan_.optimizer_hyperparameters = fresh.hyperparameters;
     }
     run_plan_.learning_rate = config_.learning_rate;
-    run_plan_.loss = loss_ ? loss_->GetName() : std::string();
+    // DPO uses cross-entropy for token metrics. Persist the pair objective
+    // so resume checks and the run record describe the update actually made.
+    run_plan_.loss = config_.loss_type == gui::NodeType::PreferencePairLoss
+                         ? "PreferencePairLoss"
+                         : (loss_ ? loss_->GetName() : std::string());
     run_plan_.loss_parameters = config_.loss_params;
     // A graph with several losses (TOFIX251 251.15): every loss by its node,
     // so a resume names a change to any (`loss` above is the first's).
@@ -3567,7 +3571,7 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     }
     RunIdentity& identity = state.identity;
     identity = resume_identity_;
-    if (identity.loss_type.empty() && loss_) identity.loss_type = loss_->GetName();
+    if (identity.loss_type.empty() && loss_) identity.loss_type = run_plan_.loss;
     // A graph with several losses (TOFIX251 251.15): the manifest names them all.
     if (resume_identity_.loss_type.empty() && objective_ && objective_->Count() > 1) {
         identity.loss_type.clear();
