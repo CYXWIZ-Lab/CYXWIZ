@@ -1,5 +1,7 @@
 #pragma once
 
+#include "batch_cursor.h"
+
 #include "dataset_batcher.h"
 #include "sample_split.h"
 #include "data_registry.h"
@@ -226,7 +228,8 @@ public:
     // Past the next `batches` batches, up to the pass's end, without reading
     // them: for a pass whose batches draw nothing.
     void Skip(size_t batches) {
-        current_idx_ = std::min(epoch_order_.size(), current_idx_ + batches * static_cast<size_t>(std::max(0, batch_size_)));
+        current_idx_ = AdvanceBatchCursor(current_idx_, epoch_order_.size(),
+                                          static_cast<size_t>(std::max(0, batch_size_)), batches);
     }
     const std::vector<size_t>& Part(BatcherPhase phase) const;
     // The epoch's draw round: the run's augmentation seed and the epoch

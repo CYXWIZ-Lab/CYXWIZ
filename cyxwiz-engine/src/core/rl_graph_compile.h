@@ -12,6 +12,7 @@
 #include "rl/sac_config.h"
 #include "rl/td3_config.h"
 #include "rl/dqn_config.h"
+#include "rl/run_keeping.h"
 #include "../plugin/interfaces/i_environment_provider.h"
 
 #include <functional>
@@ -60,6 +61,8 @@ struct RLTrainingConfiguration {
     rl::Td3Config td3;
     rl::DqnConfig dqn;
 
+    RLRunKeeping keeping;  // the learner's Checkpoints settings (rl/run_keeping.h)
+
     int environment_node_id = -1;
     int policy_head_node_id = -1;
     int value_head_node_id = -1;
@@ -69,6 +72,8 @@ struct RLTrainingConfiguration {
 
 // The learner's seed, whichever learner it is
 uint64_t RLSeed(const RLTrainingConfiguration& config);
+// Its Total steps: the environment steps the run trains for
+int64_t RLTotalSteps(const RLTrainingConfiguration& config);
 
 // How the compiler finds an environment by key, as the Environment node's
 // settings make it (its observation size may follow them). The Engine sets the

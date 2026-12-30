@@ -429,9 +429,19 @@ static_assert(Number(NodeType::AttentivePool) == 408);
 static_assert(Number(NodeType::CosineDense) == 409);
 static_assert(Number(NodeType::AngularMarginLoss) == 410);
 static_assert(Number(NodeType::CombinePredictions) == 411);
+static_assert(Number(NodeType::Adadelta) == 412);
+static_assert(Number(NodeType::LAMB) == 413);
+static_assert(Number(NodeType::Lion) == 414);
+static_assert(Number(NodeType::Adamax) == 415);
+static_assert(Number(NodeType::RAdam) == 416);
+static_assert(Number(NodeType::Adafactor) == 417);
+static_assert(Number(NodeType::Muon) == 418);
+static_assert(Number(NodeType::ASGD) == 419);
+static_assert(Number(NodeType::Rprop) == 420);
+static_assert(Number(NodeType::LARS) == 421);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 412);
+static_assert(Number(NodeType::Unknown) == 422);
 
 }  // namespace
 

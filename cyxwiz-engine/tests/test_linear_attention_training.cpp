@@ -261,6 +261,13 @@ int main(int, char** argv) {
     // The retired random-feature option is refused, not silently replaced.
     CheckRefused(with_attention("feature_map", "favor+"), "feature_map", "the retired favor+ feature map");
     CheckRefused(with_attention("eps", "0"), "eps", "a zero eps");
+    CheckRefused(with_attention("eps", "1e-5x"), "eps", "partial eps");
+    CheckRefused(with_attention("num_heads", "2x"), "num_heads", "partial head count");
+    CheckRefused(with_attention("embed_dim", "2147483648"), "embed_dim", "width outside int32");
+    auto narrowed = BuildGraph(first);
+    narrowed.nodes.front().parameters["shape"] =
+        "[2," + std::to_string(4294967296ULL + first.at("input").at("shape")[2].get<size_t>()) + "]";
+    CheckRefused(narrowed, "embed_dim", "a sample width must not truncate to the configured width");
 
     // Multi-Head Attention and Transformer Encoder in the same place: their
     // width is checked when the graph compiles too (before, the graph compiled
@@ -281,7 +288,21 @@ int main(int, char** argv) {
         }
         return graph;
     };
+    auto oversized_ffn = with_layer(gui::NodeType::TransformerEncoder, 536870912);
+    oversized_ffn.nodes.front().parameters["shape"] = "[2,536870912]";
+    for (auto& node : oversized_ffn.nodes)
+        if (node.type == gui::NodeType::TransformerEncoder) node.parameters = {{"d_model", "536870912"}};
+    CheckRefused(oversized_ffn, "dim_feedforward", "derived FFN width exceeds the backend int32 field");
+    auto too_large = with_layer(gui::NodeType::MultiHeadAttention, 1);
+    too_large.nodes.front().parameters["shape"] = "[4611686018427387904,1]";
+    CheckRefused(too_large, "Float32", "attention sample byte count overflows size_t");
     for (const auto type : {gui::NodeType::MultiHeadAttention, gui::NodeType::TransformerEncoder}) {
+        for (const auto* probability : {"0.999999999", "1e-50"}) {
+            auto rounded = with_layer(type, width);
+            for (auto& node : rounded.nodes)
+                if (node.type == type) node.parameters["dropout"] = probability;
+            CheckRefused(rounded, "dropout", "a dropout that rounds to zero or one");
+        }
         const std::string what = type == gui::NodeType::MultiHeadAttention ? "Multi-Head Attention" : "Transformer Encoder";
         CheckRefused(with_layer(type, width * 2), "needs a sequence " + std::to_string(width * 2) + " wide",
                      what + " wider than its input");

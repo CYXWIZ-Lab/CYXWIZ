@@ -7,6 +7,7 @@
 // run in a pipeline run of their own - the same engine as Execute Pipeline.
 
 #include "graph_model.h"
+#include "pipeline_node_run_facts.h"
 #include "graph_topology_utils.h"
 #include "materialization_cache.h"
 #include "materialization_memory_types.h"
@@ -58,6 +59,7 @@ struct PreparedStepResult {
     std::string error;
     bool from_disk = false;
     bool ran = false;  // the steps ran here
+    std::map<int, PipelineNodeRunFacts> observations;  // Only for a requested debugger capture.
     // The steps' outcome lines, by the graph's node id, when they ran here (a
     // Cox Model's C-index and the features it left out).
     std::map<int, std::string> outcomes;
@@ -90,7 +92,7 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
                              const std::function<bool()>& cancelled = {},
                              const std::function<void(float, const std::string&)>& progress = {},
                              PipelineExecutor* keep_owner = nullptr,
-                             const StepRunOverride* run_override = nullptr);
+                             const StepRunOverride* run_override = nullptr, bool capture_steps = false);
 
 // What one step of a captured run made, by the graph's own node ids.
 struct CapturedStep {

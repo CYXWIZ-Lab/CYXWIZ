@@ -134,6 +134,8 @@ void AddGradientFinding(nlohmann::json& findings,
     size_t observed = 0;
     size_t zero = 0;
     for (const auto& trace : traces) {
+        if (!PayloadBool(trace.payload, "gradient_check_available", true) ||
+            PayloadBool(trace.payload, "score_shift", false)) continue;
         if (trace.phase == "SmokeRun.Backward") {
             const size_t count = static_cast<size_t>(std::max(
                 0.0, PayloadNumber(trace.payload, "gradient_tensor_count")));
@@ -416,6 +418,8 @@ void AddOptimizerFinding(nlohmann::json& findings,
     size_t non_zero = 0;
     double maximum_norm = 0.0;
     for (const auto& trace : traces) {
+        if (!PayloadBool(trace.payload, "gradient_check_available", true) ||
+            PayloadBool(trace.payload, "score_shift", false)) continue;
         if (trace.phase != "Backward" ||
             trace.role != DebugTraceRole::Gradient ||
             !PayloadBool(trace.payload, "update_observed", false)) {

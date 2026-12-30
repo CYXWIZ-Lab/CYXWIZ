@@ -450,8 +450,8 @@ void RLEvaluateTab::DrawPolicies() {
         ImGui::EndDisabled();
         ui::Tooltip(help);
     };
-    box("No action", &no_action_, !info_.discrete_actions,
-        info_.discrete_actions ? "This environment always takes one of its actions, so there is nothing to leave out"
+    box("No action", &no_action_, !info_.OneChoice(),
+        info_.OneChoice() ? "This environment always takes one of its actions, so there is nothing to leave out"
                                : "Plays with every action at zero, or as near to it as its bounds allow");
     box("Random actions", &random_actions_, true, "Plays with random actions. A trained policy should do far better");
     ui::EndCard();

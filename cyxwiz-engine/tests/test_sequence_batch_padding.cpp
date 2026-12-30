@@ -19,6 +19,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <limits>
 #include <vector>
 
 using namespace cyxwiz;
@@ -140,6 +141,19 @@ void BatcherChecks() {
     std::vector<SequenceSample> windows = {Window(3), Window(6, 2), Window(2, 3), Window(kContext + 1, 4),
                                            Window(5, 5)};
     windows[4].target_mask = {0, 0, 1, 1};
+    {
+        auto cfg = CausalConfig(2, false);
+        cfg.drop_last = true;
+        SequenceBatcher drop(windows, cfg);
+        drop.SkipBatches(2);
+        Require(drop.IsEpochComplete(), "skipping all full batches leaves no dropped tail");
+        const size_t maximum = std::numeric_limits<size_t>::max();
+        drop.Reset();
+        drop.SkipBatches(maximum / 2 + 1);
+        Require(drop.IsEpochComplete(), "oversized sequence skips stop at the end");
+        SequenceBatcher huge(windows, CausalConfig(maximum, false));
+        Require(huge.GetNumBatches() == 1, "count the single partial sequence batch without overflow");
+    }
     {
         SequenceBatcher short_batches(windows, CausalConfig(2, true));
         SequenceBatcher full(windows, CausalConfig(2, false));

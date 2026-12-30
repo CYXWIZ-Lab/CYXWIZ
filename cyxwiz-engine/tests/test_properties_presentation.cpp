@@ -4,6 +4,7 @@
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/node_metadata_registry.h"
 #include "../src/core/properties_presentation.h"
+#include "../src/core/rl_graph_compile.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -462,6 +463,85 @@ int main() {
         nodes[1].type = gui::NodeType::TD3;
         v = Build(in);
         Check(FindRow(v, "log_std_init") == nullptr, "under TD3 (a deterministic action) the log std is hidden too");
+    }
+
+    // ---- A learner's Checkpoints settings: the starts row shows only while
+    //      best and last are compared, and once the graph compiles the node
+    //      says under them what the run's checkpoints take on disk
+    //      (TOFIX262 RL-3) -------------------------------------------------------
+    {
+        NodeMetadata sac_meta(gui::NodeType::SAC, gui::NodeCategory::RL, "SAC", "S");
+        sac_meta.parameters = {Param("total_timesteps", "int", "1000000", "Total steps", "Run"),
+                               Param("save_every_minutes", "int", "5", "Save every (minutes)", "Checkpoints"),
+                               Param("keep_resume_checkpoints", "int", "2", "Keep resume checkpoints", "Checkpoints"),
+                               Param("compare_best_last", "bool", "true", "Compare best and last", "Checkpoints"),
+                               Param("compare_starts", "int", "100", "Compared on (starts)", "Checkpoints")};
+        std::vector<gui::MLNode> nodes{MakeNode(9, gui::NodeType::SAC, "SAC")};
+        std::vector<gui::NodeLink> links;
+        Inputs in;
+        in.node = &nodes[0];
+        in.metadata = &sac_meta;
+        in.nodes = &nodes;
+        in.links = &links;
+        View v = Build(in);
+        const auto checkpoints = [&v]() -> const SettingGroup* {
+            for (const auto& g : v.groups)
+                if (g.name == "Checkpoints") return &g;
+            return nullptr;
+        };
+        Check(checkpoints() && checkpoints()->rows.size() == 4 && checkpoints()->notes.empty() &&
+                  checkpoints()->rows[0].label == "Save every (minutes)" &&
+                  checkpoints()->rows[3].label == "Compared on (starts)",
+              "a learner's Checkpoints settings are four rows, with no word on the disk before the graph compiles");
+        // ... on each of the four learners
+        for (const gui::NodeType learner :
+             {gui::NodeType::PPO, gui::NodeType::SAC, gui::NodeType::TD3, gui::NodeType::DQN}) {
+            nodes[0].type = learner;
+            nodes[0].parameters["compare_best_last"] = "false";
+            v = Build(in);
+            Check(checkpoints() && checkpoints()->rows.size() == 3 && FindRow(v, "compare_starts") == nullptr,
+                  "the starts row is hidden while best and last are not compared");
+            nodes[0].parameters["compare_best_last"] = "true";
+            v = Build(in);
+            Check(checkpoints() && checkpoints()->rows.size() == 4 && FindRow(v, "compare_starts") != nullptr,
+                  "and shown again when they are");
+        }
+        nodes[0].type = gui::NodeType::SAC;
+
+        // The graph compiled: HalfCheetah's 17 values and 6 actions, a buffer of 1M steps in a run of 3M
+        auto rl = std::make_shared<RLTrainingConfiguration>();
+        rl->algorithm = RLAlgorithm::SAC;
+        rl->learner_node_id = 9;
+        rl->environment.observation = {{"State", 17}};
+        rl->environment.actions.assign(6, {.low = -1.0f, .high = 1.0f});
+        rl->observation_size = 17;
+        rl->policy_outputs = 6;
+        rl->sac.buffer_size = 1000000;
+        rl->sac.total_timesteps = 3000000;
+        TrainingConfiguration config;
+        config.rl = rl;
+        CompiledNodeInputs compiled;
+        compiled.state = LiveCompileState::Compiled;
+        compiled.config = &config;
+        in.compiled = &compiled;
+        v = Build(in);
+        const SettingGroup* group = checkpoints();
+        Check(group && group->rows.size() == 4 && group->notes.size() == 1 && group->notes[0].before_row == 4 &&
+                  group->notes[0].tone == GroupNote::Tone::Muted &&
+                  group->notes[0].text == "About 343 MB on disk for this run: the replay buffer is saved too, 168 MB "
+                                          "each time. Only its new part is written after the first.",
+              "under its rows a compiled SAC says what its checkpoints take on disk: " +
+                  (group && !group->notes.empty() ? group->notes[0].text : std::string("no note")));
+        rl->keeping.keep = 0;
+        v = Build(in);
+        group = checkpoints();
+        Check(group && group->notes.size() == 1 &&
+                  group->notes[0].text == "No checkpoint is written: a run that is cut off cannot go on.",
+              "with none kept it says that none is written");
+        // Another learner node of the canvas is not the one that was compiled
+        rl->learner_node_id = 8;
+        v = Build(in);
+        Check(checkpoints() && checkpoints()->notes.empty(), "a learner the compile does not train says nothing of the disk");
     }
 
     // ---- Gradient Boosting: the rows follow the objective, and a required

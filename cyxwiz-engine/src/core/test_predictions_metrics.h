@@ -38,9 +38,9 @@ bool MetricsFromPredictionsTable(const arrow::Table& table, TestingMetrics& out,
 // them; `scores` is one column per class in that order, or one column for
 // two classes (the score of `positive`, the second class when empty).
 // Numbers (regression): true and predicted values. Rows missing a true or
-// predicted value are left out (counted in `left_out`). Classifiers go
-// through the test_predictions format. Regression rounds to Float32 and
-// shares the saved-table error calculation. Both retain source row numbers.
+// predicted value are left out (counted in `left_out`). Classifiers share
+// FinishClassifierMetrics with the saved-table reader. Regression rounds
+// to Float32 before computing errors. Both retain source row numbers.
 struct PredictionColumns {
     std::string truth;
     std::string predicted;
@@ -61,5 +61,8 @@ bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& colu
 // with `numbers` set when both columns hold numbers with more than 20
 // distinct values or fractions.
 PredictionColumns GuessPredictionColumns(const arrow::Table& table);
+
+// Match the prefix as in automatic detection. Keep the label's case intact.
+bool IsClassScoreColumn(const std::string& name);
 
 }  // namespace cyxwiz

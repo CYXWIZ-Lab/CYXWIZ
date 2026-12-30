@@ -261,8 +261,40 @@ def _under(path, roots):
     p = _norm(path) if path else None
     return p is not None and any(p == r or p.startswith(r + os.sep) for r in roots)
 
+def initial(prefix, packages):
+    # The embedded executable isn't the project's python.exe. Only read
+    # directory lines here. Opening a project must not execute .pth hooks.
+    sys.prefix = sys.exec_prefix = prefix
+    added = []
+    if packages and os.path.isdir(packages):
+        known = {_norm(p) for p in sys.path}
+        for filename in sorted(os.listdir(packages)):
+            if filename.startswith('.') or not filename.endswith('.pth'):
+                continue
+            path = os.path.join(packages, filename)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, encoding="utf-8-sig") as entries:
+                    for entry in entries:
+                        entry = entry.rstrip()
+                        if not entry or entry.startswith(('#', 'import ', 'import\t')):
+                            continue
+                        folder = os.path.abspath(os.path.join(packages, entry))
+                        normalized = _norm(folder)
+                        if normalized not in known and os.path.isdir(folder):
+                            known.add(normalized)
+                            added.append(folder)
+            except (OSError, UnicodeError) as error:
+                import warnings
+                warnings.warn(f"Cannot read {path}: {error}")
+    sys.path.extend(added)
+    sys._cyxwiz_site_paths = added
+    importlib.invalidate_caches()
+
 def switch(old_dirs, new_prefix, new_site, old_scripts, new_scripts):
     roots = [r for r in (_norm(d) for d in list(old_dirs) + [old_scripts] if d) if r]
+    roots.extend(_norm(p) for p in getattr(sys, '_cyxwiz_site_paths', ()))
     loaded, compiled = [], []
     for name, module in list(sys.modules.items()):
         file = getattr(module, "__file__", None) or ""
@@ -281,9 +313,11 @@ def switch(old_dirs, new_prefix, new_site, old_scripts, new_scripts):
     kept = [p for p in sys.path if not _under(p, roots)]
     front = [p for p in (new_site, new_scripts) if p and p not in kept]
     sys.path[:] = front + kept
+    sys.prefix = sys.exec_prefix = new_prefix
+    before = {_norm(p) for p in sys.path}
     if new_site:
         site.addsitedir(new_site)
-    sys.prefix = sys.exec_prefix = new_prefix
+    sys._cyxwiz_site_paths = [p for p in sys.path if _norm(p) not in before]
     sys.path_importer_cache.clear()
     importlib.invalidate_caches()
     return []
@@ -301,6 +335,12 @@ def forget(dirs):
 )PY";
 
 } // namespace
+
+void ConfigureInitialVenv(const std::string& prefix, const std::string& site_packages) {
+    py::dict scope;
+    py::exec(kSwitchCode, scope);
+    scope["initial"](prefix, site_packages);
+}
 
 std::vector<std::string> SwitchEnvironmentInPlace(const PythonEnvironment& from, const PythonEnvironment& to,
                                                   const std::string& old_scripts, const std::string& new_scripts) {

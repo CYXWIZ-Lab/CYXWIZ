@@ -1,4 +1,5 @@
 #include "../src/core/python_detector.h"
+#include "../src/core/child_process.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -7,6 +8,9 @@
 namespace {
 
 using cyxwiz::core::PythonDetector;
+
+int venv_probes = 0;
+int pip_probes = 0;
 
 PythonDetector::PythonInstallation MakePython(int major, int minor, bool has_venv = true) {
     PythonDetector::PythonInstallation python;
@@ -28,8 +32,38 @@ bool Expect(bool condition, const char* message) {
 
 } // namespace
 
+// Resolve all launcher and path aliases to two interpreters. Do not spawn
+// the machine's Python installations or depend on their installed modules.
+int cyxwiz::core::RunHidden(const std::vector<std::string>& args, std::string* output) {
+    if (output) {
+        *output = args.front() == "python3"
+            ? R"({"version":"3.13.1","executable":"/second/python","prefix":"/second"})"
+            : R"({"version":"3.12.8","executable":"/first/python","prefix":"/first"})";
+        return 0;
+    }
+    if (args.size() != 4 || args[1] != "-m") return -1;
+    if (args[2] == "venv") {
+        ++venv_probes;
+        return 0;
+    }
+    if (args[2] == "pip") {
+        ++pip_probes;
+        return args[0] == "/first/python" ? 0 : 1;
+    }
+    return -1;
+}
+
 int main() {
     bool passed = true;
+    const auto found = PythonDetector::FindAllPythonInstallations();
+    passed &= Expect(found.size() == 2 && found[0].executable_path == "/first/python" &&
+                         found[1].executable_path == "/second/python" && found[0].has_venv_module &&
+                         found[1].has_venv_module && found[0].has_pip && !found[1].has_pip,
+                     "discovery must keep the first occurrence and each interpreter's own tools");
+    passed &= Expect(venv_probes == 2 && pip_probes == 2, "probe each tool once per distinct executable");
+    const auto direct = PythonDetector::CheckPython("python");
+    passed &= Expect(direct && direct->has_venv_module && direct->has_pip && venv_probes == 3 && pip_probes == 3,
+                     "direct checks must revalidate tools independently of earlier scans");
 
     passed &= Expect(!PythonDetector::MeetsRequirements(MakePython(3, 11)),
                      "Python 3.11 must be rejected");

@@ -5,6 +5,7 @@
 
 #include "../src/core/rl/engine_terms.h"
 #include "../src/core/rl/task_check.h"
+#include "../src/plugin/environment_plugin.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
 
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -192,17 +194,12 @@ public:
         plugin::PluginEnvironmentInfo info;
         info.id = "Line-v0";
         info.name = "Line";
-        info.observation_size = 2;
+        info.observation = {{"State", 2}};
         info.max_episode_steps = g_script.limit;
-        if (g_script.choices > 0) {
-            info.discrete_actions = true;
-            info.action_size = 1;
-            info.action_count = g_script.choices;
-        } else {
-            info.action_size = static_cast<int>(g_script.low.size());
-            info.action_low = g_script.low;
-            info.action_high = g_script.high;
-        }
+        if (g_script.choices > 0) info.actions = {{.choices = g_script.choices}};
+        else
+            for (size_t k = 0; k < g_script.low.size(); ++k)
+                info.actions.push_back({.low = g_script.low[k], .high = g_script.high[k]});
         if (g_script.named) {
             info.reward_terms = {{"there", ""}, {"effort", ""}};
             info.endings = {"left", "tipped_over"};
@@ -362,7 +359,7 @@ void CheckRefusals() {
     ExpectOnly("a step that fails", step, TaskCheckId::Steps, {"Step 3 failed: The motor is off."});
     Check(step.steps == 2 && step.stopped == TaskCheckStop::Failed, "two steps were good");
     ExpectOnly("a step that fails without a reason", Run("silent step", Fault::FailsSilently), TaskCheckId::Steps,
-               {"Step 1 failed: it gave no reason."});
+               {"Step 1 failed: The plugin com.example.fake did not step Line."});
     // The words are the platform's crash isolation's, or the exception's
     ExpectOnly("a step that throws", Run("throwing step", Fault::ThrowsAtStep), TaskCheckId::Steps, {});
     ExpectOnly("making copies throws", Run("throwing create", Fault::ThrowsAtCreate), TaskCheckId::Starts, {});
@@ -457,12 +454,22 @@ void CheckActions() {
               first(16) == std::vector<float>({1, 1, 3, 1, 6}),
           "around 0, or beside the one bound there is");
 
-    Script reversed;
-    reversed.low = {1.0f};
-    reversed.high = {-1.0f};
-    const auto none = Run("bounds the wrong way round", reversed);
-    ExpectOnly("bounds the wrong way round", none, TaskCheckId::Actions, {"action[0] has no values: its bounds are 1 to -1"});
-    Check(none.steps == 0, "it is not stepped");
+    // Limits that make no sense are refused where the environment is described, before a copy is made
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    const std::tuple<const char*, float, float, const char*> senseless[] = {
+        {"bounds the wrong way round", 1.0f, -1.0f, "action 0 has its low limit above its high one"},
+        {"a bound that is no number", nan, 1.0f, "action 0 has a limit that is not a number"},
+        {"no value below the low bound", inf, inf, "action 0 has its low limit at +infinity"},
+        {"no value above the high bound", -inf, -inf, "action 0 has its high limit at -infinity"},
+    };
+    for (const auto& [name, low, high, words] : senseless) {
+        Script script;
+        script.low = {low};
+        script.high = {high};
+        const auto none = Run(name, script);
+        ExpectOnly(name, none, TaskCheckId::Starts, {"Its copies could not be made", words});
+        Check(none.steps == 0, std::string(name) + ": it is not stepped");
+    }
 }
 
 // The Engine's own environment, alone and with a reward term in Python
@@ -544,7 +551,8 @@ void CheckCartPole() {
 int main() {
     LineProvider provider;
     auto& registry = plugin::PluginEnvironmentRegistry::Instance();
-    registry.Register("com.example.fake", provider.GetEnvironments()[0], &provider, nullptr);
+    const plugin::PluginEnvironments offered(provider);
+    Check(registry.Register("com.example.fake", offered.Api(), nullptr).listed == 1, "the line's environment is there");
     CheckGood();
     CheckNumbers();
     CheckSameSeed();

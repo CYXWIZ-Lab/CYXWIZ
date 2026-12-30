@@ -523,6 +523,7 @@ void PythonEngine::ConfigureCustomPythonPath() {
             updated.append(path);
         }
         sys.attr("path") = updated;
+        if (!venv_root.empty()) ConfigureInitialVenv(venv_root.string(), packages_dir);
 
         // Log configured paths in a user-friendly way
         if (!packages_dir.empty()) {

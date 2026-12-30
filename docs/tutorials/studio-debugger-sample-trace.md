@@ -1,0 +1,147 @@
+---
+title: Trace a sample from a training curve
+description: Inspect a saved batch, compare fixed evaluation items and check the evidence behind a dataset split.
+type: tutorial
+area: training
+audience: user
+status: experimental
+since: 1.0.8
+owner: training
+last_reviewed: 2026-12-24
+related:
+  - studio-debugger.md
+  - studio-debugger-backward.md
+  - studio-debugger-sample-detail.md
+  - ../user-guide/training/studio-debugger.md
+---
+
+Use a training point to inspect a recorded batch. Then follow a fixed item
+across epochs and check how the data was split. A point summarizes the
+epoch. It cannot tell you which row caused a change in loss.
+
+## Record a short run
+
+1. Open `examples/cyxgraph/review_sentiment_classifier.cyxgraph` in a local
+   project. The example uses `examples/datasets/review_sentences.csv`.
+   Check that **Data Input** points to that file and selects `sentiment`
+   as its text label. **Data Split** requests stratification with seed `42`.
+   Leave the split label empty to use the source selection.
+2. Open **View > Panels > Studio Debugger**. In **Layer capture**, select
+   **Record backward history**. The choice applies to subsequent runs in
+   this session. The recording can contain targets, scores, row IDs,
+   transform decisions and individual loss terms.
+3. For evaluation, select **Training, every N epochs** with interval `1`.
+   Select **A batch of 8** and include activations. Close the popover.
+   The **Layer capture** button now includes **+ pins**.
+4. Press **F5** and wait for training to finish. In Studio Debugger, open
+   **Choose recording** beside **Saved runs**. Select the training run
+   by its time and the last six characters of its ID. Hover over the
+   entry for the full ID. Confirm the ID under **Training history**.
+5. Select **Replay > Sample trace**. If the canvas now contains a
+   different graph, the data path still describes the saved graph.
+
+## Inspect a training row
+
+1. On **Loss**, select a training point in the first eight epochs.
+   If points are close, choose **Training** in the series menu.
+2. In **Training batch**, select a row. Each cell shows a zero-based
+   row ID in batch order. The slot identifies this occurrence even if a
+   sampler repeated the row. In a narrow view, scroll down to **Sample
+   inspector**. If the inspector fills the panel, select **Workspace**
+   to return to the curve.
+3. Read the target and predicted class when available. **Derived cross-entropy**
+   is the negative log probability of the target. It can differ from the
+   training objective because of weighting, regularization or reduction.
+4. Under **Loss input gradient**, compare adjacent slots with **Next**.
+   The bars share the largest recorded magnitude for this batch and loss
+   head. The numbers keep their signs. A different batch can change the scale.
+
+Backward history keeps batch 1 of epochs 1 through 8, with at most 128
+gradient values per pin. For ten scores per row, that covers twelve whole
+rows and eight entries of the thirteenth. An amber striped cell with a
+`~` marks partial coverage. A gray striped `x` means no values were saved. Treat missing values as unknown.
+
+Training targets and scores require a supported single-head cross-entropy
+batch with a two-dimensional output and at most 4,096 scores. Older runs
+can have gradients alone. Sparse CSR and preference training do not record
+this batch history. Device reads can slow captured batches.
+
+To follow a gradient across pins, check a crop or account for a row's
+share of the loss, [inspect a training slot](studio-debugger-sample-detail.md).
+
+## Compare the same evaluation item
+
+1. Choose **Fixed evaluation**. Select **Next mismatch** to find an
+   incorrect prediction if one exists. An amber `x` marks a mismatch,
+   a green `+` a correct prediction and a gray `?` an unknown result.
+   Note the item number, source index and target probability.
+2. Select **Next epoch**. Compare the same item. This pass evaluates
+   fixed inputs with the saved model. The training batch can contain
+   different rows. A missing snapshot leaves the item unavailable.
+3. Select a validation point. **Validation** shows the epoch summary
+   and, when captured, individual rows from that pass.
+   [Compare validation heads](studio-debugger-sample-detail.md#compare-validation-heads)
+   to inspect the predictions and loss shares. A fixed item can come from any split.
+
+For example, in a two-epoch sentiment recording, **Next mismatch** selected
+item 3, source index 2. The positive target rose from 44.40% to 46.96%.
+The model still predicted negative both times. The item belonged to the
+training split even though it was inspected in evaluation mode. Your
+predictions will depend on the run.
+
+## Check split evidence
+
+1. Open **Split audit** on your new recording. Check **Requested** and
+   **Applied policy**. For this graph, expect **Stratified** and **By class**.
+   The engine assigns rows before the tokenizer learns its vocabulary.
+   The loader can shuffle training batches without changing those assignments.
+2. Compare the prepared counts with this table. The review file has 1,500
+   examples of each class. Other datasets can have different proportions.
+
+   | Split | Negative | Positive | Total |
+   | --- | ---: | ---: | ---: |
+   | Training | 1,200 | 1,200 | 2,400 |
+   | Validation | 150 | 150 | 300 |
+   | Test | 150 | 150 | 300 |
+
+3. Under **Compare splits**, select a reference by time and run ID.
+   Hover over a choice for the graph name. Your active epoch and item stay
+   selected. In a narrow dock, choose **Compare**.
+4. Read the verdict before comparing totals. **Rows cannot be aligned**
+   means a dataset key is missing or different. Even matching ordered
+   roles cannot identify the same sample across these runs.
+   **Assignments differ** means the same dataset key has a different
+   sequence of roles. **Recorded split matches** still allows a different
+   batch order. Expand **Full recording keys** to check both runs.
+5. In **Inspector**, choose **Fixed evaluation**. Read the source index,
+   source node when recorded, and split. Separate files can each have
+   row zero. Follow the saved graph connections to see which input
+   supplied each role. When **Source file** appears, switch between the
+   recorded inputs to check the same local index in each. A row can be
+   unknown in a shorter file. Only the input marked **(evaluated)** has
+   saved predictions. **Full split unverified** can still mean all eight
+   fixed items have a recorded role.
+6. Choose **Training batch**. Select a slot and check the recorded values
+   under **Loss input gradient**. When the selected row occurs more than
+   once, **Slots in this batch** lists up to 16 occurrences.
+7. In **Audit**, open **What was recorded?**. For supported single-source
+   image and audio runs, check the indexed total and exclusions. A quality
+   check can exclude an image before assignment. Decoding can fail after
+   assignment. For example, if the index accepts a truncated image and
+   decoding fails later, only its assigned split loses an item. The
+   other images keep their roles even when the index rejected nothing.
+   Each list retains up to 64 source indices. Older runs can
+   lack this evidence. **Graph** shows saved connections for the selected
+   loss when its backward call is available.
+8. Return to **Node replay** to inspect saved calls. Clear **Record
+   backward history** in **Layer capture** when finished.
+
+If preparation cannot find the requested label, inspect the connected
+**Data Input** and **Data Split**. A split label overrides the input label.
+For a renamed column, check the mapping back to the source. A target created
+by a formula may be unavailable when the engine first partitions the rows.
+
+Repeat with `examples/cyxgraph/cats_dogs_classifier.cyxgraph` or
+`examples/cyxgraph/speech_command_classifier.cyxgraph` using the image
+or audio data required by that example. Check which evidence each source
+supplies before comparing runs.

@@ -271,15 +271,14 @@ void CheckPassOverRealElements() {
 }
 
 // Gradient accumulation over two batches of 4 and 5 real steps is one step
-// on the two together: each batch's gradient weighs its real elements and
-// the window divides by all of them (the loss's device denominator), and the
-// epoch's loss is the same.
-void CheckAccumulationIsOneBatch() {
+// on the two together. Mean uses the device denominator over all real
+// elements. Sum passes the unscaled accumulated gradients to the optimizer.
+void CheckAccumulationIsOneBatch(const std::string& reduction) {
     const fs::path work = fs::temp_directory_path() /
                           ("cyxwiz_masked_regression_" +
                            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    const auto run = [&work](std::vector<PaddedRows> data, int accumulation, const std::string& name) {
-        auto config = MaskedConfig();
+    const auto run = [&work, &reduction](std::vector<PaddedRows> data, int accumulation, const std::string& name) {
+        auto config = MaskedConfig({{"reduction", reduction}});
         config.grad_accum_steps = accumulation;
         config.model_seed = 251;
         config.shuffle = false;
@@ -326,7 +325,7 @@ void CheckAccumulationIsOneBatch() {
     }
     std::error_code ec;
     fs::remove_all(work, ec);
-    std::cout << "  gradient accumulation over two batches is one step on both\n";
+    std::cout << "  " << reduction << " gradient accumulation over two batches is one step on both\n";
 }
 
 }  // namespace
@@ -335,7 +334,10 @@ int main() {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_masked_regression_training")) return 1;
     std::cout << "masked regression training\n";
     CheckPassOverRealElements();
-    CheckAccumulationIsOneBatch();
+    CheckAccumulationIsOneBatch("mean");
+    CheckAccumulationIsOneBatch("sum");
+    const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();
+    Check(device_problem.empty(), "all training runs on the requested device: " + device_problem);
     std::cout << "masked regression training tests passed\n";
     return 0;
 }

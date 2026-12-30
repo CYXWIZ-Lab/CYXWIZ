@@ -2,9 +2,9 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 106,
+  "covered": 108,
   "gap": 30,
-  "partial": 73
+  "partial": 72
  },
  "components": [
   {
@@ -1091,6 +1091,54 @@
    "gap": ""
   },
   {
+   "component": "DenseOptimizer",
+   "kind": "optimizer",
+   "header": "cyxwiz-backend/include/cyxwiz/optimizers/dense.h",
+   "status": "covered",
+   "checks": "50 steps of Adamax, RAdam, Adafactor, ASGD and Rprop vs torch.optim, and Lion, Muon (Float32 variant) and LARS vs independent torch expressions. Check tiny and zero gradients, export/import at step 25, ASGD averages, epsilon sensitivity where applicable, missing gradients, large finite updates, unsafe rate refusal and Float64 refusal on capable devices.",
+   "evidence": [
+    {
+     "test": "test_computation_truth_optimizer_trajectory",
+     "fixture": "optimizer_trajectory_pytorch.json",
+     "cases": [
+      "cases/adafactor_tiny_float32",
+      "cases/adafactor_tiny_float64",
+      "cases/adafactor_zeros_float32",
+      "cases/adafactor_zeros_float64",
+      "cases/adamax_tiny_float32",
+      "cases/adamax_tiny_float64",
+      "cases/adamax_zeros_float32",
+      "cases/adamax_zeros_float64",
+      "cases/asgd_tiny_float32",
+      "cases/asgd_tiny_float64",
+      "cases/asgd_zeros_float32",
+      "cases/asgd_zeros_float64",
+      "cases/lars_tiny_float32",
+      "cases/lars_tiny_float64",
+      "cases/lars_zeros_float32",
+      "cases/lars_zeros_float64",
+      "cases/lion_tiny_float32",
+      "cases/lion_tiny_float64",
+      "cases/lion_zeros_float32",
+      "cases/lion_zeros_float64",
+      "cases/muon_tiny_float32",
+      "cases/muon_tiny_float64",
+      "cases/muon_zeros_float32",
+      "cases/muon_zeros_float64",
+      "cases/radam_tiny_float32",
+      "cases/radam_tiny_float64",
+      "cases/radam_zeros_float32",
+      "cases/radam_zeros_float64",
+      "cases/rprop_tiny_float32",
+      "cases/rprop_tiny_float64",
+      "cases/rprop_zeros_float32",
+      "cases/rprop_zeros_float64"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "DepthwiseConv2DLayer",
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/convolution.h",
@@ -1801,9 +1849,19 @@
    "component": "LAMBOptimizer",
    "kind": "optimizer",
    "header": "cyxwiz-backend/include/cyxwiz/optimizers/lamb.h",
-   "status": "partial",
-   "checks": "3 steps vs an independent PyTorch tensor implementation of the LAMB equations (torch has no LAMB class), zero-grad and zero-norm edges; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "status": "covered",
+   "checks": "50 steps vs PyTorch tensor equations with tiny and zero gradients, resume at 25, epsilon x10 must miss, Float64 refused on capable devices. Separate 3-step fixture includes zero-norm edges.",
    "evidence": [
+    {
+     "test": "test_computation_truth_optimizer_trajectory",
+     "fixture": "optimizer_trajectory_pytorch.json",
+     "cases": [
+      "cases/lamb_tiny_float32",
+      "cases/lamb_tiny_float64",
+      "cases/lamb_zeros_float32",
+      "cases/lamb_zeros_float64"
+     ]
+    },
     {
      "test": "test_computation_truth_tfidf_loss",
      "fixture": "training_core_pytorch.json",
@@ -1812,7 +1870,7 @@
      ]
     }
    ],
-   "gap": "3 steps with gradients 0.1-1 only (epsilon-blind, ORA-03); not in the 50-step trajectory fixture"
+   "gap": ""
   },
   {
    "component": "LSTMLayer",

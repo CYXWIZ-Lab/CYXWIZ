@@ -49,6 +49,11 @@ public:
     const RunningMeanStd& ReturnStats() const { return return_stats_; }
     // A saved policy's observation statistics (false when the width differs)
     bool RestoreObservationStats(const RunningMeanStd& stats);
+    // Each copy's discounted return so far
+    const std::vector<double>& Returns() const { return returns_; }
+    // A run's reward statistics and, in the middle of its episodes, its
+    // copies' returns (empty: they start new ones). False when a size differs.
+    bool RestoreReturns(const RunningMeanStd& stats, const std::vector<double>& returns);
 
 private:
     void LearnObservations(const float* observations);

@@ -100,6 +100,47 @@ def run(check: Check, name: str, layer: nn.Module, case: dict[str, Any], shape: 
             check.near(f"{name}: gradient of {key}", getattr(layer, key).grad, case["gradient"][key], noise[key])
 
 
+def check_margin_edges(check: Check, loss: Any) -> None:
+    # Non-finite padding must have no gradient, even through the sine.
+    scores = torch.tensor([[[0.0, 0.0], [float("nan"), float("inf")]]], requires_grad=True)
+    targets = torch.tensor([[1, -100]], dtype=torch.int32)
+    example = loss(scale=10.0, margin=0.3)
+    value = example(scores, targets)
+    value.backward()
+    check.near("angular class-last sequence", value, [math.log1p(math.exp(10.0 * math.sin(0.3)))])
+    check.true("angular ignores padding in backward", bool(torch.isfinite(scores.grad).all()) and
+               torch.equal(scores.grad[0, 1], torch.zeros(2)))
+    for bad_scores, bad_id in (([0., 0.], -1), ([0., 0.], 2**32 + 1), ([float("nan"), 0.], 1), ([0., 11.], 0)):
+        try:
+            example(torch.tensor([bad_scores]), torch.tensor([bad_id]))
+        except ValueError:
+            continue
+        check.true(f"angular rejects scores {bad_scores}, label {bad_id}", False)
+
+    # Compare the two pieces of the margin and the mean to analytic values.
+    for scale in (1e-25, 1e20):
+        pair = torch.tensor([[0.5 * scale, 0.75 * scale]], requires_grad=True)
+        result = loss(scale, 0.3)(pair, torch.tensor([0]))
+        result.backward()
+        gap = scale * (0.75 - 0.5 * math.cos(0.3) + math.sqrt(0.75) * math.sin(0.3))
+        prob = 1 / (1 + math.exp(-gap))
+        slope = math.cos(0.3) + math.sin(0.3) / math.sqrt(3)
+        check.near(f"angular value at {scale}", result, [gap + math.log1p(math.exp(-gap))])
+        check.near(f"angular slope at {scale}", pair.grad, [-prob * slope, prob])
+    peak = torch.finfo(torch.float32).max
+    pair = torch.tensor([[-peak, -peak]], requires_grad=True)
+    result = loss(peak, 1.0)(pair, torch.tensor([0]))
+    result.backward()
+    check.near("angular near Float32 limit", result, [peak * math.sin(1.0)])
+    check.near("angular straight segment", pair.grad, [-1.0, 1.0])
+    # Ignore all labels. PyTorch mean returns NaN and the gradient is zero.
+    ignored = torch.full((2, 3), float("nan"), requires_grad=True)
+    mean = example(ignored, torch.full((2,), -100))
+    mean.backward()
+    check.true("angular empty mean and gradient", bool(mean.isnan()) and
+               torch.equal(ignored.grad, torch.zeros_like(ignored)))
+
+
 def main() -> int:
     warnings.filterwarnings("ignore", message="Lazy modules are a new feature")
     torch.set_num_threads(2)
@@ -135,6 +176,7 @@ def main() -> int:
                all(float(ratio[0, c].detach().reshape(-1)[1:].std()) < 1e-6 for c in range(4)))
 
     loss = exported("AngularMarginLoss")
+    check_margin_edges(check, loss)
     for case in data["margin"]:
         scores = tensor(case["scores"], case["shape"]).requires_grad_()
         targets = torch.tensor(case["targets"])

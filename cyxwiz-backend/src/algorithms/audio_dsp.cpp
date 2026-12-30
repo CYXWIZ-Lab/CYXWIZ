@@ -364,9 +364,13 @@ int64_t FrameCount(const AudioFeatureSpec& spec, int64_t samples) {
     if (samples < 1 || !ValidateSpec(spec).empty()) return 0;
     const int64_t pad = spec.center ? spec.n_fft / 2 : 0;
     if (spec.center && spec.pad_mode == PadMode::Reflect && samples <= pad) return 0;
-    const int64_t padded = samples + 2 * pad;
-    if (padded < spec.n_fft) return 0;
-    return 1 + (padded - spec.n_fft) / spec.HopLength();
+    // Subtract the net window width before adding anything to a potentially
+    // near-INT64_MAX recording length. An odd centered window still uses one.
+    const int64_t width = spec.n_fft - 2 * pad;
+    if (samples < width) return 0;
+    const int64_t hops = (samples - width) / spec.HopLength();
+    if (hops == std::numeric_limits<int64_t>::max()) Refuse("frame count exceeds the index range");
+    return 1 + hops;
 }
 
 af::array FftWindow(const AudioFeatureSpec& spec) {

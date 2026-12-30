@@ -374,7 +374,7 @@ FittedModelWords FittedModelStep::Words() const {
 
 std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>& nodes,
                                                  const std::vector<gui::NodeLink>& links) {
-    if (!training_input::FindTrainingSplit(nodes)) return std::nullopt;
+    if (!training_input::FindTrainingSplit(nodes, links)) return std::nullopt;
     for (const auto& node : nodes) {
         if (IsBuiltInLossNodeType(node.type)) return std::nullopt;
         for (const auto& pin : node.outputs)

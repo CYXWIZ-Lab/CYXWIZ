@@ -3,6 +3,7 @@
 // branch with its own windows, and which merges join different steps. The
 // configurations are written by hand, so nothing here depends on Compile.
 #include "../src/core/sequence_paths.h"
+#include "../src/core/spatial_layer_shapes.h"
 #include "../src/core/paired_speech_text.h"
 
 #include <cyxwiz/sequence_lengths.h>
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -32,6 +34,33 @@ int failures = 0;
 void Check(bool condition, const std::string& message) {
     std::printf("  %s %s\n", condition ? "ok  " : "FAIL", message.c_str());
     if (!condition) ++failures;
+}
+
+void CheckLimits() {
+    const auto refuses = [](auto operation) {
+        try {
+            operation();
+            return false;
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+    };
+    constexpr size_t huge = std::numeric_limits<size_t>::max();
+    constexpr size_t limit = std::numeric_limits<int32_t>::max();
+    Check(refuses([&] { cyxwiz::SequenceLengthAfterWindow(3, {3, 1, 0, huge}); }),
+          "refuse an unrepresentable dilation before computing the span");
+    Check(refuses([&] { cyxwiz::SequenceLengthAfterWindow(huge, {1, 1, 1}); }),
+          "refuse a length that overflows when padded");
+    Check(refuses([&] { SequenceLengthRule{}.After({1, limit}).After({1, limit}).After({1, 3}); }),
+          "refuse an overflowing composite stride");
+    Check(refuses([&] { SequenceLengthRule{}.StepsOf(huge); }), "refuse an unsigned row outside int64");
+    Check(refuses([&] {
+        cyxwiz::spatial::SequenceSampleShapeAfter(T::Conv1D, {{"kernel_size", "1"}}, {limit + 2, 1});
+    }), "refuse an unsupported sequence length");
+    Check(refuses([&] {
+        cyxwiz::spatial::SequenceSampleShapeAfter(T::Conv1D, {{"kernel_size", "65537"}, {"dilation", "65536"},
+                                                              {"padding", "same"}}, {10, 1});
+    }), "refuse same padding beyond the backend integer range");
 }
 
 // Every kernel, stride, dilation from 1 to 5 and padding from 0 to 5, rows of
@@ -197,6 +226,19 @@ cyxwiz::SequencePaths Side(size_t steps, const Params& conv, const Params& pool,
 void CheckMerges() {
     const Params half = {{"pool_size", "2"}, {"stride", "2"}, {"padding", "0"}};
     std::string refusal;
+    Graph delayed({1, 4});
+    delayed.config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    delayed.Layer(T::Conv1D, "A", Conv(8, "valid"), {"data"}, {1, 4}, {1, 4})
+        .Layer(T::Conv1D, "B", Conv(8, "valid"), {"data"}, {1, 4}, {1, 4})
+        .Layer(T::Conv1D, "C", Conv(2, "1", 2), {"B"}, {1, 4}, {1, 4})
+        .Merge(T::Add, "Delayed", {}, {"A", "C"}, {1, 4});
+    const auto after_empty = cyxwiz::ResolveSequencePaths(delayed.config);
+    Check(after_empty.differences.size() == 1 && after_empty.differences.front().length == 10,
+          "two empty paths first disagree after matching at lengths 8 and 9");
+    const auto far = Side(10, Conv(1, "valid", 2000000000),
+                          {{"pool_size", "1"}, {"stride", "1999999999"}}, 1);
+    Check(far.differences.size() == 1 && far.differences.front().length == 2000000000,
+          "locate the first unequal length beyond a large common interval");
     const auto paths = Side(8, Conv(3, "1", 2), half, 4, &refusal);
     Check(paths.differences.size() == 1 && paths.differences[0].length == 7,
           "4 and 4 steps of 8, 4 and 3 of 7: the merge joins different steps");
@@ -295,6 +337,7 @@ void CheckParts() {
 
 int main() {
     try {
+        CheckLimits();
         CheckClosedForm();
         CheckBranches();
         CheckMerges();

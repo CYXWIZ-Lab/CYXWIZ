@@ -19,6 +19,7 @@
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/pipeline_runtime_capabilities.h"
+#include "../src/core/code_export.h"
 #include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_graph_presentation.h"
 #include "../src/core/rl_check_presentation.h"
@@ -81,10 +82,8 @@ cyxwiz::plugin::PluginEnvironmentInfo CartPole() {
     cyxwiz::plugin::PluginEnvironmentInfo info;
     info.id = "CartPole-v1";
     info.name = "Cart Pole";
-    info.observation_size = 4;
-    info.discrete_actions = true;
-    info.action_size = 1;
-    info.action_count = 2;
+    info.observation = {{"State", 4}};
+    info.actions = {{.choices = 2}};
     info.max_episode_steps = 500;
     info.step_seconds = 0.02;
     return info;
@@ -93,10 +92,8 @@ cyxwiz::plugin::PluginEnvironmentInfo CartPole() {
 cyxwiz::plugin::PluginEnvironmentInfo Pendulum() {
     cyxwiz::plugin::PluginEnvironmentInfo info;
     info.id = "InvertedPendulum-v5";
-    info.observation_size = 4;
-    info.action_size = 1;
-    info.action_low = {-3.0f};
-    info.action_high = {3.0f};
+    info.observation = {{"State", 4}};
+    info.actions = {{.low = -3.0f, .high = 3.0f}};
     info.max_episode_steps = 1000;
     info.step_seconds = 0.04;
     cyxwiz::plugin::PluginEnvironmentSetting grounds;
@@ -109,10 +106,8 @@ cyxwiz::plugin::PluginEnvironmentInfo Pendulum() {
 cyxwiz::plugin::PluginEnvironmentInfo Cheetah() {
     cyxwiz::plugin::PluginEnvironmentInfo info;
     info.id = "HalfCheetah-v5";
-    info.observation_size = 17;
-    info.action_size = 6;
-    info.action_low.assign(6, -1.0f);
-    info.action_high.assign(6, 1.0f);
+    info.observation = {{"State", 17}};
+    info.actions.assign(6, {.low = -1.0f, .high = 1.0f});
     info.max_episode_steps = 1000;
     info.step_seconds = 0.05;
     return info;
@@ -132,7 +127,7 @@ void CheckValid() {
     if (!config.rl) return;
     const auto& rl = *config.rl;
     Check(rl.environment_key == "cyxwiz.builtin:CartPole-v1" && rl.copies == 8, "the Environment's key and copies");
-    Check(rl.observation_size == 4 && rl.policy_outputs == 2 && rl.environment.discrete_actions,
+    Check(rl.observation_size == 4 && rl.policy_outputs == 2 && rl.environment.OneChoice(),
           "CartPole: 4 observations, 2 logits");
     const auto types = [](const std::vector<cyxwiz::CompiledLayer>& layers) {
         std::vector<NodeType> out;
@@ -252,6 +247,9 @@ void CheckPresentation() {
           "CartPole's facts");
     const auto pendulum = EnvironmentFacts(Pendulum());
     Check(pendulum.size() == 4 && pendulum[1].value == "1 value in [-3, 3]", "the pendulum's actions and range");
+    auto told = Pendulum();
+    told.observation.push_back({.name = "Friction", .size = 2, .policy_sees = false});
+    Check(EnvironmentFacts(told)[0].value == "6 values, 2 for a value network only", "what the policy does not see is said");
     const auto head = PolicyHeadFacts(CartPole(), 64);
     Check(head.size() == 3 && head[0].value == "Categorical, 2 choices" && head[1].value == "64 -> 2 logits (added)",
           "the Policy Head adds 64 -> 2 logits");
@@ -428,6 +426,10 @@ void CheckTd3Reference() {
           "TD3: the pendulum's reference at the node's defaults, the seeds' mean");
     auto cheetah = defaults;
     cheetah.learning_starts = 10000;
+    auto ramp = defaults;
+    ramp.actor_warmup_updates = 64;
+    Check(!cyxwiz::rl::FindTd3Reference(text, "InvertedPendulum-v5", 1, ramp),
+          "a warmed-up actor does not match a constant-rate reference");
     Check(!cyxwiz::rl::FindTd3Reference(text, "HalfCheetah-v5", 1, defaults).has_value() &&
               cyxwiz::rl::FindTd3Reference(text, "HalfCheetah-v5", 1, cheetah).has_value(),
           "TD3: HalfCheetah's reference is RL Zoo's settings'");
@@ -788,6 +790,21 @@ void CheckSac() {
     Check(squashed.size() == 3 && squashed[0].value == "Gaussian squashed by tanh, 1 action" &&
               squashed[1].value == "256 -> 1 mean and 256 -> 1 log std (added)",
           "a SAC Policy Head adds a mean and a log std per action");
+    {
+        cyxwiz::RLTrainingConfiguration huge;
+        huge.algorithm = cyxwiz::RLAlgorithm::SAC;
+        huge.keeping.keep = 2;
+        huge.sac.buffer_size = huge.sac.total_timesteps = std::numeric_limits<int64_t>::max();
+        huge.sac.report_every = 2;
+        Check(RunDiskText(RunDiskFor(huge)) == "Checkpoint storage exceeds the supported size range.",
+              "oversized checkpoint estimates do not wrap");
+        huge.sac.total_timesteps = 20;
+        huge.sac.buffer_size = 20;
+        huge.observation_size = std::numeric_limits<size_t>::max();
+        huge.policy_outputs = 2;
+        Check(RunDiskFor(huge).total == std::numeric_limits<uint64_t>::max(),
+              "oversized networks do not wrap the checkpoint estimate");
+    }
     Check(ReplayMemoryText(cyxwiz::rl::ReplayBuffer::BytesFor(1000000, 17, 6)) == "about 168 MB" &&
               ReplayMemoryText(cyxwiz::rl::ReplayBuffer::BytesFor(10000000, 17, 6)) == "about 1.7 GB" &&
               cyxwiz::rl::ReplayBuffer::BytesFor(0, 17, 6) == 0,
@@ -850,7 +867,8 @@ void CheckTd3() {
         const auto& c = rl.td3;
         Check(c.total_timesteps == 1000000 && c.buffer_size == 1000000 && c.learning_starts == 100 &&
                   c.batch_size == 256 && c.learning_rate == 1e-3f && c.gamma == 0.99f && c.tau == 0.005f &&
-                  c.train_freq == 1 && c.gradient_steps == 1 && c.policy_delay == 2 && c.action_noise &&
+                  c.train_freq == 1 && c.gradient_steps == 1 && c.policy_delay == 2 && c.actor_warmup_updates == 0 &&
+                  c.action_noise &&
                   c.action_noise_std == 0.1f && c.target_policy_noise == 0.2f && c.target_noise_clip == 0.5f &&
                   !c.normalize_observations && std::isnan(c.target_return),
               "TD3's defaults are Stable-Baselines3's, with RL Zoo's Gaussian noise 0.1");
@@ -893,13 +911,28 @@ void CheckTd3() {
         g.At(id.ppo).parameters["action_noise"] = "none";
         g.At(id.ppo).parameters["action_noise_std"] = "0";  // moot without noise
         g.At(id.ppo).parameters["policy_delay"] = "3";
+        for (const char* value : {"-1", "1.5", "1e30"}) {
+            g.At(id.ppo).parameters["actor_warmup_updates"] = value;
+            Check(!Compile(g).is_valid, "invalid TD3 actor warm-up rejected");
+        }
+        g.At(id.ppo).parameters["actor_warmup_updates"] = "0";
+        const auto export_td3 = [&]() {
+            return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch).code;
+        };
+        Check(export_td3().find("warm_up_actor") == std::string::npos, "constant actor rate needs no hook");
+        g.At(id.ppo).parameters["actor_warmup_updates"] = "64";
+        const auto script = export_td3();
+        const auto hook = script.find("model.actor.optimizer.register_step_pre_hook");
+        Check(script.find("actor_warmup_updates = 64") != std::string::npos &&
+                  hook != std::string::npos && hook < script.find("model.learn("),
+              "TD3 Python export applies warm-up only to the actor before learning");
         g.At(id.ppo).parameters["target_policy_noise"] = "0.1";
         g.At(id.ppo).parameters["target_noise_clip"] = "0.3";
         g.At(id.ppo).parameters["stop_at_return"] = "true";
         g.At(id.ppo).parameters["target_return"] = "950";
         const auto typed = Compile(g);
         Check(typed.rl && !typed.rl->td3.action_noise && typed.rl->td3.policy_delay == 3 &&
-                  typed.rl->td3.target_policy_noise == 0.1f && typed.rl->td3.target_noise_clip == 0.3f &&
+                  typed.rl->td3.actor_warmup_updates == 64 && typed.rl->td3.target_policy_noise == 0.1f && typed.rl->td3.target_noise_clip == 0.3f &&
                   typed.rl->td3.target_return == 950.0f,
               "no noise, a policy delay, the target smoothing and a target return are read:" + Issues(typed));
     }
@@ -1200,7 +1233,7 @@ void CheckGraphTask() {
                       document.groups[1][0].Find("weight") && *document.groups[1][0].Find("weight") == rl::TaskValue::Setting("forward", 1.0),
                   "the task document has the Environment node's model, numbers and settings and each node's terms");
             // The fake plugin sizes the observation from the task it was handed
-            Check(config.rl->observation_size == 6 && config.rl->environment.observation_size == 6,
+            Check(config.rl->observation_size == 6 && config.rl->environment.ObservationSize() == 6,
                   "the networks are sized from the environment as the task makes it: " +
                       std::to_string(config.rl->observation_size));
         }
@@ -1474,9 +1507,8 @@ void CheckRulesPage() {
     in.info = Cheetah();
     in.info.id = "Arm";
     in.info.description = "An arm.";
-    in.info.action_low = {-1.0f, -1.0f, -2.0f, -3.0f, -std::numeric_limits<float>::infinity(), 0.0f};
-    in.info.action_high = {1.0f, 1.0f, 2.0f, 2.0f, std::numeric_limits<float>::infinity(),
-                           std::numeric_limits<float>::infinity()};
+    in.info.actions = {{.low = -1.0f, .high = 1.0f}, {.low = -1.0f, .high = 1.0f}, {.low = -2.0f, .high = 2.0f},
+                       {.low = -3.0f, .high = 2.0f}, {},                          {.low = 0.0f}};
     in.rules = PluginEnvironmentRules{"Rigid bodies 2.0",
                                       "arm.xml",
                                       {{PluginRuleKind::Start, "At rest", "Hanging down", "", 1},
@@ -1524,7 +1556,7 @@ void CheckRulesPage() {
               page.description == "A pole on a cart.",
           "an older plugin's own words are shown: " + page.subtitle);
     row(page, "Start", ": Not described by the plugin");
-    row(page, "Observations", "4 values: Not described by the plugin");
+    row(page, "Observations", "State (4 values): ");
     row(page, "Action", "1 value: -3 to 3" + dot + "Not described by the plugin");
     row(page, "Reward", "alive: +1 | effort: ");
     row(page, "Episode end", "fell:  | Step limit: Cut after 1000 actions");
@@ -1541,6 +1573,21 @@ void CheckRulesPage() {
           "why the rules are not here is shown, and no step time is made up");
     row(page, "Reward", ": Not described by the plugin");
     row(page, "Episode end", "Before the step limit: Not described by the plugin | Step limit: None");
+
+    // The description's names, units and ranges, where it gives them
+    in.info.observation = {{"Angle", 1, "rad"}, {"Speeds", 2, "rad/s"}, {.name = "Load", .unit = "kg", .policy_sees = false}};
+    in.info.actions = {{.name = "Voltage", .unit = "V", .low = -12.0f, .high = 12.0f},
+                       {.name = "Gear", .choices = 2, .choice_names = {"low", "high"}},
+                       {.choices = 9}};
+    page = BuildPage(in);
+    row(page, "Observations", "Angle (rad):  | Speeds (2 values, rad/s):  | "
+                              "Load (kg): only a value network sees it, while it trains");
+    row(page, "Action", "Voltage (V): -12 to 12 | Gear: one of low, high | Action 3: one of 9 choices");
+    Check(page.flow[0].value == "3 observations", "the policy gets what it sees: " + page.flow[0].value);
+    in.rules = PluginEnvironmentRules{"", "", {{PluginRuleKind::Observation, "Motor", "Angle and speeds", "", 3},
+                                               {PluginRuleKind::Observation, "Load", "Its weight", "kg", 1}}};
+    row(BuildPage(in), "Observations", "Motor (3 values): Angle and speeds | Load (kg): Its weight" + dot +
+                                           "only a value network sees it, while it trains");
 
     // Rules that leave a kind out fall back for that kind alone
     in.rules = PluginEnvironmentRules{"", "", {{PluginRuleKind::Reward, "Alive", "+1 a step", "", 1}}};
@@ -1572,7 +1619,7 @@ void CheckRulesPage() {
     in.engine_terms = {python(0, "lean", 2, 1.0), python(1, "up", 1, 0.5), python(2, "down", 1, 1.0)};
     page = BuildPage(in);
     Check(page.flow[0].value == "6 observations", "the policy sees the Python observations too: " + page.flow[0].value);
-    row(page, "Observations", "4 values: Not described by the plugin | lean: Upright, a Python term the Engine runs" + dot +
+    row(page, "Observations", "State (4 values):  | lean: Upright, a Python term the Engine runs" + dot +
                                   "2 values");
     row(page, "Reward", ": Not described by the plugin | up: Upright, a Python term the Engine runs" + dot + "weight 0.5");
     in.info.task_setting = "task";
@@ -1719,6 +1766,173 @@ void CheckEnvironmentToShow() {
 
 }  // namespace
 
+// The learner's Checkpoints settings (rl/run_keeping.h): what a run keeps of
+// itself as each learner compiles it, what is refused, and what the node says
+// it takes on disk
+void CheckRunKeeping() {
+    using namespace cyxwiz::rl_graph;
+    namespace keeping = cyxwiz::rl_keeping;
+    const std::string cheetah = "test.continuous:HalfCheetah-v5";
+    const auto graph = [&](NodeType learner, Ids& id, int units = 64) {
+        Graph g = learner == NodeType::DQN ? rl_graph_test::DqnPattern(id, units)
+                                           : Pattern(id, units, NodeType::ReLU, learner);
+        if (learner == NodeType::SAC || learner == NodeType::TD3) g.At(id.env).parameters["environment"] = cheetah;
+        return g;
+    };
+    const auto kept = [](const cyxwiz::TrainingConfiguration& config, double seconds, int keep, int starts) {
+        return config.is_valid && config.rl && config.rl->keeping.save_every_seconds == seconds &&
+               config.rl->keeping.keep == keep && config.rl->keeping.compare_starts == starts;
+    };
+    for (const NodeType learner : {NodeType::PPO, NodeType::SAC, NodeType::TD3, NodeType::DQN}) {
+        Ids id{};
+        Graph g = graph(learner, id);
+        auto& node = g.At(id.ppo).parameters;
+        const std::string name = g.At(id.ppo).name;
+        Check(node.count(keeping::kSaveEveryMinutes) && node.at(keeping::kSaveEveryMinutes) == "5" &&
+                  node.at(keeping::kKeep) == "2" && node.at(keeping::kCompare) == "true" &&
+                  node.at(keeping::kCompareStarts) == "100",
+              name + ": a new node starts with a checkpoint every 5 minutes, two kept, best against last on 100 starts");
+        auto config = Compile(g);
+        Check(kept(config, 300.0, 2, 100), name + ": which a run takes as 300 seconds, 2 and 100:" + Issues(config));
+        // A graph saved before the settings were there
+        for (const char* key : {keeping::kSaveEveryMinutes, keeping::kKeep, keeping::kCompare, keeping::kCompareStarts})
+            node.erase(key);
+        config = Compile(g);
+        Check(kept(config, 300.0, 2, 100), name + ": a graph without the settings keeps the same:" + Issues(config));
+        node[keeping::kSaveEveryMinutes] = "0";
+        node[keeping::kKeep] = "0";
+        node[keeping::kCompare] = "false";
+        node[keeping::kCompareStarts] = "9";  // not read while best and last are not compared
+        config = Compile(g);
+        Check(kept(config, 0.0, 0, 0),
+              name + ": 0 minutes, none kept and no comparison, whatever its starts say:" + Issues(config));
+        node[keeping::kSaveEveryMinutes] = "1440";
+        node[keeping::kKeep] = "100";
+        node[keeping::kCompare] = "true";
+        node[keeping::kCompareStarts] = "1000";
+        config = Compile(g);
+        Check(kept(config, 86400.0, 100, 1000), name + ": the largest of each:" + Issues(config));
+        node[keeping::kSaveEveryMinutes] = "12";
+        node[keeping::kKeep] = "7";
+        node[keeping::kCompareStarts] = "10";
+        config = Compile(g);
+        Check(kept(config, 720.0, 7, 10), name + ": 12 minutes are 720 seconds; 7 kept; 10 starts:" + Issues(config));
+        const auto refused = [&](const char* key, const char* value, const std::string& words) {
+            const std::string before = node[key];
+            node[key] = value;
+            const auto bad = Compile(g);
+            Check(!bad.is_valid && !bad.rl && HasIssue(bad, cyxwiz::IssueLevel::Error, words),
+                  name + ": " + key + " = " + value + " is refused:" + Issues(bad));
+            node[key] = before;
+        };
+        refused(keeping::kSaveEveryMinutes, "-1", "Save every must be from 0 to 1440 minutes");
+        refused(keeping::kSaveEveryMinutes, "1441", "Save every must be from 0 to 1440 minutes");
+        refused(keeping::kSaveEveryMinutes, "soon", "'save_every_minutes' is not a number: soon");
+        refused(keeping::kKeep, "-1", "Keep resume checkpoints must be from 0 to 100");
+        refused(keeping::kKeep, "101", "Keep resume checkpoints must be from 0 to 100");
+        refused(keeping::kKeep, "two", "'keep_resume_checkpoints' is not a number: two");
+        refused(keeping::kCompareStarts, "9", "Best and last are compared on 10 to 1000 starts");
+        refused(keeping::kCompareStarts, "1001", "Best and last are compared on 10 to 1000 starts");
+        refused(keeping::kCompareStarts, "many", "'compare_starts' is not a number: many");
+        config = Compile(g);
+        Check(kept(config, 720.0, 7, 10), name + ": and compiles again with each put back:" + Issues(config));
+    }
+
+    // ---- What that takes on disk
+    // The numbers of the networks each learner builds (the run's test compares them with built ones)
+    const auto numbers = [&](NodeType learner, int units, const char* environment = nullptr) {
+        Ids id{};
+        Graph g = graph(learner, id, units);
+        if (environment) g.At(id.env).parameters["environment"] = environment;
+        const auto config = Compile(g);
+        return config.rl ? LearnerNetworkNumbers(*config.rl) : NetworkNumbers{};
+    };
+    const auto are = [](const NetworkNumbers& n, uint64_t saved, uint64_t trained) {
+        return n.saved == saved && n.trained == trained;
+    };
+    // PPO on CartPole's choice of 2: 4 -> 64 -> 64 -> 2 and 4 -> 64 -> 64 -> 1
+    Check(are(numbers(NodeType::PPO, 64), 4610 + 4545, 4610 + 4545), "PPO's policy and value networks, no deviation on a choice");
+    // ... and with one continuous action: 4 -> 64 -> 64 -> 1 twice and its log standard deviation
+    Check(are(numbers(NodeType::PPO, 64, "test.continuous:InvertedPendulum-v5"), 4545 + 1 + 4545, 4545 + 1 + 4545),
+          "PPO's deviation is one number for each action");
+    // SAC on HalfCheetah: 17 -> 256 -> 256 -> 12, two of 23 -> 256 -> 256 -> 1 with their targets, the entropy weight
+    Check(are(numbers(NodeType::SAC, 256), 73484 + 4 * 72193 + 1, 73484 + 2 * 72193 + 1),
+          "SAC's policy, twin Q networks, their targets and its entropy weight");
+    // TD3: 17 -> 256 -> 256 -> 6 and the twin Q networks, each with a target
+    Check(are(numbers(NodeType::TD3, 256), 2 * (71942 + 2 * 72193), 71942 + 2 * 72193),
+          "TD3's policy and twin Q networks, each with its target");
+    // DQN on CartPole: 4 -> 64 -> 64 -> 2 and its target
+    Check(are(numbers(NodeType::DQN, 64), 2 * 4610, 4610), "DQN's Q network and its target");
+    // A Layer Norm holds a scale and a shift for each value it takes: 128 more after the policy's first 64
+    {
+        Ids id{};
+        Graph g = graph(NodeType::PPO, id);
+        const int norm = g.Add(NodeType::LayerNorm, "Policy Norm");
+        g.Unlink(id.p1, id.pa1);
+        g.Link(id.p1, norm);
+        g.Link(norm, id.pa1);
+        const auto config = Compile(g);
+        Check(config.rl && are(LearnerNetworkNumbers(*config.rl), 4610 + 128 + 4545, 4610 + 128 + 4545),
+              "a Layer Norm's scale and shift are counted:" + Issues(config));
+    }
+
+    const auto disk = [&](NodeType learner, int units, const std::map<std::string, std::string>& settings) {
+        Ids id{};
+        Graph g = graph(learner, id, units);
+        for (const auto& [key, value] : settings) g.At(id.ppo).parameters[key] = value;
+        const auto config = Compile(g);
+        return config.rl ? RunDiskText(RunDiskFor(*config.rl)) : "does not compile:" + Issues(config);
+    };
+    // Two checkpoints, each of the networks' numbers four times over (146 kB), 7 rollouts' reports and the rest
+    Check(disk(NodeType::PPO, 64, {}) == "About 1 MB on disk for this run.", "PPO's two checkpoints: " + disk(NodeType::PPO, 64, {}));
+    // Never shown as less than 1 MB: one checkpoint here is a quarter of one
+    Check(disk(NodeType::PPO, 64, {{keeping::kKeep, "1"}}) == "About 1 MB on disk for this run.",
+          "PPO's one checkpoint: " + disk(NodeType::PPO, 64, {{keeping::kKeep, "1"}}));
+    // Each policy file holds the run's reports, one for each rollout of 4 copies x 128 steps: 19,532 of them
+    // here, at 600 bytes, in two files of two checkpoints
+    Ids rollouts{};
+    Graph many = graph(NodeType::PPO, rollouts);
+    many.At(rollouts.env).parameters["copies"] = "4";
+    many.At(rollouts.ppo).parameters["n_steps"] = "128";
+    many.At(rollouts.ppo).parameters["total_timesteps"] = "10000000";
+    const auto long_run = Compile(many);
+    const std::string reports = long_run.rl ? RunDiskText(RunDiskFor(*long_run.rl)) : "does not compile:" + Issues(long_run);
+    Check(reports == "About 47 MB on disk for this run.", "a long run of short rollouts keeps its many reports: " + reports);
+    // Two checkpoints of 1M transitions of 168 bytes each, of 4.6 MB of networks and of 3,000 reports twice
+    const std::string sac = disk(NodeType::SAC, 256, {{"total_timesteps", "3000000"}});
+    Check(sac == "About 353 MB on disk for this run: the replay buffer is saved too, 168 MB each time. Only its new "
+                 "part is written after the first.",
+          "SAC's on HalfCheetah, with a buffer of 1M steps in a run of 3M: " + sac);
+    // The kept ones share what they have in common: a run of 1M steps holds 1M transitions in all
+    const std::string shared = disk(NodeType::SAC, 256, {{"total_timesteps", "1000000"}});
+    Check(shared == "About 180 MB on disk for this run: the replay buffer is saved too, 168 MB each time. Only its new "
+                    "part is written after the first.",
+          "a run as long as its buffer writes each transition once: " + shared);
+    // A run shorter than its buffer never fills it
+    const std::string brief = disk(NodeType::TD3, 256, {{"total_timesteps", "100000"}});
+    Check(brief == "About 28 MB on disk for this run: the replay buffer is saved too, 17 MB each time. Only its new "
+                   "part is written after the first.",
+          "a run of 100k steps saves 100k transitions: " + brief);
+    const std::string one = disk(NodeType::SAC, 256, {{"total_timesteps", "3000000"}, {keeping::kKeep, "1"}});
+    Check(one == "About 176 MB on disk for this run: the replay buffer is saved too, 168 MB each time. Only its new "
+                 "part is written after the first.",
+          "one kept: " + one);
+    const std::string large =
+        disk(NodeType::SAC, 256, {{"total_timesteps", "100000000"}, {"buffer_size", "10000000"}, {keeping::kKeep, "3"}});
+    Check(large == "About 5.4 GB on disk for this run: the replay buffer is saved too, 1.7 GB each time. Only its new "
+                   "part is written after the first.",
+          "three of a buffer of 10M steps: " + large);
+    // DQN keeps each step's choice as one value: CartPole's 4 + 4 + 1 + 2 numbers a step. Its 5,000 reports
+    // are 12 MB of the rest
+    const std::string dqn = disk(NodeType::DQN, 64, {{"total_timesteps", "5000000"}});
+    Check(dqn == "About 100 MB on disk for this run: the replay buffer is saved too, 44 MB each time. Only its new "
+                 "part is written after the first.",
+          "DQN's on CartPole: " + dqn);
+    for (const NodeType learner : {NodeType::PPO, NodeType::SAC})
+        Check(disk(learner, 64, {{keeping::kKeep, "0"}}) == "No checkpoint is written: a run that is cut off cannot go on.",
+              "with none kept the node says that none is written: " + disk(learner, 64, {{keeping::kKeep, "0"}}));
+}
+
 int main() {
     cyxwiz::SetRLTaskSettingLookup([](const std::string& key) { return key == kGraphEnvironment ? std::string("task") : std::string(); });
     cyxwiz::SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>& settings,
@@ -1737,7 +1951,7 @@ int main() {
             info = Pendulum();
             info.id = "Task";
             info.task_setting = "task";
-            info.observation_size = static_cast<int>(3 * document.groups[0].size());
+            info.observation = {{"State", static_cast<int>(3 * document.groups[0].size())}};
             return true;
         }
         if (key == "test.continuous:InvertedPendulum-v5") {
@@ -1750,7 +1964,7 @@ int main() {
         }
         if (key == "test.unbounded:Pendulum") {  // an actuator without a control range
             info = Pendulum();
-            info.action_high = {std::numeric_limits<float>::infinity()};
+            info.actions[0].high = std::numeric_limits<float>::infinity();
             return true;
         }
         if (key != "cyxwiz.builtin:CartPole-v1") return false;
@@ -1771,6 +1985,7 @@ int main() {
     CheckSac();
     CheckTd3();
     CheckDqn();
+    CheckRunKeeping();
     CheckExamples();
     if (failures == 0) std::printf("test_rl_graph_compile: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -26,8 +26,10 @@
 #include "algorithms/arrayfire_backend_utils.h"
 #include "algorithms/arrayfire_eval.h"
 #include "algorithms/arrayfire_host_materialization.h"
+#include "core/tensor_math_utils.h"
 #include "training_profile_fence.h"
 #include <cyxwiz/debug_hooks.h>
+#include <cyxwiz/linear_execution.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/utilities.h>
@@ -46,6 +48,9 @@
 #include "runtime_log_run_context.h"
 #include "sequence_tag_metrics.h"
 #include "training_batcher_setup.h"
+#include "sample_trace_sources.h"
+#include "image_dataset_batcher.h"
+#include "sample_trace_partition.h"
 #include "training_parameter_contract.h"
 #include "../plugin/registries/plugin_training_hook_manager.h"
 #include <spdlog/spdlog.h>
@@ -224,6 +229,16 @@ Tensor ApplyDeviceScalar(const Tensor& value,
         : value.GetSemanticArray() * scalar.GetSemanticArray();
     result.eval();
     return Tensor::FromSemanticArray(result, value.Shape());
+}
+
+// Sum windows and unit-weight means need no final multiply. Keep a separate
+// handle for the optimizer, which may replace gradients during clipping or
+// regularization. The window stays intact until the step succeeds. A Tensor
+// copy here would also duplicate any current host mirror.
+Tensor ScaleAccumulatedGradient(const Tensor& value, float scale) {
+    if (scale != 1.0f) return value * scale;
+    if (value.NumElements() == 0) return Tensor(value.Shape(), value.GetDataType());
+    return tensor_math_utils::FromElementwiseArray(tensor_math_utils::ElementwiseArray(value), value.Shape());
 }
 
 // Marks the run's pass for as long as it lives, and back to training when
@@ -1332,6 +1347,55 @@ void TrainingExecutor::Train(
     // here, before any metric sampler wraps them.
     snapshot_run_record_ = {};
     snapshot_run_record_.run_id = training_run_id;
+    auto& trace_facts = snapshot_run_record_.trace;
+    const sample_trace::Sources trace_sources{roles.train.get(), roles.dev.get(), roles.test.get()};
+    const bool trace_enabled = studio_live_ && studio_live_->record_history &&
+                               (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save);
+    const bool capture_input = trace_enabled || (layer_snapshot_schedule_ && layer_snapshot_schedule_->save);
+    if (capture_input && studio_live_ && studio_live_->on_prepared) {
+        try {
+            auto observe = std::move(studio_live_->on_prepared);
+            studio_live_->SetPreparation(observe(training_run_id, config_, active_train_ibatcher,
+                                                   active_val_ibatcher, active_test_ibatcher));
+        } catch (const std::exception&) {
+            spdlog::warn("Studio Debugger: preparation history unavailable");
+        }
+    }
+    if (trace_enabled) {
+        trace_facts.available = true;
+        trace_facts.seed = config_.split_seed;
+        trace_facts.stratified = config_.stratified;
+        trace_facts.shuffled = config_.shuffle;
+        trace_facts.objective = config_.GetLossName();
+        try {
+            if (active_train_ibatcher) snapshot_run_record_.class_names = active_train_ibatcher->ClassNames();
+            const auto& bindings = config_.dataset_roles;
+            const auto& train = bindings.train;
+            const auto source_id = [&](const DatasetSourceRef& part) {
+                return part.IsSupplied() && !part.joined_to_training ? part.source_node_id : train.source_node_id;
+            };
+            trace_facts.source_nodes = {train.source_node_id, source_id(bindings.dev), source_id(bindings.test)};
+            const auto* first = sample_trace::Prepared(active_train_ibatcher);
+            const auto shares = [first](const IBatcher* source) {
+                return !source || sample_trace::Shares(first, sample_trace::Prepared(source));
+            };
+            if (shares(roles.dev.get()) && shares(roles.test.get())) {
+                if (const auto* arrow = dynamic_cast<const ArrowDatasetBatcher*>(first))
+                    arrow->DescribePartition(trace_facts);
+                else if (const auto* disk = dynamic_cast<const ParquetArrowBatcher*>(first)) {
+                    if (const auto* split = disk->RowSplit()) {
+                        trace_facts.assigned.assign(split->counts.begin(), split->counts.end());
+                        sample_trace::RecordPartition(trace_facts, split->bucket.data(), split->bucket.size());
+                    }
+                } else if (roles.describe_split) roles.describe_split(trace_facts);
+            } else if ((bindings.dev.IsSupplied() && !bindings.dev.joined_to_training) ||
+                       (bindings.test.IsSupplied() && !bindings.test.joined_to_training)) {
+                trace_facts.policy = "Separate sources";
+            }
+        } catch (const std::exception&) {
+            spdlog::warn("Studio Debugger: incomplete split evidence");
+        }
+    }
     if (layer_snapshot_schedule_ && layer_snapshot_schedule_->source_count > 0) {
         auto& schedule = *layer_snapshot_schedule_;
         std::string off;
@@ -1356,6 +1420,7 @@ void TrainingExecutor::Train(
                     schedule.features = std::move(items->data);
                     schedule.labels = std::move(items->labels);
                 }
+                schedule.options.samples = taken;
                 // Use only the rows returned, and the source that actually supplied them.
                 auto& names = snapshot_run_record_.item_names;
                 for (size_t i = 0; i < taken; ++i)
@@ -1363,6 +1428,40 @@ void TrainingExecutor::Train(
                 if (std::all_of(names.begin(), names.end(), [](const std::string& n) { return n.empty(); }))
                     names.clear();
                 snapshot_run_record_.class_names = source->ClassNames();
+                if (trace_enabled && taken <= 64) {
+                    for (size_t r = 0; r < trace_facts.source_nodes.size(); ++r)
+                        if (trace_sources[r] == source) {
+                            trace_facts.evaluation_source = trace_facts.source_nodes[r];
+                            break;
+                        }
+                    for (size_t i = 0; i < taken; ++i) {
+                        const size_t index = schedule.source_index + i;
+                        trace_facts.evaluation_rows.push_back(static_cast<int64_t>(index));
+                        int part = -1;
+                        try {
+                            part = sample_trace::BoundRole(trace_sources, source, index);
+                        } catch (...) { part = -1; }
+                        trace_facts.evaluation_parts.push_back(part);
+                    }
+                    const auto& nodes = trace_facts.source_nodes;
+                    if (trace_facts.evaluation_source >= 0 && nodes.size() == trace_sources.size()) {
+                        for (size_t r = 0; r < nodes.size(); ++r) {
+                            if (!trace_sources[r] || nodes[r] < 0 || nodes[r] == trace_facts.evaluation_source ||
+                                std::find(nodes.begin(), nodes.begin() + r, nodes[r]) != nodes.begin() + r)
+                                continue;
+                            trace_facts.source_parts.resize(nodes.size());
+                            auto& parts = trace_facts.source_parts[r];
+                            for (auto index : trace_facts.evaluation_rows) {
+                                int part = -1;
+                                try {
+                                    part = sample_trace::BoundRole(trace_sources, trace_sources[r],
+                                                                   static_cast<size_t>(index));
+                                } catch (...) { /* This reader has no usable role information. */ }
+                                parts.push_back(part);
+                            }
+                        }
+                    }
+                }
                 found = true;
             } catch (const std::exception& e) {
                 off = "could not read item range starting at " + std::to_string(schedule.source_index) +
@@ -1486,6 +1585,8 @@ void TrainingExecutor::Train(
         m.test_sample_count = num_test_samples;
         m.samples_trained = 0;
     });
+    if (trace_enabled) trace_facts.counts = {static_cast<int64_t>(num_train_samples),
+        static_cast<int64_t>(num_val_samples), static_cast<int64_t>(num_test_samples)};
     FinalizePartitionManifest(
         config_.dataset_roles,
         static_cast<int64_t>(num_train_samples),
@@ -1621,6 +1722,8 @@ void TrainingExecutor::Train(
     }
     resume_identity_.run_id = checkpoint_run_id;
     snapshot_run_record_.studio_graph = studio_graph_;
+    if (layer_snapshot_schedule_) snapshot_run_record_.graph_name = layer_snapshot_schedule_->graph_name;
+    snapshot_run_record_.total_epochs = epochs;
     snapshot_run_record_.checkpoint_id = checkpoint_run_id;
     snapshot_run_record_.module_nodes.resize(module_provenance_.size(), -1);
     for (const auto& p : module_provenance_)
@@ -1639,6 +1742,8 @@ void TrainingExecutor::Train(
         resume_identity_.dataset_fingerprint =
             Utilities::HashText(resume_identity_.dataset_manifest_json, "sha256").sha256_hash;
     }
+
+    if (trace_enabled) trace_facts.dataset = resume_identity_.dataset_fingerprint;
 
     // Warm start (TOFIX143): a new run that begins from another run's weights.
     // Unlike resume, the optimizer, schedule, data order and epochs start fresh.
@@ -1767,6 +1872,10 @@ void TrainingExecutor::Train(
                 fail_run("resume_failed: " + plan_check.refusal);
                 return;
             }
+        }
+        if (checkpoint && checkpoint->Runtime().completed_epoch == (std::numeric_limits<int>::max)()) {
+            fail_run("resume_failed: the checkpoint has reached the last representable epoch");
+            return;
         }
         TrainingCheckpointState resumed_state;
         if (!checkpoint || !checkpoint->LoadTrainingState(*model_, *optimizer_, resumed_state, resume_error)) {
@@ -1959,7 +2068,14 @@ void TrainingExecutor::Train(
     const auto measured = [](const RunMeasureValue& v) {
         return v.value ? static_cast<float>(*v.value) : std::numeric_limits<float>::quiet_NaN();
     };
-    for (int epoch = start_epoch; epoch <= epochs; ++epoch) {
+    snapshot_run_record_.regression = regression_metrics;
+    const auto metric_kind = measure && measure->key == kCIndexKey ? RunMetric::Concordance
+                             : measured_only ? RunMetric::Unknown
+                          : regression_metrics ? RunMetric::Regression
+                             : active_sequence_batcher ? RunMetric::TokenAccuracy : RunMetric::Accuracy;
+    training_trace.SetRunMetric(metric_kind);
+    for (long long cursor = start_epoch; cursor <= epochs; ++cursor) {
+        const int epoch = static_cast<int>(cursor);
         spdlog::debug("TrainingExecutor: Epoch {} starting", epoch);
         if (ShouldStop()) break;
         // Check plugin early stopping
@@ -2025,6 +2141,13 @@ void TrainingExecutor::Train(
                 : config_.learning_rate;
             cyxwiz::plugin::PluginTrainingHookManager::Instance().NotifyEpochStart(ctx);
         }
+
+        // Keep BLAS for sustained training. For short OpenCL jobs the first
+        // BLAS dispatch alone can take longer than the entire Dense run.
+        const ScopedLinearExecution linear_execution(
+            bound_platform == DeviceType::OPENCL && !round_run_ && !active_sequence_batcher &&
+            active_train_ibatcher && ScopedLinearExecution::ShortRun(active_train_ibatcher->GetNumBatches(),
+                                                                     training_epochs_));
 
         // One epoch loop for every kind of batch (TOFIX242 2.2c)
         size_t pass_samples = 0;
@@ -2198,7 +2321,16 @@ void TrainingExecutor::Train(
                 }
             }
         });
-        CrashRunRecorder::Instance().UpdateLastExecutedEpoch(epoch);
+        const RunScore train_score = ReportScore(metric_kind, epoch, current.train_loss, current.train_accuracy,
+            current.train_mae, current.train_rmse, static_cast<float>(current.train_measure.value.value_or(-1.0)),
+            current.train_measure.text);
+        const RunScore validation_score = validation_has_loss
+            ? ReportScore(metric_kind, epoch, current.val_loss, current.val_accuracy, current.val_mae,
+                          current.val_rmse, static_cast<float>(current.val_measure.value.value_or(-1.0)),
+                          current.val_measure.text)
+            : RunScore{};
+        CrashRunRecorder::Instance().UpdateLastExecutedEpoch(epoch, metric_kind, train_score);
+        training_trace.RecordEpochMetrics(train_score, validation_score, epoch_time * 1000.0f);
 
         if (scheduler_controller_) {
             // What a plateau scheduler watches fall: the validation loss, or
@@ -2217,13 +2349,7 @@ void TrainingExecutor::Train(
         }
 
         // Epoch callback
-        if (epoch_cb) {
-            epoch_cb(epoch, current.train_loss, current.train_accuracy,
-                     validation_has_loss ? current.val_loss : std::numeric_limits<float>::quiet_NaN(),
-                     validation_has_loss ? current.val_accuracy : -1.0f,
-                     epoch_time);
-        }
-
+        std::string epoch_message;
         // The run's measure beside other figures (nothing without one).
         const std::string beside =
             (current.angular_margin.empty() ? std::string() : ", margin=" + current.angular_margin) +
@@ -2231,7 +2357,7 @@ void TrainingExecutor::Train(
                  ? MeasureLogWords(*measure, &current.train_measure, validation_ran_this_epoch ? &current.val_measure : nullptr)
                  : std::string());
         if (validation_ran_this_epoch && held_out_classes) {
-            spdlog::info("Epoch {}/{}: loss={:.4f}, acc={:.2f}%{} ({:.1f}s, {:.0f} samples/sec)", epoch, epochs,
+            epoch_message = fmt::format("Epoch {}/{}: loss={:.4f}, acc={:.2f}%{} ({:.1f}s, {:.0f} samples/sec)", epoch, epochs,
                          current.train_loss, current.train_accuracy * 100,
                          current.val_measure.value ? beside : beside + ", val_" + measure->key + "=" + measure->none_log +
                                                                   (current.val_measure.note.empty()
@@ -2241,41 +2367,31 @@ void TrainingExecutor::Train(
             TrainingTraceCollector::Instance().RecordRuntimeEvent(
                 "Validation", "epoch " + std::to_string(epoch) + ": " + MeasureHeaderWords(*measure, current.val_measure));
         } else if (validation_ran_this_epoch && measured_only) {
-            spdlog::info("Epoch {}/{}: loss={:.4f}, {}={}, val_loss={:.4f}, val_{}={}{} ({:.1f}s, {:.0f} samples/sec)",
+            epoch_message = fmt::format("Epoch {}/{}: loss={:.4f}, {}={}, val_loss={:.4f}, val_{}={}{} ({:.1f}s, {:.0f} samples/sec)",
                          epoch, epochs, current.train_loss, measure->key, MeasureWords(*measure, current.train_measure), current.val_loss,
                          measure->key, MeasureWords(*measure, current.val_measure), current.train_measure.log_extra, epoch_time,
                          samples_per_sec);
-            TrainingTraceCollector::Instance().RecordValidationMetrics(
-                epoch, current.train_loss, 0.0f, current.val_loss, 0.0f, epoch_time * 1000.0f);
         } else if (validation_ran_this_epoch && regression_metrics) {
-            spdlog::info(
+            epoch_message = fmt::format(
                 "Epoch {}/{}: loss={:.4f}, mae={:.4f}, rmse={:.4f}, "
                 "val_loss={:.4f}, val_mae={:.4f}, val_rmse={:.4f}{} "
                 "({:.1f}s, {:.0f} samples/sec)",
                 epoch, epochs, current.train_loss, current.train_mae,
                 current.train_rmse, current.val_loss, current.val_mae,
                 current.val_rmse, beside, epoch_time, samples_per_sec);
-            TrainingTraceCollector::Instance().RecordValidationMetrics(
-                epoch, current.train_loss, 0.0f, current.val_loss, 0.0f,
-                epoch_time * 1000.0f);
+
         } else if (validation_ran_this_epoch) {
-            spdlog::info("Epoch {}/{}: loss={:.4f}, acc={:.2f}%, val_loss={:.4f}, val_acc={:.2f}%{} ({:.1f}s, {:.0f} samples/sec)",
+            epoch_message = fmt::format("Epoch {}/{}: loss={:.4f}, acc={:.2f}%, val_loss={:.4f}, val_acc={:.2f}%{} ({:.1f}s, {:.0f} samples/sec)",
                          epoch, epochs, current.train_loss, current.train_accuracy * 100,
                          current.val_loss, current.val_accuracy * 100, beside, epoch_time, samples_per_sec);
-            TrainingTraceCollector::Instance().RecordValidationMetrics(
-                epoch,
-                current.train_loss,
-                current.train_accuracy,
-                current.val_loss,
-                current.val_accuracy,
-                epoch_time * 1000.0f);
+
         } else if (measured_only) {
-            spdlog::info("Epoch {}/{}: loss={:.4f}, {}={}, validation skipped (validation_freq={}){} ({:.1f}s, {:.0f} "
+            epoch_message = fmt::format("Epoch {}/{}: loss={:.4f}, {}={}, validation skipped (validation_freq={}){} ({:.1f}s, {:.0f} "
                          "samples/sec)",
                          epoch, epochs, current.train_loss, measure->key, MeasureWords(*measure, current.train_measure), validation_freq,
                          current.train_measure.log_extra, epoch_time, samples_per_sec);
         } else if (regression_metrics) {
-            spdlog::info(
+            epoch_message = fmt::format(
                 "Epoch {}/{}: loss={:.4f}, mae={:.4f}, rmse={:.4f}{}, "
                 "validation skipped (validation_freq={}) "
                 "({:.1f}s, {:.0f} samples/sec)",
@@ -2283,10 +2399,12 @@ void TrainingExecutor::Train(
                 current.train_rmse, beside, validation_freq, epoch_time,
                 samples_per_sec);
         } else {
-            spdlog::info("Epoch {}/{}: loss={:.4f}, acc={:.2f}%{}, validation skipped (validation_freq={}) ({:.1f}s, {:.0f} samples/sec)",
+            epoch_message = fmt::format("Epoch {}/{}: loss={:.4f}, acc={:.2f}%{}, validation skipped (validation_freq={}) ({:.1f}s, {:.0f} samples/sec)",
                          epoch, epochs, current.train_loss, current.train_accuracy * 100, beside,
                          validation_freq, epoch_time, samples_per_sec);
         }
+
+        spdlog::info("{}", epoch_message);
 
         bool stop_after_epoch = false;
         // The epoch-end resume checkpoint. A failed save is reported, not
@@ -2342,7 +2460,7 @@ void TrainingExecutor::Train(
                         spdlog::info(
                             "TrainingExecutor: Best validation checkpoint saved at epoch {} ({})",
                             epoch,
-                            validation_has_loss ? fmt::format("val_loss={:.4f}", current.val_loss)
+                            validation_has_loss ? CheckpointText(metric_kind, validation_score)
                                                 : "val_" + measure->key + "=" + MeasureText(*measure, val_measured));
                     }
                 }
@@ -2354,7 +2472,8 @@ void TrainingExecutor::Train(
                     });
                 }
             } else {
-                ++epochs_without_improvement;
+                if (epochs_without_improvement < (std::numeric_limits<int>::max)())
+                    ++epochs_without_improvement;
                 if (judge) {
                     spdlog::info("TrainingExecutor: No validation improvement for {} epoch(s) (best val {}={})",
                                  epochs_without_improvement, MeasureMidName(*judge), FineMeasureText(*judge, best_val_measure.value_or(0.0f)));
@@ -2387,6 +2506,15 @@ void TrainingExecutor::Train(
         }
 
         // An early stop makes this the last epoch for "after the last epoch".
+        // The dashboard reads the executor's metrics inside this callback.
+        // Publish after selection, including rollback if the checkpoint write failed.
+        if (epoch_cb) {
+            epoch_cb(epoch, current.train_loss, current.train_accuracy,
+                     validation_has_loss ? current.val_loss : std::numeric_limits<float>::quiet_NaN(),
+                     validation_has_loss ? current.val_accuracy : -1.0f,
+                     epoch_time);
+        }
+
         if (generation_preview_ &&
             ShouldRunPreviewAfterEpoch(config_.generation_preview, epoch, stop_after_epoch ? epoch : epochs)) {
             GenerationPreviewPoint point;
@@ -2404,25 +2532,30 @@ void TrainingExecutor::Train(
         }
 
         if (layer_snapshot_schedule_ || !studio_graph_.empty()) {
-            const TrainingRunLive m = GetLiveMetrics();
             TrainingEpochRecord record;
             record.epoch = epoch;
-            record.train_loss = m.train_loss;
-            record.train_metric = regression_metrics ? m.train_mae : m.train_accuracy;
+            record.log_line = std::move(epoch_message);
+            record.train_loss = train_score.loss;
+            record.train_metric = train_score.value;
+            record.train_rmse = train_score.rmse;
+            record.train_no_pairs = train_score.no_pairs;
+            record.train_detail = train_score.detail;
             if (validation_has_loss) {
-                record.val_loss = m.val_loss;
-                record.val_metric = regression_metrics ? m.val_mae : m.val_accuracy;
+                record.val_loss = validation_score.loss;
+                record.val_metric = validation_score.value;
+                record.val_rmse = validation_score.rmse;
+                record.val_no_pairs = validation_score.no_pairs;
+                record.val_detail = validation_score.detail;
             }
-            snapshot_run_record_.run_id = training_run_id;
-            if (layer_snapshot_schedule_) snapshot_run_record_.graph_name = layer_snapshot_schedule_->graph_name;
-            snapshot_run_record_.total_epochs = epochs;
-            snapshot_run_record_.regression = regression_metrics;
-            snapshot_run_record_.epochs.push_back(record);
-            if (layer_snapshot_schedule_ &&
-                (epoch % std::max(1, layer_snapshot_schedule_->every_epochs) == 0 || epoch == epochs || stop_after_epoch))
-                TakeLayerSnapshot(epoch, training_run_id);
-            if ((!layer_snapshot_schedule_ || layer_snapshot_schedule_->save) &&
-                (epoch == epochs || stop_after_epoch || layer_snapshot_schedule_)) {
+            snapshot_run_record_.epochs.push_back(std::move(record));
+            const bool final_epoch = epoch == epochs || stop_after_epoch;
+            const bool snapshot_due = layer_snapshot_schedule_ &&
+                (final_epoch || epoch % std::max(1, layer_snapshot_schedule_->every_epochs) == 0);
+            if (snapshot_due) TakeLayerSnapshot(epoch, training_run_id);
+            // Publish a complete curve beside each snapshot. Between snapshots
+            // keep the points in memory. The final flush also covers cancellation.
+            if ((snapshot_due || final_epoch) && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save)) {
+                snapshot_run_record_.scores = training_trace.Scores();
                 std::string error;
                 if (!SaveTrainingRunRecord(snapshot_run_record_, &error))
                     spdlog::warn("TrainingExecutor: could not save the recorded curve: {}", error);
@@ -2606,15 +2739,17 @@ void TrainingExecutor::Train(
                     restored->epoch,
                     best_checkpoint,
                     restored->val_loss,
-                    restored->val_accuracy);
+                    restored->val_accuracy, best_val_measure, restored->global_step);
                 spdlog::info("TrainingExecutor: Restored best checkpoint from epoch {} ({})", restored->epoch,
                              held_out_classes && best_val_measure
                                  ? "val_" + measure->key + "=" + MeasureText(*measure, *best_val_measure)
-                                 : fmt::format("val_loss={:.4f}", restored->val_loss));
+                                 : CheckpointText(metric_kind, training_trace.Scores().restored));
             }
         }
     }
 
+    const int evaluated_epoch = final_metrics.restored_checkpoint_epoch > 0
+        ? final_metrics.restored_checkpoint_epoch : final_metrics.last_executed_epoch;
     // The test pass, marked while it runs
     const auto evaluate_test = [this](TrainingPassBatches& test_batches) {
         const PassMark testing([this](TrainingRunPass pass) { UpdateMetrics([pass](TrainingMetrics& m) { m.pass = pass; }); },
@@ -2652,12 +2787,11 @@ void TrainingExecutor::Train(
             final_metrics.test_margin = static_cast<float>(test_evaluation.margins.MeanMargin());
             final_metrics.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
             final_metrics.has_test_metrics = true;
-            TrainingTraceCollector::Instance().RecordHeldOutTestMetrics(
-                final_metrics.last_executed_epoch,
-                test_evaluation.loss,
-                test_evaluation.accuracy,
-                final_metrics.active_model_provenance,
-                final_metrics.checkpoint_used);
+            auto test_score = ReportScore(metric_kind, evaluated_epoch, test_evaluation.loss, test_evaluation.accuracy,
+                0.f, 0.f, -1.f, {});
+            test_score.samples = num_test_samples;
+            training_trace.RecordHeldOutTestMetrics(test_score, final_metrics.active_model_provenance,
+                                                    final_metrics.checkpoint_used);
             spdlog::info(
                 "TrainingExecutor: Held-out Sequence test metrics "
                 "test_loss={:.4f}, token_acc={:.2f}%{} "
@@ -2743,12 +2877,12 @@ void TrainingExecutor::Train(
                                             : measure->none_log + (test_measure.note.empty() ? "" : " (" + test_measure.note + ")"),
                          num_test_samples);
         } else {
-            TrainingTraceCollector::Instance().RecordHeldOutTestMetrics(
-                final_metrics.last_executed_epoch,
-                test_evaluation.loss,
-                test_evaluation.accuracy,
-                final_metrics.active_model_provenance,
-                final_metrics.checkpoint_used);
+            auto test_score = ReportScore(metric_kind, evaluated_epoch, test_evaluation.loss, test_evaluation.accuracy,
+                test_evaluation.mae, test_evaluation.rmse, static_cast<float>(test_measure.value.value_or(-1.0)),
+                test_measure.text);
+            test_score.samples = num_test_samples;
+            training_trace.RecordHeldOutTestMetrics(test_score, final_metrics.active_model_provenance,
+                                                    final_metrics.checkpoint_used);
             if (measured_only) {
                 spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}{} ({} samples)",
                              test_evaluation.loss, test_beside, num_test_samples);
@@ -2815,6 +2949,14 @@ void TrainingExecutor::Train(
             ? static_cast<float>(optimizer_->GetLearningRate())
             : config_.learning_rate;
         cyxwiz::plugin::PluginTrainingHookManager::Instance().NotifyTrainingEnd(ctx);
+    }
+
+    // Post-training facts arrive after the final curve point and must survive reopening the run.
+    if (!snapshot_run_record_.epochs.empty() && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save)) {
+        snapshot_run_record_.scores = training_trace.Scores();
+        std::string error;
+        if (!SaveTrainingRunRecord(snapshot_run_record_, &error))
+            spdlog::warn("TrainingExecutor: could not save the final training record: {}", error);
     }
 
     if (stop_requested_.load()) {
@@ -2960,8 +3102,8 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         throw std::runtime_error(
             "TrainingExecutor: gradient accumulation cannot mix host and device mean denominators");
     }
-    // This function owns `grads`: a gradient that needs no weight (a sum
-    // reduction) moves into the accumulator, it is not copied
+    // This function owns the gradients. Move any that need no scaling.
+    const bool unit_weight = !mean_reduction || (!device_gradient_weight && gradient_weight == 1.0f);
     for (auto& [name, grad] : grads) {
         if (grad.GetDataType() != DataType::Float32) {
             throw std::runtime_error(
@@ -2969,7 +3111,7 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
                 name + "'");
         }
 
-        Tensor weighted_grad = !mean_reduction
+        Tensor weighted_grad = unit_weight
             ? std::move(grad)
             : device_gradient_weight != nullptr
                 ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
@@ -3029,9 +3171,9 @@ std::map<std::string, Tensor> TrainingExecutor::AverageGradientWindow() const {
         : Tensor();
     std::map<std::string, Tensor> averaged_grads;
     for (const auto& [name, accumulated] : gradient_accumulator_) {
-        averaged_grads[name] = device_weight
+        averaged_grads.emplace(name, device_weight
             ? ApplyDeviceScalar(accumulated, safe_weight, true)
-            : accumulated * host_scale;
+            : ScaleAccumulatedGradient(accumulated, host_scale));
     }
     return averaged_grads;
 }
@@ -3048,6 +3190,9 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
         total_batches, batch_loss, current_acc);
 
     const auto optimizer_start = std::chrono::steady_clock::now();
+    if (scheduler_controller_ &&
+        scheduler_controller_->GetCompletedOptimizerSteps() == (std::numeric_limits<int>::max)())
+        throw std::overflow_error("Training scheduler optimizer step count overflow");
     OptimizerStepSettings step_settings;
     step_settings.regularization_l1 = config_.regularization_l1;
     step_settings.regularization_l2 = config_.regularization_l2;
@@ -3071,9 +3216,8 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
     // while the run's provider takes it (optimizer_step.h)
     if (config_.optimizer_type == gui::NodeType::Adam) step_settings.joint_adam = &joint_adam_;
     GradientNorm norm = ApplyOptimizerStep(*model_, *optimizer_, gradients, step_settings);
-    // With clipping on, the norm as computed: NaN and infinite ones too (they
-    // are not refused). The joint step's stays on the device until a reported
-    // batch reads it.
+    // Keep the raw norm (including NaN and infinity) on the device until a
+    // reported batch needs it. CPU clipping already computed the host scalar.
     if (step_settings.grad_clip_norm > 0.0f) {
         pending_grad_norm_ = std::move(norm.device);
         if (!pending_grad_norm_) UpdateMetrics([host = norm.host](TrainingMetrics& m) { m.grad_norm = host; });
@@ -3087,6 +3231,8 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
                     total_batches, batch_loss, current_acc, optimizer_ms);
 
     UpdateMetrics([](TrainingMetrics& m) {
+        if (m.optimizer_step_count == (std::numeric_limits<int>::max)())
+            throw std::overflow_error("Training optimizer step count overflow");
         ++m.optimizer_step_count;
     });
     ++round_steps_;
@@ -3154,13 +3300,18 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
         if (!schedule.named_sample && UsesSpatialSequentialInput(config_))
             spatial = SpatialBatchFromRows(schedule.features, config_.input_shape);
         const Tensor& input = spatial ? *spatial : schedule.features;
+        const auto capture_start = std::chrono::steady_clock::now();
         LayerCaptureOptions options = schedule.options;
         options.images_batch_first = !spatial;  // TOFIX207
         options.input_channels = config_.image_channels;
         options.loss_weight = objective_->At(0).weight;
         // One backward here is one loss's: with several the step's gradients
         // are not these, so none are kept.
-        if (objective_->Count() > 1) options.gradients = false;
+        if (objective_->Count() > 1) {
+            options.gradients = false;
+            std::erase_if(options.selection.stars, [](const auto& p) { return p.key.role == "gradient"; });
+            if (!options.activations && !options.parameters) return;
+        }
         std::shared_ptr<LayerCapture> capture;
         if (schedule.named_sample) {
             Tensor storage;
@@ -3169,6 +3320,8 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
         } else {
             capture = CaptureStep(*model_, *loss_, input, schedule.labels, options, module_provenance_);
         }
+        capture->evaluation_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - capture_start).count();
         spdlog::info("TrainingExecutor: layer snapshot after epoch {} ({} layers, {:.1f} MB{})", epoch,
                      capture->Layers().size(), capture->BytesHeld() / 1048576.0,
                      capture->Truncated() ? ", over the budget: some tensors left out" : "");
@@ -3182,7 +3335,15 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
                 // It is on disk now: holding every epoch's tensors on the device
                 // would grow with the run.
                 snapshot.capture.reset();
-                PruneLayerCaptures(schedule.keep_runs);
+                // Retention counts runs. A later epoch in this run does not
+                // consume another slot or need another scan of the store.
+                bool first_save;
+                {
+                    std::lock_guard lock(layer_snapshots_mutex_);
+                    first_save = std::none_of(layer_snapshots_.begin(), layer_snapshots_.end(),
+                                              [](const auto& s) { return !s.run_id.empty(); });
+                }
+                if (first_save) PruneLayerCaptures(schedule.keep_runs, options.selection.project, run_id);
             } else {
                 spdlog::warn("TrainingExecutor: the layer snapshot after epoch {} was not saved: {}", epoch, error);
             }
@@ -3452,6 +3613,10 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
     } catch (const std::exception& e) {
         save_error = e.what();
     }
+    if (!in_epoch && completed_epoch == (std::numeric_limits<int>::max)()) {
+        spdlog::warn("TrainingExecutor: reached the last representable epoch, no further resume is possible");
+        return false;
+    }
     const auto directory = run_folder_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
                                                     : TrainingResumeCheckpointName(completed_epoch + 1, 0));
     if (!save_error.empty() ||
@@ -3475,6 +3640,10 @@ void TrainingExecutor::SetResumeFrom(std::filesystem::path checkpoint) {
 }
 
 TrainingSchedulerSpec OptimizerNodeScheduleSpec(const TrainingConfiguration& config, long long total_updates) {
+    if (total_updates <= 0 || total_updates > (std::numeric_limits<int>::max)())
+        throw std::out_of_range("lr_schedule requires a positive step count in the supported int range");
+    if (!std::isfinite(config.warmup_ratio) || config.warmup_ratio < 0.0f || config.warmup_ratio >= 1.0f)
+        throw std::invalid_argument("lr_schedule requires warmup_ratio in [0, 1)");
     if (config.lr_schedule == "one_cycle") {
         // torch.optim.lr_scheduler.OneCycleLR (cos, two phases, cycle_momentum off): from
         // learning_rate / 25 up to learning_rate over warmup_ratio of the updates, then
@@ -3501,9 +3670,6 @@ void TrainingExecutor::AttachGraphScheduleIfPending(size_t batches_per_epoch) {
     const int accumulation = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
     const long long per_epoch = (static_cast<long long>(batches_per_epoch) + accumulation - 1) / accumulation;
     const long long total = std::max<long long>(1, per_epoch * std::max(1, training_epochs_));
-    if (total > std::numeric_limits<int>::max()) {
-        throw std::runtime_error("TrainingExecutor: lr_schedule step count exceeds the supported range");
-    }
     std::string error;
     const auto resume_state = std::exchange(graph_schedule_resume_, std::nullopt);
     const TrainingSchedulerSpec spec = OptimizerNodeScheduleSpec(config_, total);
@@ -3537,6 +3703,8 @@ void TrainingExecutor::ApplySchedulerAdvance(
     }
 
     UpdateMetrics([&](TrainingMetrics& metrics) {
+        if (metrics.scheduler_step_count == (std::numeric_limits<int>::max)())
+            throw std::overflow_error("Training scheduler step count overflow");
         ++metrics.scheduler_step_count;
         metrics.learning_rate = result.learning_rate;
         metrics.learning_rate_history.push_back(result.learning_rate);
@@ -3813,6 +3981,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     };
 
     const size_t total_batches = batches.NumBatches();
+    if (total_batches > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::overflow_error("Training batch count exceeds the checkpoint and progress counter range");
     const int total = static_cast<int>(total_batches);
     AttachGraphScheduleIfPending(total_batches);
     UpdateMetrics([total](TrainingMetrics& m) {
@@ -3837,7 +4007,11 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                                      " of epoch " + std::to_string(epoch) + ", but this epoch has " +
                                      std::to_string(total_batches) + " batches");
         }
-        batches.Skip(static_cast<size_t>(resume_point.next_batch));
+        // Preserve the existing checkpoint if replay is interrupted. No
+        // optimizer step has run and trained_epoch_ remains empty.
+        if (!batches.Skip(static_cast<size_t>(resume_point.next_batch), [this] { return ShouldStop(); })) return 0;
+        if (resume_point.next_batch < total && batches.Complete())
+            throw std::runtime_error("No data remains after restoring the saved batch position");
         batch_num = resume_point.next_batch;
         last_checked_batch = batch_num;
         // Every loss's sums (TOFIX251 251.15): the plan check matched the
@@ -3902,6 +4076,10 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         }
 
         CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::GetNextBatch, epoch, batch_num + 1, total);
+        const bool trace_batch = batch_num == 0 && studio_live_ && studio_live_->record_history &&
+            epoch >= 1 && epoch <= backward_history::kEpochs && !preference_reference_ &&
+            !studio_graph_.empty() && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save);
+        if (trace_batch) batches.TracePrefix(1);
         const auto fetch_start = std::chrono::steady_clock::now();
         if (!batches.Next(step)) break;
         TrainingProfileStageFence();
@@ -3939,10 +4117,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             // Install before forward so a fused dense chain cannot hide a backward call.
             StudioRecording history_graph;
             std::optional<backward_history::Recorder> history;
-            if (studio_live_ && studio_live_->record_history && batch_num == 1 &&
-                epoch >= 1 && epoch <= backward_history::kEpochs && !preference_reference_ &&
-                step.batch && !step.batch->HasSparseFeatures() && !studio_graph_.empty() &&
-                (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save)) {
+            if (trace_batch && step.batch && !step.batch->HasSparseFeatures()) {
                 history_graph = StudioRecording::Decode(studio_graph_);
                 backward_history::Pass record;
                 record.run = snapshot_run_record_.run_id;
@@ -3952,9 +4127,13 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 record.accumulation = gradient_accumulated_batches_;
                 record.window = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
                 record.dataset = resume_identity_.dataset_fingerprint;
-                record.partition = resume_identity_.partition_fingerprint;
+                record.partition = snapshot_run_record_.trace.membership.empty()
+                    ? resume_identity_.partition_fingerprint : "roles-v1:" + snapshot_run_record_.trace.membership;
                 record.device = GetLiveMetrics().randomness.execution_device;
                 if (step.batch->row_ids.size() <= 65536) record.rows = step.batch->row_ids;
+                const auto& receipt=step.batch->trace;
+                if (receipt && !record.rows.empty() && receipt->rows==record.rows)
+                    record.transforms=std::move(receipt->steps);
                 history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
             }
             // Preserve existing instrumentation through the entire observed step.
@@ -4029,8 +4208,14 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             const auto loss_start = std::chrono::steady_clock::now();
             // Every loss's prediction (the model's heads) and loss on the device.
             const std::vector<Tensor> heads = objective_->Predictions(*model_, std::move(predictions));
+            if (history && step.Rows() && step.targets && heads.size() == 1 &&
+                config_.loss_type == gui::NodeType::CrossEntropyLoss)
+                history->CaptureRows(*step.targets, heads.front());
+            std::optional<backward_history::LossCapture> loss_capture;
+            if (history && step.Rows() && !pair_step) loss_capture.emplace(*history);
             const std::vector<Tensor> batch_losses =
                 pair_step ? std::vector<Tensor>{pair_step->loss} : pass.Forward(heads, step);
+            loss_capture.reset();
             // The batch's own loss (the total): the range test reads every
             // batch's (the run is short); a plugin's OnBatchEnd gets it (the
             // plugin API's promise), read only while a plugin listens.
@@ -4163,6 +4348,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                                                           : static_cast<double>(config_.learning_rate),
                              config_.grad_clip_norm > 0.0f ? fmt::format(" grad_norm={:.3g}", snapshot.grad_norm)
                                                            : std::string());
+            } else if (metrics.TimeToEvent()) {
+                spdlog::info("Epoch {} [{}/{}] loss={:.4f} C-index pending until epoch end ({:.1f}s, {:.1f} batches/s)",
+                             epoch, batch_num, total_batches, current_loss, elapsed_s, rate);
             } else if (metrics.Regression()) {
                 spdlog::info("Epoch {} [{}/{}] loss={:.4f} mae={:.4f} rmse={:.4f} ({:.1f}s, {:.1f} batches/s)", epoch,
                              batch_num, total_batches, current_loss, metrics.Mae(), metrics.Rmse(), elapsed_s, rate);
@@ -4254,7 +4442,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     return pass_samples;
 }
 
-ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batches) {
+ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batches, int validation_epoch) {
     // The pass's loss and metrics summed on the device, read once at its end
     // (TOFIX242 2.2a); one pass for every kind of data (2.2c).
     if (!objective_) throw std::runtime_error("TrainingExecutor: the loss is not built");
@@ -4267,6 +4455,16 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     double fetch_max_ms = 0.0;
 
     batches.Reset();
+    std::unique_ptr<backward_history::Validation> trace;
+    if (validation_epoch>0 && validation_epoch<=backward_history::kEpochs &&
+        studio_live_ && studio_live_->record_history && !preference_reference_ && !batches.Sequences() &&
+        !studio_graph_.empty() && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save) &&
+        objective_->Count()<=16) {
+        trace = std::make_unique<backward_history::Validation>();
+        trace->run=snapshot_run_record_.run_id;
+        trace->epoch=validation_epoch;
+    }
+    batches.TracePrefix(trace ? backward_history::kValidationRows : 0);
     TrainingStepInput step;
     while (!batches.Complete()) {
         if (ShouldStop()) break;
@@ -4293,7 +4491,25 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
                 pair_margins.Add(pairs.margins);
                 last_predictions_ = std::move(pairs.chosen_logits);
             } else {
-                last_predictions_ = EvaluateStep(*model_, config_, batches, step, pass);
+                if (trace && trace->processed<backward_history::kValidationRows &&
+                    (!step.batch || step.batch->HasSparseFeatures() || !step.Rows() || step.size>4096 ||
+                     step.batch->row_ids.size()!=step.size)) trace.reset();
+                if (trace && trace->processed<backward_history::kValidationRows) {
+                    backward_history::Pass observed;
+                    observed.rows=step.batch->row_ids;
+                    std::optional<backward_history::LossCapture> tap;
+                    tap.emplace(*objective_,observed);
+                    auto heads=EvaluateHeads(*model_,config_,batches,step,pass);
+                    tap.reset();
+                    trace->Append(*objective_,step,heads,observed);
+                    last_predictions_=std::move(heads.front());
+                } else {
+                    last_predictions_=EvaluateStep(*model_,config_,batches,step,pass);
+                }
+                if (trace) {
+                    trace->processed+=step.size;
+                    ++trace->batches;
+                }
             }
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(evaluation.batches) + " of the evaluation after epoch " +
@@ -4310,6 +4526,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     }
     // The total: early stopping and the best checkpoint follow it (design section 17).
     evaluation.loss = pass.Total();
+    if (trace && !ShouldStop() && batches.Complete()) trace->Finish(*objective_,pass);
     if (pass.Count() > 1)
         for (size_t i = 0; i < pass.Count(); ++i) evaluation.losses.push_back(pass.Loss(i));
     evaluation.accuracy = metrics.Accuracy();
@@ -4344,7 +4561,7 @@ bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
         const PassMark validating(
             [this](TrainingRunPass pass) { UpdateMetrics([pass](TrainingMetrics& m) { m.pass = pass; }); },
             TrainingRunPass::Validation);
-        return Evaluate(batches);
+        return Evaluate(batches,GetLiveMetrics().current_epoch);
     }();
     const bool sequences = batches.Sequences();
     if (evaluation.batches == 0 || (sequences && evaluation.token_count == 0)) return NoValidation();

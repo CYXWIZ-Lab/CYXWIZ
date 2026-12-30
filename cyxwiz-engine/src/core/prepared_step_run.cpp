@@ -110,6 +110,7 @@ struct StepRun {
     bool cancelled = false;
     std::string dataset;  // the node's result, when there is one
     std::string error;    // why there is none ("" when cancelled)
+    std::map<int, PipelineNodeRunFacts> observations;  // what each step ran, when asked for
 };
 
 // The steps up to `target` (training-only nodes never are) run on `executor`:
@@ -120,7 +121,7 @@ StepRun RunSteps(PipelineExecutor& executor, const std::vector<gui::MLNode>& nod
                  const std::vector<gui::NodeLink>& links, const gui::MLNode& target,
                  std::optional<TrainingSplitPolicy> policy, const std::filesystem::path* scratch,
                  const StepRunRoots& roots, const std::function<bool()>& cancelled,
-                 const std::function<void(float, const std::string&)>& progress) {
+                 const std::function<void(float, const std::string&)>& progress, bool capture_steps = false) {
     StepRun run;
     OwnIds own;
     if (scratch) {
@@ -151,6 +152,7 @@ StepRun RunSteps(PipelineExecutor& executor, const std::vector<gui::MLNode>& nod
     const bool finished = executor.ExecutePipeline(pipeline_json.dump());
     executor.SetProgressCallback({});  // the executor outlives what it refers to
     run.ran = true;
+    if (capture_steps) run.observations = executor.GetNodeRunFacts();
     if (cancelled && cancelled()) {
         run.cancelled = true;
         executor.ReleaseAll();
@@ -265,7 +267,7 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
                              const std::function<bool()>& cancelled,
                              const std::function<void(float, const std::string&)>& progress,
                              PipelineExecutor* keep_owner,
-                             const StepRunOverride* run_override) {
+                             const StepRunOverride* run_override, bool capture_steps) {
     PreparedStepResult out;
     const NodeIndex index(nodes);
     const gui::MLNode* target = index.Find(node);
@@ -315,8 +317,9 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
         run_override ? std::optional<TrainingSplitPolicy>(run_override->policy) : TrainingSplitPolicyOf(nodes, links);
     PipelineExecutor executor;
     const StepRun run = RunSteps(executor, nodes, links, *target, policy,
-                                 run_override ? &run_override->scratch : nullptr, roots, cancelled, progress);
+                                 run_override ? &run_override->scratch : nullptr, roots, cancelled, progress, capture_steps);
     out.ran = run.ran;
+    out.observations = run.observations;
     out.cancelled = run.cancelled;
     out.error = run.error;
     if (run.dataset.empty()) return out;

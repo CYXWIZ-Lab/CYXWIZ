@@ -22,6 +22,10 @@ Tensor AfToTensor(const af::array& arr);
 Tensor AfToTensor(const af::array& arr,
                   const std::vector<size_t>& semantic_shape);
 af::array ApplyReduction(const af::array& loss, Reduction reduction);
+// Observe the existing scalar reduction only when sample tracing is armed.
+af::array ReduceAndTrace(const Loss* owner, const char* kind, const af::array& terms, Reduction reduction);
+void TraceRows(const Loss* owner, const char* kind, const af::array& terms,
+               const af::array* mask, const af::array& reduced, Reduction reduction) noexcept;
 af::array StableSoftmax(const af::array& x, int axis = 0);
 af::array SignLike(const af::array& x);
 

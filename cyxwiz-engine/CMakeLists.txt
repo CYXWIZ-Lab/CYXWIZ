@@ -96,6 +96,10 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/plugin_context.h
     plugin/plugin_fingerprint.h
     plugin/plugin_ui.h
+    plugin/environment_api.h
+    plugin/environment_state_api.h
+    plugin/environment_plugin.h
+    plugin/environment_text.h
     plugin/interfaces/arrow_c_stream.h
     plugin/interfaces/i_analytics_provider.h
     plugin/interfaces/i_command_provider.h
@@ -104,6 +108,7 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/interfaces/i_node_provider.h
     plugin/interfaces/i_simulation_provider.h
     plugin/interfaces/i_environment_provider.h
+    plugin/interfaces/i_environment_batch_state.h
     plugin/interfaces/i_environment_evaluation_provider.h
     plugin/interfaces/i_environment_rules_provider.h
     plugin/interfaces/i_task_provider.h
@@ -137,6 +142,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/registries/plugin_command_registry.cpp
     src/plugin/registries/plugin_preferences_registry.cpp
     src/plugin/registries/plugin_simulation_registry.cpp
+    src/plugin/environment_client.cpp
     src/plugin/registries/plugin_environment_registry.cpp
     src/plugin/registries/plugin_task_registry.cpp
     src/plugin/builtin/classic_control_environments.cpp
@@ -365,8 +371,11 @@ set(ENGINE_SOURCES
     src/core/layer_embedding.cpp
     src/core/unit_weights.cpp
     src/core/training_snapshots_presentation.cpp
+    src/core/studio_compare_presentation.cpp
     src/core/training_difference.cpp
+    src/core/sample_trace_presentation.cpp
     src/core/debug_sample_source.cpp
+    src/core/debug_preparation.cpp
     src/core/debug_numerics.cpp
     src/core/debug_batch_inspector.cpp
     src/core/debug_node_inspector.cpp
@@ -461,6 +470,7 @@ set(ENGINE_SOURCES
     src/core/node_executors/time_series_analysis_operators.cpp  # Phase 5 Band 1
     # Plugin system (loader/manager only; host sources in cyxwiz-plugin-host)
     src/plugin/plugin_loader.cpp
+    src/plugin/environment_only_plugin.cpp
     src/plugin/plugin_manager.cpp
     src/plugin/plugin_pack_trust.cpp
     src/plugin/engine_plugin_context.cpp
@@ -825,8 +835,11 @@ set(ENGINE_SOURCES
     src/gui/pair_scores_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
+    src/gui/panels/studio_debugger_preparation.cpp
+    src/gui/panels/studio_debugger_run_view.cpp
     src/gui/panels/studio_debugger_runtime.cpp
     src/gui/panels/studio_debugger_replay.cpp
+    src/gui/panels/studio_debugger_sample_trace.cpp
     src/gui/panels/studio_debugger_live.cpp
     src/gui/panels/studio_debugger_optimizer.cpp
     src/gui/panels/studio_debugger_layers.cpp
@@ -1266,10 +1279,12 @@ add_library(cyxwiz-rl-run STATIC
     src/gui/graph_file.cpp
     src/core/rl/rl_training_run.cpp
     src/core/rl/trained_policy.cpp
+    src/core/rl/rl_checkpoint.cpp  # a run's checkpoints: written while it trains, opened to go on
     src/core/rl/policy_evaluation.cpp  # plays policies on chosen conditions, each on the same starts
     src/core/rl/evaluation_report.cpp  # an evaluation as JSON and CSV
     src/core/rl_playback_presentation.cpp
     src/core/rl_evaluate_presentation.cpp  # what the Evaluate tab says
+    src/core/rl_keeping_presentation.cpp  # what the screens say about what a run keeps of itself
     src/core/formats/cyxmodel_format.cpp
     src/core/formats/cyxmodel_archive.cpp
     src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
@@ -1308,6 +1323,11 @@ target_link_libraries(cyxwiz-engine-objects PUBLIC
     cyxwiz-implot3d cyxwiz-runtime-bootstrap cyxwiz-image-cv cyxwiz-rl-run)
 
 add_executable(cyxwiz-engine src/main.cpp)
+# A targeted build should provide the same CUDA training kernels as an
+# all-targets build. Keep the module optional and loaded only at runtime.
+if(TARGET cyxwiz-nvidia-provider)
+    add_dependencies(cyxwiz-engine cyxwiz-nvidia-provider)
+endif()
 target_link_libraries(cyxwiz-engine PRIVATE cyxwiz-engine-objects)
 if(WIN32)
     add_dependencies(cyxwiz-engine cyxwiz-runtime-bootstrapper cyxwiz-cli)
@@ -1616,11 +1636,10 @@ install(DIRECTORY resources/
     DESTINATION share/cyxwiz/resources
 )
 
-# ===== Test: Python Compatibility Policy =====
+# The test supplies RunHidden so discovery uses deterministic interpreter aliases.
 add_executable(test_python_requirements
     tests/test_python_requirements.cpp
     src/core/python_detector.cpp
-    src/core/child_process.cpp
 )
 
 target_include_directories(test_python_requirements PRIVATE
@@ -3387,12 +3406,50 @@ add_dependencies(test_plugin_fingerprint fingerprint_ok_plugin fingerprint_other
 set_target_properties(test_plugin_fingerprint PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME plugin_fingerprint COMMAND test_plugin_fingerprint)
 
+# ===== Test: how a plugin's environments cross to the Engine, and plugins that are only that (TOFIX262) =====
+# One in C, with warnings as errors: the frozen header is a C header
+add_library(environment_plugin_c SHARED tests/environment_plugin_c.c)
+set_target_properties(environment_plugin_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_compile_options(environment_plugin_c PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W4;/WX,-Wall;-Wextra;-Werror>)
+if(UNIX)
+    target_link_libraries(environment_plugin_c PRIVATE m)
+endif()
+add_library(environment_plugin_cpp SHARED tests/environment_plugin_cpp.cpp)
+target_compile_features(environment_plugin_cpp PRIVATE cxx_std_20)
+foreach(_environment_plugin environment_plugin_c environment_plugin_cpp)
+    target_include_directories(${_environment_plugin} PRIVATE "${CYXWIZ_PLUGIN_SDK_INCLUDE_DIR}")
+    set_target_properties(${_environment_plugin} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins")
+endforeach()
+# And one whose C++ class the Engine holds, as a plugin with panels or nodes
+add_library(environment_plugin_mixed SHARED tests/environment_plugin_mixed.cpp)
+target_link_libraries(environment_plugin_mixed PRIVATE cyxwiz-plugin-sdk)
+set_target_properties(environment_plugin_mixed PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins")
+add_executable(test_plugin_environment_api
+    tests/test_plugin_environment_api.cpp
+)
+target_link_libraries(test_plugin_environment_api PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_plugin_environment_api PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
+    nlohmann_json::nlohmann_json)
+target_include_directories(test_plugin_environment_api PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_compile_definitions(test_plugin_environment_api PRIVATE
+    C_PLUGIN="$<TARGET_FILE:environment_plugin_c>"
+    CPP_PLUGIN="$<TARGET_FILE:environment_plugin_cpp>"
+    MIXED_PLUGIN="$<TARGET_FILE:environment_plugin_mixed>")
+add_dependencies(test_plugin_environment_api environment_plugin_c environment_plugin_cpp environment_plugin_mixed)
+set_target_properties(test_plugin_environment_api PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME plugin_environment_api COMMAND test_plugin_environment_api)
+
 # ===== Test: an installed add-on is checked against its signed inventory before it loads =====
 add_executable(test_plugin_pack_load
     tests/test_plugin_pack_load.cpp
     src/plugin/plugin_manager.cpp
     src/plugin/engine_plugin_context.cpp
     src/plugin/plugin_loader.cpp
+    src/plugin/environment_only_plugin.cpp
     src/plugin/plugin_pack_trust.cpp
 )
 target_include_directories(test_plugin_pack_load PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -3432,7 +3489,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/test_plugins/lifecycle/plugin.json" CO
 ")
 target_compile_definitions(test_plugin_unload_registrations PRIVATE
     LIFECYCLE_PLUGIN_DIR="${CMAKE_BINARY_DIR}/test_plugins/lifecycle")
-add_dependencies(test_plugin_unload_registrations lifecycle_failing_plugin)
+add_dependencies(test_plugin_unload_registrations lifecycle_failing_plugin image_nodes)
 if(WIN32)
     target_compile_definitions(test_plugin_unload_registrations PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
@@ -5294,6 +5351,12 @@ if(Python3_EXECUTABLE)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_no_fftw.py"
                 "$<TARGET_FILE:cyxwiz-backend>" "$<TARGET_FILE:cyxwiz-engine>" ${_cyxwiz_dumpbin_arg})
     set_tests_properties(no_fftw_link_check PROPERTIES SKIP_RETURN_CODE 77)
+    # A C++ class the Engine and a plugin share does not change after a release
+    # while a plugin built for that release still loads; the environments' C
+    # header does not change at all. scripts/checks/plugin_headers.json has the
+    # last release's.
+    add_test(NAME plugin_headers_check
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_plugin_headers.py" "${CMAKE_SOURCE_DIR}")
     # docs/internals/test-index.md lists every test and whether ctest runs it,
     # read from the test sources and these CMake files; it fails when a test is
     # added, renamed, registered or re-described without regenerating the page.
@@ -5944,6 +6007,7 @@ add_test(NAME test_installer_catalog_arguments COMMAND test_installer_catalog_ar
 add_executable(test_engine_instance
     tests/test_engine_instance.cpp
     src/core/engine_instance.cpp
+    src/core/exclusive_file.cpp
 )
 set_target_properties(test_engine_instance PROPERTIES
     CXX_STANDARD 20
@@ -6771,6 +6835,11 @@ set_target_properties(test_debugger_contracts PROPERTIES
 )
 
 # ===== Test: Studio Debugger Presentation (TOFIX128) =====
+add_executable(test_studio_compare_presentation
+    tests/test_studio_compare_presentation.cpp
+    src/core/studio_compare_presentation.cpp
+)
+
 add_executable(test_studio_debugger_presentation
     tests/test_studio_debugger_presentation.cpp
 )
@@ -8892,6 +8961,47 @@ if(WIN32)
 endif()
 add_test(NAME ppo_trainer_cartpole COMMAND test_ppo_trainer)
 
+# ===== Test: a run that stopped goes on where it was: PPO, SAC, TD3 and DQN, bit for bit (TOFIX262 RL-3) =====
+add_executable(test_rl_run_progress
+    tests/test_rl_run_progress.cpp
+)
+target_link_libraries(test_rl_run_progress PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_rl_run_progress PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui)
+target_include_directories(test_rl_run_progress PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+if(WIN32)
+    target_compile_definitions(test_rl_run_progress PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_test(NAME rl_run_progress COMMAND test_rl_run_progress)
+
+# ===== Test: a run's checkpoints: its plan compared, its progress and replay buffer written and read back,
+# a broken or half-written folder refused, the writer thread (TOFIX262 RL-3) =====
+add_executable(test_rl_checkpoint
+    tests/test_rl_checkpoint.cpp
+)
+target_link_libraries(test_rl_checkpoint PRIVATE cyxwiz-rl-run)
+target_include_directories(test_rl_checkpoint PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+if(WIN32)
+    target_compile_definitions(test_rl_checkpoint PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_test(NAME rl_checkpoint COMMAND test_rl_checkpoint)
+
+# ===== Test: what a training run keeps of itself: PPO, SAC, TD3 and DQN stopped and gone on from their
+# checkpoint folder, when checkpoints are written, what is refused, the best policy kept and compared
+# with the last one (TOFIX262 RL-3) =====
+add_executable(test_rl_run_keeping
+    tests/test_rl_run_keeping.cpp
+)
+target_link_libraries(test_rl_run_keeping PRIVATE cyxwiz-rl-run)
+add_test(NAME rl_run_keeping COMMAND test_rl_run_keeping)
+
+# ===== Test: what the screens say about what a run keeps of itself: the dashboard's saved line, the best
+# policy against the last one, the card of a run that was cut off, the RL rows of Resume a run (TOFIX262 RL-3) =====
+add_executable(test_rl_keeping_presentation
+    tests/test_rl_keeping_presentation.cpp
+)
+target_link_libraries(test_rl_keeping_presentation PRIVATE cyxwiz-rl-run)
+add_test(NAME rl_keeping_presentation COMMAND test_rl_keeping_presentation)
+
 # ===== Test: the SAC trainer: replay buffer, three SB3 gradient steps, a small task (TOFIX216 S3) =====
 set(CYXWIZ_SAC_STEP_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sac_step_sb3.json")
@@ -9708,6 +9818,8 @@ set_target_properties(test_device_runtime_truth PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+add_test(NAME device_runtime_truth COMMAND test_device_runtime_truth)
+
 # ===== Test: Prepared Data Cache (TOFIX178 S0-e2) =====
 add_executable(test_prepared_data_cache
     tests/test_prepared_data_cache.cpp
@@ -10255,6 +10367,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         src/plugin/plugin_pack_trust.cpp
         src/plugin/engine_plugin_context.cpp
         src/plugin/plugin_loader.cpp
+        src/plugin/environment_only_plugin.cpp
     )
     # An installed runtime's add-ons load checked against their signed inventory.
     target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-rl-run cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
@@ -10269,6 +10382,9 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     set_target_properties(_cyxwiz_envs PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     # Every Engine build brings it, so its plugin API is the Engine's and the packages carry it
     add_dependencies(cyxwiz-engine _cyxwiz_envs)
+    if(TARGET cyxwiz-nvidia-provider)
+        add_dependencies(_cyxwiz_envs cyxwiz-nvidia-provider)
+    endif()
     if(WIN32)
         target_compile_definitions(_cyxwiz_envs PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
     endif()
@@ -10276,7 +10392,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     if(Python3_EXECUTABLE)
         add_test(NAME pycyxwiz_python_rl_host
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_host.py
-                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs>)
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs> $<TARGET_FILE:environment_plugin_cpp>)
         set_tests_properties(pycyxwiz_python_rl_host PROPERTIES LABELS gpu)
         # A graph trained from Python gives the numbers of the Engine's own run
         add_executable(tool_rl_run_reference tests/tool_rl_run_reference.cpp)
@@ -10293,6 +10409,10 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         add_test(NAME classic_control_gymnasium
                  COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_classic_control_gymnasium.py
                          $<TARGET_FILE_DIR:_cyxwiz_envs>)
+        # With numpy and gymnasium it also checks the spaces and the steps
+        add_test(NAME pycyxwiz_python_rl_host_numpy
+                 COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_host.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs> $<TARGET_FILE:environment_plugin_cpp>)
         # With numpy it also checks what the trained policy does
         add_test(NAME pycyxwiz_python_rl_training_numpy
                  COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_training.py
@@ -10325,6 +10445,11 @@ add_test(NAME plugin_check_open
                  -DPLUGIN=${CMAKE_SOURCE_DIR}/plugins/examples/data_formats
                  -DWORK=${CMAKE_CURRENT_BINARY_DIR}/plugin_check_open
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_check_open.cmake)
+# The example that is only an environment keeps every rule the check holds one to
+add_test(NAME plugin_check_environment
+         COMMAND cyxwiz-plugin-check --scratch ${CMAKE_SOURCE_DIR}/plugins/examples/motor_environment)
+set_tests_properties(plugin_check_environment PROPERTIES
+    PASS_REGULAR_EXPRESSION "ok   environment MotorTurn-v0 .*all plugins pass" FAIL_REGULAR_EXPRESSION "  FAIL |  note ")
 
 # ===== Test: trainable extension nodes train in a real graph (TOFIX125 P2) =====
 add_executable(test_extension_training tests/test_extension_training.cpp)
@@ -10582,6 +10707,16 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
         CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}")
     add_test(NAME python_environment_switch COMMAND test_python_environment_switch)
 
+    add_executable(test_script_device tests/test_script_device.cpp)
+    target_link_libraries(test_script_device PRIVATE cyxwiz-engine-lib cyxwiz-training-core pybind11::embed)
+    target_compile_definitions(test_script_device PRIVATE
+        CYXWIZ_HAS_PYTHON
+        CYXWIZ_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}"
+        CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:test_script_device>"
+        CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
+    add_dependencies(test_script_device pycyxwiz)
+    add_test(NAME script_device COMMAND test_script_device)
+
     # An installed Engine's Python and the Pythons it starts keep bytecode in
     # the user's cache folder, never beside the .py files (the base is read-only).
     add_executable(test_python_pycache_prefix tests/test_python_pycache_prefix.cpp)
@@ -10771,6 +10906,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_cross_attention_graph_training
     test_linear_attention_training
     test_metric_graph_training
+    test_training_health
     test_regularization_node_training
     test_scheduler_node_training
     test_engine_node_parity

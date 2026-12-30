@@ -380,15 +380,20 @@ void ComputeGae(const Tensor& rewards, const Tensor& values, const Tensor& dones
     const af::array r = Array(rewards);
     const af::array v = Array(values);
     const af::array not_done = 1.0f - Array(dones);
-    af::array next_value = af::moddims(Array(last_values), 1, copies);
+    // Only the advantage recurrence is sequential. Compute the TD residuals
+    // and continuation factors over the entire rollout on the selected device.
+    const af::array last = af::moddims(Array(last_values), 1, copies);
+    const af::array next = steps == 1 ? last : af::join(0, v(af::seq(1, static_cast<double>(steps - 1)), af::span), last);
+    af::array delta = r + gamma * next * not_done - v;
+    af::array continuation = (gamma * gae_lambda) * not_done;
+    delta.eval();
+    continuation.eval();
     af::array gae = af::constant(0.0f, 1, copies);
     af::array adv = af::constant(0.0f, steps, copies);
     for (int t = static_cast<int>(steps) - 1; t >= 0; --t) {
-        const af::array delta = r.row(t) + gamma * next_value * not_done.row(t) - v.row(t);
-        gae = delta + gamma * gae_lambda * not_done.row(t) * gae;
+        gae = delta.row(t) + continuation.row(t) * gae;
         gae.eval();
         adv.row(t) = gae;
-        next_value = v.row(t);
     }
     advantages = Make(adv, shape);
     returns = Make(adv + v, shape);

@@ -47,6 +47,8 @@ void TakeTrialSettings(const TrainingConfiguration& from, TrainingConfiguration&
     to.beta2 = from.beta2;
     to.epsilon = from.epsilon;
     to.rmsprop_alpha = from.rmsprop_alpha;
+    to.adadelta_rho = from.adadelta_rho;
+    to.dense_options = from.dense_options;
     to.weight_decay = from.weight_decay;
     to.weight_decay_exclude = from.weight_decay_exclude;
     to.nesterov = from.nesterov;

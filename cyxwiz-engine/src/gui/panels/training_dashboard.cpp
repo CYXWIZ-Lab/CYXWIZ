@@ -66,6 +66,49 @@ void FactRow(const char* label, const std::string& value) {
     ImGui::PopTextWrapPos();
 }
 
+ImVec4 KeepTone(rl_keeping::Tone tone) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    switch (tone) {
+    case rl_keeping::Tone::Good: return t.success;
+    case rl_keeping::Tone::Caution: return t.caution;
+    case rl_keeping::Tone::Error: return t.error;
+    case rl_keeping::Tone::Plain: return t.text;
+    case rl_keeping::Tone::Faint: break;
+    }
+    return t.text_dim;
+}
+
+// Where the middle half of a policy's episodes lies, and their median, on the
+// bar the two rows of the choice share: the caller gives both the same place
+// and width, so the two are read against each other
+void RangeBar(const rl_keeping::Candidate& row, float width) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const float height = ImGui::GetFrameHeight();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float y = pos.y + height * 0.5f;
+    const float track = 2.0f, band = 6.0f, mark = 3.0f;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(ImVec2(pos.x, y - track * 0.5f), ImVec2(pos.x + width, y + track * 0.5f),
+                        ImGui::GetColorU32(t.bg_raised), track * 0.5f);
+    // The middle half: never thinner than the line is high, and inside the bar
+    float from = pos.x + width * static_cast<float>(row.from);
+    float to = pos.x + width * static_cast<float>(row.to);
+    if (to - from < band) {
+        const float middle = (from + to) * 0.5f;
+        from = middle - band * 0.5f;
+        to = middle + band * 0.5f;
+    }
+    const float shift = from < pos.x ? pos.x - from : to > pos.x + width ? pos.x + width - to : 0.0f;
+    draw->AddRectFilled(ImVec2(from + shift, y - band * 0.5f), ImVec2(to + shift, y + band * 0.5f),
+                        ImGui::GetColorU32(t.text_dim), band * 0.5f);
+    const float at = std::clamp(pos.x + width * static_cast<float>(row.mark), pos.x + mark * 0.5f,
+                                std::max(pos.x + mark * 0.5f, pos.x + width - mark * 0.5f));
+    draw->AddRectFilled(ImVec2(at - mark * 0.5f, y - band), ImVec2(at + mark * 0.5f, y + band),
+                        ImGui::GetColorU32(t.text_bright), mark * 0.5f);
+    ImGui::Dummy(ImVec2(width, height));
+    ui::Tooltip(row.range_tooltip.c_str());
+}
+
 // "target 475"
 std::string TargetLabel(float target) {
     char buf[48];
@@ -275,6 +318,7 @@ void TrainingDashboardPanel::AddOffPolicyReport(const rl::OffPolicyUpdateMetrics
     u.reached_target = m.reached_target;
     u.gradient_steps = static_cast<long long>(m.updates);
     u.averaged = since > 0 ? since : 0;
+    u.policy_health = m.policy_health;
     if (since > 0) {
         u.critic_loss = m.critic_loss;
         if (!dqn) u.actor_loss = m.actor_loss;
@@ -338,6 +382,7 @@ rd::RunFacts TrainingDashboardPanel::Facts() const {
             f.waiting = waiting_.empty() ? std::string("Waiting for the GPU: another training run is using it") : waiting_;
         f.end = end_;
         f.end_message = end_message_;
+        f.resumed = run_->resumed;
         f.has_policy = !f.running && controls_.has_policy && controls_.has_policy();
         f.device = device_;
         f.compute_path = compute_path_;
@@ -371,6 +416,12 @@ void TrainingDashboardPanel::ShowRules() {
     ImGui::SetWindowFocus(GetName());  // it may be behind another dock tab
 }
 
+void TrainingDashboardPanel::ShowTrain() {
+    visible_ = true;
+    select_tab_ = Tab::Train;
+    focus_next_ = true;  // it may be behind another dock tab, or not exist yet
+}
+
 void TrainingDashboardPanel::RenderRulesTab() {
     const int frame = ImGui::GetFrameCount();
     const bool opened = frame != rules_frame_ + 1;
@@ -384,7 +435,15 @@ void TrainingDashboardPanel::RenderRulesTab() {
 void TrainingDashboardPanel::RenderTrain() {
     const rd::RunFacts facts = Facts();
     const rd::Header header = rd::BuildHeader(facts);
-    RenderHeader(facts, header);
+    // What the run keeps of itself, asked once a frame, also after the run
+    std::optional<rl_keeping::RunFacts> kept;
+    if (run_ && controls_.keeping) kept = controls_.keeping();
+    RenderCutOff();  // above whatever the dashboard shows: the graph's last run did not end
+    RenderHeader(facts, header, kept ? rl_keeping::BuildKeptLine(*kept) : rl_keeping::KeptLine{});
+    if (kept) {
+        RenderComparison(rl_keeping::BuildComparison(*kept));
+        RenderChoice(rl_keeping::BuildChoice(*kept));
+    }
     if (header.state != rd::State::NoRun) {
         RenderCards(rd::BuildCards(facts));
         RenderReturnParts(rd::BuildReturnParts(facts));
@@ -396,6 +455,7 @@ void TrainingDashboardPanel::RenderTrain() {
 void TrainingDashboardPanel::Render() {
     if (!visible_) return;
     ImGui::SetNextWindowSize(ImVec2(760, 820), ImGuiCond_FirstUseEver);
+    if (std::exchange(focus_next_, false)) ImGui::SetNextWindowFocus();
     // Collapsed or behind another dock tab: skip the body (TOFIX129 0.6).
     if (!ImGui::Begin(GetName(), &visible_)) {
         ImGui::End();
@@ -435,9 +495,12 @@ void TrainingDashboardPanel::Render() {
     for (const auto& name : order_) metrics_[name].view->DrawOwnWindow(MetricOptions(name));
     term_view_->DrawOwnWindow(TermChartOptions());
     RunPendingExport();
+    if (std::exchange(clear_confirmed_, false)) ResetRLMetrics();
+    if (const auto action = std::exchange(after_frame_, nullptr)) action();
 }
 
-void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::Header& header) {
+void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::Header& header,
+                                          const rl_keeping::KeptLine& kept) {
     const ui::Tokens& t = ui::CurrentTokens();
     const bool running = facts.running;
     const bool ended = header.state == rd::State::ReachedTarget || header.state == rd::State::RanAllSteps ||
@@ -480,9 +543,8 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     if (running) {
         buttons.Next(ui::ButtonWidth(stop_label, ui::ButtonSize::Small));
         if (ui::DangerButton(stop_label) && controls_.stop) controls_.stop();
-        ui::Tooltip(run_ && run_->off_policy
-                        ? "Stops after the step in progress; the policy so far stays to play or save."
-                        : "Stops after the update in progress; the policy so far stays to play or save.");
+        // (Save now is offered while the run trains and writes checkpoints)
+        ui::Tooltip(rd::StopHelp(run_ && run_->off_policy, kept.save_now).c_str());
     }
     if (policy) {
         buttons.Next(ui::ButtonWidth(play_label, ui::ButtonSize::Small));
@@ -502,11 +564,13 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
                                      : "Every update's figures: steps, returns, losses, entropy, KL, clip fraction, "
                                        "speed. Asks where to save.");
         ImGui::Separator();
-        const bool can_clear = !running && header.state != rd::State::NoRun;
+        const bool can_clear = !running && header.state != rd::State::NoRun && kept.clear_blocked.empty();
         ImGui::PushStyleColor(ImGuiCol_Text, can_clear ? t.error : t.text_dim);
         if (ImGui::MenuItem(ICON_FA_TRASH " Clear all...", nullptr, false, can_clear)) open_clear_all_ = true;
         ImGui::PopStyleColor();
-        ui::Tooltip(running ? "Stop the run first." : "Clears the figures and charts from the dashboard. Asks first.");
+        ui::Tooltip(running                       ? "Stop the run first."
+                    : !kept.clear_blocked.empty() ? kept.clear_blocked.c_str()
+                                                  : "Clears the figures and charts from the dashboard. Asks first.");
         ImGui::EndPopup();
     }
     if (open_clear_all_) {
@@ -518,7 +582,8 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
         bullets.push_back("Play policy and Save policy... of this run go with it: save the policy first to keep it.");
     if (ui::ConfirmDialog(kClearTitle, "This clears the run's figures and charts from the dashboard.", "Clear all", true,
                           bullets) == ui::DialogResult::Primary) {
-        ResetRLMetrics();
+        // After this frame: the cards and charts still to draw read the lists a reset frees
+        clear_confirmed_ = true;
     }
     Wrapped(export_failed_ ? t.error : t.success, export_note_);
 
@@ -546,6 +611,7 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
             }
         }
     }
+    RenderKeptLine(kept);
     Wrapped(t.text, header.policy_line);
     Wrapped(t.text_dim, header.hint);
 
@@ -563,6 +629,145 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
             ui::FactsTable("##rl_details", rows);
         }
     }
+    ui::EndCard();
+}
+
+// What the run keeps on disk, as one line that flows: where it was resumed,
+// its last checkpoint, its best so far, Save now. A part that does not fit
+// beside the one before starts the next line; one wider than the card wraps.
+void TrainingDashboardPanel::RenderKeptLine(const rl_keeping::KeptLine& line) {
+    if (!line.Shown()) return;
+    const ui::Tokens& t = ui::CurrentTokens();
+    ui::FlowRow row;
+    // A part wider than the card takes more than one line. The part after it starts a line of its
+    // own: beside it, it would stand next to the paragraph's first line.
+    bool wrapped = false;
+    const auto next = [&row, &wrapped](float width) {
+        if (wrapped) row.first = true;
+        row.Next(width);
+        wrapped = false;
+    };
+    const auto part = [&](const ImVec4& colour, const std::string& text, const std::string& tooltip) {
+        if (text.empty()) return;
+        next(ImGui::CalcTextSize(text.c_str()).x);
+        Wrapped(colour, text);
+        wrapped = ImGui::GetItemRectSize().y > ImGui::GetTextLineHeight() * 1.5f;
+        ui::Tooltip(tooltip.c_str());
+    };
+    part(t.text_dim, line.resumed, line.resumed_tooltip);
+    part(KeepTone(line.saved_tone), line.saved, line.saved_tooltip);
+    part(t.text_dim, line.best, {});
+    if (line.save_now) {
+        next(ImGui::CalcTextSize(line.save_now_label.c_str()).x);
+        if (!line.save_now_enabled) ImGui::TextColored(t.text_faint, "%s", line.save_now_label.c_str());
+        else if (ui::InlineLink(line.save_now_label.c_str()) && controls_.save_now) controls_.save_now();
+        ui::Tooltip(line.save_now_tooltip.c_str());
+    }
+    Wrapped(t.caution, line.resumed_note);
+}
+
+// The run's end, while its best policy and its last one play the same starts
+void TrainingDashboardPanel::RenderComparison(const rl_keeping::Comparison& state) {
+    if (!state.shown) return;
+    const ui::Tokens& t = ui::CurrentTokens();
+    ui::BeginCard("##rl_comparison");
+    ui::CardTitle(state.title.c_str());
+    Wrapped(t.text, state.text);
+    ui::ProgressLine(static_cast<float>(state.progress), t.accent);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(t.text_dim, "%s", state.count.c_str());
+    ui::SameLineRight(ui::ButtonWidth(state.skip.c_str(), ui::ButtonSize::Small));
+    if (ui::SecondaryButton(state.skip.c_str()) && controls_.skip_comparison) controls_.skip_comparison();
+    ui::Tooltip(state.skip_tooltip.c_str());
+    ui::EndCard();
+}
+
+// After the run: its best policy and its last one, and the one Play policy,
+// Save policy... and Evaluate use
+void TrainingDashboardPanel::RenderChoice(const rl_keeping::Choice& choice) {
+    if (!choice.shown) return;
+    const ui::Tokens& t = ui::CurrentTokens();
+    ui::BeginCard("##rl_choice");
+    Wrapped(t.text, choice.title);
+    // Each part of a row is as wide as the wider of the two rows', so both
+    // bars begin at the same place and are as long: they share one scale
+    const float gap = t.space_lg;
+    const auto value_width = [&t](const rl_keeping::Candidate& row) {
+        return ImGui::CalcTextSize(row.value.c_str()).x + t.space_sm + ImGui::CalcTextSize(row.value_label.c_str()).x;
+    };
+    float name = 0.0f, where = 0.0f, value = 0.0f;
+    for (const auto& row : choice.rows) {
+        name = std::max(name, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
+                                  ImGui::CalcTextSize(row.name.c_str()).x);
+        where = std::max(where, ImGui::CalcTextSize(row.where.c_str()).x);
+        value = std::max(value, value_width(row));
+    }
+    const float left = ImGui::GetCursorPosX();
+    const float room = ImGui::GetContentRegionAvail().x;
+    const float texts = name + gap + where + gap + value;
+    const bool columns = texts <= room;                           // else the parts flow: a narrow dashboard
+    const bool beside = columns && room - texts - gap >= 140.0f;  // the bar beside the words, else under them
+    for (const auto& row : choice.rows) {
+        ImGui::PushID(row.best ? "best" : "last");
+        ui::FlowRow flow;
+        flow.Next(name);
+        if (ImGui::RadioButton(row.name.c_str(), row.chosen) && !row.chosen && controls_.keep) controls_.keep(row.best);
+        ui::Tooltip(row.tooltip.c_str());
+        if (columns) ImGui::SameLine(left + name + gap);
+        else flow.Next(ImGui::CalcTextSize(row.where.c_str()).x);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.text_dim, "%s", row.where.c_str());
+        if (columns) ImGui::SameLine(left + name + gap + where + gap);
+        else flow.Next(value_width(row));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.text, "%s", row.value.c_str());
+        ImGui::SameLine(0.0f, t.space_sm);
+        ImGui::TextColored(t.text_dim, "%s", row.value_label.c_str());
+        if (row.has_range) {
+            if (beside) ImGui::SameLine(left + texts + gap);
+            RangeBar(row, beside ? room - texts - gap : room);
+        }
+        ImGui::PopID();
+    }
+    Wrapped(KeepTone(choice.difference_tone), choice.difference);
+    Wrapped(KeepTone(choice.note_tone), choice.note);
+    ui::EndCard();
+}
+
+// The graph's last run, when it did not end (a crash, a power cut): go on
+// with it, play its policy, or see the other runs. The actions run after the
+// frame: Resume starts a run, which clears what this frame still draws.
+void TrainingDashboardPanel::RenderCutOff() {
+    if (!cut_off_.card) return;
+    const rl_keeping::CutOff& card = cut_off_.card();
+    if (!card.shown) return;
+    const ui::Tokens& t = ui::CurrentTokens();
+    ui::BeginCard("##rl_cut_off");
+    ui::FlowRow top;
+    top.Next(0.0f);
+    ui::Chip(card.pill.c_str(), t.caution);
+    top.Next(ImGui::CalcTextSize(card.title.c_str()).x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(t.text, "%s", card.title.c_str());
+    Wrapped(t.text, card.line);
+    const std::string resume = std::string(ICON_FA_ROTATE_RIGHT " ") + card.resume;
+    const std::string play = std::string(ICON_FA_PLAY " ") + card.play;
+    // Another training, a test or a search holds Train: Resume says which instead of doing nothing
+    const std::string busy = cut_off_.busy ? cut_off_.busy() : std::string();
+    ui::FlowRow buttons;
+    buttons.Next(ui::ButtonWidth(resume.c_str(), ui::ButtonSize::Small));
+    if (ui::PrimaryButton(resume.c_str(), busy.empty(), busy.c_str(), ui::ButtonSize::Small)) after_frame_ = cut_off_.resume;
+    if (busy.empty()) ui::Tooltip(card.resume_tooltip.c_str());
+    buttons.Next(ui::ButtonWidth(play.c_str(), ui::ButtonSize::Small));
+    if (ui::SecondaryButton(play.c_str())) after_frame_ = cut_off_.play;
+    ui::Tooltip(card.play_tooltip.c_str());
+    buttons.Next(ui::ButtonWidth(card.others.c_str(), ui::ButtonSize::Small));
+    if (ui::SecondaryButton(card.others.c_str())) after_frame_ = cut_off_.others;
+    ui::Tooltip(card.others_tooltip.c_str());
+    buttons.Next(ImGui::CalcTextSize(card.not_now.c_str()).x + 4.0f);
+    if (ui::LinkButton(card.not_now.c_str())) after_frame_ = cut_off_.not_now;
+    ui::Tooltip(card.not_now_tooltip.c_str());
+    if (cut_off_.message) Wrapped(t.error, cut_off_.message());
     ui::EndCard();
 }
 

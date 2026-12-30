@@ -294,9 +294,9 @@ private:
     void RestoreRunCache(std::vector<Node>& nodes);
 
     // The names each node's completed runs registered (results and extra
-    // outputs), for ReleaseNodes; kept_nodes_ are Save / Deploy / Data Output
-    // nodes, whose results stay. Under owned_mutex_ (nodes complete on worker
-    // threads).
+    // outputs), for ReleaseNodes. Only Save and Deploy keep their tables.
+    // A file export does not keep its input table. Under owned_mutex_
+    // (nodes complete on worker threads).
     std::mutex owned_mutex_;
     std::map<int, std::set<std::string>> owned_names_;
     std::set<int> kept_nodes_;

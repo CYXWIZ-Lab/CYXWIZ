@@ -1750,14 +1750,17 @@ TrainingConfig ModelExporter::CreateTrainingConfig(
     TrainingConfig config;
 
     if (optimizer) {
-        // Get optimizer type name
-        // Note: This is a simplified implementation
-        // In a full implementation, we'd have a proper type system
-        config.optimizer_type = "Adam";  // Default, should be extracted from optimizer
+        // The training path supplies trained_config. A standalone export
+        // may have only the optimizer, so use its exact checkpoint identity.
         config.learning_rate = static_cast<float>(optimizer->GetLearningRate());
-
-        // Get other optimizer parameters if available
-        // This depends on the optimizer interface
+        OptimizerState snapshot;
+        std::string error;
+        if (optimizer->ExportState(snapshot, error)) {
+            config.optimizer_type = snapshot.optimizer_type;
+            config.optimizer_options = std::move(snapshot.hyperparameters);
+        } else {
+            config.optimizer_type = "Unknown";
+        }
     }
 
     if (metrics) {

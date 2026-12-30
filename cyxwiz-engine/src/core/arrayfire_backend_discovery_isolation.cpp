@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <string_view>
 #include <utility>
 
 #ifdef _WIN32
@@ -53,6 +54,21 @@ bool ReadEnvironmentValue(
 
 }  // namespace
 
+bool ConfigureEngineArrayFireGraphics() {
+#ifdef _WIN32
+    // Studio renders with its own graphics context. ArrayFire's optional
+    // Forge windows otherwise add graphics setup to unified discovery.
+    // ArrayFire 3.10 treats even "0" as disabled. Let an Engine plugin
+    // opt into Forge by leaving the variable absent before first use.
+    if (std::getenv("AF_DISABLE_GRAPHICS")) return true;
+    const auto* enable = std::getenv("CYXWIZ_ENABLE_ARRAYFIRE_GRAPHICS");
+    if (enable && std::string_view(enable) == "1") return true;
+    return _putenv_s("AF_DISABLE_GRAPHICS", "1") == 0;
+#else
+    return true;
+#endif
+}
+
 ScopedArrayFireBackendDiscoveryIsolation::
     ~ScopedArrayFireBackendDiscoveryIsolation() {
 #ifdef _WIN32
@@ -70,9 +86,13 @@ bool ScopedArrayFireBackendDiscoveryIsolation::Apply(std::string& error) {
     error.clear();
 #ifdef _WIN32
     if (applied_) return true;
-    const wchar_t* configured_root =
-        ::_wgetenv(L"CYXWIZ_ACTIVE_RUNTIME_ROOT");
-    if (!configured_root || *configured_root == L'\0') return true;
+    // A previous lookup may have initialized the CRT's environment
+    // snapshot. Read the live process value on each new discovery scope,
+    // using the same API as the ProgramFiles redirect and restoration.
+    std::wstring configured_root;
+    bool present = false;
+    if (!ReadEnvironmentValue(L"CYXWIZ_ACTIVE_RUNTIME_ROOT", configured_root, present, error)) return false;
+    if (!present || configured_root.empty()) return true;
 
     const std::filesystem::path runtime_root(configured_root);
     if (!runtime_root.is_absolute()) {

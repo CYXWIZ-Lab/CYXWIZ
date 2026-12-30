@@ -224,18 +224,18 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
         }
     } else if (losses.size() == 1) {
         // Under the one loss: the figure the run scores it with, as the
-        // Dashboard does. Without a compile, by its type: the regression
-        // figure for a regression loss, accuracy for the other built-in
-        // losses, nothing for an extension loss.
+        // Dashboard does. Concordance is only available after a whole pass.
         graph.readout_node = losses.front();
         const auto compiled = in.config ? RunLosses(*in.config) : std::vector<CompiledLoss>{};
         if (compiled.size() == 1 && shown(compiled.front().node_id) == losses.front()) {
             graph.readout = !compiled.front().extension_type_id.empty() ? Readout::None
+                            : IsTimeToEventLossType(compiled.front().type) ? Readout::Concordance
                             : compiled.front().continuous               ? Readout::MeanAbsoluteError
                                                                         : Readout::Accuracy;
         } else {
             const NodeType type = roles[losses.front()].type;
-            graph.readout = IsRegressionTrainingLoss(type) ? Readout::MeanAbsoluteError
+            graph.readout = IsTimeToEventLossType(type) ? Readout::Concordance
+                            : IsRegressionTrainingLoss(type) ? Readout::MeanAbsoluteError
                             : IsBuiltInLossNodeType(type)  ? Readout::Accuracy
                                                            : Readout::None;
         }
@@ -382,6 +382,9 @@ Frame Present(const FlowGraph& graph, const RunSnapshot& run) {
         case Readout::Accuracy:
             if (run.accuracy && std::isfinite(*run.accuracy))
                 frame.readout = Format("accuracy %.2f%%", static_cast<double>(*run.accuracy) * 100.0);
+            break;
+        case Readout::Concordance:
+            if (!frame.loss_tag.empty()) frame.readout = "C-index after pass";
             break;
         case Readout::MeanAbsoluteError:
             if (run.mean_absolute_error && std::isfinite(*run.mean_absolute_error))

@@ -11,6 +11,7 @@
 // (reference/generate_batchnorm1d_fixtures.py).
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu|cuda|opencl|oneapi picks the device.
 
+#include <cyxwiz/layers/normalization.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 
@@ -25,6 +26,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -120,10 +123,95 @@ Result RunCase(const json& c, double eps_scale) {
     return result;
 }
 
+void CheckForwardLifetime() {
+    cyxwiz::BatchNormModule bn(2);
+    const auto input = Tensor::Ones({3, 2});
+    const auto refuses_backward = [&] {
+        try {
+            (void)bn.Backward(input);
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    bn.SetTraining(true);
+    (void)bn.Forward(input);
+    bool rejected = false;
+    try {
+        (void)bn.Forward(Tensor::Ones({3, 1}));
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    Check(rejected && refuses_backward(), "a refused forward invalidates the earlier activation");
+
+    bn.SetTraining(false);
+    (void)bn.Forward(input);
+    bn.SetParameters({{"gamma", Tensor::Zeros({2})}});
+    Check(refuses_backward(), "backward cannot mix saved statistics with a replacement scale");
+    const auto zero = bn.Forward(input);
+    Check(zero.ReadData<float>()[0] == 0.f, "evaluation uses the new scale");
+    rejected = false;
+    try {
+        bn.SetParameters({{"gamma", Tensor::Ones({2})}, {"running_var", Tensor::Ones({1, 2})}});
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    Check(rejected && bn.GetParameters().at("gamma").ReadData<float>()[0] == 0.f,
+          "a bad parameter shape leaves the entire previous state intact");
+}
+
+void CheckSpatialForwardLifetime() {
+    using cyxwiz::BatchNorm2DLayer;
+    const auto rejects = [](auto operation) {
+        try {
+            operation();
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    Check(rejects([&] { (void)BatchNorm2DLayer(2, nan); }) &&
+              rejects([&] { (void)BatchNorm2DLayer(2, 1e-5f, nan); }),
+          "BatchNorm2D rejects non-finite epsilon and momentum");
+
+    BatchNorm2DLayer bn(2);
+    const Tensor input = Tensor::Ones({2, 3, 2, 2});
+    const auto refuses_backward = [&] {
+        try {
+            (void)bn.Backward(input);
+        } catch (const std::logic_error&) {
+            return true;
+        }
+        return false;
+    };
+    (void)bn.Forward(input);
+    bool failed = false;
+    try {
+        (void)bn.Forward(Tensor::Ones({2, 3, 1, 2}));
+    } catch (const std::runtime_error&) {
+        failed = true;
+    }
+    Check(failed && refuses_backward(), "BatchNorm2D clears the last activation before a failed forward");
+
+    (void)bn.Forward(input);
+    Check(rejects([&] { bn.SetParameters({{"gamma", Tensor::Zeros({2})}, {"running_var", Tensor::Ones({1, 2})}}); }) &&
+              rejects([&] { bn.SetParameters({{"beta", Tensor::Ones({2}, cyxwiz::DataType::Int32)}}); }) &&
+              bn.GetParameters().at("gamma").ReadData<float>()[0] == 1.f &&
+              bn.Backward(input).Shape() == input.Shape(),
+          "BatchNorm2D rejects bad parameters without changing the scale or activation");
+    bn.SetParameters({{"gamma", Tensor::Zeros({2})}});
+    Check(refuses_backward(), "BatchNorm2D cannot reuse activations across parameter reloads");
+    (void)bn.Forward(input);
+    Check(bn.Backward(input).ReadData<float>()[0] == 0.f, "BatchNorm2D backward resumes after a fresh forward");
+}
+
 }  // namespace
 
 int main(int, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_computation_truth_batchnorm1d")) return EXIT_FAILURE;
+    CheckForwardLifetime();
+    CheckSpatialForwardLifetime();
     std::ifstream in(FixturePath(argv[0]));
     if (!in) {
         std::printf("FAIL: no fixture at %s\n", FixturePath(argv[0]).string().c_str());

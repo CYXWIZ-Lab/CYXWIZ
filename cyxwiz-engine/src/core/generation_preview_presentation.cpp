@@ -11,6 +11,7 @@
 #include <regex>
 #include <iomanip>
 #include <sstream>
+#include <string_view>
 #include <tuple>
 
 namespace cyxwiz {
@@ -218,6 +219,41 @@ void ReloadGenerationPreviewReports(const GenerationPreviewFiles& previous, cons
     });
 }
 
+std::vector<GenerationPreviewPair> CompareGenerationSamples(const GenerationPreviewReport& left,
+                                                           const GenerationPreviewReport& right) {
+    // A cancelled pass can be shorter on either side. A resumed run may
+    // reuse a prompt number with different text. Keep those rows separate.
+    using Key = std::tuple<int, int, std::string_view>;
+    std::map<Key, GenerationPreviewPair> pairs;
+    for (size_t i = 0; i < left.samples.size(); ++i) {
+        const auto& s = left.samples[i];
+        pairs[{s.prompt_index, s.sample_index, s.prompt}].left = i;
+    }
+    for (size_t i = 0; i < right.samples.size(); ++i) {
+        const auto& s = right.samples[i];
+        pairs[{s.prompt_index, s.sample_index, s.prompt}].right = i;
+    }
+    std::vector<GenerationPreviewPair> rows;
+    rows.reserve(pairs.size());
+    for (const auto& entry : pairs) rows.push_back(entry.second);
+    return rows;
+}
+
+std::vector<GenerationPromptHistory> GenerationPromptHistories(const std::vector<GenerationPreviewReport>& reports) {
+    std::map<std::pair<int, std::string_view>, size_t> index;
+    std::vector<GenerationPromptHistory> histories;
+    for (size_t r = 0; r < reports.size(); ++r) {
+        const auto& samples = reports[r].samples;
+        for (size_t i = 0; i < samples.size(); ++i) {
+            const auto& s = samples[i];
+            const auto [it, added] = index.try_emplace({s.prompt_index, s.prompt}, histories.size());
+            if (added) histories.push_back({s.prompt_index, s.prompt, {}});
+            histories[it->second].positions.emplace_back(r, i);
+        }
+    }
+    return histories;
+}
+
 std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesystem::path& checkpoints_root) {
     namespace fs = std::filesystem;
     std::vector<GenerationPreviewRun> runs;
@@ -272,7 +308,8 @@ bool ExportGenerationPreviewSamples(const std::vector<GenerationPreviewReport>& 
     for (const auto& report : reports) {
         for (const auto& sample : report.samples) {
             nlohmann::json line = {{"run_id", report.run_id}, {"point", report.point}, {"epoch", report.epoch},
-                                   {"step", report.step}, {"weights", report.weights},
+                                   {"step", report.step}, {"pass_number", report.pass_number},
+                                   {"cancelled", report.cancelled}, {"weights", report.weights},
                                    {"prompt_index", sample.prompt_index}, {"sample_index", sample.sample_index},
                                    {"prompt", sample.prompt}, {"rendered_prompt", sample.rendered_prompt},
                                    {"output", sample.text}, {"stop_reason", sample.stop_reason},
@@ -381,6 +418,7 @@ static std::string PointDescription(const GenerationPreviewReport& report) {
 std::string GenerationPreviewPointLabel(const GenerationPreviewReport& report) {
     auto label = PointDescription(report);
     if (report.pass_number > 1) label += " · pass " + std::to_string(report.pass_number);
+    if (report.cancelled) label += " · cancelled";
     return label;
 }
 

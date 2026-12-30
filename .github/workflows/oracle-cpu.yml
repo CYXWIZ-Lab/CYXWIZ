@@ -29,18 +29,21 @@ jobs:
   oracle-cpu:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    # A cold Windows runner can spend three hours building vcpkg dependencies.
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Windows x64 oracle (ArrayFire CPU)
             os: windows-2022
+            timeout_minutes: 360
             artifact: windows-x64
             warnings_cache: compiler-warnings-windows-2022-windows-x64-vcpkg-v1
             cpu_cache: cpu-base-windows-2022-vcpkg
           - name: Linux x64 oracle (ArrayFire CPU)
             os: ubuntu-22.04
+            timeout_minutes: 240
             artifact: linux-x64
             warnings_cache: compiler-warnings-ubuntu-22.04-linux-x64-vcpkg-v1
             cpu_cache: cpu-base-linux-x64-vcpkg-v3
@@ -121,6 +124,23 @@ jobs:
           git checkout 594ad8871e1e8e45f8e626c015fd611163430207
           ./bootstrap-vcpkg.sh
           echo "VCPKG_ROOT=$PWD" >> "$GITHUB_ENV"
+
+      # A cold build otherwise depends on archive.apache.org alone. Stage the
+      # official release only when it matches the pinned port's SHA-512.
+      - name: Cache Arrow source from the Apache GitHub release
+        shell: bash
+        run: |
+          cd vcpkg
+          archive=apache-arrow-21.0.0.tar.gz
+          url="https://github.com/apache/arrow/releases/download/apache-arrow-21.0.0/$archive"
+          sha=$(awk '$1 == "SHA512" { sub(/\r$/, "", $2); print $2; exit }' ports/arrow/portfile.cmake)
+          mkdir -p downloads
+          if curl -fsSL --retry 2 --max-time 90 "$url" -o "$archive.tmp" &&
+             echo "$sha  $archive.tmp" | sha512sum --check -; then
+            mv "$archive.tmp" "downloads/$archive"
+          else
+            echo "::warning::Arrow mirror unavailable or changed. Using the vcpkg source URL."
+          fi
 
       # The installer's PATH change does not reach later steps: add the
       # library folder for the test runs.

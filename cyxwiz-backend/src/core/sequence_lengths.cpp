@@ -1,4 +1,5 @@
 #include "cyxwiz/sequence_lengths.h"
+#include "cyxwiz/window_geometry.h"
 
 #include <arrayfire.h>
 
@@ -24,6 +25,8 @@ SequenceLengths::SequenceLengths(Tensor lengths, size_t max_length)
         throw std::invalid_argument("SequenceLengths expects int32 [batch] lengths and a max_length above 0");
     }
     batch_ = lengths_.Shape()[0];
+    if (max_length_ > window_geometry::index_limit)
+        throw std::invalid_argument("SequenceLengths max_length exceeds int32");
 }
 
 const Tensor& SequenceLengths::Valid() const {
@@ -57,6 +60,7 @@ const Tensor& SequenceLengths::LastIndex() const {
 
 const Tensor& SequenceLengths::ReverseIndex() const {
     if (reverse_index_made_) return reverse_index_;
+    window_geometry::IndexProduct(batch_, max_length_, "SequenceLengths reverse index");
     try {
         const af::dim4 dims(static_cast<dim_t>(batch_), static_cast<dim_t>(max_length_));
         const af::array rows = af::range(dims, 0, s32);
@@ -81,32 +85,36 @@ const Tensor& SequenceLengths::ReverseIndex() const {
 // padding is at most k / 2 < k), and a Conv1D window of padding only gives
 // what torch gives the row alone (the bias).
 size_t SequenceLengthAfterWindow(size_t length, const SequenceWindow& window) {
-    if (window.kernel == 0 || window.stride == 0 || window.dilation == 0)
-        throw std::invalid_argument("a sequence window needs a kernel, stride and dilation above 0");
-    if (length == 0) return 0;
-    const size_t span = window.dilation * (window.kernel - 1) + 1;
-    const size_t padded = length + 2 * window.padding;
-    return padded < span ? 0 : (padded - span) / window.stride + 1;
+    return window_geometry::Steps(length, window.kernel, window.stride, window.padding, window.dilation);
 }
 
 std::shared_ptr<const SequenceLengths> SequenceLengthsAfterWindows(std::shared_ptr<const SequenceLengths> lengths,
                                                                    const std::vector<SequenceWindow>& windows) {
     if (!lengths || windows.empty()) return lengths;
     size_t max_length = lengths->MaxLength();
-    for (const SequenceWindow& window : windows) max_length = SequenceLengthAfterWindow(max_length, window);
+    bool wide = false;
+    for (const auto& window : windows) {
+        const auto next = SequenceLengthAfterWindow(max_length, window);
+        const auto offset = window_geometry::Offset(window.kernel, window.stride, window.padding, window.dilation);
+        wide |= static_cast<int64_t>(max_length) + offset > (std::numeric_limits<int32_t>::max)();
+        max_length = next;
+    }
     if (max_length == 0)
         throw std::invalid_argument("the batch's " + std::to_string(lengths->MaxLength()) +
                                     " steps give no step after the convolutions and pools");
     try {
-        af::array length = lengths->Lengths().GetSemanticArray().as(s32);
-        for (const SequenceWindow& window : windows) {
-            const int span = static_cast<int>(window.dilation * (window.kernel - 1) + 1);
-            // Non-negative before the division, so it truncates as floor does.
-            const af::array spare = length + static_cast<int>(2 * window.padding) - span;
-            const af::array fits = (spare / static_cast<int>(window.stride) + 1).as(s32);
+        // Keep ordinary batches in int32. A padded length can exceed it
+        // even when division by the stride puts the result back in range.
+        const auto type = wide ? s64 : s32;
+        af::array length = lengths->Lengths().GetSemanticArray().as(type);
+        for (const auto& window : windows) {
+            const auto offset = window_geometry::Offset(window.kernel, window.stride, window.padding, window.dilation);
+            const auto spare = wide ? length + static_cast<long long>(offset) : length + static_cast<int>(offset);
+            const af::array fits = spare / static_cast<int>(window.stride) + 1;
             // A row with no step keeps none (SequenceLengthAfterWindow).
-            length = af::select(length > 0 && spare >= 0, fits, af::constant(0, fits.dims(), s32));
+            length = af::select(length > 0 && spare >= 0, fits, af::constant(0, fits.dims(), type));
         }
+        length = length.as(s32);
         length.eval();
         return std::make_shared<const SequenceLengths>(Tensor::FromSemanticArray(length, {lengths->Batch()}),
                                                        max_length);

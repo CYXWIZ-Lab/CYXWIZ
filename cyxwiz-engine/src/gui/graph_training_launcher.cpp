@@ -1,4 +1,5 @@
 #include "graph_training_launcher.h"
+#include "../core/dense_optimizer_node.h"
 #include "../core/training_activity.h"
 #include "graph_training_inputs.h"
 #include "../core/user_folders.h"
@@ -244,12 +245,7 @@ void ApplyLegacyOptimizerLoopParams(
         if (config.optimizer_node_id >= 0 && node.id != config.optimizer_node_id) {
             continue;
         }
-        if (node.type != NodeType::Adam &&
-            node.type != NodeType::SGD &&
-            node.type != NodeType::AdamW &&
-            node.type != NodeType::RMSprop &&
-            node.type != NodeType::Adagrad &&
-            node.type != NodeType::NAdam) {
+        if (!cyxwiz::IsSupportedOptimizerNodeType(node.type)) {
             continue;
         }
 
@@ -900,6 +896,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
             setup.task_name = task.GetName();
             setup.task_stage = setup.stage = "TrainingSetup";
             setup.metric_scope = "task";
+            setup.training_task = true;
             setup.status = "running";
             setup.message = "Preparing graph materialization and training loaders...";
             cyxwiz::TrainingTraceCollector::Instance().RecordTaskEvent(std::move(setup), task.TraceStart());
@@ -920,6 +917,20 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
             if (task.ShouldStop()) {
                 return;
             }
+
+            // The prepared table may predate BeginTrainingTrace. Record the
+            // observed handoff, never assign the cost of an earlier run to this one.
+            cyxwiz::TrainingTraceEvent preparation;
+            preparation.task_id = task.GetId();
+            preparation.task_name = task.GetName();
+            preparation.metric_scope = "materialization";
+            preparation.training_task = true;
+            preparation.stage = preparation.task_stage =
+                use_canvas ? (prepared_dataset == canvas_dataset ? "Canvas output" : "Cache hit") : "Direct input";
+            preparation.message = use_canvas ? prepared_origin : "Training reads the loaded dataset.";
+            preparation.status = "completed";
+            preparation.task_progress = 1.0f;
+            cyxwiz::TrainingTraceCollector::Instance().RecordTaskEvent(std::move(preparation), task.TraceStart());
 
             std::string effective_dataset_name = dataset_name;
             std::string effective_label_column = label_column;

@@ -4,6 +4,7 @@
 #include "node_value_reader.h"
 
 #include <arrayfire.h>
+#include <cyxwiz/audio_training_draws.h>
 
 #include <algorithm>
 #include <cmath>
@@ -178,6 +179,16 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
     range("snr_min_db", "snr_max_db", spec.snr_min_db, spec.snr_max_db);
     probability("recorded_noise_probability", spec.recorded_noise_probability);
     range("recorded_snr_min_db", "recorded_snr_max_db", spec.recorded_snr_min_db, spec.recorded_snr_max_db);
+    const auto multiplier = [&](const char* name, float db) {
+        if (!audio::training::ValidDbFactor(db))
+            read.Refuse(name, text(name), "a dB value giving a normal Float32 multiplier");
+    };
+    multiplier("gain_min_db", spec.gain_min_db);
+    multiplier("gain_max_db", spec.gain_max_db);
+    multiplier("snr_min_db", -spec.snr_min_db);
+    multiplier("snr_max_db", -spec.snr_max_db);
+    multiplier("recorded_snr_min_db", -spec.recorded_snr_min_db);
+    multiplier("recorded_snr_max_db", -spec.recorded_snr_max_db);
     read.Choice("rooms", kAudioRoomsWords, spec.rooms);
     probability("room_probability", spec.room_probability);
     range("echo_min_s", "echo_max_s", spec.echo_min_s, spec.echo_max_s);

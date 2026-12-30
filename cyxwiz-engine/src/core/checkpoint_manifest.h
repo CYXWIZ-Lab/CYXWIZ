@@ -17,6 +17,10 @@ enum class CheckpointPayloadKind {
     DatasetManifest,
     PreparationManifest,  // preparation.json: label policy, role transform, data split
     Tokenizer,            // tokenizer/ files of a text run
+    // A reinforcement learning run's (rl/rl_checkpoint.h)
+    RLRunState,           // rl_runtime.json: where the run is, and what it was compiled as
+    ReplayBuffer,         // replay/ segments of the transitions
+    EnvironmentState,     // copies.bin: the environment's copies in the middle of their episodes
 };
 
 struct CheckpointPayloadDescriptor {

@@ -42,9 +42,8 @@ struct TrainingSplitFold {
 // with partition 1 / 2, so the Training branch's steps (fitted on the Train
 // rows) transform them as well; a supplied role's share is 0. None when the
 // graph has no Data Split, is a time series (its own split marks rows),
-// neither shuffles nor stratifies and supplies no input (the rows keep their
-// order), or supplies an input while the Training branch has more than one
-// Data Input.
+// or has a simple ordered split without a fitted step on one source.
+// Supplied roles also require a unique training input.
 struct TrainingSplitPolicy {
     std::string label_column;
     float train = 0.8f;
@@ -53,7 +52,7 @@ struct TrainingSplitPolicy {
     uint32_t seed = 42;
     bool stratified = false;
     bool shuffle = true;
-    int training_input = -1;    // the Data Input the supplied rows join (-1: none supplied)
+    int training_input = -1;    // unique training source, or -1 for legacy / multiple inputs
     int validation_input = -1;  // the Data Input on the Split's Validation pin
     int test_input = -1;        // the Data Input on the Split's Test pin
     std::string validation_label_column;  // its label column, renamed to label_column
@@ -97,12 +96,12 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
                         {"test", policy.test}, {"seed", policy.seed}, {"stratified", policy.stratified},
                         {"shuffle", policy.shuffle}};
     if (policy.continuous_target) j["continuous_target"] = true;
+    if (policy.training_input >= 0) j["training_input"] = policy.training_input;
     if (policy.whole_classes) j["whole_classes"] = true;
     if (!policy.stratify_column.empty()) j["stratify_column"] = policy.stratify_column;
     if (!policy.stratify_fallback_column.empty()) j["stratify_fallback_column"] = policy.stratify_fallback_column;
     if (policy.shares_by_model) j["shares_by_model"] = true;
     if (policy.Supplies()) {
-        j["training_input"] = policy.training_input;
         j["validation_input"] = policy.validation_input;
         j["test_input"] = policy.test_input;
         j["validation_label_column"] = policy.validation_label_column;

@@ -84,10 +84,17 @@ int RunExportCode(const std::string& framework_name, const std::filesystem::path
             result = 2;
         } else {
             const std::string code = editor.GenerateCodeText(framework);
-            std::ofstream file(out, std::ios::binary | std::ios::trunc);
-            if (code.empty() || !file || !(file << code)) {
+            if (code.empty()) {
                 std::cerr << "no code generated for " << graph.string() << "\n";
                 result = 1;
+            } else {
+                std::ofstream file(out, std::ios::binary | std::ios::trunc);
+                file << code;
+                file.close();
+                if (!file) {
+                    std::cerr << "cannot write " << out.string() << "\n";
+                    result = 1;
+                }
             }
         }
     }
@@ -453,6 +460,12 @@ int main(int argc, char** argv) {
                 isolation_error);
             return 78;
         }
+        // Headless export only reads the graph and renders source. Keep
+        // packaged discovery isolation, but avoid probing every GPU driver
+        // when no training, inference or package smoke test will run.
+        if (IsExportCodeRequested(argc, argv)) return RunExportCode(argv[2], argv[3], argv[4]);
+        if (!cyxwiz::ConfigureEngineArrayFireGraphics())
+            spdlog::warn("Could not set the default ArrayFire graphics policy, using the current environment");
         if (!cyxwiz::Initialize()) {
             spdlog::error("Failed to initialize CyxWiz backend");
             return 1;
@@ -464,11 +477,8 @@ int main(int argc, char** argv) {
         cyxwiz::Shutdown();
         return result;
     }
-    if (IsExportCodeRequested(argc, argv)) {
-        const int result = RunExportCode(argv[2], argv[3], argv[4]);
-        cyxwiz::Shutdown();
-        return result;
-    }
+    // A table package runs the graph's steps and fits its models, so it comes
+    // after the backend is up (source export above needs none of it).
     if (IsExportPackageRequested(argc, argv)) {
         const int result = RunExportPackage(argc, argv);
         cyxwiz::Shutdown();

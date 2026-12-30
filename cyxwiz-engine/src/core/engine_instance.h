@@ -5,10 +5,11 @@
 // layout (imgui.ini); a second running at the same time holds
 // engine_instance-2.lock, writes engine_log-2.txt (rotated the same way:
 // engine_log-2.1.txt ... engine_log-2.4.txt) and reads the layout without
-// writing it. The lock is an open file no other process may open (Windows)
-// or an exclusive flock (POSIX): the system frees it when the Engine ends,
-// also on a crash, so the next Engine started takes the lowest free number.
-// Lock files are kept in place. GUI-free.
+// writing it. The lock is a file only one holder has (exclusive_file.h): the
+// system frees it when the Engine ends, also on a crash, so the next Engine
+// started takes the lowest free number. Lock files are kept in place. GUI-free.
+
+#include "exclusive_file.h"
 
 #include <filesystem>
 #include <string>
@@ -32,11 +33,7 @@ public:
     static constexpr int kMaxInstances = 64;
 
 private:
-#ifdef _WIN32
-    void* handle_ = nullptr;
-#else
-    int fd_ = -1;
-#endif
+    ExclusiveFile file_;
     int number_ = 0;
 };
 

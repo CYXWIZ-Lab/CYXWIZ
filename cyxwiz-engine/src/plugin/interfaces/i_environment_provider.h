@@ -2,20 +2,24 @@
 // Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE).
 #pragma once
 
-// Environments for reinforcement learning (plugin API 1.4; reward terms,
-// endings and measured quantities by name since 1.7). The Engine finds
-// this through IPlugin::QueryInterface("IEnvironmentProvider") when the plugin
-// starts (Training permission). The Engine is the learner: it asks for many
-// copies of one environment, sends one action per copy and reads back what
-// each copy observed and earned. The plugin only simulates.
+// Environments for reinforcement learning. The Engine is the learner: it asks
+// for many copies of one environment, sends one action per copy and reads back
+// what each copy observed and earned. The plugin only simulates.
+//
+// Derive from IEnvironmentProvider, and let plugin/environment_plugin.h make
+// of it what the Engine calls (Training permission). Nothing here crosses to
+// the Engine: text and plain numbers do (plugin/environment_api.h).
 //
 // Every buffer is flat and row-major, one row per copy, so the Engine moves
 // all copies' data in one piece per step:
-//   observations [count x observation_size]
-//   actions      [count x action_size]   (discrete: one action index per copy)
+//   observations [count x observation_size]  the info's observation groups, one after the other
+//   actions      [count x action_size]       one number for each of the info's actions
 //   rewards, terminated, truncated [count]
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -23,9 +27,9 @@
 
 namespace cyxwiz::plugin {
 
-// How the Engine draws a setting on the Environment node (plugin API 1.4).
+// How the Engine draws a setting on the Environment node.
 // Every value travels as text:
-//   Number   a typed number ("5", "0.1"), kept within [min, max] when min < max
+//   Number   a typed number ("5", "0.1"), kept within [min, max]
 //   Flag     "1" on, "0" off (a checkbox)
 //   Choice   one option's value (a segmented control)
 //   Choices  option values joined by "," ("rough,slopes"; empty: none), as chips
@@ -45,8 +49,10 @@ struct PluginEnvironmentSetting {
     PluginSettingKind kind = PluginSettingKind::Number;
     std::vector<PluginSettingOption> options{};  // Choice and Choices
     std::string section{};      // drawn under this heading with the others of it; empty: the main list
-    double min = 0.0;           // Number: the range a typed value is kept in, when min < max
-    double max = 0.0;
+    // Number: the range a typed value is kept in. Infinite (the default): no limit on that side; the
+    // same number twice: no range
+    double min = -std::numeric_limits<double>::infinity();
+    double max = std::numeric_limits<double>::infinity();
     std::string unit{};         // Number: shown after the value ("m/s", "%")
 };
 
@@ -71,17 +77,16 @@ struct PluginShownCopyLabel {
     bool watch_only = false;
 };
 
-// One part of a step's reward (plugin API 1.7): its name ("forward") and,
-// optional, a few words shown beside it ("travel_speed x 2"; UTF-8).
+// One part of a step's reward: its name ("forward") and, optional, a few words
+// shown beside it ("travel_speed x 2"; UTF-8).
 struct PluginEnvironmentRewardTerm {
     std::string name;
     std::string note;
 };
 
-// Something the environment can measure, by name (plugin API 1.7): a joint's
-// position, a body's place, a room's temperature. Some are picked by name and
-// read for every copy after each step (IEnvironmentBatch::SelectQuantities,
-// ReadQuantities).
+// Something the environment can measure, by name: a joint's position, a body's
+// place, a room's temperature. Some are picked by name and read for every copy
+// after each step (IEnvironmentBatch::SelectQuantities, ReadQuantities).
 struct PluginEnvironmentQuantity {
     std::string name;         // stable, unique in the environment: "body/torso.position"
     std::string label;        // for people: "Torso position"
@@ -92,22 +97,39 @@ struct PluginEnvironmentQuantity {
                               // number without one; empty when you do not know it
 };
 
+// Numbers of the observation that belong together, in its order.
+struct PluginObservationGroup {
+    std::string name;   // "Joint positions"; never empty
+    int size = 1;       // how many numbers, 1 or more
+    std::string unit{}; // the unit they are in, as SI text: "rad", "m/s"; empty: none, or several
+    // False: only a value network may see them, while it trains. For what the
+    // machine cannot sense where the policy will run (the friction of the
+    // ground, a push). Such groups come after every group the policy sees.
+    bool policy_sees = true;
+};
+
+// One number of an action. A number lies in [low, high]; a choice is one of
+// `choices` options, given as its index from 0.
+struct PluginEnvironmentAction {
+    std::string name{};  // "Left hip"; may be empty
+    std::string unit{};  // of a number, as SI text: "N m"; empty: none, or you do not know it
+    float low = -std::numeric_limits<float>::infinity();  // infinite: no limit on that side
+    float high = std::numeric_limits<float>::infinity();
+    int choices = 0;     // 0: a number; 2 or more: a choice of that many
+    std::vector<std::string> choice_names{};  // none, or one for each choice ("left", "right")
+};
+
 struct PluginEnvironmentInfo {
     std::string id;           // unique within the plugin ("InvertedPendulum-v5")
     std::string name;         // shown to the user ("Inverted Pendulum")
     std::string description;
     std::string category;     // "Classic Control", "Locomotion", ...
 
-    int observation_size = 0;
-
-    // Continuous actions: action_size values per copy, each in
-    // [action_low[i], action_high[i]]. Discrete: action_size is 1 and the one
-    // value is an index in [0, action_count).
-    bool discrete_actions = false;
-    int action_size = 0;
-    int action_count = 0;
-    std::vector<float> action_low;
-    std::vector<float> action_high;
+    // What a copy observes: the groups one after the other are its row of
+    // PluginEnvironmentStepBuffers::observations.
+    std::vector<PluginObservationGroup> observation;
+    // What a copy is told to do each step, one number for each entry.
+    std::vector<PluginEnvironmentAction> actions;
 
     int max_episode_steps = 0;  // an episode is truncated after this many steps; 0 = never
     double step_seconds = 0.0;  // simulated time one Step covers (for playback at real speed)
@@ -116,46 +138,74 @@ struct PluginEnvironmentInfo {
     std::string view_panel_id;
     std::vector<PluginEnvironmentSetting> settings;
 
-    // Optional (plugin API 1.7): the parts a step's reward is the sum of, by
-    // name. An environment that names them fills
+    // Optional: the parts a step's reward is the sum of, by name. An
+    // environment that names them fills
     // PluginEnvironmentStepBuffers::reward_terms when the Engine gives that
     // buffer, and its batch says how many it writes
-    // (IEnvironmentBatch::RewardTermCount); the dashboard then shows where
-    // the return comes from. Empty: the reward is one number. A name is
-    // never empty.
+    // (IEnvironmentBatch::RewardTermCount); the dashboard then shows where the
+    // return comes from. Empty: the reward is one number. A name is never
+    // empty.
     std::vector<PluginEnvironmentRewardTerm> reward_terms;
-    // Optional (plugin API 1.7): the reasons an episode can end before its
-    // step limit, by name ("tipped_over"). An environment that names them
-    // fills PluginEnvironmentStepBuffers::ended_by when the Engine gives that
+    // Optional: the reasons an episode can end before its step limit, by name
+    // ("tipped_over"). An environment that names them fills
+    // PluginEnvironmentStepBuffers::ended_by when the Engine gives that
     // buffer, and its batch says how many there are
     // (IEnvironmentBatch::EndingCount); the dashboard then shows how episodes
     // ended. A name is never empty.
     std::vector<std::string> endings;
 
-    // Optional (plugin API 1.7): this environment runs a task built in the
-    // graph (i_task_provider.h). The key of the setting that takes the task
+    // Optional: this environment runs a task built in the graph
+    // (i_task_provider.h). The key of the setting that takes the task
     // document; the Engine fills it from the task nodes wired into the
-    // Environment node and never draws it as a field. As GetEnvironments
-    // lists such an environment it has no task yet, so its sizes may be 0;
+    // Environment node and never draws it as a field. As GetEnvironments lists
+    // such an environment it has no task yet, so its sizes may be 0;
     // DescribeEnvironment with the task gives them. The key need not be in
     // `settings` (it is never drawn), and no other setting may use it. Empty:
     // an ordinary environment.
     std::string task_setting{};
 
-    // Optional (plugin API 1.7): what the environment can measure, by name.
-    // The Engine reads the list from DescribeEnvironment.
-    // A name is never empty and is there once; a size is 1 or more. An
-    // environment that lists quantities implements
-    // IEnvironmentBatch::SelectQuantities, QuantityWidth and ReadQuantities.
-    // Empty: nothing can be read by name (the observation and the reward
-    // still can).
+    // Optional: what the environment can measure, by name. The Engine reads
+    // the list from DescribeEnvironment. A name is never empty and is there
+    // once; a size is 1 or more. An environment that lists quantities
+    // implements IEnvironmentBatch::SelectQuantities, QuantityWidth and
+    // ReadQuantities. Empty: nothing can be read by name (the observation and
+    // the reward still can).
     std::vector<PluginEnvironmentQuantity> quantities{};
 
-    // Optional (plugin API 1.7): the batch implements
-    // IEnvironmentBatch::RestartCopies, so the Engine can end a copy's
-    // episode itself: a task can then have endings written in Python. False:
-    // the Engine refuses a task with one.
+    // Optional: the batch implements IEnvironmentBatch::RestartCopies, so the
+    // Engine can end a copy's episode itself: a task can then have endings
+    // written in Python. False: the Engine refuses a task with one.
     bool restarts_copies = false;
+
+    // Numbers in a copy's observation, and those of them the policy sees
+    int ObservationSize() const { return Observed(false); }
+    int PolicyObservationSize() const { return Observed(true); }
+    // Numbers in a copy's action
+    int ActionSize() const { return static_cast<int>(actions.size()); }
+    // Whether an action is one choice and nothing else, and of how many
+    bool OneChoice() const { return actions.size() == 1 && actions[0].choices > 0; }
+    int ChoiceCount() const { return OneChoice() ? actions[0].choices : 0; }
+    // Each action's lowest and highest number; a choice's are its first and last
+    std::vector<float> ActionLow() const {
+        return Limits([](const PluginEnvironmentAction& a) { return a.choices > 0 ? 0.0f : a.low; });
+    }
+    std::vector<float> ActionHigh() const {
+        return Limits([](const PluginEnvironmentAction& a) { return a.choices > 0 ? static_cast<float>(a.choices - 1) : a.high; });
+    }
+
+private:
+    int Observed(bool policy) const {
+        int64_t size = 0;
+        for (const auto& group : observation)
+            if (group.policy_sees || !policy) size += group.size;
+        return static_cast<int>(std::min<int64_t>(size, std::numeric_limits<int>::max()));
+    }
+    template <class Limit> std::vector<float> Limits(Limit limit) const {
+        std::vector<float> out;
+        out.reserve(actions.size());
+        for (const auto& action : actions) out.push_back(limit(action));
+        return out;
+    }
 };
 
 // Where Step writes. final_observations holds, for each copy that ended in
@@ -171,15 +221,14 @@ struct PluginEnvironmentStepBuffers {
     // episode from its last observation only when it was not terminated (as
     // Stable-Baselines3 reads Gymnasium's flags).
     float* final_observations = nullptr;
-    // Plugin API 1.7. Null unless the environment's info names reward terms
-    // and the caller wants them. [count x info.reward_terms.size()]: each
-    // term's part of this step's reward, weight included, so a row adds up
-    // to the copy's reward.
+    // Null unless the environment's info names reward terms and the caller
+    // wants them. [count x info.reward_terms.size()]: each term's part of this
+    // step's reward, weight included, so a row adds up to the copy's reward.
     float* reward_terms = nullptr;
-    // Plugin API 1.7. Null unless the environment's info names endings and
-    // the caller wants them. [count]: for a copy that terminated in this
-    // Step, the index in info.endings of the reason; -1 otherwise (it goes
-    // on, or it was cut at the step limit).
+    // Null unless the environment's info names endings and the caller wants
+    // them. [count]: for a copy that terminated in this Step, the index in
+    // info.endings of the reason; -1 otherwise (it goes on, or it was cut at
+    // the step limit).
     int32_t* ended_by = nullptr;
 };
 
@@ -216,36 +265,35 @@ public:
 
     // Optional: numbers about the copies so far (a curriculum's level, how
     // many episodes ended in a fall), read between steps for the dashboard.
-    // Declared last, so the order of the earlier functions stays as it was.
     virtual std::vector<PluginEnvironmentStat> Stats() const { return {}; }
 
     // Optional: how the view names the copy ShowCopy shows (the Engine's
     // training preview, or a training copy). ShowCopy starts it empty: the
-    // view's own words. Declared last, like Stats.
+    // view's own words.
     virtual void LabelShownCopy(const PluginShownCopyLabel& /*label*/) {}
 
     // Optional: shows copy `copy` see-through in the plugin's view, beside the
     // copy another batch shows (ShowCopy), as later Resets and Steps move it,
     // until ShowCopyAsGhost(-1, "") or Release: a second policy to compare.
     // `name` names it in the view (the policy). False: the view draws no
-    // ghost. Declared last, like LabelShownCopy.
+    // ghost.
     virtual bool ShowCopyAsGhost(int /*copy*/, const std::string& /*name*/) { return false; }
 
-    // Plugin API 1.7: how many numbers per copy Step writes into
+    // How many numbers per copy Step writes into
     // PluginEnvironmentStepBuffers::reward_terms. A batch whose environment
     // names reward terms returns their number; the Engine refuses a batch
     // whose number is not the description's, so a Step never writes past the
-    // Engine's buffer. Default: none. Declared last, like ShowCopyAsGhost.
+    // Engine's buffer. Default: none.
     virtual int RewardTermCount() const { return 0; }
 
-    // Plugin API 1.7: how many endings Step's ended_by counts (the largest
-    // index it writes, plus one). Checked against the description like
-    // RewardTermCount. Default: none. Declared last.
+    // How many endings Step's ended_by counts (the largest index it writes,
+    // plus one). Checked against the description like RewardTermCount.
+    // Default: none.
     virtual int EndingCount() const { return 0; }
 
-    // Plugin API 1.7, named quantities (PluginEnvironmentInfo::quantities).
+    // Named quantities (PluginEnvironmentInfo::quantities).
     // Called by the thread that steps; the buffers are the Engine's; values
-    // are float, in each quantity's unit. Declared last, like EndingCount.
+    // are float, in each quantity's unit.
     //
     // SelectQuantities: once, before the first Reset. The quantities
     // ReadQuantities gives, by name, in this order, for as long as the batch
@@ -265,7 +313,7 @@ public:
     // copies are left as they were (the rule of final_observations).
     virtual bool ReadQuantities(float* /*values*/, float* /*final_values*/) { return false; }
 
-    // Plugin API 1.7 (PluginEnvironmentInfo::restarts_copies): ends the
+    // PluginEnvironmentInfo::restarts_copies: ends the
     // episode of each copy with which[i] != 0 and starts its next one, as
     // Step does for an episode that reached a terminal state: your counts
     // and your view see an episode that ended, and the copy's randomness
@@ -275,7 +323,7 @@ public:
     // observation_size]: write the marked copies' first observations and
     // leave the other rows. ReadQuantities then gives the marked copies' new
     // start and, as final values, what they ended on. False: LastError says
-    // why. Declared last, like ReadQuantities.
+    // why.
     virtual bool RestartCopies(const uint8_t* /*which*/, float* /*observations*/) { return false; }
 
 protected:
@@ -287,6 +335,11 @@ struct PluginEnvironmentCreateResult {
     std::string error;
 };
 
+// What a plugin offers to train in.
+//
+// Threads. Each function may be called from any thread, several at once, and
+// while batches step on others (a preview starts beside a training, an
+// evaluation beside both): guard what the calls share.
 class IEnvironmentProvider {
 public:
     virtual ~IEnvironmentProvider() = default;
@@ -302,8 +355,7 @@ public:
     // Environment `id` as it is with these settings: what it observes may
     // follow them (an extra observation switched on). Default: as
     // GetEnvironments lists it. False with error: no such environment, or the
-    // settings are not valid. Declared last, so the order of the earlier
-    // functions stays as it was.
+    // settings are not valid.
     virtual bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& /*settings*/,
                                      PluginEnvironmentInfo& info, std::string& error) {
         for (const auto& listed : GetEnvironments()) {

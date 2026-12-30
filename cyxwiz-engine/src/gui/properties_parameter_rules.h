@@ -15,6 +15,7 @@ struct NumericRange {
 };
 
 bool TryParseDoubleStrict(const std::string& text, double& value);
+std::string FormatOptimizerSetting(double value);
 bool TryParseIntStrict(const std::string& text, int& value);
 NumericRange ParseNumericRange(const std::string& validation);
 bool ShouldHideGenericParameter(const MLNode& node,

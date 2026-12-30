@@ -6,9 +6,11 @@
 
 #include "../training_trace_collector.h"
 
+#include <arrayfire.h>
 #include <spdlog/spdlog.h>
 
 #include <atomic>
+#include <bit>
 #include <mutex>
 #include <set>
 
@@ -38,6 +40,30 @@ void NoteJointAdamStep(const char* learner, size_t actual, size_t planned) {
 }
 
 long long JointAdamStepMismatchesForTesting() { return g_joint_adam_mismatches.load(); }
+
+float NonFiniteCount(const std::vector<Tensor>& tensors) {
+    af::array count = af::constant(0.0f, 1);
+    for (const Tensor& t : tensors) {
+        if (t.NumElements() == 0) continue;
+        const af::array a = af::flat(t.GetSemanticArray());
+        count = count + af::count(af::isNaN(a) || af::isInf(a)).as(f32);
+    }
+    return Tensor::FromSemanticArray(count, {1}).ReadData<float>()[0];
+}
+
+size_t FirstNonFinite(const float* values, size_t count) {
+    // NaN and the infinities are the values whose exponent bits are all set.
+    // The first pass has no branch, so the compiler makes it one of wide
+    // integer steps; only when it finds one is the first looked for.
+    constexpr uint32_t kExponent = 0x7F800000u;
+    uint32_t found = 0;
+    for (size_t i = 0; i < count; ++i)
+        found |= static_cast<uint32_t>((std::bit_cast<uint32_t>(values[i]) & kExponent) == kExponent);
+    if (found == 0) return count;
+    for (size_t i = 0; i < count; ++i)
+        if ((std::bit_cast<uint32_t>(values[i]) & kExponent) == kExponent) return i;
+    return count;
+}
 
 NetworkRoute FusedNetworkRoute(const FusedMlp& fused) {
     NetworkRoute route;

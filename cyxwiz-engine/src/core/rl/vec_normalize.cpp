@@ -37,6 +37,13 @@ bool VecNormalize::RestoreObservationStats(const RunningMeanStd& stats) {
     return true;
 }
 
+bool VecNormalize::RestoreReturns(const RunningMeanStd& stats, const std::vector<double>& returns) {
+    if (stats.mean.size() != 1 || stats.var.size() != 1 || (!returns.empty() && returns.size() != copies_)) return false;
+    return_stats_ = stats;
+    if (!returns.empty()) returns_ = returns;
+    return true;
+}
+
 void VecNormalize::LearnObservations(const float* observations) {
     if (!settings_.observations) return;
     const std::vector<double> rows(observations, observations + copies_ * observation_size_);
