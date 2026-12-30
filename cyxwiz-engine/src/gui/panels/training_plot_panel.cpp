@@ -14,6 +14,7 @@
 #include "../../core/route_qualification_snapshot.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
+#include "../ui_fonts.h"
 #include "../ui_widgets.h"
 #include <imgui.h>
 #include <implot.h>

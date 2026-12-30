@@ -287,7 +287,7 @@ void HyperparamSearchPanel::RenderPicker() {
     ui::EndInsetList();
 }
 
-bool SearchSettingsFields(SearchConfig& config, bool show_combinations) {
+bool SearchSettingsFields(SearchConfig& config, const std::vector<sp::Objective>& objectives, bool show_combinations) {
     const ui::Tokens& t = ui::CurrentTokens();
     bool changed = false;
     static const char* const kStrategies[] = {"Grid", "Random", "Bayesian"};
