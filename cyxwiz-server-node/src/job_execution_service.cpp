@@ -437,6 +437,29 @@ cyxwiz::servernode::StopReason JobExecutionServiceImpl::WhyStopped(const JobSess
     return {};
 }
 
+cyxwiz::protocol::JobEnd WhoseFailure(cyxwiz::TrainingFailureKind failure, bool ran) {
+    using Kind = cyxwiz::TrainingFailureKind;
+    // What the job said it needs fitted when the node took it: out of memory
+    // before it ran, its owner lends less now; while it ran, it needs more.
+    const bool too_large = failure == Kind::OutOfMemory && ran;
+    return failure == Kind::Refused || failure == Kind::DataError || too_large
+               ? cyxwiz::protocol::JOB_END_JOB_AT_FAULT
+               : cyxwiz::protocol::JOB_END_NODE_AT_FAULT;
+}
+
+cyxwiz::protocol::JobEnd JobExecutionServiceImpl::HowItEnded(const JobSession& session, bool success, bool ran,
+                                                             cyxwiz::TrainingFailureKind failure) const {
+    if (success) return cyxwiz::protocol::JOB_END_FINISHED;
+    // In WhyStopped's order. A stopped job can also carry a failure, such as
+    // the download that the stop cancelled.
+    if (session.stopped_by_owner) return cyxwiz::protocol::JOB_END_STOPPED_BY_OWNER;
+    if (session.reservation_expired) {
+        return node_stops_ ? cyxwiz::protocol::JOB_END_STOPPED_BY_OWNER : cyxwiz::protocol::JOB_END_RESERVATION_OVER;
+    }
+    if (!session.engine_connected || session.should_stop) return cyxwiz::protocol::JOB_END_STOPPED_BY_SENDER;
+    return WhoseFailure(failure, ran);
+}
+
 bool JobExecutionServiceImpl::StopForOwner(const std::string& job_id) {
     // A job that has ended keeps its session until its results are out
     const auto listed = cyxwiz::servernode::core::JobsOfThisNode().Find(job_id);
@@ -1354,12 +1377,14 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     {
         std::map<std::string, double> last_metrics;
         int epochs = 0;
+        cyxwiz::protocol::JobEnd end;
         {
             std::lock_guard<std::mutex> lock(error_mutex);
+            end = HowItEnded(*session, training_success, job_runs, failure);
             epochs = epochs_completed;
             if (epochs > 0) last_metrics = {{"loss", final_loss}, {"accuracy", final_accuracy}};
         }
-        ReportJobComplete(*session, current_job_id, training_success, epochs, last_metrics);
+        ReportJobComplete(*session, current_job_id, end, epochs, last_metrics);
     }
 
     if (!job_data_dir.empty()) {
@@ -1898,8 +1923,9 @@ void JobExecutionServiceImpl::ResetJobSession(JobSession* session) {
                  session->jobs_completed_in_reservation.load());
 }
 
-void JobExecutionServiceImpl::ReportJobComplete(const JobSession& session, const std::string& job_id, bool success,
-                                                int epochs, const std::map<std::string, double>& metrics) {
+void JobExecutionServiceImpl::ReportJobComplete(const JobSession& session, const std::string& job_id,
+                                                cyxwiz::protocol::JobEnd end, int epochs,
+                                                const std::map<std::string, double>& metrics) {
     // Report job completion to Central Server for REPUTATION ONLY (no payment)
     // Payment is released only when reservation expires
 
@@ -1911,7 +1937,7 @@ void JobExecutionServiceImpl::ReportJobComplete(const JobSession& session, const
         bool reported = node_client_->ReportJobCompleteFromNode(
             session.reservation_id,
             job_id,
-            success,
+            end,
             "",  // model_hash - TODO: compute hash of trained model
             metrics,
             static_cast<int64_t>(session.last_job_timing.train_seconds()),
@@ -1926,15 +1952,7 @@ void JobExecutionServiceImpl::ReportJobComplete(const JobSession& session, const
             spdlog::warn("[REPUTATION] Failed to report job {} completion to Central Server", job_id);
         }
     } else {
-        spdlog::warn("[REPUTATION] NodeClient not set, cannot report to Central Server");
-        // Fallback logging
-        if (success) {
-            spdlog::info("[REPUTATION] Job {} completed successfully. +1.0 reputation (local only)",
-                         job_id);
-        } else {
-            spdlog::warn("[REPUTATION] Job {} failed. No reputation change.",
-                         job_id);
-        }
+        spdlog::warn("[REPUTATION] NodeClient not set, cannot report the end of job {} to Central Server", job_id);
     }
 }
 

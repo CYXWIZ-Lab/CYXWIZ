@@ -330,6 +330,13 @@ These cost nothing, because whoever has the machine keeps it: going offline, len
 another device less, and every change that only counts for the next job. The
 devices cannot be checked before the reservation is over.
 
+A job that did not finish counts against the score only when it is this machine's
+doing: you stopped it, or a device or the node itself failed. It does not count when
+the person who sent the job stopped it or lost the connection, when their
+reservation ran out, or when the job could not train at all: its graph has an error,
+its data did not come or does not fit the graph, or it needs more memory than it said.
+The node tells the server which it was, and the server keeps the reason with the job.
+
 **Stop this job** on the **Jobs** page (or `cyxwiz-node stop-job`) stops a job at
 any point, also while it still fetches its data. A job that trained keeps a
 checkpoint, the reservation goes on, and the Engine shows "The node's owner

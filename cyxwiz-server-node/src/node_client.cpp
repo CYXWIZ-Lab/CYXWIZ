@@ -1110,7 +1110,7 @@ bool NodeClient::ReportJobResult(
 bool NodeClient::ReportJobCompleteFromNode(
     const std::string& reservation_id,
     const std::string& job_id,
-    bool success,
+    protocol::JobEnd end,
     const std::string& model_hash,
     const std::map<std::string, double>& final_metrics,
     int64_t training_time_seconds,
@@ -1125,7 +1125,7 @@ bool NodeClient::ReportJobCompleteFromNode(
 
     spdlog::info("Reporting job {} completion to Central Server (reputation only)", job_id);
     spdlog::info("  Reservation: {}", reservation_id);
-    spdlog::info("  Success: {}", success);
+    spdlog::info("  End: {}", protocol::JobEnd_Name(end));
     spdlog::info("  Training time: {}s", training_time_seconds);
     spdlog::info("  Epochs completed: {}", epochs_completed);
 
@@ -1134,7 +1134,8 @@ bool NodeClient::ReportJobCompleteFromNode(
     request.set_reservation_id(reservation_id);
     request.set_job_id(job_id);
     request.set_node_id(GetNodeId());
-    request.set_success(success);
+    request.set_success(end == protocol::JOB_END_FINISHED);
+    request.set_end(end);
     request.set_model_hash(model_hash);
     request.set_training_time_seconds(training_time_seconds);
     request.set_epochs_completed(epochs_completed);

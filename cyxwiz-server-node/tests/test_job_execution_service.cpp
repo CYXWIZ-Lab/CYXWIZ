@@ -286,7 +286,7 @@ std::string ListedState(const std::string& job_id) {
 // The central server, as far as a job's end reaches it.
 class FakeCentral final : public NodeService::Service {
 public:
-    // "job <id> done", "job <id> failed" and "reservation <id> over", in the order they came
+    // "job <id> done", "job <id> stopped by its sender" and so on (Said), and "reservation <id> over", in the order they came
     std::atomic<int> slow_ms{0};  // before it answers that a job is done
     std::atomic<int> epochs{-1};  // of the last job it heard of
     std::atomic<double> last_loss{-1.0};
@@ -294,6 +294,16 @@ public:
     std::vector<std::string> Reports() {
         std::lock_guard<std::mutex> lock(mutex_);
         return reports_;
+    }
+    // The node reports after it has told the Engine
+    bool WaitFor(const std::string& report) {
+        for (int i = 0; i < 400; ++i) {
+            const auto reports = Reports();
+            if (std::find(reports.begin(), reports.end(), report) != reports.end()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        UNSCOPED_INFO("the server heard: " << Catch::Detail::stringify(Reports()));
+        return false;
     }
 
     FakeCentral() {
@@ -324,7 +334,8 @@ private:
         grpc::Status ReportJobCompleteFromNode(grpc::ServerContext*, const ReportJobCompleteFromNodeRequest* request,
                                                ReportJobCompleteFromNodeResponse* response) override {
             std::this_thread::sleep_for(std::chrono::milliseconds(central.slow_ms.load()));
-            central.Add("job " + request->job_id() + (request->success() ? " done" : " failed"));
+            CHECK(request->success() == (request->end() == JOB_END_FINISHED));
+            central.Add("job " + request->job_id() + Said(request->end()));
             central.epochs = request->epochs_completed();
             central.last_loss = request->final_metrics().count("loss") ? request->final_metrics().at("loss") : -1.0;
             response->set_status(STATUS_SUCCESS);
@@ -335,6 +346,17 @@ private:
             central.Add("reservation " + request->reservation_id() + " over");
             response->set_status(STATUS_SUCCESS);
             return grpc::Status::OK;
+        }
+        static std::string Said(JobEnd end) {
+            switch (end) {
+                case JOB_END_FINISHED: return " done";
+                case JOB_END_STOPPED_BY_SENDER: return " stopped by its sender";
+                case JOB_END_RESERVATION_OVER: return " out of time";
+                case JOB_END_STOPPED_BY_OWNER: return " stopped by the owner";
+                case JOB_END_JOB_AT_FAULT: return " cannot train";
+                case JOB_END_NODE_AT_FAULT: return " lost by the node";
+                default: return " ended without a reason";
+            }
         }
         FakeCentral& central;
     };
@@ -1087,7 +1109,7 @@ TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p]
         REQUIRE(end != updates.end());
         INFO(end->error().error_message());
         CHECK(end->complete().success());
-        // held_2 may be reported as failed, when its stream ended before held_3 came; the reservation ends once
+        // held_2 may be reported as stopped, when its stream ended before held_3 came; the reservation ends once
         const auto reports = central.Reports();
         CHECK(std::count(reports.begin(), reports.end(), "reservation held over") == 1);
         CHECK(reports.back() == "reservation held over");
@@ -1164,11 +1186,14 @@ TEST_CASE("Stop counts for a job that was sent early", "[p2p][resume]") {
     CHECK(ListedState("ends_first") == "finished");
     CHECK(ListedState("next_early") == "stopped: Its Engine stopped it.");
     CHECK(Listed("next_early").reservation == "ends_first");
+    CHECK(central.WaitFor("job next_early stopped by its sender"));
 }
 
 TEST_CASE("A job follows what the owner lends when its data has arrived", "[p2p][job]") {
     namespace core = cyxwiz::servernode::core;
+    FakeCentral central;
     JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
     LendAll lend_all;
     constexpr std::uint64_t kGigabyte = 1024ull * 1024 * 1024;
     const auto route = cyxwiz::servernode::NodeJobRoute();
@@ -1193,10 +1218,52 @@ TEST_CASE("A job follows what the owner lends when its data has arrived", "[p2p]
     CHECK(engine.update.error().error_message().find("GB") != std::string::npos);
     CHECK(ListedState("lent_less") == "failed: " + engine.update.error().error_message());
     CHECK(Listed("lent_less").reason_code == engine.update.error().error_code());
+    CHECK(central.WaitFor("job lent_less lost by the node"));  // it fitted when the node took it
+}
+
+TEST_CASE("Whose doing a failed job is", "[p2p][job]") {
+    using Kind = cyxwiz::TrainingFailureKind;
+    using cyxwiz::server_node::WhoseFailure;
+    for (const bool ran : {false, true}) {
+        CHECK(WhoseFailure(Kind::Refused, ran) == JOB_END_JOB_AT_FAULT);
+        CHECK(WhoseFailure(Kind::DataError, ran) == JOB_END_JOB_AT_FAULT);
+        CHECK(WhoseFailure(Kind::DeviceError, ran) == JOB_END_NODE_AT_FAULT);
+        CHECK(WhoseFailure(Kind::Internal, ran) == JOB_END_NODE_AT_FAULT);
+        CHECK(WhoseFailure(Kind::None, ran) == JOB_END_NODE_AT_FAULT);
+    }
+    CHECK(WhoseFailure(Kind::OutOfMemory, true) == JOB_END_JOB_AT_FAULT);    // it needs more than it said
+    CHECK(WhoseFailure(Kind::OutOfMemory, false) == JOB_END_NODE_AT_FAULT);  // less is lent than when it came
+}
+
+TEST_CASE("A job that cannot train is not the node's doing", "[p2p][job]") {
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    RemoteGraphJob files;
+    auto config = FreshRemoteJob("cannot_train", 2, files);
+
+    SECTION("its data does not come") {
+        files.files.UnregisterJob("cannot_train");
+    }
+    SECTION("its data does not fit its graph") {
+        auto graph = nlohmann::json::parse(config.model_definition());
+        for (auto& node : graph["nodes"]) {
+            if (node["parameters"].contains("token_column")) node["parameters"]["token_column"] = "not_there";
+        }
+        config.set_model_definition(graph.dump());
+    }
+    REQUIRE(SendJobAs(test, config) == "");
+    EngineStream engine(test, "cannot_train");
+    REQUIRE(engine.Until(files, Ended));
+    REQUIRE(engine.update.has_error());
+    INFO(engine.update.error().error_code() << ": " << engine.update.error().error_message());
+    CHECK(central.WaitFor("job cannot_train cannot train"));
 }
 
 TEST_CASE("A job whose Engine is gone keeps a checkpoint", "[p2p][resume]") {
+    FakeCentral central;
     JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
     RemoteGraphJob files;
     REQUIRE(SendJobAs(test, FreshRemoteJob("engine_gone", 500, files, kLongEpochs)) == "");
     EngineStream engine(test, "engine_gone");
@@ -1209,6 +1276,7 @@ TEST_CASE("A job whose Engine is gone keeps a checkpoint", "[p2p][resume]") {
     // The node notices at its next message, which can be the epoch's last one
     CHECK(cyxwiz::FindRunCheckpoint(cyxwiz::servernode::NodeJobCheckpointDir("engine_gone"),
                                     cyxwiz::RunCheckpoint::LatestResume));
+    CHECK(central.WaitFor("job engine_gone stopped by its sender"));
 }
 
 TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
@@ -1244,7 +1312,7 @@ TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
         CloseStream(engine.stream.get());
         while (engine.stream->Read(&engine.update)) {
         }
-        CHECK(central.Reports() == std::vector<std::string>{"job owner_stops failed", "job after_owner_stop done",
+        CHECK(central.Reports() == std::vector<std::string>{"job owner_stops stopped by the owner", "job after_owner_stop done",
                                                             "reservation owner_stops over"});
     }
     SECTION("while its data arrives") {
@@ -1255,6 +1323,7 @@ TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
         CHECK(engine.update.error().error_message().find("The node's owner stopped this job") == 0);
         CHECK(ListedState("owner_stops") == "stopped: It was stopped on this node.");
         CHECK(Listed("owner_stops").started_at == 0);
+        CHECK(central.WaitFor("job owner_stops stopped by the owner"));
     }
     SECTION("before its Engine comes for it") {
         REQUIRE(test.service->StopForOwner("owner_stops"));
@@ -1381,7 +1450,9 @@ TEST_CASE("Every job counts from the moment it is accepted", "[p2p][job]") {
 
 TEST_CASE("Jobs get what the owner's models leave free", "[p2p][job][models]") {
     namespace core = cyxwiz::servernode::core;
+    FakeCentral central;
     JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
     LendAll lend_all;
     constexpr std::uint64_t kGigabyte = 1024ull * 1024 * 1024;
     const auto route = cyxwiz::servernode::NodeJobRoute();
@@ -1431,6 +1502,19 @@ TEST_CASE("Jobs get what the owner's models leave free", "[p2p][job][models]") {
         CHECK(core::TakeForModel(flowers, jobs.reserved_until + 1) ==
               "It needs about 5,120 MB, and 4,096 MB of the 8,192 MB that you lend are free, beside the job that trains.");
     }
+    SECTION("a model in the place of a job whose data still arrives") {
+        // The reservation does not allow it. If it happens all the same, the node lost the job
+        RemoteGraphJob files;
+        auto config = FreshRemoteJob("pushed_out", 2, files);
+        config.set_estimated_memory(static_cast<std::int64_t>(6 * kGigabyte));
+        REQUIRE(SendJobAs(test, config) == "");
+        core::TakeForModelAgain(flowers);
+        EngineStream engine(test, "pushed_out");
+        REQUIRE(engine.Until(files, Ended));
+        REQUIRE(engine.update.has_error());
+        CHECK(engine.update.error().error_message().find("5.0 GB free for jobs, beside what its owner uses") != std::string::npos);
+        CHECK(central.WaitFor("job pushed_out lost by the node"));
+    }
 }
 
 TEST_CASE("A job with a very long id is refused", "[p2p][job]") {
@@ -1458,7 +1542,7 @@ TEST_CASE("The node stops while a job trains", "[p2p][service]") {
     CHECK(engine.update.error().error_message().find("The node was stopped") == 0);
     CHECK(engine.update.error().error_code() == "CANCELLED");  // the reservation has not ended
     CHECK(KeptACheckpoint("node_stops"));
-    CHECK(central.Reports() == std::vector<std::string>{"job node_stops failed"});  // its reservation is not over
+    CHECK(central.Reports() == std::vector<std::string>{"job node_stops stopped by the owner"});  // its reservation is not over
     CHECK(ListedState("node_stops") == "stopped: The node was stopped.");
 }
 
@@ -1556,7 +1640,9 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     // TOFIX118 gap 6: the node enforces the token's reservation end while
     // the Engine stays connected; the job stops (keeping its checkpoints),
     // the Engine is told why, and the stream closes.
+    FakeCentral central;
     JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
     const std::string job_id = "test_job_expiry";
     // A fresh job: the stop keeps the job's checkpoints by design, and a job
     // sent again with the same id resumes them, so a checkpoint an earlier
@@ -1614,6 +1700,7 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     CHECK(Listed(job_id).reason_code == "RESERVATION_ENDED");
     CHECK_FALSE(KeptAModel(job_id));
     CHECK(seconds < 30.0);
+    CHECK(central.WaitFor("job " + job_id + " out of time"));
 }
 
 TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
@@ -2856,7 +2943,7 @@ TEST_CASE("Central server ranks a registered node by measured throughput", "[.][
     cyxwiz::protocol::EnvironmentFingerprint environment;
     environment.set_cyxwiz_build(cyxwiz::GetVersionString());
     environment.set_fingerprint(std::string(64, 'e'));
-    REQUIRE(client.ReportJobCompleteFromNode(reserved.reservation_id(), reserved.job_id(), true, "", {{"loss", 2.9}},
+    REQUIRE(client.ReportJobCompleteFromNode(reserved.reservation_id(), reserved.job_id(), cyxwiz::protocol::JOB_END_FINISHED, "", {{"loss", 2.9}},
                                              10, 1, &timing, &environment));
 
     // Job history replaces the benchmark: 5000 x 0.8.
