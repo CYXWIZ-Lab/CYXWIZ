@@ -98,8 +98,12 @@ void RunFront(ImGuiContext& g) {
     ImGuiViewportP* viewport = w ? w->Viewport : nullptr;
     const bool detached = viewport && viewport != ImGui::GetMainViewport() && viewport->PlatformWindowCreated;
     auto* window = detached ? static_cast<GLFWwindow*>(viewport->PlatformHandle) : nullptr;
-    const bool minimized = window && glfwGetWindowAttrib(window, GLFW_ICONIFIED);
-    if (w && !minimized && InFront(g, w)) {
+    const auto& platform = ImGui::GetPlatformIO();
+    const bool minimized = window && platform.Platform_GetWindowMinimized &&
+                           platform.Platform_GetWindowMinimized(viewport);
+    const bool native_focus = !detached || !platform.Platform_GetWindowFocus ||
+                              platform.Platform_GetWindowFocus(viewport);
+    if (w && !minimized && native_focus && InFront(g, w)) {
         g_front = {};
         return;
     }
@@ -113,9 +117,8 @@ void RunFront(ImGuiContext& g) {
     if (!w) return;
     if (minimized) glfwRestoreWindow(window);
     ImGui::FocusWindow(w);
-    const ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
-    if (detached && pio.Platform_SetWindowFocus)
-        pio.Platform_SetWindowFocus(viewport);
+    if (detached && !native_focus && platform.Platform_SetWindowFocus)
+        platform.Platform_SetWindowFocus(viewport);
 }
 
 // A leaf of the main dock space's tree (not a floating node of its own).
@@ -268,6 +271,24 @@ std::string SeparateWindowTitle(const char* name) {
     // The window's name first, as documents name their windows; the main
     // window is the one that starts with the Engine's name.
     return title + " - CyxWiz Engine";
+}
+
+void QueuePressViewport(void* platform_handle) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (!platform_handle || !(io.BackendFlags & ImGuiBackendFlags_HasMouseHoveredViewport)) return;
+    ImGuiViewport* viewport = ImGui::FindViewportByPlatformHandle(platform_handle);
+    if (viewport && !(viewport->Flags & ImGuiViewportFlags_NoInputs))
+        io.AddMouseViewportEvent(viewport->ID);
+}
+
+bool SeparateWindowFocused() {
+    const auto& platform = ImGui::GetPlatformIO();
+    if (!platform.Platform_GetWindowFocus) return false;
+    for (ImGuiViewport* viewport : platform.Viewports) {
+        if (viewport != ImGui::GetMainViewport() && viewport->PlatformHandle &&
+            platform.Platform_GetWindowFocus(viewport)) return true;
+    }
+    return false;
 }
 
 void BringToFront(const std::string& name) {

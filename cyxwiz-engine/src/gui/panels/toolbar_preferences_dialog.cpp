@@ -1244,8 +1244,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         route_qualification_task_refreshed_ = true;
                     }
 
-                    // selected_only: Verify Selected (merge into existing
-                    // evidence, no benchmark); otherwise Verify All (replace).
+                    // Individual device and pack checks merge into existing
+                    // evidence without a benchmark. Verify all replaces it.
                     const auto begin_verification =
                         [&](std::vector<cyxwiz::DeviceInfo> routes,
                             bool selected_only) {

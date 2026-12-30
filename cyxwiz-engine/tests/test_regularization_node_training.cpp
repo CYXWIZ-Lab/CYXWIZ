@@ -18,6 +18,9 @@
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/layer_capture_store.h"
+#include "../src/core/backward_history.h"
+#include "../src/core/studio_live_debug.h"
+#include "../src/core/studio_recording.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_trace_collector.h"
@@ -72,10 +75,21 @@ std::shared_ptr<arrow::Array> Floats(const std::vector<float>& values) {
     return array;
 }
 
-std::shared_ptr<cyxwiz::ArrowDataset> MakeDataset(const json& fixture) {
-    const auto x0 = fixture.at("x0").get<std::vector<float>>();
-    const auto x1 = fixture.at("x1").get<std::vector<float>>();
-    const auto label = fixture.at("label").get<std::vector<float>>();
+std::shared_ptr<cyxwiz::ArrowDataset> MakeDataset(const json& fixture, int repeats = 1) {
+    const auto column = [&](const char* name) {
+        auto values = fixture.at(name).get<std::vector<float>>();
+        if (repeats == 1) return values;
+        const size_t batch = fixture.at("batch_size").get<size_t>();
+        Check(repeats > 0 && batch && values.size() % batch == 0, "repeat complete batches");
+        std::vector<float> expanded;
+        for (size_t i = 0; i < values.size(); i += batch)
+            for (int j = 0; j < repeats; ++j)
+                expanded.insert(expanded.end(), values.begin() + i, values.begin() + i + batch);
+        return expanded;
+    };
+    const auto x0 = column("x0");
+    const auto x1 = column("x1");
+    const auto label = column("label");
     auto schema = arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("x1", arrow::float32()),
                                  arrow::field("label", arrow::float32())});
     auto table = arrow::Table::Make(schema, {Floats(x0), Floats(x1), Floats(label)},
@@ -237,9 +251,12 @@ Parameters TrainAndRead(const cyxwiz::TrainingConfiguration& config, const std::
                         int epochs, const std::string& what,
                         const std::optional<cyxwiz::TrainingExecutor::LayerSnapshotSchedule>& snapshots = std::nullopt,
                         std::vector<cyxwiz::TrainingExecutor::LayerSnapshot>* taken = nullptr, int* steps = nullptr,
-                        cyxwiz::EpochCallback observe_epoch = nullptr) {
+                        cyxwiz::EpochCallback observe_epoch = nullptr,
+                        const std::string& graph = {}, bool history = false) {
     cyxwiz::test::PinTrainingDevice();
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    if (!graph.empty())
+        executor.SetStudioDebug(graph, std::make_shared<cyxwiz::StudioLiveDebug>(cyxwiz::LiveMarker{}, history));
     if (snapshots) executor.EnableLayerSnapshots(*snapshots);
     cyxwiz::TrainingMetrics final_metrics;
     bool completed = false;
@@ -288,7 +305,7 @@ void CheckParameters(const Parameters& actual, const json& expected, double tole
             break;
         }
         for (size_t i = 0; i < values.size(); ++i) {
-            if (std::abs(values[i] - reference[i]) > tolerance) same = false;
+            if (!std::isfinite(values[i]) || std::abs(values[i] - reference[i]) > tolerance) same = false;
         }
     }
     if (!same) {
@@ -401,8 +418,14 @@ void CheckPriorityPlan() {
 // Alternate order after warming both paths. Include model setup and the
 // final readback on both sides, with the same strict device and step count.
 void BenchmarkCapture(const json& fixture, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset, double rate,
-                      int batch_size, int epochs, int every) {
-    const auto config = CompileValid(BuildGraph({}, rate), batch_size, "capture benchmark");
+                      int batch_size, int epochs, int every, bool history_only = false) {
+    const auto graph = BuildGraph({}, rate);
+    const auto config = CompileValid(graph, batch_size, "capture benchmark");
+    // Keep the snapshot schedule identical on both sides when isolating
+    // the cost of recording the first training batch and its backward pass.
+    const auto recording = history_only
+        ? cyxwiz::RecordStudioGraph(std::filesystem::temp_directory_path(), 1, graph.nodes, graph.links).Encode()
+        : std::string{};
     cyxwiz::TrainingExecutor::LayerSnapshotSchedule schedule;
     schedule.source_count = 1;
     schedule.every_epochs = every;
@@ -421,9 +444,28 @@ void BenchmarkCapture(const json& fixture, const std::shared_ptr<cyxwiz::ArrowDa
             locked[side] = std::max(locked[side], in_use);
         };
     };
-    const auto reference = TrainAndRead(config, dataset, epochs, "warm off", std::nullopt, nullptr, nullptr, observe(0));
-    Check(TrainAndRead(config, dataset, epochs, "warm on", schedule, &taken, nullptr, observe(1)) == reference,
-          "warm-up parity");
+    const auto baseline = history_only ? std::optional{schedule} : std::nullopt;
+    const auto reference = TrainAndRead(config, dataset, epochs, "warm off", baseline, nullptr, nullptr, observe(0), recording);
+    const auto recorded = TrainAndRead(config, dataset, epochs, "warm on", schedule, &taken, nullptr,
+                                       observe(1), recording, history_only);
+    // Reading an intermediate tensor may change floating-point evaluation.
+    // Report any drift and enforce the fixture tolerance across the two
+    // modes. Every repeat of the same mode must still be bit-for-bit equal.
+    double max_delta = 0;
+    if (history_only) {
+        Check(reference.size() == recorded.size(), "same parameter count");
+        for (const auto& [name, expected] : reference) {
+            const auto& actual = recorded.at(name);
+            Check(expected.size() == actual.size(), "same parameter shape");
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const double delta = std::abs(expected[i] - actual[i]);
+                Check(std::isfinite(delta), "finite parameters");
+                max_delta = std::max(max_delta, delta);
+            }
+        }
+        std::cout << "history_max_abs_delta=" << max_delta << std::endl;
+        Check(max_delta <= fixture.at("tolerance").get<double>(), "history parity against fixture tolerance");
+    } else Check(recorded == reference, "warm-up parity");
     std::cout << "capture_warmup epoch_reserved_off_on=" << reserved[0] << "/" << reserved[1]
               << " epoch_locked_off_on=" << locked[0] << "/" << locked[1] << "\n";
     Check(taken.size() == static_cast<size_t>((epochs + every - 1) / every), "warm capture cadence");
@@ -440,10 +482,26 @@ void BenchmarkCapture(const json& fixture, const std::shared_ptr<cyxwiz::ArrowDa
             const bool enabled = (pair + pass) % 2 != 0;
             taken.clear();
             const auto begin = Clock::now();
-            auto trained = enabled ? TrainAndRead(config, dataset, epochs, "on", schedule, &taken, &steps[1])
-                                   : TrainAndRead(config, dataset, epochs, "off", std::nullopt, nullptr, &steps[0]);
+            auto trained = TrainAndRead(config, dataset, epochs, enabled ? "on" : "off", enabled ? schedule : baseline,
+                                        enabled || history_only ? &taken : nullptr, &steps[enabled], nullptr,
+                                        recording, history_only && enabled);
             ms[enabled] = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
-            Check(trained == reference, "benchmark parameter parity");
+            Check(trained == (enabled ? recorded : reference), "benchmark parameter parity");
+            if (history_only) {
+                Check(!taken.empty(), "history benchmark has a run");
+                for (int epoch = 1; epoch <= cyxwiz::backward_history::kEpochs; ++epoch) {
+                    const auto saved = cyxwiz::backward_history::Load(taken.back().run_id, epoch);
+                    if (enabled)
+                        Check(saved && !saved->rows.empty() && !saved->events.empty() &&
+                              saved->origin.reader == cyxwiz::backward_history::ReaderKind::Table,
+                              "history benchmark must retain rows, origin and pin events");
+                    else Check(!saved, "no history when disabled");
+                }
+                const auto layers = cyxwiz::GetDebugRunStoreRoot() / taken.back().run_id / "layers";
+                Check(!std::filesystem::exists(layers / ("backward-" +
+                      std::to_string(cyxwiz::backward_history::kEpochs + 1) + ".cbor")),
+                      "no extra history file past the retention limit");
+            }
             // Read existing counters outside the timed interval. These are
             // sampled maxima, which may miss short-lived allocations.
             const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
@@ -471,12 +529,12 @@ void BenchmarkCapture(const json& fixture, const std::shared_ptr<cyxwiz::ArrowDa
             }
         }
         Check(steps[0] > 0 && steps[0] == steps[1], "same optimizer step count");
-        std::cout << "capture_pair " << pair + 1 << " off_ms=" << ms[0] << " on_ms=" << ms[1]
+        std::cout << (history_only ? "history_pair " : "capture_pair ") << pair + 1 << " off_ms=" << ms[0] << " on_ms=" << ms[1]
                   << " delta_pct=" << 100 * (ms[1] / ms[0] - 1) << " evaluation_ms=" << evaluation
                   << " files_ms=" << writes << " payload=" << payload << " stored=" << files
                   << " steps=" << steps[1] << " tensor_reads=" << reads << " syncs=" << syncs[1]
                   << " sync_bytes=" << bytes[1] << " rss_samples_off_on=" << sampled_rss[0] << "/" << sampled_rss[1]
-                  << " weights=identical\n";
+                  << (max_delta == 0 ? " weights=identical\n" : " weights=within_tolerance\n");
     }
 }
 
@@ -661,8 +719,10 @@ int main(int argc, char** argv) {
                 if (node.type == gui::NodeType::SGD)
                     for (const auto& [key, value] : c.at("optimizer").get<std::map<std::string, std::string>>())
                         node.parameters[key] = value;
-        const auto config = CompileValid(graph, batch_size, name);
-        CheckParameters(TrainAndRead(config, dataset, epochs, name), c.at("parameters_after"), tolerance,
+        const int repeats = c.value("batch_repeats", 1);
+        const auto data = repeats == 1 ? dataset : MakeDataset(fixture, repeats);
+        const auto config = CompileValid(graph, batch_size * repeats, name);
+        CheckParameters(TrainAndRead(config, data, epochs, name), c.at("parameters_after"), tolerance,
                         name + ": trained parameters match torch");
     }
 
@@ -671,6 +731,8 @@ int main(int argc, char** argv) {
         BenchmarkCapture(fixture, dataset, learning_rate, batch_size, epochs, 2);
     if (argc == 2 && std::string(argv[1]) == "--capture-benchmark-long")
         BenchmarkCapture(fixture, dataset, learning_rate, batch_size, 30, 5);
+    if (argc == 2 && std::string(argv[1]) == "--history-benchmark")
+        BenchmarkCapture(fixture, dataset, learning_rate, batch_size, 30, 5, true);
 
     fs::remove_all(work_dir);
     const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();

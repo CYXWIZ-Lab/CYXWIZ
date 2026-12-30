@@ -276,6 +276,14 @@ void StudioDebuggerPanel::RenderPreparation(bool inspector) {
                 replay_.scope = 0;
             }
             Help("Inspect retained samples and split evidence from this training run.");
+            SameLineIfFits(92.f);
+            if (ui::LinkButton("Split audit")) {
+                SelectSection(StudioDebuggerSection::Replay);
+                replay_.samples = true;
+                replay_.scope = 0;
+                replay_.trace_tab = 3;
+            }
+            Help("Return to the split checks for this recording.");
         }
         ImGui::PushTextWrapPos();
         ImGui::TextColored(DebuggerMuted(), "%s", run.empty() ? "No recording selected" : run.c_str());
@@ -338,7 +346,7 @@ void StudioDebuggerPanel::RenderPreparation(bool inspector) {
                 Detail("Standard deviation", Number(c.deviation));
                 Detail("Scale", Number(c.Scale()));
                 Detail("Offset", Number(c.Offset()));
-                Detail("Statistics", h.fitted ? "Train only" : "Configured", DebuggerSuccess());
+                Detail("Statistics", h.fitted ? "Measured" : "Configured", DebuggerBright());
                 if (h.fitted) Detail("Fit rows", std::to_string(h.fitted));
                 ImGui::TextWrapped("Output = input × scale + offset");
             } else
@@ -386,7 +394,7 @@ void StudioDebuggerPanel::RenderPreparation(bool inspector) {
     const auto y = ImGui::GetCursorPosY();
     if (side) ImGui::BeginChild("##history", ImVec2(185.f, 248.f), false);
     ImGui::TextColored(DebuggerBright(), ICON_FA_CODE_BRANCH "  Row history");
-    for (int i = 0; i < 5; ++i) {
+    for (int i : {0, 2, 1, 3, 4}) {
         if (stages[i].node < 0) continue;
         if (i == 3) ImGui::Separator();
         ImGui::PushID(i);
@@ -396,7 +404,7 @@ void StudioDebuggerPanel::RenderPreparation(bool inspector) {
         ImGui::PopID();
     }
     if (h.split >= 0 && h.fill >= 0) {
-        ImGui::TextDisabled(ICON_FA_CIRCLE_INFO "  Why Split comes first");
+        ImGui::TextDisabled(ICON_FA_CIRCLE_INFO "  How fit rows are chosen");
         Help("The pipeline assigns partitions before fitting, even when Fill appears first on the canvas.");
     }
     if (side) {

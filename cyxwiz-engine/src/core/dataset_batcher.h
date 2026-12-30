@@ -537,7 +537,8 @@ public:
     // Original split membership, before class balancing repeats or drops rows.
     size_t PartitionRowCount() const { return base_indices_.size(); }
     bool SharesSource(const ArrowDatasetBatcher& other) const { return dataset_ == other.dataset_; }
-    void DescribePartition(sample_trace::Facts& facts) const;
+    void DescribePartition(sample_trace::Facts& facts, bool whole_classes = false,
+                           const std::vector<double>& requested = {}) const;
 
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;

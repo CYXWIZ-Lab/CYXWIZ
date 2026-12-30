@@ -23,6 +23,7 @@
 #include "../src/core/audio_augmentation.h"
 #include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
+#include "../src/core/sample_transform_history.h"
 #include "../src/core/audio_features.h"
 #include "../src/core/cache_prune.h"
 #include "../src/core/data_budget.h"
@@ -348,7 +349,14 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
     {
         entry.clip_mode = cyxwiz::AudioClipMode::Head;
         auto augmented = Batcher(entry, Augmented(true, false));
+        augmented->TracePrefix(1);
         const auto batch = augmented->GetNextBatch();
+        Check(batch.trace && batch.trace->origin.reader==cyxwiz::backward_history::ReaderKind::Audio &&
+              batch.trace->origin.first_draw==0 && batch.trace->rows==batch.row_ids &&
+              !batch.trace->steps.empty() && batch.trace->steps.front().name=="Waveform augmentation" &&
+              batch.trace->steps.front().decisions.size()==batch.size &&
+              batch.trace->steps.front().decisions.front()!="Draw unavailable",
+              "waveform decisions captured on the actual batch in draw order");
         Check(augmented->PreparedSet() && augmented->PreparedSet()->Kind() == cyxwiz::PreparedAudioKind::Waveform &&
                   batch.size == 5 && batch.data.Shape() == std::vector<size_t>({5, augmented->FeatureShape().frames, kMels}),
               "a run with gain and noise reads the waveform set and computes each batch's features");
