@@ -587,6 +587,9 @@ set(ENGINE_SOURCES
     src/core/training_flow_presentation.cpp  # the node canvas during a run
     src/core/data_input_presentation.cpp
     src/core/cloud_source_presentation.cpp
+    src/core/https_download.cpp  # a dataset's files from Kaggle and Hugging Face
+    src/core/hub_datasets.cpp
+    src/core/archive_extract.cpp
     src/core/cloud_connection.cpp
     src/core/test_results_presentation.cpp
     src/core/pair_scores_chart.cpp
@@ -5219,6 +5222,42 @@ if(WIN32)
 endif()
 set_target_properties(test_cloud_source_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cloud_source_presentation COMMAND test_cloud_source_presentation)
+
+# ===== Test: files from Kaggle and Hugging Face: the download against a server
+# on this computer, the providers' answers, unpacking (TOFIX268) =====
+add_executable(test_https_download
+    tests/test_https_download.cpp
+)
+target_link_libraries(test_https_download PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_https_download PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_https_download PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_https_download PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME https_download COMMAND test_https_download)
+set_tests_properties(https_download PROPERTIES TIMEOUT 120)
+
+add_executable(test_hub_datasets
+    tests/test_hub_datasets.cpp
+)
+target_link_libraries(test_hub_datasets PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_hub_datasets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_hub_datasets PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_hub_datasets PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME hub_datasets COMMAND test_hub_datasets)
+
+add_executable(test_archive_extract
+    tests/test_archive_extract.cpp
+)
+target_link_libraries(test_archive_extract PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_archive_extract PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_archive_extract PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_archive_extract PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME archive_extract COMMAND test_archive_extract)
 
 # The existing GUI ownership paths, against an isolated loopback RPC fixture.
 add_executable(test_cloud_lifetimes

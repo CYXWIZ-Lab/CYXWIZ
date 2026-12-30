@@ -1,0 +1,804 @@
+#include "https_download.h"
+
+#include <httplib.h>
+#include <nlohmann/json.hpp>
+
+#include "atomic_json_file.h"
+#include "backend_pack_path.h"
+#include "data_input_presentation.h"
+#include "exclusive_file.h"
+#include "sha256_digest.h"
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <utility>
+
+namespace cyxwiz {
+
+namespace {
+
+namespace fs = std::filesystem;
+using data_input_view::FormatSize;
+
+constexpr int kMaxRedirects = 5;
+constexpr size_t kMaxAddressBytes = 8192;
+constexpr size_t kMaxErrorBytes = 64 * 1024;  // of a refusal's text
+constexpr int kMaxWaitSeconds = 24 * 60 * 60;
+constexpr size_t kHashBlockBytes = 1024 * 1024;
+constexpr uint64_t kNoteEveryBytes = 256 * 1024 * 1024;  // what a crash of the Engine costs at most
+constexpr char kUserAgent[] = "CyxWiz-Engine/1.0";
+
+constexpr char kCancelled[] = "The download was cancelled.";
+constexpr char kFault[] = "The download stopped because of an unexpected fault.";
+constexpr char kWriteFailed[] =
+    "The file could not be written. Check the free space on the disk and that the folder can be written to.";
+
+template <typename Number>
+bool ParseNumber(std::string_view text, Number& number) {
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), number);
+    return parsed.ec == std::errc() && parsed.ptr == text.data() + text.size();
+}
+
+std::string Lower(std::string_view text) {
+    std::string lower(text);
+    for (char& c : lower)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return lower;
+}
+
+// One web address, taken apart
+struct Address {
+    bool secure = true;
+    std::string host;  // lower case
+    int port = 443;
+    std::string target;  // the path and query, letter for letter as they are sent
+
+    std::string Origin() const { return (secure ? "https://" : "http://") + host + ":" + std::to_string(port); }
+};
+
+bool IsLoopback(const std::string& host) { return host == "127.0.0.1" || host == "localhost"; }
+
+// The path and query with only the bytes escaped that a request line cannot
+// hold. What is escaped already stays: a signature covers the exact letters.
+std::string SendableTarget(std::string_view target) {
+    constexpr char kHex[] = "0123456789ABCDEF";
+    constexpr std::string_view kNeverSent = "\"<>\\^`{|}";
+    std::string sendable;
+    sendable.reserve(target.size());
+    for (const char letter : target) {
+        const auto byte = static_cast<unsigned char>(letter);
+        if (byte > 0x20 && byte < 0x7f && kNeverSent.find(letter) == std::string_view::npos) {
+            sendable += letter;
+        } else {
+            sendable += '%';
+            sendable += kHex[byte >> 4];
+            sendable += kHex[byte & 0x0f];
+        }
+    }
+    return sendable;
+}
+
+// Nothing for an address that is not https with a plain host name (http to
+// this computer counts only when it is allowed).
+std::optional<Address> ParseAddress(std::string_view text, bool allow_loopback_http) {
+    const auto scheme_end = text.find("://");
+    if (scheme_end == std::string_view::npos || text.size() > kMaxAddressBytes) return std::nullopt;
+    const std::string scheme = Lower(text.substr(0, scheme_end));
+    Address address;
+    address.secure = scheme == "https";
+    if (!address.secure && (scheme != "http" || !allow_loopback_http)) return std::nullopt;
+    address.port = address.secure ? 443 : 80;
+
+    const auto rest = text.substr(scheme_end + 3);
+    const auto host_end = (std::min)(rest.find_first_of("/?#"), rest.size());
+    const auto authority = rest.substr(0, host_end);
+    const auto colon = authority.find(':');
+    address.host = Lower(authority.substr(0, colon));
+    if (colon != std::string_view::npos &&
+        (!ParseNumber(authority.substr(colon + 1), address.port) || address.port < 1 || address.port > 65535))
+        return std::nullopt;
+    // No user name, no bracketed number, no letter outside ASCII
+    const auto plain = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-'; };
+    if (address.host.empty() || !std::all_of(address.host.begin(), address.host.end(), plain)) return std::nullopt;
+    if (!address.secure && !IsLoopback(address.host)) return std::nullopt;
+
+    const auto target = rest.substr(host_end);
+    address.target = SendableTarget(target.substr(0, target.find('#')));
+    if (address.target.empty() || address.target.front() != '/') address.target.insert(0, 1, '/');
+    return address;
+}
+
+// Where a redirect leads. Never from https down to http.
+std::optional<Address> FollowRedirect(const Address& from, const std::string& location, bool allow_loopback_http) {
+    std::optional<Address> to;
+    const auto scheme_end = location.find("://");
+    if (location.starts_with("//")) {
+        to = ParseAddress((from.secure ? "https:" : "http:") + location, allow_loopback_http);
+    } else if (scheme_end != std::string::npos && location.find_first_of("/?#") > scheme_end) {
+        to = ParseAddress(location, allow_loopback_http);
+    } else if (!location.empty()) {
+        to = from;
+        const std::string target = location.substr(0, location.find('#'));
+        const std::string path = from.target.substr(0, from.target.find('?'));
+        if (location.front() == '/') to->target = SendableTarget(target);
+        else if (location.front() == '?') to->target = SendableTarget(path + target);
+        else to->target = SendableTarget(path.substr(0, path.rfind('/') + 1) + target);
+    }
+    if (to && from.secure && !to->secure) return std::nullopt;
+    return to;
+}
+
+// Whether the token may go there: one of the provider's own hosts, by its
+// exact name. Asked again for every address of a chain of redirects.
+bool IsOwnHost(const Address& address, const HttpsAccess& access) {
+    if (address.secure && address.port != 443) return false;
+    return std::find(access.token_hosts.begin(), access.token_hosts.end(), address.host) != access.token_hosts.end();
+}
+
+bool IsRedirect(int status) {
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+// Sets why it ended; false, for a callback to return
+bool Stop(HttpsAnswer& answer, HttpsOutcome outcome, std::string message) {
+    answer.outcome = outcome;
+    answer.message = std::move(message);
+    return false;
+}
+
+// Without the token and without the query of any address in it
+std::string WithoutSecrets(std::string text, std::string_view token) {
+    constexpr std::string_view kHidden = "***";
+    if (!token.empty()) {
+        for (size_t at = text.find(token); at != std::string::npos; at = text.find(token, at + kHidden.size()))
+            text.replace(at, token.size(), kHidden);
+    }
+    for (size_t at = text.find("://"); at != std::string::npos; at = text.find("://", at + 1)) {
+        const auto end = (std::min)(text.find_first_of(" \t\r\n\"'<>", at), text.size());
+        const auto query = text.find('?', at);
+        if (query < end) text.erase(query, end - query);
+    }
+    return text;
+}
+
+// The wait a 429 names: Retry-After in seconds, or the seconds left in a
+// RateLimit header ("name";r=0;t=55). 0 when neither does.
+int WaitSeconds(const httplib::Response& response) {
+    std::string named = response.get_header_value("Retry-After");
+    if (named.empty()) {
+        const auto limit = response.get_header_value("RateLimit");
+        const auto at = limit.find(";t=");
+        if (at != std::string::npos) named = limit.substr(at + 3);
+    }
+    int seconds = 0;
+    const auto parsed = std::from_chars(named.data(), named.data() + named.size(), seconds);
+    return parsed.ec == std::errc() ? std::clamp(seconds, 0, kMaxWaitSeconds) : 0;
+}
+
+void SetRefusal(HttpsAnswer& answer, const std::string& host, int status, bool with_token) {
+    answer.status = status;
+    if (status == 429) {
+        Stop(answer, HttpsOutcome::TooManyRequests,
+             host + " has had too many requests. Wait " +
+                 (answer.retry_after_seconds > 0 ? std::to_string(answer.retry_after_seconds) + " seconds" : "a while") +
+                 ", then try again.");
+        return;
+    }
+    std::string message;
+    if (status == 401) message = host + (with_token ? " did not accept the token." : " asks for a token.");
+    else if (status == 403) message = host + " does not allow this download.";
+    else if (status == 404) message = host + " does not have what was asked for.";
+    else if (status >= 500) message = host + " has a problem of its own (error " + std::to_string(status) + "). Try again later.";
+    else message = host + " refused the request (answer " + std::to_string(status) + ").";
+    Stop(answer, HttpsOutcome::Refused, std::move(message));
+}
+
+// No answer came at all
+void SetUnreached(HttpsAnswer& answer, const std::string& host, httplib::Error error) {
+    switch (error) {
+        case httplib::Error::SSLServerVerification:
+        case httplib::Error::SSLServerHostnameVerification:
+        case httplib::Error::SSLLoadingCerts:
+            Stop(answer, HttpsOutcome::NotTrusted,
+                 "The certificate of " + host +
+                     " could not be checked, so nothing was sent. Check this computer's date and time, and whether a "
+                     "firewall or proxy stands in between.");
+            break;
+        case httplib::Error::Read:
+        case httplib::Error::Write:
+            Stop(answer, HttpsOutcome::Interrupted, host + " did not answer. Try again.");
+            break;
+        default:
+            Stop(answer, HttpsOutcome::NotReachable,
+                 host + " could not be reached. Check the internet connection and try again.");
+            break;
+    }
+}
+
+// Asked for without compression; a server that compresses all the same sends
+// other bytes than the file's.
+bool IsUncompressed(const httplib::Response& response) {
+    const auto encoding = Lower(response.get_header_value("Content-Encoding"));
+    return encoding.empty() || encoding == "identity";
+}
+
+uint64_t AnnouncedBytes(const httplib::Response& response) {
+    uint64_t bytes = 0;
+    if (response.has_header("Transfer-Encoding") || !ParseNumber(response.get_header_value("Content-Length"), bytes))
+        return 0;
+    return bytes;
+}
+
+// What becomes of the answer that carries the data (200 or 206). `begin` and
+// `data` return false to stop, after Stop said why.
+struct Receiver {
+    std::function<bool(const httplib::Response&, const Address&, bool own_host)> begin;
+    std::function<bool(const char*, size_t)> data;
+    std::function<bool()> go_on;
+};
+
+// Sends the request, follows its redirects and hands the data to `receiver`.
+// `answer` is Ok when all of it arrived.
+void RunRequest(const HttpsRequest& request, const HttpsAccess& access, const httplib::Headers& extra_headers,
+                const Receiver& receiver, HttpsAnswer& answer) {
+    answer.outcome = HttpsOutcome::Ok;
+    auto address = ParseAddress(request.url, access.allow_loopback_http);
+    if (!address) {
+        Stop(answer, HttpsOutcome::BadRequest, "This address cannot be used: it has to be a plain https:// address.");
+        return;
+    }
+    if (!std::all_of(access.token.begin(), access.token.end(), [](char c) { return c > ' ' && c <= '~'; })) {
+        Stop(answer, HttpsOutcome::BadRequest,
+             "The saved token has letters that no token has. Copy it from the provider's page and save it again.");
+        return;
+    }
+
+    bool post = !request.json_body.empty();
+    for (int redirects = 0;; ++redirects) {
+        if (!receiver.go_on()) {
+            Stop(answer, HttpsOutcome::Cancelled, kCancelled);
+            return;
+        }
+        const bool own_host = IsOwnHost(*address, access);
+        const bool with_token = own_host && !access.token.empty();
+
+        httplib::Request http;
+        http.method = post ? "POST" : "GET";
+        http.path = address->target;
+        http.headers = extra_headers;
+        http.set_header("Host", HostHeader(address->host, address->port, address->secure));
+        http.set_header("Accept-Encoding", "identity");
+        http.set_header("User-Agent", kUserAgent);
+        if (post) {
+            http.set_header("Content-Type", "application/json");
+            http.body = request.json_body;
+        }
+
+        httplib::Client client(address->Origin());
+        client.enable_server_certificate_verification(true);
+        client.enable_server_hostname_verification(true);
+        client.set_follow_location(false);  // by hand below: the token must not go along
+        client.set_decompress(false);
+        client.set_connection_timeout(access.connect_timeout_seconds);
+        client.set_read_timeout(access.read_timeout_seconds);
+        client.set_write_timeout(access.read_timeout_seconds);
+        // httplib takes a query apart, sorts it and escapes it anew. A signed
+        // address has to arrive letter for letter, so its request line, the
+        // only thing in the buffer when the headers are written, is replaced.
+        //
+        // The token is written here too and never set as a header: httplib
+        // copies its headers several times, into memory that nobody
+        // overwrites. The buffer gets its full size first, so that it leaves
+        // no copy behind by growing. It is httplib's own and gone before
+        // send() returns: that one copy cannot be overwritten from here.
+        const std::string request_line = http.method + " " + address->target + " HTTP/1.1\r\n";
+        const auto token = with_token ? access.token : std::string_view();
+        client.set_header_writer([request_line, token](httplib::Stream& stream, httplib::Headers& headers) {
+            constexpr std::string_view kBearer = "Authorization: Bearer ";
+            if (auto* buffered = dynamic_cast<httplib::detail::BufferStream*>(&stream)) {
+                size_t size = request_line.size() + kBearer.size() + token.size() + 4;
+                for (const auto& [name, value] : headers) size += name.size() + value.size() + 4;
+                auto& buffer = const_cast<std::string&>(buffered->get_buffer());
+                buffer = request_line;
+                buffer.reserve(size);
+            }
+            if (!token.empty()) {
+                stream.write(kBearer.data(), kBearer.size());
+                stream.write(token.data(), token.size());
+                stream.write("\r\n", 2);
+            }
+            return httplib::detail::write_headers(stream, headers);
+        });
+
+        int status = 0;
+        std::string location;
+        std::string error_body;
+        const auto carries_data = [&status] { return status == 200 || status == 206; };
+        http.response_handler = [&](const httplib::Response& response) {
+            status = response.status;
+            if (carries_data()) return receiver.begin(response, *address, own_host);
+            if (IsRedirect(status)) {
+                location = response.get_header_value("Location");
+                return false;  // its own text says nothing
+            }
+            answer.error_code = response.get_header_value("X-Error-Code");
+            answer.retry_after_seconds = status == 429 ? WaitSeconds(response) : 0;
+            return own_host;
+        };
+        http.content_receiver = [&](const char* data, size_t size, size_t, size_t) {
+            if (carries_data()) return receiver.data(data, size);
+            error_body.append(data, (std::min)(size, kMaxErrorBytes - error_body.size()));
+            return error_body.size() < kMaxErrorBytes;
+        };
+        const auto result = client.send(http);
+        if (result) status = result->status;
+        answer.status = status;
+
+        if (answer.outcome != HttpsOutcome::Ok) return;  // the receiver stopped it
+        if (carries_data()) {
+            if (!result)
+                Stop(answer, HttpsOutcome::Interrupted,
+                     "The connection to " + address->host + " was cut before everything had arrived. Try again.");
+            return;
+        }
+        if (status == 0) {
+            SetUnreached(answer, address->host, result.error());
+            return;
+        }
+        if (!IsRedirect(status)) {
+            if (own_host) {
+                answer.error_code = WithoutSecrets(std::move(answer.error_code), access.token);
+                answer.error_body = WithoutSecrets(std::move(error_body), access.token);
+            } else {
+                answer.error_code.clear();
+            }
+            SetRefusal(answer, address->host, status, with_token);
+            return;
+        }
+        if (redirects == kMaxRedirects) {
+            Stop(answer, HttpsOutcome::TooManyRedirects,
+                 address->host + " sends the request from one address to the next without an end.");
+            return;
+        }
+        auto next = FollowRedirect(*address, location, access.allow_loopback_http);
+        if (!next) {
+            Stop(answer, HttpsOutcome::Refused, address->host + " sends the download to an address that is not safe to use.");
+            return;
+        }
+        if (status == 301 || status == 302 || status == 303) post = false;
+        address = std::move(next);
+    }
+}
+
+// Two downloads into one file would mix their bytes
+class TargetClaim {
+public:
+    explicit TargetClaim(fs::path target) : target_(std::move(target)) {
+        const std::lock_guard<std::mutex> lock(Mutex());
+        taken_ = Targets().insert(target_).second;
+    }
+    ~TargetClaim() {
+        if (!taken_) return;
+        const std::lock_guard<std::mutex> lock(Mutex());
+        Targets().erase(target_);
+    }
+    TargetClaim(const TargetClaim&) = delete;
+    TargetClaim& operator=(const TargetClaim&) = delete;
+    bool Taken() const { return taken_; }
+
+private:
+    static std::mutex& Mutex() {
+        static std::mutex mutex;
+        return mutex;
+    }
+    static std::set<fs::path>& Targets() {
+        static std::set<fs::path> targets;
+        return targets;
+    }
+
+    fs::path target_;
+    bool taken_ = false;
+};
+
+struct ByteRange {
+    uint64_t first = 0;
+    uint64_t total = 0;  // 0: not named
+};
+
+// "bytes 500-999/1000"
+std::optional<ByteRange> ParseContentRange(std::string_view text) {
+    constexpr std::string_view kUnit = "bytes ";
+    if (!text.starts_with(kUnit)) return std::nullopt;
+    text.remove_prefix(kUnit.size());
+    const auto dash = text.find('-');
+    const auto slash = text.find('/');
+    if (dash == std::string_view::npos || slash == std::string_view::npos || slash < dash) return std::nullopt;
+    ByteRange range;
+    if (!ParseNumber(text.substr(0, dash), range.first)) return std::nullopt;
+    const auto total = text.substr(slash + 1);
+    if (total != "*" && !ParseNumber(total, range.total)) return std::nullopt;
+    return range;
+}
+
+// What names this version of the file, for If-Range: the ETag unless it is a
+// weak one, else the time of the last change. It goes back into a header, so
+// only plain letters count (httplib unescapes what it reads).
+std::string Validator(const httplib::Response& response) {
+    const auto tag = response.get_header_value("ETag");
+    const auto validator = !tag.empty() && !tag.starts_with("W/") ? tag : response.get_header_value("Last-Modified");
+    const bool plain = std::all_of(validator.begin(), validator.end(), [](char c) { return c >= ' ' && c <= '~'; });
+    return plain ? validator : std::string();
+}
+
+// A virus scanner may hold a file it has just seen for a moment
+bool PutInPlace(const fs::path& part, const fs::path& target) {
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (ReplaceFileAtomically(part, target)) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
+}
+
+class FileDownload {
+public:
+    FileDownload(const HttpsRequest& request, const fs::path& target, const HttpsAccess& access, uint64_t max_bytes,
+                 const HttpsProgress& progress, HttpsFileAnswer& answer)
+        : request_(request), access_(access), max_bytes_(max_bytes), progress_(progress), answer_(answer),
+          target_(target), part_(target), note_(target) {
+        part_ += ".cyxpart";
+        note_ += ".cyxpart.json";
+    }
+
+    void Run() {
+        std::error_code error;
+        fs::create_directories(target_.parent_path(), error);
+        if (error) {
+            Stop(answer_, HttpsOutcome::FileError, "The folder for the download could not be made.");
+            return;
+        }
+        if (!ReadEarlierPart()) {
+            Stop(answer_, HttpsOutcome::Cancelled, kCancelled);
+            return;
+        }
+        Attempt();
+        // The server has another version by now, or ignores what was asked
+        if (start_again_ || (answer_.status == 416 && done_ > 0)) {
+            start_again_ = false;
+            done_ = 0;
+            RemovePart();
+            answer_ = HttpsFileAnswer{};
+            Attempt();
+        }
+        if (already_here_) {
+            answer_ = HttpsFileAnswer{};
+            answer_.outcome = HttpsOutcome::Ok;
+            answer_.status = 200;
+            answer_.announced_bytes = total_;
+            answer_.resumed_from = done_;
+        }
+        if (answer_.Ok()) Publish();
+        if (answer_.Ok() || waits_for_target_) return;
+        const bool worthless = answer_.outcome == HttpsOutcome::TooLarge || answer_.outcome == HttpsOutcome::FileError;
+        if (worthless || !NotePart()) RemovePart();
+    }
+
+private:
+    bool GoOn() const { return !progress_ || progress_(done_, total_); }
+    // Every byte came with an earlier call
+    bool HasAll() const { return done_ > 0 && done_ == total_; }
+
+    void Attempt() {
+        httplib::Headers headers;
+        if (done_ > 0 && !HasAll()) {
+            headers.emplace("Range", "bytes=" + std::to_string(done_) + "-");
+            headers.emplace("If-Range", validator_);
+        }
+        Receiver receiver;
+        receiver.begin = [this](const httplib::Response& response, const Address& from, bool own_host) {
+            return Begin(response, from, own_host);
+        };
+        receiver.data = [this](const char* data, size_t size) { return Take(data, size); };
+        receiver.go_on = [this] { return GoOn(); };
+        RunRequest(request_, access_, headers, receiver, answer_);
+        if (file_.is_open()) {
+            file_.close();
+            if (file_.fail() && answer_.Ok()) Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+        }
+    }
+
+    bool Begin(const httplib::Response& response, const Address& from, bool own_host) {
+        if (!IsUncompressed(response))
+            return Stop(answer_, HttpsOutcome::Refused, from.host + " sent the file compressed, which was not asked for.");
+        host_ = from.host;
+        may_be_error_ = own_host && Lower(response.get_header_value("Content-Type")).starts_with("application/json");
+        std::ios::openmode opened = std::ios::binary | std::ios::app;
+        if (response.status == 206) {
+            if (done_ == 0)
+                return Stop(answer_, HttpsOutcome::Refused, from.host + " sent only a piece of the file.");
+            const auto range = ParseContentRange(response.get_header_value("Content-Range"));
+            const auto validator = Validator(response);
+            const bool same = range && range->first == done_ && (validator.empty() || validator == validator_) &&
+                              (range->total == 0 || total_ == 0 || range->total == total_);
+            if (!same) {
+                start_again_ = true;
+                return false;
+            }
+            if (range->total > 0) total_ = range->total;
+            answer_.resumed_from = done_;
+        } else {
+            const auto validator = Validator(response);
+            const auto announced = AnnouncedBytes(response);
+            if (HasAll() && validator == validator_ && (announced == 0 || announced == total_)) {
+                already_here_ = Fits();
+                return false;  // the same bytes once more
+            }
+            RemovePart();
+            done_ = 0;
+            total_ = announced;
+            validator_ = validator;
+            can_go_on_ = !validator_.empty();
+            hasher_ = std::make_unique<Sha256Hasher>();
+            opened = std::ios::binary | std::ios::trunc;
+        }
+        answer_.announced_bytes = total_;
+        if (!Fits()) return false;
+        file_.open(part_, opened);
+        if (!file_) return Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+        next_note_ = done_ + kNoteEveryBytes;
+        return true;
+    }
+
+    bool Fits() {
+        if (max_bytes_ > 0 && total_ > max_bytes_)
+            return Stop(answer_, HttpsOutcome::TooLarge,
+                        "The file is " + FormatSize(total_) + ", more than the limit of " + FormatSize(max_bytes_) + ".");
+        std::error_code error;
+        const auto disk = fs::space(target_.parent_path(), error);
+        if (!error && total_ > done_ && disk.available < total_ - done_)
+            return Stop(answer_, HttpsOutcome::NoDiskSpace,
+                        "The download needs " + FormatSize(total_ - done_) + " and the disk has " +
+                            FormatSize(disk.available) + " free.");
+        return true;
+    }
+
+    bool Take(const char* data, size_t size) {
+        if (max_bytes_ > 0 && done_ + size > max_bytes_)
+            return Stop(answer_, HttpsOutcome::TooLarge,
+                        "The file is larger than the limit of " + FormatSize(max_bytes_) + ".");
+        std::string error;
+        if (!hasher_->Update({data, size}, error)) return Stop(answer_, HttpsOutcome::FileError, kFault);
+        file_.write(data, static_cast<std::streamsize>(size));
+        if (!file_) return Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+        done_ += size;
+        if (done_ >= next_note_) {
+            next_note_ = done_ + kNoteEveryBytes;
+            file_.flush();
+            NotePart();
+        }
+        return GoOn() || Stop(answer_, HttpsOutcome::Cancelled, kCancelled);
+    }
+
+    void Publish() {
+        // A server may answer the rest of a file with less than the rest
+        if (total_ > 0 && done_ != total_) {
+            can_go_on_ = can_go_on_ && done_ < total_;
+            Stop(answer_, HttpsOutcome::Interrupted, host_ + " did not send the whole file. Try again.");
+            return;
+        }
+        std::error_code error;
+        std::string digest;
+        std::string digest_error;
+        if (fs::file_size(part_, error) != done_ || error || !hasher_->Finish(digest, digest_error)) {
+            Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+            return;
+        }
+        if (IsErrorAnswer()) return;
+        if (!core::FlushToDisk(part_)) {
+            Stop(answer_, HttpsOutcome::FileError, kWriteFailed);
+            return;
+        }
+        if (!PutInPlace(part_, target_)) {
+            if (total_ == 0) {  // it is known now, and the note has to say it
+                total_ = done_;
+                noted_ = 0;
+            }
+            waits_for_target_ = NotePart();
+            Stop(answer_, HttpsOutcome::FileError,
+                 std::string("The download is finished, but the file of that name is in use by another program and could "
+                             "not be replaced. Close it there and try again") +
+                     (waits_for_target_ ? ", which goes on from what is already here." : "."));
+            return;
+        }
+        fs::remove(note_, error);
+        answer_.bytes = done_;
+        answer_.sha256 = std::move(digest);
+    }
+
+    // A provider can report an error as a normal answer; it must not become
+    // the file.
+    bool IsErrorAnswer() {
+        if (!may_be_error_ || done_ > kMaxErrorBytes) return false;
+        std::string text(static_cast<size_t>(done_), '\0');
+        std::ifstream file(part_, std::ios::binary);
+        if (!file.read(text.data(), static_cast<std::streamsize>(text.size()))) return false;
+        const auto status = JsonErrorStatus(nlohmann::json::parse(text, nullptr, false));
+        if (!status) return false;
+        answer_.error_body = WithoutSecrets(std::move(text), access_.token);
+        SetRefusal(answer_, host_, *status, !access_.token.empty());
+        can_go_on_ = false;
+        return true;
+    }
+
+    // The request this part belongs to. Only its digest is kept: an address
+    // can carry more than a file should.
+    std::string RequestDigest() const {
+        Sha256Hasher hasher;
+        std::string digest;
+        std::string error;
+        if (!hasher.Update(request_.url + "\n" + request_.json_body, error) || !hasher.Finish(digest, error)) return {};
+        return digest;
+    }
+
+    // Puts the part on the disk, then notes how much of it is there. False:
+    // there is nothing a later call could go on from.
+    bool NotePart() {
+        const auto digest = can_go_on_ ? RequestDigest() : std::string();
+        if (noted_ != done_ && !digest.empty() && core::FlushToDisk(part_) &&
+            WriteJsonFileAtomically(note_, {{"request", digest}, {"validator", validator_}, {"bytes", total_}, {"kept", done_}}))
+            noted_ = done_;
+        return can_go_on_ && noted_ > 0;  // an older note stands when the new one failed
+    }
+
+    // Finds what an earlier try left and hashes it. False: cancelled.
+    bool ReadEarlierPart() {
+        std::error_code error;
+        const uint64_t size = fs::file_size(part_, error);
+        if (error || size == 0) return true;
+        uint64_t total = 0;
+        uint64_t kept = 0;
+        try {
+            const auto note = ReadJsonFileWithRetry(note_);
+            if (!note || note->at("request").get<std::string>() != RequestDigest()) return true;
+            validator_ = note->at("validator").get<std::string>();
+            total = note->at("bytes").get<uint64_t>();
+            kept = note->at("kept").get<uint64_t>();
+        } catch (const nlohmann::json::exception&) {
+            return true;  // a damaged note: start from nothing
+        }
+        if (validator_.empty() || kept == 0 || kept > size) return true;
+        // Only what was noted is sure to be on the disk
+        if (size > kept) fs::resize_file(part_, kept, error);
+        if (error) return true;
+
+        auto hasher = std::make_unique<Sha256Hasher>();
+        std::ifstream file(part_, std::ios::binary);
+        std::vector<char> block(kHashBlockBytes);
+        uint64_t hashed = 0;
+        while (hashed < kept) {
+            file.read(block.data(), static_cast<std::streamsize>((std::min<uint64_t>)(block.size(), kept - hashed)));
+            const auto count = static_cast<size_t>(file.gcount());
+            std::string digest_error;
+            if (count == 0 || !hasher->Update({block.data(), count}, digest_error)) return true;
+            hashed += count;
+            if (progress_ && !progress_(hashed, total)) return false;
+        }
+        hasher_ = std::move(hasher);
+        done_ = kept;
+        noted_ = kept;
+        total_ = total;
+        can_go_on_ = true;
+        return true;
+    }
+
+    void RemovePart() {
+        std::error_code ignored;
+        fs::remove(part_, ignored);
+        fs::remove(note_, ignored);
+        can_go_on_ = false;
+        noted_ = 0;
+    }
+
+    const HttpsRequest& request_;
+    const HttpsAccess& access_;
+    const uint64_t max_bytes_;
+    const HttpsProgress& progress_;
+    HttpsFileAnswer& answer_;
+    const fs::path target_;
+    fs::path part_;  // the bytes so far
+    fs::path note_;  // which request and version they belong to, and how many are sure to be on the disk
+
+    std::ofstream file_;
+    std::unique_ptr<Sha256Hasher> hasher_;  // of the bytes so far
+    uint64_t done_ = 0;
+    uint64_t total_ = 0;  // 0: not known
+    uint64_t noted_ = 0;  // the bytes the note speaks of; 0: there is no note
+    uint64_t next_note_ = 0;
+    std::string validator_;
+    std::string host_;
+    bool can_go_on_ = false;     // the server names a version, so a later call can add to the part
+    bool start_again_ = false;
+    bool already_here_ = false;  // the server still has the version the finished part is of
+    bool waits_for_target_ = false;
+    bool may_be_error_ = false;
+};
+
+}  // namespace
+
+std::string HostHeader(std::string_view host, int port, bool secure) {
+    std::string header(host);
+    if (port != (secure ? 443 : 80)) header += ":" + std::to_string(port);
+    return header;
+}
+
+std::optional<int> JsonErrorStatus(const nlohmann::json& answer) {
+    if (!answer.is_object()) return std::nullopt;
+    const auto code = answer.find("code");
+    const auto message = answer.find("message");
+    if (code == answer.end() || !code->is_number_integer() || message == answer.end() || !message->is_string())
+        return std::nullopt;
+    const auto status = code->get<int64_t>();
+    if (status < 400 || status > 599) return std::nullopt;
+    return static_cast<int>(status);
+}
+
+HttpsTextAnswer FetchText(const HttpsRequest& request, const HttpsAccess& access, uint64_t max_bytes,
+                          const HttpsProgress& progress) {
+    HttpsTextAnswer answer;
+    try {
+        uint64_t total = 0;
+        const auto go_on = [&] { return !progress || progress(answer.text.size(), total); };
+        const auto too_large = [&] {
+            return Stop(answer, HttpsOutcome::TooLarge, "The answer is larger than " + FormatSize(max_bytes) + ".");
+        };
+        Receiver receiver;
+        receiver.begin = [&](const httplib::Response& response, const Address& from, bool) {
+            if (response.status != 200 || !IsUncompressed(response))
+                return Stop(answer, HttpsOutcome::Refused, from.host + " sent an answer the Engine cannot read.");
+            total = AnnouncedBytes(response);
+            if (total > max_bytes) return too_large();
+            answer.link = response.get_header_value("Link");
+            return true;
+        };
+        receiver.data = [&](const char* data, size_t size) {
+            if (answer.text.size() + size > max_bytes) return too_large();
+            answer.text.append(data, size);
+            return go_on() || Stop(answer, HttpsOutcome::Cancelled, kCancelled);
+        };
+        receiver.go_on = go_on;
+        RunRequest(request, access, {}, receiver, answer);
+    } catch (...) {
+        Stop(answer, HttpsOutcome::Interrupted, kFault);
+    }
+    if (!answer.Ok()) {
+        answer.text.clear();
+        answer.link.clear();
+    }
+    return answer;
+}
+
+HttpsFileAnswer DownloadToFile(const HttpsRequest& request, const fs::path& target, const HttpsAccess& access,
+                               uint64_t max_bytes, const HttpsProgress& progress) {
+    HttpsFileAnswer answer;
+    try {
+        const auto full_target = runtime::BackendPackIoPath(fs::absolute(target));
+        const TargetClaim claim(full_target);
+        if (target.filename().empty() || fs::is_directory(full_target)) {
+            Stop(answer, HttpsOutcome::FileError, "The place for the download is a folder, not a file.");
+        } else if (!claim.Taken()) {
+            Stop(answer, HttpsOutcome::FileError, "This file is being downloaded already.");
+        } else {
+            FileDownload(request, full_target, access, max_bytes, progress, answer).Run();
+        }
+    } catch (...) {
+        Stop(answer, HttpsOutcome::FileError, kFault);
+    }
+    return answer;
+}
+
+}  // namespace cyxwiz
