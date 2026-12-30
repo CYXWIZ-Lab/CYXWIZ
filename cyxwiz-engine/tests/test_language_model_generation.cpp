@@ -173,6 +173,25 @@ void TestShapeValidation() {
         threw = true;
     }
     Check(threw, "generation distribution should reject logits shape mismatch");
+
+    // No batch, no position, no vocabulary, a row that is not there, and fewer values than the shape says
+    struct Shape { std::vector<float> logits; size_t batch, positions, vocab, row; };
+    for (const Shape& shape : std::vector<Shape>{{{}, 0, 1, 1, 0}, {{1.0f}, 1, 0, 1, 0}, {{1.0f}, 1, 1, 0, 0},
+                                                 {{1.0f}, 1, 1, 1, 1}, {{1.0f}, 1, 2, 1, 0}}) {
+        std::mt19937 rng(1);
+        bool refused = false;
+        try {
+            (void)cyxwiz::SelectNextTokenFromLogits(shape.logits, shape.batch, shape.positions, shape.vocab, config, rng, shape.row);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        Check(refused, "choosing the next token should reject a shape of " + std::to_string(shape.batch) + " x " +
+                           std::to_string(shape.positions) + " x " + std::to_string(shape.vocab));
+    }
+    // The last position decides
+    std::mt19937 rng(1);
+    Check(cyxwiz::SelectNextTokenFromLogits({9.0f, 0.0f, 0.0f, 0.0f, 2.0f, 5.0f}, 1, 2, 3, config, rng, 0).token_id == 2,
+          "the next token is chosen from the last position's scores");
 }
 
 void TestGenerateTokenIdsWithReportStopsAtEos() {

@@ -131,19 +131,6 @@ std::vector<float> TokenCrossEntropyGradientCpu(
     size_t vocab_size,
     int ignore_index);
 
-int64_t GreedyNextTokenFromLogits(
-    const std::vector<float>& logits,
-    size_t batch_size,
-    size_t sequence_length,
-    size_t vocab_size,
-    size_t batch_index = 0);
-
-std::vector<int64_t> GenerateGreedyTokenIds(
-    SequentialModel& model,
-    const std::vector<int64_t>& prompt_ids,
-    size_t max_new_tokens,
-    int64_t eos_token_id = -1);
-
 // Prefer GenerateTokenIdsWithConfig from language_model_generation.h for new
 // code that needs temperature/top-k/top-p controls.
 

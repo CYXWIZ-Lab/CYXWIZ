@@ -740,7 +740,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_fused_attention_benchmark.cpp` | Fused attention vs the ArrayFire path. |
 | `tests/unit/test_gpu_execution_modes.cpp` | Cases "GPU execution mode and family names pin the declared spellings", "Declared execution modes record the audited truth", "The registry of record has one entry per family and device family" and 9 more |
 | `tests/unit/test_gui_tensor_shape_inference.cpp` | Cases "GUI pooling shape matches the runtime valid-window contract", "GUI reshape inference preserves the input element count" |
-| `tests/unit/test_language_model_training.cpp` | Cases "Causal LM batch shifts next-token targets", "Causal LM batch pads short sequences and ignores missing targets", "Causal LM batch ignores padding-token targets" and 33 more |
+| `tests/unit/test_language_model_training.cpp` | Cases "Causal LM batch shifts next-token targets", "Causal LM batch pads short sequences and ignores missing targets", "Causal LM batch ignores padding-token targets" and 29 more |
 | `tests/unit/test_linear_algebra.cpp` | Host LinearAlgebra on the ArrayFire device; PyTorch parity is in cyxwiz-engine/tests/computation_truth/test_computation_truth_linear_algebra.cpp. |
 | `tests/unit/test_linear_algebra_tensor.cpp` | Tensor linear algebra (LinearAlgebra::*(const Tensor&)) on the ArrayFire device. |
 | `tests/unit/test_linear_layer.cpp` | Cases "LinearLayer matches PyTorch forward and backward fixtures", "LinearLayer checks Dense products across the small OpenCL size limit", "LinearLayer rejects mismatched gradients and stale inputs" and 4 more |
