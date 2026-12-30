@@ -12,6 +12,7 @@ related:
   - classic-cox-model.md
   - time-to-event.md
   - ../evaluation/test-results.md
+  - ../deployment/run-a-table-model-without-the-engine.md
   - ../../reference/nodes/analytics/combine-predictions.md
 ---
 
@@ -125,7 +126,9 @@ Columns**).
 - The node learns nothing and keeps nothing: there is no Model output. A
   graph that scores new rows runs the node again on them.
 - Rank average ranks the rows it is given; the same row can rank differently
-  in a table with other rows.
+  in a table with other rows. This holds for new rows scored on a computer
+  without CyxWiz too: see
+  [Run a table model without the Engine](../deployment/run-a-table-model-without-the-engine.md#what-to-expect).
 - It ranks every row of a group, whatever part of a Data Split the row is
   in: a Test row's rank counts the Train and Validation rows of its group
   too. To rank one part alone, give the node a table that holds only those
@@ -147,4 +150,5 @@ Columns**).
 - [Fit a classic Cox model](classic-cox-model.md)
 - [Train a time-to-event model](time-to-event.md)
 - [Read test results](../evaluation/test-results.md)
+- [Run a table model without the Engine](../deployment/run-a-table-model-without-the-engine.md)
 - [Combine Predictions node](../../reference/nodes/analytics/combine-predictions.md)

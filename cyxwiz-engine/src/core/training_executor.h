@@ -448,11 +448,12 @@ public:
     };
     void SetGpuWaitHooks(GpuWaitHooks hooks) { gpu_wait_hooks_ = std::move(hooks); }
     // Stop, first writing a resume checkpoint at the batch it stops on, for
-    // every kind of data (TOFIX242 2.6e): on a completed optimizer step; a
-    // stop after an epoch's last batch, before or during its validation,
-    // keeps the whole epoch (the resumed run validates it). Needs
-    // EnableResumeCheckpoints. Used when a node's reservation ends (TOFIX118
-    // gap 6).
+    // every kind of data (TOFIX242 2.6e): on a completed optimizer step (the
+    // batch it lands in is trained to its end, and so are the other batches of
+    // a gradient-accumulation window; Stop ends that at once); a stop after an
+    // epoch's last batch, before or during its validation, keeps the whole
+    // epoch (the resumed run validates it). Needs EnableResumeCheckpoints.
+    // Used when a node's reservation ends (TOFIX118 gap 6).
     void StopWithCheckpoint();
 
     // The run folder (TOFIX242 2.6d) holds the run's checkpoints, its best
@@ -466,6 +467,12 @@ public:
     // every that many optimizer steps (P4e-2; every kind of data since
     // TOFIX242 2.6e).
     void EnableResumeCheckpoints(RunIdentity identity, int keep = 2, int every_optimizer_steps = 0);
+    // With resume checkpoints on, also one inside an epoch once this long has
+    // passed since the last (zero: none by the clock), at the next completed
+    // optimizer step, so a crash or a power cut in a long epoch costs minutes,
+    // not the epoch. It bridges the epoch only: it comes on top of the `keep`
+    // others, and the next checkpoint replaces it. Set before Train.
+    void SetResumeCheckpointInterval(std::chrono::milliseconds interval) { resume_every_time_ = interval; }
     // Who the run is (its graph and data files) without resume checkpoints
     // (TOFIX242 2.6h: an Engine run whose Data Loader keeps none): its best
     // checkpoints record it, and a resume compares it. Set before Train.
@@ -630,6 +637,7 @@ private:
     std::atomic<bool> stop_requested_{false};
     GpuWaitHooks gpu_wait_hooks_;
     std::atomic<bool> checkpoint_on_stop_{false};
+    std::atomic<bool> stop_now_{false};  // a plain Stop: no batch more, not even to close a window
     std::atomic<bool> is_paused_{false};
 
     mutable std::mutex metrics_mutex_;
@@ -666,6 +674,9 @@ private:
     std::optional<TrainingSchedulerResumeState> graph_schedule_resume_;
     bool data_order_exact_ = true;
     int resume_every_steps_ = 0;
+    std::chrono::milliseconds resume_every_time_{0};
+    std::chrono::steady_clock::time_point last_resume_save_{};  // the end of the last save, or Train's start
+    std::filesystem::path clock_checkpoint_;                    // the newest one, if the clock made it
     ResumeCheckpointCallback resume_checkpoint_callback_;
     int last_mid_epoch_checkpoint_step_ = -1;
     std::optional<TrainingEpochProgress> pending_epoch_resume_;
@@ -711,7 +722,9 @@ private:
     // The run's state for a checkpoint taken now (both kinds).
     TrainingCheckpointState CheckpointStateNow(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch);
     // Writes resume-<epoch>-<batch> in the run folder; false = not saved.
-    bool SaveResumeCheckpoint(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch);
+    // `by_clock`: the next one replaces it (SetResumeCheckpointInterval).
+    bool SaveResumeCheckpoint(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch,
+                              bool by_clock = false);
     // Writes best-<epoch> in the run folder and makes it the run's best (the
     // older best goes unless a kept resume checkpoint names it); false = not
     // saved.
@@ -790,8 +803,9 @@ private:
     // After an epoch's batch loop (TOFIX242 2.1c): a window its last batch did
     // not close is stepped when the epoch ran to its end and dropped when the
     // run stopped, so no epoch's gradients reach the next epoch's first step
-    // or its epoch-end checkpoint.
-    void CloseGradientWindow(int epoch, int batch_num, int total_batches,
+    // or its epoch-end checkpoint. False: a window was dropped (the epoch is
+    // not whole).
+    bool CloseGradientWindow(int epoch, int batch_num, int total_batches,
                              float batch_loss, float current_acc);
 
     void ApplySchedulerAdvance(
@@ -817,6 +831,15 @@ private:
     // window is dropped. A round's budget is not one of these: its window is
     // stepped, as the rows in it are counted as trained.
     bool EndsUnfinished() const { return stop_requested_.load() || range_test_done_; }
+    // A stop that keeps a checkpoint ends on a batch the checkpoint can hold:
+    // the batch it lands in is trained to its end (one held at a breakpoint
+    // too), and so are the other batches of an open gradient-accumulation
+    // window, whose gradients are in no weights yet. A plain Stop does neither.
+    bool StopKeepsBatch() const { return checkpoint_on_stop_.load() && !stop_now_.load() && resume_enabled_; }
+    bool FinishesWindow() const {
+        return StopKeepsBatch() && !range_test_done_ && !RoundBudgetReached() && gradient_accumulated_batches_ > 0;
+    }
+    void RequestStop();
 
     // The round in progress, if Train was entered through TrainRound.
     RoundRunResult RunRound(const RoundRun& round, int batch_size);

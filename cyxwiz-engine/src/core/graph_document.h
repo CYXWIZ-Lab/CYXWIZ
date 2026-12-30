@@ -46,6 +46,10 @@ bool ReadLoadableNodeType(const nlohmann::json& node_json, gui::NodeType& node_t
 bool BuildGraphDocument(const nlohmann::json& document, const nlohmann::json& content,
                         const GraphDocumentLoadOptions& options, GraphDocument& out, std::string& error);
 
+// Whether a saved graph has a subgraph (a Preparation Recipe is one too),
+// collapsed or expanded: the editor saves both under "subgraphs".
+bool HasSubgraphs(const nlohmann::json& document);
+
 // Parses graph JSON text and builds it. Refuses documents with subgraph
 // wrappers (they are a visual composition the runtime does not lower).
 bool ParseGraphDocument(const std::string& json_text, GraphDocument& out, std::string& error);

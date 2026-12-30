@@ -288,6 +288,7 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
     };
     const TrainingRecipe recipe = ResolveRun(config, data);
     if (!recipe) return Fail(TrainingFailureKind::DataError, recipe.error);
+    const std::chrono::minutes checkpoint_every(config.resume_checkpoint_every_minutes);  // the Data Loader's
     std::string executor_error;
     const std::unique_ptr<TrainingExecutor> executor = recipe.make(std::move(config), batch_size, executor_error);
     if (!executor) return Fail(TrainingFailureKind::DataError, executor_error);
@@ -311,6 +312,7 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
             // checkpoints (TOFIX242 2.6d).
             executor->SetRunFolder(request.resume_checkpoint_root);
             executor->EnableResumeCheckpoints(identity, 2, request.resume_checkpoint_every_steps);
+            executor->SetResumeCheckpointInterval(checkpoint_every);
             if (callbacks.on_checkpoint) {
                 executor->SetResumeCheckpointCallback(callbacks.on_checkpoint);
             }

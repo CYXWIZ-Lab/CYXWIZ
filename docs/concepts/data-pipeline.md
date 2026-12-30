@@ -14,6 +14,7 @@ related:
   - data-bigger-than-memory.md
   - disk-caches.md
   - data-lifecycle.md
+  - ../user-guide/deployment/run-a-table-model-without-the-engine.md
 ---
 
 Every training graph moves its data through four bands, in order. The band a
@@ -120,6 +121,13 @@ PCA) fit on the Train rows only and then apply to every row. Steps that
 cannot do that yet get a compile warning (`CW-C-0206`). The details are in
 [Steps learn from the Train rows](steps-learn-from-train-rows.md).
 
+The marks end at a file. When one graph writes a table and another graph
+reads it, a step of the first graph that learns cannot know which rows the
+second graph tests on, and may have learned from them. Put such a step in the
+graph with the Data Split. An exported table model
+[follows the file back](../user-guide/deployment/run-a-table-model-without-the-engine.md#start-from-the-raw-files)
+to the graph that wrote it, and names each step that learned this way.
+
 A classic model step (a tree, Naive Bayes, KNN, Logistic Regression, SVM,
 regression, the Cox Model, a model predictor) marks the columns it adds: the
 prediction, the class probabilities, a residual, a risk. A later step whose
@@ -205,4 +213,5 @@ labels.
 
 - [How graphs run](how-graphs-run.md)
 - [Data lifecycle](data-lifecycle.md)
+- [Run a table model without the Engine](../user-guide/deployment/run-a-table-model-without-the-engine.md)
 - [Seeds and reproducibility](seeds-and-reproducibility.md)

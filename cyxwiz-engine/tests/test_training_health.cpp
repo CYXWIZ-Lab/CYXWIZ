@@ -244,6 +244,28 @@ void CheckNormRange() {
     }
 }
 
+// A model of many weight tensors, sampled more than once. On a GPU that takes
+// 1024 bytes of kernel parameters the second sample was refused when sixteen
+// weights went into one launch (a small language model's run stopped at its
+// second progress report). Run it on that GPU to guard it:
+// CYXWIZ_TEST_ARRAYFIRE_BACKEND=opencl.
+void CheckManyWeights() {
+    const float values[] = {3.f, 0.f, 0.f, 4.f};
+    const cyxwiz::Tensor weight({2, 2}, values);
+    std::map<std::string, cyxwiz::Tensor> tensors;
+    for (int i = 0; i < 40; ++i) tensors.emplace("layer" + std::to_string(i) + ".weight", weight);
+    cyxwiz::TrainingHealthRecorder recorder;
+    try {
+        for (int sample = 0; sample < 3; ++sample) recorder.OnStep(tensors);
+        const auto health = recorder.EndEpoch(1, tensors);
+        bool all = health.weights.size() == 40;
+        for (const auto& w : health.weights) all = all && Near(w.mean_gradient_norm, 5.0) && Near(w.norm, 5.0);
+        Check(all, "40 weight tensors keep their mean gradient norm over three samples");
+    } catch (const std::exception& e) {
+        Check(false, std::string("40 weight tensors, three samples: ") + e.what());
+    }
+}
+
 void CheckPartialGradients() {
     Check(cyxwiz::HealthLayerIndex("layer" + std::string(100, '9') + ".weight") == std::string::npos &&
               cyxwiz::HealthLayerIndex("layer.weights") == std::string::npos &&
@@ -408,6 +430,7 @@ void CheckView() {
 int main(int, char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_training_health")) return 1;
     CheckNormRange();
+    CheckManyWeights();
     CheckPartialGradients();
     std::ifstream in(FixturePath(argv[0]));
     Check(in.good(), "the fixture opens");

@@ -1083,8 +1083,12 @@ void TrainingManager::TrainingThreadFunc(
                 }
             }
             made->SetStudioDebug(std::move(run_checkpoints->studio_graph), run_checkpoints->live);
-            if (run_checkpoints->keep > 0) made->EnableResumeCheckpoints(run_checkpoints->identity, run_checkpoints->keep);
-            else made->SetRunIdentity(run_checkpoints->identity);
+            if (run_checkpoints->keep > 0) {
+                made->EnableResumeCheckpoints(run_checkpoints->identity, run_checkpoints->keep);
+                made->SetResumeCheckpointInterval(std::chrono::minutes(run_checkpoints->every_minutes));
+            } else {
+                made->SetRunIdentity(run_checkpoints->identity);
+            }
             if (!run_checkpoints->resume_from.empty()) made->SetResumeFrom(run_checkpoints->resume_from);
         }
         if (made) make_error.clear();

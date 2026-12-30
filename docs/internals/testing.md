@@ -103,6 +103,16 @@ python -m unittest redist.tests.test_package_release   # release packaging, one 
 python scripts/checks/check_random_sources.py .    # also ctest random_sources_check
 ```
 
+### The Engine's own commands
+
+Two ctest entries run the built Engine itself, so they need the target
+`cyxwiz-engine`. It opens no window for them and needs no graphics card:
+
+| ctest name | What it checks |
+| --- | --- |
+| `export_package_command` | `cyxwiz-engine --export-package` on the example graph with two tables: exit code 0, what it prints and the package's files. On a graph it cannot export: exit code 1, the reason on the error stream and no folder left |
+| `export_package_command_python` | The package that command wrote scores the example's new rows as the Engine does. Registered when CMake is given `-DCYXWIZ_PACKAGE_PYTHON=<python with duckdb, pyarrow and numpy>` |
+
 ## Devices
 
 A test proves only the devices it ran on. One switch picks the ArrayFire

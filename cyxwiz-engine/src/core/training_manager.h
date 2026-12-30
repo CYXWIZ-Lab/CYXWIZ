@@ -207,14 +207,16 @@ public:
     // The next training started from the Engine's graph (TOFIX242 2.6h):
     // who the run is (its graph and data files, recorded in its checkpoints
     // and compared by a resume), how many resume checkpoints it keeps (0:
-    // none; one is written at each epoch end) and, to continue a run, the
-    // resume checkpoint it starts from. Set before each start: a start takes
+    // none; one is written at each epoch end, and one inside an epoch every
+    // `every_minutes`) and, to continue a run, the resume checkpoint it starts
+    // from. Set before each start: a start takes
     // and clears it; nullopt (a cross-validation, a search) writes none.
     struct RunCheckpointPlan {
         std::string studio_graph;
         std::shared_ptr<StudioLiveDebug> live;
         RunIdentity identity;
         int keep = 0;
+        int every_minutes = 0;
         std::filesystem::path resume_from;
     };
     void SetNextRunCheckpoints(std::optional<RunCheckpointPlan> plan) {

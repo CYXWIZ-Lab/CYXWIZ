@@ -15,6 +15,7 @@ related:
   - losses-and-optimizers.md
   - labels-and-targets.md
   - checkpoints-and-early-stopping.md
+  - ../deployment/run-a-table-model-without-the-engine.md
   - ../../reference/nodes/categories/training.md
   - ../../reference/nodes/analytics/gradient-boosting.md
 ---
@@ -132,6 +133,8 @@ table's share of events by the node's **Event column**, and the graph can be
 cross-validated: each fold fits the trees on its own training rows and is
 scored by the C-index of the rows it holds out. See
 [A graph that fits a model step](../evaluation/cross-validation-and-learning-curves.md#a-graph-that-fits-a-model-step).
+To score new rows on a computer without CyxWiz, export the graph as a folder:
+see [Run a table model without the Engine](../deployment/run-a-table-model-without-the-engine.md).
 
 **Min leaf weight** is 1 because, with this loss, a row does not weigh 1. Its
 weight says how much its own risk counts at the events up to its time, and it
@@ -222,5 +225,6 @@ text vectorizer's columns included) with the features as its other columns.
 - [Losses and optimizers](losses-and-optimizers.md)
 - [How training reads the label](labels-and-targets.md)
 - [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)
+- [Run a table model without the Engine](../deployment/run-a-table-model-without-the-engine.md)
 - [Training nodes](../../reference/nodes/categories/training.md)
 - [Gradient Boosting node](../../reference/nodes/analytics/gradient-boosting.md)

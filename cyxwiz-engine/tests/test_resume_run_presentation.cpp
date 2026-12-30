@@ -270,6 +270,7 @@ int main() {
         loaded[0].parameters["data_loaded"] = "true";
         loaded[0].parameters["loaded_rows"] = "1000";
         loaded[1].parameters["keep_resume_checkpoints"] = "3";
+        loaded[1].parameters["resume_checkpoint_every_minutes"] = "5";
         loaded[2].description = "units=3";
         Check(cyxwiz::TrainingGraphFingerprint(loaded, links) == graph_a,
               "the data a node loaded, a description and the checkpoint settings are not the graph");

@@ -274,11 +274,17 @@ the earlier run, which never stands in its way.
 
 **When the node is stopped** (`cyxwiz-node stop`, Ctrl+C, its console closed,
 you signed out, or the computer shut down), a running job stops with a
-checkpoint too, and the Engine shows "The node was stopped".
+checkpoint too, and the Engine shows "The node was stopped". With gradient
+accumulation it first finishes the step it is in.
 The checkpoint stays on the node. Windows gives a program only
 [about 5 seconds](start-with-the-computer.md#when-the-computer-shuts-down)
 when a console closes or the computer shuts down. For the central server
 the node has then [left the reservation early](#leaving-a-reservation-early).
+
+**When the power fails**, the job goes on from its last checkpoint once it is sent
+again. A job keeps one at each epoch end, and inside a long epoch as often as the
+Data Loader's [Checkpoint every (minutes)](../../user-guide/training/checkpoints-and-early-stopping.md)
+says, 15 minutes unless it was changed.
 
 A Parquet file larger than a quarter of the node's data budget stays on
 disk and is read one row group at a time, as in the Engine. See
