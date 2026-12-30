@@ -120,10 +120,25 @@ void DeploymentManager::SetServing(bool on, bool anew) {
             }
         } else {
             gone.swap(models_);
+            for (const auto& served : gone) served->leaves = true;  // all at once: none begins to load now
         }
     }
     for (const auto& served : gone) End(served);
     Changed();
+}
+
+// Those that come back load one after another: loading can take more memory than having the model
+bool DeploymentManager::IsItsTurn(const Served& served) const {
+    if (!served.as_remembered) return true;
+    for (const auto& other : models_) {
+        if (other.get() == &served) return true;
+        if (other->as_remembered && other->info.state == ModelState::Loading) return false;
+    }
+    return true;
+}
+
+void DeploymentManager::NextTurn() const {
+    for (const auto& served : models_) served->news.notify_all();
 }
 
 DeploymentManager::Taken DeploymentManager::Serve(core::ServedModel model) {
@@ -219,6 +234,8 @@ void DeploymentManager::End(const std::shared_ptr<Served>& served) {
     served->news.notify_all();
     if (served->thread.joinable()) served->thread.join();
     core::GiveBackOfModel(served->info.model.id);
+    std::lock_guard<std::mutex> lock(mutex_);
+    NextTurn();
 }
 
 std::vector<ServedModelInfo> DeploymentManager::List() const {
@@ -272,7 +289,7 @@ std::string DeploymentManager::Load(Served& served) {
         }
     }
 
-    const auto load = [&](ModelPlace place) -> std::string {
+    const auto load = [&](ModelPlace place, bool has_memory) -> std::string {
         auto created = ModelLoaderFactory::Create(model.format);
         if (auto* text = dynamic_cast<GGUFLoader*>(created.get())) {
             if (model.gpu_layers > 0) text->SetGPULayers(model.gpu_layers);
@@ -292,13 +309,19 @@ std::string DeploymentManager::Load(Served& served) {
         const auto device = cyxwiz::Device(place.type, place.device_id).ActivateExact(false);
         if (!device.success) return "Its device cannot be used: " + device.message;
 
-        const auto before = loader->MemoryToLoad(model.path);
-        if (before == 0) return loader->Problem();
-        if (auto problem = core::TakeForModel(ClaimOf(info, before), Now()); !problem.empty()) return problem;
+        const auto take = [&](std::uint64_t bytes) {
+            return has_memory ? core::KeepForModel(ClaimOf(info, bytes)) : core::TakeForModel(ClaimOf(info, bytes), Now());
+        };
+        // One that comes back loads in what it had. More than that is needed only for a moment, and the
+        // others that come back wait for their turn.
+        const auto to_load = loader->MemoryToLoad(model.path);
+        if (to_load == 0) return loader->Problem();
+        const auto before = has_memory ? model.memory : to_load;
+        if (auto problem = take(before); !problem.empty()) return problem;
         Changed();
         if (!loader->Load(model.path, place)) return loader->Problem();
         const auto memory = loader->GetMemoryUsage();
-        if (auto problem = core::TakeForModel(ClaimOf(info, memory), Now()); !problem.empty()) return problem;
+        if (auto problem = take(memory); !problem.empty()) return problem;
         if (memory != before) Changed();
 
         std::lock_guard<std::mutex> lock(mutex_);
@@ -310,16 +333,21 @@ std::string DeploymentManager::Load(Served& served) {
     };
 
     const auto place = PlaceFor(model);
-    auto problem = load(place);
+    auto problem = load(place, as_remembered && model.memory > 0);
     if (!problem.empty() && model.format == "onnx" && place != ModelPlace{} && !served.leaves) {
         // Older cards load a model and then cannot run it
         spdlog::warn("Model \"{}\" does not run on {} ({}). It goes to the processor.", model.name, DeviceName(place), problem);
-        problem = load({});
+        problem = load({}, false);
     }
     return problem;
 }
 
 void DeploymentManager::Work(const std::shared_ptr<Served>& served) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    served->news.wait(lock, [&] { return served->leaves || IsItsTurn(*served); });
+    if (served->leaves) return;
+    lock.unlock();
+
     std::string problem;
     try {
         problem = Load(*served);
@@ -327,12 +355,13 @@ void DeploymentManager::Work(const std::shared_ptr<Served>& served) {
         problem = e.what();
     }
 
-    std::unique_lock<std::mutex> lock(mutex_);
+    lock.lock();
     auto& info = served->info;
     if (problem.empty()) {
         info.state = ModelState::Answers;
         info.since = Now();
         Remember();
+        NextTurn();
         spdlog::info("Model \"{}\" answers on {}, with about {} MB", info.model.name, info.runs_on, info.memory / core::kMegabyte);
         while (true) {
             served->news.wait(lock, [&] { return served->leaves || !served->waiting.empty(); });
@@ -366,6 +395,7 @@ void DeploymentManager::Work(const std::shared_ptr<Served>& served) {
     info.problem = std::move(problem);
     info.state = ModelState::Failed;
     Remember();
+    NextTurn();
 }
 
 void DeploymentManager::Answer(Served& served, Request request) {

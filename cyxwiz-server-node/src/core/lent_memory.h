@@ -53,8 +53,12 @@ bool JobsTrainOn(cyxwiz::DeviceType type, int device_id);
 // Takes memory for a model, or more or less of it for one that has some. Returns why
 // not, for the node's owner; empty: the model has it.
 std::string TakeForModel(const ModelClaim& claim, std::int64_t now);
-// The same for a model that had it before the node started anew, and so before every job
+// The same for a model that had it before the node started anew, and so before every job. It is
+// not asked whether the owner still lends as much: KeepForModel says that when the model loads.
 void TakeForModelAgain(const ModelClaim& claim);
+// For such a model: whether what it has, or a little more, is still lent. What came after it does
+// not count against it: neither a reservation nor the models behind it. Returns why not; empty: it keeps it.
+std::string KeepForModel(const ModelClaim& claim);
 void GiveBackOfModel(const std::string& id);
 
 // The most that all models together may take. 0: a quarter of what is lent of the

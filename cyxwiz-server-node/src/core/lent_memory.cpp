@@ -52,26 +52,32 @@ cyxwiz::ProcessDeviceSelection JobsDevice() {
 
 std::string Megabytes(std::uint64_t bytes) { return Grouped((bytes + kMegabyte / 2) / kMegabyte) + " MB"; }
 
-std::uint64_t BytesOn(cyxwiz::DeviceType type, int device_id, const std::string& but) {
+using Claims = std::vector<ModelClaim>;
+
+Claims::iterator ClaimOf(const std::string& id) {
+    return std::find_if(g_claims.begin(), g_claims.end(), [&](const auto& known) { return known.id == id; });
+}
+
+std::uint64_t BytesOn(cyxwiz::DeviceType type, int device_id, const Claims& claims) {
     std::uint64_t bytes = 0;
-    for (const auto& claim : g_claims) {
-        if (claim.id != but && SameDevice(claim.type, claim.device_id, type, device_id)) bytes += claim.bytes;
+    for (const auto& claim : claims) {
+        if (SameDevice(claim.type, claim.device_id, type, device_id)) bytes += claim.bytes;
     }
     return bytes;
 }
 
+// In the order they came, also for one that takes more or less than before
 void Put(const ModelClaim& claim) {
-    std::erase_if(g_claims, [&](const auto& known) { return known.id == claim.id; });
-    g_claims.push_back(claim);
+    if (const auto had = ClaimOf(claim.id); had != g_claims.end()) *had = claim;
+    else g_claims.push_back(claim);
 }
 
-std::string WhyNot(const ModelClaim& claim, const JobsNow& jobs, std::int64_t now) {
-    const auto had = std::find_if(g_claims.begin(), g_claims.end(), [&](const auto& known) { return known.id == claim.id; });
-    if (had != g_claims.end() && had->type == claim.type && had->device_id == claim.device_id && had->bytes >= claim.bytes) return {};
+// `others`: the models whose memory counts against it. `reserved_until`: somebody has the computer until then.
+std::string WhyNot(const ModelClaim& claim, const Claims& others, const JobsNow& jobs, std::int64_t reserved_until, std::int64_t now) {
     const std::string needs = "It needs about " + Megabytes(claim.bytes);
 
     std::uint64_t together = 0;
-    for (const auto& known : g_claims) together += known.id == claim.id ? 0 : known.bytes;
+    for (const auto& known : others) together += known.bytes;
     const auto most = g_most_mb > 0 ? g_most_mb * kMegabyte : UsualMemoryForModels() * kMegabyte;
     if (most > 0 && together + claim.bytes > most) {
         return needs + ", and models may take " + Megabytes(most) + " together" +
@@ -80,11 +86,11 @@ std::string WhyNot(const ModelClaim& claim, const JobsNow& jobs, std::int64_t no
     }
 
     const bool with_jobs = JobsTrainOn(claim.type, claim.device_id);
-    if (with_jobs && jobs.reserved_until > now) {
-        return "This computer is reserved until " + ClockTime(jobs.reserved_until, now) +
+    if (with_jobs && reserved_until > now) {
+        return "This computer is reserved until " + ClockTime(reserved_until, now) +
                ", with the memory that is free now. Load the model after that.";
     }
-    DeviceRoom room{LentDeviceBytes(claim.type, claim.device_id), BytesOn(claim.type, claim.device_id, claim.id),
+    DeviceRoom room{LentDeviceBytes(claim.type, claim.device_id), BytesOn(claim.type, claim.device_id, others),
                     with_jobs ? jobs.bytes : 0};
     if (room.lent == 0 || claim.bytes <= room.Free()) return {};
     std::string why = needs + ", and " + Megabytes(room.Free()) + " of the " + Megabytes(room.lent) + " that you lend are free";
@@ -92,6 +98,13 @@ std::string WhyNot(const ModelClaim& claim, const JobsNow& jobs, std::int64_t no
     if (room.jobs > 0) why += training + (room.models > 0 ? " and your other models" : "");
     else if (room.models > 0) why += ", beside your other models";
     return why + ".";
+}
+
+// Calls `take` with the jobs of this moment, which stay as they are until it returns
+void WithJobs(const std::function<void(const JobsNow&)>& take) {
+    const auto hold = Hold();
+    if (hold) hold(true, take);
+    else take({});
 }
 
 }  // namespace
@@ -114,7 +127,7 @@ bool JobsTrainOn(cyxwiz::DeviceType type, int device_id) {
 
 std::uint64_t ModelBytesOn(cyxwiz::DeviceType type, int device_id) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return BytesOn(type, device_id, {});
+    return BytesOn(type, device_id, g_claims);
 }
 
 DeviceRoom RoomOn(cyxwiz::DeviceType type, int device_id, std::uint64_t jobs) {
@@ -123,13 +136,25 @@ DeviceRoom RoomOn(cyxwiz::DeviceType type, int device_id, std::uint64_t jobs) {
 
 std::string TakeForModel(const ModelClaim& claim, std::int64_t now) {
     std::string problem;
-    const auto take = [&](const JobsNow& jobs) {
+    WithJobs([&](const JobsNow& jobs) {
         std::lock_guard<std::mutex> lock(g_mutex);
-        problem = WhyNot(claim, jobs, now);
+        const auto had = ClaimOf(claim.id);
+        const bool enough = had != g_claims.end() && had->type == claim.type && had->device_id == claim.device_id && had->bytes >= claim.bytes;
+        auto others = g_claims;
+        std::erase_if(others, [&](const auto& known) { return known.id == claim.id; });
+        if (!enough) problem = WhyNot(claim, others, jobs, jobs.reserved_until, now);
         if (problem.empty()) Put(claim);
-    };
-    if (const auto hold = Hold()) hold(true, take);
-    else take({});
+    });
+    return problem;
+}
+
+std::string KeepForModel(const ModelClaim& claim) {
+    std::string problem;
+    WithJobs([&](const JobsNow& jobs) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        problem = WhyNot(claim, {g_claims.begin(), ClaimOf(claim.id)}, jobs, 0, 0);
+        if (problem.empty()) Put(claim);
+    });
     return problem;
 }
 

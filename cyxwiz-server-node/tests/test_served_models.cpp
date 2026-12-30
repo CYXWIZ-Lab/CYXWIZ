@@ -43,6 +43,7 @@
 #include <future>
 #include <iostream>
 #include <iterator>
+#include <numeric>
 #include <random>
 #include <thread>
 
@@ -296,9 +297,9 @@ TEST_CASE("What a model takes is no more than the node says", "[served_models][p
 #ifdef CYXWIZ_HAS_ONNX
 namespace {
 
-// The bytes of an ONNX file whose model is y = x * w, for rows of two numbers and
-// w = [[1, 2, 3], [4, 5, 6]]
-std::string OnnxModel() {
+// The bytes of an ONNX file whose model is y = x * w, for rows of `takes` numbers and
+// w = [[1, 2, 3...], [4, 5, 6...]...]. It takes any number of rows, or `only` that many.
+std::string OnnxModel(int takes = 2, int gives = 3, int only = 0) {
     const auto number = [](int field, std::uint64_t value) {
         std::string bytes(1, static_cast<char>(field << 3));
         for (; value > 127; value >>= 7) bytes += static_cast<char>(value | 128);
@@ -310,14 +311,16 @@ std::string OnnxModel() {
         return bytes + content;
     };
     const auto rows = [&](const std::string& name, int columns) {
-        const auto shape = part(1, part(2, "N")) + part(1, number(1, static_cast<std::uint64_t>(columns)));
+        const auto number_of_rows = only > 0 ? number(1, static_cast<std::uint64_t>(only)) : part(2, "N");
+        const auto shape = part(1, number_of_rows) + part(1, number(1, static_cast<std::uint64_t>(columns)));
         return part(1, name) + part(2, part(1, number(1, 1 /*float*/) + part(2, shape)));
     };
-    const float weights[] = {1, 2, 3, 4, 5, 6};
-    const auto w = number(1, 2) + number(1, 3) + number(2, 1 /*float*/) + part(8, "w") +
-                   part(9, std::string(reinterpret_cast<const char*>(weights), sizeof(weights)));
+    std::vector<float> weights(static_cast<size_t>(takes) * gives);
+    std::iota(weights.begin(), weights.end(), 1.0f);
+    const auto w = number(1, static_cast<std::uint64_t>(takes)) + number(1, static_cast<std::uint64_t>(gives)) + number(2, 1 /*float*/) +
+                   part(8, "w") + part(9, std::string(reinterpret_cast<const char*>(weights.data()), weights.size() * sizeof(float)));
     const auto node = part(1, "x") + part(1, "w") + part(2, "y") + part(4, "MatMul");
-    const auto graph = part(1, node) + part(2, "product") + part(5, w) + part(11, rows("x", 2)) + part(12, rows("y", 3));
+    const auto graph = part(1, node) + part(2, "product") + part(5, w) + part(11, rows("x", takes)) + part(12, rows("y", gives));
     return number(1, 8 /*its version*/) + part(7, graph) + part(8, number(2, 13 /*the operators'*/));
 }
 
@@ -735,7 +738,9 @@ TEST_CASE("Models come back by themselves after a restart", "[served_models][res
         // The jobs are held, so that no model gets on: what it had counts at once all the same
         std::promise<void> go;
         const auto wait = go.get_future().share();
-        core::SetHoldJobs([wait](bool, const auto& look) {
+        std::atomic<int> load{0};
+        core::SetHoldJobs([wait, &load](bool, const auto& look) {
+            ++load;
             wait.wait();
             look(core::JobsNow{});
         });
@@ -745,6 +750,11 @@ TEST_CASE("Models come back by themselves after a restart", "[served_models][res
         const auto blobs = node.models->List()[0];
         CHECK(blobs.state == ModelState::Loading);
         CHECK(AskRows(*node.models, "Blobs", Rows({1, 2})).problem == "This model still loads.");
+        // One after another, and one that waits for its turn can be stopped at once
+        while (load == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(load == 1);
+        CHECK(node.models->Stop("Changed").found);
         go.set_value();
 
         const auto info = Settled(*node.models, id);
@@ -753,8 +763,12 @@ TEST_CASE("Models come back by themselves after a restart", "[served_models][res
         CHECK(info.model.name == "Blobs");
         CHECK(AskRows(*node.models, "Blobs", Rows({1, 2})).Given());
         CHECK(Settled(*node.models, "Gone").problem.find("Its file is gone") == 0);
-        CHECK(Settled(*node.models, "Changed").problem.find("Its file has changed") == 0);
         CHECK(core::ModelBytesOn(DeviceType::CPU, 0) == memory);
+    }
+    SECTION("but not with another file than before") {
+        Node node(memory_file);
+        node.models->SetServing(true);
+        CHECK(Settled(*node.models, "Changed").problem.find("Its file has changed") == 0);
         // As it is now, on its owner's word
         CHECK(node.models->TryAgain("Changed").empty());
         CHECK(Settled(*node.models, "Changed").problem.find("Its file has changed") == std::string::npos);
@@ -779,6 +793,49 @@ TEST_CASE("Models come back by themselves after a restart", "[served_models][res
         CHECK(Settled(*node.models, node.models->Serve(Named("Blobs", engine.file)).id).state == ModelState::Answers);
     }
 }
+
+#ifdef CYXWIZ_HAS_ONNX
+TEST_CASE("Models that had room before a restart have it after", "[served_models][restart][onnx]") {
+    TempDir dir;
+    Lent lent(4096);
+    // Loading it takes more than having it
+    const auto file = dir.path / "large.onnx";
+    std::ofstream(file, std::ios::binary) << OnnxModel(4096, 4096);
+    const auto memory_file = dir.path / "node.json";
+    const std::vector<std::string> names = {"One", "Two", "Three"};
+    std::uint64_t each = 0;
+    {
+        Node node(memory_file);
+        node.models->SetServing(true);
+        for (const auto& name : names) {
+            const auto info = Settled(*node.models, node.models->Serve(Named(name, file)).id);
+            REQUIRE(info.state == ModelState::Answers);
+            each = std::max(each, info.memory);
+        }
+        node.models->SetServing(false);
+    }
+    REQUIRE(each < ONNXLoader().MemoryToLoad(cyxwiz::PathText(file)));
+    Node node(memory_file);
+
+    SECTION("with no more allowed than they have") { core::SetMemoryForModels(3 * each / kMegabyte + 1); }
+    SECTION("while somebody has reserved the computer") { Jobs({0, 0, 4000000000}); }
+    node.models->SetServing(true);
+    for (const auto& name : names) {
+        const auto info = Settled(*node.models, name);
+        INFO(info.problem);
+        CHECK(info.state == ModelState::Answers);
+    }
+    node.models->SetServing(false);
+
+    // The first of them, when their owner allows less now
+    core::SetMemoryForModels(2 * each / kMegabyte + 1);
+    node.models->SetServing(true);
+    CHECK(Settled(*node.models, "One").state == ModelState::Answers);
+    CHECK(Settled(*node.models, "Two").state == ModelState::Answers);
+    CHECK(Settled(*node.models, "Three").problem.find("and models may take") != std::string::npos);
+    CHECK(core::ModelBytesOn(DeviceType::CPU, 0) <= 2 * each);
+}
+#endif
 
 TEST_CASE("A model that still loads when the node ends comes back too", "[served_models][restart]") {
     TempDir dir;

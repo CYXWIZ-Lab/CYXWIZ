@@ -112,7 +112,9 @@ then is told that the model was stopped.
 
 Going offline does not stop models. Stopping the node or restarting it does; that has
 no cost for your machine's reputation. After a restart the node loads the models again by
-itself, unless **Settings > Models > Serve them again after a restart** is off.
+itself, one after another, unless **Settings > Models > Serve them again after a restart** is
+off. Each keeps the memory that it had, before any job and also while somebody has the computer
+reserved. One that no longer fits what you lend now is not loaded, and the list says why.
 
 ## If something goes wrong
 

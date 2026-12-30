@@ -105,6 +105,8 @@ private:
     void Start(const std::shared_ptr<Served>& served);                  // with the lock
     void End(const std::shared_ptr<Served>& served);                    // without
     void Work(const std::shared_ptr<Served>& served);
+    bool IsItsTurn(const Served& served) const;  // with the lock
+    void NextTurn() const;                       // with the lock
     // Returns why it cannot be served; empty: it can
     std::string Load(Served& served);
     void Answer(Served& served, Request request);
