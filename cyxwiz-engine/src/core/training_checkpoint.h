@@ -256,6 +256,14 @@ struct CheckpointMetadata {
     float val_accuracy = 0.0f;
     float val_mae = 0.0f;
     float val_rmse = 0.0f;
+    // The run's own measure by its key (run_measure.h; empty: none), its last
+    // validation value (none: that epoch had nothing to measure) and its best.
+    std::string measure;
+    std::optional<float> val_measure;
+    std::optional<float> best_val_measure;
+    // The run's best epoch when it was saved, by its measure when that judges
+    // the run, else by its validation loss (0: not recorded).
+    int best_epoch = 0;
     std::string model_name;
     std::string optimizer_type;
     float learning_rate = 0.0f;
@@ -267,6 +275,7 @@ struct CheckpointMetadata {
     std::vector<float> val_accuracy_history;
     std::vector<float> val_mae_history;
     std::vector<float> val_rmse_history;
+    std::vector<float> measure_history, val_measure_history;  // NaN: an epoch with nothing to measure
     std::string timestamp;
     std::string version = "1.0";
     std::string tokenizer_sha256;   // sha256 of the training token-window vocabulary

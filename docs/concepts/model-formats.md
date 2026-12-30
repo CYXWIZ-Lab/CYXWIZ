@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-30
 related:
   - ../user-guide/training/checkpoints-and-early-stopping.md
   - ../user-guide/training/start-from-pretrained-weights.md
@@ -55,6 +55,18 @@ The assets depend on the model:
 - a tree model's **fitted trees**;
 - a reinforcement-learning policy's **environment and observation
   normalisation**.
+
+`history.json` holds the loss and accuracy of every epoch, and the values of
+the run's own measure when it has one, under that measure's name: `c_index`
+and `val_c_index` for a time-to-event run (`null` for an epoch with nothing to
+measure). Its `best` part says what the run was judged by and which epoch
+that chose: `best.by` is `val_` and the measure's name when the measure judges
+the run, `val_loss` for every other run with validation, and `loss` for a run
+without; `best.epoch` is that epoch, counted from 1 as on the Training
+Dashboard (0: not known). `best.loss` and `best.accuracy` are the lowest
+training loss and the highest training accuracy of any epoch. A package from
+an older Engine has no `best.by`: its `best.epoch` is the epoch of the lowest
+training loss, counted from 0.
 
 The graph is included by default, because the graph is what rebuilds the
 model around the weights. Only a plain stack of layers can leave it out; a

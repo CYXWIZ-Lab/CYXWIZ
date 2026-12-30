@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: deployment
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-30
 related:
   - ../../concepts/model-formats.md
   - serve-a-model.md
@@ -42,7 +42,8 @@ holds is explained in [Model formats](../../concepts/model-formats.md).
    switching the format changes the extension. **Browse...** picks another
    file.
 4. For a package, set **Include**: **Graph** and **Training history**
-   (loss and accuracy per epoch).
+   (loss and accuracy per epoch, the run's own measure when it has one, such
+   as a C-index, and the epoch the run judged best).
    - **Graph** is ticked and cannot be cleared for a graph with branches
      (Split, Add, Concatenate, multi-input layers) or with an extension
      node: the graph is what rebuilds the model around the weights. Hover

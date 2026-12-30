@@ -4,6 +4,7 @@
 #include "checkpoint_payload_io.h"
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
+#include "measure_history_json.h"
 #include "path_text.h"
 #include "run_measure.h"
 #include "executable_model.h"
@@ -287,21 +288,13 @@ std::string DataFilesDifference(const std::string& saved_text, const std::string
 // The backend of a "backend:id" device.
 std::string BackendOf(const std::string& device) { return device.substr(0, device.find(':')); }
 
-// The measure's values an epoch: null for an epoch with nothing to measure.
-json MeasuresToJson(const std::vector<float>& values) {
-    json out = json::array();
-    for (const float value : values) out.push_back(std::isfinite(value) ? json(value) : json(nullptr));
-    return out;
-}
-
-// The same read back, NaN for null. Older checkpoints wrote -1 for an epoch
-// whose C-index had no pair to compare.
-std::vector<float> MeasuresFromJson(const json& values, const std::string& key) {
-    std::vector<float> out;
-    for (const auto& value : values) {
-        const float number = value.is_null() ? std::numeric_limits<float>::quiet_NaN() : value.get<float>();
-        out.push_back(key == kCIndexKey && number < 0.0f ? std::numeric_limits<float>::quiet_NaN() : number);
-    }
+// The measure's values an epoch. Older checkpoints wrote -1 for an epoch whose
+// C-index had no pair to compare.
+std::vector<float> CheckpointMeasures(const json& values, const std::string& key) {
+    std::vector<float> out = MeasuresFromJson(values);
+    if (key == kCIndexKey)
+        for (float& value : out)
+            if (value < 0.0f) value = std::numeric_limits<float>::quiet_NaN();
     return out;
 }
 
@@ -467,9 +460,9 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     optional_series("val_margin", r.val_margin_history);
     optional_series("val_reward_accuracy", r.val_reward_accuracy_history);
     if (!r.measure.empty()) {
-        if (h.contains(r.measure)) r.measure_history = MeasuresFromJson(h.at(r.measure), r.measure);
+        if (h.contains(r.measure)) r.measure_history = CheckpointMeasures(h.at(r.measure), r.measure);
         if (h.contains("val_" + r.measure))
-            r.val_measure_history = MeasuresFromJson(h.at("val_" + r.measure), r.measure);
+            r.val_measure_history = CheckpointMeasures(h.at("val_" + r.measure), r.measure);
     }
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
@@ -718,6 +711,7 @@ bool ReadFormatOneMetadata(const fs::path& dir, CheckpointMetadata& m, std::stri
     }
     try {
         m.epoch = j.value("epoch", 0);
+        m.best_epoch = m.epoch;  // format 1.0 wrote best checkpoints only
         m.global_step = j.value("global_step", 0);
         m.train_loss = j.value("train_loss", 0.0f);
         m.train_accuracy = j.value("train_accuracy", 0.0f);
@@ -868,6 +862,13 @@ CheckpointMetadata RecordOf(const CheckpointManifestV2& manifest, const Training
     m.val_accuracy = last(r.val_accuracy_history);
     m.val_mae = last(r.val_mae_history);
     m.val_rmse = last(r.val_rmse_history);
+    m.measure = r.measure;
+    if (!r.val_measure_history.empty() && std::isfinite(r.val_measure_history.back()))
+        m.val_measure = r.val_measure_history.back();
+    m.best_val_measure = r.best_val_measure;
+    // A best checkpoint is of its own epoch; a resume one names the run's best.
+    if (manifest.kind == CheckpointKindName(CheckpointKind::Best)) m.best_epoch = manifest.completed_epoch;
+    else if (r.best) m.best_epoch = r.best->epoch;
     m.optimizer_type = manifest.optimizer_type;
     if (!r.learning_rate_history.empty()) m.learning_rate = static_cast<float>(r.learning_rate_history.back());
     m.loss_history = r.loss_history;
@@ -878,6 +879,8 @@ CheckpointMetadata RecordOf(const CheckpointManifestV2& manifest, const Training
     m.val_accuracy_history = r.val_accuracy_history;
     m.val_mae_history = r.val_mae_history;
     m.val_rmse_history = r.val_rmse_history;
+    m.measure_history = r.measure_history;
+    m.val_measure_history = r.val_measure_history;
     m.randomness.model_seed = static_cast<int>(r.model_seed);
     m.randomness.dataloader_seed = static_cast<int>(r.dataloader_seed);
     m.randomness.model_seed_drawn = r.model_seed_drawn;

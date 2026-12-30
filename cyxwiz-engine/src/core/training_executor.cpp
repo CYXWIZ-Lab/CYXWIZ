@@ -986,6 +986,7 @@ void TrainingExecutor::Train(
         m.test_measure = {};
         m.best_val_measure.reset();
         m.best_measure_epoch = 0;
+        m.best_loss_epoch = 0;
         m.measure_history.clear();
         m.val_measure_history.clear();
         m.has_validation_metrics = false;
@@ -2004,6 +2005,7 @@ void TrainingExecutor::Train(
                 m.best_val_measure = best_val_measure;
                 if (restored.best) m.best_measure_epoch = restored.best->epoch;
             }
+            if (!judge && restored.best) m.best_loss_epoch = restored.best->epoch;
             m.optimizer_step_count = restored.optimizer_step_count;
             m.scheduler_step_count = restored.scheduler_step_count;
             m.last_executed_epoch = restored.completed_epoch;
@@ -2454,10 +2456,14 @@ void TrainingExecutor::Train(
                     }
                 }
                 // Publish the same best epoch that can be restored after the run.
-                if (judge && kept) {
+                if (kept) {
                     UpdateMetrics([&](TrainingMetrics& m) {
-                        m.best_val_measure = val_measured;
-                        m.best_measure_epoch = epoch;
+                        if (judge) {
+                            m.best_val_measure = val_measured;
+                            m.best_measure_epoch = epoch;
+                        } else {
+                            m.best_loss_epoch = epoch;
+                        }
                     });
                 }
             } else {

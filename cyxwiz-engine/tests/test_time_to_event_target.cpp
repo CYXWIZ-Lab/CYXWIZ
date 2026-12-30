@@ -1236,7 +1236,7 @@ void CheckBestAcrossResume() {
     for (size_t i = 1; i < c.val_measure_history.size(); ++i)
         if (c.val_measure_history[i] > c.val_measure_history[argmax]) argmax = i;
     Check(best >= 1 && best == c.best_measure_epoch && best == static_cast<int>(argmax) + 1 &&
-              c.best_val_measure == c.val_measure_history[argmax],
+              c.best_val_measure == c.val_measure_history[argmax] && c.best_loss_epoch == 0,
           "the straight run restores its highest validation C-index (restored " + std::to_string(best) + ", best " +
               std::to_string(c.best_measure_epoch) + ", " + c.terminal_status + ")");
     // Stopped after the epoch past the best (or before the last epoch when
@@ -1463,7 +1463,8 @@ void CheckOtherRunsUnchanged() {
             if (m.val_loss_history[i] < m.val_loss_history[argmin]) argmin = i;
         Check(m.is_complete && !m.measure && m.best_measure_epoch == 0 && m.measure_history.empty() &&
                   m.val_measure_history.empty() && m.val_loss_history.size() == 8 &&
-                  m.restored_checkpoint_epoch == static_cast<int>(argmin) + 1,
+                  m.restored_checkpoint_epoch == static_cast<int>(argmin) + 1 &&
+                  m.best_loss_epoch == m.restored_checkpoint_epoch,
               std::string(run.name) + ": the best is the lowest validation loss, epoch " + std::to_string(argmin + 1) +
                   " (restored " + std::to_string(m.restored_checkpoint_epoch) + ", " + m.status_message + ")");
         std::filesystem::remove_all(work, ec);
