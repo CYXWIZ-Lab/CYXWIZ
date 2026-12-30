@@ -36,6 +36,7 @@ namespace server_node {
 namespace fs = std::filesystem;
 using cyxwiz::servernode::FillEnvironmentFingerprint;
 using cyxwiz::servernode::MakeJobTiming;
+using cyxwiz::servernode::NodeJobCheckpointDir;
 using cyxwiz::servernode::NodeJobDataDir;
 using cyxwiz::servernode::NodeJobModelDir;
 using cyxwiz::servernode::NodeJobPhases;
@@ -1384,9 +1385,15 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             error->set_recoverable(true);
         }
 
+        bool told = false;
         {
             std::lock_guard<std::mutex> stream_lock(*stream_mutex);
-            stream->Write(complete_update);
+            told = stream->Write(complete_update) && !context->IsCancelled();
+        }
+        if (training_success && told && !session->replaced) {
+            // Nothing left to resume. An Engine that did not hear of its model sends the job again.
+            std::error_code ec;
+            std::filesystem::remove_all(NodeJobCheckpointDir(current_job_id), ec);
         }
     }
 

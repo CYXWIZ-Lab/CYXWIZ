@@ -256,10 +256,11 @@ is away the log says so once, and then once an hour.
    stays on the node (under the job data folder), so the job resumes when it
    is sent again in a new reservation and continues from that batch. An extension
    bought in the Engine moves the node's deadline at once.
-5. When a training has finished, the node writes the model to its disk, and only
-   then removes the job's checkpoints. If it cannot write it, because the disk is
-   full for example, the Engine shows the reason. The checkpoints stay, and the job
-   goes on from the last one when it is sent again.
+5. When a training has finished, the node writes the model to its disk, tells the
+   Engine, and only then removes the job's checkpoints. If it cannot write the
+   model, because the disk is full for example, the Engine shows the reason. Then,
+   and when the connection was lost in that moment, the checkpoints stay, and the
+   job goes on from the last one when it is sent again.
 6. The node reports each job's result and the end of the reservation to the
    central server. The next job does not wait for that. While the server is away the
    node keeps the reports and sends them when it answers again, until a day after the

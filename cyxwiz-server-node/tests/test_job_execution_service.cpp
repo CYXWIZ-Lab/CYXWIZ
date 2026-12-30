@@ -1190,6 +1190,9 @@ TEST_CASE("A model that cannot be saved is said, and the job goes on from its ch
     CHECK(engine.update.complete().total_epochs_completed() == 2);
     CHECK(engine.update.complete().final_metrics().at("loss") > 0.0);
     CHECK(KeptAModel("not_saved"));
+    for (int i = 0; i < 100 && std::filesystem::exists(checkpoints); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
     CHECK_FALSE(std::filesystem::exists(checkpoints));
 }
 
@@ -1574,6 +1577,37 @@ TEST_CASE("A job whose Engine is gone keeps a checkpoint", "[p2p][resume]") {
     CHECK(cyxwiz::FindRunCheckpoint(cyxwiz::servernode::NodeJobCheckpointDir("engine_gone"),
                                     cyxwiz::RunCheckpoint::LatestResume));
     CHECK(central.WaitFor("job engine_gone stopped by its sender"));
+}
+
+TEST_CASE("A job that finished while its Engine was gone keeps its checkpoint", "[p2p][resume]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    const auto config = FreshRemoteJob("finished_alone", 1, files, 30);
+    REQUIRE(SendJobAs(test, config) == "");
+    const auto checkpoints = cyxwiz::servernode::NodeJobCheckpointDir("finished_alone");
+    {
+        // After the last epoch's checkpoint, while the node still saves the model
+        EngineStream engine(test, "finished_alone");
+        REQUIRE(engine.Until(files, [](const TrainingUpdate& update) { return update.has_checkpoint(); }));
+        engine.context.TryCancel();
+    }
+    for (int i = 0; i < 400 && ListedState("finished_alone") == "training"; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // it tells its Engine now
+    CHECK(cyxwiz::FindRunCheckpoint(checkpoints, cyxwiz::RunCheckpoint::LatestResume));
+
+    // Its Engine comes back: there is nothing left to train
+    REQUIRE(SendJobAs(test, config) == "");
+    EngineStream engine(test, "finished_alone");
+    REQUIRE(engine.Until(files, Ended));
+    INFO(engine.update.error().error_message());
+    CHECK(engine.update.complete().success());
+    CHECK(KeptAModel("finished_alone"));
+    for (int i = 0; i < 100 && std::filesystem::exists(checkpoints); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK_FALSE(std::filesystem::exists(checkpoints));  // the Engine knows of its model
 }
 
 TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
@@ -2513,7 +2547,6 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
     CHECK_FALSE(resent.checkpoints_cleaned);
     CHECK(resent.success);
     CHECK(resent.first_running_epoch == 2);  // continued after epoch 1, not from the start
-    CHECK_FALSE(fs::exists(checkpoints));     // finished: nothing left to resume
     fs::remove_all(work, ec);
 }
 

@@ -105,7 +105,8 @@ public:
     using CheckpointCallback = std::function<void(const std::string& job_id, const std::filesystem::path& checkpoint,
                                                   int epoch, int next_batch)>;
     // The training finished: its model goes to disk now. With a `problem` the
-    // job has failed, and keeps its checkpoints to go on from.
+    // job has failed. Its checkpoints stay either way: whoever sent it removes
+    // them once nobody has to go on from them.
     using SaveCallback = std::function<void(const std::string& job_id, std::string& problem)>;
 
     // What one job tells whoever sent it. Clear them, with what Set returned,

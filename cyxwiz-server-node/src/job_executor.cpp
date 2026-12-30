@@ -315,10 +315,6 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
         } else {
             Call(&JobCallbacks::save, job_id, error_msg);
             success = error_msg.empty();
-            if (success) {  // nothing left to resume
-                std::error_code ec;
-                std::filesystem::remove_all(NodeJobCheckpointDir(job_id), ec);
-            }
         }
     } catch (const std::exception& e) {
         spdlog::error("Exception during job execution: {}", e.what());
