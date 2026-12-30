@@ -13,6 +13,7 @@
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/resume_run_presentation.h"
+#include "../src/core/validated_epochs.h"
 #include "../src/core/sound_gain.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/gui/panels/resume_run_dialog.h"
@@ -623,6 +624,17 @@ int main() {
         Check(cyxwiz::ResumeRunBlockedReason(list, &refused, "") == "the batch size is 16",
               "a row this graph cannot continue gives its own reason");
     }
+    // The epochs of a validation history: every third one and the last.
+    {
+        using Epochs = std::vector<int>;
+        Check(cyxwiz::ValidatedEpochs(4, 3, 0, 10) == Epochs{3, 6, 9, 10}, "a run of 10 epochs");
+        Check(cyxwiz::ValidatedEpochs(4, 3, 10, 0) == Epochs{3, 6, 9, 10}, "its checkpoint after the last one");
+        Check(cyxwiz::ValidatedEpochs(3, 3, 10, 0) == Epochs{3, 6, 9}, "one that was stopped at 10 of more");
+        Check(cyxwiz::ValidatedEpochs(5, 3, 10, 12) == Epochs{3, 6, 9, 10, 12}, "resumed for more epochs, after 12");
+        Check(cyxwiz::ValidatedEpochs(4, 3, 7, 12) == Epochs{3, 6, 9, 12}, "resumed after 7, which did not validate");
+        Check(cyxwiz::ValidatedEpochs(2, 1, 0, 0) == Epochs{1, 2} && cyxwiz::ValidatedEpochs(0, 1, 0, 0).empty(),
+              "every epoch, and none");
+    }
     // The Dashboard's restored epochs: validation every 2nd epoch.
     {
         cyxwiz::TrainingResumeRuntime restored;
@@ -638,6 +650,12 @@ int main() {
                   std::abs(*epochs[3].val_loss - 0.55) < 1e-6 &&
                   std::abs(epochs[3].train_accuracy - 0.8) < 1e-6,
               "the restored epochs draw validation on the epochs that validated");
+        cyxwiz::TrainingResumeRuntime ended = restored;
+        ended.plan.validation_freq = 3;
+        const auto last = cyxwiz::ResumedEpochs(ended);
+        Check(last.size() == 4 && last[2].val_loss && last[3].val_loss && std::abs(*last[3].val_loss - 0.55) < 1e-6 &&
+                  !last[1].val_loss,
+              "and on the last one of a run that ended between two of them");
         restored.plan.validation_freq = 1;
         restored.val_loss_history = {0.9f, 0.7f, 0.6f, 0.55f};
         const auto every = cyxwiz::ResumedEpochs(restored);

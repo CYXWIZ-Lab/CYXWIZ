@@ -416,7 +416,8 @@ void CheckBestEpochSoFar() {
     run.best_val_measure = 0.71875f;
     Check(BestEpochSoFar(run) == 3, "a run judged by its measure: the measure's epoch, not the loss's");
     run.completed_epoch = 6;
-    Check(BestEpochSoFar(run) == 0, "validated every second epoch: the epochs are not numbered, so not known");
+    run.plan.validation_freq = 2;
+    Check(BestEpochSoFar(run) == 6, "validated every second epoch: the third value is epoch 6's");
     run.best = TrainingBestRecord{"best-0004", "run-best-0004", "0", 4, -2.5f};
     Check(BestEpochSoFar(run) == 4, "a kept best checkpoint names it");
 }

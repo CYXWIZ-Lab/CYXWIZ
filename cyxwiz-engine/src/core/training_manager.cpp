@@ -30,6 +30,7 @@
 #include "training_trace_collector.h"
 #include "training_activity.h"
 #include "training_run_comparison.h"
+#include "validated_epochs.h"
 #include "../gui/panels/training_plot_panel.h"
 #include <spdlog/spdlog.h>
 
@@ -699,6 +700,27 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
     return result;
 }
 namespace {
+
+// What the Dashboard shows of the run's own measure so far.
+training_dashboard::RunFacts::Measure MeasureFactsOf(const TrainingMetrics& run, int validation_freq) {
+    training_dashboard::RunFacts::Measure facts;
+    facts.what = run.measure;
+    for (size_t i = 0; i < run.measure_history.size(); ++i) {
+        facts.train.x.push_back(static_cast<double>(i + 1));
+        facts.train.y.push_back(run.measure_history[i]);
+    }
+    for (const int epoch : ValidatedEpochs(run.val_measure_history.size(), validation_freq, run.resumed_after_epoch,
+                                           run.last_validated_epoch))
+        facts.val.x.push_back(static_cast<double>(epoch));
+    facts.val.y.assign(run.val_measure_history.begin(), run.val_measure_history.end());
+    facts.latest_train = run.train_measure;
+    facts.latest_val = run.val_measure;
+    facts.best_epoch = run.best_measure_epoch;
+    facts.best_table = run.best_measure_table;
+    if (run.best_val_measure) facts.best = static_cast<double>(*run.best_val_measure);
+    facts.learned = run.learned;
+    return facts;
+}
 // Record positive evidence separately from the stamp fields used by ordinary
 // Resume. Never follow a path read from a checkpoint to find the original data.
 std::string IdentifyTable(RunIdentity& identity, const TrainingRecipe& recipe) {
@@ -1190,6 +1212,7 @@ void TrainingManager::TrainingThreadFunc(
                     panel->AddCustomMetric("Val Reward Accuracy", e.epoch, e.val_reward_accuracy * 100.0);
                 }
             }
+            if (measure) panel->SetMeasureFacts(MeasureFactsOf(run, exec->GetConfig().validation_freq));
         }
         spdlog::info("TrainingManager: the resumed run's {} earlier epochs are back on the Dashboard", epochs_done.size());
     };
@@ -1217,14 +1240,6 @@ void TrainingManager::TrainingThreadFunc(
         // place of accuracy, MAE and RMSE.
         const std::shared_ptr<const RunMeasure> measure = objective_metrics.measure;
         const bool measured_only = TrainMeasuredOnly(measure);
-        // The run judges this epoch after this callback, by the same rule: the
-        // best shown is not one epoch behind.
-        if (measure && measure->judges_run && measure_validated &&
-            BecomesBest(*measure, objective_metrics.val_measure.value, objective_metrics.best_val_measure)) {
-            objective_metrics.best_val_measure = static_cast<float>(*objective_metrics.val_measure.value);
-            objective_metrics.best_measure_table = objective_metrics.val_measure.table;
-            objective_metrics.best_measure_epoch = epoch;
-        }
         {
             std::lock_guard<std::mutex> lock(metrics_mutex_);
             cached_metrics_.current_epoch = epoch;
@@ -1348,33 +1363,7 @@ void TrainingManager::TrainingThreadFunc(
                     panel->AddMeasurePoint(*measure, false, epoch, *objective_metrics.train_measure.value);
                 if (measure_validated && objective_metrics.val_measure.value)
                     panel->AddMeasurePoint(*measure, true, epoch, *objective_metrics.val_measure.value);
-                const TrainingMetrics run = exec->GetMetrics();
-                training_dashboard::RunFacts::Measure facts;
-                facts.what = measure;
-                const auto series = [](const std::vector<float>& values, size_t first_epoch) {
-                    training_dashboard::Series out;
-                    for (size_t i = 0; i < values.size(); ++i) {
-                        out.x.push_back(static_cast<double>(first_epoch + i));
-                        out.y.push_back(values[i]);
-                    }
-                    return out;
-                };
-                facts.train = series(run.measure_history, 1);
-                // Validated epochs only: their epochs are the validation history's.
-                const TrainingConfiguration& run_config = exec->GetConfig();
-                for (size_t i = 0; i < run.val_measure_history.size(); ++i) {
-                    facts.val.x.push_back(
-                        static_cast<double>(TrainingRunComparisonValidationHistoryEpoch(run_config, i)));
-                    facts.val.y.push_back(run.val_measure_history[i]);
-                }
-                facts.latest_train = run.train_measure;
-                facts.latest_val = run.val_measure;
-                facts.best_epoch = objective_metrics.best_measure_epoch;
-                facts.best_table = objective_metrics.best_measure_table;
-                if (objective_metrics.best_val_measure)
-                    facts.best = static_cast<double>(*objective_metrics.best_val_measure);
-                facts.learned = run.learned;
-                panel->SetMeasureFacts(std::move(facts));
+                panel->SetMeasureFacts(MeasureFactsOf(exec->GetMetrics(), exec->GetConfig().validation_freq));
             }
             // Pair / Retrieval Metrics (TOFIX140 A5), in percent like accuracy.
             {

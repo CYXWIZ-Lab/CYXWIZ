@@ -6,6 +6,7 @@
 #include "language_model_checkpoints.h"
 #include "run_measure.h"
 #include "training_parameter_contract.h"
+#include "validated_epochs.h"
 
 #include <algorithm>
 #include <cmath>
@@ -238,16 +239,10 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
     // whose Validation classes are not in Train has its measure and no loss.
     const size_t validations =
         restored.val_loss_history.empty() ? restored.val_measure_history.size() : restored.val_loss_history.size();
-    const int freq = std::max(1, restored.plan.validation_freq);
-    std::vector<size_t> validated;
-    if (validations >= out.size()) {
-        for (size_t i = 0; i < out.size(); ++i) validated.push_back(i);
-    } else {
-        for (size_t i = 0; i < out.size(); ++i)
-            if (out[i].epoch % freq == 0) validated.push_back(i);
-    }
-    for (size_t v = 0; v < validated.size() && v < validations; ++v) {
-        ResumedEpoch& e = out[validated[v]];
+    const std::vector<int> validated = ValidatedEpochs(validations, restored.plan.validation_freq, completed, 0);
+    for (size_t v = 0; v < validations; ++v) {
+        if (static_cast<size_t>(validated[v]) > out.size()) continue;
+        ResumedEpoch& e = out[static_cast<size_t>(validated[v] - 1)];
         if (restored.val_loss_history.empty()) {
             e.val_measure = measure_at(v, validations, restored.val_measure_history);
             continue;

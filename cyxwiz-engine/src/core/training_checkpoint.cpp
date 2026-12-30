@@ -10,6 +10,7 @@
 #include "executable_model.h"
 #include "sha256_digest.h"
 #include "tensor_file.h"
+#include "validated_epochs.h"
 
 #include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/optimizer.h>
@@ -82,10 +83,11 @@ int BestEpochSoFar(const TrainingResumeRuntime& runtime) {
     std::optional<float> best;
     if (judges) best = runtime.best_val_measure;
     else if (runtime.best_val_loss_set) best = runtime.best_val_loss;
-    // One value an epoch: the first is epoch 1's.
-    if (!best || runtime.completed_epoch < 1 || values.size() != static_cast<size_t>(runtime.completed_epoch)) return 0;
+    if (!best || runtime.completed_epoch < 1) return 0;
     const auto at = std::find(values.begin(), values.end(), *best);
-    return at == values.end() ? 0 : static_cast<int>(at - values.begin()) + 1;
+    if (at == values.end()) return 0;
+    return ValidatedEpochs(values.size(), runtime.plan.validation_freq, runtime.completed_epoch, 0)
+        [static_cast<size_t>(at - values.begin())];
 }
 
 namespace {

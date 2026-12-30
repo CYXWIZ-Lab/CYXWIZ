@@ -2082,10 +2082,10 @@ void TrainingExecutor::Train(
                              : active_sequence_batcher ? RunMetric::TokenAccuracy : RunMetric::Accuracy;
     training_trace.SetRunMetric(metric_kind);
     const RunMeasureValue* const no_measure = nullptr;
-    // What made an epoch the best one, for the log: its score, or for parts of
-    // held-out classes, which have no loss, their measure.
+    // What made an epoch the best one, for the log: its score, or the measure
+    // it was judged by where the score is not that measure's.
     const auto chosen_by = [&](const RunScore& score, const std::optional<float>& value) {
-        if (value && held_out_classes) return "val_" + measure->key + "=" + MeasureText(*measure, *value);
+        if (value && judge && !IsOwnMeasure(metric_kind)) return "val_" + measure->key + "=" + MeasureText(*measure, *value);
         return CheckpointText(metric_kind, score);
     };
     for (long long cursor = start_epoch; cursor <= epochs; ++cursor) {
