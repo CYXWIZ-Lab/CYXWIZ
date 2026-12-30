@@ -394,8 +394,11 @@ std::string RowPredictionsProblem(const TestingMetrics& m, RowPrediction kind) {
 }
 
 std::string DefaultRowIdColumn(const std::vector<std::string>& columns, const std::map<std::string, ColumnRole>& user_roles,
-                               const std::optional<std::string>& picked) {
-    if (picked && (picked->empty() || std::find(columns.begin(), columns.end(), *picked) != columns.end())) return *picked;
+                               const std::string& table, const std::map<std::string, std::string>& picked) {
+    if (const auto pick = picked.find(table);
+        pick != picked.end() &&
+        (pick->second.empty() || std::find(columns.begin(), columns.end(), pick->second) != columns.end()))
+        return pick->second;
     for (const auto& c : columns)
         if (const auto role = user_roles.find(c); role != user_roles.end() && role->second == ColumnRole::Id) return c;
     for (const auto& c : columns)

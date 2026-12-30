@@ -1324,11 +1324,17 @@ void TestView::Export(bool json) {
 void TestView::RenderExportPredictions(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const std::vector<RowPrediction> choices = RowPredictionChoices(m);
+    if (const std::string& root = ProjectManager::Instance().GetProjectRoot(); root != export_picked_project_) {
+        // Another project's table of the same name is another table.
+        export_picked_project_ = root;
+        export_id_picked_.clear();
+        export_version_ = UINT64_MAX;
+    }
     if (export_version_ != shown_version_ || export_columns_.empty()) {
         // Another run, or a tested table not loaded yet (read again each
         // frame until it is): its columns, starting on the ID column picked
-        // before when it has that one, else on its own. A failed ID read is
-        // forgotten when the table comes back.
+        // for this table before while it has that one, else on its own. A
+        // failed ID read is forgotten when the table comes back.
         const bool new_run = export_version_ != shown_version_;
         export_version_ = shown_version_;
         export_columns_ = TestedTableColumns(m.source_dataset);
@@ -1337,7 +1343,7 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
             std::map<std::string, ColumnRole> roles;
             if (const auto entry = DatasetCatalog::Instance().Resolve(m.source_dataset))
                 roles = ProjectColumnRoles().RolesFor(RoleSourceKey(entry->source_path, entry->Shown()));
-            export_id_column_ = DefaultRowIdColumn(export_columns_, roles, export_id_picked_);
+            export_id_column_ = DefaultRowIdColumn(export_columns_, roles, m.source_dataset, export_id_picked_);
         }
         if (new_run && std::find(choices.begin(), choices.end(), export_kind_) == choices.end())
             export_kind_ = choices.front();
@@ -1354,9 +1360,9 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
     ImGui::SetNextItemWidth((std::min)(280.0f, ImGui::GetContentRegionAvail().x * 0.6f));
     const char* kRowNumber = "(dataset row)";
     if (ImGui::BeginCombo("##export_id_column", export_id_column_.empty() ? kRowNumber : export_id_column_.c_str())) {
-        const auto pick = [this](const std::string& column) {
+        const auto pick = [this, &m](const std::string& column) {
             export_id_column_ = column;
-            export_id_picked_ = column;
+            export_id_picked_[m.source_dataset] = column;
         };
         if (ImGui::Selectable(kRowNumber, export_id_column_.empty())) pick({});
         for (const auto& c : export_columns_)
@@ -1365,9 +1371,9 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
     }
     if (ImGui::IsItemHovered())
         ui::Tooltip("The tested table's column written first on each line. Starts on the column with the ID role "
-                    "(Data Studio > Profile), else one named id or ending in _id. The column you pick stays for the "
-                    "next tests while their table has it. (dataset row) writes each row's number in the table, "
-                    "from 1.");
+                    "(Data Studio > Profile), else one named id or ending in _id. What you pick stays for the next "
+                    "tests of the same tested table; another table starts on its own ID column. (dataset row) writes "
+                    "each row's number in the table, from 1.");
     if (export_columns_.empty() && !m.source_dataset.empty())
         Wrapped(t.text_faint, "The tested table '" + m.source_dataset + "' is not loaded; load it (its Data Input) to pick an ID column.");
     if (choices.size() > 1) {
