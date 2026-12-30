@@ -27,7 +27,7 @@ HoldJobs Hold() {
     return g_hold;
 }
 
-// Two paths of one device: CUDA and OpenCL reach the same card
+// Two paths of one device: CUDA and OpenCL reach the same card, or the processor
 bool SameDevice(cyxwiz::DeviceType type, int id, cyxwiz::DeviceType other_type, int other_id) {
     if (type == other_type) return id == other_id;
     if (const auto paths = GetLentPaths()) {
@@ -37,8 +37,13 @@ bool SameDevice(cyxwiz::DeviceType type, int id, cyxwiz::DeviceType other_type, 
         const auto one = find(type, id), other = find(other_type, other_id);
         if (one != paths->end() && other != paths->end()) return one->device == other->device;
     }
-    const auto name = NameKey(NodeDeviceName(type, id));
-    return id == other_id && !name.empty() && name == NameKey(NodeDeviceName(other_type, other_id));
+    const auto devices = GetNodeDeviceMemory();
+    const auto known = [&](cyxwiz::DeviceType a, int b) {
+        return std::find_if(devices.begin(), devices.end(), [&](const auto& d) { return d.type == a && d.device_id == b; });
+    };
+    const auto one = known(type, id), other = known(other_type, other_id);
+    if (one == devices.end() || other == devices.end() || one->gpu != other->gpu) return false;
+    return !one->gpu || (id == other_id && NameKey(one->name) == NameKey(other->name));
 }
 
 cyxwiz::ProcessDeviceSelection JobsDevice() {

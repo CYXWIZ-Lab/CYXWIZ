@@ -59,7 +59,10 @@ bool CyxWizLoader::ReadPackage(const std::string& model_path) {
     cyxwiz::ModelImporter reader;
     std::string graph;
     const auto package = reader.ProbeFile(model_path, &graph);
-    if (!package.valid) return Refuse("Its file cannot be read: " + package.error_message);
+    if (!package.valid) {
+        spdlog::warn("{}: {}", model_path, package.error_message);
+        return Refuse("Its file cannot be read as a CyxWiz model: it is damaged, or of another kind or version.");
+    }
     if (graph.empty() || !cyxwiz::formats::CyxModelArchive::IsV3(cyxwiz::PathFromText(model_path))) {
         return Refuse("It is a package of an older Engine, or one without its graph. Save the model again in the Engine.");
     }

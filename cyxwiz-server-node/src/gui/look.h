@@ -13,7 +13,7 @@
 namespace cyxwiz::servernode::gui {
 
 // The first four are drawn with the icons of gui/icons.h too
-enum class Face { Body, Strong, Small, Title, Brand, Page, Head, Mono, Code, Count };
+enum class Face { Body, Strong, Small, Title, Brand, Page, Head, Mono, Address, Code, Count };
 
 // `scale`: how large this screen draws (Windows at 150%: 1.5); `density`: how many
 // of its points one unit of the window has (a Retina screen: 2). The faces are

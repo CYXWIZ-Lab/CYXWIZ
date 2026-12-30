@@ -79,7 +79,7 @@ bool ModelsPanel::Render() {
             Gap(12.0f);
             to_settings = ui::SecondaryButton("Open the settings", true, nullptr, ui::ButtonSize::Regular);
         } else {
-            const auto step = [&](const char* number, const char* words, const char* strong) {
+            const auto step = [&](const char* number, const char* words, const char* strong = nullptr) {
                 const float left = ImGui::GetCursorScreenPos().x;
                 Say(Face::Body, t.text, number);
                 At(Px(20.0f), left);
@@ -87,14 +87,16 @@ bool ModelsPanel::Render() {
                     Say(Face::Body, t.text, words);
                     ImGui::SameLine(0.0f, 0.0f);
                     Say(Face::Strong, t.text_bright, strong);
+                    ImGui::SameLine(0.0f, 0.0f);
+                    Say(Face::Body, t.text, ".");
                 } else {
                     Paragraph(Face::Body, t.text, words);
                 }
                 Gap(6.0f);
             };
-            step("1.", "Open it in the CyxWiz Engine on this computer.", nullptr);
+            step("1.", "Open it in the CyxWiz Engine on this computer.");
             step("2.", "Choose ", "Deploy > Deploy to Server Node");
-            step("3.", "It appears here, with the address that your programs call.", nullptr);
+            step("3.", "It appears here, with the address that your programs call.");
         }
         Gap(8.0f);
         Paragraph(Face::Body, t.text_dim, page.empty);
@@ -129,7 +131,8 @@ void ModelsPanel::Address(const std::string& address) {
     const float width = ButtonWide(ICON_FA_COPY "  Copy"), room = Room();
     ImGui::BeginGroup();
     SayIn(room - width - Px(16.0f), Face::Small, t.text_dim, "Address for your programs");
-    SayIn(room - width - Px(16.0f), Face::Code, t.text_bright, address);
+    Gap(2.0f);
+    SayIn(room - width - Px(16.0f), Face::Address, t.text_bright, address);
     ImGui::EndGroup();
     const float bottom = ImGui::GetCursorScreenPos().y;
     ImGui::SetCursorScreenPos({left + room - width, top + std::floor((bottom - top - ButtonHigh()) * 0.5f)});
@@ -190,10 +193,15 @@ void ModelsPanel::Model(const core::ModelCard& model) {
     if (failed) {
         Paragraph(Face::Body, t.text_dim, model.problem);
     } else {
-        // Side by side, and in a next line where they do not fit any more
-        float x = 0.0f;
-        for (const auto& [name, value] : model.facts) {
-            const float width = std::max(WidthOf(Face::Small, name), WidthOf(Face::Body, value));
+        // Side by side, closer where the card is narrow, and then in a next line
+        const auto wide = [](const auto& fact) { return std::max(WidthOf(Face::Small, fact.first), WidthOf(Face::Body, fact.second)); };
+        float all = 0.0f, x = 0.0f;
+        for (const auto& fact : model.facts) all += wide(fact);
+        const float between = std::clamp(std::floor((room - all) / std::max(1.0f, static_cast<float>(model.facts.size()) - 1.0f)),
+                                         Px(24.0f), Px(48.0f));
+        for (const auto& fact : model.facts) {
+            const auto& [name, value] = fact;
+            const float width = wide(fact);
             if (x > 0.0f && x + width <= room) {
                 At(x, left);
             } else {
@@ -205,7 +213,7 @@ void ModelsPanel::Model(const core::ModelCard& model) {
             SayIn(std::min(width, room), Face::Body, t.text, value);
             ImGui::EndGroup();
             if (name == "Memory") ui::Tooltip(model.memory_hint.c_str());
-            x += width + Px(48.0f);
+            x += width + between;
         }
     }
     EndCard();

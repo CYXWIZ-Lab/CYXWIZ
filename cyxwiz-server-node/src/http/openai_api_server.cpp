@@ -28,7 +28,8 @@ struct Problem {
 };
 
 void Give(httplib::Response& res, const json& body) {
-    res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    // PowerShell reads what does not say its letters as Latin-1
+    res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), "application/json; charset=utf-8");
 }
 
 void Give(httplib::Response& res, const Problem& problem) {

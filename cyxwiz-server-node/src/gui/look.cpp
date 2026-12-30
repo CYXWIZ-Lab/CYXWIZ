@@ -41,6 +41,7 @@ constexpr std::array<FaceSource, static_cast<size_t>(Face::Count)> kFaces = {{
     {kMedium, 20.0f, kInter, 28.0f, false},    // Page
     {kMedium, 24.0f, kInter, 32.0f, false},    // Head
     {kMono, 12.5f, kJetBrains, 18.0f, false},  // Mono
+    {kMono, 16.0f, kJetBrains, 22.0f, false},  // Address
     {kMono, 28.0f, kJetBrains, 40.0f, false},  // Code
 }};
 

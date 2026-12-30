@@ -3,6 +3,7 @@
 // a restart, and says why when it cannot be served.
 #include "core/lent_devices.h"
 #include "core/lent_memory.h"
+#include "core/model_words.h"
 #include "core/node_memory.h"
 #include "deployment_manager.h"
 #include "inference.grpc.pb.h"
@@ -13,6 +14,7 @@
 #include "core/formats/cyxmodel_format.h"
 #include "core/model_builder.h"
 #include "core/model_exporter.h"
+#include "core/child_process.h"
 #include "core/model_graph_compile.h"
 #include "core/model_importer.h"
 #include "core/node_executors/tree_model_artifact.h"
@@ -635,6 +637,21 @@ TEST_CASE("Models take their memory out of what is lent", "[served_models][lent_
         core::GiveBackOfModel("one");
         core::GiveBackOfModel("two");
     }
+    SECTION("on each path to a device, and on no other device") {
+        core::SetNodeDeviceMemory({{DeviceType::CPU, 0, 1000 * kMegabyte, "A processor"},
+                                   {DeviceType::CUDA, 0, 1000 * kMegabyte, "Card", true},
+                                   {DeviceType::OPENCL, 0, 1000 * kMegabyte, "Card", true},
+                                   {DeviceType::OPENCL, 1, 1000 * kMegabyte, "Another card", true},
+                                   {DeviceType::OPENCL, 2, 1000 * kMegabyte, "a processor (OpenCL)"}});
+        core::TakeForModelAgain({"one", DeviceType::CPU, 0, 100 * kMegabyte});
+        core::TakeForModelAgain({"two", DeviceType::CUDA, 0, 200 * kMegabyte});
+        CHECK(core::ModelBytesOn(DeviceType::OPENCL, 2) == 100 * kMegabyte);
+        CHECK(core::ModelBytesOn(DeviceType::OPENCL, 0) == 200 * kMegabyte);
+        CHECK(core::ModelBytesOn(DeviceType::OPENCL, 1) == 0);
+        core::GiveBackOfModel("one");
+        core::GiveBackOfModel("two");
+        core::SetNodeDeviceMemory({});
+    }
     SECTION("so that one too large is refused and leaves nothing behind") {
         Lent lent(4096, 1);  // MB for models
         EngineModel pictures(Example("model_tools/mnist_cnn.cyxgraph"), {28, 28, 1}, dir.path / "pictures.cyxmodel");
@@ -838,6 +855,53 @@ TEST_CASE("Programs on this computer ask the models over HTTP", "[served_models]
     CHECK_FALSE(httplib::Client("127.0.0.1", port).Get("/health"));
     CHECK(node.models->List().size() == 0);
     CHECK(node.memory.Get().models.size() == 2);
+}
+
+// What "Copy an example" gives, pasted into this system's shell
+TEST_CASE("The example of each model works as it is", "[served_models][http][example]") {
+#ifdef _WIN32
+    constexpr bool windows = true;
+#else
+    constexpr bool windows = false;
+    if (cyxwiz::core::RunHidden({"curl", "--version"}) != 0) SKIP("no curl here");
+#endif
+    TempDir dir;
+    Lent lent(4096);
+    Node node(dir.path / "node.json");
+    ModelServices services({"127.0.0.1:0", "127.0.0.1:0", "127.0.0.1", 0}, *node.models);
+    REQUIRE(services.Serve(true).empty());
+    const auto works = [&](const std::string& name, EngineModel engine, const std::vector<size_t>& shape) {
+        const auto info = Settled(*node.models, node.models->Serve(Named(name, engine.file)).id);
+        REQUIRE(info.state == ModelState::Answers);
+        cyxwiz::daemon::ServedModel model;
+        model.set_name(info.model.name);
+        model.set_state(cyxwiz::daemon::MODEL_STATE_ANSWERS);
+        auto* input = model.add_inputs();
+        input->set_name(info.inputs[0].name);
+        input->set_example(info.inputs[0].example);
+        for (const auto size : ExampleShape(info.inputs[0])) input->add_shape(static_cast<std::int64_t>(size));
+
+        const auto file = cyxwiz::PathText(dir.path / "example.txt");
+        const auto command = core::ExampleCommand(model, services.Address(), windows);
+        std::ofstream(dir.path / "example.txt", std::ios::binary) << command;
+        const std::vector<std::string> shell =
+            windows ? std::vector<std::string>{"powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                               "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                                               "Invoke-Expression (Get-Content -Raw -Encoding UTF8 '" + file + "') | ConvertTo-Json -Depth 5"}
+                    : std::vector<std::string>{"sh", file};
+        std::string said;
+        CHECK(cyxwiz::core::RunHidden(shell, &said) == 0);
+        INFO(command.substr(0, 400) << "\n" << said);
+        const auto answer = json::parse(said, nullptr, false);
+        REQUIRE(answer.is_object());
+        CHECK(answer["model"] == name);
+        const std::vector<float> zeros(cyxwiz::Tensor(shape, cyxwiz::DataType::Float32).NumElements(), 0.0f);
+        CHECK(Difference(answer["output"].get<std::vector<float>>(), engine.Answers(cyxwiz::Tensor(shape, zeros.data()))) < 1e-6f);
+        CHECK(node.models->List().back().requests == 1);
+    };
+    works("It's \"mine\", Gr\xC3\xB6\xC3\x9F" "e", EngineModel(TableGraph(), {2}, dir.path / "blobs.cyxmodel"), {1, 2});
+    works("Pictures", EngineModel(Example("model_tools/mnist_cnn.cyxgraph"), {28, 28, 1}, dir.path / "pictures.cyxmodel"), {1, 28, 28, 1});
+    services.Serve(false);
 }
 
 TEST_CASE("The Engine deploys a model over gRPC, and programs ask it there too", "[served_models][grpc]") {

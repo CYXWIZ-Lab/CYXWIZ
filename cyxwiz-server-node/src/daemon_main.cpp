@@ -620,7 +620,9 @@ int main(int argc, char** argv) {
         {
             std::vector<cyxwiz::servernode::core::NodeDeviceMemory> memory;
             for (const auto& device : devices) {
-                memory.push_back({device.type, device.device_id, device.memory_total, device.name,
+                // Of the processor its library knows only who made it
+                memory.push_back({device.type, device.device_id, device.memory_total,
+                                  device.type == cyxwiz::DeviceType::CPU ? cyxwiz::servernode::core::ProcessorName() : device.name,
                                   device.kind == cyxwiz::DeviceKind::GPU});
             }
             cyxwiz::servernode::core::SetNodeDeviceMemory(std::move(memory));
