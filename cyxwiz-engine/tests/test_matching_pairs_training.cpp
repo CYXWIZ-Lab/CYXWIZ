@@ -182,8 +182,9 @@ void TestLearnedNumbers(const std::string& form, const cyxwiz::TrainingMetrics& 
               cyxwiz::LearnedText(scale, scale.history.back()));
     if (count == 2)
         Check(m.learned[1].key == "bias" && m.learned[1].history.size() == scale.history.size() &&
-                  cyxwiz::LearnedStartText(m.learned[1].history.front()) == "-10",
-              "and the bias, from -10 to " + cyxwiz::LearnedText(m.learned[1], m.learned[1].history.back()));
+                  cyxwiz::LearnedStartText(m.learned[1].history.front()) == "-2",
+              "and the bias, from " + cyxwiz::LearnedStartText(m.learned[1].history.front()) + " to " +
+                  cyxwiz::LearnedText(m.learned[1], m.learned[1].history.back()));
     Check(m.best_measure_table && m.best_measure_table->rows.size() == 2 && m.val_measure.table &&
               Has(m.best_measure_table->about, cyxwiz::MeasureText(*m.measure, *m.best_val_measure)),
           "the best epoch's table: " + (m.best_measure_table ? m.best_measure_table->about : std::string("none")));
@@ -511,7 +512,7 @@ void TestLossesByHand(const std::string& form, const Entry& entry, const fs::pat
               !tested.Classifies() && !view.classification && Has(view.headline, "Test mean recall ") &&
               Has(shown, "| loss ") && Has(shown, "| text -> audio in 3") && Has(shown, "| audio -> text in 3") &&
               Has(shown, "| Rows 16 (") && Has(shown, "| Chance ") && Has(shown, "(Start scale ") &&
-              Has(shown, "(Start bias -10)") == (form == "sigmoid") && !Has(shown, "ccuracy") && !Has(shown, "MAE"),
+              Has(shown, "(Start bias -2)") == (form == "sigmoid") && !Has(shown, "ccuracy") && !Has(shown, "MAE"),
           "Results > Test shows the recalls in a table, the scale and the loss, no accuracy and no MAE: " + shown);
     Check(tested.rows_note == cyxwiz::kTestPairsNotKept && tested.predictions.empty() &&
               cyxwiz::RowPredictionChoices(tested).empty(),
