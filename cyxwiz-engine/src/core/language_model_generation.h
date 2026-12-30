@@ -73,7 +73,7 @@ struct LanguageModelGenerationConfig {
     bool use_kv_cache = true;
     // With the cache, a prompt is read this many tokens at a time (0 = all at
     // once): the layers hold the values of one part, not of the whole prompt,
-    // and should_cancel is asked before each part.
+    // and should_cancel is asked after each part but the last.
     size_t prompt_tokens_at_once = 128;
     // How many candidates each step reports, the most likely first (0 = all):
     // all of them is an entry for every token of the vocabulary, kept until

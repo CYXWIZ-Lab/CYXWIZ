@@ -2632,7 +2632,7 @@ add_executable(test_language_model_generation
 )
 target_link_libraries(test_language_model_generation PRIVATE cyxwiz-training-core)
 
-target_sources(test_language_model_generation PRIVATE tests/test_training_generation_preview.cpp)
+target_sources(test_language_model_generation PRIVATE tests/test_training_generation_preview.cpp tests/test_text_runtime.cpp)
 target_link_libraries(test_language_model_generation PRIVATE spdlog::spdlog nlohmann_json::nlohmann_json)
 
 target_include_directories(test_language_model_generation PRIVATE
@@ -5347,6 +5347,11 @@ if(Python3_EXECUTABLE)
     # switch reads it, and the C++ and Python switches hide the same GPU stacks.
     add_test(NAME test_device_switch_check
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_test_device_switch.py" "${CMAKE_SOURCE_DIR}")
+    # Text is written through one interface (core/text_runtime/text_runtime.h):
+    # it includes standard headers only, and no Engine or backend source
+    # includes a ggml or llama.cpp header.
+    add_test(NAME text_runtime_boundary_check
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_text_runtime_boundary.py" "${CMAKE_SOURCE_DIR}")
     # Every icon macro (icons.h and the node icon pack headers) draws the glyph
     # its comment names in its font file; skipped where fontTools is missing.
     add_test(NAME icon_headers_check

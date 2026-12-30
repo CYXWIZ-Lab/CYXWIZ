@@ -1,6 +1,7 @@
 #include "language_model_generation.h"
 
 #include "executable_model.h"
+#include "text_runtime/layer_runtime.h"
 #include "training_generation_preview_settings.h"
 #include <cyxwiz/sequential.h>
 #include "algorithms/arrayfire_backend_utils.h"
@@ -298,10 +299,6 @@ NextTokenSelection SelectNextTokenFromLogits(
 
 namespace {
 
-// One forward pass: `input` holds the newest tokens, `offset` how many were
-// fed before them (non-zero only on the cached path).
-using GenerationForward = std::function<Tensor(const Tensor& input, size_t offset)>;
-
 // Penalties on one row of next-token logits, given every token so far
 // (`generated`) and how many of them are new (the rest is the prompt).
 void ApplyLogitPenalties(std::vector<float>& logits, const std::vector<int64_t>& generated, size_t prompt_length,
@@ -342,27 +339,9 @@ void ApplyLogitPenalties(std::vector<float>& logits, const std::vector<int64_t>&
         if (valid(id)) logits[static_cast<size_t>(id)] = -std::numeric_limits<float>::infinity();
 }
 
-// The last position's logits as host values, checked for shape; the first `token_count` of them (0: all).
-std::vector<float> LastLogits(const Tensor& logits, size_t fed, size_t token_count, const char* who) {
-    const auto& shape = logits.Shape();
-    if (shape.size() != 3 || shape[0] != 1 || shape[1] != fed || shape[2] == 0 ||
-        logits.GetDataType() != DataType::Float32) {
-        throw std::invalid_argument(std::string(who) + " model must return Float32 [1, seq, vocab] logits");
-    }
-    // Sampling consumes only the final position. Keep the prefix logits on
-    // device and materialize one vocabulary row at this output boundary.
-    const Tensor next_logits = logits.Slice(1, -1);
-    const ScopedArrayFireHostSyncAttribution attribution(
-        ArrayFireHostSyncCategory::OutputMaterialization,
-        "GenerateTokenIdsWithReport::NextTokenLogits");
-    const float* data = next_logits.ReadData<float>();
-    const size_t count = next_logits.NumElements();
-    return std::vector<float>(data, data + (token_count > 0 ? std::min(token_count, count) : count));
-}
-
-LanguageModelGenerationResult GenerateWithForward(
-    const GenerationForward& forward,
-    bool use_cache,
+// `runtime` holds the first `start_offset` tokens of the prompt.
+LanguageModelGenerationResult GenerateWithRuntime(
+    TextRuntime& runtime,
     size_t start_offset,
     const std::vector<int64_t>& prompt_ids,
     const LanguageModelGenerationConfig& config,
@@ -396,7 +375,8 @@ LanguageModelGenerationResult GenerateWithForward(
     if (keep_steps) result.steps.reserve(config.max_new_tokens);
 
     std::mt19937 rng(seed);
-    result.used_kv_cache = use_cache;
+    result.used_kv_cache = runtime.Facts().keeps_positions;
+    std::vector<float> logits_values;
     for (size_t step = 0; step < config.max_new_tokens; ++step) {
         if (config.should_cancel && config.should_cancel()) {
             result.stop_reason = LanguageModelGenerationStopReason::UserCancelled;
@@ -407,25 +387,13 @@ LanguageModelGenerationResult GenerateWithForward(
             break;
         }
 
-        // Cached path: the prompt once (from `start_offset` when the cache
-        // already holds its beginning), then only the newest token.
-        const bool incremental_step = use_cache && step > 0;
-        size_t fed = incremental_step ? 1 : generated.size() - start_offset;
-        const size_t part = config.prompt_tokens_at_once;
-        bool cancelled = false;
-        while (use_cache && part > 0 && fed > part && !cancelled) {
-            Tensor input({1, part}, generated.data() + (generated.size() - fed), DataType::Int64);
-            (void)forward(input, generated.size() - fed);
-            fed -= part;
-            cancelled = config.should_cancel && config.should_cancel();
-        }
-        if (cancelled) {
+        // The prompt once (from `start_offset` when the runtime already holds
+        // its beginning), then only the newest token.
+        const size_t at = step == 0 ? start_offset : generated.size() - 1;
+        if (!runtime.Next(generated.data() + at, generated.size() - at, at, logits_values, config.should_cancel)) {
             result.stop_reason = LanguageModelGenerationStopReason::UserCancelled;
             break;
         }
-        Tensor input({1, fed}, generated.data() + (generated.size() - fed), DataType::Int64);
-        Tensor logits = forward(input, generated.size() - fed);
-        std::vector<float> logits_values = LastLogits(logits, fed, config.token_count, "GenerateTokenIdsWithReport");
         const size_t vocab = logits_values.size();
         ApplyLogitPenalties(logits_values, generated, prompt_ids.size(), config);
         auto selection = SelectNextTokenFromLogits(
@@ -473,8 +441,9 @@ LanguageModelGenerationResult GenerateWithForward(
 
 // Beam search over full forwards (each beam recomputes its sequence).
 // Deterministic; penalties and the stop check apply per beam.
+// Every beam is read from its start: `runtime` computes all positions again.
 LanguageModelGenerationResult GenerateBeamSearch(
-    const std::function<Tensor(const Tensor&)>& forward,
+    TextRuntime& runtime,
     const std::vector<int64_t>& prompt_ids,
     const LanguageModelGenerationConfig& config) {
     RequireValidLanguageModelGenerationConfig(config);
@@ -506,10 +475,10 @@ LanguageModelGenerationResult GenerateBeamSearch(
             double log_probability;
         };
         std::vector<Option> options;
+        std::vector<float> logits;
         for (size_t b = 0; b < alive.size(); ++b) {
             const auto& tokens = alive[b].tokens;
-            Tensor input({1, tokens.size()}, tokens.data(), DataType::Int64);
-            std::vector<float> logits = LastLogits(forward(input), tokens.size(), config.token_count, "GenerateBeamSearch");
+            runtime.Next(tokens.data(), tokens.size(), 0, logits);
             ApplyLogitPenalties(logits, tokens, prompt_ids.size(), config);
             const float max_logit = *std::max_element(logits.begin(), logits.end());
             double sum = 0.0;
@@ -580,6 +549,14 @@ LanguageModelGenerationResult GenerateBeamSearch(
     return result;
 }
 
+// Every call computes all positions again: beam search, and a model without a cache.
+LayerRuntimeSettings WholeTextSettings(const LanguageModelGenerationConfig& config) {
+    LayerRuntimeSettings settings;
+    settings.keep_positions = false;
+    settings.score_count = config.token_count;
+    return settings;
+}
+
 LanguageModelGenerationResult GenerateSequential(
     SequentialModel& model,
     const std::vector<int64_t>& prompt_ids,
@@ -588,7 +565,7 @@ LanguageModelGenerationResult GenerateSequential(
     bool keep_steps) {
     if (config.num_beams > 1) {
         if (config.reuse_cache) config.reuse_cache->clear();
-        return GenerateBeamSearch([&model](const Tensor& input) { return model.Forward(input); }, prompt_ids, config);
+        return GenerateBeamSearch(*MakeLayerRuntime(model, WholeTextSettings(config)), prompt_ids, config);
     }
     const bool use_cache = config.use_kv_cache && model.SupportsIncrementalDecoding();
     // A reused cache must hold exactly the start of this prompt and leave at
@@ -609,11 +586,13 @@ LanguageModelGenerationResult GenerateSequential(
             if (reuse) reuse->clear();
         }
     } cache_release{model, use_cache, reuse};
-    auto result = GenerateWithForward(
-        [&model, use_cache](const Tensor& input, size_t offset) {
-            return use_cache ? model.ForwardIncremental(input, offset) : model.Forward(input);
-        },
-        use_cache, start_offset, prompt_ids, config, seed, keep_steps);
+    LayerRuntimeSettings settings;
+    settings.keep_positions = use_cache;
+    settings.tokens_at_once = config.prompt_tokens_at_once;
+    settings.score_count = config.token_count;
+    settings.held.assign(prompt_ids.begin(), prompt_ids.begin() + start_offset);
+    const auto runtime = MakeLayerRuntime(model, std::move(settings));
+    auto result = GenerateWithRuntime(*runtime, start_offset, prompt_ids, config, seed, keep_steps);
     // Cancellation before the first forward leaves the prompt unevaluated.
     // Let CacheRelease discard the stale prefix and the model state together.
     if (result.new_token_ids.empty()) {
@@ -650,11 +629,9 @@ LanguageModelGenerationResult GenerateTokenIdsWithReport(
     if (auto* sequential = model.AsSequentialModel())
         return GenerateTokenIdsWithReport(*sequential, prompt_ids, config, seed);
     if (config.reuse_cache) config.reuse_cache->clear();
-    if (config.num_beams > 1)
-        return GenerateBeamSearch([&model](const Tensor& input) { return model.Forward(input); }, prompt_ids, config);
-    return GenerateWithForward(
-        [&model](const Tensor& input, size_t) { return model.Forward(input); },
-        false, 0, prompt_ids, config, seed, /*keep_steps=*/true);
+    const auto runtime = MakeLayerRuntime(model, WholeTextSettings(config));
+    if (config.num_beams > 1) return GenerateBeamSearch(*runtime, prompt_ids, config);
+    return GenerateWithRuntime(*runtime, 0, prompt_ids, config, seed, /*keep_steps=*/true);
 }
 
 std::vector<int64_t> GenerateTokenIdsWithConfig(

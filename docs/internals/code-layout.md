@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-30
 related:
   - architecture/overview.md
   - build-from-source.md
@@ -89,7 +89,7 @@ flowchart TD
 
 | Folder | Contents |
 | --- | --- |
-| `core/` | Everything that is not drawing: project manager, `DataRegistry` and dataset catalog, graph compiler, pipeline and training executors, batchers, checkpoints, async tasks, the Studio Debugger's sessions and traces, the node metadata registry, error codes, Engine settings. Sub-folders: `dashboard/`, `datasets/`, `editor/`, `formats/`, `node_executors/`, `plot/`, `rl/` |
+| `core/` | Everything that is not drawing: project manager, `DataRegistry` and dataset catalog, graph compiler, pipeline and training executors, batchers, checkpoints, async tasks, the Studio Debugger's sessions and traces, the node metadata registry, error codes, Engine settings. Sub-folders: `dashboard/`, `datasets/`, `editor/`, `formats/`, `node_executors/`, `plot/`, `rl/`, `text_runtime/` |
 | `gui/` | The main window, the node editor (`node_editor*.cpp`), Properties, dialogs, themes and widgets. Sub-folders: `panels/` (one file set per panel), `data_studio/`, `dialogs/`, `dashboard/`, `plot/`, `patterns/`, `preview/`, `query/`, `annotation/`, `loaders/`, `tutorial/` |
 | `data/` | Table wrappers over Arrow (`arrow_data_table`, `data_table`) |
 | `plugin/` | The plugin host: loader, manager, context, `registries/`, `interfaces/`, `security/`, `builtin/` |
@@ -115,6 +115,16 @@ split when you add a screen ([Add a panel](add-a-panel.md)).
 | `cyxwiz-server-gui` (GUI, and TUI with FTXUI) | `cyxwiz-server-node/src/gui_main.cpp` | `cyxwiz-server-node/CMakeLists.txt` |
 | `pycyxwiz` | `cyxwiz-backend/python/bindings.cpp` | `cyxwiz-backend/CMakeLists.txt` |
 | Tools | `cyxwiz-graph-compile-check`, `cyxwiz-plugin-check`, `cyxwiz-training-profile` and the benchmarks | `cyxwiz-engine/CMakeLists.txt` |
+
+A language model's replies are written through one interface. `core/language_model_generation`
+picks each next token (sampling, penalties, stop rules, beam search) and asks a
+`TextRuntime` (`core/text_runtime/text_runtime.h`) for the scores: tokens go
+in, the scores of the token that follows come out. The chat, the local
+inference server, the training preview and the import check all go through it.
+`LayerRuntime` in the same folder is the runtime every model has: the model's
+own layers, with their cache where every layer has one. The interface includes
+standard headers only, so a caller learns nothing of what computes the scores
+(`scripts/checks/check_text_runtime_boundary.py` keeps it so).
 
 `cyxwiz-engine --export-code <pytorch|tensorflow|keras|pycyxwiz> <graph>
 <out>` writes a graph's generated code without opening a window,
