@@ -222,6 +222,9 @@ public:
     bool IsLoaded() const override;
     std::string GetFormat() const override { return "cyxmodel"; }
 
+    // What its author called the model when they exported it; empty: nothing
+    static std::string NameIn(const std::string& model_path);
+
 private:
     bool ReadPackage(const std::string& model_path);
 

@@ -463,6 +463,13 @@ TEST_CASE("The node serves a model until it is stopped", "[served_models][manage
     REQUIRE((!one.id.empty() && !two.id.empty() && !three.id.empty()));
     CHECK(models.List()[1].model.name == "Blobs 2");
     CHECK(models.List()[2].model.name == "blobs");
+    // The Engine sends no name: a package says what its author called it
+    auto called = cyxwiz::TrainingExportMetadata(engine.config);
+    called.model_name = "Four heaps of points";
+    const EngineModel with_name(TableGraph(), {2}, dir.path / "model.cyxmodel", &called);
+    const auto four = models.Serve(Named("", with_name.file));
+    CHECK(models.List()[3].model.name == "Four heaps of points");
+    CHECK(models.Stop(four.id).found);
     const auto info = Settled(models, "Blobs");
     INFO(info.problem);
     REQUIRE(info.state == ModelState::Answers);

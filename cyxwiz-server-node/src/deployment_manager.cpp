@@ -143,6 +143,8 @@ DeploymentManager::Taken DeploymentManager::Serve(core::ServedModel model) {
         return refuse("The node serves .cyxmodel, .onnx and .gguf files.");
     }
     Look(model);
+    if (model.name.empty() && model.format == "cyxmodel") model.name = CyxWizLoader::NameIn(model.path);
+    if (model.name.empty()) model.name = cyxwiz::PathText(path.stem());
 
     std::shared_ptr<Served> failed;
     std::string id;
@@ -157,7 +159,6 @@ DeploymentManager::Taken DeploymentManager::Serve(core::ServedModel model) {
             failed = *earlier;
             models_.erase(earlier);
         }
-        if (model.name.empty()) model.name = cyxwiz::PathText(path.stem());
         const auto wanted = model.name;
         for (int number = 2; Find(model.name); ++number) model.name = wanted + " " + std::to_string(number);
         model.id = id = NewId();

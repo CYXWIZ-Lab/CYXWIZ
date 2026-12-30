@@ -30,7 +30,7 @@ or by the daemon's options.
 | 50054 | `localhost` | IPC for the GUI and the commands | `cyxwiz-server-gui` and `cyxwiz-node` on this machine | No |
 | 50056 | `127.0.0.1` | Model deployment (gRPC) | **Deploy > Deploy to Server Node...** in an Engine on this machine | No: no sign-in is checked |
 | 50057 | `127.0.0.1` | Inference (gRPC) | Clients of deployed models on this machine | No: no sign-in is checked |
-| 8082 | `127.0.0.1` | [HTTP API](server-node/http-api.md) for deployed models | Clients of deployed models on this machine | No: no key is checked |
+| 8082 | `127.0.0.1` and `::1` | [HTTP API](server-node/http-api.md) for deployed models | Clients of deployed models on this machine | No: no key is checked |
 
 The last three answer this machine only, because they do not check who
 calls. To serve models to a network you trust, put an address of that network,

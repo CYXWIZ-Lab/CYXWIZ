@@ -31,7 +31,7 @@ command line can change each address.
 | 50054 | IPC for the node's own GUI | `localhost` | No (local only) |
 | 50056 | Deployment service | `127.0.0.1` | No (local only) |
 | 50057 | Inference service (gRPC) | `127.0.0.1` | No (local only) |
-| 8082 | Inference REST API | `127.0.0.1` | No (local only) |
+| 8082 | Inference REST API | `127.0.0.1`, `::1` | No (local only) |
 
 The node also connects out: to the central server (registration,
 heartbeats, job results), to the sign-in service (token renewal) and, for

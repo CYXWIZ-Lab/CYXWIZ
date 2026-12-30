@@ -39,6 +39,9 @@ models.
 3. Click **Deploy**. **Active Deployments** shows the model while it loads and when
    it answers.
 
+The node serves a package under the **Name** you gave it when you exported it, and
+anything else under the name of its file. When a name is taken, it adds a number.
+
 The Engine tells the node where the file is; the node opens it there and makes no copy.
 Leave the file where it is while the node serves it.
 
@@ -121,6 +124,7 @@ A model that could not be loaded stays on the list with the reason, **Try again*
 | "It needs about ... MB, and ... MB of the ... MB that you lend are free" | Wait for the job to end, stop another model, or lend more |
 | "This computer is reserved until ..." | Serve it after that |
 | "It is a package of an older Engine, or one without its graph." | Open it in the Engine and [export it](../../user-guide/deployment/export-a-model.md) again |
+| "Its file cannot be read as a CyxWiz model" | The file was cut off, or is something else under that name: export the model again. The node's log has the detail |
 
 | Symptom | Cause and fix |
 | --- | --- |

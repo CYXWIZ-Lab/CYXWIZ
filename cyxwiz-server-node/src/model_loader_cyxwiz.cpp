@@ -53,6 +53,11 @@ CyxWizLoader::~CyxWizLoader() {
     Unload();
 }
 
+std::string CyxWizLoader::NameIn(const std::string& model_path) {
+    const auto name = cyxwiz::ModelImporter().ProbeFile(model_path).model_name;
+    return name == "Untitled Model" ? "" : name;  // what the exporter writes for none
+}
+
 // The graph in the package says what the model takes and how large it is; no weights are read for it
 bool CyxWizLoader::ReadPackage(const std::string& model_path) {
     if (impl_->path == model_path) return true;
