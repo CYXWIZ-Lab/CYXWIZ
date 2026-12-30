@@ -3,6 +3,7 @@
 #include "studio_health.h"
 #include "studio_live_pins.h"
 #include "backward_history.h"
+#include "update_capture.h"
 #include "user_folders.h"
 #include "training_report_window.h"
 #include "metric_accumulator.h"
@@ -3052,6 +3053,9 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         return false;
     }
     if (report) health_sample_pending_ = true;
+    if (studio_live_ && studio_live_->pending_update_ && config_.grad_accum_steps > 1)
+        update_history::ObserveBatch(studio_live_->pending_update_, batch_num,
+            loss_->GetReduction() == Reduction::Mean, gradient_weight, device_gradient_weight, grads);
 
     const int grad_accum_steps =
         training_contract::ClampGradientAccumulationSteps(
@@ -3192,7 +3196,13 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
     // A plain Adam steps every tensor, with the clip, in one provider launch
     // while the run's provider takes it (optimizer_step.h)
     if (config_.optimizer_type == gui::NodeType::Adam) step_settings.joint_adam = &joint_adam_;
+    if (studio_live_ && studio_live_->pending_update_)
+        update_history::Before(studio_live_->pending_update_, *model_, module_provenance_, *optimizer_,
+                               gradients, step_settings, batch_num, std::max(1, gradient_accumulated_batches_));
     GradientNorm norm = ApplyOptimizerStep(*model_, *optimizer_, gradients, step_settings);
+    if (studio_live_ && studio_live_->pending_update_)
+        update_history::After(std::move(studio_live_->pending_update_), *model_, *optimizer_, gradients, norm,
+                              step_settings.joint_adam && step_settings.joint_adam->together);
     // With clipping on, the norm as computed: NaN and infinite ones too (they
     // are not refused). The joint step's stays on the device until a reported
     // batch reads it.
@@ -3997,6 +4007,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     }
     const int run_model_seed = GetLiveMetrics().randomness.model_seed;
 
+    if (studio_live_) studio_live_->pending_update_.reset();
     TrainingStepInput step;
     bool stopped = false;  // the pass ended before its last batch
     while (!batches.Complete()) {
@@ -4105,7 +4116,18 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                         sparse_sample.emplace(std::move(record));
                 } else {
                     history_graph = StudioRecording::Decode(studio_graph_);
-                    history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
+                    auto& pending = studio_live_->pending_update_;
+                    if (studio_live_->record_updates && !record.run.empty() && !record.accumulation) {
+                        pending = std::make_shared<update_history::Step>();
+                        pending->run = record.run;
+                        pending->epoch = epoch;
+                        pending->revision = history_graph.revision;
+                        pending->batch = batch_num;
+                        pending->total_batches = total;
+                        pending->before_step = record.update;
+                    }
+                    history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record),
+                                    pending.get());
                 }
             }
             // Install after the recorder and before breakpoints so all observers chain.

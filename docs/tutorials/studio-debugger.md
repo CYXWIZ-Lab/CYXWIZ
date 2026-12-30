@@ -410,6 +410,8 @@ Use the same project, graph, device and seeds for both runs.
 To inspect the rows behind a training point, [trace a sample in Replay](studio-debugger-sample-trace.md).
 Open [Visuals](studio-debugger-sample-trace.md#explore-a-recording-visually) to compare fixed predictions, check which gradients were retained and follow the recorded backward path.
 Use [Trace this result](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs) to follow one saved value through a branch or inspect the class score behind a prediction.
+
+Use [Explain one optimizer update](studio-debugger-sample-detail.md#explain-one-optimizer-update) to see how the recorded gradients, penalties and optimizer state changed a weight.
 [Inspect training and validation samples](studio-debugger-sample-detail.md) to follow pin gradients, transformations and loss contributions across heads.
 Use [Split audit](studio-debugger-sample-trace.md#check-split-evidence) to compare recordings and check which source supplied an item.
 [Investigate a split](studio-debugger-sample-trace.md#investigate-a-split) to look for shared targets, check group separation and follow a feature back to its preprocessing history.

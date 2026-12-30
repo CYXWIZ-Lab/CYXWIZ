@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-29
+last_reviewed: 2026-12-30
 related:
   - studio-debugger.md
   - studio-debugger-sample-trace.md
@@ -306,6 +306,86 @@ If the check reports a changed input, compare each file with the version
 used for training. Matching row counts and file sizes are insufficient.
 For streamed Parquet, also check whether the file was rewritten with a
 different row-group layout or the data budget changed.
+
+## Explain one optimizer update
+
+Use this check when a weight moves against the current gradient or two
+losses pull the same layer in different directions. The bundled
+`examples/cyxgraph/branching/blobs_auxiliary_loss_classifier.cyxgraph`
+has a shared Dense layer and two losses. Both feed one optimizer.
+
+1. In **Layer capture**, enable **Record backward history** and
+   **Capture optimizer updates** before starting training. Press **F5**.
+2. Open the recording in **Studio Debugger**. Choose **Replay > Node replay**
+   and select a recorded epoch from 1 to 8. Open **Explain update** by
+   **Optimizer state**. You can also reach it through **Training > Gradients >
+   Optimizer checkpoint**.
+3. In **Parameter**, select the shared Dense weight. Pick a cell or enter a
+   zero-based **Offset**. The same coordinate follows you between views.
+   In a narrow dock, switch between **Parameter**, **Update** and **Inspector**.
+4. Read **Before**, **After** and **Measured change**. Check the step numbers.
+   If the batch began after 22 completed steps, the first update ends at
+   step 23. A separate checkpoint comparison from step 22 to 33 spans 11
+   updates. It cannot tell you the value at step 23.
+5. Select **Contributions**. Each bar begins where the previous one ended.
+   A positive term points right. A negative term points left. Select a loss
+   to see its weight in **Inspector**. The contribution already includes
+   that weight. Compare the sum with the recorded data gradient.
+6. Select **Agreement**. Choose a pair of losses in the matrix. The angle
+   compares both full gradients. Near 0 degrees the two point in the same
+   direction. Near 180 degrees they oppose one another. Two terms can cancel
+   at a single cell even if the full gradients agree. A zero vector or
+   a partial capture has no reported angle.
+7. Select **Pin returns** and change **Batch slot**. This checks the sum
+   arriving at a shared activation for one row and unit. The Dense weight
+   calculation uses every row in the batch.
+8. Select **Optimizer**. Follow the data gradient through any penalties
+   and clipping to the applied gradient. For Adam, check the first moment.
+   It carries earlier gradients and can have the opposite sign from the
+   latest one. For SGD with momentum, check the previous velocity. When
+   several batches contributed, check their individual shares under
+   **Contributions**.
+9. Choose **Find discrepancy**. The debugger checks the saved offsets of
+   this parameter in order. It stops the selection at the first difference
+   where the absolute residual exceeds `1e-6 + 1e-5 × abs(after)`.
+   The count tells you how many values could be checked. Choose **Optimizer
+   state** to return to checkpoint inspection.
+
+### Why a positive gradient can increase a weight
+
+In one two-loss run, the shared Dense weight at `[4, 4]` changed from
+`0.1086311` to `0.1110385` at Adam step 23. The main loss contributed
+`+0.02342518` and the auxiliary loss contributed `-0.00499055`. Their
+sum was positive, even after 35.1% cancellation at that coordinate.
+
+Open **Optimizer**. The previous first moment was `-0.03338062`.
+After the new gradient, it was still negative at `-0.02819909`.
+Adam subtracted a negative direction, so the weight increased. The
+angle across all 128 weight gradients was about 89 degrees. This
+describes the two vectors as a whole. To explain that particular
+weight, use the two signed contributions and its own optimizer state.
+
+### What the recording covers
+
+The first completed update of each of the first eight epochs can retain
+up to 16 parameters, 128 values per parameter and eight contributing
+batches. The capture file is limited to 512 KiB per epoch. Individual
+float32 parameters larger than 1,048,576 elements are skipped. Copies
+from a GPU can take time. Clear **Capture optimizer updates** before
+another run to keep backward history without this extra work.
+
+The debugger reconstructs endpoints for SGD, Adam and AdamW when the
+required state is available. A frozen weight has no optimizer calculation.
+Older runs can still have checkpoints without a single recorded update.
+
+Separate loss contributions require a shared Dense output, optionally
+followed by ReLU, with distinct paths to two through eight loss heads in a
+single batch. The debugger uses the actual weighted returns and the input
+to the Dense layer during backward. Each matrix used for this breakdown
+must have at most 65,536 values. After the first step, the debugger skips
+the optimizer state export if the trainable parameters exceed 16 MiB or
+1,024 tensors. Other layers can still show a measured parameter change.
+An unavailable contribution is unknown.
 
 ## Compare validation heads
 

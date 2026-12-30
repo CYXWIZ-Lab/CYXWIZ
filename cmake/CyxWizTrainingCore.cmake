@@ -165,6 +165,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/studio_health.cpp
     ${_cyxwiz_engine_src}/core/studio_health_presentation.cpp
     ${_cyxwiz_engine_src}/core/backward_history.cpp
+    ${_cyxwiz_engine_src}/core/update_history.cpp
+    ${_cyxwiz_engine_src}/core/update_capture.cpp
     ${_cyxwiz_engine_src}/core/guarded_extension_module.cpp
     ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
     ${_cyxwiz_engine_src}/core/cox_loss.cpp

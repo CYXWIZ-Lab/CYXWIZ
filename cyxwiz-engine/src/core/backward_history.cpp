@@ -7,6 +7,7 @@
 #include "captured_node_name.h"
 #include "studio_recording.h"
 #include "training_pass.h"
+#include "optimizer_update_branches.h"
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -465,9 +466,11 @@ void LossCapture::AddLoss(const Loss* owner, RowLoss&& loss) noexcept try {
 } catch (...) {}
 
 Recorder::Recorder(IExecutableModel& model, const std::vector<BuiltModuleProvenance>& modules,
-                   const RunObjective& objective, const StudioRecording& graph, Pass pass)
+                   const RunObjective& objective, const StudioRecording& graph, Pass pass,
+                   update_history::Step* update)
     : model_(model), modules_(modules), objective_(objective), graph_(graph), pass_(std::move(pass)) {
     for (size_t i = 0; i < objective.Count(); ++i) pass_.weights.push_back(objective.At(i).weight);
+    branches_ = update_history::BranchCollector::Start(model, objective, update);
     prior_ = model_.ExchangeHistory(this);
 }
 
@@ -490,6 +493,7 @@ void Recorder::CaptureRows(const Tensor& targets, const Tensor& scores) noexcept
 }
 
 void Recorder::Finish() noexcept {
+    if (branches_) branches_->Finish(pass_);
     try {
         if (pass_.events.empty()) return;
         Save(pass_);
@@ -538,6 +542,7 @@ void Recorder::Append(Event e, const Tensor* tensor) {
 
 void Recorder::LossReturn(size_t head, const Tensor& value) noexcept try {
     const auto& loss = objective_.At(head);
+    if (branches_) branches_->Observe(loss.node_id, loss.prediction_pin_id, -1, -1, &value);
     Event e;
     e.node = loss.node_id;
     e.name = loss.label;
@@ -575,6 +580,7 @@ void Recorder::Sequential(size_t module, bool input, const Tensor& value) noexce
 
 void Recorder::Graph(int node, int pin, int slot, bool input, int source, int output,
                      const Tensor* value, int axis, const char* note) noexcept try {
+    if (input && branches_) branches_->Observe(node, pin, source, output, value);
     Event e;
     e.node = node;
     e.input = input;

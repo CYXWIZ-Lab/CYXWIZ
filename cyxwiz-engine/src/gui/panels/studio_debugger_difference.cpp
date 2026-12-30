@@ -1,4 +1,5 @@
 #include "studio_debugger_panel.h"
+#include "studio_debugger_update.h"
 #include "studio_debugger_difference_inspector.h"
 #include "../../core/training_difference.h"
 #include "../../core/backward_history.h"
@@ -765,6 +766,7 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     if (history) {
         ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
         ImGui::SetItemTooltip("Applies to future runs in this session. Saves supported sample IDs, transforms, targets, scores and losses. Sparse CSR records rows only. Preference training is excluded. Device reads can slow a batch.");
+        studio_update::CaptureOption();
         ImGui::TextWrapped("Epochs 1-8. Training batch 1 stores up to 512 observations and 128 values per pin. Also saves up to 128 validation rows per epoch.");
     } else if (q.kind == td::Kind::Gradients)
         ImGui::TextWrapped("Backward pass on the fixed evaluation batch. Compare how sensitive the loss was to each parameter.");

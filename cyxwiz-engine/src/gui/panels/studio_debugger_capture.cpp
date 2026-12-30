@@ -4,6 +4,7 @@
 // one snapshot from the compiled model and Save as my default.
 
 #include "studio_debugger_panel.h"
+#include "studio_debugger_update.h"
 #include "studio_debugger_colors.h"
 #include "studio_debugger_widgets.h"
 #include "layer_capture_controls.h"
@@ -377,6 +378,7 @@ void StudioDebuggerPanel::RenderCaptureControl() {
         ImGui::Spacing();
         ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
         ImGui::SetItemTooltip("Record training samples in this session. Sparse CSR saves row details only. Preference training is excluded.");
+        studio_update::CaptureOption();
         if (ImGui::TreeNode("History limits")) {
             WrappedNote(
                 "Epochs 1-8. Training batch 1 stores up to 512 observations and 128 values per pin. Sample Trace saves "

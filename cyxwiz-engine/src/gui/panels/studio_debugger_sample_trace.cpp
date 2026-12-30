@@ -656,7 +656,7 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
 
     const float scale=st::Scale(ev.values);
     if (!inspector) {
-        ImGui::TextWrapped("Batch %d    %zu rows    Update %d",pass.batch,rows,pass.update);
+        ImGui::TextWrapped("Batch %d    %zu rows    %d updates before this batch",pass.batch,rows,pass.update);
         if (pin.section==3) DrawChooser(pass.rows,slot);
         Note("First recorded batch only. Each cell shows a zero-based row ID in batch order.");
         const int columns=std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x/85.f),1,8);

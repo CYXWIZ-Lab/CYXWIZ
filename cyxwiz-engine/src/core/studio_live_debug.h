@@ -14,6 +14,7 @@ namespace cyxwiz {
 class Tensor;
 class IBatcher;
 namespace health { class Session; }
+namespace update_history { struct Step; }
 struct TrainingConfiguration;
 namespace debug_prep { struct History; }
 struct BuiltModuleProvenance;
@@ -85,6 +86,7 @@ public:
     // UI session preference. Freeze the choice for each run at launch.
     inline static bool record_next_runs = false;
     const bool record_history;
+    bool record_updates = true; // Subset of history. Set only before worker dispatch.
     std::shared_ptr<health::Session> health_session; // Optional, frozen before launch.
     // Set once before dispatch. Consume only after the real Train fit has finished.
     std::function<std::shared_ptr<const debug_prep::History>(
@@ -140,6 +142,9 @@ public:
     void Finish();
     const LiveMarker& Marker() const { return marker_; }
 private:
+    friend class TrainingExecutor;
+    // The worker alone builds the first complete window, then hands it to disk.
+    std::shared_ptr<update_history::Step> pending_update_;
     std::shared_ptr<LiveCall> Copy(size_t index, const Tensor* in, const Tensor& out, int epoch, int batch);
     struct Point {
         int node, pin;

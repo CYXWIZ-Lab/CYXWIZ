@@ -1,4 +1,5 @@
 #include "studio_debugger_panel.h"
+#include "studio_debugger_update.h"
 #include "studio_debugger_colors.h"
 #include "studio_debugger_widgets.h"
 #include "../ui_buttons.h"
@@ -116,6 +117,7 @@ struct StudioOptimizerView {
     int selected = -1, previous = -1;
     int quantity = 0;
     bool precision = false;
+    std::shared_ptr<studio_update::View> update;
     std::string navigation;
     bool checking = false, checked = false, rebuilding = false, discard = false;
     int owner_id = -1;
@@ -169,6 +171,25 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
         state.difference.reset();
         state.checked = false;
         state.reveal = false;
+    }
+    if (!state.busy && !state.reading) {
+        studio_update::Selection selection;
+        auto* point = state.verified.get();
+        if (point && point->archive.model.count(state.parameter)) {
+            const auto& shape = point->archive.model.find(state.parameter)->second.shape;
+            selection = {state.parameter, shape, state.offsets[{state.parameter, shape}]};
+        }
+        const bool open = studio_update::Draw(state.update, record, Recording(), replay_.epoch,
+                                               selection, state.precision);
+        if (point && point->archive.model.count(selection.name) &&
+            point->archive.model.find(selection.name)->second.shape == selection.shape) {
+            state.parameter = selection.name;
+            state.offsets[{selection.name, selection.shape}] = selection.offset;
+        }
+        if (open) {
+            replay_.playing = false;
+            return;
+        }
     }
     ImGui::TextColored(DebuggerBright(), "Optimizer state");
     if (state.loading) { ImGui::TextDisabled("Looking for retained checkpoints..."); return; }

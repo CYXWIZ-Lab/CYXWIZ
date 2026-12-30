@@ -838,6 +838,8 @@ set(ENGINE_SOURCES
     src/gui/panels/studio_debugger_trace.cpp
     src/gui/panels/studio_debugger_live.cpp
     src/gui/panels/studio_debugger_optimizer.cpp
+    src/gui/panels/studio_debugger_update.cpp
+    src/core/studio_update_presentation.cpp
     src/gui/panels/studio_debugger_layers.cpp
     src/gui/panels/studio_debugger_where_it_looks.cpp
     src/gui/panels/studio_debugger_runs.cpp
@@ -6205,6 +6207,11 @@ add_executable(test_training_executor_arrow_parquet
 )
 target_link_libraries(test_training_executor_arrow_parquet PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_training_executor_arrow_parquet)
+add_executable(test_studio_update_capture tests/test_studio_update_capture.cpp)
+configure_training_executor_harness(test_studio_update_capture)
+add_executable(test_update_history tests/test_update_history.cpp)
+configure_training_executor_harness(test_update_history)
+add_test(NAME studio_update_history COMMAND test_update_history)
 target_sources(test_training_executor_arrow_parquet PRIVATE tests/test_training_randomness.cpp)
 target_sources(test_training_executor_arrow_parquet PRIVATE
     tests/test_training_spatial_ingress.cpp)
@@ -10775,6 +10782,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_linear_attention_training
     test_metric_graph_training
     test_regularization_node_training
+    test_studio_update_capture
     test_scheduler_node_training
     test_engine_node_parity
     test_graph_training_job

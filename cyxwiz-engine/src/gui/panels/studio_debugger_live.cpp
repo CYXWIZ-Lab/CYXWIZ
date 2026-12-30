@@ -1,4 +1,5 @@
 #include "studio_debugger_panel.h"
+#include "studio_debugger_update.h"
 #include "studio_debugger_widgets.h"
 #include "studio_debugger_colors.h"
 #include "studio_tensor_page.h"
@@ -27,6 +28,7 @@ std::shared_ptr<StudioLiveDebug> StudioDebuggerPanel::PrepareLiveDebug(const Stu
     live_sequence_ = live_index_ = 0;
     live_offsets_.clear();
     live_ = std::make_shared<StudioLiveDebug>(std::move(next), StudioLiveDebug::record_next_runs);
+    live_->record_updates = studio_update::CaptureEnabled();
     PrepareHealth(graph);
     return live_;
 }
@@ -57,6 +59,7 @@ void StudioDebuggerPanel::RenderBreakpoints() {
         ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
         ImGui::SetItemTooltip("Next training runs in this session. First batch of epochs 1 to 8. "
                               "Includes sample IDs, targets and bounded gradient previews. Device reads can slow training.");
+        studio_update::CaptureOption();
         SameLineIfFits(118.f);
         if (ui::LinkButton("Saved runs")) {
             SelectSection(StudioDebuggerSection::Overview);
