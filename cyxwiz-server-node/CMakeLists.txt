@@ -167,11 +167,8 @@ if(CYXWIZ_BUILD_GUI)
         src/core/node_window_presentation.cpp
         src/core/node_words.cpp
         src/core/sign_in_presentation.cpp
-        src/core/start_by_hand.cpp
-        src/core/start_with_computer.cpp
         src/core/window_settings.cpp
         src/ipc/node_watch.cpp
-        src/gui/server_application.cpp
         src/gui/server_main_window.cpp
         src/gui/overview_page.cpp
         src/gui/sign_in_page.cpp
@@ -188,9 +185,6 @@ if(CYXWIZ_BUILD_GUI)
         src/gui/server_probe.cpp
         src/gui/settings_edit.cpp
         src/gui/server_address_widgets.cpp
-        src/gui/texture.cpp
-        src/gui/window_frame.cpp
-        src/gui/ui_watchdog.cpp
     )
     # The Engine's look: its theme, tokens, buttons and dialogs. The theme also colours
     # the node editor, so that one is here too.
@@ -208,6 +202,16 @@ if(CYXWIZ_BUILD_GUI)
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_tokens.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_widgets.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/external/imnodes/imnodes.cpp
+    )
+    # So far the pages, which test_window_pages draws without a screen
+    set(WINDOW_PAGE_SOURCES ${GUI_SOURCES})
+    list(APPEND GUI_SOURCES
+        src/core/start_by_hand.cpp
+        src/core/start_with_computer.cpp
+        src/gui/server_application.cpp
+        src/gui/texture.cpp
+        src/gui/window_frame.cpp
+        src/gui/ui_watchdog.cpp
     )
     if(WIN32)
         list(APPEND GUI_SOURCES src/core/one_window.cpp)
@@ -709,6 +713,43 @@ if(CYXWIZ_BUILD_TESTS)
     endif()
     target_compile_features(test_node_watch PRIVATE cxx_std_20)
     add_test(NAME test_node_watch COMMAND test_node_watch)
+
+    # The window's own pages, drawn without a screen
+    if(CYXWIZ_BUILD_GUI AND CYXWIZ_BUILD_GUI_CLIENT)
+        add_executable(test_window_pages
+            tests/test_window_pages.cpp
+            src/core/config_manager.cpp
+            src/core/node_jobs.cpp
+            src/core/node_options.cpp
+            src/core/node_questions.cpp
+            src/core/node_status.cpp
+            src/core/secret_file.cpp
+            src/ipc/job_messages.cpp
+            ${WINDOW_PAGE_SOURCES}
+        )
+        target_include_directories(test_window_pages PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_SOURCE_DIR}/cyxwiz-engine/external/imnodes
+            ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src
+        )
+        target_link_libraries(test_window_pages PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
+            nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt httplib::httplib imgui::imgui nfd::nfd
+            yaml-cpp::yaml-cpp Threads::Threads Catch2::Catch2 Catch2::Catch2WithMain)
+        # The test reads the sources for the icons that they use
+        list(TRANSFORM WINDOW_PAGE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^src/")
+        list(JOIN WINDOW_PAGE_SOURCES "|" WINDOW_PAGE_SOURCES)
+        target_compile_definitions(test_window_pages PRIVATE
+            CPPHTTPLIB_OPENSSL_SUPPORT
+            CYXWIZ_NODE_RESOURCES="${CMAKE_CURRENT_SOURCE_DIR}/resources"
+            CYXWIZ_ENGINE_SOURCES="${CMAKE_SOURCE_DIR}/cyxwiz-engine/src"
+            CYXWIZ_WINDOW_SOURCES="${WINDOW_PAGE_SOURCES}")
+        if(WIN32)
+            target_compile_definitions(test_window_pages PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
+            target_link_libraries(test_window_pages PRIVATE ws2_32)
+        endif()
+        target_compile_features(test_window_pages PRIVATE cxx_std_20)
+        add_test(NAME test_window_pages COMMAND test_window_pages)
+    endif()
 
     # What the window remembers of its own
     add_executable(test_window_settings tests/test_window_settings.cpp src/core/window_settings.cpp)

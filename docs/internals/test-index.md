@@ -34,7 +34,7 @@ Python, an optional library).
 | --- | --- | --- |
 | Engine tests | 563 | 422 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
-| Server node tests | 27 | 27 |
+| Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -811,6 +811,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_sign_in_presentation` | Why there was no sign-in, in words that say what happened and what to do next (the service's raw text never shows), and the typed address of a server. | yes |
 | `test_start_with_computer` | How the system starts the node by itself, and how the node hears that it has to end. | yes |
 | `test_stay_awake` | The computer does not go to sleep by itself while the node holds it awake, and the node knows when it runs on its battery. | yes |
+| `test_window_pages` | The window's own pages, drawn by ImGui without a screen, against a node that answers what the test says. | yes |
 | `test_window_settings` | What the node's window remembers of its own: how it looks, and what it said once. | yes |
 
 ## Python tests
