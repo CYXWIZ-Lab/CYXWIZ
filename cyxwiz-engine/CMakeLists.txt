@@ -367,6 +367,8 @@ set(ENGINE_SOURCES
     src/core/training_difference.cpp
     src/core/sample_trace_presentation.cpp
     src/core/studio_controlled_replay.cpp
+    src/core/studio_gradient_check.cpp
+    src/core/studio_gradient_presentation.cpp
     src/core/studio_visuals_presentation.cpp
     src/core/studio_result_trace.cpp
     src/core/debug_sample_source.cpp
@@ -835,6 +837,7 @@ set(ENGINE_SOURCES
     src/gui/panels/studio_debugger_health.cpp
     src/gui/panels/studio_debugger_replay.cpp
     src/gui/panels/studio_debugger_controlled_replay.cpp
+    src/gui/panels/studio_debugger_gradient.cpp
     src/gui/panels/studio_debugger_sample_trace.cpp
     src/gui/panels/studio_debugger_visuals.cpp
     src/gui/panels/studio_debugger_trace.cpp
@@ -6217,6 +6220,7 @@ add_executable(test_studio_rolling_capture tests/test_studio_rolling_capture.cpp
 configure_training_executor_harness(test_studio_rolling_capture)
 add_test(NAME studio_rolling_capture COMMAND test_studio_rolling_capture)
 add_executable(test_studio_controlled_replay tests/test_studio_controlled_replay.cpp
+    src/core/studio_gradient_check.cpp src/core/studio_gradient_presentation.cpp
     src/core/studio_controlled_replay.cpp src/core/sample_trace_presentation.cpp)
 configure_training_executor_harness(test_studio_controlled_replay)
 add_test(NAME studio_controlled_replay COMMAND test_studio_controlled_replay)

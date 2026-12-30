@@ -312,9 +312,7 @@ DebugLossBatch InspectDebugLossBatch(gui::NodeType loss_type, const Tensor& targ
                                "InspectDebugLossBatch", "arrayfire_aggregate_vector", "bounded_debug_readback",
                                "event and risk set counts");
     batch.events = host[0];
-    if (batch.rows == 1) batch.unavailable = "One row cannot test a loss that compares rows.";
-    else if (!batch.events) batch.unavailable = "This batch has no observed events.";
-    else if (host[1] < 2) batch.unavailable = "No other row was at risk at an observed event.";
+    batch.unavailable = DebugLossBatch::CoxIssue(batch.rows, batch.events, host[1]);
     return batch;
 }
 

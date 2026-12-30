@@ -1,4 +1,6 @@
 #include "studio_controlled_replay.h"
+#include "studio_pin_binding.h"
+#include "studio_replay_detail.h"
 #include "debug_host_read.h"
 #include "layer_capture_store.h"
 #include "loss_node_types.h"
@@ -31,7 +33,7 @@ size_t Result::ValueBytes() const {
     return bytes;
 }
 
-namespace {
+namespace detail {
 using Type = gui::NodeType;
 using Role = CapturedTensorRole;
 using Shape = std::vector<size_t>;
@@ -87,7 +89,7 @@ float Weight(const Recipe& recipe, const RecordedNode& node) {
 }
 
 // Prove the path from directed ports, never from layer names or visual order.
-void Plan(Result& r, const Recipe& recipe, Source source) {
+void Plan(Result& r, const Recipe& recipe, Source source, bool gradient) {
     const auto& [run, capture] = source;
     const auto graph = StudioRecording::Decode(run.studio_graph);
     const auto& options = capture.Options();
@@ -100,11 +102,15 @@ void Plan(Result& r, const Recipe& recipe, Source source) {
     Require(options.selection.project == graph.project && options.selection.revision == graph.revision,
             "The capture belongs to a different project or revision.");
     const size_t rows = options.samples;
-    Require(!run.regression && rows && rows <= 4096 && run.label_values.size() <= 4096 &&
+    const bool cox = gradient && std::any_of(graph.nodes.begin(), graph.nodes.end(), [](const auto& node) {
+        return Type(node.type) == Type::CoxLoss;
+    });
+    Require((cox || !run.regression) && rows && rows <= 4096 && run.label_values.size() <= 4096 &&
                 ((run.label_shape == Shape{rows} && run.label_values.size() == rows) ||
                  (run.label_shape.size() == 2 && run.label_shape[0] == rows && run.label_shape[1] <= 4096 &&
                   run.label_values.size() == rows * run.label_shape[1])),
-            "Choose a fixed evaluation snapshot with complete class labels.");
+            cox ? "Choose a fixed evaluation with complete time and event labels."
+                : "Choose a fixed evaluation snapshot with complete class labels.");
     Require(run.module_nodes.size() == layers.size(), "Missing or repeated calls. Capture every layer once.");
     r.snapshot_bytes = capture.BytesHeld();
     std::map<int, int> seen;
@@ -126,6 +132,13 @@ void Plan(Result& r, const Recipe& recipe, Source source) {
         c.relu = type == Type::ReLU;
         c.in = Port(l, false);
         c.out = Port(l, true);
+        if (gradient && l.ports.size() == 2 && c.in == -1 && c.out == -1 &&
+            std::all_of(l.ports.begin(), l.ports.end(), [](const CapturedPort& p) {
+                return p.pin_id == -1 && p.unavailable.empty() && p.tensor_name == (p.output ? "output" : "input");
+            }) && l.ports[0].output != l.ports[1].output) {
+            c.in = StudioBoundaryPin(graph, *node, true);
+            c.out = StudioBoundaryPin(graph, *node, false);
+        }
         Require(l.ports.size() == 2 && Pin(*node, c.in, false, gui::PinType::Tensor) &&
                     Pin(*node, c.out, true, gui::PinType::Tensor),
                 c.name + " needs separate input and output pins.");
@@ -146,9 +159,21 @@ void Plan(Result& r, const Recipe& recipe, Source source) {
         for (const auto& e : graph.edges)
             if (e[2] == c.node) {
                 const auto* from = graph.Find(e[0]);
-                Require(++inputs == 1 && e[3] == c.in && Pin(*from, e[1], true, gui::PinType::Tensor),
+                Require(from && ++inputs == 1 && e[3] == c.in && Pin(*from, e[1], true, gui::PinType::Tensor),
                         c.name + " has an ambiguous input.");
-                if (from->type == int(Type::DataLoader)) {
+                if (gradient && seen.empty() && Type(from->type) == Type::Normalize) {
+                    // Probe only the already prepared input. Verify its unique loader.
+                    const RecordedNode* origin = nullptr;
+                    for (const auto& wire : graph.edges)
+                        if (wire[2] == from->id) {
+                            Require(!origin && graph.Find(wire[0]) && Type(graph.Find(wire[0])->type) == Type::DataLoader &&
+                                    Pin(*graph.Find(wire[0]),wire[1],true,gui::PinType::Tensor) &&
+                                    Pin(*from,wire[3],false,gui::PinType::Tensor), "Ambiguous prepared input.");
+                            origin = graph.Find(wire[0]);
+                        }
+                    Require(origin != nullptr, "Missing data input.");
+                    loader = origin->id;
+                } else if (from->type == int(Type::DataLoader)) {
                     Require(loader < 0, "This experiment needs one shared data input.");
                     loader = from->id;
                 } else {
@@ -175,7 +200,13 @@ void Plan(Result& r, const Recipe& recipe, Source source) {
         Head h;
         h.node = n.id;
         h.name = n.name;
-        h.base.weight = Weight(recipe, n);
+        if (cox) {
+            Require(Type(n.type) == Type::CoxLoss && r.heads.empty() && recipe.losses.count(n.id),
+                    "Cox checks need a single recorded objective.");
+            auto weight = LossWeightOf(recipe.losses.at(n.id));
+            Require(weight && *weight == 1, "Cox checks require a unit loss weight.");
+            h.base.weight = 1;
+        } else h.base.weight = Weight(recipe, n);
         int inputs = 0, outputs = 0;
         for (const auto& e : graph.edges) {
             if (e[2] == n.id) {
@@ -202,6 +233,12 @@ void Plan(Result& r, const Recipe& recipe, Source source) {
                 n.name + " needs one prediction and one target on a shared objective (up to 16 heads).");
         ++uses[h.source];
         const auto classes = Get(layers[h.source], Role::Output, "output").Shape()[1];
+        if (cox) {
+            Require(classes == 1 && run.label_shape == Shape{rows, 2},
+                    "Cox needs one log risk and a time and event pair per fixed item.");
+            r.heads.push_back(std::move(h));
+            continue;
+        }
         Require(classes >= 2 && classes <= 4096 && (scores += rows * classes) <= kElements &&
                     (run.label_values.size() == rows || run.label_values.size() == rows * classes),
                 n.name + " has incompatible class dimensions.");
@@ -286,7 +323,6 @@ Scores Score(Result& r, const af::array& logits, float weight) {
     return s;
 }
 
-using Values = std::vector<af::array>;
 Values Baseline(Result& r, Source source, const std::atomic_bool& cancel) {
     Values outputs;
     for (int i = 0; i < int(r.path.size()); ++i) {
@@ -382,11 +418,6 @@ void Experiment(Result& r, Source source, Values outputs, Edit edit, std::option
     r.applied = true;
 }
 
-struct Loaded {
-    TrainingRunRecord run;
-    std::shared_ptr<LayerCapture> capture;
-    Source View() const { return {run, *capture}; }
-};
 Loaded Open(const std::string& run, const std::string& label, const std::atomic_bool& cancel) {
     Check(cancel);
     const auto timing = ReadCaptureTiming(run, label);
@@ -403,7 +434,9 @@ Loaded Open(const std::string& run, const std::string& label, const std::atomic_
             "The saved tensor files are missing or incomplete.");
     return {std::move(*record), std::move(capture)};
 }
-} // namespace
+} // namespace detail
+
+using namespace detail;
 
 Result Evaluate(const Recipe& recipe, Source fixed, Edit edit, std::optional<Source> reference,
                 const std::atomic_bool& cancel) {

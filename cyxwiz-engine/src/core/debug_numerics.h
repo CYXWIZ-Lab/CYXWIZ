@@ -45,6 +45,12 @@ struct DebugTensorNumericSummary {
 // Evidence for a row-comparing loss on the actual Local or Smoke batch.
 // No source rows or target values are retained.
 struct DebugLossBatch {
+    static std::string CoxIssue(size_t rows, size_t events, size_t largest_risk_set) {
+        if (rows == 1) return "One row cannot test a loss that compares rows.";
+        if (!events) return "This batch has no observed events.";
+        if (largest_risk_set < 2) return "No other row was at risk at an observed event.";
+        return {};
+    }
     size_t rows = 0;
     size_t events = 0;
     std::string unavailable;

@@ -1,5 +1,6 @@
 // Verify saved Dense and ReLU paths, isolated branch masks, loss weights and reference substitutions.
 #include "core/studio_controlled_replay.h"
+#include "core/studio_gradient_check.h"
 #include "core/graph_model.h"
 #include "core/layer_capture_store.h"
 #include "core/debug_run_paths.h"
@@ -10,6 +11,9 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <fstream>
+#include <filesystem>
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 
 namespace {
@@ -85,6 +89,188 @@ struct Fixture {
     }
 };
 
+gradient::Result Probe(Fixture& f, gradient::Settings s = {}, bool cancelled = false) {
+    LayerCapture snapshot(f.options, f.layers, 0, 0);
+    return gradient::Evaluate(f.recipe, {f.run, snapshot}, s, std::atomic_bool{cancelled});
+}
+void GradientTests() {
+    using gradient::Compare;
+    using gradient::Status;
+    Check(Compare(.01, -.01, 0, .01, 1, .02, false).status == Status::Agree, "unit derivative");
+    Check(Compare(.01, -.01, 0, .01, -1, .02, false).status == Status::Different, "wrong derivative");
+    Check(Compare(.01, 0, 0, .01, 0, .02, true).status == Status::Boundary, "kink");
+    Check(Compare(.01, 1, 1, 1, 0, .02, false).status == Status::Flat, "flat");
+    Check(Compare(.01, 1, 1, 1, 1, .02, false).status == Status::Rounding, "rounding");
+    Check(Compare(.01, 1, 1, 1, NAN, .02, false).status == Status::Invalid, "nonfinite");
+    Fixture f;
+    auto shared = Probe(f);
+    Check(shared.complete && shared.heads.size() == 2 && shared.settings.target.pin == 31,
+          "shared check " + shared.error);
+    Check(shared.probes[2].status == Status::Agree &&
+              std::abs(shared.backward - shared.probes[2].slope) < 1e-5,
+          "slope");
+    double sum = 0;
+    for (auto& b : shared.heads) {
+        gradient::Settings s;
+        s.target = b.input;
+        auto r = Probe(f, s);
+        Check(r.complete && r.shared.pin == 31 && r.probes[2].status == Status::Agree &&
+                  std::abs(r.backward - b.contribution) < 1e-6,
+              "branch " + r.error);
+        for (auto& h : r.heads)
+            if (h.node != b.node)
+                Check(!h.included && h.contribution == 0, "sibling");
+        sum += r.backward;
+    }
+    Check(std::abs(sum - shared.backward) < 1e-6, "shared sum");
+    for (const auto& target : shared.choices)
+        for (bool vector : {false, true}) {
+            gradient::Settings s;
+            s.target = target;
+            s.vector = vector;
+            auto r = Probe(f, s);
+            Check(r.complete && (r.probes[2].status == Status::Agree || r.probes[2].status == Status::Flat),
+                  target.label + " vector=" + std::to_string(vector) + " " + r.error + " " +
+                      std::to_string(r.backward) + " vs " + std::to_string(r.probes[2].slope));
+            Check(r.gradient.size() == target.rows * target.cols && r.saved.size() == r.gradient.size(),
+                  "size");
+        }
+    Check(!Probe(f, {}, true).complete, "cancel");
+    auto settings = shared.settings;
+    settings.offset = shared.saved.size();
+    Check(!Probe(f, settings).complete, "bounds");
+    settings.offset = 1;
+    settings.target.pin++;
+    Check(!Probe(f, settings).complete, "pin id");
+    settings = shared.settings;
+    settings.reference = false;
+    settings.step = 1e-11;
+    Check(Probe(f, settings).probes[2].status == Status::Rounding, "float32 tiny step");
+    Fixture onehot;
+    onehot.run.label_values = {1, 0, 0, 0, 1, 0};
+    onehot.run.label_shape = {2, 3};
+    auto encoded = Probe(onehot);
+    Check(encoded.complete && std::abs(encoded.backward - shared.backward) < 1e-6, "one-hot derivative");
+    auto shifted = shared.settings;
+    shifted.vector = true;
+    auto vector = Probe(f, shifted);
+    double dot = 0;
+    for (size_t i = 0; i < vector.gradient.size(); ++i)
+        dot += gradient::Direction(shifted, i) * vector.gradient[i];
+    Check(std::abs(dot - vector.backward) < 1e-6, "displayed direction");
+    f.layers[1].tensors[1].tensor.MutableData<float>()[1] += .125f;
+    auto bad = Probe(f);
+    Check(!bad.complete && bad.gradient.empty() && bad.error.find("offset 1") != std::string::npos,
+          "baseline guard");
+    f.layers[1].tensors[1].tensor.MutableData<float>()[1] = 0;
+    Check(Probe(f).complete, "recheck original");
+    ++f.recipe.graph.revision;
+    Check(!Probe(f).complete, "different graph");
+}
+void CoxTests() {
+    Fixture f;
+    f.layers.clear();
+    f.run.module_nodes.clear();
+    auto& g = f.recipe.graph;
+    g.nodes.resize(1);
+    g.edges.clear();
+    f.recipe.losses.clear();
+    f.options.samples = 3;
+    f.Layer(2, 1, {1, 2, 3}, {0, 0, 0}, {0}, {0});
+    for (auto& p : f.layers[0].ports)
+        p.pin_id = -1;
+    g.nodes.push_back({3, int(Type::CoxLoss), "Cox", {{0, 30, 0}, {0, 31, 1}, {1, 32, 3}}});
+    g.nodes.push_back({4, int(Type::Adam), "Adam", {{0, 40, 3}}});
+    g.edges.push_back({2, 21, 3, 30, 0});
+    g.edges.push_back({1, 12, 3, 31, 0});
+    g.edges.push_back({3, 32, 4, 40, 0});
+    std::sort(g.edges.begin(), g.edges.end());
+    f.recipe.losses[3] = {};
+    f.run.studio_graph = g.Encode();
+    f.run.label_values = {1, 1, 1, 1, 3, 0};
+    f.run.label_shape = {3, 2};
+    auto& t = f.run.trace;
+    t.evaluation_source = 1;
+    t.evaluation_rows = {4, 5, 6};
+    t.evaluation_parts = {0, 0, 0};
+    auto r = Probe(f);
+    Check(r.complete && r.probes[2].status == gradient::Status::Agree && r.risk.size() == 3 &&
+              r.risk[0].at_risk == 3 && std::abs(r.base - std::log(3.)) < 1e-5 &&
+              std::abs(r.backward + 1. / 6) < 1e-5,
+          "Cox ties " + r.error);
+    t.evaluation_parts[2] = 1;
+    Check(!Probe(f).complete, "mixed splits");
+    t.evaluation_parts[2] = 0;
+    t.evaluation_rows[2] = 4;
+    Check(!Probe(f).complete, "duplicate");
+    t.evaluation_rows[2] = 6;
+    f.run.label_values = {1, 0, 2, 0, 3, 0};
+    Check(!Probe(f).complete, "no events");
+    f.run.label_values.back() = 1;
+    Check(!Probe(f).complete, "no peer");
+    f.run.label_values.back() = .1f;
+    Check(!Probe(f).complete, "event domain");
+
+    // Use the same 24 fixed items as the independent computation-truth oracle.
+    const auto path = std::filesystem::path(__FILE__).parent_path() / "computation_truth" / "fixtures" /
+                      "time_to_event_pytorch_lifelines.json";
+    std::ifstream input(path);
+    const auto example = nlohmann::json::parse(input).at("cox_loss").at(0);
+    const auto eta = example.at("eta").get<std::vector<float>>();
+    const auto expected = example.at("gradient").get<std::vector<float>>();
+    const size_t n = eta.size();
+    f.layers.clear();
+    f.run.module_nodes.clear();
+    f.options.samples = n;
+    f.Layer(2, 1, eta, eta, {1}, {0});
+    f.recipe.graph = StudioRecording::Decode(f.run.studio_graph);
+    f.run.label_shape = {n, 2};
+    f.run.label_values.clear();
+    t.evaluation_parts.assign(n, 0);
+    t.evaluation_rows.clear();
+    for (size_t i = 0; i < n; ++i) {
+        f.run.label_values.push_back(example.at("time").at(i).get<float>());
+        f.run.label_values.push_back(example.at("event").at(i).get<float>());
+        t.evaluation_rows.push_back(i);
+    }
+    gradient::Settings settings;
+    settings.offset = 2;
+    auto full = Probe(f, settings);
+    Check(full.complete && full.probes[2].status == gradient::Status::Agree &&
+              std::abs(full.base - example.at("loss").get<double>()) < 1e-5 &&
+              full.gradient.size() == expected.size(),
+          "Cox full risk set " + full.error);
+    for (size_t i = 0; i < n; ++i)
+        Check(std::abs(full.gradient[i] - expected[i]) < 1e-5, "Cox gradient " + std::to_string(i));
+    settings.offset = 15;
+    auto censored = Probe(f, settings);
+    Check(censored.complete && censored.probes[2].status == gradient::Status::Flat &&
+              censored.risk[15].included == 0,
+          "Cox outside every risk set");
+}
+template <class Run> void GradientBench(const char* tag, Run run) {
+    std::vector<double> samples;
+    size_t pool = 0, buffers = 0, locked = 0, active = 0;
+    gradient::Result r;
+    for (int i = 0; i <= 20; ++i) {
+        auto start = std::chrono::steady_clock::now();
+        r = run();
+        Check(r.complete && r.probes[2].status == gradient::Status::Agree,
+              "benchmark check " + r.error + " " + std::to_string(r.backward) + " vs " +
+                  std::to_string(r.probes[2].slope));
+        if (i)
+            samples.push_back(
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        af::deviceMemInfo(&pool, &buffers, &locked, &active);
+    }
+    std::sort(samples.begin(), samples.end());
+    std::cout << "Replay gradient " << tag << " " << r.device
+              << " median_ms=" << (samples[9] + samples[10]) / 2 << " p95_ms=" << samples[18]
+              << " values=" << r.ValueBytes() << " read=" << r.read_bytes << " reads=" << r.reads
+              << " af_locked=" << locked << " af_pool=" << pool << " slope=" << r.backward
+              << " measured=" << r.probes[2].slope << std::endl;
+}
+
 void Tests() {
     Fixture f;
     Edit mask{Mode::Mask, 4, 40}, replace{Mode::Replace, 3, 31};
@@ -92,6 +278,8 @@ void Tests() {
     const af::array expected = af::randu(8);
     expected.eval();
     SeedCurrentArrayFireRandomEngine(42);
+    GradientTests();
+    CoxTests();
     const auto masked = f.Test(mask);
     Check(masked.applied && masked.verified, "mask " + masked.error);
     Check(masked.path[2].trial_out == std::vector<float>({0, 0, -1, 0, 0, -1}), "preserve downstream bias");
@@ -215,6 +403,7 @@ void Wide() {
                       << " read=" << last.read_bytes << " af_locked=" << locked << " af_pool=" << alloc
                       << std::endl;
         }
+        GradientBench("wide", [&] { return Probe(f); });
     }
 }
 
@@ -232,6 +421,9 @@ void Bench(const char* root, const char* id, const char* ref) {
     req.reference_run = ref;
     req.reference_label = req.label;
     const std::atomic_bool stop{false};
+    gradient::Settings settings;
+    settings.offset = 1;
+    GradientBench("saved", [&] { return gradient::Read(req, settings, stop); });
     for (auto edit : {Edit{}, Edit{Mode::Mask, 6, 13}, Edit{Mode::Mask, 10, 22}, Edit{Mode::Weight, 11, -1, 0},
                       Edit{Mode::Replace, 5, 12}}) {
         if (edit.mode == Mode::Replace && req.reference_run.empty())

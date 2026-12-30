@@ -1,4 +1,5 @@
 #include "cyxwiz/layers/linear.h"
+#include "linear_backward.h"
 #include "../arrayfire_backend_utils.h"
 #include "../device_random.h"
 #include <cmath>
@@ -382,18 +383,17 @@ Tensor LinearLayer::Backward(const Tensor& grad_output) {
         af::array weight_gpu =
             weight_.GetArrayRowMajor2D().as(af::dtype::f32);
 
-        af::array weight_grad_gpu =
-            cyxwiz::DeviceMatMul(grad_gpu, input_gpu, AF_MAT_TRANS, AF_MAT_NONE);
+        af::array weight_grad_gpu = linear_backward::Weight(grad_gpu, input_gpu);
         weight_grad_gpu.eval();
         weight_grad_ = Tensor::FromArrayRowMajor2D(weight_grad_gpu);
 
         if (use_bias_) {
-            af::array bias_grad_gpu = af::flat(af::sum(grad_gpu, 0));
+            af::array bias_grad_gpu = linear_backward::Bias(grad_gpu);
             bias_grad_gpu.eval();
             bias_grad_ = Tensor(bias_grad_gpu);
         }
 
-        af::array grad_input_gpu = cyxwiz::DeviceMatMul(grad_gpu, weight_gpu);
+        af::array grad_input_gpu = linear_backward::Input(grad_gpu, weight_gpu);
         grad_input_gpu.eval();
 
         if (is_batched) {

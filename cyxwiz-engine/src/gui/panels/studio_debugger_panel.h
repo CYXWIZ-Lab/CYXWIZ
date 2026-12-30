@@ -218,6 +218,8 @@ private:
     void RenderReplay(bool inspector);
     struct ControlledView;
     void RenderControlledReplay(bool inspector);
+    struct GradientView;
+    void RenderGradientCheck(bool inspector);
     bool ViewingCaptureHistory() const;
     void RenderTrainingHistory(bool gradients);
     void RenderSavedPath();
@@ -237,6 +239,8 @@ private:
         std::shared_ptr<ReplayPreviews> previews;
         std::shared_ptr<ControlledView> controlled;
         bool experiment = false;
+        std::shared_ptr<GradientView> gradient;
+        bool check_gradient = false;
         std::shared_ptr<SampleTraceView> trace;
         bool samples = false;
         int trace_tab = 0;

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 related:
   - studio-debugger-differences.md
   - studio-debugger-backward.md
@@ -457,6 +457,55 @@ loss heads and 4,096 label values. It checks at most 1,048,576 input
 and output values in total. A shared output counts again at each
 consumer input. Use **Node replay** or **Sample trace** to inspect calls
 outside these limits.
+
+### Check a derivative on the same recording
+
+1. Keep the [two-head classifier](studio-debugger-backward.md#1-record-a-training-batch)
+   open. Pick a training recording from **Saved runs** at the top of
+   Studio Debugger. In **Replay > Gradient check**, choose an epoch.
+   Wait for the original inputs and outputs to match. If you see a
+   mismatch, reopen the original graph and recording before choosing
+   **Recheck original**.
+2. Under **Check at**, choose the shared ReLU output. Keep **One
+   coordinate**, **Step size (h)** at `0.01` and **Relative tolerance**
+   at `0.02`. In **Tensor inspector**, select a cell or enter its
+   zero-based offset. Compare **Saved value** with **Probe center**,
+   the value replay recomputed before changing it. Try a different
+   cell if this direction is flat.
+3. In **Slope comparison**, compare **Backward** with **Measured slope**.
+   The debugger recomputes backward on the fixed evaluation items.
+   It also changes the selected element by `+h` and `-h` on private
+   copies. Dividing the difference between those losses by `2h` gives
+   the measured slope. Expand **Calculation details** to see the losses.
+4. In **Gradient contributions**, follow each **Input** link, then
+   choose **Return to shared output**. The main contribution plus the
+   weighted auxiliary contribution should equal the shared gradient.
+   Each input alone excludes the other branch. In a narrow panel, use
+   **Setup**, **Result**, **Path** and **Tensor** to switch views.
+5. Under **Check at**, try a Dense weight or bias. Select **Unit vector**
+   to test a repeatable combination of coordinates. Changing the inspected
+   cell now leaves the direction fixed. Agreement applies to this direction
+   and these items only. When the inspector already appears beside
+   the results, select a cell there directly.
+
+This check supports a fixed batch through Dense and ReLU with a shared
+target for mean cross-entropy, or a single Cox loss. It needs a complete
+layer recording with one call per layer. A missing call, edited graph
+or unavailable random state can block the check. The debugger keeps
+the original recording and training weights intact.
+
+If the slopes differ, choose nearby step sizes. Tiny steps can disappear
+in Float32. A step across a ReLU boundary can sample two different
+slopes. Check for a persistent difference away from both cases.
+**Source and precision** shows the device, time and size of the check.
+
+For a [time-to-event prediction](#check-a-time-to-event-prediction),
+record a batch with **Record backward history** enabled so the debugger
+can verify split membership. Choose the final Dense output. Under
+**Risk sets**, select an item to inspect its time, event and derivative.
+The Cox check keeps every fixed row from one split, includes tied times
+and averages over observed events. It needs at least one event with
+another row at risk. The result describes the fixed batch only.
 
 ## Clean up and continue
 

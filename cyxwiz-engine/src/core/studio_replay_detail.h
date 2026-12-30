@@ -1,0 +1,20 @@
+#pragma once
+#include "layer_capture_store.h"
+#include "studio_controlled_replay.h"
+#include <arrayfire.h>
+
+// Private, verified execution plan shared by the two fixed-evaluation readers.
+namespace cyxwiz::controlled::detail {
+struct Loaded {
+    TrainingRunRecord run;
+    std::shared_ptr<LayerCapture> capture;
+    Source View() const { return {run, *capture}; }
+};
+using Values = std::vector<af::array>;
+Loaded Open(const std::string& run, const std::string& label, const std::atomic_bool& cancel);
+void Require(bool ok, const std::string& message);
+void Check(const std::atomic_bool& cancel);
+const Tensor& Get(const CapturedLayer&, CapturedTensorRole, const std::string&);
+void Plan(Result&, const Recipe&, Source, bool gradient = false);
+Values Baseline(Result&, Source, const std::atomic_bool&);
+} // namespace cyxwiz::controlled::detail
