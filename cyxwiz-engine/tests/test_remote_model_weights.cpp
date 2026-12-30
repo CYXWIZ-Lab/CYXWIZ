@@ -4,6 +4,8 @@
 #include "core/formats/cyxmodel_format.h"
 #include "core/user_folders.h"
 
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -81,6 +83,15 @@ void CheckPackage(const fs::path& raw, const fs::path& package, bool include_gra
               history.loss_history == details.history.loss_history &&
               config.learning_rate == details.config.learning_rate && config.batch_size == 4,
           "export metadata, settings and history");
+    // The reports are not epochs: the file says the best epoch is not known,
+    // where one that says nothing is an older Engine's and counts from 0.
+    const auto written = cyxwiz::formats::CyxModelFormat::HistoryToJson(details.history);
+    Check(written.at("loss").size() == 2 &&
+              written.at("best") == nlohmann::json{{"by", cyxwiz::kBestNotKnown}, {"epoch", 0}},
+          "a history without a best says so: " + written.dump());
+    Check(history.best_by == cyxwiz::kBestNotKnown && history.best_epoch == 0 &&
+              history.best_loss == std::numeric_limits<float>::max(),
+          "and the package says it: " + history.best_by + ", epoch " + std::to_string(history.best_epoch));
     Check(actual.weights.size() == 2 && actual.shapes.at("dense.weight") == std::vector<int64_t>{2, 2} &&
               actual.shapes.at("scale").empty(), "preserve named matrix and scalar shapes");
     Check(types.at("dense.weight") == cyxwiz::TensorDType::Float32 &&

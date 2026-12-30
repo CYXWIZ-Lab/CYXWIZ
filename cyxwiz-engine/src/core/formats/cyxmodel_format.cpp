@@ -276,10 +276,16 @@ nlohmann::json CyxModelFormat::HistoryToJson(const TrainingHistory& history) {
     j["learning_rate"] = history.learning_rate_history;
     j["timestamps"] = history.epoch_timestamps;
 
-    j["best"]["accuracy"] = history.best_accuracy;
-    j["best"]["loss"] = history.best_loss;
-    j["best"]["epoch"] = history.best_epoch;
-    if (!history.best_by.empty()) j["best"]["by"] = history.best_by;
+    // Always with what chose the best epoch: a file without it is an older
+    // Engine's, whose epoch counts from 0.
+    if (history.best_by.empty()) {
+        j["best"] = {{"by", kBestNotKnown}, {"epoch", 0}};
+    } else {
+        j["best"]["accuracy"] = history.best_accuracy;
+        j["best"]["loss"] = history.best_loss;
+        j["best"]["epoch"] = history.best_epoch;
+        j["best"]["by"] = history.best_by;
+    }
 
     if (!history.measure.empty()) {
         const std::string validation = "val_" + history.measure;

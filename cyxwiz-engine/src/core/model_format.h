@@ -307,6 +307,9 @@ struct WeightsManifest {
     size_t total_bytes = 0;
 };
 
+// TrainingHistory::best_by in a file whose history says nothing of a best.
+inline constexpr const char* kBestNotKnown = "not_known";
+
 /**
  * Training history stored in .cyxmodel
  */
@@ -334,8 +337,11 @@ struct TrainingHistory {
     float best_loss = std::numeric_limits<float>::max();
     // The best epoch as the run judged it (the first epoch is 1; 0: not known)
     // and the series that chose it: "val_<measure>", "val_loss", or "loss" for
-    // a run without validation. A file without the second (an older Engine's)
-    // has the lowest training loss's epoch, counted from 0.
+    // a run without validation. Left empty, the file says kBestNotKnown, with
+    // epoch 0 and no best loss or accuracy (a model trained on a remote node:
+    // its series are the progress reports, not the epochs). A file without the
+    // second (an older Engine's) has the lowest training loss's epoch, counted
+    // from 0; it reads as empty.
     int best_epoch = 0;
     std::string best_by;
 };

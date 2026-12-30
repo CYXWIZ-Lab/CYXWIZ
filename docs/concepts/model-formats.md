@@ -68,6 +68,12 @@ training loss and the highest training accuracy of any epoch. A package from
 an older Engine has no `best.by`: its `best.epoch` is the epoch of the lowest
 training loss, counted from 0.
 
+The history of a model trained on another computer and saved from the
+**P2P Training** panel holds the loss and accuracy of each progress report,
+not of each epoch, so nothing in it says which epoch was the best:
+`best.by` is `not_known`, `best.epoch` is 0, and there is no `best.loss` or
+`best.accuracy`.
+
 The graph is included by default, because the graph is what rebuilds the
 model around the weights. Only a plain stack of layers can leave it out; a
 graph with branches (Split, Add, Concatenate) or an extension node always
