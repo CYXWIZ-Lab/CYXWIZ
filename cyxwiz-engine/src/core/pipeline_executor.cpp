@@ -692,6 +692,13 @@ bool IsNumericArrowType(const std::shared_ptr<arrow::DataType>& type) {
     }
 }
 
+// A quoted column of an Arrow type with NaN read as missing
+// (nan_as_null_sql.h): another type holds no NaN and is read as it is.
+std::string NanAsNullSql(const std::string& quoted, const std::shared_ptr<arrow::DataType>& type) {
+    if (!type || (type->id() != arrow::Type::FLOAT && type->id() != arrow::Type::DOUBLE)) return quoted;
+    return cyxwiz::NanAsNullSql(quoted);
+}
+
 bool IsStringArrowType(const std::shared_ptr<arrow::DataType>& type) {
     return type &&
            (type->id() == arrow::Type::STRING ||

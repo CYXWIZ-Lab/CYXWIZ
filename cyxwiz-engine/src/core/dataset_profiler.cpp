@@ -232,6 +232,7 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
             }
             // An approximate count can come out above the values it counted.
             c.facts.distinct = std::min(c.facts.distinct, c.facts.non_null);
+            c.facts.distinct_exact = p.exact;
             if (c.numeric) {
                 c.min = AsDouble(Cell(r.table, k + "min"));
                 c.max = AsDouble(Cell(r.table, k + "max"));

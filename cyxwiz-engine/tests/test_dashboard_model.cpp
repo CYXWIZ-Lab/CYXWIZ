@@ -125,7 +125,13 @@ int main() {
     FilterState fs;
     fs.Set(odd);
     params.clear();
-    Check(fs.WhereFor("", params) == "\"a\"\"b\" IS NULL", "quoted identifier");
+    // Missing: NULL, or NaN in a column of numbers that can hold one.
+    const std::string holds_nan = "(typeof(\"a\"\"b\") IN ('FLOAT', 'DOUBLE') AND isnan(TRY_CAST(\"a\"\"b\" AS DOUBLE)))";
+    Check(fs.WhereFor("", params) == "(\"a\"\"b\" IS NULL OR " + holds_nan + ")", "quoted identifier, is missing: " + fs.WhereFor("", params));
+    odd.op = FilterPredicate::Op::NotNull;
+    fs.Set(odd);
+    Check(fs.predicates.size() == 1 && fs.WhereFor("", params) == "(\"a\"\"b\" IS NOT NULL AND NOT " + holds_nan + ")" && params.empty(),
+          "is not missing: " + fs.WhereFor("", params));
 
     // Fields and renames (rebinding after a column was renamed upstream).
     Check(hist.Fields() == std::vector<std::string>({"track_popularity"}) && table.Fields().size() == 2, "fields a widget names");

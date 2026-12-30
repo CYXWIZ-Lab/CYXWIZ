@@ -280,6 +280,15 @@ int main() {
         SetDataBudgetBytes(0);
         Check(counted.ok() && counted.Find("track_id")->facts.distinct == 11 && counted.Find("genre")->facts.distinct == 8,
               "never more distinct values than values: " + counted.error);
+        // An estimate limited to the values counted does not make a column an
+        // ID; an exact count of as many does (genre's name says nothing).
+        std::string why;
+        Check(!counted.Find("genre")->facts.distinct_exact && InferRole(counted.Find("genre")->facts, &why) == ColumnRole::Text,
+              "an estimated count is not unique per row: " + why);
+        const DatasetProfile exact = ProfileTable("Spotify", above, options);
+        Check(exact.ok() && exact.exact && exact.Find("genre")->facts.distinct_exact &&
+                  InferRole(exact.Find("genre")->facts, &why) == ColumnRole::Id && why == "unique per row",
+              "an exact count of a value per row is: " + exact.error + why);
     }
     CheckNanIsMissing(true);
     CheckNanIsMissing(false);

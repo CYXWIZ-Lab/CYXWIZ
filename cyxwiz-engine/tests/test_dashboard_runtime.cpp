@@ -254,6 +254,36 @@ int main() {
             share.field = "reading";
             r = engine.Run(KpiQuery(share, "Readings", FilterState{}));
             Check(r.ok && D(r, "value") == 50.0, "NaN: the missing share counts it: " + r.error);
+            // The figures are those of the values left, 1 and 4.
+            const std::pair<Measure, double> figures[] = {{Measure::Sum, 5.0}, {Measure::Mean, 2.5}, {Measure::Median, 2.5},
+                                                          {Measure::Min, 1.0}, {Measure::Max, 4.0},  {Measure::Distinct, 2.0}};
+            for (const auto& [measure, want] : figures) {
+                share.measure = measure;
+                r = engine.Run(KpiQuery(share, "Readings", FilterState{}));
+                Check(r.ok && D(r, "value") == want && D(r, "all_rows") == want,
+                      std::string("NaN: left out of ") + MeasureLabel(measure) + ": " + r.error);
+            }
+            r = engine.Run(StripQuery("Readings", FilterState{}, nan_profile, "reading", true));
+            Check(r.ok && D(r, "target_now") == 2.5 && D(r, "target_all") == 2.5, "NaN: left out of the target's mean: " + r.error);
+            // "is missing" keeps the NaN row, "is not missing" does not.
+            FilterPredicate hole;
+            hole.field = "reading";
+            for (const auto op : {FilterPredicate::Op::IsNull, FilterPredicate::Op::NotNull}) {
+                hole.op = op;
+                FilterState holes;
+                holes.Set(hole);
+                r = engine.Run(StripQuery("Readings", holes, nan_profile, "", false));
+                const double missing = op == FilterPredicate::Op::IsNull ? 2.0 : 0.0;
+                Check(r.ok && D(r, "rows_now") == 2 && D(r, "missing_now") == missing, "NaN: " + holes.Text() + ": " + r.error);
+            }
+            // Nor is it the most frequent value.
+            arrow::DoubleBuilder repeats;
+            for (const double v : {7.0, static_cast<double>(NAN), static_cast<double>(NAN)}) (void)repeats.Append(v);
+            (void)repeats.Finish(&column);
+            Check(engine.AttachArrow("Repeats", 1, arrow::Table::Make(readings->schema(), {column}), &error), "attach repeats: " + error);
+            r = engine.Run(StripQuery("Repeats", FilterState{}, DatasetProfile{}, "reading", false));
+            const std::string most = r.ok ? (*r.table->GetColumnByName("target_now")->GetScalar(0))->ToString() : r.error;
+            Check(most == "7.0", "NaN: not the most frequent value: " + most);
         }
 
         // Bindings: fine, a missing field with a rename candidate, a type change.

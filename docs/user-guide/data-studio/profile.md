@@ -32,8 +32,10 @@ the first time, about a second after that).
 ## Read the profile
 
 The first line gives the rows, the columns, when the table was profiled and
-how long it took, and *exact*, or *approximate* on very wide tables (beyond
-64 columns), where distinct counts and quartiles are estimated.
+how long it took, and *exact*, or *approximate*, where distinct counts and
+quartiles are estimated: on very wide tables (beyond 64 columns) and on
+tables whose values take more than a quarter of the
+[data budget](../../concepts/data-bigger-than-memory.md#the-data-budget).
 
 The second line counts the columns per role, then **missing cells**,
 **duplicate rows** and **data quality** (100 minus twice the share of
@@ -63,6 +65,10 @@ The *from* column says who decided, in this order of precedence:
 | **contract** | The graph: the Data Input's label column is the Target. It cannot be changed here; change the label in the Data Input. |
 | **you** | Set here. Saved with the project in `datasets/column_roles.json` for this file, and used by dashboards, plots and Visualize. |
 | **inferred** | Guessed from the values: text unique per row, or a name ending in `_id`, is an ID; dates are Date; yes/no and numbers with up to 12 values are Category; long or mostly different text is Text; image or audio file names are File path; other numbers are Numeric. |
+
+*Unique per row* needs an exact count. An approximate profile only
+estimates it, so there an ID column whose name does not say so reads as
+Text or Numeric: set its role here.
 
 When the table is a Data Input of the graph, the roles you set are also
 written into that node (`column_roles`; Ctrl+Z on the canvas undoes it), and

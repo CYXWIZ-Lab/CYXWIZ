@@ -49,14 +49,16 @@ std::string MissingSql(const std::string& column, const explore::MissingTexts& m
 }
 
 std::string MeasureSql(Measure m, const std::string& col) {
+    // The figures are those of the values that are not missing.
+    const std::string value = AnyColumnNanAsNullSql(col);
     switch (m) {
         case Measure::Count: return "CAST(count(*) AS DOUBLE)";
-        case Measure::Sum: return "CAST(sum(" + col + ") AS DOUBLE)";
-        case Measure::Mean: return "CAST(avg(" + col + ") AS DOUBLE)";
-        case Measure::Median: return "CAST(median(" + col + ") AS DOUBLE)";
-        case Measure::Min: return "CAST(min(" + col + ") AS DOUBLE)";
-        case Measure::Max: return "CAST(max(" + col + ") AS DOUBLE)";
-        case Measure::Distinct: return "CAST(count(DISTINCT " + col + ") AS DOUBLE)";
+        case Measure::Sum: return "CAST(sum(" + value + ") AS DOUBLE)";
+        case Measure::Mean: return "CAST(avg(" + value + ") AS DOUBLE)";
+        case Measure::Median: return "CAST(median(" + value + ") AS DOUBLE)";
+        case Measure::Min: return "CAST(min(" + value + ") AS DOUBLE)";
+        case Measure::Max: return "CAST(max(" + value + ") AS DOUBLE)";
+        case Measure::Distinct: return "CAST(count(DISTINCT " + value + ") AS DOUBLE)";
         case Measure::MissingPct: return "100.0 * count_if(" + col + " IS NULL OR " + IsNanSql(col) + ") / greatest(count(*), 1)";
         case Measure::MedianWords: return "CAST(median(len(" + TokensSql(col) + ")) AS DOUBLE)";
         case Measure::EmptyTexts: return "CAST(count_if(" + col + " IS NULL OR trim(CAST(" + col + " AS VARCHAR)) = '') AS DOUBLE)";
@@ -323,7 +325,7 @@ QueryRequest StripQuery(const std::string& table, const FilterState& filters, co
         sql += with_cond() + ") AS missing_now";
     }
     if (!target.empty()) {
-        const std::string tc = Quote(target);
+        const std::string tc = AnyColumnNanAsNullSql(Quote(target));
         const std::string agg = target_numeric ? "CAST(avg(" + tc + ") AS DOUBLE)" : "CAST(mode(" + tc + ") AS VARCHAR)";
         sql += ", (SELECT " + agg + " FROM " + t + with_cond() + ") AS target_now, (SELECT " + agg + " FROM " + t + ") AS target_all";
     }
