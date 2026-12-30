@@ -231,7 +231,7 @@ void CheckDashboard() {
         const auto cards = td::BuildCards(f);
         const td::Card* val = Find(cards, "##kpi_val_err");
         Check(val && val->value == "15.0 %" && val->direction == -1 && val->change_tone == td::Tone::Good &&
-                  Contains(val->change, "5.0 %") && Contains(val->tooltip, "the lowest validation error rate"),
+                  Contains(val->change, "5.0 points") && Contains(val->tooltip, "the lowest validation error rate"),
               "a lower error rate is better, against the last epoch that had one: " +
                   (val ? val->value + " | " + val->change + " | " + val->tooltip : "none"));
         Check(!Find(cards, "##kpi_train_err") && !Find(cards, "##kpi_no_event"), "no training card without training values");
