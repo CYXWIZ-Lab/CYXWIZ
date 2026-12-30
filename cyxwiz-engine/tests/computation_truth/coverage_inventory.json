@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 108,
+  "covered": 110,
   "gap": 30,
   "partial": 72
  },

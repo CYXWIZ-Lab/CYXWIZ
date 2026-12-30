@@ -203,7 +203,8 @@ int main() {
         edited = g;
         edited[5].parameters["file_path"] = "changed.csv";
         Check(NodeRunSettingsHash(edited, supplied, 2) != previous, "supplied test affects its training path");
-        g.push_back(Node(7, NodeType::TimeSeriesWindow, "Window"));
+        g.push_back(Node(7, NodeType::TimeSeriesWindow, "Window"));  // on the split's path: one beside it changes nothing
+        supplied.push_back(Link(5, 3, 0, 7, 0));
         edited = g;
         edited[5].parameters["file_path"] = "changed.csv";
         Check(NodeRunSettingsHash(edited, supplied, 2) == NodeRunSettingsHash(g, supplied, 2),

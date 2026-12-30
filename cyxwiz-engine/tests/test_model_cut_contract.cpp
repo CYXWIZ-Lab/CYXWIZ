@@ -249,10 +249,10 @@ void CheckExamples() {
           "every example loads, and one that compiles has a contract");
     // Three need the length of a loaded clip, one the word vectors file.
     Check(outcome["not built"].size() <= 4, "at most 4 examples compile and cannot be built without their data");
-    Check(outcome["Cox pipeline"].size() == 2, "both Cox pipeline examples have no neural loss");
+    Check(outcome["Cox pipeline"].size() == 3, "the 3 Cox pipeline examples have no neural loss");
     // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed,
-    // four audio graphs whose clips are not loaded.
-    Check(outcome["does not compile"].size() <= 16, "at most 16 examples do not compile without their data");
+    // six audio graphs whose clips are not loaded.
+    Check(outcome["does not compile"].size() <= 18, "at most 18 examples do not compile without their data");
     std::cout << files.size() << " examples, " << tally.tensors << " tensors compared, " << tally.unknown_shapes
               << " of unknown shape\n";
 }
