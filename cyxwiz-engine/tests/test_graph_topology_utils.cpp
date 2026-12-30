@@ -119,6 +119,22 @@ int main() {
     Check(cyxwiz::CollectDataInputsToLoad(nodes, links, none_loaded).empty(), "only file sources");
     nodes[2].parameters.clear();
     Check(cyxwiz::CollectDataInputsToLoad(nodes, links, none_loaded).empty(), "an unset node is left to the compiler");
+    // A graph kept from before a load gets the loaded inputs' settings: the
+    // load named the dataset anew. Its other nodes and other inputs stay.
+    {
+        std::vector<gui::MLNode> kept = {Node(1, gui::NodeType::DataInput, "A"), Node(2, gui::NodeType::Dense, "wide"),
+                                         Node(3, gui::NodeType::DataInput, "removed since")};
+        kept[0].parameters = {{"dataset_name", "before"}};
+        kept[1].parameters = {{"units", "128"}};
+        kept[2].parameters = {{"dataset_name", "its own"}};
+        std::vector<gui::MLNode> canvas = {Node(2, gui::NodeType::Dense, "narrow"), Node(1, gui::NodeType::DataInput, "A")};
+        canvas[0].parameters = {{"units", "64"}};
+        canvas[1].parameters = {{"dataset_name", "loaded"}, {"data_loaded", "true"}};
+        cyxwiz::TakeDataInputs(canvas, kept);
+        Check(kept[0].parameters == canvas[1].parameters, "a kept graph's Data Input is the loaded one's");
+        Check(kept[1].parameters.at("units") == "128", "a kept graph's layers stay its own");
+        Check(kept[2].parameters.at("dataset_name") == "its own", "an input the canvas no longer has stays");
+    }
     // A network graph with a classic branch off the Data Loader's path (Data
     // Input B -> Data Split -> Random Forest): Train reads the Loader's input
     // only, so B does not load, and a missing B file never blocks Train.

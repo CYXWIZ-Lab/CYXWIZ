@@ -30,13 +30,6 @@ const gui::MLNode* FindNode(const std::vector<gui::MLNode>& nodes, int id) {
     return it == nodes.end() ? nullptr : &*it;
 }
 
-// The own measure of the graph the trials are of; null: none.
-const RunMeasure* MeasureOf(const std::vector<TrialResult>& results) {
-    for (const auto& r : results)
-        if (r.measure) return r.measure.get();
-    return nullptr;
-}
-
 // The compiled graph when the compile is of the canvas as it is now and found
 // no error; nullptr otherwise.
 const TrainingConfiguration* CurrentCompile(const gui::NodeEditor* editor) {
@@ -404,6 +397,8 @@ void HyperparamSearchPanel::StartSearch() {
 
 void HyperparamSearchPanel::BeginTrials(TrialSetup setup) {
     if (stage_ != Stage::Preparing) return;
+    trials_measure_ = RunMeasureOf(setup.launched);
+    if (trials_measure_ && !trials_measure_->judges_run) trials_measure_.reset();
     auto shared = std::make_shared<const TrialSetup>(std::move(setup));
     search_engine_->SetTrialFunction([shared](const std::vector<TrialChange>& changes, const TrialCallbacks& callbacks) {
         return RunTrial(*shared, changes, callbacks);
@@ -507,7 +502,8 @@ void HyperparamSearchPanel::RenderBest(const std::vector<TrialResult>& results, 
 void HyperparamSearchPanel::RenderScoreBars(const std::vector<TrialResult>& results, int best_id) {
     const ui::Tokens& t = ui::CurrentTokens();
     const SearchConfig& ran = search_engine_->GetConfig();
-    ImGui::TextColored(t.text_dim, "%s per trial", sp::ObjectiveName(ran.objective, MeasureOf(results)).c_str());
+    if (std::none_of(results.begin(), results.end(), [](const TrialResult& r) { return r.completed; })) return;
+    ImGui::TextColored(t.text_dim, "%s per trial", sp::ObjectiveName(ran.objective, trials_measure_.get()).c_str());
     // The bars start at 0, or at the lowest score when one is below it (a gain in dB).
     float top = 0.0f, bottom = 0.0f;
     bool any = false;
@@ -551,7 +547,7 @@ void HyperparamSearchPanel::RenderTrialTable(const std::vector<TrialResult>& res
     const ui::Tokens& t = ui::CurrentTokens();
     const SearchConfig& ran = search_engine_->GetConfig();
     const bool regression = std::any_of(results.begin(), results.end(), [](const TrialResult& r) { return r.regression; });
-    const RunMeasure* measure = MeasureOf(results);
+    const RunMeasure* measure = trials_measure_.get();
     const bool usual = !measure || !measure->instead_of_accuracy;  // an accuracy or MAE column
     const int columns = static_cast<int>(ran.space.parameters.size()) + 4 + (usual ? 1 : 0) + (measure ? 1 : 0);
     if (!ImGui::BeginTable("##trials", columns, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) return;

@@ -7,6 +7,7 @@
 #include "../ui_fonts.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
+#include "../../core/graph_topology_utils.h"
 #include "../../core/live_graph_compile.h"
 
 #include <imgui.h>
@@ -210,8 +211,9 @@ void NASPanel::Mutate(MutationType type) {
     steps_.push_back({change, score_.overall_score});
 }
 
-void NASPanel::ReplaceCanvas(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+void NASPanel::ReplaceCanvas(std::vector<gui::MLNode> nodes, const std::vector<gui::NodeLink>& links) {
     if (!node_editor_) return;
+    TakeDataInputs(node_editor_->GetNodes(), nodes);  // loaded since the graph was read
     node_editor_->ReplaceWithEditedGraph(nodes, links);
     rebase_frames_ = 3;  // the canvas as replaced is the graph read, once the compile sees it
     graph_nodes_ = nodes;
@@ -313,10 +315,7 @@ void NASPanel::BeginTraining(TrialSetup setup) {
     const std::string no_loss = NoValidationLoss(setup.launched);
     train_thread_ = std::make_unique<std::thread>([this, no_loss, setup = std::move(setup), versions = to_train_]() {
         for (size_t i = 0; i < versions.size() && !stop_training_; ++i) {
-            TrialSetup version = setup;
-            version.nodes = versions[i].nodes;
-            version.links = versions[i].links;
-            version.other_architecture = true;
+            const TrialSetup version = ArchitectureTrial(setup, versions[i].nodes, versions[i].links);
             TrialCallbacks callbacks;
             callbacks.should_cancel = [this] { return stop_training_.load(); };
             callbacks.on_epoch = [this, i](const TrialProgress& p) {

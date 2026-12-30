@@ -84,6 +84,7 @@ private:
 
     std::unique_ptr<HyperparamSearch> search_engine_;
     SearchConfig config_;  // as set up; the search runs a copy
+    std::shared_ptr<const RunMeasure> trials_measure_;  // what judges the trials' graph; null: none
 
     Stage stage_ = Stage::Setup;
     bool show_trials_ = false;   // the Trials view, else Setup

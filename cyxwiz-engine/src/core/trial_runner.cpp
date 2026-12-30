@@ -1,4 +1,5 @@
 #include "trial_runner.h"
+#include "graph_topology_utils.h"
 #include "process_id.h"
 
 #include "run_measure.h"
@@ -63,6 +64,12 @@ void TakeTrialSettings(const TrainingConfiguration& from, TrainingConfiguration&
 }
 
 }  // namespace
+
+TrialSetup ArchitectureTrial(const TrialSetup& setup, std::vector<gui::MLNode> nodes, std::vector<gui::NodeLink> links) {
+    TrialSetup version{std::move(nodes), std::move(links), setup.launched, setup.recipe, /*other_architecture=*/true};
+    TakeDataInputs(setup.nodes, version.nodes);
+    return version;
+}
 
 bool IsTrialTarget(const TrainingConfiguration& launched, const gui::MLNode& node, const std::string& property,
                    std::string* why) {

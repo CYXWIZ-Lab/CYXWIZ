@@ -1,6 +1,7 @@
 #include "graph_topology_utils.h"
 #include "training_input_graph.h"
 
+#include <algorithm>
 #include <queue>
 #include <unordered_map>
 
@@ -221,6 +222,16 @@ std::vector<int> CollectDataInputsToLoad(
         ids.push_back(node.id);
     }
     return ids;
+}
+
+void TakeDataInputs(const std::vector<gui::MLNode>& from, std::vector<gui::MLNode>& to) {
+    for (auto& node : to) {
+        if (node.type != gui::NodeType::DataInput) continue;
+        const auto now = std::find_if(from.begin(), from.end(), [&node](const gui::MLNode& other) {
+            return other.id == node.id && other.type == gui::NodeType::DataInput;
+        });
+        if (now != from.end()) node.parameters = now->parameters;
+    }
 }
 
 } // namespace cyxwiz

@@ -95,4 +95,9 @@ std::vector<int> CollectDataInputsToLoad(
     const std::function<bool(const std::string& dataset_name)>& is_loaded,
     std::vector<int> readers = {});
 
+// Gives `to` the Data Inputs' settings as `from` has them (the same nodes, by
+// id). A load names its dataset anew, so a graph kept from before the load
+// still asks for a dataset nothing has.
+void TakeDataInputs(const std::vector<gui::MLNode>& from, std::vector<gui::MLNode>& to);
+
 } // namespace cyxwiz

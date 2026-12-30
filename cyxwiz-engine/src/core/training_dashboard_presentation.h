@@ -312,7 +312,7 @@ bool ShowsRunTrace(const RunFacts& run, const HeaderFacts& facts);
 // then "Engine tasks": "and N more".
 std::vector<DetailRow> TaskRows(const std::vector<EngineTask>& tasks);
 
-// The Runs card (B4-5): this session's runs, best test accuracy first. The
+// The Runs card (B4-5): this session's runs, best test result first. The
 // key columns come first; "All columns" shows the rest.
 struct RunCell {
     std::string text;

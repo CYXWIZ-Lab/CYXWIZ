@@ -85,7 +85,7 @@ private:
     void ReadGraph();
     void Rescore();
     void Mutate(MutationType type);
-    void ReplaceCanvas(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+    void ReplaceCanvas(std::vector<gui::MLNode> nodes, const std::vector<gui::NodeLink>& links);
     void StartSearch();
     void StopSearch();
     void PollWork();

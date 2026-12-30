@@ -4066,17 +4066,17 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
     const cyxwiz::CrossValidationGraph graph = FoldsGraphOf(node_editor_->GetNodes(), node_editor_->GetLinks());
     const FoldsLaunch launch{view, settings, results_table, graph};
     marked_launch_ = MarkedLaunch{view->IsLearningCurve() ? "Learning curve" : "Cross-validation",
-                                  MakeFoldsDispatch(launch), stop_view};
+                                  [this, launch](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+                                      return MakeFoldsDispatch(launch.Of(nodes, links));
+                                  },
+                                  stop_view};
     // A graph that trains nothing and whose Data Split's rows come through a
     // model step: after the data loads, its folds run the data steps alone,
-    // with no compile gate (TOFIX272 272.3). They read the graph as it is
-    // after the loads: loading a Data Input can rename its dataset.
+    // with no compile gate (TOFIX272 272.3).
     if (cyxwiz::FittedModelStepOf(graph.nodes, graph.links))
         marked_launch_->without_training = [this, launch](const std::vector<MLNode>& nodes,
                                                           const std::vector<NodeLink>& links) {
-            FoldsLaunch loaded = launch;
-            loaded.graph.nodes = nodes;
-            loaded.graph.links = links;
+            const FoldsLaunch loaded = launch.Of(nodes, links);
             // The graph the run fits, for Train on all rows' "the graph changed".
             if (node_editor_) loaded.view->RunFingerprint(FoldsFingerprintOf(nodes, links));
             StartFoldsTask(loaded, [loaded](const cyxwiz::CrossValidationCallbacks& callbacks) {
@@ -4224,7 +4224,8 @@ std::string MainWindow::StartLearningRateRangeTest(const cyxwiz::LearningRateRan
             config.learning_rate_range.enabled = true;
             return engine(std::move(config), std::max(1, settings.steps), batch_size, {}, std::move(done));
         };
-    marked_launch_ = MarkedLaunch{"Learning rate range test", std::move(dispatch), [this](const std::string& why) {
+    const auto dispatch_for = [dispatch = std::move(dispatch)](const auto&, const auto&) { return dispatch; };
+    marked_launch_ = MarkedLaunch{"Learning rate range test", dispatch_for, [this](const std::string& why) {
                                       if (model_panel_) model_panel_->RangeLaunchEnded(why);
                                   }};
     StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
@@ -4523,7 +4524,8 @@ std::string MainWindow::StartTrainOnAllRows(std::shared_ptr<cyxwiz::FoldsView> v
                          pool.train_rows, pool.test_rows, epochs);
             return engine(std::move(config), epochs, batch_size, std::move(plot_panel), std::move(done));
         };
-    MarkedLaunch launch{"Train on all rows", std::move(dispatch), not_started};
+    const auto dispatch_for = [dispatch = std::move(dispatch)](const auto&, const auto&) { return dispatch; };
+    MarkedLaunch launch{"Train on all rows", dispatch_for, not_started};
     launch.all_rows = true;
     launch.all_rows_table = table;
     launch.launch_ended = [this, weak, table, epochs, rows, not_started, run_graph = OpenGraphIdentity()](
@@ -4642,8 +4644,12 @@ void MainWindow::StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> n
         not_started("Not started: " + why + ".");
         return;
     }
-    marked_launch_ = MarkedLaunch{what, MakeTrialsDispatch(nodes, links, begin, not_started), not_started,
-                                  runner != SearchRunner::Architecture};
+    marked_launch_ = MarkedLaunch{what,
+                                  [this, begin, not_started](const std::vector<MLNode>& loaded_nodes,
+                                                             const std::vector<NodeLink>& loaded_links) {
+                                      return MakeTrialsDispatch(loaded_nodes, loaded_links, begin, not_started);
+                                  },
+                                  not_started, runner != SearchRunner::Architecture};
     StartTrainingFromGraph(nodes, links);
 }
 
@@ -5191,7 +5197,8 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             };
         }
 
-        auto dispatch_training = marked ? marked->dispatch : MakeEngineGraphTrainingDispatch(registry, tm);
+        auto dispatch_training =
+            marked ? marked->dispatch_for(nodes, links) : MakeEngineGraphTrainingDispatch(registry, tm);
         const std::string source_dataset = config.dataset_name;  // the Data Input's own (its column roles)
         const std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel =
             other_runner ? std::weak_ptr<cyxwiz::TrainingPlotPanel>()

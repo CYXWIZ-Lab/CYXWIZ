@@ -2749,8 +2749,9 @@ void TrainingPlotPanel::RenderRunComparisonTable() {
     ui::BeginCard("##dash_runs");
     // The title, then the card's actions at the right (they wrap when narrow).
     ImGui::AlignTextToFramePadding();
-    ui::CardTitle("Runs", "this session, best test accuracy first");
-    ui::Tooltip("Ranked by test accuracy, then validation accuracy and loss, then time.");
+    ui::CardTitle("Runs", "this session, best test result first");
+    ui::Tooltip("Ranked by the test result, then the validation result and loss, then time. Runs judged by the same "
+                "measure stand together.");
     const bool has_runs = !runs.rows.empty();
     const char* columns_label = runs_all_columns_ ? "Key columns###runs_columns" : "All columns###runs_columns";
     const char* export_label = "Export " ICON_FA_CHEVRON_DOWN "###runs_export";

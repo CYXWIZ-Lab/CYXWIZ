@@ -233,7 +233,10 @@ private:
     // memory question and preparation, and only the dispatch differs.
     struct MarkedLaunch {
         std::string what;  // "Cross-validation", for the log
-        ::gui::GraphTrainingDispatch dispatch;
+        // Makes the dispatch once the launch's data is loaded, for the graph
+        // as it is then: a load names its dataset anew, so a runner that
+        // kept the graph from the press would look for one nothing has.
+        std::function<::gui::GraphTrainingDispatch(const std::vector<MLNode>&, const std::vector<NodeLink>&)> dispatch_for;
         std::function<void(const std::string&)> not_started;  // it stopped before its dispatch: why
         // The graph launched is the canvas's (its recipes count in the model
         // fingerprint); false: an architecture search's graph.
@@ -294,6 +297,10 @@ private:
         // The graph launched, captured on the UI thread: each fold runs its
         // data steps before the Data Split from it.
         cyxwiz::CrossValidationGraph graph;
+        // The same launch with the graph as it is once its data is loaded.
+        FoldsLaunch Of(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const {
+            return {view, settings, results_table, {nodes, links, graph.roots}};
+        }
     };
     // The graph's Cross-Validation / Learning Curves node (the first one), read.
     struct FoldsNode {

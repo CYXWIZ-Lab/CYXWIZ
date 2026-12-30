@@ -35,7 +35,7 @@ struct TrialChange {
 };
 
 struct TrialSetup {
-    std::vector<gui::MLNode> nodes;
+    std::vector<gui::MLNode> nodes;  // the graph launched, as it is once its data is loaded
     std::vector<gui::NodeLink> links;
     TrainingConfiguration launched;  // as Train's launcher handed it to the dispatch
     TrainingRecipe recipe;           // how that prepared data trains
@@ -43,6 +43,11 @@ struct TrialSetup {
     // (an architecture search's version, same data nodes): always compiled.
     bool other_architecture = false;
 };
+
+// `setup` with an architecture search's version in place of the launched
+// graph. The version may be from before the launch loaded the data: its Data
+// Inputs are the launched graph's.
+TrialSetup ArchitectureTrial(const TrialSetup& setup, std::vector<gui::MLNode> nodes, std::vector<gui::NodeLink> links);
 
 struct TrialScore {
     bool regression = false;

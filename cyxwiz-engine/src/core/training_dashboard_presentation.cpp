@@ -193,9 +193,11 @@ std::string Trend(const Series& epochs, bool training, bool lower_is_better) {
                                                   : (training ? "rising every epoch" : "rose every epoch")) + range;
     const double slope = Slope(epochs, 5);
     const double threshold = lower_is_better ? 0.002 : 0.05;
-    if (std::abs(slope) < threshold) return "flat lately" + range;
+    // "Lately" is the last epochs; the two values are the whole run's.
+    const std::string run_range = " (" + value(epochs.y[0]) + " to " + value(epochs.y[n - 1]) + " over the run)";
+    if (std::abs(slope) < threshold) return "flat lately" + run_range;
     const bool improving = lower_is_better ? slope < 0.0 : slope > 0.0;
-    return std::string(improving ? "improving lately" : "getting worse lately") + range;
+    return std::string(improving ? "improving lately" : "getting worse lately") + run_range;
 }
 
 }  // namespace

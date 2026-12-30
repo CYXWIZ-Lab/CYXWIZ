@@ -19,6 +19,7 @@
 
 #include <parquet/arrow/reader.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -265,8 +266,17 @@ int main() {
         const auto unmarked = cyxwiz::RunTrial(other, {});
         Check(unmarked.ok && Close(unmarked.score.val_loss, same.score.val_loss),
               "unmarked, the launched model trains " + unmarked.error);
-        other.other_architecture = true;
-        const auto rebuilt = cyxwiz::RunTrial(other, {});
+        // The version kept from before the data was loaded still has the
+        // dataset's old name: it trains on the data launched.
+        for (auto& node : other.nodes)
+            if (node.id == data_input) node.parameters["dataset_name"] = "a name from before the load";
+        const cyxwiz::TrialSetup version = cyxwiz::ArchitectureTrial(setup, other.nodes, other.links);
+        const auto input = std::find_if(version.nodes.begin(), version.nodes.end(),
+                                        [&](const gui::MLNode& node) { return node.id == data_input; });
+        Check(version.other_architecture && input != version.nodes.end() &&
+                  input->parameters.at("dataset_name") == dataset,
+              "a version's Data Input is the launched graph's");
+        const auto rebuilt = cyxwiz::RunTrial(version, {});
         Check(rebuilt.ok && !Close(rebuilt.score.val_loss, same.score.val_loss),
               "marked, the wider model trains to another loss " + rebuilt.error);
     }
