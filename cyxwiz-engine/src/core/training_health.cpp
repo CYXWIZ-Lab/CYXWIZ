@@ -1,7 +1,6 @@
 #include "training_health.h"
 
 #include "algorithms/arrayfire_backend_utils.h"
-#include "algorithms/arrayfire_eval.h"
 #include "algorithms/optimizers/optimizer_norm.h"
 
 #include <cyxwiz/sequential.h>
@@ -91,8 +90,6 @@ void TrainingHealthRecorder::OnStep(const std::map<std::string, Tensor>& gradien
     // Conditional layers can skip a step. Count only observed gradients,
     // including explicit zero gradients, separately for each weight.
     const bool wide = af::isDoubleAvailable(af::getDevice());
-    std::vector<af::array*> values;
-    values.reserve(gradients.size());
     for (const auto& [name, gradient] : gradients) {
         if (gradient.Shape().size() < 2) continue;  // weights only, not biases or norms' scales
         const af::array norm = HealthNorm(UnorderedValues(gradient), wide);
@@ -109,10 +106,13 @@ void TrainingHealthRecorder::OnStep(const std::map<std::string, Tensor>& gradien
             stats.value = stats.value + (norm - stats.value) / static_cast<float>(stats.samples + 1);
         }
         ++stats.samples;
-        values.push_back(&stats.value);
+        // Evaluate each step to bound the size of the lazy expressions, and
+        // each weight by itself. A kernel's inputs are its parameters: from
+        // the second sample on, sixteen running means and their norms in one
+        // launch pass the 1024 bytes an integrated GPU takes (Intel's under
+        // macOS: CL_INVALID_KERNEL, and the run failed at its second report).
+        stats.value.eval();
     }
-    // Evaluate together each step to bound the size of the lazy expressions.
-    EvalArrayList(values);
 }
 
 void TrainingHealthRecorder::OnValidationOutput(size_t module_index, const Module& module, const Tensor& output) {

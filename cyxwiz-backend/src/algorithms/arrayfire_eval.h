@@ -37,6 +37,15 @@ inline void EvalArrays(const Arrays&... arrays) {
 // must have one shape and one type, as for EvalArrays; an empty list does nothing. Up to
 // 16 arrays go into one launch: a kernel's inputs and outputs are its
 // parameters, and a device caps their size (4352 bytes on NVIDIA OpenCL).
+//
+// Sixteen is no bound for every device. The cap counts the inputs of all the
+// arrays of a launch, and Intel's integrated GPU under macOS takes 1024 bytes
+// (CL_DEVICE_MAX_PARAMETER_SIZE; the CPU, as an OpenCL device there, 4096).
+// Sixteen running means of three inputs each were refused there
+// (CL_INVALID_KERNEL at clCreateKernel; fourteen passed), and training stopped
+// at its second progress report (2026-12-30). Keep a list for arrays that share
+// work and have few inputs each. Evaluate independent carried values one at a
+// time (x.eval()), as TrainingHealthRecorder::OnStep does.
 inline void EvalArrayList(const std::vector<af::array*>& arrays) {
     constexpr size_t kPerLaunch = 16;
     for (size_t first = 0; first < arrays.size(); first += kPerLaunch) {

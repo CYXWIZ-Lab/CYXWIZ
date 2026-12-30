@@ -98,6 +98,8 @@ Require:
 
 - complete forward/loss/metric/backward/optimizer execution;
 - exact callback and metric-sampling cadence;
+- per-parameter carried values (health, accumulators) past their second update
+  on an accelerator, with sixteen or more weight tensors;
 - validation, early stopping, terminal metrics, and checkpoint behavior;
 - trace group event/byte totals reconciling with run totals;
 - no unknown or large repeated hot-path materialization;
