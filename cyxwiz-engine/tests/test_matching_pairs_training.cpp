@@ -724,7 +724,8 @@ void TestTrial(const Entry& entry) {
     const Run run = runs::TrainPairs(entry, config, fs::temp_directory_path() / "cyxwiz_pairs_trial_run");
     Check(run.metrics.best_val_measure == trial.score.val_measure &&
               run.metrics.best_measure_epoch > 0 &&
-              losses[static_cast<size_t>(run.metrics.best_measure_epoch - 1)] == trial.score.val_loss,
+              losses[static_cast<size_t>(run.metrics.best_measure_epoch - 1)] == trial.score.val_loss &&
+              run.metrics.loss_history[static_cast<size_t>(run.metrics.best_measure_epoch - 1)] == trial.score.train_loss,
           "which is the epoch Train keeps: " + std::to_string(run.metrics.best_measure_epoch));
     std::error_code ignored;
     fs::remove_all(fs::temp_directory_path() / "cyxwiz_pairs_trial_run", ignored);

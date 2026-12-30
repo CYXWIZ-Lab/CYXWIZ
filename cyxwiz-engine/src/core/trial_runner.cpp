@@ -169,11 +169,11 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
             executor->Stop();
         }
     };
-    std::vector<float> val_losses(static_cast<size_t>(epochs) + 1, std::numeric_limits<float>::quiet_NaN());
-    const EpochCallback on_epoch = [&](int epoch, float train_loss, float, float val_loss, float val_acc, float) {
+    std::vector<TrialProgress> each_epoch;
+    const EpochCallback on_epoch = [&](int epoch, float train_loss, float train_acc, float val_loss, float val_acc, float) {
         // The executor numbers epochs from 1; val_loss is NaN when validation skipped it.
-        if (epoch > 0 && epoch <= epochs) val_losses[static_cast<size_t>(epoch)] = val_loss;
-        if (callbacks.on_epoch) callbacks.on_epoch({epoch, epochs, train_loss, val_loss, val_acc});
+        each_epoch.push_back({epoch, epochs, train_loss, val_loss, val_acc, train_acc});
+        if (callbacks.on_epoch) callbacks.on_epoch(each_epoch.back());
     };
     try {
         executor->Train(epochs, batch_size, on_batch, on_epoch);
@@ -190,7 +190,9 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
         return finish(m.terminal_reason.empty() ? std::string("training failed") : m.terminal_reason);
     outcome.epochs = m.last_executed_epoch;
     outcome.score.regression = UsesRegressionMetrics(executor->GetConfig());
-    outcome.score.has_validation = m.has_validation_metrics;
+    // Validation rows of classes that are not in Train have their measure alone.
+    const bool validated = m.has_validation_metrics || m.last_validated_epoch > 0;
+    outcome.score.has_validation = validated;
     outcome.score.val_loss = m.val_loss;
     outcome.score.val_accuracy = m.val_accuracy;
     outcome.score.val_mae = m.val_mae;
@@ -201,15 +203,23 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
         outcome.score.measure = m.measure;
         if (keeps_best && m.best_val_measure) {
             outcome.score.val_measure = m.best_val_measure;
-            if (m.best_measure_epoch > 0 && m.best_measure_epoch <= epochs)
-                outcome.score.val_loss = val_losses[static_cast<size_t>(m.best_measure_epoch)];
+            const auto best = std::find_if(each_epoch.begin(), each_epoch.end(),
+                                           [&m](const TrialProgress& p) { return p.epoch == m.best_measure_epoch; });
+            if (best != each_epoch.end()) {
+                outcome.score.val_loss = best->val_loss;
+                outcome.score.val_accuracy = best->val_accuracy;
+                outcome.score.train_loss = best->train_loss;
+                outcome.score.train_accuracy = best->train_accuracy;
+            }
         } else if (m.val_measure.value) {
             outcome.score.val_measure = static_cast<float>(*m.val_measure.value);
         }
-        if (!NoValidationLoss(executor->GetConfig()).empty())
+        if (!NoValidationLoss(executor->GetConfig()).empty()) {
             outcome.score.val_loss = std::numeric_limits<float>::quiet_NaN();
+            outcome.score.val_accuracy = kNoAccuracy;
+        }
     }
-    if (!m.has_validation_metrics) return finish("the graph has no validation part to score the trial on");
+    if (!validated) return finish("the graph has no validation part to score the trial on");
     outcome.ok = true;
     finish({});
     spdlog::info("Trial: {} changes, {} epochs, validation loss {:.4f}{}{}", changes.size(), outcome.epochs,

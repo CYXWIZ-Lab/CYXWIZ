@@ -59,7 +59,7 @@ struct TrialScore {
 
 struct TrialProgress {
     int epoch = 0, epochs = 0;  // 1-based epoch just finished
-    float train_loss = 0.0f, val_loss = 0.0f, val_accuracy = 0.0f;
+    float train_loss = 0.0f, val_loss = 0.0f, val_accuracy = 0.0f, train_accuracy = 0.0f;
 };
 
 struct TrialCallbacks {

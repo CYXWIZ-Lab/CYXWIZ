@@ -508,10 +508,17 @@ void HyperparamSearchPanel::RenderScoreBars(const std::vector<TrialResult>& resu
     const ui::Tokens& t = ui::CurrentTokens();
     const SearchConfig& ran = search_engine_->GetConfig();
     ImGui::TextColored(t.text_dim, "%s per trial", sp::ObjectiveName(ran.objective, MeasureOf(results)).c_str());
-    float top = 0.0f;
-    for (const auto& r : results)
-        if (r.completed) top = std::max(top, ObjectiveValue(ran, r));
-    if (top <= 0.0f) top = 1.0f;
+    // The bars start at 0, or at the lowest score when one is below it (a gain in dB).
+    float top = 0.0f, bottom = 0.0f;
+    bool any = false;
+    for (const auto& r : results) {
+        if (!r.completed) continue;
+        const float value = ObjectiveValue(ran, r);
+        top = any ? std::max(top, value) : value;
+        bottom = std::min(bottom, value);
+        any = true;
+    }
+    if (top <= bottom) top = bottom + 1.0f;
 
     const float height = 90.0f;
     const float label_height = ImGui::GetTextLineHeight();
@@ -527,7 +534,7 @@ void HyperparamSearchPanel::RenderScoreBars(const std::vector<TrialResult>& resu
     for (size_t i = 0; i < n; ++i) {
         const TrialResult& r = results[i];
         const float x = at.x + 8.0f + static_cast<float>(i) * (bar + gap);
-        const float h = r.completed ? std::max(2.0f, (base - plot_top) * ObjectiveValue(ran, r) / top) : 4.0f;
+        const float h = r.completed ? std::max(2.0f, (base - plot_top) * (ObjectiveValue(ran, r) - bottom) / (top - bottom)) : 4.0f;
         const ImVec4 colour = !r.completed ? ui::WithAlpha(t.error, 0.55f) : r.trial_id == best_id ? t.accent_text : t.accent;
         draw->AddRectFilled(ImVec2(x, base - h), ImVec2(x + bar, base), ui::ToU32(colour), 3.0f, ImDrawFlags_RoundCornersTop);
         const std::string label = std::to_string(r.trial_id + 1);
