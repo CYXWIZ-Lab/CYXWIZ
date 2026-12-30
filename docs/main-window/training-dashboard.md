@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-30
 related:
   - ../user-guide/training/train-and-watch.md
   - ../user-guide/training/checkpoints-and-early-stopping.md
@@ -82,6 +82,9 @@ The first card says what the run is doing, in plain words.
   - the active model, the one the Engine keeps for testing and export: "the
     best validation checkpoint, epoch 10 (validation loss 0.2554, accuracy
     92.61%)", or "the final state of the run" when no checkpoint was kept.
+    A run whose best epoch is chosen by a measure of its own names that
+    measure first: a time-to-event run "(validation C-index 0.721, loss
+    4.3125)". So does a checkpoint of such a run that you load for testing.
     The best is put back whole: its weights with the optimizer and the
     learning rate schedule as they were at that epoch, so training on from it
     continues from the best epoch, not from the last one. A run continued
