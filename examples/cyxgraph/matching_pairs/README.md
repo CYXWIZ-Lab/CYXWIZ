@@ -55,7 +55,8 @@ The Data Split keeps 36 recordings for Validation and 36 for Test, and trains on
 
 1. Open one of the graphs (**File > Open**, or the Asset Browser).
 2. Select **Train** (F5). It loads the recordings and runs 60 epochs of 9
-   batches, and does not stop early. It takes @OPEN@ on @OPEN@.
+   batches, and does not stop early. It takes about half a minute on a laptop
+   processor (Intel Core i5-8250U).
 3. Watch **Validation mean recall** in the Training Dashboard. The best epoch is
    the one with the highest.
 4. Select **Run Test** for the recalls over the 36 recordings kept for it.
@@ -83,30 +84,37 @@ Counted so: a straight line through the 288 Train rows gives the seconds a text
 should take, the nearest recordings come first, and equally near ones count as
 drawn blindly.
 
-<!-- OPEN: every @OPEN@ on this page comes from
-     test_matching_pairs_example --measure 7 1 2 -->
-
 The trained graphs, each from three seeds of the Data Loader (the model and its
-batches; 7 is the graphs' own). Recalls are of Test, at the best Validation epoch:
+batches; 7 is the graphs' own). Recalls are of Test, with the weights of the best
+Validation epoch, and the scale and the bias are of the same weights:
 
-| Start | Seed | Mean recall | Text to audio @1 / @5 / @10 | Audio to text @1 / @5 / @10 | Best epoch | Final scale | Final bias |
+| Start | Seed | Mean recall | Text to audio @1 / @5 / @10 | Audio to text @1 / @5 / @10 | Best epoch | Scale | Bias |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Softmax | 7 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | |
-| Softmax | 1 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | |
-| Softmax | 2 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | |
-| Sigmoid, bias from -10 | 7 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
-| Sigmoid, bias from -10 | 1 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
-| Sigmoid, bias from -10 | 2 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
-| Sigmoid, bias from -3.43 | 7 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
-| Sigmoid, bias from -3.43 | 1 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
-| Sigmoid, bias from -3.43 | 2 | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ | @OPEN@ |
+| Softmax | 7 | 94.9 % | 80.6 / 100.0 / 100.0 % | 88.9 / 100.0 / 100.0 % | 59 | 25.6 | |
+| Softmax | 1 | 99.5 % | 100.0 / 100.0 / 100.0 % | 97.2 / 100.0 / 100.0 % | 59 | 25.3 | |
+| Softmax | 2 | 96.3 % | 88.9 / 100.0 / 100.0 % | 88.9 / 100.0 / 100.0 % | 60 | 23.9 | |
+| Sigmoid, bias from -10 | 7 | 97.2 % | 91.7 / 100.0 / 100.0 % | 91.7 / 100.0 / 100.0 % | 25 | 13.3 | -9.89 |
+| Sigmoid, bias from -10 | 1 | 97.7 % | 91.7 / 100.0 / 100.0 % | 94.4 / 100.0 / 100.0 % | 19 | 12.6 | -9.89 |
+| Sigmoid, bias from -10 | 2 | 98.1 % | 94.4 / 100.0 / 100.0 % | 94.4 / 100.0 / 100.0 % | 32 | 14.0 | -9.93 |
+| Sigmoid, bias from -3.43 | 7 | 94.4 % | 86.1 / 100.0 / 100.0 % | 80.6 / 100.0 / 100.0 % | 57 | 20.8 | -3.78 |
+| Sigmoid, bias from -3.43 | 1 | 96.3 % | 88.9 / 100.0 / 100.0 % | 88.9 / 100.0 / 100.0 % | 34 | 15.4 | -3.66 |
+| Sigmoid, bias from -3.43 | 2 | 94.9 % | 88.9 / 100.0 / 100.0 % | 80.6 / 100.0 / 100.0 % | 33 | 15.5 | -3.64 |
+
+Every start does far better than length alone, and always has the right one among
+its first five of 36. They differ only in how often it comes first.
+
+**Neither form wins here.** The three seeds average 96.9 % for Softmax, 97.7 % for
+Sigmoid from -10 and 95.2 % for Sigmoid from -3.43, and Softmax alone moves by 4.6
+points from one seed to another. Sigmoid has its best epoch earlier in every run,
+at 19 to 57 of 60 against 59 or 60.
 
 The last three rows are the Sigmoid graph with another **Start bias**. The papers
 start at -10 for batches of thousands of pairs, where almost every pair is wrong.
 In a batch of 32, one of 32 is right, and a model that knows nothing should say
-so: that is a bias of -ln(31) = -3.43. An optimizer such as AdamW moves a weight
-by about the learning rate a step, so in the 540 steps of this run a bias can move
-by about 1, and where it starts matters.
+so: that is a bias of -ln(31) = -3.43. It did not help here. An optimizer such as
+AdamW moves a weight by about the learning rate a step at most, so in the 540 steps
+of this run a bias can move by about 1. It moved by 0.1 to 0.4 before the best
+epoch: a bias stays near where it starts.
 
 Do not read much into a few points. One recording is 2.8 points of a recall@1, and
 another 36 recordings are another test: over a thousand random choices of 36, the
