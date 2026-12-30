@@ -74,13 +74,20 @@ public:
     // The model is not wanted any more: a call that can end early does
     void Leave() { leave_ = true; }
 
+    // The next requests are of a caller who sets this when it leaves; its own thread's
+    void AskedBy(std::shared_ptr<const std::atomic<bool>> left) { caller_left_ = std::move(left); }
+
 protected:
     bool Refuse(std::string problem);
     bool RefuseRequest(std::string problem);
 
+    // Whether nobody waits for the answer that is being made
+    bool Unwanted() const { return leave_ || (caller_left_ && *caller_left_); }
+
     std::atomic<bool> leave_{false};
 
 private:
+    std::shared_ptr<const std::atomic<bool>> caller_left_;
     std::string problem_;
     bool wrong_request_ = false;
 };
@@ -89,6 +96,10 @@ private:
 constexpr uint64_t kRunMemory = 64ull * 1024 * 1024;
 constexpr size_t kMostRowsAtOnce = 1024;
 size_t RowsFor(uint64_t bytes_per_row);
+
+// The threads one model computes with on the processor: those that the node may use, and at most
+// as many as there are cores. A second one on a core waits for the first.
+int ModelThreads();
 
 // Factory for creating model loaders
 class ModelLoaderFactory {
@@ -162,6 +173,9 @@ public:
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;
+
+    // Goes on with these tokens, by up to `most` more, and says whether the model came to an end
+    bool Write(const std::vector<int32_t>& prompt, int most, float temperature, std::vector<int32_t>& written, bool& ended);
 
     // Helper methods for different inference modes
     bool InferTextGeneration(

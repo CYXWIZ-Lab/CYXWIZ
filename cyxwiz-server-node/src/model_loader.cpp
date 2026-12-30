@@ -1,6 +1,7 @@
 #include "model_loader.h"
 #include "model_tensors.h"
 #include "core/path_text.h"
+#include "core/processor.h"
 #include <spdlog/spdlog.h>
 #include <fmt/ranges.h>  // For fmt::join
 #include <algorithm>
@@ -72,6 +73,10 @@ bool ModelLoader::RefuseRequest(std::string problem) {
 size_t RowsFor(uint64_t bytes_per_row) {
     if (bytes_per_row == 0) return kMostRowsAtOnce;
     return static_cast<size_t>(std::clamp<uint64_t>(kRunMemory / bytes_per_row, 1, kMostRowsAtOnce));
+}
+
+int ModelThreads() {
+    return std::max(1, std::min(core::UsedThreads(), core::ProcessorCores()));
 }
 
 // ============================================================================
@@ -250,7 +255,7 @@ bool ONNXLoader::Load([[maybe_unused]] const std::string& model_path, [[maybe_un
     try {
         impl_->env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "CyxWiz-ONNX");
         impl_->session_options = std::make_unique<Ort::SessionOptions>();
-        impl_->session_options->SetIntraOpNumThreads(4);
+        impl_->session_options->SetIntraOpNumThreads(ModelThreads());
         impl_->session_options->SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
         std::optional<Ort::MemoryInfo> where;
@@ -284,9 +289,14 @@ bool ONNXLoader::Load([[maybe_unused]] const std::string& model_path, [[maybe_un
         }
         const auto run = impl_->Memory(*where);
         if (model && run) {
-            const uint64_t row = run->most - std::min(run->most, model->now);
-            impl_->rows_at_once = RowsFor(row);
-            impl_->memory_usage = model->now + row * impl_->rows_at_once;
+            const uint64_t took = run->most - std::min(run->most, model->now);
+            impl_->rows_at_once = RowsFor(took);
+            impl_->memory_usage = model->now + took * impl_->rows_at_once;
+            const auto shape = impl_->input_specs.empty() ? std::vector<int64_t>{} : impl_->input_specs.front().shape;
+            if (!shape.empty() && shape[0] > 0) {  // it takes this many rows and no others, and that run had them
+                impl_->rows_at_once = static_cast<size_t>(shape[0]);
+                impl_->memory_usage = model->now + took;
+            }
         } else {
             impl_->rows_at_once = kMostRowsAtOnce;
             impl_->memory_usage = MemoryToLoad(model_path) / 2 + kRunMemory;
@@ -315,7 +325,7 @@ bool ONNXLoader::Infer(
     try {
         const auto host = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
 
-        std::vector<cyxwiz::Tensor> data;  // in the types the model takes, alive until the run is over
+        std::vector<cyxwiz::Tensor> data;  // what had to become the type the model takes, alive until the run is over
         std::vector<Ort::Value> input_tensors;
         data.reserve(impl_->input_specs.size());
         for (const auto& spec : impl_->input_specs) {
@@ -329,17 +339,17 @@ bool ONNXLoader::Infer(
             std::vector<int64_t> shape;
             for (const auto dim : given->second.Shape()) shape.push_back(static_cast<int64_t>(dim));
             if (auto problem = ShapeProblem(spec, shape, impl_->rows_at_once); !problem.empty()) return RefuseRequest(std::move(problem));
-            data.push_back(InType(given->second, *type));
-            auto& tensor = data.back();
+            const auto& tensor = given->second.GetDataType() == *type ? given->second : data.emplace_back(InType(given->second, *type));
             const auto elements = tensor.NumElements();
-            const auto add = [&]<class T>(T* values) {
-                input_tensors.push_back(Ort::Value::CreateTensor<T>(host, values, elements, shape.data(), shape.size()));
+            // ONNX Runtime asks for values it could write to, and only reads those of an input
+            const auto add = [&]<class T>(const T* values) {
+                input_tensors.push_back(Ort::Value::CreateTensor<T>(host, const_cast<T*>(values), elements, shape.data(), shape.size()));
             };
             switch (*type) {
-                case cyxwiz::DataType::Float64: add(tensor.Data<double>()); break;
-                case cyxwiz::DataType::Int32: add(tensor.Data<int32_t>()); break;
-                case cyxwiz::DataType::Int64: add(tensor.Data<int64_t>()); break;
-                default: add(tensor.Data<float>());
+                case cyxwiz::DataType::Float64: add(tensor.ReadData<double>()); break;
+                case cyxwiz::DataType::Int32: add(tensor.ReadData<int32_t>()); break;
+                case cyxwiz::DataType::Int64: add(tensor.ReadData<int64_t>()); break;
+                default: add(tensor.ReadData<float>());
             }
         }
 
@@ -361,8 +371,6 @@ bool ONNXLoader::Infer(
             for (const auto dim : results[i].GetTensorTypeAndShapeInfo().GetShape()) shape.push_back(static_cast<size_t>(dim));
             outputs[spec.name] = cyxwiz::Tensor(shape, results[i].GetTensorRawData(), *type);
         }
-        // The first output also under one name for all models
-        if (!outputs.empty()) outputs.try_emplace("output", outputs.at(impl_->output_specs.front().name));
         return true;
     } catch (const std::exception& e) {
         return Refuse(e.what());
@@ -430,7 +438,6 @@ public:
     // Configuration (set before Load)
     int n_ctx = 2048;           // Context window size
     int n_gpu_layers = 0;       // GPU offloading (0 = CPU only)
-    int n_threads = 4;          // CPU threads
 
     // Sampling parameters
     float temperature = 0.8f;
@@ -444,6 +451,26 @@ public:
     int vocab_size = 0;
     int embedding_dim = 0;
     bool is_embedding_model = false;
+
+    std::vector<llama_token> in_context;  // the tokens that the context holds, from the first on
+
+    // Reads the tokens into the context, and keeps the beginning that it already holds: a chat
+    // sends all of itself again with each message. False: llama.cpp could not read them.
+    bool Read(std::vector<llama_token> tokens) {
+        if (tokens.empty()) return false;
+        // The last one is always read: its scores say what comes next
+        const auto most = std::min(tokens.size() - 1, in_context.size());
+        const auto same = static_cast<llama_pos>(std::mismatch(tokens.begin(), tokens.begin() + most, in_context.begin()).first - tokens.begin());
+        in_context.clear();
+        const auto memory = llama_get_memory(ctx);
+        // Some models keep only what they read last, or a sum of it: those begin anew
+        const bool kept = same > 0 && llama_memory_seq_pos_min(memory, 0) == 0 && llama_memory_seq_rm(memory, 0, same, -1);
+        if (!kept) llama_memory_clear(memory, true);
+        const auto from = kept ? same : 0;
+        if (llama_decode(ctx, llama_batch_get_one(tokens.data() + from, static_cast<int32_t>(tokens.size()) - from)) != 0) return false;
+        in_context = std::move(tokens);
+        return true;
+    }
 
     // Detect model type from metadata
     bool DetectModelType() {
@@ -539,11 +566,13 @@ uint64_t GGUFLoader::MemoryToLoad([[maybe_unused]] const std::string& model_path
     };
     const uint64_t layers = number("block_count"), width = number("embedding_length"), heads = number("attention.head_count");
     const uint64_t shared_heads = number("attention.head_count_kv");  // 0: each head has its own
-    const uint64_t kept = heads == 0 ? 0 : width / heads * (shared_heads ? shared_heads : heads);
-    constexpr uint64_t kKeyAndValue = 2 * 2;  // of two bytes each
+    // A head usually has its share of the width, and says so when it has not
+    const uint64_t share = heads == 0 ? 0 : width / heads, key_width = number("attention.key_length"), value_width = number("attention.value_length");
+    const uint64_t kept = ((key_width ? key_width : share) + (value_width ? value_width : share)) * (shared_heads ? shared_heads : heads);
+    constexpr uint64_t kBytes = 2;  // of each number of a key or a value
     const auto words = of_type("tokenizer.ggml.tokens", GGUF_TYPE_ARRAY);
     const uint64_t scores = (words < 0 ? 0 : gguf_get_arr_n(file.get(), words)) * llama_context_default_params().n_ubatch * sizeof(float);
-    return weights + layers * kept * static_cast<uint64_t>(impl_->n_ctx) * kKeyAndValue + scores;
+    return weights + layers * kept * static_cast<uint64_t>(impl_->n_ctx) * kBytes + scores;
 #endif
 }
 
@@ -580,8 +609,7 @@ bool GGUFLoader::Load([[maybe_unused]] const std::string& model_path, [[maybe_un
             ctx_params.embeddings = true;
             ctx_params.n_ubatch = impl_->n_ctx;  // such a model reads all of a text together
         }
-        ctx_params.n_threads = impl_->n_threads;
-        ctx_params.n_threads_batch = impl_->n_threads;
+        ctx_params.n_threads = ctx_params.n_threads_batch = ModelThreads();
 
         // Create context
         impl_->ctx = llama_init_from_model(impl_->model, ctx_params);
@@ -659,6 +687,8 @@ bool GGUFLoader::Infer(
     return Refuse("This node was built without GGUF.");
 #else
     try {
+        // The node's owner can have changed how many it may use
+        llama_set_n_threads(impl_->ctx, ModelThreads(), ModelThreads());
         // By the input's name: "prompt" or "text", or "input_ids" for tokens
         if (impl_->is_embedding_model) {
             if (inputs.count("text")) return InferEmbeddings(inputs, outputs);
@@ -674,6 +704,34 @@ bool GGUFLoader::Infer(
     } catch (const std::exception& e) {
         return Refuse(e.what());
     }
+#endif
+}
+
+bool GGUFLoader::Write([[maybe_unused]] const std::vector<int32_t>& prompt, [[maybe_unused]] int most, [[maybe_unused]] float temperature,
+                       [[maybe_unused]] std::vector<int32_t>& written, [[maybe_unused]] bool& ended) {
+#ifndef CYXWIZ_HAS_GGUF
+    return false;
+#else
+    if (!impl_->Read(prompt)) return Refuse("llama.cpp could not read the text.");
+    if (temperature != impl_->sampler_temperature) impl_->SetupSampler(temperature);
+    llama_sampler_reset(impl_->sampler);  // it remembers what it wrote for the request before, to repeat less
+
+    const llama_vocab* vocab = llama_model_get_vocab(impl_->model);
+    written.clear();
+    ended = false;
+    while (static_cast<int>(written.size()) < most && !Unwanted()) {
+        llama_token token = llama_sampler_sample(impl_->sampler, impl_->ctx, -1);
+        ended = llama_vocab_is_eog(vocab, token);
+        if (ended) break;
+        written.push_back(token);
+        if (static_cast<int>(written.size()) == most) break;  // nobody asks what would come after it
+        if (llama_decode(impl_->ctx, llama_batch_get_one(&token, 1)) != 0) {
+            impl_->in_context.clear();
+            return Refuse("llama.cpp could not go on after " + std::to_string(written.size()) + " tokens.");
+        }
+        impl_->in_context.push_back(token);
+    }
+    return true;
 #endif
 }
 
@@ -721,15 +779,6 @@ bool GGUFLoader::InferTextGeneration(
 
     spdlog::debug("GGUF: Prompt tokenized to {} tokens", n_tokens);
 
-    // Clear memory for fresh generation
-    llama_memory_clear(llama_get_memory(impl_->ctx), true);
-
-    // Decode prompt tokens
-    llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
-    if (llama_decode(impl_->ctx, batch) != 0) {
-        return Refuse("llama.cpp could not read the prompt.");
-    }
-
     // What this request asks for
     const auto asked = [&](const char* setting, float usual) {
         const auto found = inputs.find(setting);
@@ -737,31 +786,9 @@ bool GGUFLoader::InferTextGeneration(
     };
     const int most = static_cast<int>(std::min(asked("max_tokens", static_cast<float>(impl_->max_tokens)),
                                                static_cast<float>(impl_->n_ctx - n_tokens)));
-    if (const float temperature = asked("temperature", impl_->temperature); temperature != impl_->sampler_temperature) {
-        impl_->SetupSampler(temperature);
-    }
-
-    // Generate completion tokens
     std::vector<llama_token> generated_tokens;
     bool finished = false;
-    while (static_cast<int>(generated_tokens.size()) < most && !leave_) {
-        // Sample next token
-        llama_token new_token = llama_sampler_sample(impl_->sampler, impl_->ctx, -1);
-
-        // Check for end of generation
-        if (llama_vocab_is_eog(vocab, new_token)) {
-            finished = true;
-            break;
-        }
-
-        generated_tokens.push_back(new_token);
-
-        // Decode new token
-        batch = llama_batch_get_one(&new_token, 1);
-        if (llama_decode(impl_->ctx, batch) != 0) {
-            return Refuse("llama.cpp could not go on after " + std::to_string(generated_tokens.size()) + " tokens.");
-        }
-    }
+    if (!Write(tokens, most, asked("temperature", impl_->temperature), generated_tokens, finished)) return false;
 
     spdlog::debug("GGUF: Generated {} tokens", generated_tokens.size());
 
@@ -776,7 +803,6 @@ bool GGUFLoader::InferTextGeneration(
     }
 
     outputs["completion"] = cyxwiz::Tensor({completion.length()}, completion.data(), cyxwiz::DataType::UInt8);
-    outputs["output"] = outputs["completion"];
     // Read, written, and whether it could have gone on
     const int32_t counts[] = {n_tokens, static_cast<int32_t>(generated_tokens.size()), finished ? 0 : 1};
     outputs["tokens"] = cyxwiz::Tensor({3}, counts, cyxwiz::DataType::Int32);
@@ -822,6 +848,7 @@ bool GGUFLoader::InferEmbeddings(
 
     // Clear memory and decode
     llama_memory_clear(llama_get_memory(impl_->ctx), true);
+    impl_->in_context.clear();
     llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
 
     if (llama_decode(impl_->ctx, batch) != 0) {
@@ -840,7 +867,6 @@ bool GGUFLoader::InferEmbeddings(
     std::memcpy(output_tensor.Data(), embeddings, impl_->embedding_dim * sizeof(float));
 
     outputs["embedding"] = std::move(output_tensor);
-    outputs["output"] = outputs["embedding"];  // Alias
 
     return true;
 #endif
@@ -859,39 +885,14 @@ bool GGUFLoader::InferTokens(
     if (n_tokens == 0 || n_tokens > impl_->n_ctx) {
         return RefuseRequest("The model reads 1 to " + std::to_string(impl_->n_ctx) + " tokens.");
     }
-    std::vector<llama_token> tokens(ids.ReadData<int32_t>(), ids.ReadData<int32_t>() + n_tokens);
-
-    // Get vocab for EOG check
-    const llama_vocab* vocab = llama_model_get_vocab(impl_->model);
-
-    // Clear memory
-    llama_memory_clear(llama_get_memory(impl_->ctx), true);
-
-    // Decode input tokens
-    llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
-    if (llama_decode(impl_->ctx, batch) != 0) {
-        return RefuseRequest("llama.cpp could not read the tokens. Are they all of this model?");
+    const std::vector<llama_token> tokens(ids.ReadData<int32_t>(), ids.ReadData<int32_t>() + n_tokens);
+    if (std::any_of(tokens.begin(), tokens.end(), [&](llama_token token) { return token < 0 || token >= impl_->vocab_size; })) {
+        return RefuseRequest("The tokens of this model are 0 to " + std::to_string(impl_->vocab_size - 1) + ".");
     }
 
-    // Generate completion tokens
     std::vector<llama_token> generated_tokens;
-    generated_tokens.reserve(impl_->max_tokens);
-
-    const int most = std::min(impl_->max_tokens, impl_->n_ctx - n_tokens);
-    for (int i = 0; i < most && !leave_; ++i) {
-        llama_token new_token = llama_sampler_sample(impl_->sampler, impl_->ctx, -1);
-
-        if (llama_vocab_is_eog(vocab, new_token)) {
-            break;
-        }
-
-        generated_tokens.push_back(new_token);
-
-        batch = llama_batch_get_one(&new_token, 1);
-        if (llama_decode(impl_->ctx, batch) != 0) {
-            return Refuse("llama.cpp could not go on after " + std::to_string(generated_tokens.size()) + " tokens.");
-        }
-    }
+    bool finished = false;
+    if (!Write(tokens, std::min(impl_->max_tokens, impl_->n_ctx - n_tokens), impl_->temperature, generated_tokens, finished)) return false;
 
     // Create output tensor with token IDs
     std::vector<size_t> shape = {generated_tokens.size()};
@@ -899,7 +900,6 @@ bool GGUFLoader::InferTokens(
     std::memcpy(output_tensor.Data(), generated_tokens.data(), generated_tokens.size() * sizeof(int32_t));
 
     outputs["output_ids"] = std::move(output_tensor);
-    outputs["output"] = outputs["output_ids"];
 
     return true;
 #endif
@@ -928,6 +928,7 @@ void GGUFLoader::Unload() {
         if (impl_->ctx) {
             llama_free(impl_->ctx);
             impl_->ctx = nullptr;
+            impl_->in_context.clear();
         }
         if (impl_->model) {
             llama_model_free(impl_->model);

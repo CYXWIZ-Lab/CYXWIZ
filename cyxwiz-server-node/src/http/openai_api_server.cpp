@@ -20,6 +20,7 @@ namespace cyxwiz::servernode {
 namespace {
 
 using json = nlohmann::json;
+using local_http::FloatJson;
 
 // A request that is answered with an error
 struct Problem {
@@ -28,17 +29,18 @@ struct Problem {
     std::string message;
 };
 
-void Give(httplib::Response& res, const json& body) {
+template <class Json>
+void Give(httplib::Response& res, const Json& body) {
     // PowerShell reads what does not say its letters as Latin-1
-    res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), "application/json; charset=utf-8");
+    res.set_content(body.dump(-1, ' ', false, Json::error_handler_t::replace), "application/json; charset=utf-8");
 }
 
-void Give(httplib::Response& res, const Problem& problem) {
+void Refuse(httplib::Response& res, const Problem& problem) {
     res.status = problem.status;
-    Give(res, {{"error",
-                {{"message", problem.message},
-                 {"type", problem.status < 500 ? "invalid_request_error" : "server_error"},
-                 {"code", problem.code}}}});
+    Give(res, json{{"error",
+                    {{"message", problem.message},
+                     {"type", problem.status < 500 ? "invalid_request_error" : "server_error"},
+                     {"code", problem.code}}}});
 }
 
 [[noreturn]] void WrongRequest(std::string message) { throw Problem{400, "invalid_request", std::move(message)}; }
@@ -71,8 +73,8 @@ std::string ModelAsked(const json& body) {
     return model;
 }
 
-ModelAnswer Ask(DeploymentManager& models, const std::string& model, Tensors inputs) {
-    auto answer = models.Run(model, std::move(inputs));
+ModelAnswer Ask(DeploymentManager& models, const httplib::Request& req, const std::string& model, Tensors inputs) {
+    auto answer = models.Run(model, std::move(inputs), req.is_connection_closed);
     switch (answer.kind) {
         case ModelAnswer::Kind::Given: return answer;
         case ModelAnswer::Kind::NoSuchModel: throw Problem{404, "model_not_found", answer.problem};
@@ -126,6 +128,12 @@ cyxwiz::Tensor NumbersOf(const json& input, const json& given_shape) {
     return cyxwiz::Tensor(shape, values.data(), cyxwiz::DataType::Float32);
 }
 
+// The first of its outputs, as the model lists them. One that was given tokens has another than for a text.
+const cyxwiz::Tensor& FirstOutput(const ModelAnswer& answer) {
+    const auto listed = answer.outputs.find(answer.first_output);
+    return listed != answer.outputs.end() ? listed->second : answer.outputs.begin()->second;
+}
+
 Tensors InputsOf(const json& body) {
     Tensors inputs;
     if (const auto several = body.find("inputs"); several != body.end()) {
@@ -157,7 +165,7 @@ struct Completion {
     const char* finish_reason = "stop";
 };
 
-Completion Complete(DeploymentManager& models, const json& body, const std::string& prompt) {
+Completion Complete(DeploymentManager& models, const httplib::Request& req, const json& body, const std::string& prompt) {
     if (const auto stream = body.find("stream"); stream != body.end() && *stream == true) {
         WrongRequest("The node answers in one piece: leave out \"stream\".");
     }
@@ -168,7 +176,7 @@ Completion Complete(DeploymentManager& models, const json& body, const std::stri
         if (value >= 0) inputs.emplace(setting, cyxwiz::Tensor({1}, &value, cyxwiz::DataType::Float32));
     }
     Completion made;
-    made.answer = Ask(models, ModelAsked(body), std::move(inputs));
+    made.answer = Ask(models, req, ModelAsked(body), std::move(inputs));
     const auto text = made.answer.outputs.find("completion");
     if (text == made.answer.outputs.end()) throw Problem{400, "invalid_input", "This model does not write text."};
     made.text.assign(static_cast<const char*>(text->second.ReadData()), text->second.NumElements());
@@ -270,21 +278,21 @@ void OpenAIAPIServer::RegisterRoutes(httplib::Server& server) {
     // Asked once a request is read: one that is turned away unread gets no answer on Windows
     server.set_pre_request_handler([only_this_machine = core::OnlyThisMachine(address_)](const auto& req, auto& res) {
         if (!local_http::FromAWebsite(req, only_this_machine)) return httplib::Server::HandlerResponse::Unhandled;
-        Give(res, Problem{403, "not_a_program", "The node answers programs, not websites."});
+        Refuse(res, Problem{403, "not_a_program", "The node answers programs, not websites."});
         return httplib::Server::HandlerResponse::Handled;
     });
     server.set_exception_handler([](const auto&, auto& res, std::exception_ptr thrown) {
         try {
             std::rethrow_exception(thrown);
         } catch (const Problem& problem) {
-            Give(res, problem);
+            Refuse(res, problem);
         } catch (const std::exception& e) {
-            Give(res, Problem{500, "inference_error", e.what()});
+            Refuse(res, Problem{500, "inference_error", e.what()});
         }
     });
 
     server.Get("/health", [this](const httplib::Request&, httplib::Response& res) {
-        Give(res, {{"status", "healthy"}, {"server_type", "cyxwiz-server-node"}, {"active_deployments", models_.Answering()}});
+        Give(res, json{{"status", "healthy"}, {"server_type", "cyxwiz-server-node"}, {"active_deployments", models_.Answering()}});
     });
 
     server.Get("/v1/models", [this](const httplib::Request&, httplib::Response& res) {
@@ -294,13 +302,13 @@ void OpenAIAPIServer::RegisterRoutes(httplib::Server& server) {
             data.push_back({{"id", info.model.id}, {"object", "model"}, {"created", info.since}, {"owned_by", "cyxwiz"},
                             {"name", info.model.name}});
         }
-        Give(res, {{"object", "list"}, {"data", std::move(data)}});
+        Give(res, json{{"object", "list"}, {"data", std::move(data)}});
     });
 
     server.Get("/v1/deployments", [this](const httplib::Request&, httplib::Response& res) {
         auto list = json::array();
         for (const auto& info : models_.List()) list.push_back(Details(info));
-        Give(res, {{"count", list.size()}, {"deployments", list}});
+        Give(res, json{{"count", list.size()}, {"deployments", list}});
     });
 
     server.Get("/v1/deployments/:id", [this](const httplib::Request& req, httplib::Response& res) {
@@ -315,40 +323,40 @@ void OpenAIAPIServer::RegisterRoutes(httplib::Server& server) {
         const auto start = std::chrono::steady_clock::now();
         const auto body = Body(req);
         const auto model = ModelAsked(body);
-        const auto answer = Ask(models_, model, InputsOf(body));
-        const auto& output = answer.outputs.at("output");
-        Give(res, {{"deployment_id", answer.id},
-                   {"model", answer.name},
-                   {"latency_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()},
-                   {"output", AsFloats(output)},
-                   {"shape", output.Shape()}});
+        const auto answer = Ask(models_, req, model, InputsOf(body));
+        const auto& output = FirstOutput(answer);
+        Give(res, FloatJson{{"deployment_id", answer.id},
+                            {"model", answer.name},
+                            {"latency_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()},
+                            {"output", AsFloats(output)},
+                            {"shape", output.Shape()}});
     });
 
     server.Post("/v1/completions", [this](const httplib::Request& req, httplib::Response& res) {
         const auto body = Body(req);
-        const auto made = Complete(models_, body, Text(body, "prompt"));
-        Give(res, {{"id", "cmpl-" + made.answer.id.substr(4)},
-                   {"object", "text_completion"},
-                   {"created", std::time(nullptr)},
-                   {"model", made.answer.name},
-                   {"choices", json::array({{{"text", made.text},
-                                             {"index", 0},
-                                             {"logprobs", nullptr},
-                                             {"finish_reason", made.finish_reason}}})},
-                   {"usage", made.usage}});
+        const auto made = Complete(models_, req, body, Text(body, "prompt"));
+        Give(res, json{{"id", "cmpl-" + made.answer.id.substr(4)},
+                       {"object", "text_completion"},
+                       {"created", std::time(nullptr)},
+                       {"model", made.answer.name},
+                       {"choices", json::array({{{"text", made.text},
+                                                 {"index", 0},
+                                                 {"logprobs", nullptr},
+                                                 {"finish_reason", made.finish_reason}}})},
+                       {"usage", made.usage}});
     });
 
     server.Post("/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
         const auto body = Body(req);
-        const auto made = Complete(models_, body, PromptOf(body));
-        Give(res, {{"id", "chatcmpl-" + made.answer.id.substr(4)},
-                   {"object", "chat.completion"},
-                   {"created", std::time(nullptr)},
-                   {"model", made.answer.name},
-                   {"choices", json::array({{{"index", 0},
-                                             {"message", {{"role", "assistant"}, {"content", made.text}}},
-                                             {"finish_reason", made.finish_reason}}})},
-                   {"usage", made.usage}});
+        const auto made = Complete(models_, req, body, PromptOf(body));
+        Give(res, json{{"id", "chatcmpl-" + made.answer.id.substr(4)},
+                       {"object", "chat.completion"},
+                       {"created", std::time(nullptr)},
+                       {"model", made.answer.name},
+                       {"choices", json::array({{{"index", 0},
+                                                 {"message", {{"role", "assistant"}, {"content", made.text}}},
+                                                 {"finish_reason", made.finish_reason}}})},
+                       {"usage", made.usage}});
     });
 
     server.Post("/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
@@ -357,19 +365,19 @@ void OpenAIAPIServer::RegisterRoutes(httplib::Server& server) {
         auto texts = body.value("input", json());
         if (texts.is_string()) texts = json::array({texts});
         if (!texts.is_array() || texts.empty()) WrongRequest("\"input\" is not a text, nor an array of texts.");
-        auto data = json::array();
+        auto data = FloatJson::array();
         std::string name;
         for (const auto& text : texts) {
             if (!text.is_string()) WrongRequest("\"input\" is not a text, nor an array of texts.");
             Tensors inputs;
             inputs.emplace("text", TextTensor(text.get<std::string>()));
-            const auto answer = Ask(models_, model, std::move(inputs));
+            const auto answer = Ask(models_, req, model, std::move(inputs));
             const auto vector = answer.outputs.find("embedding");
             if (vector == answer.outputs.end()) throw Problem{400, "invalid_input", "This model makes no embeddings."};
             data.push_back({{"object", "embedding"}, {"index", data.size()}, {"embedding", AsFloats(vector->second)}});
             name = answer.name;
         }
-        Give(res, {{"object", "list"}, {"data", std::move(data)}, {"model", name}});
+        Give(res, FloatJson{{"object", "list"}, {"data", std::move(data)}, {"model", name}});
     });
 }
 

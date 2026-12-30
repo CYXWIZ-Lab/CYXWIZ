@@ -27,7 +27,7 @@ public:
     std::string Serve(bool on, bool anew = false);
 
     // Where programs on this computer ask the models
-    std::string Address() const { return "http://localhost:" + std::to_string(http_.GetPort()) + "/v1/predict"; }
+    std::string Address() const { return "http://" + host_ + ":" + std::to_string(http_.GetPort()) + "/v1/predict"; }
     // Whether the HTTP API answers this computer alone
     bool OnlyThisMachine() const { return only_this_machine_; }
 
@@ -37,6 +37,7 @@ private:
     InferenceServer inference_;
     OpenAIAPIServer http_;
     const bool only_this_machine_;
+    const std::string host_;  // of the HTTP API, as programs call it
     std::mutex mutex_;
 };
 

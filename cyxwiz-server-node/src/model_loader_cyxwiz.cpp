@@ -157,9 +157,9 @@ bool CyxWizLoader::Infer(const std::unordered_map<std::string, cyxwiz::Tensor>& 
         batch.data = InType(given, *TypeNamed(impl_->input.dtype));
         batch.size = given.Shape()[0];
         const auto output = cyxwiz::ForwardRows(*impl_->model, impl_->config, batch);
-        (void)output.ReadData();  // here, on the thread of its device
         outputs.clear();
-        outputs.emplace("output", output);
+        // The numbers alone, read here on the thread of the model's device: what stays on the device is this thread's to give back
+        outputs.emplace("output", cyxwiz::Tensor(output.Shape(), output.ReadData(), output.GetDataType()));
         return true;
     } catch (const std::exception& e) {
         return Refuse(e.what());

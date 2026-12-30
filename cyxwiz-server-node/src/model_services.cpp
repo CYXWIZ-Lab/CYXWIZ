@@ -5,12 +5,23 @@
 
 namespace cyxwiz::servernode {
 
+namespace {
+
+// "localhost", unless the API listens on one network alone and nothing answers there
+std::string HostFor(const std::string& address) {
+    if (core::OnlyThisMachine(address) || address == "0.0.0.0" || address == "::") return "localhost";
+    return address.find(':') == std::string::npos ? address : "[" + address + "]";
+}
+
+}  // namespace
+
 ModelServices::ModelServices(const Addresses& addresses, DeploymentManager& models)
     : models_(models),
       deployment_(addresses.deployment, models),
       inference_(addresses.inference, models),
       http_(addresses.http, addresses.http_port, models),
-      only_this_machine_(core::OnlyThisMachine(addresses.http)) {}
+      only_this_machine_(core::OnlyThisMachine(addresses.http)),
+      host_(HostFor(addresses.http)) {}
 
 std::string ModelServices::Serve(bool on, bool anew) {
     std::lock_guard<std::mutex> lock(mutex_);

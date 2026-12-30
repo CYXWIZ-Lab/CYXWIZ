@@ -5,6 +5,7 @@
 #include "core/lent_memory.h"
 #include "core/model_words.h"
 #include "core/node_memory.h"
+#include "core/processor.h"
 #include "deployment_manager.h"
 #include "inference.grpc.pb.h"
 #include "deployment.grpc.pb.h"
@@ -28,6 +29,7 @@
 
 #include <arrayfire.h>
 #include <catch2/catch_test_macros.hpp>
+#include <fmt/format.h>
 #include <grpcpp/grpcpp.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -231,6 +233,17 @@ TEST_CASE("A model that the Engine saved gives the same answers here", "[served_
         REQUIRE(answered);
         CHECK(Difference(AsFloats(outputs.at("output")), engine.Answers(rows)) == 0.0f);
 
+        // The answer is the caller's: it keeps nothing on the model's device, which another thread cannot give back
+        const auto on_the_device = [] {
+            size_t bytes = 0, buffers = 0, locked = 0, locked_buffers = 0;
+            af::deviceMemInfo(&bytes, &buffers, &locked, &locked_buffers);
+            return locked_buffers;
+        };
+        const auto with_an_answer = on_the_device();
+        outputs.clear();
+        CHECK(on_the_device() == with_an_answer);
+        REQUIRE(loader.Infer({{"input", rows}}, outputs));
+
         // The Engine opens it again without the data that it was trained on
         std::shared_ptr<cyxwiz::IExecutableModel> opened;
         const auto imported = cyxwiz::ModelImporter().ImportExecutableModel(path, opened, {});
@@ -294,6 +307,15 @@ TEST_CASE("What a model takes is no more than the node says", "[served_models][p
     }
 }
 
+TEST_CASE("Models compute with the threads that are lent, at most as many as there are cores", "[served_models][threads]") {
+    CHECK(ModelThreads() == std::max(1, std::min(core::UsedThreads(), core::ProcessorCores())));
+    if (!core::CanLimitThreads()) return;
+    REQUIRE(core::UseThreads(1).empty());
+    const auto few = ModelThreads();
+    core::UseThreads(0);
+    CHECK(few == 1);
+}
+
 #ifdef CYXWIZ_HAS_ONNX
 namespace {
 
@@ -345,7 +367,8 @@ TEST_CASE("An ONNX model answers, and says what it needs", "[served_models][onnx
     Tensors outputs;
     REQUIRE(loader.Infer({{"x", cyxwiz::Tensor({3, 2}, values)}}, outputs));
     CHECK(outputs.at("y").Shape() == std::vector<size_t>{3, 3});
-    CHECK(AsFloats(outputs.at("output")) == std::vector<float>{1, 2, 3, 4, 5, 6, -2, -1, 0});
+    CHECK(AsFloats(outputs.at("y")) == std::vector<float>{1, 2, 3, 4, 5, 6, -2, -1, 0});
+    CHECK(outputs.size() == 1);
 
     CHECK_FALSE(loader.Infer({{"x", cyxwiz::Tensor({1, 3}, values)}}, outputs));
     CHECK(loader.WrongRequest());
@@ -358,9 +381,239 @@ TEST_CASE("An ONNX model answers, and says what it needs", "[served_models][onnx
     CHECK(loader.Problem().find("ONNX Runtime cannot load it: ") == 0);
     CHECK_FALSE(loader.Load(cyxwiz::PathText(dir.path / "none.onnx")));
 }
+
+TEST_CASE("The memory of an ONNX model is its weights and its rows", "[served_models][onnx]") {
+    TempDir dir;
+    const auto file = dir.path / "wide.onnx";
+    std::ofstream(file, std::ios::binary) << OnnxModel(784, 512);
+    ONNXLoader loader;
+    REQUIRE(loader.Load(cyxwiz::PathText(file)));
+    // The weights are 1.5 MB, and a row's answer is 2 KB
+    constexpr std::uint64_t kWeights = 784 * 512 * sizeof(float), kRow = 512 * sizeof(float);
+    CHECK(loader.RowsAtOnce() == kMostRowsAtOnce);
+    CHECK(loader.GetMemoryUsage() >= kWeights + kMostRowsAtOnce * kRow);
+    CHECK(loader.GetMemoryUsage() < 2 * (kWeights + kMostRowsAtOnce * kRow));
+    Tensors outputs;
+    CHECK(loader.Infer({{"x", Rows({kMostRowsAtOnce, 784})}}, outputs));
+
+    // One that takes four rows and no others is never asked for more
+    std::ofstream(file, std::ios::binary) << OnnxModel(784, 512, 4);
+    REQUIRE(loader.Load(cyxwiz::PathText(file)));
+    CHECK(loader.RowsAtOnce() == 4);
+    CHECK(loader.GetMemoryUsage() >= kWeights + 4 * kRow);
+    CHECK(loader.GetMemoryUsage() < 2 * kWeights);
+    CHECK(loader.Infer({{"x", Rows({4, 784})}}, outputs));
+    CHECK_FALSE(loader.Infer({{"x", Rows({1, 784})}}, outputs));
+    CHECK(loader.WrongRequest());
+}
 #endif
 
 #ifdef CYXWIZ_HAS_GGUF
+namespace {
+
+// Writes a language model whose weights are random: it reads and writes single bytes, and
+// says the same senseless ones each time it is asked the same with the temperature 0
+struct SmallLanguageModel {
+    std::uint32_t width = 64, layers = 2, heads = 4, head_width = 16;
+
+    std::string Write(const fs::path& path) const {
+        constexpr std::uint32_t kWords = 259;  // unknown, begin, end, and each byte
+        std::ofstream file(path, std::ios::binary);
+        const auto put = [&](auto value) { file.write(reinterpret_cast<const char*>(&value), sizeof(value)); };
+        const auto text = [&](const std::string& words) {
+            put(static_cast<std::uint64_t>(words.size()));
+            file << words;
+        };
+        const auto number = [&](const std::string& key, auto value, gguf_type type) {
+            text(key);
+            put(static_cast<std::int32_t>(type));
+            put(value);
+        };
+        const auto name = [&](const std::string& key, const std::string& value) {
+            text(key);
+            put(std::int32_t{GGUF_TYPE_STRING});
+            text(value);
+        };
+        const auto list = [&](const std::string& key, gguf_type type) {
+            text(key);
+            put(std::int32_t{GGUF_TYPE_ARRAY});
+            put(static_cast<std::int32_t>(type));
+            put(std::uint64_t{kWords});
+        };
+
+        struct Weights {
+            std::string name;
+            std::vector<std::int64_t> shape;
+        };
+        const std::int64_t across = width, inside = heads * head_width, wide = 2 * width;
+        std::vector<Weights> all = {{"token_embd.weight", {across, kWords}}, {"output_norm.weight", {across}}, {"output.weight", {across, kWords}}};
+        for (std::uint32_t i = 0; i < layers; ++i) {
+            const auto layer = "blk." + std::to_string(i) + ".";
+            for (const auto& [part, shape] : std::initializer_list<std::pair<const char*, std::vector<std::int64_t>>>{
+                     {"attn_norm", {across}}, {"attn_q", {across, inside}}, {"attn_k", {across, inside}}, {"attn_v", {across, inside}},
+                     {"attn_output", {inside, across}}, {"ffn_norm", {across}}, {"ffn_gate", {across, wide}}, {"ffn_down", {wide, across}},
+                     {"ffn_up", {across, wide}}}) {
+                all.push_back({layer + part + ".weight", shape});
+            }
+        }
+
+        file << "GGUF";
+        put(std::uint32_t{3});
+        put(static_cast<std::int64_t>(all.size()));
+        put(std::int64_t{18});  // values follow
+        name("general.architecture", "llama");
+        for (const auto& [key, value] : std::initializer_list<std::pair<const char*, std::uint32_t>>{
+                 {"context_length", 1u << 20}, {"embedding_length", width}, {"block_count", layers}, {"feed_forward_length", 2 * width},
+                 {"attention.head_count", heads}, {"attention.head_count_kv", heads}, {"attention.key_length", head_width},
+                 {"attention.value_length", head_width}, {"rope.dimension_count", head_width}}) {
+            number(std::string("llama.") + key, value, GGUF_TYPE_UINT32);
+        }
+        number("llama.attention.layer_norm_rms_epsilon", 1e-5f, GGUF_TYPE_FLOAT32);
+        name("tokenizer.ggml.model", "llama");
+        list("tokenizer.ggml.tokens", GGUF_TYPE_STRING);
+        for (const char* word : {"<unk>", "<s>", "</s>"}) text(word);
+        for (int byte = 0; byte < 256; ++byte) text(fmt::format("<0x{:02X}>", byte));
+        list("tokenizer.ggml.scores", GGUF_TYPE_FLOAT32);
+        for (std::uint32_t i = 0; i < kWords; ++i) put(0.0f);
+        list("tokenizer.ggml.token_type", GGUF_TYPE_INT32);
+        for (std::int32_t type : {2, 3, 3}) put(type);  // unknown, and two that are no text
+        for (int byte = 0; byte < 256; ++byte) put(std::int32_t{6});
+        number("tokenizer.ggml.bos_token_id", std::uint32_t{1}, GGUF_TYPE_UINT32);
+        number("tokenizer.ggml.eos_token_id", std::uint32_t{2}, GGUF_TYPE_UINT32);
+        number("tokenizer.ggml.unknown_token_id", std::uint32_t{0}, GGUF_TYPE_UINT32);
+
+        constexpr std::uint64_t kStep = 32;
+        const auto count = [](const Weights& weights) {
+            std::uint64_t values = 1;
+            for (const auto size : weights.shape) values *= static_cast<std::uint64_t>(size);
+            return values;
+        };
+        std::uint64_t at = 0;
+        for (const auto& weights : all) {
+            text(weights.name);
+            put(static_cast<std::uint32_t>(weights.shape.size()));
+            for (const auto size : weights.shape) put(size);
+            put(std::int32_t{0});  // float32
+            put(at);
+            at += (count(weights) * sizeof(float) + kStep - 1) / kStep * kStep;
+        }
+        const auto fill = [&] {
+            while (static_cast<std::uint64_t>(file.tellp()) % kStep != 0) file.put(0);
+        };
+        std::mt19937 numbers(7);
+        for (const auto& weights : all) {
+            fill();
+            const bool norm = weights.shape.size() == 1;
+            for (std::uint64_t i = count(weights); i > 0; --i) put(norm ? 1.0f : static_cast<float>(numbers()) / 4294967296.0f - 0.5f);
+        }
+        fill();
+        return cyxwiz::PathText(path);
+    }
+};
+
+cyxwiz::Tensor TextOf(const std::string& words) { return cyxwiz::Tensor({words.size()}, words.data(), cyxwiz::DataType::UInt8); }
+
+// llama.cpp's threads wait for each other after each step. For so small a model that is most of
+// the time, and on a busy computer minutes.
+struct OneThread {
+    OneThread() { core::UseThreads(1); }
+    ~OneThread() { core::UseThreads(0); }
+};
+
+// What it writes after `prompt`, up to `most` tokens
+std::string Written(GGUFLoader& loader, const std::string& prompt, float most, float temperature = 0) {
+    Tensors outputs;
+    const bool wrote = loader.Infer({{"prompt", TextOf(prompt)}, {"max_tokens", cyxwiz::Tensor({1}, &most)},
+                                     {"temperature", cyxwiz::Tensor({1}, &temperature)}}, outputs);
+    INFO(loader.Problem());
+    REQUIRE(wrote);
+    const auto& text = outputs.at("completion");
+    return {static_cast<const char*>(text.ReadData()), text.NumElements()};
+}
+
+std::vector<std::int32_t> TokensAfter(GGUFLoader& loader, const std::vector<std::int32_t>& tokens) {
+    Tensors outputs;
+    const bool wrote = loader.Infer({{"input_ids", cyxwiz::Tensor({tokens.size()}, tokens.data(), cyxwiz::DataType::Int32)}}, outputs);
+    INFO(loader.Problem());
+    REQUIRE(wrote);
+    const auto& ids = outputs.at("output_ids");
+    return {ids.ReadData<std::int32_t>(), ids.ReadData<std::int32_t>() + ids.NumElements()};
+}
+
+}  // namespace
+
+TEST_CASE("What a language model wrote before does not change what it writes next", "[served_models][gguf]") {
+    const OneThread thread;
+    TempDir dir;
+    const auto file = SmallLanguageModel().Write(dir.path / "small.gguf");
+    GGUFLoader loader;
+    loader.SetContextSize(256);
+    const bool loaded = loader.Load(file);
+    INFO(loader.Problem());
+    REQUIRE(loaded);
+    const auto first = Written(loader, "Once upon a time", 60);
+    CHECK(first.size() > 10);
+    CHECK(Written(loader, "Once upon a time", 60) == first);
+    Written(loader, "Something else", 60);
+    CHECK(Written(loader, "Once upon a time", 60) == first);
+    // Asked without a temperature it writes with its usual one, by chance, and not with that of the request before
+    const std::vector<std::int32_t> tokens = {1, 80, 90, 100};
+    CHECK(TokensAfter(loader, tokens) != TokensAfter(loader, tokens));
+}
+
+TEST_CASE("A chat that goes on is answered as by a model that reads it for the first time", "[served_models][gguf]") {
+    const OneThread thread;
+    TempDir dir;
+    const auto file = SmallLanguageModel().Write(dir.path / "small.gguf");
+    GGUFLoader kept;
+    kept.SetContextSize(512);
+    REQUIRE(kept.Load(file));
+    const auto anew = [&](const std::string& prompt, float most) {
+        GGUFLoader loader;
+        loader.SetContextSize(512);
+        REQUIRE(loader.Load(file));
+        return Written(loader, prompt, most);
+    };
+    const auto same = [&](const std::string& prompt, float most) {
+        const auto written = Written(kept, prompt, most);
+        CHECK(written == anew(prompt, most));
+        return written;
+    };
+    std::string chat = "Hello, who are you?";
+    for (const char* next : {"\nWhat is a tree?", "\nAnd a wood?", "\nThank you."}) chat += same(chat, 30) + next;
+    same(chat, 30);
+    same(chat, 30);                             // the same again
+    same(chat.substr(0, 40), 30);               // a shorter one, which begins alike
+    same("J" + chat.substr(1), 30);             // another beginning
+    same("Something else altogether", 30);
+    same(chat, 1);
+    same(chat, 30);
+    // The context filled to its last token, and then a chat after it
+    const std::string full(505, 'a');
+    same(full, 100);
+    same(full.substr(0, 300), 30);
+    same(chat, 30);
+}
+
+TEST_CASE("The size of a language model's context is that of its heads", "[served_models][gguf]") {
+    TempDir dir;
+    // Heads four times as wide as the model's width shared among them
+    const SmallLanguageModel usual{64, 2, 4, 16}, wide{64, 2, 4, 64};
+    const auto context = [&](const SmallLanguageModel& model, const std::string& name) {
+        const auto file = model.Write(dir.path / name);
+        GGUFLoader one, two;
+        one.SetContextSize(1000);
+        two.SetContextSize(2000);
+        const bool runs = one.Load(file);
+        INFO(one.Problem());
+        CHECK(runs);
+        return two.MemoryToLoad(file) - one.MemoryToLoad(file);
+    };
+    // Keys and values of two bytes a number, for each head of each layer and each token
+    CHECK(context(usual, "usual.gguf") == 1000 * 2 * 4 * (16 + 16) * 2);
+    CHECK(context(wide, "wide.gguf") == 1000 * 2 * 4 * (64 + 64) * 2);
+}
+
 // With a small language model: CYXWIZ_TEST_GGUF names its file
 TEST_CASE("A language model writes, and an impossible request does no harm", "[.][served_models][gguf]") {
     const char* file = std::getenv("CYXWIZ_TEST_GGUF");
@@ -906,6 +1159,8 @@ TEST_CASE("Programs on this computer ask the models over HTTP", "[served_models]
         CHECK(answer["model"] == "Blobs");
         CHECK(answer["shape"] == json{2, 2});
         CHECK(Difference(answer["output"].get<std::vector<float>>(), expected) == 0.0f);
+        // No more digits than a float32 has: "0.1", and not "0.10000000149011612"
+        for (const auto& value : answer["output"]) CHECK(value.dump().size() <= 15);
     };
     const json nested = {{numbers[0], numbers[1]}, {numbers[2], numbers[3]}};
     same("/v1/predict", {{"model", "Blobs"}, {"input", nested}});
@@ -1111,6 +1366,67 @@ TEST_CASE("The Engine deploys a model over gRPC, and programs ask it there too",
     REQUIRE(deploy->StopDeployment(&stop_context, stop, &stopped).ok());
     CHECK(stopped.status() == pb::STATUS_SUCCESS);
     CHECK(node.models->List().size() == 0);
+}
+
+#ifdef CYXWIZ_HAS_ONNX
+TEST_CASE("The answer is the model's first output, whatever its name", "[served_models][http][onnx]") {
+    TempDir dir;
+    Lent lent(4096);
+    std::ofstream(dir.path / "sums.onnx", std::ios::binary) << OnnxModel();
+    Node node(dir.path / "node.json");
+    ModelServices services({"127.0.0.1:0", "127.0.0.1:0", "127.0.0.1", 0}, *node.models);
+    REQUIRE(services.Serve(true).empty());
+    const auto address = services.Address();
+    REQUIRE(Settled(*node.models, node.models->Serve(Named("Sums", dir.path / "sums.onnx")).id).state == ModelState::Answers);
+    httplib::Client client("127.0.0.1", std::stoi(address.substr(address.find_last_of(':') + 1)));
+    const auto said = client.Post("/v1/predict", R"({"model": "Sums", "input": [[1, 0], [2, -1]]})", "application/json");
+    REQUIRE(said);
+    const auto answer = json::parse(said->body);
+    INFO(said->body);
+    CHECK(answer["output"] == json({1, 2, 3, -2, -1, 0}));
+    CHECK(answer["shape"] == json({2, 3}));
+}
+#endif
+
+#ifdef CYXWIZ_HAS_GGUF
+TEST_CASE("A text that nobody waits for is not written to its end", "[served_models][http][gguf]") {
+    TempDir dir;
+    Lent lent(4096);
+    Node node(dir.path / "node.json");
+    ModelServices services({"127.0.0.1:0", "127.0.0.1:0", "127.0.0.1", 0}, *node.models);
+    REQUIRE(services.Serve(true).empty());
+    const auto address = services.Address();
+    const int port = std::stoi(address.substr(address.find_last_of(':') + 1));
+    auto model = Named("Small", cyxwiz::PathFromText(SmallLanguageModel().Write(dir.path / "small.gguf")));
+    model.context_size = 32768;
+    const auto id = node.models->Serve(model).id;
+    REQUIRE(Settled(*node.models, id).state == ModelState::Answers);
+
+    const json much = {{"model", "Small"}, {"prompt", "Once upon a time"}, {"max_tokens", 32000}, {"temperature", 0}};
+    httplib::Client hasty("127.0.0.1", port);
+    hasty.set_read_timeout(std::chrono::milliseconds(200));
+    CHECK_FALSE(hasty.Post("/v1/completions", much.dump(), "application/json"));
+    hasty.stop();
+    httplib::Client patient("127.0.0.1", port);
+    patient.set_read_timeout(kLong);
+    const auto answer = patient.Post("/v1/completions", R"({"model": "Small", "prompt": "Hello", "max_tokens": 4})", "application/json");
+    REQUIRE(answer);
+    CHECK(answer->status == 200);
+    // The one that was given up is none that the model answered
+    CHECK(Settled(*node.models, id).requests == 1);
+}
+#endif
+
+TEST_CASE("Programs are told the address that the node listens on", "[served_models][http]") {
+    TempDir dir;
+    Node node(dir.path / "node.json");
+    const auto address = [&](const std::string& listens) {
+        return ModelServices({"127.0.0.1:0", "127.0.0.1:0", listens, 8082}, *node.models).Address();
+    };
+    for (const auto* here : {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"}) CHECK(address(here) == "http://localhost:8082/v1/predict");
+    // On one network alone, nothing answers at "localhost"
+    CHECK(address("192.168.1.20") == "http://192.168.1.20:8082/v1/predict");
+    CHECK(address("fd00::20") == "http://[fd00::20]:8082/v1/predict");
 }
 
 TEST_CASE("A port that is taken is said, and nothing stays half open", "[served_models][http]") {

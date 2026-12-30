@@ -251,8 +251,9 @@ std::size_t DeploymentManager::Answering() const {
         std::count_if(models_.begin(), models_.end(), [](const auto& served) { return served->info.state == ModelState::Answers; }));
 }
 
-ModelAnswer DeploymentManager::Run(const std::string& id_or_name, Tensors inputs) {
+ModelAnswer DeploymentManager::Run(const std::string& id_or_name, Tensors inputs, const std::function<bool()>& gone) {
     std::future<ModelAnswer> answer;
+    std::shared_ptr<std::atomic<bool>> left;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto served = Find(id_or_name);
@@ -263,9 +264,16 @@ ModelAnswer DeploymentManager::Run(const std::string& id_or_name, Tensors inputs
                     info.state == ModelState::Loading ? "This model still loads." : "This model could not be loaded: " + info.problem,
                     info.model.id, info.model.name};
         }
-        served->waiting.push_back({std::move(inputs), {}});
-        answer = served->waiting.back().answer.get_future();
+        auto& request = served->waiting.emplace_back();
+        request.inputs = std::move(inputs);
+        answer = request.answer.get_future();
+        left = request.left;
         served->news.notify_one();
+    }
+    while (gone && answer.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
+        if (!gone()) continue;
+        *left = true;
+        return {ModelAnswer::Kind::Failed, "The program that asked does not wait any more."};
     }
     return answer.get();
 }
@@ -368,6 +376,7 @@ void DeploymentManager::Work(const std::shared_ptr<Served>& served) {
             if (served->leaves) break;
             auto request = std::move(served->waiting.front());
             served->waiting.pop_front();
+            if (*request.left) continue;
             lock.unlock();
             Answer(*served, std::move(request));
             lock.lock();
@@ -401,6 +410,7 @@ void DeploymentManager::Work(const std::shared_ptr<Served>& served) {
 void DeploymentManager::Answer(Served& served, Request request) {
     ModelAnswer answer;
     const auto start = std::chrono::steady_clock::now();
+    served.loader->AskedBy(request.left);
     if (served.loader->Infer(request.inputs, answer.outputs)) {
         answer.kind = ModelAnswer::Kind::Given;
     } else {
@@ -414,7 +424,8 @@ void DeploymentManager::Answer(Served& served, Request request) {
         auto& info = served.info;
         answer.id = info.model.id;
         answer.name = info.model.name;
-        if (answer.Given()) {
+        if (!info.outputs.empty()) answer.first_output = info.outputs.front().name;
+        if (answer.Given() && !*request.left) {
             ++info.requests;
             info.last_request = Now();
             info.mean_ms += (answer.ms - info.mean_ms) / static_cast<double>(info.requests);

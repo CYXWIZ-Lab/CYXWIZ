@@ -73,7 +73,7 @@ grpc::Status Refuse(Response* response, const std::string& problem) {
 }  // namespace
 
 grpc::Status InferenceServiceImpl::Infer(
-    grpc::ServerContext* /*context*/,
+    grpc::ServerContext* context,
     const protocol::InferRequest* request,
     protocol::InferResponse* response) {
 
@@ -86,13 +86,10 @@ grpc::Status InferenceServiceImpl::Infer(
         inputs.insert_or_assign(name, std::move(*tensor));
     }
 
-    const auto answer = models_.Run(request->deployment_id(), std::move(inputs));
+    const auto answer = models_.Run(request->deployment_id(), std::move(inputs), [context] { return context->IsCancelled(); });
     response->set_latency_ms(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     if (!answer.Given()) return Refuse(response, answer.problem);
-    for (const auto& [name, tensor] : answer.outputs) {
-        // The first output is there twice, once under one name for all models
-        if (name != "output" || answer.outputs.size() == 1) TensorToProto(tensor, name, response->add_outputs());
-    }
+    for (const auto& [name, tensor] : answer.outputs) TensorToProto(tensor, name, response->add_outputs());
     response->set_status(protocol::STATUS_SUCCESS);
     return grpc::Status::OK;
 }

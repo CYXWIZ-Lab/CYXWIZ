@@ -57,7 +57,8 @@ The model then shows on the **Models** page of the node's window, and in
 
 ## Ask it
 
-**Copy** on the **Models** page takes the address your programs call. **Copy an
+**Copy** on the **Models** page takes the address your programs call: `localhost`, or the
+network's address when `network.http_api_address` names one. **Copy an
 example** takes a whole command that asks this model once, with input of the right
 shape: for PowerShell when the window runs on Windows, for a shell elsewhere.
 
@@ -103,6 +104,10 @@ with more is refused with that number. Send it in parts.
 
 Asked for a language model, the Engine's **GPU Layers** and **Context Size** go to the
 node with it.
+
+On the processor an ONNX or GGUF model computes with the threads that you lend, and with at
+most as many as the processor has cores. When you change the number, a GGUF model follows at
+its next request, and an ONNX model when it loads again.
 
 ## Stop a model
 

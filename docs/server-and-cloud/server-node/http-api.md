@@ -72,7 +72,8 @@ The answer:
 ```
 
 `output` holds the values flat, in the order of `shape`. They are what the model's last
-layer gives: for a classifier these can be raw scores, as in the Engine.
+layer gives: for a classifier these can be raw scores, as in the Engine. Each number has
+the digits that a 32-bit float needs. Of a model with several outputs it is the first.
 `GET /v1/deployments` tells the names and shapes of a model's inputs and outputs
 (`input_specs`, `output_specs`; -1 is the number of rows) and how many rows one request
 can have (`rows_at_once`).
@@ -82,6 +83,9 @@ row up to its padding: fill short rows with the pad ID that it trained with.
 
 A model answers one request after the other. The numbers are computed as the Engine
 computes them for the same package on the same device.
+
+A program that ends its connection takes its request back: one that waits is not worked
+on, and a text that is being written ends. This does not count as a request.
 
 ## Text
 
@@ -95,6 +99,10 @@ curl -s http://localhost:8082/v1/chat/completions \
 messages are given to the model in the ChatML form. The answer comes in one piece:
 `"stream": true` is refused. `usage` counts the tokens, and `finish_reason` is `length`
 when the text was cut at `max_tokens`.
+
+A chat sends all its messages each time. The model keeps the beginning that it has read
+for the request before and reads only the rest, so a long chat goes on quickly. This
+changes the time alone: nothing of another request gets into a text.
 
 A language model that you trained in the Engine and exported as a CyxWiz package takes
 token ids at `/v1/predict` and gives scores back. To have it write text, use

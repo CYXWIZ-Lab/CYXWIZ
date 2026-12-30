@@ -5,6 +5,7 @@
 #include "model_loader.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -47,6 +48,7 @@ struct ModelAnswer {
     std::string id;    // of the model that was asked
     std::string name;
     Tensors outputs;
+    std::string first_output;  // the first that the model lists
     double ms = 0;     // the model's own time
     bool Given() const { return kind == Kind::Given; }
 };
@@ -83,13 +85,15 @@ public:
     std::vector<ServedModelInfo> List() const;
     std::size_t Answering() const;  // so many of them
 
-    // Asks a model and waits for its answer
-    ModelAnswer Run(const std::string& id_or_name, Tensors inputs);
+    // Asks a model and waits for its answer. `gone`, when given, is asked now and then whether the
+    // caller still waits: a text that nobody reads is not written to its end.
+    ModelAnswer Run(const std::string& id_or_name, Tensors inputs, const std::function<bool()>& gone = {});
 
 private:
     struct Request {
         Tensors inputs;
         std::promise<ModelAnswer> answer;
+        std::shared_ptr<std::atomic<bool>> left = std::make_shared<std::atomic<bool>>(false);  // its caller has
     };
     struct Served {
         ServedModelInfo info;

@@ -965,6 +965,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/core/model_words.cpp
         src/core/node_jobs.cpp
         src/core/node_status.cpp
+        src/core/processor.cpp
         src/core/node_words.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/model_exporter.cpp
