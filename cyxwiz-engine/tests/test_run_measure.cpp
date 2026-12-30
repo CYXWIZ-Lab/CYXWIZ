@@ -376,6 +376,26 @@ void CheckCheckpoint() {
     fs::remove_all(dir, ec);
 }
 
+// The best epoch of a run that kept no best checkpoint, from its histories.
+void CheckBestEpochSoFar() {
+    TrainingResumeRuntime run;
+    run.completed_epoch = 3;
+    run.val_loss_history = {-1.5f, -2.5f, -2.5f};
+    Check(BestEpochSoFar(run) == 0, "no best yet: not known");
+    run.best_val_loss_set = true;
+    run.best_val_loss = -2.5f;
+    Check(BestEpochSoFar(run) == 2, "the first epoch of the lowest validation loss");
+    run.measure = kCIndexKey;
+    run.val_measure_history = {0.5625f, std::numeric_limits<float>::quiet_NaN(), 0.71875f};
+    Check(BestEpochSoFar(run) == 0, "a run judged by its measure, without its best value: not known");
+    run.best_val_measure = 0.71875f;
+    Check(BestEpochSoFar(run) == 3, "a run judged by its measure: the measure's epoch, not the loss's");
+    run.completed_epoch = 6;
+    Check(BestEpochSoFar(run) == 0, "validated every second epoch: the epochs are not numbered, so not known");
+    run.best = TrainingBestRecord{"best-0004", "run-best-0004", "0", 4, -2.5f};
+    Check(BestEpochSoFar(run) == 4, "a kept best checkpoint names it");
+}
+
 // The training history in an exported model: the epoch the run judged best and
 // what judged it (its own measure, else the validation loss, else the training
 // loss), not the epoch of the lowest training loss for every run.
@@ -596,6 +616,7 @@ int main() {
         CheckDashboard();
         CheckRunTest();
         CheckCheckpoint();
+        CheckBestEpochSoFar();
         CheckExportedHistory();
         CheckSiSdrGain();
     } catch (const std::exception& e) {

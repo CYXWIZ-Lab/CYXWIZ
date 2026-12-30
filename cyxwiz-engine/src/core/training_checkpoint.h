@@ -178,6 +178,12 @@ struct TrainingResumeRuntime {
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };
+// The run's best epoch so far: its best checkpoint's or, for a run that keeps
+// none, the first epoch whose validation value is the best one (the measure's
+// when it judges the run, else the loss: an equal value later does not
+// replace it). 0: not known, also when the run did not validate every epoch
+// (the histories do not number the epochs they hold).
+int BestEpochSoFar(const TrainingResumeRuntime& runtime);
 
 // Who the checkpoint belongs to; resume refuses a different graph or data.
 struct RunIdentity {

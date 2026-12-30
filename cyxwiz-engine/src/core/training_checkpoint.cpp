@@ -74,6 +74,20 @@ std::string CheckpointBackendVersion() {
     return "none";
 }
 
+int BestEpochSoFar(const TrainingResumeRuntime& runtime) {
+    if (runtime.best) return runtime.best->epoch;
+    const std::optional<RunMeasure> measure = RunMeasureByKey(runtime.measure);
+    const bool judges = measure && measure->judges_run;
+    const std::vector<float>& values = judges ? runtime.val_measure_history : runtime.val_loss_history;
+    std::optional<float> best;
+    if (judges) best = runtime.best_val_measure;
+    else if (runtime.best_val_loss_set) best = runtime.best_val_loss;
+    // One value an epoch: the first is epoch 1's.
+    if (!best || runtime.completed_epoch < 1 || values.size() != static_cast<size_t>(runtime.completed_epoch)) return 0;
+    const auto at = std::find(values.begin(), values.end(), *best);
+    return at == values.end() ? 0 : static_cast<int>(at - values.begin()) + 1;
+}
+
 namespace {
 
 bool IsCheckpointFolder(const fs::path& path) {
@@ -866,9 +880,8 @@ CheckpointMetadata RecordOf(const CheckpointManifestV2& manifest, const Training
     if (!r.val_measure_history.empty() && std::isfinite(r.val_measure_history.back()))
         m.val_measure = r.val_measure_history.back();
     m.best_val_measure = r.best_val_measure;
-    // A best checkpoint is of its own epoch; a resume one names the run's best.
-    if (manifest.kind == CheckpointKindName(CheckpointKind::Best)) m.best_epoch = manifest.completed_epoch;
-    else if (r.best) m.best_epoch = r.best->epoch;
+    // A best checkpoint is of its own epoch; a resume one has the run's best.
+    m.best_epoch = manifest.kind == CheckpointKindName(CheckpointKind::Best) ? manifest.completed_epoch : BestEpochSoFar(r);
     m.optimizer_type = manifest.optimizer_type;
     if (!r.learning_rate_history.empty()) m.learning_rate = static_cast<float>(r.learning_rate_history.back());
     m.loss_history = r.loss_history;

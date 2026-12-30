@@ -28,6 +28,7 @@
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_manager.h"
 #include "../src/core/training_trace_collector.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/role_transform.h"
@@ -1246,6 +1247,20 @@ void CheckBestAcrossResume() {
     std::cout << "best across resume: best epoch " << best << " of " << c.last_executed_epoch << " ("
               << c.terminal_status << "), stopped after " << split_after << "\n";
     if (best < 1 || split_after < 1) return;
+    // Its best checkpoint loaded for testing: the best epoch is the C-index's,
+    // not the validation loss's.
+    auto& manager = cyxwiz::TrainingManager::Instance();
+    const auto loaded = manager.LoadCheckpointForEvaluation(
+        straight.GetConfig(), nullptr, (work / "straight" / cyxwiz::TrainingBestCheckpointName(best)).string());
+    Check(loaded.success, "the best checkpoint loads: " + loaded.error_message);
+    if (loaded.success) {
+        const auto shown = manager.GetActiveModelSnapshot().metrics;
+        Check(shown->measure && shown->measure->key == cyxwiz::kCIndexKey && shown->best_measure_epoch == best &&
+                  shown->best_loss_epoch == 0 && shown->best_val_measure == c.best_val_measure,
+              "the loaded model names the run's best epoch by its C-index (epoch " +
+                  std::to_string(shown->best_measure_epoch) + ", by the loss " + std::to_string(shown->best_loss_epoch) + ")");
+    }
+    manager.ClearTrainedModel();
     const auto straight_weights = Weights(straight.GetModel());
     {
         cyxwiz::TrainingExecutor first(config, cyxwiz::RunBatchers::Table(example->dataset, "duration"));
@@ -1467,6 +1482,38 @@ void CheckOtherRunsUnchanged() {
                   m.best_loss_epoch == m.restored_checkpoint_epoch,
               std::string(run.name) + ": the best is the lowest validation loss, epoch " + std::to_string(argmin + 1) +
                   " (restored " + std::to_string(m.restored_checkpoint_epoch) + ", " + m.status_message + ")");
+        // Stopped after 4 epochs and resumed: the best epoch is known again
+        // before the next validation, kept best checkpoint or not.
+        for (const bool keeps_best : {true, false}) {
+            config.save_best_checkpoint = keeps_best;
+            const std::string split = name + (keeps_best ? "_kept" : "_not_kept");
+            const auto folder = work / split;
+            {
+                cyxwiz::TrainingExecutor first(config, cyxwiz::RunBatchers::Table(dataset, run.label));
+                first.SetRunFolder(folder);
+                first.EnableResumeCheckpoints({split}, 100);
+                first.Train(4, config.batch_size, nullptr, nullptr, nullptr);
+            }
+            cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, run.label));
+            resumed.EnableResumeCheckpoints({split}, 100);
+            resumed.SetResumeFrom(folder / cyxwiz::TrainingResumeCheckpointName(5, 0));
+            int restored_best = -1;
+            resumed.Train(config.epochs, config.batch_size,
+                          [&](int, int, int, float, float) {
+                              if (restored_best < 0) restored_best = resumed.GetLiveMetrics().best_loss_epoch;
+                          },
+                          nullptr, nullptr);
+            const auto r = resumed.GetMetrics();
+            const auto lowest = [&r](std::ptrdiff_t epochs) {
+                const auto begin = r.val_loss_history.begin();
+                return static_cast<int>(std::min_element(begin, begin + epochs) - begin) + 1;
+            };
+            const bool whole = r.resumed_after_epoch == 4 && r.val_loss_history.size() == 8;
+            Check(whole && restored_best == lowest(4) && r.best_loss_epoch == lowest(8) && r.best_measure_epoch == 0,
+                  split + ": a resumed run knows its best epoch (after the resume " + std::to_string(restored_best) +
+                      ", at the end " + std::to_string(r.best_loss_epoch) + ", " + r.terminal_status + ": " +
+                      r.terminal_reason + ")");
+        }
         std::filesystem::remove_all(work, ec);
     }
 }
