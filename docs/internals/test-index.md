@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 562 | 420 |
+| Engine tests | 563 | 422 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -208,6 +208,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_python_task_terms` | A task's Python terms in a run: the fixture bundle example-terms.cyxnode is listed by the Python node provider and its code runs only once approved. | yes |
 | `test_python_tokenizer` | Python tokenizer for the Script Editor colouring: both quote kinds, triple quotes, prefixes, escapes, numbers, decorators. | yes |
 | `test_runtime_console_commands` | Checks `core/runtime_console_commands.h` *(no description in the source yet)* | no |
+| `test_script_device` | Run the actual editor and console workers with a project-local interpreter session. | yes |
 | `test_script_keys` | Script Editor run/debug keys: each key does one thing; the debugger's keys apply only during a debug session. | yes |
 | `test_script_text_file` | Script Editor file rules. | yes |
 | `test_studio_debugger_presentation` | Studio Debugger presentation model contract. | no |
@@ -332,7 +333,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_cuda_backend` | Placeholder CUDA backend test | no |
 | `test_cuda_simple` | Placeholder simple CUDA test | no |
 | `test_device_random` | Seeded ArrayFire draws are the same on every device: Philox uniforms bit for bit, normals (DeviceNormal) to float rounding. | yes |
-| `test_device_runtime_truth` | *No description in the source yet.* | no |
+| `test_device_runtime_truth` | Checks `support/test_device_switch.h` *(no description in the source yet)* | yes |
 | `test_fused_adam` | One Adam step for several optimizers together against the existing path. | yes |
 | `test_fused_mlp` | The whole small-MLP kernels against the model's own layers. | yes |
 | `test_gpu_run_lease` | One training run per GPU on this machine. | yes |
@@ -734,7 +735,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_language_model_training.cpp` | Cases "Causal LM batch shifts next-token targets", "Causal LM batch pads short sequences and ignores missing targets", "Causal LM batch ignores padding-token targets" and 33 more |
 | `tests/unit/test_linear_algebra.cpp` | Host LinearAlgebra on the ArrayFire device; PyTorch parity is in cyxwiz-engine/tests/computation_truth/test_computation_truth_linear_algebra.cpp. |
 | `tests/unit/test_linear_algebra_tensor.cpp` | Tensor linear algebra (LinearAlgebra::*(const Tensor&)) on the ArrayFire device. |
-| `tests/unit/test_linear_layer.cpp` | Cases "LinearLayer matches PyTorch forward and backward fixtures", "LinearLayer GPU forward keeps output device resident until host read", "LinearLayer GPU backward keeps gradients device resident until host read" |
+| `tests/unit/test_linear_layer.cpp` | Cases "LinearLayer matches PyTorch forward and backward fixtures", "LinearLayer checks Dense products across the small OpenCL size limit", "LinearLayer rejects mismatched gradients and stale inputs" and 4 more |
 | `tests/unit/test_loaded_library.cpp` | The lookup the backend uses to reach ArrayFire's per-backend functions (afcl_*, afcu_*) in libraries the unified loader already opened, by stem, whatever versioned file name and folder they were ... |
 | `tests/unit/test_loss.cpp` | The host-sync observer exists in debug builds only, like its test below. |
 | `tests/unit/test_main.cpp` | The main of the Catch2 suites. |
@@ -809,7 +810,7 @@ In `cyxwiz-backend/python/tests/`. Run with `python -m pytest cyxwiz-backend/pyt
 | Module | What it checks |
 | --- | --- |
 | `test_python_bundle` | Nodes.bundle: Softsign and Snake from example_nodes.py are written as one bundle. |
-| `test_python_losses` | Python subclasses of pycyxwiz.Loss. |
+| `test_python_losses` | Built-in classification losses and Python subclasses of pycyxwiz.Loss. |
 | `test_python_model` | Pycyxwiz.model against PyTorch and scikit-learn. |
 | `test_python_modules` | Python subclasses of pycyxwiz.Module. |
 | `test_python_nodes` | Pycyxwiz.nodes: Softsign as a tier 1 activation (f and df only) and Snake as a tier 2 node with a setting, both written only in Python. |

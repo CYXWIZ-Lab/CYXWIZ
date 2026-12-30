@@ -91,10 +91,12 @@ Td3Learner::CriticPass Td3Learner::CriticsFused(const ReplayBuffer::Batch& batch
     const Tensor y = Td3Target(q1_next, q2_next, batch.rewards, batch.dones, config_.gamma);
     // The critics on the batch's own actions, both in one launch each way
     const Tensor input = Tensor::Cat({batch.observations, batch.actions}, 1);
-    const auto [q1, q2] = FusedMlp::ForwardPair(*q1_fused_, *q2_fused_, input, true);
+    auto [q1, q2] = FusedMlp::ForwardPair(*q1_fused_, *q2_fused_, input, true);
     const Td3CriticLoss critic = Td3CriticLossAndGradients(q1, q2, y);
     auto grads = FusedMlp::BackwardPair(*q1_fused_, critic.grad_q1, *q2_fused_, critic.grad_q2);
     c.loss = critic.loss;
+    c.q1 = std::move(q1);
+    c.q2 = std::move(q2);
     c.q1_grads = std::move(grads.first);
     c.q2_grads = std::move(grads.second);
     return c;
@@ -108,8 +110,12 @@ Td3Learner::CriticPass Td3Learner::CriticsLayers(const ReplayBuffer::Batch& batc
     const Tensor y = Td3Target(n.q1_target->Forward(next_input), n.q2_target->Forward(next_input), batch.rewards,
                                batch.dones, config_.gamma);
     const Tensor input = Tensor::Cat({batch.observations, batch.actions}, 1);
-    const Td3CriticLoss critic = Td3CriticLossAndGradients(n.q1->Forward(input), n.q2->Forward(input), y);
+    Tensor q1 = n.q1->Forward(input);
+    Tensor q2 = n.q2->Forward(input);
+    const Td3CriticLoss critic = Td3CriticLossAndGradients(q1, q2, y);
     n.q1->Backward(critic.grad_q1);
+    c.q1 = std::move(q1);
+    c.q2 = std::move(q2);
     c.q1_grads = n.q1->GetGradients();
     n.q2->Backward(critic.grad_q2);
     c.q2_grads = n.q2->GetGradients();
@@ -123,11 +129,12 @@ Td3Learner::ActorPass Td3Learner::ActorFused(const ReplayBuffer::Batch& batch) {
     ActorPass p;
     // The actor's actions, kept for its backward; the updated Q network 1 on
     // them, its input's gradient carrying the action's
-    const Tensor actions = actor_fused_->Forward(batch.observations, true);
+    Tensor actions = actor_fused_->Forward(batch.observations, true);
     const Tensor q1_pi = q1_fused_->Forward(Tensor::Cat({batch.observations, actions}, 1), true);
     const Td3ActorLoss actor = Td3ActorLossAndGradient(q1_pi);
     const Tensor through_q1 = q1_fused_->InputGradient(actor.grad_q1).Slice(1, o, o + a);
     p.grads = actor_fused_->Backward(through_q1);
+    p.actions = std::move(actions);
     p.loss = actor.loss;
     p.mean_q = actor.mean_q;
     return p;
@@ -138,7 +145,7 @@ Td3Learner::ActorPass Td3Learner::ActorLayers(const ReplayBuffer::Batch& batch) 
     const int a = static_cast<int>(action_size_);
     const int o = static_cast<int>(observation_size_);
     ActorPass p;
-    const Tensor actions = n.actor->Forward(batch.observations);
+    Tensor actions = n.actor->Forward(batch.observations);
     const Tensor q1_pi = n.q1->Forward(Tensor::Cat({batch.observations, actions}, 1));
     const Td3ActorLoss actor = Td3ActorLossAndGradient(q1_pi);
     // Q network 1's backward runs over its last forward (the actor's
@@ -146,6 +153,7 @@ Td3Learner::ActorPass Td3Learner::ActorLayers(const ReplayBuffer::Batch& batch) 
     const Tensor through_q1 = n.q1->Backward(actor.grad_q1).Slice(1, o, o + a);
     n.actor->Backward(through_q1);
     p.grads = n.actor->GetGradients();
+    p.actions = std::move(actions);
     p.loss = actor.loss;
     p.mean_q = actor.mean_q;
     return p;
@@ -195,12 +203,21 @@ Td3StepLosses Td3Learner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
         }
     }
     if (!done) p = ActorLayers(batch);
+    // An immature critic can drive the actor into tanh saturation before
+    // the replay buffer covers both directions. Ramp only Adam's actor step.
+    // Count actual policy updates, including those restored from a checkpoint.
+    if (config_.actor_warmup_updates > 0) {
+        const int64_t step = updates_ / config_.policy_delay;
+        const double fraction = std::min(1.0, static_cast<double>(step) / config_.actor_warmup_updates);
+        actor_optimizer_->SetLearningRate(config_.learning_rate * fraction);
+    }
     StepOffPolicyOptimizers({{actor_optimizer_.get(), n.actor.get(), nullptr, &p.grads}}, adam_, "TD3",
                             actor_adam_tensors_);
     PolyakUpdate(*n.q1, *n.q1_target, config_.tau);
     PolyakUpdate(*n.q2, *n.q2_target, config_.tau);
     PolyakUpdate(*n.actor, *n.actor_target, config_.tau);
     losses.policy_updated = true;
+    health_ = {std::move(p.actions), std::move(c.q1), std::move(c.q2)};
     losses.actor_loss = p.loss;
     losses.mean_q = p.mean_q;
     return losses;
@@ -230,6 +247,7 @@ void Td3Learner::Learn(const ReplayBuffer::Batch& batch, int /*gradient_step*/, 
 }
 
 void Td3Learner::Report(OffPolicyUpdateMetrics& metrics) {
+    metrics.policy_health = health_.Take();
     if (critic_steps_ > 0) metrics.critic_loss = FirstValue(critic_sum_) / static_cast<float>(critic_steps_);
     if (actor_steps_ > 0) {
         const float k = static_cast<float>(actor_steps_);
@@ -265,6 +283,8 @@ bool Td3Trainer::CheckSetup(std::string& error) const {
         error = "TD3 needs an actor, two critics and a target of each.";
     else if (!CheckOffPolicySetup(loop_.Environment(), loop_.Settings(), "TD3", error))
         return false;
+    else if (c.actor_warmup_updates < 0)
+        error = "TD3 actor warm-up must be at least 0 updates.";
     else if (c.policy_delay < 1)
         error = "TD3's counts must each be at least 1 (the random steps first at least 0).";
     else if (!(c.learning_rate > 0.0f) || !(c.gamma > 0.0f && c.gamma <= 1.0f) || !(c.tau > 0.0f && c.tau <= 1.0f))

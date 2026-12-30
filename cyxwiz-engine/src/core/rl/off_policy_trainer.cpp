@@ -23,6 +23,36 @@
 
 namespace cyxwiz::rl {
 
+// Retain just the last policy batch's device arrays until the report. Reduce
+// across observations separately for each control, then read six scalars once.
+std::optional<PolicyHealth> PolicyHealthSample::Take() {
+    if (actions.Shape().empty()) return std::nullopt;
+    if (actions.Shape().size() != 2 || !actions.NumElements() || first.NumElements() != actions.Shape()[0] ||
+        second.NumElements() != actions.Shape()[0])
+        throw std::invalid_argument("Policy health needs [rows, actions] and two Q values per row.");
+    PolicyHealth result;
+    result.rows = actions.Shape()[0];
+    result.dimensions = actions.Shape()[1];
+    const af::array a = actions.GetSemanticArray();
+    const af::array q1 = af::flat(first.GetSemanticArray());
+    const af::array q2 = af::flat(second.GetSemanticArray());
+    const af::array lower = af::mean((a <= -0.99f).as(f32), 0);
+    const af::array upper = af::mean((a >= 0.99f).as(f32), 0);
+    const af::array actor = af::join(0, af::mean(af::flat(lower + upper), 0),
+                                     af::max(af::flat(lower), 0), af::max(af::flat(upper), 0));
+    const af::array critic = af::join(0, af::mean(q1, 0), af::mean(q2, 0), af::mean(af::abs(q1 - q2), 0));
+    float values[6];
+    af::join(0, actor, critic).host(values);
+    result.near_limit = values[0];
+    result.lower = values[1];
+    result.upper = values[2];
+    result.q1 = values[3];
+    result.q2 = values[4];
+    result.critic_gap = values[5];
+    *this = {};
+    return result;
+}
+
 namespace {
 
 std::vector<float> Host(const Tensor& t) {
