@@ -138,14 +138,18 @@ void NodeWatch::AskStatus() {
     status_.asked = true;
     const int number = ++status_asked_;
     Ask(&Methods::GetStatus, pb::GetStatusRequest(), kStatusLimit,
-        [this, number](const grpc::Status& status, const pb::GetStatusResponse& response) {
+        [this, number, asked = Clock::now()](const grpc::Status& status, const pb::GetStatusResponse& response) {
             status_ = {false, Clock::now() + 1s};
             const auto before = answers_.node;
             const auto state = answers_.status.node().state();
             const int jobs = answers_.status.active_jobs();
             if (status.ok()) {
-                // One that started again can be back before anybody missed it
-                const bool again = response.uptime_seconds() < answers_.status.uptime_seconds();
+                // One that started again can be back before anybody missed it, and in a window that
+                // was minimised it can have run for longer by now than the one before had
+                const auto had_run = std::chrono::seconds(answers_.status.uptime_seconds());
+                const auto has_run = std::chrono::seconds(response.uptime_seconds());
+                const bool again = has_run < had_run || has_run + kStatusLimit + 2s < had_run + (asked - status_asked_at_);
+                status_asked_at_ = asked;
                 answers_.node = NodeAnswers::Node::Answers;
                 answers_.answered_at = std::time(nullptr);
                 answers_.status = response;
@@ -164,7 +168,11 @@ void NodeWatch::AskStatus() {
                 answers_.node = NodeAnswers::Node::Late;
             } else {
                 // With the node goes what it did not do. Why it could not be started stays: none ran then.
-                if (before != NodeAnswers::Node::None) answers_.refusal.clear();
+                if (before != NodeAnswers::Node::None) {
+                    answers_.refusal.clear();
+                    // It has stopped: what is left of a restart is the start
+                    restart_until_ = std::min(restart_until_, Clock::now() + start_.start_limit);
+                }
                 answers_.node = NodeAnswers::Node::None;
                 answers_.stopping = false;
                 answers_.answered_at = 0;
@@ -241,6 +249,7 @@ void NodeWatch::AskModels() {
 void NodeWatch::Begin(NodeAction action) {
     answers_.doing = action;
     answers_.refusal.clear();
+    start_until_ = {};
     done_at_ = 0;
 }
 

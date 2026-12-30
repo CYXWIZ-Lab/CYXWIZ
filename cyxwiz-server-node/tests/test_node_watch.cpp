@@ -338,6 +338,17 @@ TEST_CASE("A restart ends with the node that is new", "[node_watch]") {
         REQUIRE(window.Until([&] { return !answers.restarting; }));
         CHECK(window.watch->Meetings() == 2);
     }
+    SECTION("it has run for longer than the old one when the window is opened again") {
+        window.watch->Restart();
+        window.For(200ms);
+        window.needs.visible = false;
+        window.For(6500ms);
+        node->uptime = 101;  // the old one's would be 106 by now
+        window.needs.visible = true;
+        REQUIRE(window.Until([&] { return !answers.restarting; }));
+        CHECK(window.watch->Meetings() == 2);
+        CHECK(answers.refusal.empty());
+    }
 }
 
 TEST_CASE("A stop does not wait for what else was asked", "[node_watch]") {
@@ -410,6 +421,40 @@ TEST_CASE("How long a stop and a restart take is judged by what the node says no
         CHECK(answers.restarting);
         CHECK(answers.refusal.empty());
         REQUIRE(window.Until([&] { return !answers.restarting; }));
+        CHECK(answers.refusal == "The node was to start again and did not. Its log says why.");
+    }
+}
+
+TEST_CASE("Each start has its own time", "[node_watch]") {
+    std::optional<FakeNode> node(std::in_place);
+    const int port = node->port;
+    std::atomic<std::chrono::milliseconds> takes{0ms};
+    ipc::NodeWatch::Start start{node->Address(), {}, [&] { std::this_thread::sleep_for(takes.load()); }};
+    start.start_limit = 1s;
+    Window window(std::move(start));
+    const auto& answers = window.watch->Answers();
+
+    SECTION("the second one is not judged by the first") {
+        node.reset();
+        REQUIRE(window.Until([&] { return answers.node == Node::None; }));
+        window.watch->Do(NodeAction::StartNode);
+        window.For(100ms);
+        node.emplace(port);
+        REQUIRE(window.Until([&] { return window.watch->Runs(); }));
+        window.For(1200ms);
+        node.reset();
+        REQUIRE(window.Until([&] { return answers.node == Node::None; }));
+        takes = 2500ms;
+        window.watch->Do(NodeAction::StartNode);
+        window.For(2200ms);
+        CHECK(answers.doing == NodeAction::StartNode);
+        CHECK(answers.refusal.empty());
+    }
+    SECTION("a node that is gone has to come back in the time of a start") {
+        REQUIRE(window.Until([&] { return window.watch->Runs(); }));
+        window.watch->Restart();
+        node.reset();
+        REQUIRE(window.Until([&] { return !answers.restarting; }, 10s));
         CHECK(answers.refusal == "The node was to start again and did not. Its log says why.");
     }
 }

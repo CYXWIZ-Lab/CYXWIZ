@@ -153,6 +153,7 @@ private:
     int done_at_ = 0;       // the status question whose answer ends `doing`; 0: not yet
     int status_asked_ = 0;  // how many
     Jobs jobs_asked_ = Jobs::None;  // the last time
+    Clock::time_point status_asked_at_{};  // the status that the node last gave
     Clock::time_point start_until_{};    // of a start; none: there is none, or it still goes on
     Clock::time_point restart_until_{};  // while it is `restarting`
     Clock::time_point stop_until_{};     // while it is `stopping`
