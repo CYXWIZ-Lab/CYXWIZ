@@ -94,16 +94,16 @@ void TrainingHealthRecorder::OnStep(const std::map<std::string, Tensor>& gradien
         if (gradient.Shape().size() < 2) continue;  // weights only, not biases or norms' scales
         const af::array norm = HealthNorm(UnorderedValues(gradient), wide);
         auto& stats = state_->gradients[name];
+        af::array value = norm;
         if (stats.samples == 0) {
             stats.elements = gradient.NumElements();
-            stats.value = norm;
         } else if (stats.elements != gradient.NumElements()) {
             throw std::invalid_argument("TrainingHealth: gradient size changed within epoch for " + name);
         } else if (wide) {
-            stats.value = stats.value + norm;
+            value = stats.value + norm;
         } else {
             // A sum of two finite Float32 norms can already overflow.
-            stats.value = stats.value + (norm - stats.value) / static_cast<float>(stats.samples + 1);
+            value = stats.value + (norm - stats.value) / static_cast<float>(stats.samples + 1);
         }
         ++stats.samples;
         // Evaluate each step to bound the size of the lazy expressions, and
@@ -111,6 +111,7 @@ void TrainingHealthRecorder::OnStep(const std::map<std::string, Tensor>& gradien
         // the second sample on, sixteen running means and their norms in one
         // launch pass the 1024 bytes an integrated GPU takes (Intel's under
         // macOS: CL_INVALID_KERNEL, and the run failed at its second report).
+        stats.value = value;
         stats.value.eval();
     }
 }

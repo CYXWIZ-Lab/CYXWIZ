@@ -59,12 +59,10 @@ CARRIED = [
      r'\bvelocity->second\.SetFromSemanticArray\b', 'SGD momentum'),
     ('cyxwiz-backend/src/algorithms/optimizers',
      r'\bparam\.SetFromSemanticArray\b', 'parameters stepped by an optimizer'),
-    ('cyxwiz-engine/src/core/training_executor.cpp',
-     r'\baccumulator\s*=\s*std::move\(next\)', 'training loss and accuracy sums'),
     ('cyxwiz-engine/src/core/metric_accumulator.cpp',
      r'\b(sums|counts)_\s*=\s*next\b', "a pass's loss, weight and metric sums"),
     ('cyxwiz-engine/src/core/training_health.cpp',
-     r'\*sum\s*=(?!=)', 'gradient-norm sums of the training health report'),
+     r'\bstats\.value\s*=(?!=)', 'gradient-norm sums of the training health report'),
     ('cyxwiz-engine/src/core/training_health.cpp',
      r'\bkept\s*=', 'ReLU maxima of the training health report'),
 ]
