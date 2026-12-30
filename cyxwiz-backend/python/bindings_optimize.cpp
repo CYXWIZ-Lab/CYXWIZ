@@ -129,7 +129,8 @@ cyxwiz::OptimizerType OptimizerOf(const std::string& name) {
     if (n == "asgd") return cyxwiz::OptimizerType::ASGD;
     if (n == "rprop") return cyxwiz::OptimizerType::Rprop;
     if (n == "lars") return cyxwiz::OptimizerType::LARS;
-    throw py::value_error("Unknown training optimizer '" + name + "'. See OptimizerType for supported names.");
+    throw py::value_error("optimizer is one of sgd, adam, adamw, nadam, rmsprop, adagrad, adadelta, lamb, lion, adamax, "
+                          "radam, adafactor, muon, asgd, rprop, lars ('" + name + "' given)");
 }
 
 cyxwiz::QuadratureRule RuleOf(const std::string& name) {
