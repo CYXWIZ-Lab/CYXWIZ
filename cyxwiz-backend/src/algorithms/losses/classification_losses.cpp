@@ -189,14 +189,38 @@ void ValidateClassIndexTargets(const Tensor& targets, const ClassAxisShape& shap
 // Every class-index target that is not ignored names one of the `classes`
 // classes, as PyTorch raises (TOFIX223 0.19, audit TXT-02 / BE-03: a target
 // outside 0..classes-1 read a logit outside the row, so the loss was wrong
-// while the run went on). Checked on the device: one scalar (any target
-// outside?) comes back per step, attributed as loss input validation; the
-// first bad value is read only when there is one.
-// Small OpenCL heads can collect the valid count in that same read.
-// Each invalid ID contributes -N, which cannot be cancelled by the other
-// N-1 positions. All sums are exact in Float32 for N <= 4096.
+// while the run went on).
 std::optional<dim_t> ValidateClassIndexRange(const Tensor& targets, size_t classes, const char* name,
                                              const int* ignore_index, bool count_valid = false) {
+    const auto invalid_class = [&](int64_t value) {
+        return std::runtime_error(std::string(name) + ": target class " + std::to_string(value) + " is outside the " +
+                                  std::to_string(classes) + " classes 0.." + std::to_string(classes - 1) +
+                                  (ignore_index ? " (ignore_index " + std::to_string(*ignore_index) + ")" : std::string()));
+    };
+    // Small sparse CE heads often receive a batcher's original host IDs.
+    // Their upload preserves this copy, so validating and counting it once
+    // avoids a device fence. Never materialize a device-only target here.
+    if (count_valid && ignore_index && targets.NumDimensions() == 1 && targets.HasCurrentHostData()) {
+        const size_t positions = targets.Shape()[0];
+        if (positions > 0 && positions <= 4096) {
+            const auto count = [&](const auto* ids) {
+                dim_t valid = 0;
+                for (size_t i = 0; i < positions; ++i) {
+                    const int64_t id = ids[i];
+                    if (id == *ignore_index) continue;
+                    if (id < 0 || static_cast<uint64_t>(id) >= classes) throw invalid_class(id);
+                    ++valid;
+                }
+                return valid;
+            };
+            return targets.GetDataType() == DataType::Int32 ? count(targets.ReadData<int32_t>())
+                                                            : count(targets.ReadData<int64_t>());
+        }
+    }
+    // Device validation reads a scalar, then the first bad value only on
+    // error. Small OpenCL heads collect the valid count in that same read.
+    // Each invalid ID contributes -N, which cannot be cancelled by the other
+    // N-1 positions. All sums are exact in Float32 for N <= 4096.
     const af::array ids = af::flat(TensorToAf(targets)).as(s64);
     af::array outside = ids < 0 || ids >= static_cast<long long>(classes);
     if (ignore_index) outside = outside && ids != static_cast<long long>(*ignore_index);
@@ -217,10 +241,7 @@ std::optional<dim_t> ValidateClassIndexRange(const Tensor& targets, size_t class
     const af::array bad = af::where(outside);
     const af::array first_index = bad(0);
     const Tensor first = Tensor::FromSemanticArray(af::lookup(ids, first_index), {1});
-    const int64_t value = first.ReadData<int64_t>()[0];
-    throw std::runtime_error(std::string(name) + ": target class " + std::to_string(value) + " is outside the " +
-                             std::to_string(classes) + " classes 0.." + std::to_string(classes - 1) +
-                             (ignore_index ? " (ignore_index " + std::to_string(*ignore_index) + ")" : std::string()));
+    throw invalid_class(first.ReadData<int64_t>()[0]);
 }
 
 
@@ -705,10 +726,15 @@ Tensor CrossEntropyLoss::Backward(const Tensor& predictions, const Tensor& targe
             const auto cache = std::move(class_index_cache_);
             const bool reuse = cache && cache->prepared && SameDeviceBuffer(cache->logits, logits) &&
                                SameDeviceBuffer(cache->target_ids, target_ids);
-            if (!reuse) ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_);
+            std::optional<dim_t> count;
+            if (!reuse) {
+                count = ValidateClassIndexRange(targets, shape.classes, "CrossEntropy", &ignore_index_,
+                                                predictions.Shape().size() == 2 && logits.elements() <= 4096 &&
+                                                    targets.HasCurrentHostData());
+            }
             const auto prepared = reuse ? *cache->prepared
                                         : PrepareClassIndexCrossEntropy(logits, target_ids,
-                                                                        predictions.Shape().size(), ignore_index_);
+                                                                        predictions.Shape().size(), ignore_index_, count);
             af::array gradient = ClassIndexCrossEntropyGradient(logits, prepared, reduction_ == Reduction::Mean);
             gradient.eval();
             return Tensor::FromSemanticArray(gradient, predictions.Shape());

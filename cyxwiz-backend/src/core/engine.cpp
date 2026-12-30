@@ -45,6 +45,7 @@ void LogActiveDevice(const char* backend_name, DeviceType type, int device_id) {
     // Only successful startup activations reach here: this is the process
     // device until the owner selects another one.
     Device::RecordProcessDevice(type, device_id);
+    if (!spdlog::should_log(spdlog::level::debug)) return;
     const DeviceInfo info = Device(type, device_id).GetInfo();
     spdlog::debug(
         "{} backend active - Device {}: {} (metadata={})",

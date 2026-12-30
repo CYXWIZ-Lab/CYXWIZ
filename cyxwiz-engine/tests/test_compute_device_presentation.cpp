@@ -410,6 +410,16 @@ void TestCudaDeprecationSentence() {
         }
         return cyxwiz::BuildComputeDeviceCards(inputs);
     };
+    // 2^32 + 61 must never wrap to sm_61 and flag the device as deprecated.
+    const auto overflow = rewrite("sm_61", "sm_4294967357");
+    const auto* overflow_card = CardWithRoute(overflow, DeviceType::CUDA, 0);
+    Check(overflow_card && overflow_card->recommendation_reason.find("deprecated") == std::string::npos,
+          "ignore out-of-range CUDA capabilities");
+    const auto bad_runtime = rewrite("CUDA runtime 12060", "CUDA runtime 4294979356");
+    const auto* cuda = FindRoute(bad_runtime, DeviceType::CUDA, 0);
+    Check(cuda && cuda->provider &&
+              DetailOf(cuda->provider->details, "Built for").find("CUDA runtime 4294979356") != std::string::npos,
+          "an out-of-range runtime stays verbatim instead of displaying a fabricated version");
     const auto newer = rewrite("sm_61", "sm_86");
     const auto* newer_card = CardWithRoute(newer, DeviceType::CUDA, 0);
     Check(newer_card && newer_card->recommendation_reason.find("deprecated") == std::string::npos,
@@ -618,6 +628,20 @@ void TestVerifyingShowsTheProviderCheck() {
     progress.operation = "matmul";
     inputs[0].verifying = true;
     inputs[0].verify_progress = progress;
+    cyxwiz::ComputeRouteInput intel;
+    intel.type = cyxwiz::DeviceType::OPENCL;
+    intel.device_id = 1;
+    intel.device = GpuDevice(intel.type, intel.device_id, "Intel(R) UHD Graphics 630");
+    intel.verifying = true;
+    const auto only = cyxwiz::BuildComputeDeviceCards({intel});
+    Check(only.size() == 1 && only.front().recommended_route.empty() &&
+              only.front().recommendation_reason == "Verification is in progress on this device.",
+          "a pending OpenCL check must not claim failure or a different training device");
+    const auto recheck = cyxwiz::BuildComputeDeviceCards({inputs[0]});
+    Check(recheck.size() == 1 &&
+              recheck.front().recommendation_reason.starts_with("Verification is in progress on this device.") &&
+              recheck.front().recommendation_reason.find("deprecated") != std::string::npos,
+          "an in-progress CUDA recheck still includes the existing capability warning");
     auto cards = cyxwiz::BuildComputeDeviceCards(inputs);
     auto* route = FindRoute(cards, cyxwiz::DeviceType::CUDA, 0);
     Check(route->status == cyxwiz::ComputeRouteStatus::Verifying, "verifying");
