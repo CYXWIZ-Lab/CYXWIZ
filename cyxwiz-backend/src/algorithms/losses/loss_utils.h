@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <arrayfire.h>
+#include <af/internal.h>
 
 namespace cyxwiz {
 namespace loss_detail {

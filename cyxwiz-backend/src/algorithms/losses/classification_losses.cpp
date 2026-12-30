@@ -15,7 +15,6 @@
 #include <vector>
 
 #include <arrayfire.h>
-#include <af/internal.h>
 
 // Undefine Windows macros that conflict with std::max/min and ArrayFire helpers.
 // Must be AFTER all includes (Windows headers define these).
