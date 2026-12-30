@@ -1079,6 +1079,7 @@ TEST_CASE("The settings of the models count at once", "[daemon_service][settings
     const auto answer = node.Change();
     CHECK(answer.success());
     CHECK_FALSE(answer.restart_required());
+    REQUIRE_FALSE(served.empty());
     CHECK(served.back());
     CHECK(core::MemoryForModels() == 1800 * core::kMegabyte);
     now = node.Now();

@@ -68,6 +68,9 @@ Invoke-RestMethod http://localhost:8082/v1/predict -Method Post -ContentType 'ap
 The numbers of the example are zeros; put your own in their place. Every route, and
 what the answer holds, is on [Server node HTTP API](http-api.md).
 
+The [server node example](../../../examples/server-node/README.md) has a small graph
+to train and serve, and a Python script that asks it about a whole table.
+
 A served model gets its numbers as it got them in training, **after** the steps of the
 graph that prepare the data. When your graph scales the inputs (**Normalize**, for
 example), scale them the same way before you send them.

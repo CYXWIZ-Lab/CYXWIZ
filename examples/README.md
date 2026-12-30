@@ -14,7 +14,7 @@ This directory contains public sample inputs and integration examples. Examples 
 - `cyxgraph/speaker_verification/` — [tell people apart by voice](cyxgraph/speaker_verification/README.md): train on Mini LibriSpeech (a script downloads it), then compare two recordings.
 - `data/` — small redistributable input samples used by examples and the Engine build.
 - `python/` and `python_tests/` — Python API examples and parity checks.
-- `server-node/` — a server node settings file and a small graph for a first remote training job.
+- `server-node/` — a server node settings file, a small graph for a first remote training job, and a script that asks the model once the node serves it.
 - `plugins/` — plugin host examples.
 
 Build CyxWiz first using the [installation guide](../INSTALL.md). Examples that use optional Python, ONNX, GPU, or plugin features require those capabilities to be enabled and verified in the build.

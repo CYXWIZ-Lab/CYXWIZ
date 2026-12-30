@@ -2,13 +2,14 @@
 
 **Docs:** [Server node quick start](../../docs/server-and-cloud/server-node/quick-start.md).
 
-Two small files for lending a machine and training one graph on it from the
-Engine:
+Small files for lending a machine, training one graph on it from the Engine, and
+serving the trained model to your own programs:
 
 | File | What it is |
 | --- | --- |
 | `server_config.yaml` | A starting config for `cyxwiz-server-daemon` and `cyxwiz-server-gui`: the server address (a placeholder) and the P2P secret file. Every other key keeps its default. |
 | `blobs_remote.cyxgraph` | A small classifier a server node can train: Data Input, Data Split (70 / 15 / 15), Data Loader (batches of 32, 20 epochs), Dense (32) and ReLU, Dense (4), Cross Entropy, Adam (learning rate 0.005), Output. |
+| `ask_model.py` | Asks the served model about every row of the table and counts the right answers. Python 3, standard library only. |
 
 The graph reads `examples/datasets/metric_blobs.csv`, which is already in
 the repository: 480 rows of 8 number columns (`f0` to `f7`) and a `class`
@@ -75,6 +76,30 @@ explains each of them.
 5. Train it on the node from **Deploy > Connect to Server...**, as the quick
    start shows.
 
+## Serve the trained model to your own programs
+
+The node on your computer can answer your programs with the model, next to the jobs it
+trains for others. No account is needed for this.
+
+1. Train the graph (**F5**), then choose **Deploy > Export Model > CyxWiz package
+   (.cyxmodel)**, type `Small classifier` as the **Name** and click **Export**.
+2. Choose **Deploy > Deploy to Server Node...**, click **Connect**, then **Deploy**.
+3. Ask it:
+
+   ```bash
+   cyxwiz-node models
+   python examples/server-node/ask_model.py "Small classifier"
+   ```
+
+   ```text
+   Small classifier: 472 of 480 rows right, in 9.1 ms
+   ```
+
+   Your numbers differ a little: each training starts from other weights.
+
+[Serve your models from a server node](../../docs/server-and-cloud/server-node/serve-models.md)
+explains the memory, the restart and what can go wrong.
+
 ## What was checked
 
 - The graph loads in the Engine (the headless `--export-code` path loads it
@@ -83,6 +108,8 @@ explains each of them.
 - Every node in it passes the rules the Engine and the node use to accept a
   remote job: no data preparation step, no extension node, and a
   `dataset_name` on the Data Input.
+- Serving, with the real Engine and a real node on one Windows computer: the graph was
+  trained, exported and deployed as above, and `ask_model.py` asked it.
 - The config keys, their defaults and the order the programs look for the
   file come from the server node's source.
 
