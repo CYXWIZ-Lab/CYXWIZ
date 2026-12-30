@@ -157,11 +157,11 @@ std::vector<WindowNotice> NotDone(const NodeAnswers& answers);
 struct ModelCard {
     std::string id, name;
     WindowTone tone = WindowTone::Good;
-    std::string state;    // "answers since 09:12"
-    std::string problem;  // why it could not be loaded; empty: it could
-    std::vector<std::pair<std::string, std::string>> facts;  // "Runs on", "Intel Iris Xe Graphics"
-    std::string memory_hint;
-    std::string example;  // a command that asks it once; empty: it does not answer now
+    std::string state{};    // "answers since 09:12"
+    std::string problem{};  // why it could not be loaded; empty: it could
+    std::vector<std::pair<std::string, std::string>> facts{};  // "Runs on", "Intel Iris Xe Graphics"
+    std::string memory_hint{};
+    std::string example{};  // a command that asks it once; empty: it does not answer now
 };
 
 // The memory that models and jobs share, of one device

@@ -45,10 +45,10 @@ struct ModelAnswer {
     enum class Kind { Given, NoSuchModel, NotReady, WrongRequest, Failed };
     Kind kind = Kind::Failed;
     std::string problem;
-    std::string id;    // of the model that was asked
-    std::string name;
-    Tensors outputs;
-    std::string first_output;  // the first that the model lists
+    std::string id{};  // of the model that was asked
+    std::string name{};
+    Tensors outputs{};
+    std::string first_output{};  // the first that the model lists
     double ms = 0;     // the model's own time
     bool Given() const { return kind == Kind::Given; }
 };

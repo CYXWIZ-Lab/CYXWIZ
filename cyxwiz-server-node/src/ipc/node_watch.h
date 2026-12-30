@@ -84,7 +84,7 @@ public:
     // ---- Its settings. `change` gets them as they are now.
     struct Saved {
         std::string refusal;   // why they were not saved, or why nobody knows; empty: they are
-        std::string problem;   // they are, and this does not work with them yet
+        std::string problem{};  // they are, and this does not work with them yet
         bool restart = false;  // some count from the node's next start
     };
     void ChangeSettings(std::function<void(cyxwiz::daemon::SetConfigRequest&)> change, std::function<void(const Saved&)> then);

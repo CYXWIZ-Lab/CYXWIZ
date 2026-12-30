@@ -279,7 +279,8 @@ ModelsPage ShowModels(const pb::ListModelsResponse& served, bool windows, std::i
                                       std::clamp(static_cast<float>(static_cast<double>(bytes) / lent), 0.0f, 1.0f)};
         };
         const auto taken = room.models_bytes() + room.jobs_bytes();
-        SharedMemory shared{room.device() + ", " + MegabyteWords(room.lent_bytes())};
+        SharedMemory shared;
+        shared.device = room.device() + ", " + MegabyteWords(room.lent_bytes());
         shared.models = part("Your models", room.models_bytes());
         if (room.jobs() > 0) {
             shared.jobs = part(room.jobs() == 1 ? "The job that trains" : "The " + std::to_string(room.jobs()) + " jobs", room.jobs_bytes());
