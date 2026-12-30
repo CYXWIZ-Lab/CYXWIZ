@@ -927,6 +927,14 @@ ProbeResult CyxModelFormat::ProbeInventory(const CyxModelAssets& files, bool bin
         result.valid = false;
         result.error_message = "Error parsing manifest: " + std::string(e.what());
     }
+    if (const auto config = files.find("config.json"); config != files.end()) {
+        try {
+            result.input_shape = JsonToConfig(nlohmann::json::parse(config->second.begin(), config->second.end())).input_shape;
+        } catch (const std::exception& e) {
+            result.valid = false;
+            result.error_message = "Error parsing config.json: " + std::string(e.what());
+        }
+    }
 
     if (files.count("weights/manifest.json")) {
         try {

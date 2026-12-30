@@ -236,6 +236,7 @@ struct ProbeResult {
     int num_parameters = 0;
     int num_layers = 0;
     size_t file_size = 0;
+    std::vector<int64_t> input_shape;  // that its training fed it, without the rows; empty: not recorded
 
     // Layer information
     std::vector<std::string> layer_names;

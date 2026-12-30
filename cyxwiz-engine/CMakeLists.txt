@@ -480,7 +480,6 @@ set(ENGINE_SOURCES
     src/core/test_predictions_metrics.cpp
     src/core/graph_compile_task.cpp
     src/core/model_exporter.cpp
-    src/core/model_importer.cpp
     src/core/language_model_training.cpp
     src/core/model_converter.cpp
     src/core/file_dialogs.cpp
@@ -1265,8 +1264,6 @@ add_library(cyxwiz-rl-run STATIC
     src/core/rl/evaluation_report.cpp  # an evaluation as JSON and CSV
     src/core/rl_playback_presentation.cpp
     src/core/rl_evaluate_presentation.cpp  # what the Evaluate tab says
-    src/core/formats/cyxmodel_format.cpp
-    src/core/formats/cyxmodel_archive.cpp
     src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
     src/core/pattern_browser_presentation.cpp  # TOFIX178 4e the Pattern Browser's model
     src/core/recycle_bin.cpp

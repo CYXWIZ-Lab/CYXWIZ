@@ -13,7 +13,23 @@
 
 namespace cyxwiz {
 
-bool CompileModelGraph(const std::string& graph_json, TrainingConfiguration& config, std::string& error_message) {
+namespace {
+
+// The graph with `shape` typed into each Data Input that has none
+std::string WithInputShape(const std::string& graph_json, const std::vector<int64_t>& shape) {
+    auto document = nlohmann::json::parse(graph_json, nullptr, false);
+    if (!document.is_object() || !document.contains("nodes") || !document["nodes"].is_array()) return graph_json;
+    for (auto& node : document["nodes"]) {
+        if (!node.is_object() || !node.contains("type") || !node["type"].is_number_integer() ||
+            node["type"].get<int>() != static_cast<int>(gui::NodeType::DataInput))
+            continue;
+        auto& parameters = node["parameters"];
+        if (!parameters.contains("shape")) parameters["shape"] = nlohmann::json(shape).dump();
+    }
+    return document.dump();
+}
+
+bool CompileAsSaved(const std::string& graph_json, TrainingConfiguration& config, std::string& error_message) {
     if (graph_json.empty()) {
         error_message = "No graph data available to rebuild model architecture";
         return false;
@@ -83,6 +99,15 @@ bool CompileModelGraph(const std::string& graph_json, TrainingConfiguration& con
         error_message = std::string("Failed to parse graph: ") + e.what();
         return false;
     }
+}
+
+}  // namespace
+
+bool CompileModelGraph(const std::string& graph_json, TrainingConfiguration& config, std::string& error_message,
+                       const std::vector<int64_t>& trained_shape) {
+    const bool compiled = CompileAsSaved(graph_json, config, error_message);
+    if (trained_shape.empty() || (compiled && (!config.input_shape.empty() || config.HasFields()))) return compiled;
+    return CompileAsSaved(WithInputShape(graph_json, trained_shape), config, error_message);
 }
 
 std::string WithoutDatasetNames(const std::string& graph_json) {
