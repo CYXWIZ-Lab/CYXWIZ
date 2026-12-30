@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -49,11 +50,13 @@ size_t RowPredictionRows(const TestingMetrics& results, RowPrediction kind);
 // can (rows kept, each with its dataset row).
 std::string RowPredictionsProblem(const TestingMetrics& results, RowPrediction kind);
 
-// The ID column to start with: the column the user gave the ID role
-// (`user_roles`), else the first named like an ID ("id", "*_id", "* id"),
+// The ID column to start with: the one `picked` for an earlier test ("": the
+// dataset row) while this table has it, else the column the user gave the ID
+// role (`user_roles`), else the first named like an ID ("id", "*_id", "* id"),
 // else none ("").
 std::string DefaultRowIdColumn(const std::vector<std::string>& columns,
-                               const std::map<std::string, ColumnRole>& user_roles);
+                               const std::map<std::string, ColumnRole>& user_roles,
+                               const std::optional<std::string>& picked = std::nullopt);
 
 // The CSV text: the header "<id_column>,prediction" (several values a row:
 // prediction_1 ..; a classifier's probabilities: one column per class, by

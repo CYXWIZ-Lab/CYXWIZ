@@ -837,6 +837,12 @@ void CheckRowPredictions() {
     Check(DefaultRowIdColumn(columns, {}) == "customer_id", "a name ending in _id");
     Check(DefaultRowIdColumn(columns, {{"row_key", ColumnRole::Id}}) == "row_key", "the ID role first");
     Check(DefaultRowIdColumn({"x1", "x2"}, {}).empty(), "none: the dataset row");
+    // The one picked for an earlier test stays while the table has it.
+    Check(DefaultRowIdColumn(columns, {{"row_key", ColumnRole::Id}}, "id") == "id", "the picked column stays for the next test");
+    Check(DefaultRowIdColumn(columns, {}, "") == "", "the dataset row, picked, stays too");
+    Check(DefaultRowIdColumn({"x1", "customer_id"}, {}, "id") == "customer_id",
+          "a table without the picked column starts on its own");
+    Check(DefaultRowIdColumn({}, {}, "id").empty(), "a table that is not loaded has no column to keep yet");
 
     // IDs read from the table as text.
     studio::GatheredColumn numbers;
