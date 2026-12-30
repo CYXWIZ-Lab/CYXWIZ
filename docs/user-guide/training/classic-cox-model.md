@@ -101,6 +101,9 @@ risks can be written out with the rows' IDs: see
 test rows are written as `<id>,prediction` from **Results > Test**; see
 [Read test results](../evaluation/test-results.md).
 
+To score new rows on a computer without CyxWiz, export the graph as a folder:
+see [Run a table model without the Engine](../deployment/run-a-table-model-without-the-engine.md).
+
 ## Set weak coefficients to 0
 
 With many features, most of them weak, set **L1 share** (0 to 1, default 0)

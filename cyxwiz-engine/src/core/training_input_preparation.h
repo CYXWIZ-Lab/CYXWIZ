@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -92,6 +93,55 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
                              const std::function<void(float, const std::string&)>& progress = {},
                              PipelineExecutor* keep_owner = nullptr,
                              const StepRunOverride* run_override = nullptr, bool capture_steps = false);
+
+// What one step of a captured run made, by the graph's own node ids.
+struct CapturedStep {
+    // A table the step's query read: the table of step `node`, or with `pin`
+    // above 0 the table of that output pin of it (a Cox Model's
+    // Coefficients), which the capture does not hold.
+    struct SqlInput {
+        std::string name;  // its name in the query
+        int node = -1;
+        int pin = 0;
+    };
+    int node = -1;
+    // The step's table as the steps after it read it: a Data Input's with the
+    // rows' marks when the run marks them. None when it made no table (sparse
+    // features).
+    std::shared_ptr<arrow::Table> table;
+    std::string sql;  // the query its table came from ("": none ran)
+    std::vector<SqlInput> sql_inputs;
+    // Files under the run's scratch folder, except the fitted values a
+    // Transform Only step reads from a file of its own.
+    std::string fitted_state;  // the fitted values it saved or applied
+    std::string model_file;    // the model it fitted
+    std::string outcome;       // its outcome line
+};
+
+struct StepRunCapture {
+    // In the order they ran, the Data Inputs first. A separate Validation or
+    // Test input of `policy` is one of them; its rows are in the training
+    // input's table too.
+    std::vector<CapturedStep> steps;
+    std::shared_ptr<arrow::Table> table;  // the last step's
+};
+
+// Runs `node` and every step before it, as a run with StepRunOverride does
+// (ids of its own, files under `scratch`), and hands back what each step ran
+// and made. It takes any number of Data Inputs; with no `policy` no row is
+// marked. The tables live as long as `out` holds them: nothing of the run
+// stays in the data registry. False with `error` when a step fails, the run
+// is cancelled, or a table is kept on disk.
+// The export of a table graph is made from it (table_package.h).
+bool CaptureStepRun(const std::vector<gui::MLNode>& nodes,
+                    const std::vector<gui::NodeLink>& links,
+                    int node,
+                    const std::optional<TrainingSplitPolicy>& policy,
+                    const StepRunRoots& roots,
+                    const std::filesystem::path& scratch,
+                    const std::function<bool()>& cancelled,
+                    StepRunCapture& out,
+                    std::string& error);
 
 struct StepMemoryEstimate {
     bool available = false;  // the step published an estimate

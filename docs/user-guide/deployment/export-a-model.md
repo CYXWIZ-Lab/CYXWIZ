@@ -20,6 +20,9 @@ redirect_from:
 Use this when a graph has trained and you want to keep the model, use its
 weights in another framework, or open it again later. What each format
 holds is explained in [Model formats](../../concepts/model-formats.md).
+A graph that trains no network and fits a **Cox Model** or trees is exported
+another way: see
+[Run a table model without the Engine](run-a-table-model-without-the-engine.md).
 
 ## Before you start
 
