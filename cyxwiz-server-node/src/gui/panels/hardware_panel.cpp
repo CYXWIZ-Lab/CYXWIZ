@@ -26,6 +26,7 @@ std::string Text(const char* format, Values... values) {
 
 std::string UsedOf(std::uint64_t used, std::uint64_t all) {
     constexpr double kGigabyte = 1024.0 * 1024.0 * 1024.0;
+    if (used == 0) return Text("%.1f GB", static_cast<double>(all) / kGigabyte);  // the system does not say it
     return Text("%.1f of %.1f GB", static_cast<double>(used) / kGigabyte, static_cast<double>(all) / kGigabyte);
 }
 

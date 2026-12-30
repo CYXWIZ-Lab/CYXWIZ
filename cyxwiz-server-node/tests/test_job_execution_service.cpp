@@ -34,6 +34,7 @@
 #include "core/training_checkpoint.h"
 #include "../src/core/folder_use.h"
 #include "../src/core/lent_devices.h"
+#include "../src/core/metrics_collector.h"
 #include "../src/core/node_jobs.h"
 #include "../src/node_job_route.h"
 #include "../src/node_job_timing.h"
@@ -1253,6 +1254,52 @@ TEST_CASE("A reservation whose Engine left ends at its time, also when the compu
     test.service->SetClockAhead(std::chrono::hours(24));
     CHECK(central.WaitFor("reservation slept over"));
     CHECK(test.service->ReservedUntil(true) == 0);
+}
+
+TEST_CASE("The machine is measured while somebody looks or it is busy, and only then", "[metrics]") {
+    using namespace std::chrono_literals;
+    cyxwiz::servernode::core::MetricsCollector collector;
+    std::atomic<bool> busy{false}, ends{false};
+    collector.MeasureWhile([&] { return busy.load(); });
+    collector.StartCollection();
+    std::thread work([&] { while (!ends) {} });  // so that the processor has a use
+    std::this_thread::sleep_for(1500ms);
+    CHECK(collector.Measured() == 0);
+
+    // The first look waits for new figures
+    const auto asked = std::chrono::steady_clock::now();
+    const auto first = collector.GetCurrentMetrics();
+    CHECK(std::chrono::steady_clock::now() - asked < 2s);
+    CHECK(collector.Measured() == 1);
+    CHECK(first.cpu_usage > 0.0f);
+    CHECK(first.ram_used_bytes > 0);
+    CHECK(first.ram_used_bytes < first.ram_total_bytes);
+    for (const auto& gpu : first.gpus) {
+        INFO(gpu.name << ": use " << gpu.usage_3d << (gpu.usage_known ? "" : " (not said)") << ", memory "
+                      << gpu.vram_used_bytes << " of " << gpu.vram_total_bytes);
+        CHECK(gpu.usage_3d <= 1.0f);
+        CHECK(gpu.vram_used_bytes <= gpu.vram_total_bytes);
+    }
+
+    // It goes on for a while: who looked looks again. The list of the cards is no look
+    for (int i = 0; i < 80; ++i) {
+        CHECK(collector.Cards().size() == first.gpus.size());
+        std::this_thread::sleep_for(100ms);
+    }
+    const int after_the_look = collector.Measured();
+    CHECK(after_the_look >= 4);
+    CHECK(after_the_look <= 7);
+    std::this_thread::sleep_for(2s);
+    CHECK(collector.Measured() == after_the_look);
+
+    busy = true;
+    std::this_thread::sleep_for(3500ms);
+    CHECK(collector.Measured() >= after_the_look + 2);
+    ends = true;
+    work.join();
+    const auto stop = std::chrono::steady_clock::now();
+    collector.StopCollection();
+    CHECK(std::chrono::steady_clock::now() - stop < 500ms);
 }
 
 TEST_CASE("A job's time does not count the jobs before it", "[p2p][timing]") {

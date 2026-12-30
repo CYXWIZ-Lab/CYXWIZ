@@ -607,6 +607,7 @@ int main(int argc, char** argv) {
 
         // Get references from BackendManager (they're now managed by it)
         auto* metrics_collector = backend.GetMetricsCollector();
+        metrics_collector->MeasureWhile([] { return cyxwiz::servernode::core::JobsOfThisNode().NotEnded() > 0; });
         auto* backend_config_mgr = backend.GetConfigManager();
 
         // Load config if specified

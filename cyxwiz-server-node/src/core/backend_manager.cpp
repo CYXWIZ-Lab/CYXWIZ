@@ -35,7 +35,7 @@ bool BackendManager::Initialize(const NodeConfig& config) {
 
         // Initialize metrics collector
         metrics_collector_ = std::make_shared<MetricsCollector>();
-        metrics_collector_->StartCollection(1000);  // 1 second interval
+        metrics_collector_->StartCollection();
 
         initialized_ = true;
         spdlog::info("BackendManager initialized successfully");
