@@ -14,8 +14,8 @@
 // SGD.
 //
 // Then what must hold whatever the oracle: which rows are the same item (all
-// their numbers and their length, exactly, in Int32 and Int64, compared in one
-// part or in many, what is behind a row not read), a guess costs ln N, a scale
+// their numbers and their length, in Int32 and Int64, short rows and long ones,
+// what is behind a row not read), a guess costs ln N, a scale
 // that is not a number stays one, the weights' names, a slope measured by moving
 // inputs and weights, no copy to the host. Then every refusal.
 //
@@ -33,6 +33,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <random>
 
 using namespace cyxwiz::test::audio_oracle;
 using cyxwiz::DataType;
@@ -204,8 +205,30 @@ void CheckSameItem() {
     // Whole rows now: 0 and 3 hold the same three numbers, 0 and 1 do not.
     Expect(HostOf(cleared.Forward(pairs, padded)) == of_ids({0, 1, 2, 0, 4, 5})[0], "null clears the lengths");
 
-    // More numbers than are compared at once: 96 rows of 600 are 5.5 million
-    // compares, and 16 rows of 300000 are more than one part's in a single row.
+    // Texts of a few words: many share most of them, or hold the same ones in
+    // another order. A map of the whole rows says which are the same.
+    {
+        const size_t rows = 160, width = 5;
+        std::vector<int64_t> words(rows * width), group(rows);
+        std::map<std::vector<int64_t>, int64_t> seen;
+        std::mt19937 random(12);
+        for (size_t row = 0; row < rows; ++row) {
+            int64_t* own = words.data() + row * width;
+            if (row % 2) {
+                std::copy_n(own - width, width, own);
+                if (row % 4 == 1) std::swap(own[random() % width], own[random() % width]);
+            } else {
+                for (size_t i = 0; i < width; ++i) own[i] = static_cast<int64_t>(random() % 3) - 1;
+            }
+            group[row] = seen.emplace(std::vector<int64_t>(own, own + width), static_cast<int64_t>(seen.size())).first->second;
+        }
+        const Tensor many = SomePairs(rows, 91);
+        Expect(seen.size() > 40 && seen.size() < rows - 40, "the texts repeat and differ");
+        Expect(Results(many, Ids({rows, width}, words)) == Results(many, Ids({rows}, group)),
+               "texts of a few words, some in another order");
+    }
+
+    // Long rows.
     for (const auto& [rows, width] : std::vector<std::pair<size_t, size_t>>{{96, 600}, {16, 300000}}) {
         std::vector<int64_t> group(rows), all(rows * width);
         for (size_t row = 0; row < rows; ++row) {
@@ -220,7 +243,7 @@ void CheckSameItem() {
                         all.begin() + static_cast<std::ptrdiff_t>(row * width));
         const Tensor many = SomePairs(rows, 71);
         Expect(Results(many, Ids({rows, width}, all)) == Results(many, Ids({rows}, group)),
-               std::to_string(rows) + " rows of " + std::to_string(width) + " numbers, compared in parts");
+               std::to_string(rows) + " rows of " + std::to_string(width) + " numbers");
     }
 }
 

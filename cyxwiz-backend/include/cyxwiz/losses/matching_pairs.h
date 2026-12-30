@@ -27,8 +27,9 @@ enum class MatchingPairsForm {
  * two sides P and Q, made so that S = P Q' holds the finished score of every
  * row of P with every row of Q. `targets` says which rows are the same thing:
  * Int32 or Int64, [N] (a number per row) or [N, T] (T numbers per row, such as a
- * text's tokens). Two rows are the same item when all their numbers are equal,
- * compared exactly. Another row of the same item is no wrong answer: its score
+ * text's tokens). Two rows are the same item when all their numbers are equal;
+ * rows of more than one number are told apart by a 128-bit hash of them, so long
+ * texts cost a large batch little. Another row of the same item is no wrong answer: its score
  * is left out, in both directions, and gets a gradient of 0. With each row's
  * length given (SequenceLengthReader, kept until the next SetSequenceLengths;
  * null clears them) the lengths must be equal too, and what a row holds after

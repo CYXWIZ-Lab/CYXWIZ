@@ -9,12 +9,12 @@
 #include "cyxwiz/losses/matching_pairs.h"
 
 #include "../arrayfire_matmul.h"
+#include "../counter_hash.h"
 #include "../pair_sides.h"
 #include "../shape_text.h"
 #include "../word2vec_sampling.h"  // Softplus
 #include "loss_utils.h"
 
-#include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -25,11 +25,6 @@
 namespace cyxwiz {
 
 namespace {
-
-// Numbers compared at once when rows are compared: the batch's rows, and the
-// numbers of a row, are taken in parts, so a large batch of long texts does not
-// need the device's memory at once.
-constexpr dim_t kComparedAtOnce = dim_t{4} << 20;
 
 void CheckInputs(const Tensor& predictions, const Tensor& items, const SequenceLengths* lengths) {
     const std::vector<size_t>& pairs = predictions.Shape();
@@ -55,69 +50,72 @@ void CheckInputs(const Tensor& predictions, const Tensor& items, const SequenceL
     }
 }
 
-// [N, N] b8: whether two rows are the same item (a row and itself too).
-af::array SameItem(const Tensor& items, const SequenceLengths* lengths) {
-    af::array numbers = items.GetSemanticArray();
-    if (lengths) {
-        // What is behind a row's own numbers does not count; the length does.
-        numbers = af::select(lengths->Valid().GetSemanticArray() > 0.0, numbers, 0.0);
-        numbers = af::join(1, numbers, af::flat(lengths->Lengths().GetSemanticArray()).as(numbers.type()));
-    }
-    const dim_t n = numbers.dims(0), width = numbers.dims(1);
-    const dim_t columns = std::min(width, std::max<dim_t>(1, kComparedAtOnce / n));
-    const dim_t rows = std::max<dim_t>(1, kComparedAtOnce / (n * columns));
-    af::array same = af::constant(1, n, n, b8);
-    for (dim_t row = 0; row < n; row += rows) {
-        const dim_t height = std::min(rows, n - row);
-        const af::seq own(static_cast<double>(row), static_cast<double>(row + height - 1));
-        for (dim_t column = 0; column < width; column += columns) {
-            const dim_t count = std::min(columns, width - column);
-            const af::seq part(static_cast<double>(column), static_cast<double>(column + count - 1));
-            const af::array left = af::moddims(numbers(own, part), height, 1, count);
-            const af::array right = af::moddims(numbers(af::span, part), 1, n, count);
-            const af::array equal = af::allTrue(
-                af::tile(left, 1, static_cast<unsigned>(n)) == af::tile(right, static_cast<unsigned>(height)), 2);
-            same(own, af::span) = same(own, af::span) && equal;
-        }
-    }
-    return same;
+// [N, C]: two rows are the same item when all C agree. A row of one number is
+// that number. A longer one is two 64-bit sums of a hash of each number and its
+// place, so that a batch of long texts is read once and not once for every pair
+// of rows. Rows that differ in one number always differ here (the hash is one to
+// one); two others agree by chance once in 2^128, which in a batch of 4096 rows
+// is less than once in 10^31 batches.
+af::array RowKeys(const Tensor& items, const SequenceLengths* lengths) {
+    const af::array numbers = items.GetSemanticArray();
+    if (numbers.dims(1) == 1 && !lengths) return numbers;
+    const af::array place = CounterHashArray(af::range(af::dim4(1, numbers.dims(1)), 1, u64));
+    af::array hashed = CounterHashArray(numbers.as(u64) ^ af::tile(place, static_cast<unsigned>(numbers.dims(0))));
+    // What is behind a row's own numbers adds nothing, so its length counts too.
+    if (lengths) hashed = af::select(lengths->Valid().GetSemanticArray() > 0.0, hashed, 0.0);
+    af::array again = CounterHashArray(hashed);
+    if (lengths) again = af::select(lengths->Valid().GetSemanticArray() > 0.0, again, 0.0);
+    return af::join(1, af::sum(hashed, 1), af::sum(again, 1));
 }
 
+// [N, N] b8, not evaluated: whether two of the N values are equal.
+af::array SameValues(const af::array& values) {
+    const auto n = static_cast<unsigned>(values.elements());
+    return af::tile(af::moddims(values, n), 1, n) == af::tile(af::moddims(values, 1, n), n);
+}
+
+// [N, N] b8, not evaluated: a row and its own partner, the diagonal.
+af::array Partner(dim_t rows) { return SameValues(af::range(af::dim4(rows), 0, s32)); }
+
 struct Scores {
-    af::array p, q;      // [N, K]
-    af::array scores;    // [N, N], every row of P with every row of Q
-    af::array partner;   // [N, N] b8: the diagonal
-    af::array left_out;  // [N, N] b8: another row of the same item
+    af::array p, q;    // [N, K]
+    af::array scores;  // [N, N], every row of P with every row of Q; -inf: another row of the same item, left out
 };
 
 Scores Score(const af::array& pairs, const Tensor& items, const SequenceLengths* lengths) {
     Scores out;
     out.p = PairSide(pairs, 0);
     out.q = PairSide(pairs, 1);
-    out.scores = DeviceMatMulNT(out.p, out.q);
-    out.partner = af::identity(pairs.dims(0), pairs.dims(0), b8);
-    out.left_out = SameItem(items, lengths) && !out.partner;
-    out.left_out.eval();
+    af::array keys = RowKeys(items, lengths);
+    keys.eval();
+    af::array left_out = !Partner(keys.dims(0));
+    for (int c = 0; c < static_cast<int>(keys.dims(1)); ++c) left_out = left_out && SameValues(keys.col(c));
+    out.scores = af::select(left_out, -std::numeric_limits<double>::infinity(), DeviceMatMulNT(out.p, out.q));
+    out.scores.eval();
     return out;
 }
 
-// The scores a row (or a column) chooses among: exp of a left-out one is 0. The
-// partner is never left out, so there is always one.
-af::array Choices(const Scores& s) {
-    return af::select(s.left_out, -std::numeric_limits<double>::infinity(), s.scores);
-}
+// What turns scores into shares of 1 along the rows (axis 1) or the columns
+// (axis 0): exp(score - largest) / total. The partner is never left out, so
+// there is always a score.
+struct ShareRule {
+    af::dim4 across{1, 1};
+    af::array largest, total;
 
-// [N], for the rows (axis 1) or the columns (axis 0).
-af::array LogSumExp(const af::array& scores, int axis) {
-    af::dim4 across(1, 1);
-    across[axis] = scores.dims(axis);
-    const af::array largest = af::max(scores, axis);
-    return af::flat(largest + af::log(af::sum(af::exp(scores - af::tile(largest, across)), axis)));
-}
+    ShareRule(const af::array& scores, int axis) {
+        across[axis] = scores.dims(axis);
+        largest = af::max(scores, axis);
+        total = af::sum(af::exp(scores - af::tile(largest, across)), axis);
+    }
+    af::array LogSumExp() const { return af::flat(largest + af::log(total)); }  // [N]
+    af::array Shares(const af::array& scores) const {                            // [N, N], not evaluated
+        return af::exp(scores - af::tile(largest, across)) / af::tile(total, across);
+    }
+};
 
 // What the log sigmoid is of, negated: the partner's score with its sign turned,
-// the others' as they are.
-af::array Against(const Scores& s) { return af::select(s.partner, -s.scores, s.scores); }
+// the others' as they are (a left-out one costs nothing: softplus(-inf) is 0).
+af::array Against(const af::array& scores) { return af::select(Partner(scores.dims(0)), -scores, scores); }
 
 }  // namespace
 
@@ -127,6 +125,7 @@ struct MatchingPairsLoss::ForwardPass {
     af::array predictions, items;
     std::shared_ptr<const SequenceLengths> lengths;
     Scores scores;
+    std::vector<ShareRule> both_ways;  // the Softmax form: along the rows, along the columns
 };
 
 Tensor MatchingPairsLoss::Forward(const Tensor& predictions, const Tensor& targets) {
@@ -135,16 +134,17 @@ Tensor MatchingPairsLoss::Forward(const Tensor& predictions, const Tensor& targe
     try {
         const af::array pairs = predictions.GetSemanticArray();
         forward_ = std::make_shared<ForwardPass>(
-            ForwardPass{pairs, targets.GetSemanticArray(), lengths_, Score(pairs, targets, lengths_.get())});
-        const Scores& s = forward_->scores;
+            ForwardPass{pairs, targets.GetSemanticArray(), lengths_, Score(pairs, targets, lengths_.get()), {}});
+        const af::array& scores = forward_->scores.scores;
         af::array per_row;
         if (form_ == MatchingPairsForm::Softmax) {
-            const af::array choices = Choices(s);
+            forward_->both_ways = {ShareRule(scores, 1), ShareRule(scores, 0)};
             // Not af::diag: it refuses the one score of a batch of one row.
-            const af::array own = af::sum(af::select(s.partner, s.scores, 0.0), 1);
-            per_row = 0.5f * (LogSumExp(choices, 1) + LogSumExp(choices, 0)) - own;
+            const double rows = static_cast<double>(scores.dims(0));
+            const af::array own = scores(af::seq(0.0, rows * rows - 1.0, rows + 1.0));
+            per_row = 0.5f * (forward_->both_ways[0].LogSumExp() + forward_->both_ways[1].LogSumExp()) - own;
         } else {
-            per_row = af::sum(af::select(s.left_out, 0.0, Softplus(Against(s))), 1);
+            per_row = af::sum(Softplus(Against(scores)), 1);
         }
         af::array loss = loss_detail::ApplyReduction(per_row, reduction_);
         loss.eval();
@@ -164,14 +164,15 @@ Tensor MatchingPairsLoss::Backward(const Tensor& predictions, const Tensor& targ
                            loss_detail::SameDeviceBuffer(forward->predictions, pairs) &&
                            loss_detail::SameDeviceBuffer(forward->items, targets.GetSemanticArray());
         const Scores s = reuse ? forward->scores : Score(pairs, targets, lengths_.get());
+        const af::array partner = Partner(s.scores.dims(0));
         af::array to_scores;
         if (form_ == MatchingPairsForm::Softmax) {
-            const af::array choices = Choices(s);
-            to_scores = 0.5f * (loss_detail::StableSoftmax(choices, 1) + loss_detail::StableSoftmax(choices, 0)) -
-                        s.partner.as(f32);
+            const std::vector<ShareRule> both_ways =
+                reuse ? forward->both_ways : std::vector<ShareRule>{ShareRule(s.scores, 1), ShareRule(s.scores, 0)};
+            to_scores = 0.5f * (both_ways[0].Shares(s.scores) + both_ways[1].Shares(s.scores)) - partner.as(f32);
         } else {
-            const af::array slope = af::sigmoid(Against(s));
-            to_scores = af::select(s.left_out, 0.0, af::select(s.partner, -slope, slope));
+            const af::array slope = af::sigmoid(Against(s.scores));
+            to_scores = af::select(partner, -slope, slope);
         }
         if (reduction_ == Reduction::Mean) to_scores = to_scores / static_cast<float>(s.scores.dims(0));
         to_scores.eval();
