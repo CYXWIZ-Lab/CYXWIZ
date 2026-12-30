@@ -81,8 +81,8 @@ See [Train from a CyxCloud dataset](cloud-datasets.md).
 
 ## On the node
 
-The files go to the node's job data folder (`CYXWIZ_NODE_DATA_DIR`, else
-the system temp folder). A Parquet file larger than a quarter of the node's
+The files go to the node's job data folder (`cyxwiz-node` in
+`CYXWIZ_NODE_DATA_DIR`, else in [the usual folder](../server-and-cloud/server-node/settings.md)). A Parquet file larger than a quarter of the node's
 data budget (half its memory) stays on disk and is read one row group at a
 time while training, so a node can train on data larger than its memory.
 See [Data bigger than memory](../concepts/data-bigger-than-memory.md).

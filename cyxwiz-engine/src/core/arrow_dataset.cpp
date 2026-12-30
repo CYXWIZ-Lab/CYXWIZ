@@ -1,4 +1,5 @@
 #include "arrow_dataset.h"
+#include "path_text.h"
 #include <arrow/csv/api.h>
 #include <arrow/io/file.h>
 #include <arrow/ipc/reader.h>
@@ -411,8 +412,7 @@ void ArrowDataset::Print(int64_t max_rows) const {
 namespace arrow_utils {
 
 FileFormat DetectFormat(const std::string& path) {
-    std::filesystem::path p(path);
-    std::string ext = p.extension().string();
+    std::string ext = PathText(PathFromText(path).extension());
 
     // Convert to lowercase
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);

@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.8
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-27
 related:
   - ports.md
   - cyxcloud/tls.md
@@ -81,13 +81,18 @@ of their own.
 
 ## Set it on a server node
 
-- **Settings > Network** has the same field, examples and rows (central and
-  sign-in only: a node gets the gateway address in each job), the separate
-  addresses under a disclosure, and this node's own API. **Save changes**
-  writes the config file the node loaded and names it; saving a new server
-  signs the node out. The daemon uses the new server after it restarts.
-- On the sign-in card, **Change** opens the **CyxWiz server** dialog with
-  the same field; **Use this server** saves `network.cyxwiz_server`.
+- **Settings > CyxWiz server**, in the node's window, has the same field,
+  examples and rows (central and sign-in only: a node gets the gateway address
+  in each job), and the separate addresses under a disclosure. **Save** has the
+  node write its settings file. Before a new server the window asks: the node signs
+  out of the old one and starts again with the new one.
+- On the sign-in, **Change** opens the **CyxWiz server** dialog with the same
+  field; **Use this server** saves `network.cyxwiz_server` and restarts the node.
+- Without the window, write `network.cyxwiz_server` into `server_config.yaml` and
+  restart the node. Sign out first when it is signed in.
+- `--server=ADDR` on the node's command line goes before the file. The window shows
+  that address then and offers no other one; start the node without the option to
+  choose the server in the window or in the file.
 
 See [Server node settings](server-node/settings.md).
 
@@ -114,8 +119,8 @@ the server.
   what it trusts, and the CA's SHA-256 fingerprint (hover for the full one)
   to compare with the one the server's operator gives you. Saved as
   `servers.ca_file` in `engine_config.json`.
-- **Server node**: **Settings > Network**, the same row, saved with **Save
-  changes** as `network.server_ca_file` in `server_config.yaml`.
+- **Server node**: **Settings > CyxWiz server**, the same row, saved with
+  **Save** as `network.server_ca_file` in `server_config.yaml`.
 - Leave it empty for a server with a public certificate.
 
 A file that is not a certificate is named under the field, and connections

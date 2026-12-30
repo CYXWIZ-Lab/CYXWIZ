@@ -1,6 +1,8 @@
 // texture.cpp - images for ImGui (TOFIX139 P7).
 #include "gui/texture.h"
 
+#include "core/user_folders.h"
+
 #include <glad/glad.h>
 #include <spdlog/spdlog.h>
 #include <stb_image.h>
@@ -8,13 +10,6 @@
 #include <filesystem>
 #include <system_error>
 #include <vector>
-
-#ifdef _WIN32
-#include <windows.h>
-#elif defined(__APPLE__)
-#include <mach-o/dyld.h>
-#include <climits>
-#endif
 
 namespace cyxwiz::servernode::gui {
 
@@ -25,26 +20,10 @@ namespace {
 // folder.
 std::vector<std::filesystem::path> ResourceDirs() {
     std::vector<std::filesystem::path> dirs;
-    std::filesystem::path exe;
-#ifdef _WIN32
-    wchar_t path[MAX_PATH] = {};
-    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    if (length > 0 && length < MAX_PATH) exe = path;
-#elif defined(__APPLE__)
-    char path[PATH_MAX];
-    uint32_t size = sizeof(path);
-    if (_NSGetExecutablePath(path, &size) == 0) exe = path;
-#elif defined(__linux__)
-    std::error_code link_error;
-    exe = std::filesystem::read_symlink("/proc/self/exe", link_error);
-#endif
-    if (!exe.empty()) {
-        std::error_code canonical_error;
-        const auto resolved = std::filesystem::weakly_canonical(exe, canonical_error);
-        const auto dir = (canonical_error ? exe : resolved).parent_path();
-        dirs.push_back(dir / "resources");
+    if (const auto programs = cyxwiz::core::ExecutableDirectory(); !programs.empty()) {
+        dirs.push_back(programs / "resources");
 #ifdef __APPLE__
-        dirs.push_back(dir.parent_path() / "Resources");
+        dirs.push_back(programs.parent_path() / "Resources");
 #endif
     }
     std::error_code cwd_error;
@@ -65,16 +44,16 @@ bool LoadTexture(const std::string& path, Texture& out) {
     GLuint id = 0;
     glGenTextures(1, &id);
     glBindTexture(GL_TEXTURE_2D, id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);  // shown much smaller than it is
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glGenerateMipmap(GL_TEXTURE_2D);
     out.id = id;
     out.width = width;
     out.height = height;
-    out.edge_color = ImVec4(pixels[0] / 255.0f, pixels[1] / 255.0f, pixels[2] / 255.0f, pixels[3] / 255.0f);
     stbi_image_free(pixels);
     spdlog::info("Loaded image {} ({}x{})", path, width, height);
     return true;

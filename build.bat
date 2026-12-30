@@ -255,7 +255,7 @@ echo.
 if /i "%BUILD_TARGET%"=="all" (
     cmake --build "%BUILD_DIR%" --config %BUILD_TYPE% -j %PARALLEL_JOBS%
 ) else if /i "%BUILD_TARGET%"=="server-node" (
-    cmake --build "%BUILD_DIR%" --config %BUILD_TYPE% --target cyxwiz-server-daemon cyxwiz-server-gui -j %PARALLEL_JOBS%
+    cmake --build "%BUILD_DIR%" --config %BUILD_TYPE% --target cyxwiz-server-daemon cyxwiz-server-gui cyxwiz-node cyxwiz-node-starter -j %PARALLEL_JOBS%
 ) else (
     cmake --build "%BUILD_DIR%" --config %BUILD_TYPE% --target cyxwiz-engine -j %PARALLEL_JOBS%
 )
@@ -298,6 +298,9 @@ if /i "%BUILD_TARGET%"=="all" (
     if exist "%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-server-gui.exe" (
         echo   Server GUI:     %BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-server-gui.exe
     )
+    if exist "%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-node.exe" (
+        echo   Node commands:  %BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-node.exe
+    )
 ) else if /i "%BUILD_TARGET%"=="engine" (
     echo Executable:
     if exist "%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-engine.exe" (
@@ -311,6 +314,9 @@ if /i "%BUILD_TARGET%"=="all" (
     if exist "%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-server-gui.exe" (
         echo   Server GUI:     %BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-server-gui.exe
     )
+    if exist "%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-node.exe" (
+        echo   Node commands:  %BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-node.exe
+    )
 )
 
 echo.
@@ -319,11 +325,13 @@ if /i "%BUILD_TARGET%"=="all" (
     echo   - Run the Engine:         .\%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-engine.exe
     echo   - Run the Server GUI:     .\%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-server-gui.exe
     echo   - Run the daemon:         .\%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-server-daemon.exe
+    echo   - Its commands:           .\%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-node.exe help
 ) else if /i "%BUILD_TARGET%"=="engine" (
     echo   - Run the Engine:         .\%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-engine.exe
 ) else if /i "%BUILD_TARGET%"=="server-node" (
     echo   - Run the Server GUI:     .\%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-server-gui.exe
     echo   - Run the daemon:         .\%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-server-daemon.exe
+    echo   - Its commands:           .\%BUILD_DIR%\bin\%BUILD_TYPE%\cyxwiz-node.exe help
 )
 
 echo.

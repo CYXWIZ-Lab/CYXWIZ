@@ -84,31 +84,17 @@ through ctest.
 
 The server node and its tests build with the Engine when
 `CYXWIZ_BUILD_SERVER_NODE` and `CYXWIZ_BUILD_TESTS` are on (both are the
-default). ctest runs them under these names:
-
-| ctest name | Program | What it checks |
-| --- | --- | --- |
-| `P2PServiceTests` | `test_job_execution_service` | The node's job service: remote jobs, their progress stream, and a reservation that ends on the node's own deadline when the Engine disconnects |
-| `test_node_settings` | `test_node_settings` | Every setting of a node's file is read, saved and used; one that the node does not know is named in the log. |
-| `SecurityTests` | `test_security` | API keys, rate limits, audit logging and TLS settings |
-| `test_cloud_dataset_fetcher` | same | Fetching a dataset file from CyxCloud through a fake gateway: only a whole, verified file is accepted |
-| `test_sign_in_presentation` | same | The sign-in screen's words and states |
-| `test_lent_devices` | same | What the owner lends decides which path a job trains on and how much memory it may need |
-| `test_grpc_listen` | same | A second daemon cannot listen on a gRPC port another daemon owns |
-| `test_secret_file` | same | The P2P secret comes from a file; a missing, empty or other-readable file is refused |
-| `test_daemon_client_reconnect` | same | The GUI finds its daemon again after the daemon restarts, or when the daemon starts after the GUI |
-| `test_node_job_route` | same | A job trains on the device the process chose, on every thread |
-| `ONNXLoaderTests` | `test_onnx_loader` | ONNX models load and their inputs and outputs are read; registered only when ONNX support is found |
+default). What each one checks is in the [test index](test-index.md). ctest runs
+them all from the node's own folder of the build:
 
 ```powershell
-ctest --test-dir build -C Debug --output-on-failure -R "P2PServiceTests|SecurityTests|ONNXLoaderTests|test_cloud_dataset_fetcher|test_sign_in_presentation|test_lent_devices|test_node_settings|test_grpc_listen|test_secret_file|test_daemon_client_reconnect|test_node_job_route"
+ctest --test-dir build/cyxwiz-server-node -C Debug --output-on-failure
 ```
 
-`test_cyxwiz_loader_extension` (a model package that uses extension nodes
-the manifest does not list is refused) is built but not registered; run it
-directly from `buildin`. To try the job service by hand, start
-`standalone_p2p_server` in one terminal and run
-`mock_engine_client localhost:50052 my_job` in another.
+Two names differ from their programs: `P2PServiceTests` is
+`test_job_execution_service`, and `SecurityTests` is `test_security`.
+`test_served_models` has a check with a real language model that ctest leaves out:
+run the program with `[gguf]`, and `CYXWIZ_TEST_GGUF` set to a small GGUF file.
 
 ### Other suites
 

@@ -40,9 +40,9 @@ flowchart LR
 
 | Part | What it does | Who runs it |
 | --- | --- | --- |
-| **Server node** (`cyxwiz-server-daemon` and `cyxwiz-server-gui`) | Lends a machine's CPU or GPU: takes training jobs from the Engine, serves deployed models | Anyone who lends a machine |
+| **Server node** (`cyxwiz-server-daemon`, `cyxwiz-server-gui` and `cyxwiz-node`) | Lends a machine's CPU or GPU: takes training jobs from the Engine, serves deployed models | Anyone who lends a machine |
 | **Central server** | Keeps the list of server nodes, takes reservations, issues the tokens the Engine shows a node, and records job results | CyxWiz (closed source; this documentation describes only its role and the addresses clients use) |
-| **Sign-in service** | CyxWiz accounts: the Engine, the server node GUI and the `cyxcloud` CLI sign in here | CyxWiz |
+| **Sign-in service** | CyxWiz accounts: the Engine, server nodes and the `cyxcloud` CLI sign in here | CyxWiz |
 | **CyxCloud gateway** | The storage network's manager: datasets, uploads, access tokens, and file streams to training nodes | CyxWiz, or you for a private cloud |
 | **CyxCloud storage node** | Offers disk space; holds erasure-coded shards of other people's files | Anyone who lends disk space |
 | **Front door** (`cyxwiz-front`) | One address, with TLS, in front of central, the gateway and sign-in | Whoever runs the server side |
@@ -61,7 +61,9 @@ Server nodes:
 - [Sign in to a server node](server-node/sign-in.md)
 - [Server node settings](server-node/settings.md): the GUI's pages and the
   `server_config.yaml` keys.
-- [Server node HTTP API](server-node/http-api.md): serving deployed models.
+- [Serve your models from a server node](server-node/serve-models.md): your own
+  programs ask models that you trained.
+- [Server node HTTP API](server-node/http-api.md): the requests and the answers.
 - [Datasets from CyxCloud on a node](server-node/cloud-datasets.md)
 - [Temperature and power on macOS](server-node/macos-sensors.md)
 

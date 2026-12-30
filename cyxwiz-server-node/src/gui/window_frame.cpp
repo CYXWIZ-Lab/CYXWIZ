@@ -14,22 +14,21 @@
 
 namespace cyxwiz::servernode::gui {
 
-void SetWindowFrameColor(const ImVec4& color) {
+void SetWindowFrameColor(const ImVec4& color, bool light) {
 #ifdef _WIN32
-    static COLORREF last = 0xFFFFFFFF;
     const auto channel = [](float v) { return static_cast<int>(std::lround(v * 255.0f)) & 0xFF; };
-    const COLORREF rgb = static_cast<COLORREF>(channel(color.x) | (channel(color.y) << 8) | (channel(color.z) << 16));
-    if (rgb == last) return;
+    const COLORREF value = static_cast<COLORREF>(channel(color.x) | (channel(color.y) << 8) | (channel(color.z) << 16));
     GLFWwindow* window = glfwGetCurrentContext();
     if (!window) return;
     HWND hwnd = glfwGetWin32Window(window);
     if (!hwnd) return;
-    last = rgb;
-    COLORREF value = rgb;
+    const BOOL dark = !light;
+    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));    // DWMWA_USE_IMMERSIVE_DARK_MODE
     DwmSetWindowAttribute(hwnd, 35, &value, sizeof(value));  // DWMWA_CAPTION_COLOR
     DwmSetWindowAttribute(hwnd, 34, &value, sizeof(value));  // DWMWA_BORDER_COLOR
 #else
     (void)color;
+    (void)light;
 #endif
 }
 

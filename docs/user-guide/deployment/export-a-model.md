@@ -90,7 +90,9 @@ sequence vocabularies together. To use a newer export, stop the server and
 load the updated package.
 
 1. Choose **Deploy > Model Serving**. **Embedded** opens without a sign-in.
-   See [Serve a model](serve-a-model.md) for package and port settings.
+   See [Serve a model](serve-a-model.md) for package and port settings. A
+   [server node](../../server-and-cloud/server-node/serve-models.md) on this
+   computer serves the package also while the Engine is closed.
 2. Choose **File**, open a `.cyxmodel` package with its graph, and select
    **Start Server**. **Active Deployments** shows the prediction endpoint.
 3. To change the model or device, choose **Stop** under **Active Deployments**.

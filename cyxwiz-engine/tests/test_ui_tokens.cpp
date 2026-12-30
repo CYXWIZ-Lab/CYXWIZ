@@ -198,6 +198,16 @@ int main() {
     Check(dark.button_padding.x == 16.0f && dark.button_padding.y == 8.0f, "regular button padding 16x8");
     Check(dark.button_padding_small.x == 10.0f && dark.button_padding_small.y == 4.0f, "small button padding 10x4");
 
+    // A screen at 150%: the lengths grow with its fonts, the colours stay.
+    ImGui::CreateContext();
+    ImGui::GetStyle() = StyleWithWindow(0.059f, 0.075f, 0.098f);
+    SetScreenScale(1.5f);
+    const Tokens large = CurrentTokens();
+    Check(large.space_md == dark.space_md * 1.5f && large.rounding_card == 12.0f, "spacing and rounding at 150%");
+    Check(large.button_padding.x == 24.0f && large.button_padding_small.y == 6.0f, "button padding at 150%");
+    Check(Near(large.accent, dark.accent.x, dark.accent.y, dark.accent.z), "the same accent at 150%");
+    ImGui::DestroyContext();
+
     std::cout << "ui tokens: dark and light sets, 7 status words, contrast >= 4.5. OK\n";
     return 0;
 }

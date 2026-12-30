@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.8
 owner: server-and-cloud
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-27
 related:
   - index.md
   - install.md
@@ -35,8 +35,7 @@ example graph `examples/server-node/blobs_remote.cyxgraph` on it.
   Engine's machine must reach the node's port 50052.
 - On the node machine: a clone of the repository with the build
   requirements in [INSTALL.md](../../../INSTALL.md) (the release packages
-  contain the Engine only), and its devices verified (**Verify all** in the
-  Engine's **Preferences > Devices** on that machine).
+  contain the Engine only).
 - On the machine you train from: the CyxWiz Engine 1.0.8 or later and the
   repository's `examples/` folder, which holds
   [examples/server-node](../../../examples/server-node/README.md).
@@ -49,7 +48,7 @@ About 15 minutes of reading, plus the build.
 ## 1. Build the node
 
 1. On the node machine, open a terminal at the repository root.
-2. Build the daemon and the GUI:
+2. Build the node's programs:
 
    ```powershell
    .\build.bat --server-node -j 8
@@ -107,8 +106,7 @@ this folder. Every key is on [Server node settings](settings.md).
    ```
 
    Each check prints **OK**, **WARN** or **FAIL**. A FAIL on **Verified
-   routes** means the devices are not verified yet (see **You need**).
-   Optional: run `--benchmark` once, so the node reports a measured speed.
+   routes** means the devices are not checked yet: step 3 does that.
 2. Start the daemon:
 
    ```powershell
@@ -116,25 +114,38 @@ this folder. Every key is on [Server node settings](settings.md).
    ```
 
    On Linux and macOS, run `./cyxwiz-server-daemon`. The log says
-   "P2P secret read from ...", then "Central Server configured at ... (not
-   connected - waiting for user allocation)", then "Server Daemon is ready!"
-   with the address of each service, and "Press Ctrl+C to shutdown".
+   "P2P secret read from ...", then "Server Daemon is ready!" with the address
+   of each service, and "Press Ctrl+C to shutdown".
    Leave this terminal open.
+3. In a second terminal in the same folder, check the devices, once on a new
+   machine:
+
+   ```powershell
+   .\cyxwiz-node.exe check-devices
+   ```
+
+   Each device trains small tests, and the results are compared with known
+   answers; then its speed is measured. It takes some minutes and ends with
+   the list of devices. You can lend those that say **Checked**.
 
 If the daemon exits, the reason is in its last lines; the common ones are in
 [Run a server node](run-a-server-node.md#if-something-goes-wrong).
 
 ## 4. Sign in and lend the machine
 
-1. In a second terminal in the same folder, start the GUI:
-   `.\cyxwiz-server-gui.exe` (or `./cyxwiz-server-gui`). It needs a desktop:
-   the terminal interface has no sign-in.
-2. On the sign-in card, check that **Signing in to** names your server. Type
-   your **Email** and **Password** and click **Sign in**.
-3. The card shows **Signed in**, then **Registering this machine**. When it
-   is done, the **Allocation** page opens.
-4. On **Allocation**, choose the devices, memory and cores to lend, and
-   click **Apply**.
+Without a desktop, run `cyxwiz-node sign-in`, enter the code that it shows on
+the website and allow the machine; then run `cyxwiz-node lend gpu`
+(or `lend cpu`). See [Server node commands](commands.md). With one:
+
+1. In the second terminal, start the window: `.\cyxwiz-server-gui.exe` (or
+   `./cyxwiz-server-gui`).
+2. Check that the line under **Sign in** names your server, and click
+   **Sign in**. The website opens, and the window shows a code.
+3. Enter the code on the website and click **Allow**. A few seconds later the
+   window shows the node, and your account on the website lists the machine
+   under **Devices**.
+4. Click **Choose what you lend**. On **Devices**, tick **Lend it** for a
+   device, type the memory or the threads for jobs, and click **Apply**.
 
 The node registers with the central server and starts its heartbeat. It is
 now listed for reservation. See [Sign in to a server node](sign-in.md) for
@@ -199,14 +210,14 @@ More on the panel and on extending a reservation is in
 1. In the **Server Connection** window, click **Leave node** and confirm.
    The reservation's clock keeps running until its end time.
 2. On the node, press **Ctrl+C** in the daemon's terminal. The log ends with
-   "Server Daemon shutdown complete". Close the GUI.
+   "Server Daemon shutdown complete". Close the window.
 3. Optional: delete the Engine's copy of the table it sent, under the
    project's `.cyxwiz/remote-datasets/` folder (the system temp folder's
    `cyxwiz-remote-datasets` when no project is open).
 
-The node deletes a finished job's dataset files and checkpoints itself. Your
-sign-in and the node's registration stay saved, so the next start is
-quicker. Stop the daemon whenever you are not lending the machine.
+The node deletes a finished job's dataset files and checkpoints itself, and
+its model five minutes after the reservation's end. It stays signed in and remembers what you lend, so the next start puts it online
+by itself. Stop the daemon whenever you are not lending the machine.
 
 ## Next steps
 

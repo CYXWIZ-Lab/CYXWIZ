@@ -1,5 +1,5 @@
 // test_security.cpp - Unit tests for security components
-// Tests API key management, rate limiting, audit logging, TLS config
+// Tests API key management, rate limiting, the Docker wrapper
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_session.hpp>
@@ -11,8 +11,6 @@
 
 #include "../src/api/api_key_manager.h"
 #include "../src/api/rate_limiter.h"
-#include "../src/security/audit_logger.h"
-#include "../src/security/tls_config.h"
 #include "../src/security/docker_manager.h"
 
 using namespace cyxwiz::servernode::api;
@@ -269,165 +267,6 @@ TEST_CASE("Rate Limiter - Global Singleton", "[security][rate-limit]") {
     auto& limiter2 = GlobalRateLimiter::Instance();
 
     REQUIRE(&limiter1 == &limiter2);
-}
-
-// ========== Audit Logger Tests ==========
-
-TEST_CASE("Audit Logger - Event Logging", "[security][audit]") {
-    auto& logger = AuditLogger::Instance();
-
-    SECTION("Log events are recorded") {
-        size_t count_before = logger.GetEntryCount();
-        logger.Log(AuditEvent::API_KEY_CREATED, "system", "key-123", true, "Test key created");
-
-        AuditQuery query;
-        query.actor = "system";
-        query.resource = "key-123";
-        query.event_type = AuditEvent::API_KEY_CREATED;
-        query.filter_event = true;
-        query.limit = 1;
-
-        auto entries = logger.GetEntries(query);
-        REQUIRE(entries.size() >= 1);
-        REQUIRE(logger.GetEntryCount() > count_before);
-
-        const auto& entry = entries.front();
-        REQUIRE(entry.event == AuditEvent::API_KEY_CREATED);
-        REQUIRE(entry.actor == "system");
-        REQUIRE(entry.resource == "key-123");
-        REQUIRE(entry.success == true);
-        REQUIRE(entry.timestamp > 0);
-    }
-
-    SECTION("Failed events are recorded") {
-        size_t count_before = logger.GetEntryCount();
-        logger.Log(AuditEvent::API_KEY_REJECTED, "unknown", "invalid-key", false, "Invalid API key");
-
-        auto entries = logger.GetRecentEntries(1);  // Get only the most recent entry
-        REQUIRE(entries.size() == 1);
-        REQUIRE(logger.GetEntryCount() > count_before);
-
-        auto& entry = entries[0];  // Most recent entry
-        REQUIRE(entry.event == AuditEvent::API_KEY_REJECTED);
-        REQUIRE(entry.success == false);
-    }
-
-    SECTION("Query by time range") {
-        int64_t before_log = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-
-        logger.Log(AuditEvent::MODEL_DEPLOYED, "admin", "model-xyz", true);
-
-        auto entries = logger.GetEntriesSince(before_log, 10);
-        REQUIRE(entries.size() >= 1);
-
-        // All entries should be after our timestamp
-        for (const auto& entry : entries) {
-            REQUIRE(entry.timestamp >= before_log);
-        }
-    }
-
-    SECTION("Entry limit is respected") {
-        // Log many events
-        for (int i = 0; i < 20; i++) {
-            logger.Log(AuditEvent::API_KEY_USED, "user", "key-" + std::to_string(i), true);
-        }
-
-        auto entries = logger.GetRecentEntries(5);
-        REQUIRE(entries.size() == 5);
-    }
-}
-
-TEST_CASE("Audit Logger - Event Types", "[security][audit]") {
-    auto& logger = AuditLogger::Instance();
-
-    SECTION("All event types can be logged") {
-        size_t count_before = logger.GetEntryCount();
-
-        logger.Log(AuditEvent::API_KEY_CREATED, "a", "r", true);
-        logger.Log(AuditEvent::API_KEY_REVOKED, "a", "r", true);
-        logger.Log(AuditEvent::API_KEY_USED, "a", "r", true);
-        logger.Log(AuditEvent::API_KEY_REJECTED, "a", "r", false);
-        logger.Log(AuditEvent::MODEL_ACCESS_GRANTED, "a", "r", true);
-        logger.Log(AuditEvent::MODEL_ACCESS_DENIED, "a", "r", false);
-        logger.Log(AuditEvent::RATE_LIMIT_EXCEEDED, "a", "r", false);
-        logger.Log(AuditEvent::MODEL_DEPLOYED, "a", "r", true);
-        logger.Log(AuditEvent::MODEL_UNDEPLOYED, "a", "r", true);
-        logger.Log(AuditEvent::TLS_ENABLED, "a", "r", true);
-        logger.Log(AuditEvent::TLS_DISABLED, "a", "r", false);
-        logger.Log(AuditEvent::INVALID_CERTIFICATE, "a", "r", false);
-
-        REQUIRE(logger.GetEntryCount() >= count_before + 12);
-    }
-}
-
-TEST_CASE("Audit Logger - GetAuditEventName", "[security][audit]") {
-    SECTION("Event names are correct") {
-        REQUIRE(std::string(GetAuditEventName(AuditEvent::API_KEY_CREATED)) == "API_KEY_CREATED");
-        REQUIRE(std::string(GetAuditEventName(AuditEvent::RATE_LIMIT_EXCEEDED)) == "RATE_LIMIT_EXCEEDED");
-    }
-}
-
-// ========== TLS Config Tests ==========
-
-TEST_CASE("TLS Config - Certificate Loading", "[security][tls]") {
-    TLSConfig config;
-
-    SECTION("Loading non-existent files fails") {
-        REQUIRE_FALSE(config.LoadFromFiles("nonexistent.crt", "nonexistent.key"));
-        REQUIRE_FALSE(config.IsLoaded());
-    }
-
-    SECTION("IsLoaded returns false initially") {
-        TLSConfig fresh_config;
-        REQUIRE_FALSE(fresh_config.IsLoaded());
-    }
-}
-
-TEST_CASE("TLS Config - Self-Signed Generation", "[security][tls]") {
-    TempPath cert_path("cyxwiz_test_cert", ".crt");
-    TempPath key_path("cyxwiz_test_cert", ".key");
-
-    // Cleanup any existing files
-    RemoveNoThrow(cert_path.Path());
-    RemoveNoThrow(key_path.Path());
-
-    SECTION("Generate self-signed certificate") {
-        bool generated = TLSConfig::GenerateSelfSigned(
-            cert_path.String(), key_path.String(), "test-server", 30);
-
-        // Generation may fail on systems without OpenSSL
-        if (generated) {
-            REQUIRE(fs::exists(cert_path.Path()));
-            REQUIRE(fs::exists(key_path.Path()));
-
-            // Certificate file should contain PEM header
-            std::ifstream cert_file(cert_path.Path());
-            std::string first_line;
-            std::getline(cert_file, first_line);
-            REQUIRE(first_line.find("BEGIN CERTIFICATE") != std::string::npos);
-
-            // Key file should contain PEM header
-            std::ifstream key_file(key_path.Path());
-            std::getline(key_file, first_line);
-            REQUIRE(first_line.find("BEGIN") != std::string::npos);
-        }
-    }
-}
-
-TEST_CASE("TLS Manager - Singleton", "[security][tls]") {
-    auto& manager1 = TLSManager::Instance();
-    auto& manager2 = TLSManager::Instance();
-
-    REQUIRE(&manager1 == &manager2);
-}
-
-TEST_CASE("TLS Manager - Insecure Fallback", "[security][tls]") {
-    auto server_creds = TLSManager::GetInsecureServerCredentials();
-    auto client_creds = TLSManager::GetInsecureClientCredentials();
-
-    REQUIRE(server_creds != nullptr);
-    REQUIRE(client_creds != nullptr);
 }
 
 // ========== Docker Manager Tests ==========

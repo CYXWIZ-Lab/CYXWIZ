@@ -34,7 +34,6 @@ struct ActiveJob {
 
     // Store original job config for P2P transmission
     cyxwiz::protocol::JobConfig original_config;
-    std::string initial_dataset_bytes;  // For inline dataset transfer
 
     // Cancellation and identity of this stream attempt. Retries install a fresh flag.
     std::shared_ptr<std::atomic<bool>> is_cancelled = std::make_shared<std::atomic<bool>>(false);

@@ -953,7 +953,7 @@ void ToolbarPanel::BuildActionHandlers() {
 
     // Deploy
     login_gated("deploy.connect", connect_to_server_callback_, "connect to the server");
-    login_gated("deploy.deploy", deploy_to_server_callback_, "deploy to a server node");
+    call("deploy.deploy", deploy_to_server_callback_);
     call("deploy.serving", open_serving_callback_);
     call("deploy.convert_bin_to_dir", convert_binary_to_dir_callback_);
     call("deploy.convert_dir_to_bin", convert_dir_to_binary_callback_);
@@ -993,10 +993,8 @@ void ToolbarPanel::BuildActionHandlers() {
     h["help.api_reference"] = [](const std::string&) { ui::OpenUrl(kApiUrl); };
     h["help.whats_new"] = [](const std::string&) { ui::OpenUrl(kReleaseNotesUrl); };
     h["help.known_issues"] = [](const std::string&) {
-        const std::string& path = KnownIssuesPath();
-        if (path.empty()) return;
-        // No program opens .md files on some machines: then show the file.
-        if (!ui::OpenUrl(path)) ui::ShowInFileManager(path);
+        // No program opens .md files on some machines: then the file is shown.
+        if (const std::string& path = KnownIssuesPath(); !path.empty()) ui::OpenFile(path);
     };
     h["help.open_logs"] = [](const std::string&) {
         const auto log = core::EngineLogPath();

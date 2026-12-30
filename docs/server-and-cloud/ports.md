@@ -27,11 +27,10 @@ or by the daemon's options.
 | Port | Listens on | Service | Used by | Open to the network |
 | --- | --- | --- | --- | --- |
 | 50052 | `0.0.0.0` | P2P job service: training jobs and their data | The Engine of the user who reserved the node | **Yes**, to the Engines that train here |
-| 50054 | `localhost` | IPC for the GUI | `cyxwiz-server-gui` on this machine | No |
-| 50055 | `0.0.0.0` | Node service: job assignments | The central server | Only to the central server |
+| 50054 | `localhost` | IPC for the GUI and the commands | `cyxwiz-server-gui` and `cyxwiz-node` on this machine | No |
 | 50056 | `127.0.0.1` | Model deployment (gRPC) | **Deploy > Deploy to Server Node...** in an Engine on this machine | No: no sign-in is checked |
 | 50057 | `127.0.0.1` | Inference (gRPC) | Clients of deployed models on this machine | No: no sign-in is checked |
-| 8082 | `127.0.0.1` | [HTTP API](server-node/http-api.md) for deployed models | Clients of deployed models on this machine | No: no key is checked |
+| 8082 | `127.0.0.1` and `::1` | [HTTP API](server-node/http-api.md) for deployed models | Clients of deployed models on this machine | No: no key is checked |
 
 The last three answer this machine only, because they do not check who
 calls. To serve models to a network you trust, put an address of that network,
@@ -57,7 +56,8 @@ datasets, the gateway named in each job.
 The Engine dials out only: to the central server, the CyxCloud gateway and
 sign-in (from the [server address](server-address.md)), and to a reserved
 node's P2P port (50052). It opens a port only while **Deploy > Model
-Serving** serves a model: 8080 by default, on every interface.
+Serving** serves a model: 8080 by default, for [programs on this
+computer](../user-guide/deployment/serve-a-model.md#who-can-ask) only (`127.0.0.1` and `::1`).
 
 ## The CyxWiz server side
 

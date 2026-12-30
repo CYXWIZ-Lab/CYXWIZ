@@ -14,7 +14,7 @@ namespace {
 using json = nlohmann::json;
 
 Tensor ParseFloatInputTensor(const json& value, const std::string& path) {
-    const auto parsed = ParseNumericInferenceRows(value, path);
+    const auto parsed = ParseNumericInferenceInput(value, path);
     return Tensor(parsed.shape, parsed.data.data(), DataType::Float32);
 }
 
