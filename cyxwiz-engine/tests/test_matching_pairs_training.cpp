@@ -510,7 +510,7 @@ void TestLossesByHand(const std::string& form, const Entry& entry, const fs::pat
         for (const auto& row : view.measure_table->rows) shown += " | " + row.name + " in " + std::to_string(row.cells.size());
     Check(tested.measure && tested.measure->key == cyxwiz::kMeanRecallKey && view.kind == "matching_pairs" &&
               !tested.Classifies() && !view.classification && Has(view.headline, "Test mean recall ") &&
-              Has(shown, "| loss ") && Has(shown, "| text -> audio in 3") && Has(shown, "| audio -> text in 3") &&
+              Has(shown, "| loss ") && Has(shown, "| text \xE2\x86\x92 audio in 3") && Has(shown, "| audio \xE2\x86\x92 text in 3") &&
               Has(shown, "| Rows 16 (") && Has(shown, "| Chance ") && Has(shown, "(started at ") &&
               Has(shown, "(started at -2)") == (form == "sigmoid") && !Has(shown, "ccuracy") && !Has(shown, "MAE"),
           "Results > Test shows the recalls in a table, the scale and the loss, no accuracy and no MAE: " + shown);
