@@ -185,7 +185,6 @@
 #include "../core/model_converter.h"
 #include "../core/model_importer.h"
 #include "../core/node_metadata_registry.h"
-#include "../serving/inference_server.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>

@@ -857,7 +857,6 @@ set(ENGINE_SOURCES
     src/core/hyperparam_search_presentation.cpp
     src/core/nas_presentation.cpp
     src/core/nas_evaluator.cpp
-    src/serving/inference_server.cpp
     src/gui/panels/linear_algebra_panel.cpp
     src/gui/panels/optimization_panel.cpp
     src/gui/panels/utilities_panel.cpp
@@ -1155,7 +1154,6 @@ set(ENGINE_HEADERS
     src/core/hyperparam_search_presentation.h
     src/core/nas_presentation.h
     src/core/nas_evaluator.h
-    src/serving/inference_server.h
     src/gui/panels/linear_algebra_panel.h
     src/gui/panels/optimization_panel.h
     src/gui/panels/utilities_panel.h

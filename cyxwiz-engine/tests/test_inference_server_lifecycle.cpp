@@ -16,7 +16,6 @@
 #include "core/sequence_length_readers.h"
 #include "core/training_export_metadata.h"
 #include "inference/local_inference_server.h"
-#include "serving/inference_server.h"
 #include "oracle/oracle_test.h"
 #include "core/execution_device_context.h"
 
@@ -62,7 +61,7 @@ void Check(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-// Reserve the same IPv4 wildcard address used by both production listeners.
+// Reserve the same IPv4 wildcard address used by the production listener.
 // Readiness requests below still use loopback.
 class OccupiedPort {
 public:
@@ -245,34 +244,6 @@ void TestSequenceRequests(bool batch_first) {
     const auto wrong = predict();
     Check(wrong && wrong->status == 400, "one length per timestep is rejected");
     server.Stop();
-}
-
-void TestLegacy(int occupied_port) {
-    cyxwiz::InferenceServer server;
-    const auto owner = std::this_thread::get_id();
-    int ready_callbacks = 0;
-    server.SetStatusCallback([&](bool running, const std::string&) {
-        Check(std::this_thread::get_id() == owner, "status callback runs on owner thread");
-        if (running) {
-            ++ready_callbacks;
-            Check(server.IsRunning(), "ready callback observes running server");
-        }
-    });
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        Check(!server.Start(occupied_port), "legacy occupied port returns false");
-        Check(!server.IsRunning(), "legacy bind failure leaves stopped state");
-    }
-    for (int cycle = 0; cycle < 3; ++cycle) {
-        Check(server.Start(0), "legacy restart succeeds after bind failure or stop");
-        CheckHealth(server.GetPort());
-        server.Stop();
-        server.Stop();
-        Check(!server.IsRunning(), "legacy Stop is idempotent");
-    }
-    Check(ready_callbacks == 3, "no ready notification on failed bind");
-    Check(!server.Start(-1), "legacy invalid port rejected");
-    { cyxwiz::InferenceServer failed; Check(!failed.Start(occupied_port), "legacy failure before destruction"); }
-    { cyxwiz::InferenceServer active; Check(active.Start(0), "legacy active destruction fixture"); }
 }
 
 void TestLocal(int occupied_port, const std::filesystem::path& model) {
@@ -619,7 +590,6 @@ int main() {
     try {
         if (!cyxwiz::test::BeginOracleTest("test_inference_server_lifecycle")) return 1;
         OccupiedPort occupied;
-        TestLegacy(occupied.port);
         ModelFixture model;
         TestServingSelection(model.root);
         TestLocal(occupied.port, model.path);
