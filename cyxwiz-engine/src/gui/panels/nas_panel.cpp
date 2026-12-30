@@ -309,7 +309,9 @@ void NASPanel::BeginTraining(TrialSetup setup) {
     train_stage_ = TrainStage::Training;
     stop_training_ = false;
     training_finished_ = false;
-    train_thread_ = std::make_unique<std::thread>([this, setup = std::move(setup), versions = to_train_]() {
+    // The versions are compared by their validation loss.
+    const std::string no_loss = NoValidationLoss(setup.launched);
+    train_thread_ = std::make_unique<std::thread>([this, no_loss, setup = std::move(setup), versions = to_train_]() {
         for (size_t i = 0; i < versions.size() && !stop_training_; ++i) {
             TrialSetup version = setup;
             version.nodes = versions[i].nodes;
@@ -324,7 +326,9 @@ void NASPanel::BeginTraining(TrialSetup setup) {
                     trained_[i].epochs = p.epochs;
                 }
             };
-            TrialOutcome outcome = RunTrial(version, {}, callbacks);
+            TrialOutcome outcome;
+            if (no_loss.empty()) outcome = RunTrial(version, {}, callbacks);
+            else outcome.error = "no version can be compared by its loss: " + no_loss;
             if (outcome.ok)
                 spdlog::info("Architecture search: version {} trained, validation loss {:.4g}", i + 1,
                              outcome.score.val_loss);

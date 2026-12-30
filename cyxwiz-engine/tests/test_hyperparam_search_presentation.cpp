@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -115,6 +117,15 @@ int main() {
     best.parameters = {{"Adam learning rate", 0.0021f}, {"Dense 1 units", 192.0f}};
     best.categorical_params = {{"DataLoader batch size", "64"}};
     Check(sp::ScoreText(best) == "Validation loss 0.081 \xC2\xB7 accuracy 97.6 %", "score " + sp::ScoreText(best));
+    best.measure = std::make_shared<const RunMeasure>(*RunMeasureByKey("mean_recall"));
+    best.val_measure = 0.9724f;
+    best.val_accuracy = kNoAccuracy;
+    Check(sp::ScoreText(best) == "Validation loss 0.081 \xC2\xB7 mean recall 97.2 %" &&
+              sp::ObjectiveName("val_measure", best.measure.get()) == "Validation mean recall" &&
+              sp::ObjectiveName("val_loss", best.measure.get()) == "Validation loss",
+          "a run with its own measure: " + sp::ScoreText(best));
+    best.val_loss = std::numeric_limits<float>::quiet_NaN();
+    Check(sp::ScoreText(best) == "Validation mean recall 97.2 %", "without a loss: " + sp::ScoreText(best));
     Check(sp::ValuesText(config, best) ==
               "Adam learning rate 0.0021 \xC2\xB7 Dense 1 units 192 \xC2\xB7 DataLoader batch size 64",
           "values " + sp::ValuesText(config, best));
@@ -157,6 +168,47 @@ int main() {
     Check(sp::Status(false, SearchEnd::TimeLimit, 0, 20, 0, 0, done).label == "Time limit reached", "time limit");
     Check(sp::Status(false, SearchEnd::Failures, 0, 20, 0, 0, done).label == "Three trials in a row failed",
           "three failures");
+
+    // What a graph's trials can be scored by.
+    {
+        const auto reasons = [](const std::vector<sp::Objective>& objectives) {
+            std::string text;
+            for (const auto& o : objectives) text += o.key + (o.minimize ? " low" : " high") + (o.reason.empty() ? "" : " (" + o.reason + ")") + "; ";
+            return text;
+        };
+        core::HyperparamSearchDefaults defaults;
+        defaults.objective = "val_accuracy";
+        const auto starts = [&](const std::vector<sp::Objective>& objectives) {
+            SearchConfig search;
+            sp::StartObjective(search, objectives, defaults);
+            return search.objective + (search.minimize ? " low" : " high");
+        };
+        Check(reasons(sp::Objectives(nullptr)) == "val_loss low; val_accuracy high; val_mae low; ", "the choices without a graph");
+        TrainingConfiguration classes;
+        Check(reasons(sp::Objectives(&classes)) == "val_loss low; val_accuracy high; val_mae low (this graph predicts no numbers); " &&
+                  starts(sp::Objectives(&classes)) == "val_accuracy high",
+              "a classifier: " + reasons(sp::Objectives(&classes)));
+        TrainingConfiguration pairs;
+        pairs.target.value_kind = TargetValueKind::Pairs;
+        const auto own = sp::Objectives(&pairs);
+        Check(reasons(own) == "val_measure high; val_loss low; val_accuracy high (this graph has no accuracy); "
+                              "val_mae low (this graph predicts no numbers); " &&
+                  own[0].label == "The run's own measure: mean recall (higher)" && starts(own) == "val_measure high",
+              "matching pairs start by their own measure: " + reasons(own));
+        // A saved default the graph cannot have: the first it can.
+        std::vector<sp::Objective> none = sp::Objectives(nullptr);
+        none[1].reason = "no";
+        Check(starts(none) == "val_loss low", "a default the graph has not gives way to one it has");
+        // Validation classes that are not in Train have no loss: only the measure.
+        TrainingConfiguration people;
+        people.pair_metrics = people.pair_every_pair = true;
+        people.dataset_roles.policy.whole_classes = true;
+        const auto held = sp::Objectives(&people);
+        Check(held.size() == 4 && held[0].key == "val_measure" && held[0].minimize &&
+                  held[0].label == "The run's own measure: equal error rate (lower)" && !held[1].reason.empty() &&
+                  !held[2].reason.empty() && starts(held) == "val_measure low",
+              "held-out classes: " + reasons(held));
+    }
 
     // The saved defaults (Preferences): set on a search, read back, saved and
     // reloaded; values out of range are clamped.

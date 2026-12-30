@@ -50,13 +50,20 @@ std::string RangeText(const SearchParameter& parameter);
 std::string StrategyText(SearchStrategy strategy);
 
 struct Objective {
-    const char* key;    // SearchConfig::objective
-    const char* label;  // "Validation loss (lower)"
-    bool minimize;
+    std::string key;    // SearchConfig::objective
+    std::string label;  // "Validation loss (lower)"
+    bool minimize = true;
+    std::string reason;  // why this graph's trials have no such score; empty: they have it
 };
-const std::vector<Objective>& Objectives();
-// "Validation loss", "Validation accuracy", "Validation MAE".
-std::string ObjectiveName(const std::string& key);
+// What a search of the compiled graph can be scored by, its own measure first
+// ("The run's own measure: mean recall (higher)"); null: any graph's.
+std::vector<Objective> Objectives(const TrainingConfiguration* compiled);
+// The score a new search on that graph starts with: its own measure, else the
+// saved default, or the first it has when it has not that one.
+void StartObjective(SearchConfig& config, const std::vector<Objective>& objectives,
+                    const core::HyperparamSearchDefaults& defaults);
+// "Validation loss", "Validation accuracy", "Validation mean recall".
+std::string ObjectiveName(const std::string& key, const RunMeasure* measure = nullptr);
 
 // The saved defaults (Preferences > Search) set on a search's
 // strategy, trials, time limit and score; and read back from one.
@@ -75,7 +82,8 @@ struct RunStatus {
 RunStatus Status(bool running, SearchEnd end, int trial, int total, int epoch, int epochs,
                  const std::vector<TrialResult>& results);
 
-// "Validation loss 0.081 · accuracy 97.6 %" (MAE for numbers).
+// "Validation loss 0.081 · accuracy 97.6 %" (MAE for numbers, the run's own
+// measure for a run with one).
 std::string ScoreText(const TrialResult& result);
 // One parameter's value in a trial: "0.0021", "192", "64".
 std::string ValueText(const SearchParameter& parameter, const TrialResult& result);

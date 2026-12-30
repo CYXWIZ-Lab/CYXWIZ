@@ -27,7 +27,9 @@
 #include "matching_pairs_run_test_util.h"
 
 #include "../src/core/debug_run_paths.h"
+#include "../src/core/hyperparam_search_presentation.h"
 #include "../src/core/layer_capture_store.h"
+#include "../src/core/media_training_recipe.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/pair_recall_collector.h"
 #include "../src/core/run_measure.h"
@@ -167,6 +169,26 @@ void TestLearns(const std::string& form, const Run& run, const Run& shuffled) {
     Check(runs::One(run.weights, "log_scale") != runs::One(shuffled.weights, "log_scale"), "the scale is learned");
 }
 
+// The scale (and Sigmoid's bias) before the first epoch and after each, the
+// table of the best epoch, and what the Dashboard would show of them.
+void TestLearnedNumbers(const std::string& form, const cyxwiz::TrainingMetrics& m) {
+    const size_t count = form == "sigmoid" ? 2 : 1;
+    if (m.learned.size() != count) return Check(false, "it keeps " + std::to_string(count) + " learned numbers");
+    const auto& scale = m.learned[0];
+    Check(scale.key == "scale" && scale.history.size() == m.val_loss_history.size() + 1 &&
+              scale.history.front() != scale.history.back() &&
+              std::all_of(scale.history.begin(), scale.history.end(), [](float v) { return v > 0.0f && v <= 100.0f; }),
+          "the scale before the first epoch and after each: " + cyxwiz::LearnedStartText(scale.history.front()) + " to " +
+              cyxwiz::LearnedText(scale, scale.history.back()));
+    if (count == 2)
+        Check(m.learned[1].key == "bias" && m.learned[1].history.size() == scale.history.size() &&
+                  cyxwiz::LearnedStartText(m.learned[1].history.front()) == "-10",
+              "and the bias, from -10 to " + cyxwiz::LearnedText(m.learned[1], m.learned[1].history.back()));
+    Check(m.best_measure_table && m.best_measure_table->rows.size() == 2 && m.val_measure.table &&
+              Has(m.best_measure_table->about, cyxwiz::MeasureText(*m.measure, *m.best_val_measure)),
+          "the best epoch's table: " + (m.best_measure_table ? m.best_measure_table->about : std::string("none")));
+}
+
 // ------------------------------------------------- no accuracy, no MAE --
 
 void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<std::string>& log,
@@ -191,18 +213,13 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
     };
     Check(none(run.batch_accuracies) && none(run.epoch_accuracies), "the Dashboard is given none, batch or epoch");
 
-    size_t epoch_lines = 0, kept = 0, restored = 0, unnamed = 0;
+    size_t epoch_lines = 0;
     std::string claimed;
     for (const std::string& line : log) {
         const bool epoch = line.rfind("Epoch ", 0) == 0;
         epoch_lines += epoch && Has(line, "val_loss=") && Has(line, "/" + std::to_string(kEpochs) + ": loss=") &&
                        Has(line, ", val_mean_recall=") && Has(line, "(16 rows, chance 33.3 %)") &&
                        Has(line, "text -> audio recall@1/5/10=") && Has(line, "audio -> text recall@1/5/10=");
-        const bool saves = Has(line, "Best validation checkpoint saved at epoch");
-        const bool restores = Has(line, "Restored best checkpoint from epoch");
-        kept += saves;
-        restored += restores;
-        unnamed += (saves || restores) && !Has(line, "(val_mean_recall=");
         const bool figures = epoch || Has(line, "Held-out test metrics") || Has(line, "best");
         if (figures && (Has(line, "acc=") || Has(line, "accuracy") || Has(line, "mae=") || Has(line, ", mean_recall=")))
             claimed += line + "; ";
@@ -210,10 +227,6 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
     Check(epoch_lines == static_cast<size_t>(kEpochs) && claimed.empty(),
           "the log gives each epoch its two losses and Validation's recalls with their chance, and no Train recall (" +
               std::to_string(epoch_lines) + " lines) " + claimed);
-
-    Check(kept > 0 && restored == 1 && unnamed == 0,
-          "a best epoch is saved and restored with the recall that chose it (" + std::to_string(kept) + " saved, " +
-              std::to_string(restored) + " restored, " + std::to_string(unnamed) + " without it)");
 
     size_t claims = cyxwiz::IsAccuracy(run.trace.latest_accuracy) ? 1 : 0;
     for (const auto& event : run.trace.recent_events) claims += cyxwiz::IsAccuracy(event.accuracy);
@@ -237,9 +250,18 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
     // The epochs saved with the layer snapshots, and the checkpoints' record.
     const auto saved = cyxwiz::LoadTrainingRunRecord(run.saved_under);
     Check(saved && saved->epochs.size() == static_cast<size_t>(kEpochs) &&
-              saved->Metric() == cyxwiz::RunMetric::Unknown && saved->epochs.back().val_loss &&
-              !saved->epochs.back().train_metric && !saved->epochs.back().val_metric,
-          "the epochs saved with its layer snapshots have no accuracy and no MAE");
+              saved->Metric() == cyxwiz::RunMetric::MeanRecall && saved->epochs.back().val_loss &&
+              !saved->epochs.back().train_metric && saved->epochs.back().val_metric == m.val_measure_history.back() &&
+              !saved->epochs.back().train_no_pairs,
+          "the epochs saved with its layer snapshots have Validation's mean recall, and none on Train");
+    // The Studio Debugger's rows, live and of the saved run.
+    const auto& scores = run.trace.scores;
+    const std::string train_row = cyxwiz::LossAndScoreText(scores.kind, scores.train),
+                      val_row = cyxwiz::LossAndScoreText(scores.kind, scores.validation);
+    Check(scores.kind == cyxwiz::RunMetric::MeanRecall && Has(train_row, "Loss ") && !Has(train_row, "ecall") &&
+              Has(val_row, "    Mean recall ") && Has(val_row, " %") && scores.test.value,
+          "the Studio Debugger's rows: " + train_row + " | " + val_row);
+    TestLearnedNumbers(form, m);
     std::string error;
     const auto resume = cyxwiz::RunResumeCheckpoints(folder);
     const auto checkpoint = resume.empty() ? std::nullopt : cyxwiz::OpenCheckpoint(resume.back(), error);
@@ -288,6 +310,25 @@ void TestJudgedByRecall(const std::string& form, const Entry& entry, const fs::p
           "and gives back that epoch's weights, with its loss (" + std::to_string(m.restored_checkpoint_val_loss) +
               ") and no accuracy");
 
+    // What chose the epoch, in the log and in the Studio Debugger.
+    size_t kept_lines = 0, restored_lines = 0, unnamed = 0;
+    for (const std::string& line : log.Lines()) {
+        const bool saves = Has(line, "Best validation checkpoint saved at epoch");
+        const bool restores = Has(line, "Restored best checkpoint from epoch");
+        kept_lines += saves;
+        restored_lines += restores;
+        unnamed += (saves || restores) && !Has(line, "(Highest validation mean recall ");
+    }
+    Check(kept_lines > 0 && restored_lines == 1 && unnamed == 0,
+          "the log says so: " + std::to_string(kept_lines) + " saved, " + std::to_string(restored_lines) + " restored, " +
+              std::to_string(unnamed) + " without the recall that chose it");
+    const auto& scores = run.trace.scores;
+    const std::string chosen = cyxwiz::CheckpointText(scores.kind, scores.best);
+    Check(m.best_val_measure &&
+              chosen == "Highest validation mean recall " + cyxwiz::MeasureText(*m.measure, *m.best_val_measure) &&
+              scores.best.epoch == best_epoch && scores.restored.value == m.best_val_measure,
+          "and so does the Studio Debugger: " + chosen);
+
     const std::string after = cyxwiz::TrainingResumeCheckpointName(best_epoch + 2, 0);  // the end of the epoch after it
     const std::string kept = cyxwiz::TrainingBestCheckpointName(best_epoch);
     if (!fs::exists(folder / "run" / after) || !fs::exists(folder / "run" / kept))
@@ -302,7 +343,9 @@ void TestJudgedByRecall(const std::string& form, const Entry& entry, const fs::p
     const auto& r = resumed.metrics;
     Check(Same(r.val_measure_history, history) && r.terminal_reason == m.terminal_reason &&
               r.best_measure_epoch == best_epoch && r.best_val_measure == m.best_val_measure &&
-              r.restored_checkpoint_epoch == best_epoch,
+              r.restored_checkpoint_epoch == best_epoch && r.learned.size() == m.learned.size() &&
+              Same(r.learned.at(0).history, m.learned.at(0).history) && r.best_measure_table && m.best_measure_table &&
+              r.best_measure_table->about == m.best_measure_table->about,
           "resumed after epoch " + std::to_string(best_epoch + 1) + " it keeps the best and stops where it did: " +
               std::to_string(r.val_measure_history.size()) + " epochs, the best " + std::to_string(r.best_measure_epoch) +
               ", " + resumed.Status());
@@ -449,7 +492,8 @@ void TestLossesByHand(const std::string& form, const Entry& entry, const fs::pat
           "and Run Test's: " + std::to_string(tested.test_loss) + " " + tested.status_message);
     const auto figures = [](const cyxwiz::RunMeasureValue& value) {
         std::vector<std::pair<std::string, double>> out;
-        for (const auto& figure : value.figures) out.emplace_back(figure.key, figure.value);
+        for (const auto& figure : value.figures)
+            if (figure.key != "scale" && figure.key != "bias") out.emplace_back(figure.key, figure.value);
         return out;
     };
     Check(tested.test_measure.value == run.metrics.test_measure.value && tested.test_measure.value &&
@@ -461,11 +505,14 @@ void TestLossesByHand(const std::string& form, const Entry& entry, const fs::pat
     for (const auto& tile : view.tiles) shown += " | " + tile.label + " " + tile.value;
     for (const auto& chip : view.chips) shown += " | " + chip.text;
     for (const auto& tile : view.measure_tiles) shown += " | " + tile.name + " " + tile.value + " (" + tile.detail + ")";
+    if (view.measure_table)
+        for (const auto& row : view.measure_table->rows) shown += " | " + row.name + " in " + std::to_string(row.cells.size());
     Check(tested.measure && tested.measure->key == cyxwiz::kMeanRecallKey && view.kind == "matching_pairs" &&
               !tested.Classifies() && !view.classification && Has(view.headline, "Test mean recall ") &&
-              Has(shown, "| loss ") && Has(shown, "text -> audio, recall@10 ") && Has(shown, "16 rows, chance ") &&
-              !Has(shown, "ccuracy") && !Has(shown, "MAE"),
-          "Results > Test shows the recalls with their chance and the loss, no accuracy and no MAE: " + shown);
+              Has(shown, "| loss ") && Has(shown, "| text -> audio in 3") && Has(shown, "| audio -> text in 3") &&
+              Has(shown, "| Rows 16 (") && Has(shown, "| Chance ") && Has(shown, "(Start scale ") &&
+              Has(shown, "(Start bias -10)") == (form == "sigmoid") && !Has(shown, "ccuracy") && !Has(shown, "MAE"),
+          "Results > Test shows the recalls in a table, the scale and the loss, no accuracy and no MAE: " + shown);
     Check(tested.rows_note == cyxwiz::kTestPairsNotKept && tested.predictions.empty() &&
               cyxwiz::RowPredictionChoices(tested).empty(),
           "and says why there are no rows: " + tested.rows_note);
@@ -480,7 +527,7 @@ void TestLossesByHand(const std::string& form, const Entry& entry, const fs::pat
           "the files name the task and hold no accuracy or MAE");
     for (const char* held : {"\"mean_recall\":", "\"mean_recall_a_to_b_at_1\":", "\"mean_recall_b_to_a_at_10\":",
                              "\"mean_recall_chance\":", "\"mean_recall_rows\":", "\"mean_recall_items\":",
-                             "Mean recall,", "\"text -> audio, recall@5\",", "Chance,"})
+                             "\"mean_recall_scale\":", "Mean recall,", "\"text -> audio, recall@5\",", "Chance,", "Scale,"})
         Check(Has(written, held), std::string("the files hold ") + held);
 }
 
@@ -636,6 +683,52 @@ void TestResumes(const std::string& form, const Entry& entry, const Run& straigh
     }
 }
 
+// A trial of a hyperparameter search: Train's recipe on the graph, scored by the
+// mean recall of the epoch Train would keep.
+void TestTrial(const Entry& entry) {
+    std::cout << "a trial of a hyperparameter search\n";
+    paired::MatchingPairs m = runs::PairsGraph("softmax", 6, kBatch);
+    m.g.Node(m.g.speech).parameters["dataset_name"] = "shuffled";
+    cyxwiz::TrialSetup setup;
+    setup.nodes = m.g.nodes;
+    setup.links = m.g.links;
+    setup.launched = paired::Compile(m.g);
+    setup.launched.early_stopping_patience = 0;
+    setup.launched.save_best_checkpoint = true;
+    setup.launched.model_seed = setup.launched.dataloader_seed = 7;  // as TrainPairs sets them
+    setup.recipe = cyxwiz::AudioTrainingRecipe(entry);
+    const auto choices = cyxwiz::search_presentation::Objectives(&setup.launched);
+    cyxwiz::SearchConfig search;
+    cyxwiz::search_presentation::StartObjective(search, choices, {});
+    Check(choices.size() == 4 && choices[0].label == "The run's own measure: mean recall (higher)" &&
+              search.objective == "val_measure" && !search.minimize && choices[1].reason.empty() &&
+              choices[2].reason == "this graph has no accuracy" && choices[3].reason == "this graph predicts no numbers",
+          "a search of this graph starts by its mean recall, can go by its loss, and says why by nothing else");
+    std::vector<float> losses;
+    const auto trial = cyxwiz::RunTrial(setup, {}, {nullptr, [&](const cyxwiz::TrialProgress& p) { losses.push_back(p.val_loss); }});
+    cyxwiz::TrialResult result;
+    result.completed = trial.ok;
+    result.val_loss = trial.score.val_loss;
+    result.val_accuracy = trial.score.val_accuracy;
+    result.measure = trial.score.measure;
+    result.val_measure = trial.score.val_measure;
+    const std::string shown = cyxwiz::search_presentation::ScoreText(result);
+    Check(trial.ok && trial.epochs == 6 && trial.score.measure && trial.score.val_measure && losses.size() == 6 &&
+              std::find(losses.begin(), losses.end(), trial.score.val_loss) != losses.end() &&
+              cyxwiz::ObjectiveValue(search, result) == *trial.score.val_measure && Has(shown, "Validation loss ") &&
+              Has(shown, "mean recall ") && !Has(shown, "accuracy"),
+          "a trial has the recall and the loss of one of its epochs: " + shown + " " + trial.error);
+    // The epoch Train keeps: the same run through Train's executor.
+    auto config = setup.launched;
+    const Run run = runs::TrainPairs(entry, config, fs::temp_directory_path() / "cyxwiz_pairs_trial_run");
+    Check(run.metrics.best_val_measure == trial.score.val_measure &&
+              run.metrics.best_measure_epoch > 0 &&
+              losses[static_cast<size_t>(run.metrics.best_measure_epoch - 1)] == trial.score.val_loss,
+          "which is the epoch Train keeps: " + std::to_string(run.metrics.best_measure_epoch));
+    std::error_code ignored;
+    fs::remove_all(fs::temp_directory_path() / "cyxwiz_pairs_trial_run", ignored);
+}
+
 void TestForm(const std::string& form, const Entry& pairs, const Entry& shuffled, const Entry& repeated,
               const fs::path& work) {
     const auto config = Compiled(form, "pairs", kEpochs, kBatch);
@@ -679,6 +772,7 @@ int main() {
         const Entry repeated = runs::WritePairs(root / "repeated", false, true);
         const runs::Registered a("pairs", pairs), b("shuffled", shuffled), c("repeated", repeated);
         TestItemNumbers(repeated);
+        TestTrial(shuffled);
         for (const std::string form : {"softmax", "sigmoid"}) TestForm(form, pairs, shuffled, repeated, root / form);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());

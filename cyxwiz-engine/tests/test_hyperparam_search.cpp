@@ -152,6 +152,36 @@ int main() {
               "all-invalid objectives have no winner and follow the failed-trial policy");
     }
 
+    // A run with its own measure: the search follows it in its direction, and
+    // the CSV has it. A gain below 0 is a value like another.
+    for (const char* key : {"si_sdr_gain", "eer"}) {
+        const auto measure = std::make_shared<const cyxwiz::RunMeasure>(*cyxwiz::RunMeasureByKey(key));
+        HyperparamSearch search;
+        auto config = BowlConfig(SearchStrategy::Random, 4, 5);
+        config.objective = "val_measure";
+        config.minimize = !measure->higher_is_better;
+        search.SetConfig(config);
+        search.SetTrialFunction([measure, calls = 0](const std::vector<TrialChange>&, const TrialCallbacks&) mutable {
+            const float values[] = {-2.0f, 3.0f, -5.0f};
+            TrialOutcome result;
+            result.ok = true;
+            result.score.val_loss = 0.5f - 0.1f * static_cast<float>(calls);
+            result.score.val_accuracy = result.score.train_accuracy = cyxwiz::kNoAccuracy;
+            result.score.measure = measure;
+            if (calls < 3) result.score.val_measure = values[calls];
+            ++calls;
+            return result;
+        });
+        const auto results = RunToEnd(search);
+        const int best = search.GetBestTrialId();
+        const std::string csv = SearchResultsCsv(config, results, best);
+        Check(results.size() == 4 && best == (measure->higher_is_better ? 1 : 2) && !results[3].completed &&
+                  results[3].error_message.find(measure->none_test) != std::string::npos &&
+                  csv.find(std::string(",train_accuracy,val_") + key + ",epochs") != std::string::npos &&
+                  csv.find(",0.4,,0,0,0,,3,") != std::string::npos,
+              std::string("searched by ") + measure->name + " the best trial is number " + std::to_string(best + 1));
+    }
+
     // A run whose loss counts no accuracy: searched by its loss, refused by
     // its accuracy, and none written down.
     for (const bool by_loss : {true, false}) {

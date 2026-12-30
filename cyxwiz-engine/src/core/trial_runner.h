@@ -17,9 +17,12 @@
 // (datasets, label column, input width, splits) stays as launched.
 
 #include "graph_compiler.h"
+#include "run_measure.h"
 #include "training_recipe.h"
 
 #include <functional>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,6 +50,11 @@ struct TrialScore {
     float val_loss = 0.0f, val_accuracy = 0.0f;  // classes: accuracy 0..1; below 0: the run has none (run_measure.h)
     float val_mae = 0.0f, val_rmse = 0.0f;       // numbers
     float train_loss = 0.0f, train_accuracy = 0.0f;
+    // The run's own measure when it judges the run, and its validation value.
+    // Its figures are those of the epoch Train keeps: the best one by it, the
+    // last when the graph keeps the last.
+    std::shared_ptr<const RunMeasure> measure;
+    std::optional<float> val_measure;
 };
 
 struct TrialProgress {
@@ -77,6 +85,10 @@ bool IsTrialTarget(const TrainingConfiguration& launched, const gui::MLNode& nod
 // or the changed graph does not compile.
 bool TrialConfiguration(const TrialSetup& setup, const std::vector<TrialChange>& changes, TrainingConfiguration& out,
                         std::string& error);
+
+// Why the graph's trials have no validation loss (a Data Split of whole classes
+// under a loss of the Train classes); empty: they have one.
+std::string NoValidationLoss(const TrainingConfiguration& config);
 
 // Blocking: run it on a task.
 TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& changes,

@@ -28,7 +28,7 @@ void ToolbarPanel::RenderSearchPreferences() {
     SearchConfig config;
     search_presentation::ApplyDefaults(config, saved);
     ImGui::PushID("search_defaults");
-    const bool changed = SearchSettingsFields(config, false);
+    const bool changed = SearchSettingsFields(config, search_presentation::Objectives(nullptr), false);
     if (ui::SecondaryButton("Reset", !(saved == core::HyperparamSearchDefaults{}), "These are the Engine defaults")) {
         engine_config.SetSearchDefaults({});
         engine_config.Save();
@@ -36,7 +36,9 @@ void ToolbarPanel::RenderSearchPreferences() {
     ImGui::PopID();
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("Train > Hyperparameter Search sets these when it opens, and again when you change them here "
-                        "(not while a search runs). What to vary is picked per graph in the panel.");
+                        "(not while a search runs). A graph with its own measure (mean recall, C-index, SI-SDR gain, "
+                        "equal error rate) starts with that instead of the score here. What to vary is picked per "
+                        "graph in the panel.");
     ImGui::PopTextWrapPos();
     if (changed) {
         engine_config.SetSearchDefaults(search_presentation::DefaultsOf(config));

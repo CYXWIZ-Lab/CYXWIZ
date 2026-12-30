@@ -11,6 +11,7 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
+#include <limits>
 
 namespace cyxwiz {
 
@@ -119,6 +120,12 @@ bool TrialConfiguration(const TrialSetup& setup, const std::vector<TrialChange>&
     return true;
 }
 
+std::string NoValidationLoss(const TrainingConfiguration& config) {
+    if (!MeasuresHeldOutClasses(RunMeasureOf(config))) return {};
+    return "its Data Split keeps whole classes apart, so the Validation rows have no loss. Set Parts are made of to "
+           "Rows for one";
+}
+
 TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& changes,
                       const TrialCallbacks& callbacks) {
     TrialOutcome outcome;
@@ -134,10 +141,6 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
     std::string error;
     if (!TrialConfiguration(setup, changes, config, error)) return finish(error);
 
-    if (MeasuresHeldOutClasses(RunMeasureOf(config)))
-        return finish("a trial is scored by the validation loss or accuracy, and this graph has neither: its Data "
-                      "Split keeps whole classes apart. Set Parts are made of to Rows for the search");
-
     // The trial's checkpoints go to a scratch folder removed after; nothing
     // is kept as the project's model.
     static std::atomic<uint64_t> next{0};
@@ -145,6 +148,7 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
         std::filesystem::temp_directory_path() / "cyxwiz_trials" /
         (std::to_string(ThisProcessId()) + "_" + std::to_string(++next));
     const RemoveAfter remove_after{scratch};
+    const bool keeps_best = config.save_best_checkpoint;
     config.save_best_checkpoint = false;
     config.checkpoint_dir = scratch.string();
     const int epochs = std::max(1, config.epochs);
@@ -165,8 +169,10 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
             executor->Stop();
         }
     };
+    std::vector<float> val_losses(static_cast<size_t>(epochs) + 1, std::numeric_limits<float>::quiet_NaN());
     const EpochCallback on_epoch = [&](int epoch, float train_loss, float, float val_loss, float val_acc, float) {
         // The executor numbers epochs from 1; val_loss is NaN when validation skipped it.
+        if (epoch > 0 && epoch <= epochs) val_losses[static_cast<size_t>(epoch)] = val_loss;
         if (callbacks.on_epoch) callbacks.on_epoch({epoch, epochs, train_loss, val_loss, val_acc});
     };
     try {
@@ -191,15 +197,30 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
     outcome.score.val_rmse = m.val_rmse;
     outcome.score.train_loss = m.train_loss;
     outcome.score.train_accuracy = m.train_accuracy;
+    if (m.measure && m.measure->judges_run) {
+        outcome.score.measure = m.measure;
+        if (keeps_best && m.best_val_measure) {
+            outcome.score.val_measure = m.best_val_measure;
+            if (m.best_measure_epoch > 0 && m.best_measure_epoch <= epochs)
+                outcome.score.val_loss = val_losses[static_cast<size_t>(m.best_measure_epoch)];
+        } else if (m.val_measure.value) {
+            outcome.score.val_measure = static_cast<float>(*m.val_measure.value);
+        }
+        if (!NoValidationLoss(executor->GetConfig()).empty())
+            outcome.score.val_loss = std::numeric_limits<float>::quiet_NaN();
+    }
     if (!m.has_validation_metrics) return finish("the graph has no validation part to score the trial on");
     outcome.ok = true;
     finish({});
-    spdlog::info("Trial: {} changes, {} epochs, validation loss {:.4f}{}", changes.size(), outcome.epochs,
+    spdlog::info("Trial: {} changes, {} epochs, validation loss {:.4f}{}{}", changes.size(), outcome.epochs,
                  outcome.score.val_loss,
                  outcome.score.regression ? fmt::format(", MAE {:.4f}", outcome.score.val_mae)
                  : !IsAccuracy(outcome.score.val_accuracy)
                      ? std::string()
-                     : fmt::format(", accuracy {:.2f} %", outcome.score.val_accuracy * 100.0f));
+                     : fmt::format(", accuracy {:.2f} %", outcome.score.val_accuracy * 100.0f),
+                 outcome.score.val_measure ? ", " + MeasureMidName(*outcome.score.measure) + " " +
+                                                 FineMeasureText(*outcome.score.measure, *outcome.score.val_measure)
+                                           : std::string());
     return outcome;
 }
 
