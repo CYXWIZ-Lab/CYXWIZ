@@ -324,24 +324,61 @@ def check_faulty_library(work: Path) -> str:
     prepare.load_plan(str(folder))
     right = prepare.pc.fill_null
 
-    def wrong(values, fill):  # what 21.0.0 gives on Windows: the second row filled, the missing one left at zero
-        cells = values.to_pylist()
-        return pa.array([fill if place == 1 else 0.0 if cell is None else cell for place, cell in enumerate(cells)])
+    def wrong_for(faulty):
+        """fill_null as 21.0.0 has it on Windows, for the types `faulty` takes.
 
-    prepare.pc.fill_null = wrong
-    try:
-        prepare.load_plan(str(folder))
-    except prepare.PackageError as error:
-        require("another row than the missing one" in str(error), f"it says: {error}")
-    else:
-        raise Failure("a library that fills the wrong row is taken")
-    finally:
-        prepare.pc.fill_null = right
+        It makes [1, -1, 3, 0, 5, 6] of [1, 2, 3, None, 5, 6]: the second row is
+        filled, and the missing one is left at zero.
+        """
+        def fill_null(values, fill):
+            if not faulty(values.type):
+                return right(values, fill)
+            cells = values.to_pylist()
+            return pa.array([fill if place == 1 else 0 if cell is None else cell for place, cell in enumerate(cells)], values.type)
+
+        return fill_null
+
+    # Whole numbers alone show the fault in 21.0.0's short columns; one that is
+    # in the decimals alone must be seen as well.
+    for held, faulty in (("whole numbers", pa.types.is_integer), ("decimals", pa.types.is_floating)):
+        with mock.patch.object(prepare.pc, "fill_null", wrong_for(faulty)):
+            try:
+                prepare.load_plan(str(folder))
+            except prepare.PackageError as error:
+                require("another row than the missing one" in str(error), f"it says: {error}")
+            else:
+                raise Failure(f"a library that fills the wrong row of {held} is taken")
+    with mock.patch.object(prepare.pc, "fill_null", wrong_for(lambda _: True)):
+        found = prepare._feature(pa.chunked_array([pa.array([1, 2, 3, None], pa.int64())]))
+    require(np.array_equal(found, [1.0, 2.0, 3.0, np.nan], equal_nan=True), f"a feature is held as {found.tolist()} with such a library")
     return "refused, and the installed one fills the right row"
 
 
+def check_times_as_utc(work: Path) -> str:
+    """A time with a zone is read as UTC, as the Engine reads it, on a computer set to another zone."""
+    connect = prepare.duckdb.connect
+
+    def elsewhere(*arguments, **named):  # DuckDB takes the computer's zone when it opens
+        db = connect(*arguments, **named)
+        db.execute("SET TimeZone='Asia/Kolkata'")
+        return db
+
+    # 19:00 on the first of January, and half past midnight on the second there.
+    # The last column leaves the query with its zone, and becomes text by a
+    # database of its own.
+    seen = "to_timestamp(seconds)"
+    step = {"node": "Times", "inputs": {"input": "n1"},
+            "sql": f"SELECT hour({seen}) AS hour, CAST(CAST({seen} AS DATE) AS VARCHAR) AS day, {seen} AS seen FROM input",
+            "columns": [["hour", "int64"], ["day", "string"], ["seen", "string"]]}
+    rows = pa.table({"seconds": pa.array([1704135600], pa.int64())})
+    with mock.patch.object(prepare.duckdb, "connect", elsewhere):
+        found = prepare._run_query(step, {"n1": prepare.StepTable(rows, rows.column_names)}).to_pylist()
+    require(found == [{"hour": 19, "day": "2024-01-01", "seen": "2024-01-01 19:00:00+00"}], f"the time is read as {found}")
+    return "the hour, the day and the text of a time, by UTC"
+
+
 CHECKS = (check_reads, check_whole_numbers, check_misfits, check_header_alone, check_forest_memory, check_output_kept,
-          check_tables_released, check_faulty_library)
+          check_tables_released, check_faulty_library, check_times_as_utc)
 
 
 def main() -> int:

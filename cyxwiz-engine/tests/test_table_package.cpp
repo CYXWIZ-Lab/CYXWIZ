@@ -585,6 +585,47 @@ void CheckSeveralRows() {
               Without(table, kMarks));
 }
 
+// A bracket after a name is no list of a table's columns in a WITH, a call, a
+// type or a condition, and the list of VALUES or of a function's rows can give
+// the marks no other name.
+void CheckHarmlessLists() {
+    const fs::path graph = WriteGraph(
+        "harmless_lists",
+        {Input("Rows", "rows.parquet"),
+         Sql("Look up",
+             "WITH t AS (SELECT id, x, y, kind, \"time\", event, __partition__ FROM input), "
+             "w(kind, weight) AS (VALUES ('k0', 1), ('k1', 2)) "
+             "SELECT t.id, t.x, t.y, CAST(CAST(t.x AS DECIMAL(10, 2)) AS DOUBLE) AS rounded, w.weight, v.code, s.n, r.i, "
+             "t.\"time\", t.event, t.__partition__ "
+             "FROM t LEFT JOIN w ON (t.kind = w.kind) "
+             "LEFT JOIN (VALUES ('k0', 10), ('k2', 12)) AS v(kind, code) ON t.kind = v.kind "
+             "LEFT JOIN (SELECT kind, COUNT(x) AS n FROM input GROUP BY kind) s ON t.kind = s.kind, range(1) AS r(i) "
+             "WHERE (t.id >= 0) AND t.event IN (0, 1) ORDER BY t.id"),
+         Cox("risk"), Split()});
+    const Table table = EngineTable(graph);
+    ExportCase("harmless_lists", graph);
+    WriteTable(CaseFolder("harmless_lists") / "rows.parquet", RowsTable(60));
+    WriteCase("harmless_lists", {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read"}}, Without(table, kMarks));
+}
+
+// The Engine reads a time with a zone as UTC. The package's DuckDB takes the
+// zone of the computer when it is not told, so this case shows a difference
+// only on a computer that is not set to UTC; check_times_as_utc of the Python
+// half sets another zone itself.
+void CheckTimesWithAZone() {
+    const fs::path graph = WriteGraph(
+        "times_with_a_zone",
+        {Input("Rows", "rows.parquet"),
+         Sql("Seen", "SELECT * EXCLUDE (seen), hour(seen) AS seen_hour, CAST(CAST(seen AS DATE) AS VARCHAR) AS seen_day, "
+                     "CAST(to_timestamp(id * 5000) AS VARCHAR) AS seen_text "
+                     "FROM (SELECT *, CAST(to_timestamp(id * 5000) AS TIMESTAMP) AS seen FROM input) ORDER BY id"),
+         Cox("risk"), Split()});
+    const Table table = EngineTable(graph);
+    ExportCase("times_with_a_zone", graph);
+    WriteTable(CaseFolder("times_with_a_zone") / "rows.parquet", RowsTable(60));
+    WriteCase("times_with_a_zone", {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read"}}, Without(table, kMarks));
+}
+
 // ---- How new rows are read ----
 
 // 60 rows with a decimal comma, and a code that is a number in most of them.
@@ -1184,6 +1225,21 @@ void Fails(const std::string& what, const TablePackageRequest& request, const st
     Check(NothingAt(request.out), what + ": nothing is written");
 }
 
+constexpr const char* kNoSubgraphs =
+    "the graph has a subgraph or a Preparation Recipe, and a package does not take graphs with those yet, collapsed or "
+    "expanded: the steps must stand in the graph itself";
+
+// Makes the graph file one with an expanded subgraph, which the editor saves
+// as a record of its own.
+void AddSubgraph(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    auto graph = nlohmann::json::parse(in, nullptr, false);
+    in.close();
+    graph["subgraph_contract_version"] = 1;
+    graph["subgraphs"] = nlohmann::json::array({nlohmann::json::object({{"node_id", 9}, {"expanded", true}})});
+    WriteText(file, graph.dump());
+}
+
 // "Row Filter (node type 47)".
 std::string StepType(gui::NodeType type) {
     return cyxwiz::FittingNodeKind(type) + " (node type " + std::to_string(static_cast<int>(type)) + ")";
@@ -1231,9 +1287,17 @@ void CheckRefusedBeforeTheRun() {
     for (const std::string rows_to_skip : {"two", "-1", "3 rows"})
         Refused("Rows to skip: " + rows_to_skip, source({{"file_type", "csv"}, {"skip_rows", rows_to_skip}}),
                 {"it skips '" + rows_to_skip + "' rows at the start of its file (skip_rows)"});
+    Refused("A row limit that is no number", source({{"file_type", "csv"}, {"max_rows", "many"}}),
+            {"it reads 'many' rows of its file at most (max_rows), and that must be a whole number"});
     const Step join = {gui::NodeType::JoinTables, "Join", {{"join_type", "left"}, {"left_on", "kind"}, {"right_on", "key"}}};
     Refused("Two Data Inputs with one name", {rows, Input("Rows", "groups.parquet"), join, Cox("risk"), Split()},
             {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}}, {"two Data Inputs are named 'Rows'"});
+
+    // Expanding it helps nothing: the file holds a subgraph then too.
+    const TablePackageRequest expanded = RequestFor(CoxGraph(), InARow(CoxGraph()));
+    AddSubgraph(expanded.graph);
+    Refused("An expanded subgraph", expanded, {kNoSubgraphs});
+    Refused("A subgraph", {rows, {gui::NodeType::Subgraph, "Prepare", {}}, Cox("risk"), Split()}, {kNoSubgraphs});
 }
 
 // A step the data pipeline runs without a rule here would be refused with no
@@ -1309,6 +1373,31 @@ void CheckRefusedAfterTheRun() {
             {"'Join' ("});
     Refused("The coefficients as the rows", {rows, Cox("risk"), Sql("Read them", "SELECT * FROM input"), Split()},
             {{1, 2}, {2, 3, 0, 2}, {3, 4}}, {"output of 'Cox Model'"});
+
+    // A query that can decide by the marks without a sign of it: they are what
+    // a NATURAL join matches too, and a list gives them another name.
+    const std::string natural = "has a NATURAL join, which joins on every column the two tables share, the rows' Train, Validation "
+                                "and Test marks (__partition__) too";
+    Refused("A NATURAL join",
+            {rows, Sql("Step", "SELECT l.* FROM input l NATURAL JOIN (SELECT id, __partition__ FROM input) r ORDER BY l.id"),
+             Cox("risk"), Split()},
+            {"'Step' (SQL Query) " + natural});
+    Step two_tables = Sql("Step", "SELECT l.* FROM l NATURAL LEFT JOIN r ORDER BY l.id");
+    two_tables.parameters[cyxwiz::kSqlInputAliasesParameter] = "l, r";
+    Refused("A NATURAL join of two Data Inputs", {rows, groups, two_tables, Cox("risk"), Split()},
+            {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}}, {natural});
+    const std::string selected = "SELECT id, x, y, \"time\", event, __partition__ FROM input";
+    const std::string by_name = "SELECT id, x - (SELECT AVG(x) FROM t WHERE p = 0) AS x, y, \"time\", event, p AS __partition__ FROM t";
+    const std::string by_row = "SELECT id, x + p AS x, y, \"time\", event, p AS __partition__ FROM ";
+    for (const std::string& query :
+         {"WITH t(id, x, y, \"time\", event, p) AS (" + selected + ") " + by_name,
+          "WITH t(id, x, y, \"time\", event, p) AS MATERIALIZED (" + selected + ") " + by_name,
+          by_row + "(" + selected + ") AS t(id, x, y, \"time\", event, p)", by_row + "(" + selected + ") t(id, x, y, \"time\", event, p)",
+          by_row + "input AS t(id, a, b, narrow, whole, kind, x, y, \"time\", event, p)",
+          by_row + "range(1) AS r(i), input t(id, a, b, narrow, whole, kind, x, y, \"time\", event, p)"})
+        Refused("Columns named by their place, " + query, {rows, Sql("Step", query + " ORDER BY id"), Cox("risk"), Split()},
+                {"'Step' (SQL Query) names a table's columns in a list after its alias, as in t(a, b)"});
+
     Refused("An answer left out", {rows, Cox("risk"), {gui::NodeType::SelectColumns, "Columns", {{"columns", "id,x"}}}, Split()},
             {"has no column 'risk'"});
 
@@ -1579,6 +1668,76 @@ void CheckOtherOrder() {
           "other_order: it says that the rows' order is another one");
 }
 
+// The rows of an earlier graph carry no marks, so its query may join by every
+// column two tables share.
+void CheckNaturalJoinBefore() {
+    WriteAndRun("natural",
+                {Input("Rows", "rows.parquet"),
+                 Sql("Again", "SELECT * FROM input NATURAL JOIN (SELECT id, x * 2 AS twice FROM input) ORDER BY id")},
+                "natural.parquet");
+    const fs::path graph = WriteGraph("natural_join_before", {Input("Table", "natural.parquet"), Cox("risk"), Split()});
+    const Table table = EngineTable(graph);
+    ExportCase("natural_join_before", graph);
+    WriteTable(CaseFolder("natural_join_before") / "rows.parquet", RowsTable(60));
+    WriteCase("natural_join_before", {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read"}}, Without(table, kMarks));
+}
+
+// A Data Input that reads only the first rows of its CSV file. The package
+// scores every row of the one file it is given, and refuses a limit on a file
+// that is one of several.
+void CheckRowLimit() {
+    std::string all = "id;x;y;time;event\n", first = all;
+    for (int i = 0; i < 60; ++i) {
+        const std::string row = CodeRow(i, "ixyte");
+        all += row;
+        if (i < 40) first += row;
+    }
+    WriteText(DataFile("all_rows.csv"), all);
+    WriteText(DataFile("first_rows.csv"), first);
+    const std::map<std::string, std::string> csv = {
+        {"file_type", "csv"}, {"delimiter", ";"}, {"decimal_point", ","}, {"has_header", "true"}};
+    const Step limited = With(Input("Rows", "all_rows.csv", csv), {{"max_rows", "40"}});
+
+    // The Engine's answers for all the rows, by what it learns from the first.
+    const fs::path cut = WriteGraph("first_rows", {Input("Rows", "first_rows.csv", csv), Cox("risk"), Split()});
+    const Table answers = EngineTableFor(ReadGraph(cut), {{"Rows", DataFile("all_rows.csv")}});
+    const auto made = ExportCase("row_limit", WriteGraph("row_limit", {limited, Cox("risk"), Split()}));
+    Check(Holds(made.fit, " of 40"), "row_limit: it was fitted on the first rows, " + made.fit);
+    WriteText(CaseFolder("row_limit") / "rows.csv", all);
+    WriteCase("row_limit", {{"Rows=rows.csv"}, "predictions.parquet", "", {"60 rows read"}}, answers);
+
+    WriteText(DataFile("groups.csv"), "key,weight\nk0,1.5\nk1,\nk2,2.5\nk3,4\n");
+    const auto beside = [](const std::string& limit) {
+        return RequestFor(
+            {Input("Rows", "rows.parquet", {{"max_rows", "5"}}),
+             Input("Groups", "groups.csv", {{"file_type", "csv"}, {"has_header", "true"}, {"max_rows", limit}}),
+             {gui::NodeType::JoinTables, "Join", {{"join_type", "left"}, {"left_on", "kind"}, {"right_on", "key"}}},
+             Sql("One mark", "SELECT id, x, y, kind, weight, \"time\", event, __partition__ FROM input ORDER BY id"), Cox("risk"), Split()},
+            {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}, {5, 6}});
+    };
+    Refused("The first rows of a file beside another", beside("3"),
+            {"'Groups' (Data Input) reads only the first 3 rows of its file (Limit dataset rows, max_rows), and a package reads "
+             "every row of the files it is given: turn that limit off (0 is every row), or take the wanted rows with a Row Filter or "
+             "an SQL Query"});
+    const TablePackageRequest no_limit = beside("0");
+    const auto whole = cyxwiz::ExportTablePackage(no_limit);
+    Check(whole.ok, "A limit of 0 is none, and the Engine reads a Parquet file whole whatever its limit: exported " + AllOf(whole));
+    fs::remove_all(no_limit.out);
+
+    // Behind a file that another graph wrote.
+    WriteAndRun("limited", {limited, Sql("Order", "SELECT * FROM input ORDER BY id")}, "limited.csv");
+    const std::vector<Step> model = {
+        Input("Table", "limited.csv", {{"file_type", "csv"}, {"has_header", "true"}, {"max_rows", "30"}}), Cox("risk"), Split()};
+    TablePackageRequest request = RequestFor(model, InARow(model));
+    Refused("The first rows, in two graphs", request,
+            {"'limited.cyxgraph', which wrote 'limited.csv': 'Rows' (Data Input) reads only the first 40 rows of its file",
+             "'Table' (Data Input) reads only the first 30 rows of its file"});
+    request.stop_at_table = true;
+    const auto stopped = cyxwiz::ExportTablePackage(request);
+    Check(stopped.ok, "The first rows, in two graphs: exported from the table when that is asked for " + AllOf(stopped));
+    fs::remove_all(request.out);
+}
+
 void CheckRefusedEarlierGraphs() {
     WriteTable(DataFile("raw.parquet"), RowsTable(60));
     const Step rows = Input("Rows", "raw.parquet");
@@ -1642,6 +1801,18 @@ void CheckRefusedEarlierGraphs() {
     WriteGraph("source", {rows, scale, Split()});
     Refused("A step before that learned from a split's Train rows", request,
             {"'Scale' (Standard Scaler) learned from the Train rows of that graph's own Data Split"});
+    AddSubgraph(write());
+    Refused("A subgraph before", request,
+            {"'source.cyxgraph', which wrote 'made.parquet': " + std::string(kNoSubgraphs) + "; --stop-at-table"});
+
+    // The file holds the model's coefficients, not the rows it hands on.
+    RunGraph(WriteGraph("source",
+                        {rows, Cox("risk"), {gui::NodeType::ExportParquet, "Write", {{"path", DataFile("made.parquet").string()}}}},
+                        {{1, 2}, {2, 3, 0, 2}}));
+    Refused("A step's second output before", request,
+            {"'source.cyxgraph', which wrote 'made.parquet': that file holds the Coefficients output of 'Cox Model' (Cox Model), and "
+             "a package follows each step's rows only. Copy the file to another name, without the .lineage.json beside it, and let "
+             "the Data Input read the copy: it is a file of its own then, which you give with the new rows; --stop-at-table"});
 
     // The two files are made from each other.
     WriteTable(DataFile("other.parquet"), RowsTable(60));
@@ -1715,12 +1886,13 @@ int main() {
 
     // One that cannot go on is a failure of its own: the others still run.
     for (void (*const check)() : {CheckSameRows, CheckNewRows, CheckAllRows, CheckSeveralInputs, CheckMarksHandedOn,
-                                  CheckSeveralRows, CheckCsv, CheckWiderNumbers, CheckWholeNumbersAsDecimals, CheckDroppedRows,
+                                  CheckSeveralRows, CheckHarmlessLists, CheckTimesWithAZone,
+                                  CheckCsv, CheckWiderNumbers, CheckWholeNumbersAsDecimals, CheckDroppedRows,
                                   CheckAnswerColumns, CheckAnswersByInput, CheckScalers, CheckRename, CheckTrees, CheckWiderNumbersInSteps,
                                   CheckModelsInARow, CheckBlends, CheckInfiniteValues, CheckExampleBlend, CheckExampleTwoTables,
                                   CheckRefusedBeforeTheRun, CheckEveryStepHasARule, CheckRefusedMarks, CheckRefusedAfterTheRun,
                                   CheckFailures, CheckFromRawFiles, CheckThreeGraphs, CheckNoRowFromBefore, CheckOtherOrder,
-                                  CheckRefusedEarlierGraphs, CheckTableMatch}) {
+                                  CheckNaturalJoinBefore, CheckRowLimit, CheckRefusedEarlierGraphs, CheckTableMatch}) {
         try {
             check();
         } catch (const std::exception& e) {

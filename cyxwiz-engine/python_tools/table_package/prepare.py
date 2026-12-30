@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 from collections import Counter
 from operator import itemgetter
@@ -92,9 +93,21 @@ def load_plan(folder: str) -> dict:
 
 
 def fills_the_missing_cell() -> bool:
-    """Whether the installed PyArrow fills the missing value and no other (21.0.0 on Windows fills another row)."""
-    filled = pc.fill_null(pa.array([1.0, 2.0, 3.0, None, 5.0, None]), 0.0).to_pylist()
-    return filled == [1.0, 2.0, 3.0, 0.0, 5.0, 0.0]
+    """Whether the installed PyArrow fills the missing values and no others.
+
+    21.0.0 on Windows does not: it makes [1, -1, 3, 0, 5, 6] of the whole
+    numbers here. It fills some columns of decimals right, so many of those are
+    tried, of several lengths and with their gaps in several places.
+    """
+    if pc.fill_null(pa.array([1, 2, 3, None, 5, 6]), -1).to_pylist() != [1, 2, 3, -1, 5, 6]:
+        return False
+    drawn = random.Random(7)  # the same columns at each start
+    for _ in range(64):
+        values = [None if drawn.random() < 0.3 else float(drawn.randint(1, 9)) for _ in range(drawn.randint(1, 40))]
+        filled = pc.fill_null(pa.array(values, type=pa.float64()), 0.0).to_pylist()
+        if filled != [0.0 if value is None else value for value in values]:
+            return False
+    return True
 
 
 # ---- New rows ---------------------------------------------------------------------
@@ -340,6 +353,17 @@ def _quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _database() -> duckdb.DuckDBPyConnection:
+    """An empty DuckDB, the only way these programs open one.
+
+    It reads a time that has a zone (to_timestamp gives one) as UTC, as the
+    Engine does, and not in the zone this computer is set to.
+    """
+    db = duckdb.connect(":memory:")
+    db.execute("SET TimeZone='UTC'")
+    return db
+
+
 def _load(db: duckdb.DuckDBPyConnection, name: str, step: StepTable) -> None:
     """The rows as a DuckDB table of their own, as the Engine loads them."""
     places = [f"c{i}" for i in range(step.table.num_columns)]  # a table read by name cannot repeat one
@@ -350,7 +374,7 @@ def _load(db: duckdb.DuckDBPyConnection, name: str, step: StepTable) -> None:
 
 
 def _cast_by_duckdb(values: pa.ChunkedArray, kind: str) -> pa.ChunkedArray:
-    with duckdb.connect(":memory:") as db:
+    with _database() as db:
         db.register("__values__", pa.Table.from_arrays([values], names=["value"]))
         return db.execute(f"SELECT CAST(value AS {kind}) AS value FROM __values__").fetch_arrow_table().column(0)
 
@@ -374,7 +398,7 @@ def _result_column(values: pa.ChunkedArray, recorded: pa.DataType) -> pa.Chunked
 
 def _run_query(step: dict, tables: dict[str, StepTable]) -> pa.Table:
     try:
-        with duckdb.connect(":memory:") as db:
+        with _database() as db:
             for name, made_by in step["inputs"].items():
                 _load(db, name, tables[made_by])
             # The query reads the tables above and nothing else: no file, no
@@ -405,8 +429,10 @@ def _renamed(step: dict, table: pa.Table) -> pa.Table:
 
 def _feature(values: pa.ChunkedArray) -> np.ndarray:
     """A column as the Engine's scalers and models hold it: a 32-bit float, NaN for a missing value."""
-    numbers = pc.fill_null(values, pa.scalar(0, values.type)).to_numpy().astype(np.float32).astype(np.float64)
-    numbers[pc.is_null(values).to_numpy()] = np.nan
+    missing = pc.is_null(values)
+    filled = pc.if_else(missing, pa.scalar(0, values.type), values)  # not fill_null: see fills_the_missing_cell
+    numbers = filled.to_numpy().astype(np.float32).astype(np.float64)
+    numbers[missing.to_numpy()] = np.nan
     return numbers
 
 

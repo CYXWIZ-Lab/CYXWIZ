@@ -42,6 +42,8 @@ A graph that trains a network is exported another way: see
   - models: **Cox Model**, **Gradient Boosting** (all three objectives),
     **Decision Tree** and **Random Forest**;
   - **Combine Predictions**, by rank average or by mean.
+- All of these steps in the graph itself: a package does not take a graph
+  that has a subgraph or a **Preparation Recipe**, collapsed or expanded.
 - The training files, where the graph finds them: CSV, TSV or Parquet. The
   export fits the steps again.
 - On the other computer: Python 3.10 to 3.13.
@@ -175,6 +177,14 @@ Inputs, and what each command prints.
   value in another file, and a row alone in its file gets 1. Score all rows
   you want to compare in one file. With **Rank inside each**, the rows of one
   group must be together. A blend by **mean** depends on the row alone.
+- **Every row you give is scored.** When the graph's only Data Input has
+  **Limit dataset rows** on, the model learns from those first rows, and the
+  package still reads the whole file of new rows. A limit on a CSV or TSV file
+  that is one of several, or that comes before another graph, is refused.
+- **Times are read as UTC**, as the Engine reads them, whatever time zone the
+  computer is set to. This matters for a time that has a zone, such as one an
+  **SQL Query** makes with `to_timestamp`: its hour and its date are those in
+  UTC.
 - **Types come from the training file**, not from the new one. A code such as
   `007` stays text when the training file held text there. A whole number too
   large for the training file's type is read in a wider one. Whole numbers
@@ -233,6 +243,11 @@ Value** in Transform Only mode has its **State** input linked. Set its
 **the graph trains a network**: use
 [Export a trained model](export-a-model.md).
 
+**the graph has a subgraph or a Preparation Recipe**: a package does not take
+such a graph. Expanding the subgraph is not enough, since the graph is saved
+with it all the same. Add its steps again outside it, and delete the
+**Subgraph** node.
+
 **leaves out the rows' Train, Validation and Test marks**: an **SQL Query**
 selects its columns by name, and a step after it learns from the Train rows.
 The message names that step. Add `__partition__` to the query's columns.
@@ -247,6 +262,16 @@ another answer than the Engine. Let a step that learns from the Train rows do
 it (a **Missing Value**, a scaler), or write the value into the step. A query
 may still select `__partition__`, group by it, or leave it out with `EXCLUDE`.
 
+**has a NATURAL join**: such a join matches every column the two tables share,
+and `__partition__` is one of them. Write `JOIN ... USING (id)` or
+`JOIN ... ON` with the key columns.
+
+**names a table's columns in a list after its alias**: in `FROM input AS
+t(id, part)` or `WITH t(id, part) AS (...)` the list can give `__partition__`
+another name, and the export cannot see what the query does with it. Name the
+columns in the `SELECT`: `SELECT id, x AS size FROM input`. The list after
+`VALUES` or after a function such as `range(5)` is no problem.
+
 **which gives another answer at each run**: the step uses the current time or
 a random number. Write the value into the step.
 
@@ -258,10 +283,21 @@ training rows, or make them missing.
 **rows at the start of its file (skip_rows)**: the Data Input's number of rows
 to skip is no whole number, or is below 0. Correct it in the graph.
 
+**reads only the first ... rows of its file**: a Data Input has **Limit
+dataset rows** on, and its file is one of several or comes before another
+graph. The package would read the whole file. Turn the limit off, or take the
+rows you want with a **Row Filter** or an **SQL Query**.
+
 **was changed after**, **was changed since** or **its steps give another table
 now**: a graph before this one, a file it reads or the file it wrote is not the
 one of its last run. Run that graph again, then export. Or add
 `--stop-at-table` to begin at the file.
+
+**that file holds the Coefficients output of**: an earlier graph wrote the
+file from a step's second output, and a package follows the rows a step hands
+on. Add `--stop-at-table`, and every file the graph reads is one you give. Or
+copy that file alone to another name, without its `.lineage.json`, and read the
+copy: the other files are still followed back.
 
 **the graph that wrote 'joined.parquet' is not at**: the lineage file names a
 graph that was moved or renamed. Put it back, or run it once from its new
