@@ -1932,7 +1932,7 @@ MainWindow::MainWindow()
     // Set up Deploy to Server callback
     toolbar_->SetDeployToServerCallback([this]() {
         if (deployment_dialog_) {
-            deployment_dialog_->Open();
+            deployment_dialog_->OpenServerNode();
             spdlog::info("Opened Deployment dialog");
         }
     });
@@ -2138,8 +2138,7 @@ MainWindow::MainWindow()
         if (node_browser_panel_) node_browser_panel_->ShowPluginNodes(plugin_id);
     });
     // Deploy > Model Serving: the embedded inference server, on this machine,
-    // no account needed. The Server Node tab of the same dialog still asks
-    // for a login before it connects.
+    // no account needed.
     toolbar_->SetOpenServingCallback([this]() {
         if (deployment_dialog_) {
             deployment_dialog_->OpenEmbedded();

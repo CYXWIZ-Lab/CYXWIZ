@@ -951,7 +951,7 @@ void ToolbarPanel::BuildActionHandlers() {
 
     // Deploy
     login_gated("deploy.connect", connect_to_server_callback_, "connect to the server");
-    login_gated("deploy.deploy", deploy_to_server_callback_, "deploy to a server node");
+    call("deploy.deploy", deploy_to_server_callback_);
     call("deploy.serving", open_serving_callback_);
     call("deploy.convert_bin_to_dir", convert_binary_to_dir_callback_);
     call("deploy.convert_dir_to_bin", convert_dir_to_binary_callback_);

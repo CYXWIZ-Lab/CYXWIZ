@@ -9,6 +9,7 @@
 #include "../ui_tokens.h"
 #include <imgui.h>
 #include <imgui_stdlib.h>
+#include <algorithm>
 #include <cctype>
 #include <spdlog/spdlog.h>
 #include <filesystem>
@@ -17,6 +18,15 @@
 namespace cyxwiz {
 
 namespace fs = std::filesystem;
+
+namespace {
+
+bool OnThisComputer(const std::string& address) {
+    const std::string host = address.substr(0, address.rfind(':'));
+    return host == "localhost" || host == "[::1]" || host.rfind("127.", 0) == 0;
+}
+
+}  // namespace
 
 DeploymentDialog::DeploymentDialog()
     : Panel("Deployment", true) {
@@ -62,6 +72,12 @@ void DeploymentDialog::OpenEmbedded(const std::string& model_path) {
     Open();
 }
 
+void DeploymentDialog::OpenServerNode() {
+    mode_ = DeploymentMode::ServerNode;
+    selection_.Suggest(ProjectManager::Instance().GetProjectRoot(), true);
+    Open();
+}
+
 void DeploymentDialog::Close() {
     is_open_ = false;
 }
@@ -86,7 +102,8 @@ void DeploymentDialog::Render() {
             const auto result = deployment_.get();
             if (result.success) {
                 active_server_deployment_id_ = result.deployment_id;
-                status_message_ = "Deployed: " + result.endpoint_url;
+                status_message_ = "The node loads it. Its address: " + result.endpoint_url;
+                last_refresh_time_ = {};
             } else {
                 error_message_ = "Deployment failed: " + result.error_message;
             }
@@ -240,17 +257,45 @@ void DeploymentDialog::RenderEmbeddedConfig() {
 
 void DeploymentDialog::RenderServerNodeConfig() {
     const ui::Tokens& t = ui::CurrentTokens();
-    ImGui::Text("%s Server Node Configuration", ICON_FA_GEAR);
+    ImGui::Text("%s Server Node", ICON_FA_SERVER);
     ImGui::Spacing();
 
-    // Check authentication status
-    auto& auth = auth::AuthClient::Instance();
-    bool is_authenticated = auth.IsAuthenticated();
+    const bool connected = deployment_client_->IsConnected();
+    ImGui::BeginDisabled(deployment_.valid());
+    ImGui::BeginDisabled(connected);
+    ImGui::SetNextItemWidth(300);
+    ImGui::InputText("##NodeAddress", server_address_, sizeof(server_address_));
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("Where the Server Node takes models. Preferences > Servers sets the usual address.");
+    }
+    ImGui::SameLine();
+    if (connected) {
+        if (ui::SecondaryButton(ICON_FA_LINK_SLASH " Disconnect##Node", true, nullptr, ui::ButtonSize::Small)) {
+            DisconnectFromServerNode();
+        }
+    } else if (ui::SecondaryButton(ICON_FA_LINK " Connect##Node", server_address_[0] != '\0',
+                                   "Enter the node's address first", ui::ButtonSize::Small)) {
+        ConnectToServerNode();
+    }
+    ImGui::EndDisabled();
 
-    // ========== Step 1: Connect to Central Server ==========
-    ImGui::Text("%s Step 1: Connect to Central Server", ICON_FA_CLOUD);
+    if (connected) {
+        ImGui::TextColored(t.success, "%s Connected", ICON_FA_CIRCLE_CHECK);
+    } else {
+        ImGui::TextColored(t.text_dim, "The node on this computer needs no sign-in.");
+    }
     ImGui::Spacing();
 
+    if (ImGui::CollapsingHeader("Find a node through the server")) {
+        RenderCentralServer();
+    }
+    ImGui::Spacing();
+}
+
+void DeploymentDialog::RenderCentralServer() {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const bool is_authenticated = auth::AuthClient::Instance().IsAuthenticated();
     // The server in use (TOFIX168 step 3b), set in Preferences > Servers
     {
         auto& config = core::EngineConfig::Instance();
@@ -264,101 +309,19 @@ void DeploymentDialog::RenderServerNodeConfig() {
         }
     }
 
-    bool central_connected = central_server_client_ && central_server_client_->IsConnected();
+    const bool central_connected = central_server_client_ && central_server_client_->IsConnected();
     if (central_connected) {
         if (ui::SecondaryButton(ICON_FA_LINK_SLASH " Disconnect##Central", true, nullptr, ui::ButtonSize::Regular)) {
             DisconnectFromCentralServer();
         }
-    } else if (ui::SecondaryButton(ICON_FA_LINK " Connect##Central", is_authenticated,
-                                   "Please log in first to connect to Central Server", ui::ButtonSize::Regular)) {
+        ImGui::SameLine();
+        ImGui::TextColored(t.success, "%s Connected to the server", ICON_FA_CIRCLE_CHECK);
+        ImGui::Spacing();
+        RenderNodeDiscoverySection();
+    } else if (ui::SecondaryButton(ICON_FA_LINK " Connect##Central", is_authenticated, "Sign in first",
+                                   ui::ButtonSize::Regular)) {
         ConnectToCentralServer();
     }
-
-    // Central Server connection status
-    if (central_connected) {
-        ImGui::TextColored(t.success, "%s Connected to Central Server", ICON_FA_CIRCLE_CHECK);
-    } else if (!is_authenticated) {
-        ImGui::TextColored(t.warning, "%s Login required", ICON_FA_LOCK);
-    } else {
-        ImGui::TextColored(t.pending, "%s Not connected", ICON_FA_CIRCLE_XMARK);
-    }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // ========== Step 2: Discover and Select Node ==========
-    if (central_connected) {
-        RenderNodeDiscoverySection();
-        ImGui::Separator();
-        ImGui::Spacing();
-    }
-
-    // ========== Step 3: Direct Connection to Selected Node ==========
-    bool has_selected_node = !selected_node_id_.empty();
-
-    if (has_selected_node) {
-        ImGui::Text("%s Step 3: Connect to Selected Node", ICON_FA_SERVER);
-        ImGui::Spacing();
-
-        // Show selected node address
-        ImGui::Text("Target: %s", server_address_);
-        ImGui::SameLine();
-
-        bool node_connected = deployment_client_ && deployment_client_->IsConnected();
-
-        ImGui::BeginDisabled(deployment_.valid());
-        if (node_connected) {
-            if (ImGui::Button(ICON_FA_LINK_SLASH " Disconnect##Node")) {
-                DisconnectFromServerNode();
-            }
-        } else {
-            if (ImGui::Button(ICON_FA_LINK " Connect##Node")) {
-                ConnectToServerNode();
-            }
-        }
-
-        ImGui::EndDisabled();
-
-        // Node connection status
-        if (node_connected) {
-            ImGui::TextColored(t.success, "%s Connected to Node", ICON_FA_CIRCLE_CHECK);
-
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
-
-            // Deployment settings (only if connected to node)
-            ImGui::Text("Deployment Settings");
-            ImGui::Spacing();
-
-            ImGui::SetNextItemWidth(150);
-            ImGui::InputInt("Port", &server_port_);
-            if (server_port_ < 1024) server_port_ = 1024;
-            if (server_port_ > 65535) server_port_ = 65535;
-
-            ImGui::SetNextItemWidth(150);
-            ImGui::InputInt("GPU Layers", &n_gpu_layers_);
-            if (n_gpu_layers_ < 0) n_gpu_layers_ = 0;
-            if (n_gpu_layers_ > 100) n_gpu_layers_ = 100;
-            ImGui::SameLine();
-            ImGui::TextDisabled("(0 = CPU only)");
-
-            ImGui::SetNextItemWidth(150);
-            ImGui::InputInt("Context Size", &context_size_);
-            if (context_size_ < 512) context_size_ = 512;
-            if (context_size_ > 131072) context_size_ = 131072;
-
-            ImGui::Checkbox("Enable Terminal Access", &enable_terminal_);
-        } else {
-            ImGui::TextColored(t.pending, "%s Not connected to node", ICON_FA_CIRCLE_XMARK);
-        }
-    } else if (central_connected) {
-        ImGui::TextColored(t.warning,
-            "%s Select a node from the list above to continue", ICON_FA_ARROW_UP);
-    }
-
-    ImGui::Spacing();
 }
 
 void DeploymentDialog::RenderGGUFConfig() {
@@ -477,7 +440,7 @@ void DeploymentDialog::RenderDeployButton() {
     }
 
     ImVec2 button_size(200, 40);
-    if (ImGui::Button(ICON_FA_ROCKET " Start Server", button_size)) {
+    if (ImGui::Button(mode_ == DeploymentMode::Embedded ? ICON_FA_ROCKET " Start Server" : ICON_FA_ROCKET " Deploy", button_size)) {
         if (mode_ == DeploymentMode::Embedded) {
             StartEmbeddedDeployment();
         } else {
@@ -535,8 +498,11 @@ void DeploymentDialog::RenderActiveDeployments() {
         auto now = std::chrono::steady_clock::now();
         float elapsed = std::chrono::duration<float>(now - last_refresh_time_).count();
 
-        // Use longer interval if last refresh failed (backoff)
-        float interval = last_refresh_failed_ ? refresh_interval_seconds_ * 5.0f : refresh_interval_seconds_;
+        // Longer after a failure, and each second while a model loads
+        const bool one_loads = std::any_of(server_deployments_.begin(), server_deployments_.end(), [](const auto& deploy) {
+            return deploy.status == cyxwiz::protocol::DEPLOYMENT_STATUS_LOADING;
+        });
+        const float interval = last_refresh_failed_ ? refresh_interval_seconds_ * 5.0f : one_loads ? 1.0f : refresh_interval_seconds_;
 
         if (elapsed >= interval) {
             last_refresh_time_ = now;
@@ -552,64 +518,22 @@ void DeploymentDialog::RenderActiveDeployments() {
 
             ImGui::Text("%s %s", ICON_FA_SERVER, deploy.model_name.c_str());
 
-            // Show Stop button for running deployments, Delete for stopped ones
-            bool is_stopped = (deploy.status == 6 || deploy.status == 7 || deploy.status == 8);  // STOPPED, FAILED, TERMINATED
-            bool is_running = (deploy.status == 4 || deploy.status == 5 || deploy.status == 3);  // READY, RUNNING, LOADING
-
-            if (is_stopped) {
-                ImGui::SameLine(ImGui::GetWindowWidth() - 80);
-                ImGui::PushStyleColor(ImGuiCol_Button, t.error);
-                if (ImGui::SmallButton(ICON_FA_TRASH " Delete")) {
-                    DeleteServerNodeDeployment(deploy.id);
-                }
-                ImGui::PopStyleColor();
-            } else if (is_running) {
-                ImGui::SameLine(ImGui::GetWindowWidth() - 80);
-                if (ImGui::SmallButton(ICON_FA_STOP " Stop")) {
-                    StopServerNodeDeployment(deploy.id);
-                }
+            const bool failed = deploy.status == cyxwiz::protocol::DEPLOYMENT_STATUS_FAILED;
+            ImGui::SameLine(ImGui::GetWindowWidth() - 80);
+            if (ImGui::SmallButton(failed ? ICON_FA_TRASH " Remove" : ICON_FA_STOP " Stop")) {
+                StopServerNodeDeployment(deploy.id);
             }
 
-            // Status color
-            ImVec4 status_color;
-            const char* status_text;
-            switch (deploy.status) {
-                case 4:  // READY
-                case 5:  // RUNNING
-                    status_color = t.running;
-                    status_text = "Running";
-                    break;
-                case 3:  // LOADING
-                    status_color = t.running;
-                    status_text = "Loading";
-                    break;
-                case 6:  // STOPPED
-                    status_color = t.pending;
-                    status_text = "Stopped";
-                    break;
-                case 7:  // FAILED
-                    status_color = t.error;
-                    status_text = "Failed";
-                    break;
-                case 8:  // TERMINATED
-                    status_color = ui::Mix(t.error, t.pending, 0.5f);
-                    status_text = "Terminated";
-                    break;
-                default:
-                    status_color = t.pending;
-                    status_text = "Unknown";
-                    break;
+            if (failed) {
+                ImGui::TextColored(t.error, "%s Could not be loaded", ICON_FA_CIRCLE);
+                ImGui::TextWrapped("%s", deploy.status_message.c_str());
+            } else {
+                const bool loads = deploy.status == cyxwiz::protocol::DEPLOYMENT_STATUS_LOADING;
+                ImGui::TextColored(loads ? t.pending : t.running, "%s %s", ICON_FA_CIRCLE, loads ? "Loading" : "Running");
+                ImGui::SameLine();
+                ImGui::TextDisabled("| Requests: %llu", (unsigned long long)deploy.request_count);
+                ImGui::TextDisabled("Endpoint: %s", deploy.endpoint_url.c_str());
             }
-
-            ImGui::TextColored(status_color, "%s %s", ICON_FA_CIRCLE, status_text);
-            ImGui::SameLine();
-            ImGui::TextDisabled("| Port: %d", deploy.port);
-            ImGui::SameLine();
-            ImGui::TextDisabled("| GPU: %d", deploy.gpu_layers);
-            ImGui::SameLine();
-            ImGui::TextDisabled("| Requests: %llu", (unsigned long long)deploy.request_count);
-
-            ImGui::TextDisabled("ID: %s", deploy.id.c_str());
 
             ImGui::EndChild();
             ImGui::PopStyleColor();
@@ -685,10 +609,8 @@ void DeploymentDialog::StartServerNodeDeployment() {
 
     network::DeploymentConfig config;
     config.model_path = selection_.path;
-    config.port = server_port_;
     config.gpu_layers = n_gpu_layers_;
     config.context_size = context_size_;
-    config.enable_terminal = enable_terminal_;
     try {
         deployment_ = std::async(std::launch::async, [client = deployment_client_.get(), config = std::move(config)] {
             return client->Deploy(config);
@@ -705,7 +627,8 @@ void DeploymentDialog::StopServerNodeDeployment(const std::string& deployment_id
     }
 
     if (deployment_client_->StopDeployment(deployment_id)) {
-        status_message_ = "Deployment stopped";
+        status_message_ = "The node serves it no more";
+        last_refresh_time_ = {};
         if (active_server_deployment_id_ == deployment_id) {
             active_server_deployment_id_.clear();
         }
@@ -714,39 +637,21 @@ void DeploymentDialog::StopServerNodeDeployment(const std::string& deployment_id
     }
 }
 
-void DeploymentDialog::DeleteServerNodeDeployment(const std::string& deployment_id) {
-    if (!deployment_client_ || !deployment_client_->IsConnected()) {
-        error_message_ = "Not connected to Server Node";
-        return;
-    }
-
-    if (deployment_client_->DeleteDeployment(deployment_id)) {
-        status_message_ = "Deployment deleted";
-        if (active_server_deployment_id_ == deployment_id) {
-            active_server_deployment_id_.clear();
-        }
-        // Force refresh of deployment list
-        last_refresh_time_ = std::chrono::steady_clock::time_point{};
-    } else {
-        error_message_ = "Failed to delete: " + deployment_client_->GetLastError();
-    }
-}
-
 void DeploymentDialog::ConnectToServerNode() {
     error_message_.clear();
     status_message_.clear();
 
-    // Require authentication before connecting
-    auto& auth = auth::AuthClient::Instance();
-    if (!auth.IsAuthenticated()) {
-        error_message_ = "Please log in first to connect to Server Node";
-        spdlog::warn("Connection rejected - user not authenticated");
-        return;
+    // The node on this computer serves its owner's own programs, without an account
+    if (OnThisComputer(server_address_)) {
+        deployment_client_->ClearAuthToken();
+    } else {
+        auto& auth = auth::AuthClient::Instance();
+        if (!auth.IsAuthenticated()) {
+            error_message_ = "Sign in first to connect to a node on another computer";
+            return;
+        }
+        deployment_client_->SetAuthToken(auth.GetJwtToken());
     }
-
-    // Set JWT token for authenticated requests
-    deployment_client_->SetAuthToken(auth.GetJwtToken());
-    spdlog::debug("Set JWT token for deployment client");
 
     if (deployment_client_->Connect(server_address_)) {
         status_message_ = "Connected to Server Node";
@@ -841,7 +746,7 @@ void DeploymentDialog::SearchNodes() {
 }
 
 void DeploymentDialog::RenderNodeDiscoverySection() {
-    ImGui::Text("%s Step 2: Select a Compute Node", ICON_FA_NETWORK_WIRED);
+    ImGui::Text("%s Select a Compute Node", ICON_FA_NETWORK_WIRED);
     ImGui::Spacing();
 
     // Toolbar

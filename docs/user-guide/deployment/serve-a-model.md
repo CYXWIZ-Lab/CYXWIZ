@@ -16,7 +16,9 @@ related:
 
 Use this when you want to call a trained model from a script or another
 program on the same computer, without a server node or an account. The
-Engine runs the server in its own process; it stops when the Engine quits.
+Engine runs the server in its own process; it stops when the Engine quits. To
+have a model answer all the time, [serve it from a server
+node](../../server-and-cloud/server-node/serve-models.md) on this computer.
 
 ## Before you start
 
@@ -30,8 +32,7 @@ Engine runs the server in its own process; it stops when the Engine quits.
 ## Steps
 
 1. Choose **Deploy > Model Serving**. The **Deploy Model** window opens with
-   **Embedded** selected. You do not need to be signed in; only the
-   **Server Node** tab of this window asks for a login.
+   **Embedded** selected. You do not need to be signed in.
 2. Check **Model**. The Engine remembers the last package you exported or
    selected in this session. Otherwise it suggests the newest `.cyxmodel`
    in the current project's `exports` folder. That suggestion refreshes
@@ -120,5 +121,6 @@ prompt is refused with `invalid_prompt`.
 ## Related
 
 - [Export a model](export-a-model.md)
+- [Serve your models from a server node](../../server-and-cloud/server-node/serve-models.md)
 - [Server node HTTP API](../../server-and-cloud/server-node/http-api.md)
 - [Generate text from a language model](../evaluation/language-model-generation.md)

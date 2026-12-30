@@ -43,6 +43,8 @@ public:
     // on this machine and needs no account. Keep an explicit choice, otherwise
     // suggest the newest .cyxmodel in the current project's exports folder.
     void OpenEmbedded(const std::string& model_path = {});
+    // Deploy > Deploy to Server Node, with the same model
+    void OpenServerNode();
     void Close();
 
     // "Change in Preferences" opens Preferences > Servers (TOFIX168 step 3b)
@@ -68,6 +70,7 @@ private:
     void RenderModelSection();
     void RenderEmbeddedConfig();
     void RenderServerNodeConfig();
+    void RenderCentralServer();         // Nodes that the server knows
     void RenderNodeDiscoverySection();  // Node search
     void RenderNodeTable();             // Table of available nodes
     void RenderNodeSearchFilters();     // Search/filter controls
@@ -82,7 +85,6 @@ private:
     void StopEmbeddedDeployment();
     void StartServerNodeDeployment();
     void StopServerNodeDeployment(const std::string& deployment_id);
-    void DeleteServerNodeDeployment(const std::string& deployment_id);
     void ConnectToServerNode();
     void DisconnectFromServerNode();
 
@@ -109,8 +111,6 @@ private:
 
     // Server Node mode config
     char server_address_[256] = "localhost:50056";
-    int server_port_ = 8080;
-    bool enable_terminal_ = false;
 
     // GGUF/LLM mode config (shown when .gguf model detected)
     bool is_gguf_model_ = false;           // Auto-detected from file extension

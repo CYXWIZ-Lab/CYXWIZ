@@ -899,7 +899,7 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Action(f, "deploy.connect", "Connect to Server...",
                            "Reserves a Server Node and connects to it." + sign_note));
         i.push_back(Action(f, "deploy.deploy", "Deploy to Server Node...",
-                           "Sends the trained model to a Server Node." + sign_note));
+                           "Serves the model through the Server Node of this computer."));
         i.push_back(Action(f, "deploy.serving", "Model Serving", "Serves the model on this machine."));
         i.push_back(Sep());
         i.push_back(Sub("deploy.export", "Export Model", "Exports the trained model. The same menu is in File.",
