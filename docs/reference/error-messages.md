@@ -159,7 +159,7 @@ None of these is raised by the Engine today; GPU route problems are shown in
 | `CW-S-0201` | ExportFormatUnavailable | "A graph with branches exports to a CyxWiz package (.cyxmodel) or Safetensors, not this format yet"; "...; ONNX cannot describe its computation" | Export as `.cyxmodel` or Safetensors. |
 | `CW-S-0202` | ExportFormatNotCompiled | "ONNX export support not compiled. ..." | This build has no ONNX export; use another format, or build with `CYXWIZ_ENABLE_ONNX=ON`. |
 | `CW-S-0501` | ModelSaveFailed | "A model with extension nodes needs its graph in the package (Include: Graph)" | Tick **Graph** under **Include** when you export. |
-| `CW-S-0502` | ModelLoadFailed | "Invalid binary .cyxmodel"; "This package uses parts this version of CyxWiz does not have: ... It was probably saved by a newer version. Update CyxWiz to open it." | The file is damaged or not a model: export it again. Or the package was saved by a newer CyxWiz and [needs](../concepts/model-formats.md#what-a-package-needs) a node, a setting or a weight type this version lacks: update CyxWiz. |
+| `CW-S-0502` | ModelLoadFailed | "Invalid binary .cyxmodel" | The file is damaged or not a model; export it again. |
 | `CW-S-0801` | CheckpointSerializationFailed | Not raised by the Engine | - |
 
 ## Training (CW-T)

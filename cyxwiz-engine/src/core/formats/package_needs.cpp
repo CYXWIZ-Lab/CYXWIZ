@@ -6,7 +6,11 @@
 
 #include <algorithm>
 #include <map>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
+#include <unordered_set>
+#include <utility>
 
 namespace cyxwiz::formats {
 namespace {
@@ -48,14 +52,22 @@ bool OnlyKnownKeys(const Json& entry) {
     return true;
 }
 
+// A whole number that fits an int. A number past it is not a node or a type this version has, and must not
+// become one by losing its upper bits.
+bool IsInt(const Json& value) {
+    if (value.is_number_unsigned()) return value.get<uint64_t>() <= static_cast<uint64_t>((std::numeric_limits<int>::max)());
+    return value.is_number_integer() && value.get<int64_t>() >= (std::numeric_limits<int>::min)() &&
+           value.get<int64_t>() <= (std::numeric_limits<int>::max)();
+}
+
 bool Has(const Json& entry) {
     if (!entry.is_object() || !OnlyKnownKeys(entry)) return false;
     const bool weights = entry.contains("weights"), node = entry.contains("node");
     if (weights == node) return false;  // one or the other
     if (weights)
-        return !entry.contains("setting") && !entry.contains("value") && entry["weights"].is_number_integer() &&
+        return !entry.contains("setting") && !entry.contains("value") && IsInt(entry["weights"]) &&
                ReadsWeightType(entry["weights"].get<int>());
-    if (!entry["node"].is_number_integer()) return false;
+    if (!IsInt(entry["node"])) return false;
     const NodeMetadata* metadata = NodeOf(entry["node"].get<int>());
     if (metadata == nullptr) return false;
     if (!entry.contains("setting")) return !entry.contains("value");
@@ -82,7 +94,7 @@ Json PackageNeeds(const std::string& graph_json, const std::set<TensorDType>& we
     const Json graph = graph_json.empty() ? Json() : Json::parse(graph_json, nullptr, false);
     if (graph.is_object() && graph.contains("nodes") && graph["nodes"].is_array()) {
         for (const Json& node : graph["nodes"]) {
-            if (!node.is_object() || !node.contains("type") || !node["type"].is_number_integer()) continue;
+            if (!node.is_object() || !node.contains("type") || !IsInt(node["type"])) continue;
             const int type = node["type"].get<int>();
             const NodeMetadata* metadata = NodeOf(type);
             if (metadata == nullptr) continue;
@@ -121,6 +133,7 @@ Json PackageNeeds(const std::string& graph_json, const std::set<TensorDType>& we
 
 std::vector<std::string> MissingPackageNeeds(const Json& needs) {
     std::vector<std::string> missing;
+    std::unordered_set<std::string> seen;
     if (!needs.is_array()) return {"a list of needs in a form this version does not read"};
     for (const Json& entry : needs) {
         if (Has(entry)) continue;
@@ -128,10 +141,14 @@ std::vector<std::string> MissingPackageNeeds(const Json& needs) {
                                ? entry["name"].get<std::string>() : std::string();
         // The name is the file's text: kept short, and to letters a message shows
         constexpr size_t kNameLength = 80;
-        if (name.size() > kNameLength) name = name.substr(0, kNameLength) + "...";
+        if (name.size() > kNameLength) {
+            size_t cut = kNameLength;  // not inside a letter of several bytes
+            while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xC0) == 0x80) --cut;
+            name = name.substr(0, cut) + "...";
+        }
         std::replace_if(name.begin(), name.end(), [](unsigned char letter) { return letter < 0x20 || letter == 0x7f; }, ' ');
         if (name.empty()) name = "a part without a name";
-        if (std::find(missing.begin(), missing.end(), name) == missing.end()) missing.push_back(std::move(name));
+        if (seen.insert(name).second) missing.push_back(std::move(name));
     }
     return missing;
 }

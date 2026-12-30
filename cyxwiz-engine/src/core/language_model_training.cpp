@@ -1,6 +1,5 @@
 #include "language_model_training.h"
 
-#include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 
 #include <cmath>

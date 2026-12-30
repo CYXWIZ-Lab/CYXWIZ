@@ -9,8 +9,6 @@
 
 namespace cyxwiz {
 
-class SequentialModel;
-
 struct CausalLmBatch {
     size_t batch_size = 0;
     size_t sequence_length = 0;
@@ -130,8 +128,5 @@ std::vector<float> TokenCrossEntropyGradientCpu(
     size_t sequence_length,
     size_t vocab_size,
     int ignore_index);
-
-// Prefer GenerateTokenIdsWithConfig from language_model_generation.h for new
-// code that needs temperature/top-k/top-p controls.
 
 } // namespace cyxwiz

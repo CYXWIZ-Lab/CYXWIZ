@@ -3,6 +3,8 @@
 #include "../src/core/formats/half_precision.h"
 #include "../src/core/formats/package_needs.h"
 #include "../src/core/graph_model.h"
+#include "../src/core/node_metadata.h"
+#include "../src/core/node_metadata_registry.h"
 #include "../src/core/model_converter.h"
 #include <cyxwiz/utilities.h>
 #include <algorithm>
@@ -349,6 +351,48 @@ int main(int argc,char** argv) {
                           type==static_cast<int>(TensorDType::Int32) || type==static_cast<int>(TensorDType::Int64) || type==static_cast<int>(TensorDType::UInt8) ||
                           type==static_cast<int>(TensorDType::Float16) || type==static_cast<int>(TensorDType::BFloat16)),
                       "the weight types this version reads: "+std::to_string(type));
+
+            // An entry whose numbers or words are of another type, or a number past an int, is not one this version has
+            for(const Json& entry:{Json{{"node","x"},{"name","n"}},Json{{"node",dense},{"setting",5},{"name","n"}},
+                                   Json{{"node",norm},{"setting","norm_type"},{"value",5},{"name","n"}},Json{{"weights","x"},{"name","n"}},
+                                   Json{{"weights",0},{"setting","a"},{"name","n"}},Json{{"weights",4294967296LL},{"name","n"}},
+                                   Json{{"node",4294967296LL+dense},{"name","n"}},Json{{"node",-4294967296LL+dense},{"name","n"}},
+                                   Json{{"node",18446744073709551615ULL},{"name","n"}},Json{{"node",1.0},{"name","n"}},Json{{"weights",0.0},{"name","n"}}})
+                Check(formats::MissingPackageNeeds(Json::array({entry}))==std::vector<std::string>{"n"},"an entry of another form is missing: "+entry.dump());
+            // A long name is cut between letters, not inside one of several bytes
+            refused(with({{"node",1000002},{"name",std::string(79,'x')+"\xC3\xA9\xC3\xA9\xC3\xA9"}}),std::string(79,'x')+"....");
+            // Many missing parts are each named once, and quickly
+            {
+                Json many_needs=Json::array();
+                for(int i=0;i<200000;++i) many_needs.push_back({{"node",2000000+i},{"name","part "+std::to_string(i%50000)}});
+                Check(formats::MissingPackageNeeds(many_needs).size()==50000,"each missing name once");
+            }
+            // A setting only the screen reads is not listed; a setting at the value the node takes without it is not listed
+            // either, and at any other value it is
+            {
+                auto& registry=NodeMetadataRegistry::Instance();
+                if(!registry.IsInitialized()) registry.Initialize();
+                const NodeMetadata* screen_node=nullptr; const ParameterDefinition* screen=nullptr;
+                const NodeMetadata* absent_node=nullptr; const ParameterDefinition* absent=nullptr;
+                for(const NodeMetadata* metadata:registry.GetAllMetadata()) {
+                    const int type=static_cast<int>(metadata->type);
+                    if(type<0 || type>=static_cast<int>(gui::NodeType::Unknown)) continue;
+                    for(const ParameterDefinition& setting:metadata->parameters) {
+                        if(!screen && setting.consumption==ParameterConsumption::UiOnly) { screen_node=metadata; screen=&setting; }
+                        if(!absent && setting.consumption==ParameterConsumption::Runtime && !setting.absent_value.empty() &&
+                           setting.absent_value!=setting.default_value) { absent_node=metadata; absent=&setting; }
+                    }
+                }
+                Check(screen && absent,"the registry has a setting only the screen reads, and one with a value of its own when it is absent");
+                const auto lists=[&](const NodeMetadata& of,const ParameterDefinition& setting,const std::string& value) {
+                    Json graph_json; graph_json["nodes"]=Json::array({node(static_cast<int>(of.type),{{setting.name,value}})});
+                    const Json listed=formats::PackageNeeds(graph_json.dump(),{});
+                    return std::any_of(listed.begin(),listed.end(),[&](const Json& entry) { return entry.value("setting","")==setting.name; });
+                };
+                Check(!lists(*screen_node,*screen,"a value that is not its default"),"a setting only the screen reads is not listed: "+screen_node->name+" "+screen->name);
+                Check(!lists(*absent_node,*absent,absent->absent_value) && lists(*absent_node,*absent,absent->default_value),
+                      "the value a node takes without a setting is its default for the list: "+absent_node->name+" "+absent->name);
+            }
 
             // A package of an earlier version says nothing about its needs, and opens
             auto earlier=assets;

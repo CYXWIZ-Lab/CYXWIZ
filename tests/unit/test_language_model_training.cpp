@@ -1,7 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <cyxwiz/loss.h>
-#include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 
 #include "../../cyxwiz-engine/src/core/language_model_training.h"

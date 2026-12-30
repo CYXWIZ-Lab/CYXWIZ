@@ -62,8 +62,9 @@ know would build another model. So `manifest.json` carries a list, `needs`,
 made from the package's own graph and weights when it is saved:
 
 - every node type in the graph;
-- every setting of a node that changes what the model computes and is not at
-  its default, with its value when the setting is a choice;
+- every setting of a node that the Engine reads when the graph runs and that is
+  not at its default, with its value when the setting is a choice. The graph
+  holds the data, loss and optimizer nodes too, so their settings are listed;
 - every type the weights are stored in.
 
 Before CyxWiz builds anything from a package, it looks each entry up in its
@@ -75,8 +76,10 @@ names what is missing:
 > CyxWiz to open it.
 
 A package saved before version 1.0.8 has no such list and opens as it always
-did. Two limits: versions before 1.0.8 do not look at the list, and it sees a
-setting's name and choice, not a change in what an existing setting means.
+did. Limits: versions before 1.0.8 do not look at the list; it sees a
+setting's name and choice, not a change in what an existing setting means; and
+the Server Node reads packages with its own loader, which does not look at the
+list.
 
 The assets depend on the model:
 

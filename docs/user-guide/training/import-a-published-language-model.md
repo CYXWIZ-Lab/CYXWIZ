@@ -144,8 +144,8 @@ Two groups of settings are added to those of `config.json`:
   most 2,147,483,647 parameters.
 - The package opens in CyxWiz 1.0.8 and later. Earlier versions do not have the
   layers these models are built from, so they refuse it. A package lists
-  [what it needs](../../concepts/model-formats.md#what-a-package-needs), so a
-  later version that lacks a part says which.
+  [what it needs](../../concepts/model-formats.md#what-a-package-needs): a
+  version from 1.0.8 on that lacks one of those parts names it.
 - **Cancel** takes effect between two steps.
 - Quantized weights are not read.
 
