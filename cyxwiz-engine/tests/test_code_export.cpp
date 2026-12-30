@@ -12,6 +12,7 @@
 #include "paired_speech_graph_test_util.h"
 
 #include <cyxwiz/audio_training_draws.h>
+#include "../src/core/graph_compiler_dataset_hooks.h"
 #include <cyxwiz/optimizers/dense.h>
 #include <cyxwiz/scheduler.h>
 #include <cmath>
@@ -941,9 +942,12 @@ void CheckRecurrentAndLoss() {
     Check(Contains(PyTorchOf(reshaped), "x = x.reshape(x.size(0), *[6, 3])"),
           "Reshape: the per-sample shape, the batch first (it was left out of the forward)");
 
-    const std::string focal = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::FocalLoss));
-    Check(Contains(focal, "criterion = None  # Loss: PyTorch has no built-in loss for it; write it here"),
-          "focal loss: no built-in criterion, said so (not a silent cross-entropy)");
+    auto focal_graph = Recurrent(gui::NodeType::GRU, "false", gui::NodeType::FocalLoss);
+    focal_graph.nodes.at(2).parameters["units"] = "3";
+    const std::string focal = PyTorchOf(focal_graph);
+    Check(Contains(focal, "criterion = FocalLoss(alpha=0.25, gamma=2, reduction='mean')") &&
+              !Contains(focal, "criterion = None"),
+          "GRU classification exports its Focal Loss criterion");
 
     const Graph preference = Recurrent(gui::NodeType::GRU, "false", gui::NodeType::PreferencePairLoss);
     Check(Contains(PyTorchOf(preference), "criterion = None  # Loss: preference tuning (DPO) is not exported"),
@@ -1753,6 +1757,67 @@ Graph WithLastActivation(gui::NodeType activation, gui::NodeType loss_type, cons
         g.Connect(opt, out);
     }
     return g;
+}
+
+void CheckFocalExport(bool dump) {
+    using T = gui::NodeType;
+    using cyxwiz::CodeFramework;
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    std::string error;
+    const auto generate = [&](const Graph& graph, CodeFramework framework = CodeFramework::PyTorch) {
+        return cyxwiz::ExportGraphCodeChecked(graph.nodes, graph.links, framework, error, options);
+    };
+
+    auto graph = WithLastActivation(T::Softmax, T::FocalLoss, "3", false);
+    auto& focal = graph.nodes.at(4);
+    focal.parameters = {{"alpha", " 0.375 "}, {"gamma", "0.5"}, {"reduction", " SUM "}};
+    const auto script = generate(graph);
+    if (dump) std::cout << "BEGIN focal\n" << script << "\nEND focal\n" << std::flush;
+    Check(error.empty() && Contains(script, "class FocalLoss(nn.Module):") &&
+              Contains(script, "criterion = FocalLoss(alpha=0.375, gamma=0.5, reduction='sum')") &&
+              Contains(script, "loss = criterion(output, target)") && !Contains(script, "criterion = None") &&
+              !Contains(script, "F.softmax(") && !Contains(script, "nn.Softmax("),
+          "PyTorch Focal Loss uses configured logits, alpha, gamma and sum reduction: " + error);
+    Check(Contains(script, "target.dtype not in (torch.int32, torch.int64)") &&
+              Contains(script, "target.shape != output.shape[:-1]") && Contains(script, "if invalid.any()"),
+          "Focal Loss validates class IDs and axis order before gathering");
+
+    Graph token;
+    const int source = token.Add(T::DataInput, "Data", {{"shape", "[6,3]"}});
+    const int recurrent = token.Add(T::LSTM, "Recurrent", {{"input_size", "3"}, {"hidden_size", "5"},
+                                                           {"return_sequences", "true"}});
+    const int scores = token.Add(T::TimeDistributed, "Tags", {{"units", "4"}});
+    const int loss = token.Add(T::FocalLoss, "Focal");
+    const int optimizer = token.Add(T::Adam, "Adam");
+    token.Connect(source, recurrent);
+    token.Connect(recurrent, scores);
+    token.Connect(scores, loss);
+    token.Connect(loss, optimizer);
+    const auto sequence = generate(token);
+    if (dump) std::cout << "BEGIN focal_token\n" << sequence << "\nEND focal_token\n" << std::flush;
+    Check(error.empty() && Contains(sequence, "criterion = FocalLoss(alpha=0.25, gamma=2, reduction='mean')") &&
+              Contains(sequence, "loss = criterion(output, target)") && !Contains(sequence, "target.flatten()"),
+          "TimeDistributed Focal Loss keeps [batch, steps, classes] and [batch, steps] aligned: " + error);
+    focal.parameters.clear();
+    Check(Contains(generate(graph), "criterion = FocalLoss(alpha=0.25, gamma=2, reduction='mean')"),
+          "Focal Loss retains defaults for older graphs");
+    focal.parameters = {{"alpha", "0"}, {"gamma", "0"}};
+    Check(Contains(generate(graph), "criterion = FocalLoss(alpha=0, gamma=0, reduction='mean')"),
+          "Focal Loss preserves explicit zeros");
+    for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
+             {"alpha", "-1"}, {"alpha", "0.5junk"}, {"gamma", "nan"}, {"gamma", "1e-80"},
+             {"reduction", "none"}, {"reduction", "unknown"}}) {
+        focal.parameters = {{key, value}};
+        Check(generate(graph).empty() && Contains(error, key),
+              "PyTorch rejects invalid Focal Loss training setting " + key + "=" + value);
+    }
+    focal.parameters.clear();
+    for (const auto framework : {CodeFramework::TensorFlow, CodeFramework::Keras, CodeFramework::PyCyxWiz}) {
+        Check(generate(graph, framework).empty() && Contains(error, "Focal Loss"),
+              "unsupported exports identify Focal Loss instead of substituting cross entropy");
+    }
+    Check(!Contains(generate(Mlp()), "class FocalLoss("), "graphs without Focal Loss omit its helper");
 }
 
 // Conv1D and the 1-D pools on sequence paths (TOFIX251 251.20a): the steps stay
@@ -2944,7 +3009,7 @@ void CheckNoiseRemovalExport() {
 // are not known and for the other frameworks. That the classes in the script
 // compute what the Engine's layers do is
 // computation_truth/reference/verify_speaker_code_export.py's to show.
-void CheckSpeakerExport() {
+void CheckSpeakerExport(bool dump = false) {
     struct Speaker {
         Graph graph;
         int squeeze = 0, pool = 0, scores = 0, loss = 0;
@@ -2962,8 +3027,11 @@ void CheckSpeakerExport() {
         s.loss = g.Add(gui::NodeType::AngularMarginLoss, "Margin", std::move(margin));
         const int pairs = g.Add(gui::NodeType::PairMetrics, "Pairs");
         const int adam = g.Add(gui::NodeType::Adam, "Adam");
+        const int loader = g.Add(gui::NodeType::DataLoader, "Batches");
         g.Connect(clips, mfcc);
-        g.Connect(mfcc, s.squeeze);
+        g.Connect(mfcc, loader);
+        g.Connect(loader, s.squeeze);
+        g.Connect(loader, s.loss, 1, 1);
         g.Connect(s.squeeze, s.pool);
         g.Connect(s.pool, voice);
         g.Connect(voice, s.scores);
@@ -2974,7 +3042,14 @@ void CheckSpeakerExport() {
     };
     const std::map<std::string, std::string> typed = {{"classes", "typed"}, {"num_classes", "5"}, {"scale", "20"}};
     const Speaker grown = speaker(typed, {{"margin", "0.3"}, {"grow_epochs", "5"}});
+    const cyxwiz::ClipsOfUnnamedDataset clip_shape({16000, 16000});
     const std::string code = PyTorchOf(grown.graph);
+    if (dump) {
+        std::cout << "BEGIN speaker\n" << code << "\nEND speaker\n" << std::flush;
+        return;
+    }
+    Check(Contains(code, "scores.gather(1, index)") && !Contains(code, "F.one_hot("),
+          "the margin moves the selected class without a dense identity mask");
     Check(Contains(code, "self.layer0 = SqueezeExcitation(reduction=4, activation='relu', gate='hardsigmoid', bias=True)\n") &&
               Contains(code, "self.layer1 = AttentivePool(attention_size=8, context=True)\n") &&
               Contains(code, "self.layer3 = CosineDense(classes=5, scale=20)\n"),
@@ -3083,6 +3158,10 @@ void CheckSpeakerExport() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dump-speaker-margin") {
+        CheckSpeakerExport(true);
+        return 0;
+    }
     if (argc == 1) {
         auto graph = Mlp();
         auto& loss = graph.nodes.at(5);
@@ -3099,6 +3178,10 @@ int main(int argc, char** argv) {
                                                            error);
             Check(bad.empty() && Contains(error, "ignore_index"), "PyTorch rejects a fractional padding ID");
         }
+    }
+    if (argc == 2 && std::string(argv[1]) == "--dump-focal") {
+        CheckFocalExport(true);
+        return g_failures == 0 ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--dump-optimizer-schedules") {
         CheckOptimizerSchedules(true);
@@ -3154,6 +3237,7 @@ int main(int argc, char** argv) {
         CheckPyTorch();
         CheckOtherFrameworks();
         CheckRefusals();
+        CheckFocalExport(false);
         CheckRecurrentAndLoss();
         CheckRecurrentOnWindowRows();
         CheckAudioSteps();

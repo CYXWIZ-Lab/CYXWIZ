@@ -49,11 +49,15 @@ size_t RowPredictionRows(const TestingMetrics& results, RowPrediction kind);
 // can (rows kept, each with its dataset row).
 std::string RowPredictionsProblem(const TestingMetrics& results, RowPrediction kind);
 
-// The ID column to start with: the column the user gave the ID role
-// (`user_roles`), else the first named like an ID ("id", "*_id", "* id"),
-// else none ("").
+// The ID column to start with for the tested `table`: the one picked for an
+// earlier test of that same table (`picked`: table -> column, "": the dataset
+// row) while the table has it, else the column the user gave the ID role
+// (`user_roles`), else the first named like an ID ("id", "*_id", "* id"), else
+// none ("").
 std::string DefaultRowIdColumn(const std::vector<std::string>& columns,
-                               const std::map<std::string, ColumnRole>& user_roles);
+                               const std::map<std::string, ColumnRole>& user_roles,
+                               const std::string& table = {},
+                               const std::map<std::string, std::string>& picked = {});
 
 // The CSV text: the header "<id_column>,prediction" (several values a row:
 // prediction_1 ..; a classifier's probabilities: one column per class, by

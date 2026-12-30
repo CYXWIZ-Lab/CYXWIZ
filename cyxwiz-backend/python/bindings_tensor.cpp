@@ -54,6 +54,8 @@ py::class_<cyxwiz::Tensor>(m, "Tensor",
          "Get total number of elements")
     .def("num_bytes", &cyxwiz::Tensor::NumBytes,
          "Get total size in bytes")
+    .def("has_current_host_data", &cyxwiz::Tensor::HasCurrentHostData,
+         "Whether a host read can use existing storage. This check never copies tensor data.")
     .def("get_data_type", &cyxwiz::Tensor::GetDataType,
          "Get the data type")
     .def("num_dimensions", &cyxwiz::Tensor::NumDimensions,

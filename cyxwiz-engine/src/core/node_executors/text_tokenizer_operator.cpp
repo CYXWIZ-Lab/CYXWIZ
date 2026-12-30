@@ -1,4 +1,5 @@
 #include "text_tokenizer_operator.h"
+#include "../sequence_length_parameter.h"
 #include "../text_token_metadata.h"
 #include "../materialization_memory_guard.h"
 #include "../profiler_trace.h"
@@ -351,7 +352,7 @@ bool TextTokenizerOperator::Configure(
     vocab_file_.clear();
     bpe_piece_policy_.clear();
     bpe_initial_unit_.clear();
-    max_length_ = 256;
+    max_length_ = sequence_parameter::kTokenizerLength;
     tokenizer_type_ = 1;
     lowercase_ = true;
     min_word_freq_ = 2;
@@ -395,8 +396,7 @@ bool TextTokenizerOperator::Configure(
             out = default_value;
             return true;
         }
-        try { out = std::stoi(p->second); }
-        catch (...) {
+        if (!sequence_parameter::ParseInteger(p->second, out)) {
             error = std::string("TextTokenizer: '") + key +
                     "' is not a valid integer: " + p->second;
             return false;
@@ -404,7 +404,7 @@ bool TextTokenizerOperator::Configure(
         return true;
     };
 
-    if (!read_int("max_length",     256,   max_length_))     return false;
+    if (!read_int("max_length", sequence_parameter::kTokenizerLength, max_length_)) return false;
     if (!read_int("tokenizer_type", 1,     tokenizer_type_)) return false;
     if (!read_int("min_word_freq",  2,     min_word_freq_))  return false;
     if (!read_int("max_vocab_size", 10000, max_vocab_size_)) return false;
@@ -441,6 +441,10 @@ bool TextTokenizerOperator::Configure(
     if (max_length_ < 1) {
         error = "TextTokenizer: max_length must be >= 1 (got " +
                 std::to_string(max_length_) + ")";
+        return false;
+    }
+    if (output_mode_ == "wide" && !sequence_parameter::FitsArrowColumns(max_length_, !label_col_.empty())) {
+        error = "TextTokenizer: max_length plus label_col exceeds the Arrow column limit";
         return false;
     }
     if (tokenizer_type_ < 0 || tokenizer_type_ > 6) {
@@ -638,8 +642,9 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTab
            static_cast<uint64_t>(n));
     std::vector<std::shared_ptr<arrow::Array>> arrays;
     std::vector<std::shared_ptr<arrow::Field>> fields;
-    arrays.reserve(max_length_ + (labels.empty() ? 0 : 1));
-    fields.reserve(max_length_ + (labels.empty() ? 0 : 1));
+    const size_t columns = sequence_parameter::TokenColumns(max_length_, !label_col_.empty());
+    arrays.reserve(columns);
+    fields.reserve(columns);
     for (int i = 0; i < max_length_; ++i) {
         std::shared_ptr<arrow::Array> arr;
         ARROW_RETURN_NOT_OK(tok_builders[i]->Finish(&arr));
@@ -875,8 +880,7 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
 
     const uint64_t planned_rows =
         static_cast<uint64_t>(std::max<int64_t>(0, text_column->length()));
-    const uint64_t planned_output_columns =
-        static_cast<uint64_t>(max_length_ + (label_col_.empty() ? 0 : 1));
+    const uint64_t planned_output_columns = sequence_parameter::TokenColumns(max_length_, !label_col_.empty());
     const auto preflight_estimate = EstimateDenseMaterializationMemory(
         planned_rows,
         planned_output_columns,

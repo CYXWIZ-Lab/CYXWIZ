@@ -1218,7 +1218,62 @@ void TestOverlapLinearMultiBatchUpdateParity(const json& cases) {
     }
 }
 
+void TestCrossEntropyLabelResidency() {
+    using namespace cyxwiz;
+    Check(g_host_sync_events != nullptr, "CE label residency requires a host-sync observer");
+    const auto logits = DeviceFloatTensor({2, 2}, {0.f, 0.f, 0.f, 0.f});
+    const int32_t ids[] = {0, -100};
+    Tensor labels({2}, ids, DataType::Int32);
+    CrossEntropyLoss loss(Reduction::Mean, -100);
+    const auto check_batch = [&](bool device_only, float valid, const std::vector<float>& expected) {
+        const size_t before = g_host_sync_events->size();
+        const auto value = loss.Forward(logits, labels);
+        const auto gradient = loss.Backward(logits, labels);
+        const bool scalar = device_only && CurrentArrayFireBackendName() == "opencl";
+        Check(g_host_sync_events->size() == before + (scalar ? 1 : 0) &&
+                  (!scalar || IsClassValidationScalar(g_host_sync_events->at(before))),
+              "CE must validate current host labels without a readback and leave device-only labels resident");
+        const auto* denominator = loss.GetLastMeanReductionDenominator();
+        Check(denominator && ReadBack(*denominator, "CE valid count")[0] == valid,
+              "CE must count the current batch's non-ignored labels");
+        CheckNear(ReadBack(value, "CE mean")[0], std::log(2.f), 1e-6f, "CE uniform logits");
+        const auto actual = ReadBack(gradient, "CE label residency gradient");
+        Check(actual.size() == expected.size(), "CE gradient size mismatch");
+        for (size_t i = 0; i < actual.size(); ++i)
+            CheckNear(actual[i], expected[i], 1e-6f, "CE current label gradient");
+    };
+    check_batch(false, 1.f, {-.5f, .5f, 0.f, 0.f});
+    labels.MutableData<int32_t>()[1] = 1;
+    check_batch(false, 2.f, {-.25f, .25f, .25f, -.25f});
+    // A change between Forward and Backward must discard the all-valid
+    // shortcut as well as the old target indices and mean denominator.
+    const size_t before_mutation = g_host_sync_events->size();
+    loss.Forward(logits, labels);
+    labels.MutableData<int32_t>()[1] = -100;
+    const auto changed = loss.Backward(logits, labels);
+    Check(g_host_sync_events->size() == before_mutation, "CE changed host labels triggered a readback");
+    const auto changed_gradient = ReadBack(changed, "CE changed target gradient");
+    const std::vector<float> expected_changed = {-.5f, .5f, 0.f, 0.f};
+    Check(changed_gradient.size() == expected_changed.size(), "CE changed target gradient size mismatch");
+    for (size_t i = 0; i < expected_changed.size(); ++i)
+        CheckNear(changed_gradient[i], expected_changed[i], 1e-6f, "CE gradient after changing labels");
+    // Replacing the device view invalidates this tensor's old host labels.
+    const int32_t replacement[] = {-100, 0};
+    labels.SetFromSemanticArray(Tensor({2}, replacement, DataType::Int32).GetSemanticArray(), {2});
+    check_batch(true, 1.f, {0.f, 0.f, -.5f, .5f});
+
+    // Both IDs would become acceptable if narrowed before validation.
+    const int64_t invalid[] = {int64_t{1} << 32, (int64_t{1} << 32) - 100};
+    const Tensor bad({2}, invalid, DataType::Int64);
+    const size_t before = g_host_sync_events->size();
+    const auto error = ThrownText([&] { loss.Forward(logits, bad); });
+    Check(error.find("CrossEntropy: target class 4294967296 is outside the 2 classes") != std::string::npos &&
+              !loss.GetLastMeanReductionDenominator() && g_host_sync_events->size() == before,
+          "CE must report the first invalid Int64 host label without narrowing, readback or a stale count");
+}
+
 void TestCrossEntropyMatrixParity(const json& cases) {
+    TestCrossEntropyLabelResidency();
     const auto& matrix = cases.at("cross_entropy_matrix_f32");
     Check(matrix.is_array() && !matrix.empty(),
           "CrossEntropy matrix fixture must be non-empty");

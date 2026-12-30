@@ -811,7 +811,7 @@ In `cyxwiz-backend/python/tests/`. Run with `python -m pytest cyxwiz-backend/pyt
 | Module | What it checks |
 | --- | --- |
 | `test_python_bundle` | Nodes.bundle: Softsign and Snake from example_nodes.py are written as one bundle. |
-| `test_python_losses` | Python subclasses of pycyxwiz.Loss. |
+| `test_python_losses` | Built-in classification losses and Python subclasses of pycyxwiz.Loss. |
 | `test_python_model` | Pycyxwiz.model against PyTorch and scikit-learn. |
 | `test_python_modules` | Python subclasses of pycyxwiz.Module. |
 | `test_python_nodes` | Pycyxwiz.nodes: Softsign as a tier 1 activation (f and df only) and Snake as a tier 2 node with a setting, both written only in Python. |

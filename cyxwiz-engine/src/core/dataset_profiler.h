@@ -7,7 +7,7 @@
 // (TOFIX148) the Data Input dialog and the Table Viewer. It is the one column
 // profile: the per-screen profilers it replaces are deleted.
 //
-// Per column: type, rows, missing (nulls plus texts the user marked as
+// Per column: type, rows, missing (nulls, NaN, and texts the user marked as
 // missing, e.g. N/A), distinct values, min / max / mean / std / quartiles,
 // outliers (1.5 x IQR), a 20-bin histogram, the top 10 values, text length,
 // and the share of values that read as dates or file paths (for roles). Per
@@ -37,7 +37,8 @@ namespace cyxwiz {
 struct ProfiledColumn {
     ColumnFacts facts;                  // type, rows, non-null, distinct, text length, date / path share
     std::string sql_type;               // DuckDB's type name
-    size_t missing = 0;                 // nulls + missing texts
+    size_t missing = 0;                 // nulls + NaN + missing texts
+    size_t missing_nan = 0;             // of which NaN (FLOAT and DOUBLE columns)
     size_t missing_text = 0;            // of which texts like N/A
     size_t empty_text = 0;              // text columns: "" values (not counted as missing)
     bool numeric = false;
@@ -90,6 +91,10 @@ struct ProfileOptions {
 
 // Runs a query (the session query service's RunNow, or an engine in tests).
 using QueryRunner = std::function<QueryResult(const QueryRequest&)>;
+
+// The column's value in SQL as the profile reads it: NaN is NULL
+// (nan_as_null_sql.h), a column of another type is itself.
+std::string ValueSql(const ProfiledColumn& column);
 
 constexpr size_t kExactColumns = 64;      // beyond this many columns: approximate distinct counts and quartiles
 constexpr size_t kExactBytesPerValue = 16; // what an exact count holds per value, plus a text's own bytes

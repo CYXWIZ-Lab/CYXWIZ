@@ -307,6 +307,9 @@ struct WeightsManifest {
     size_t total_bytes = 0;
 };
 
+// TrainingHistory::best_by in a file whose history says nothing of a best.
+inline constexpr const char* kBestNotKnown = "not_known";
+
 /**
  * Training history stored in .cyxmodel
  */
@@ -317,13 +320,30 @@ struct TrainingHistory {
     std::vector<float> val_accuracy_history;
     std::vector<float> learning_rate_history;
 
+    // The run's own measure (run_measure.h) by its key ("c_index"; empty:
+    // none): a value per epoch and per validated epoch (NaN: nothing to
+    // measure), and the best validation value when it judged the run. The
+    // file keeps them under the key: "c_index", "val_c_index".
+    std::string measure;
+    std::vector<float> measure_history;
+    std::vector<float> val_measure_history;
+    std::optional<float> best_val_measure;
+
     // Per-epoch timestamps (optional)
     std::vector<int64_t> epoch_timestamps;
 
-    // Best metrics
+    // The highest training accuracy and the lowest training loss of any epoch.
     float best_accuracy = 0.0f;
     float best_loss = std::numeric_limits<float>::max();
+    // The best epoch as the run judged it (the first epoch is 1; 0: not known)
+    // and the series that chose it: "val_<measure>", "val_loss", or "loss" for
+    // a run without validation. Left empty, the file says kBestNotKnown, with
+    // epoch 0 and no best loss or accuracy (a model trained on a remote node:
+    // its series are the progress reports, not the epochs). A file without the
+    // second (an older Engine's) has the lowest training loss's epoch, counted
+    // from 0; it reads as empty.
     int best_epoch = 0;
+    std::string best_by;
 };
 
 // An extension node type the model needs (TOFIX125 P6): from the graph's

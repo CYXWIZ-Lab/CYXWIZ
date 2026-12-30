@@ -47,6 +47,7 @@
 #include "audio_shortest_clip.h"
 #include "audio_manifest.h"
 #include "paired_speech_text.h"
+#include "sequence_length_parameter.h"
 #include "sequence_length_readers.h"
 #include "sequence_paths.h"
 #include "sequence_pool_layers.h"
@@ -1463,6 +1464,31 @@ bool LooksLikeSequenceBatchContract(const gui::MLNode& node,
 bool LooksLikeGenerativeTrainingSketch(const gui::MLNode& node,
                                        std::string& matched_key);
 
+std::optional<int> ReadSequenceLength(const gui::MLNode& node, const char* key, int minimum = 0) {
+    const auto it = node.parameters.find(key);
+    if (it == node.parameters.end() || it->second.empty()) return std::nullopt;
+    int value = 0;
+    if (sequence_parameter::ParseInteger(it->second, value) && value >= minimum) return value;
+    throw std::invalid_argument("'" + node.name + "': " + key + " must be an integer from " +
+                                std::to_string(minimum) + " to 2147483647");
+}
+
+std::optional<int> DataInputSequenceLength(const gui::MLNode& node) {
+    const auto length = ReadSequenceLength(node, "max_sequence_length");
+    if (length.value_or(0) == 0) {
+        if (const auto saved = ReadSequenceLength(node, "sequence_max_sequence_length")) return saved;
+    }
+    return length;
+}
+
+int TextTokenizerLength(const gui::MLNode& node) {
+    const int length = ReadSequenceLength(node, "max_length", 1).value_or(sequence_parameter::kTokenizerLength);
+    const auto label = node.parameters.find("label_col");
+    if (!sequence_parameter::FitsArrowColumns(length, label != node.parameters.end() && !label->second.empty()))
+        throw std::invalid_argument("'" + node.name + "': max_length plus label_col exceeds the Arrow column limit");
+    return length;
+}
+
 void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                                           SequenceBatchConfig& sequence) {
     const auto& params = node.parameters;
@@ -1505,15 +1531,7 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
 
         // A sequence Data Input carries the whole token-tagging contract
         // (TOFIX112): the training graph is Data Input -> Split -> DataLoader.
-        auto max_sequence_it = params.find("max_sequence_length");
-        if (max_sequence_it != params.end() && !max_sequence_it->second.empty()) {
-            try {
-                sequence.max_sequence_length =
-                    std::max(0, std::stoi(max_sequence_it->second));
-            } catch (...) {
-                sequence.max_sequence_length = 0;
-            }
-        }
+        if (const auto length = DataInputSequenceLength(node)) sequence.max_sequence_length = *length;
         std::string generative_key;
         if (LooksLikeGenerativeTrainingSketch(node, generative_key)) {
             sequence.enabled = true;
@@ -1544,15 +1562,8 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         copy_param("sentence_id_column", sequence.sentence_id_column);
         copy_param("sequence_id_column", sequence.sentence_id_column);
 
-        auto max_sequence_it = params.find("max_sequence_length");
-        if (max_sequence_it != params.end()) {
-            try {
-                sequence.max_sequence_length =
-                    std::max(0, std::stoi(max_sequence_it->second));
-            } catch (...) {
-                sequence.max_sequence_length = 0;
-            }
-        }
+        if (params.count("max_sequence_length"))
+            sequence.max_sequence_length = ReadSequenceLength(node, "max_sequence_length").value_or(0);
     }
 
     if (node.type == gui::NodeType::DataLoader) {
@@ -1579,32 +1590,15 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
             sequence.create_causal_lm_targets = true;
         }
 
-        auto max_sequence_it = params.find("max_sequence_length");
-        if (max_sequence_it == params.end()) {
-            max_sequence_it = params.find("sequence_length");
-        }
-        if (max_sequence_it != params.end()) {
-            try {
-                sequence.max_sequence_length =
-                    std::max(0, std::stoi(max_sequence_it->second));
-            } catch (...) {
-                sequence.max_sequence_length = 0;
-            }
-        }
+        const char* key = params.count("max_sequence_length") ? "max_sequence_length" : "sequence_length";
+        if (params.count(key)) sequence.max_sequence_length = ReadSequenceLength(node, key).value_or(0);
     }
 
     if (node.type == gui::NodeType::TextPadding) {
-        auto max_sequence_it = params.find("max_length");
-        if (max_sequence_it == params.end()) {
-            max_sequence_it = params.find("max_sequence_length");
-        }
-        if (max_sequence_it != params.end()) {
-            try {
-                sequence.max_sequence_length =
-                    std::max(0, std::stoi(max_sequence_it->second));
-            } catch (...) {
-                sequence.max_sequence_length = 0;
-            }
+        if (params.count("max_length")) {
+            if (const auto length = ReadSequenceLength(node, "max_length", 1)) sequence.max_sequence_length = *length;
+        } else if (const auto length = ReadSequenceLength(node, "max_sequence_length")) {
+            sequence.max_sequence_length = *length;
         }
     }
 
@@ -1618,15 +1612,20 @@ void ExtractSequenceBatchContract(
         return;
     }
 
-    for (const auto& node : nodes) {
-        if (training_path_ids.count(node.id) == 0) {
-            continue;
-        }
+    const auto extract = [&](const gui::MLNode& node) {
         try {
             ExtractSequenceBatchContractFromNode(node, config.sequence_batch);
         } catch (const std::invalid_argument& error) {
             AddIssue(config, IssueLevel::Error, error.what(), node.id, node.name, errors::Compiler::InvalidParameter);
         }
+    };
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::TextPadding && training_path_ids.count(node.id)) extract(node);
+    }
+    // A padding override applies last, only on the path to the loss. An
+    // unrelated padding node must neither resize nor reject this batch.
+    for (const auto& node : nodes) {
+        if (node.type == gui::NodeType::TextPadding && training_path_ids.count(node.id)) extract(node);
     }
 }
 
@@ -6373,17 +6372,15 @@ TrainingConfiguration GraphCompiler::CompileRun(
             ParseBoolParam(dataset_node->parameters,
                            "sequence_create_causal_lm_targets",
                            false);
-        size_t sequence_length =
-            ParseSizeParam(dataset_node->parameters,
-                           "max_sequence_length",
-                           0);
-        if (sequence_length == 0) {
-            sequence_length =
-                ParseSizeParam(dataset_node->parameters,
-                               "sequence_max_sequence_length",
-                               0);
-        }
         if (sequence_lm_input && !config.input_shape.empty()) {
+            size_t sequence_length = 0;
+            try {
+                sequence_length = static_cast<size_t>(DataInputSequenceLength(*dataset_node).value_or(0));
+            } catch (const std::invalid_argument& error) {
+                AddIssue(config, IssueLevel::Error, error.what(), dataset_node->id, dataset_node->name,
+                         errors::Compiler::InvalidParameter);
+                return config;
+            }
             if (config.input_shape.size() == 1 && sequence_length > 0) {
                 const size_t feature_width = config.input_shape[0];
                 config.input_shape = {sequence_length, feature_width};
@@ -6661,13 +6658,6 @@ TrainingConfiguration GraphCompiler::CompileRun(
             } catch (const std::invalid_argument& error) {
                 AddIssue(config, IssueLevel::Error, error.what(), loss_node->id, loss_node->name,
                          errors::Compiler::InvalidParameter);
-            }
-        }
-    }
-    if (config.sequence_batch.enabled) {
-        for (const auto& node : nodes) {
-            if (node.type == gui::NodeType::TextPadding) {
-                ExtractSequenceBatchContractFromNode(node, config.sequence_batch);
             }
         }
     }
@@ -8366,7 +8356,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 // vocabulary and context from them
                 // (ApplySequenceBatcherBuildResultToTrainingConfig, TOFIX124 B10).
                 const gui::MLNode* windows = FindFirstReachableNodeOfType(
-                    nodes, dataset_reachable, gui::NodeType::TextTokenizer);
+                    nodes, data_path, gui::NodeType::TextTokenizer);
                 const auto window_param = [&windows](const char* key) {
                     const auto it = windows->parameters.find(key);
                     return it == windows->parameters.end() ? std::string() : it->second;
@@ -8376,11 +8366,11 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 const bool windows_made_later =
                     windows && (!metadata || metadata->FindKey("cyxwiz.token_windows.version") < 0);
                 if (windows_made_later) {
-                    const std::string window_length = window_param("max_length");
-                    if (!window_length.empty() && std::strtoll(window_length.c_str(), nullptr, 10) !=
-                                                      static_cast<long long>(config.sequence_batch.max_sequence_length))
+                    const int window_length = TextTokenizerLength(*windows);
+                    if (config.sequence_batch.max_sequence_length > 0 &&
+                        window_length != config.sequence_batch.max_sequence_length)
                         throw std::invalid_argument("Generation preview context differs from training context: '" +
-                                                    windows->name + "' makes windows of " + window_length +
+                                                    windows->name + "' makes windows of " + std::to_string(window_length) +
                                                     " tokens, the Data Loader trains on " +
                                                     std::to_string(config.sequence_batch.max_sequence_length));
                     AddIssue(config, IssueLevel::Info,
@@ -8409,7 +8399,8 @@ TrainingConfiguration GraphCompiler::CompileRun(
                     size_t consumed=0;
                     preview.context = std::stoi(context,&consumed);
                     if(consumed!=context.size() || preview.context<2 || preview.context>65536 ||
-                       preview.context!=static_cast<int>(config.sequence_batch.max_sequence_length))
+                       (config.sequence_batch.max_sequence_length > 0 &&
+                        preview.context != config.sequence_batch.max_sequence_length))
                         throw std::invalid_argument("Generation preview context differs from training context");
                 }
             }
@@ -10165,9 +10156,11 @@ static void ExtractAudioAugmentation(const gui::MLNode& node, TrainingConfigurat
 static void ExtractTextTokenizerShape(
     const gui::MLNode& node,
     TrainingConfiguration& config) {
-    if (node.parameters.count("max_length")) {
-        config.text_preprocessing.max_length =
-            static_cast<int>(ParseSizeParam(node.parameters, "max_length", 512));
+    try {
+        config.text_preprocessing.max_length = TextTokenizerLength(node);
+    } catch (const std::invalid_argument& error) {
+        AddIssue(config, IssueLevel::Error, error.what(), node.id, node.name, errors::Compiler::InvalidParameter);
+        return;
     }
     // The token table (output_mode wide) is padded at the end with pad_value:
     // its rows' real tokens are counted from it.

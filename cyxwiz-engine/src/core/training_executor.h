@@ -173,6 +173,9 @@ struct TrainingRunLive {
     RunMeasureValue test_measure;
     std::optional<float> best_val_measure;
     int best_measure_epoch = 0;
+    // The best epoch so far of a run its validation loss judges (every other
+    // validated run); 0: none yet.
+    int best_loss_epoch = 0;
 
     // Timing
     float epoch_time_seconds = 0.0f;   // the epoch's training and validation

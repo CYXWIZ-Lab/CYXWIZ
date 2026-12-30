@@ -48,7 +48,7 @@ QueryRequest TextWidgetQuery(const WidgetSpec& w, const std::string& table, cons
 // filter keeps none).
 double Number(const std::shared_ptr<arrow::Table>& t, const std::string& col);
 
-// Missing values per column (nulls plus the texts marked as missing), under
+// Missing values per column (nulls, NaN and the texts marked as missing), under
 // the other widgets' filters: a row with "rows" and one count per column.
 QueryRequest MissingQuery(const WidgetSpec& w, const std::string& table, const FilterState& filters, const std::vector<std::string>& columns,
                           const std::map<std::string, std::vector<std::string>>& missing_text);

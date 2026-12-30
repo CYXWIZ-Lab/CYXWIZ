@@ -71,6 +71,7 @@ What a node's `forward` and `backward` can do with a tensor, from the C++ header
 | GetArrayRowMajor4D | `af::array GetArrayRowMajor4D() const` (source tree only) |  |
 | GetRowMajorFlatArray | `af::array GetRowMajorFlatArray() const` (source tree only) |  |
 | GetSemanticArray | `af::array GetSemanticArray() const` (source tree only) |  |
+| has_current_host_data | `bool HasCurrentHostData() const noexcept` | `has_current_host_data() -> bool` |
 | index_select | `Tensor IndexSelect(int dim, const std::vector<int>& indices) const` | `index_select(dim: int, indices: Sequence[int]) -> Tensor` |
 | is_broadcastable | `static bool IsBroadcastable(const std::vector<size_t>& shape1, const std::vector<size_t>& shape2)` | `is_broadcastable(shape1: Sequence[int], shape2: Sequence[int]) -> bool` |
 | leaky_relu |  | `pycyxwiz.leaky_relu(input: Tensor, negative_slope: float = 0.009999999776482582) -> Tensor` |

@@ -99,6 +99,7 @@ private:
     // A step's critic gradients and the actor's draw on the batch (nothing
     // changed yet)
     struct CriticPass {
+        Tensor q1, q2;
         Tensor critic_loss;
         std::map<std::string, Tensor> q1_grads, q2_grads;
         Tensor mean, log_std;    // the actor's outputs on the batch's observations
@@ -138,6 +139,7 @@ private:
     // The tensors of its two joint Adam steps (joint_adam_steps.h), from its networks, set at the first step
     size_t critics_adam_tensors_ = 0, actor_adam_tensors_ = 0;
     NetworkRoute network_route_;
+    PolicyHealthSample health_;
     // Sums since the last report, on the device
     Tensor critic_sum_, actor_sum_, alpha_sum_, alpha_loss_sum_, q_sum_;
     int since_report_ = 0;

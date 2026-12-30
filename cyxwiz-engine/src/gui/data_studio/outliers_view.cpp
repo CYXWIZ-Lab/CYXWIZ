@@ -359,7 +359,7 @@ void OutliersView::RenderRows(const ExploreContext& context, const ProfiledColum
                        rows->num_columns() > 64 ? " (the first 62 columns)" : "");
     ImGui::SameLine();
     if (ui::LinkButton("Open in Query", static_cast<bool>(on_open_query)))
-        on_open_query(ev::OutlierRowsSql(context.shown, c.facts.name, bounds.lo, bounds.hi));
+        on_open_query(ev::OutlierRowsSql(context.shown, c.facts.name, bounds.lo, bounds.hi, c.missing_nan > 0));
     if (offset_ > 0 || offset_ + shown < total) {
         if (ui::SecondaryButton(ICON_FA_CHEVRON_LEFT " Previous", offset_ > 0, "This is the first page")) offset_ -= std::min(offset_, explore::kRowPage);
         ImGui::SameLine();

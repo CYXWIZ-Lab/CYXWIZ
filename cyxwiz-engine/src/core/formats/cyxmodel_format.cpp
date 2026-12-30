@@ -1,5 +1,6 @@
 #include "cyxmodel_format.h"
 #include "cyxmodel_archive.h"
+#include "../measure_history_json.h"
 #include "../path_text.h"
 #include <set>
 #include <limits>
@@ -275,9 +276,24 @@ nlohmann::json CyxModelFormat::HistoryToJson(const TrainingHistory& history) {
     j["learning_rate"] = history.learning_rate_history;
     j["timestamps"] = history.epoch_timestamps;
 
-    j["best"]["accuracy"] = history.best_accuracy;
-    j["best"]["loss"] = history.best_loss;
-    j["best"]["epoch"] = history.best_epoch;
+    // Always with what chose the best epoch: a file without it is an older
+    // Engine's, whose epoch counts from 0.
+    if (history.best_by.empty()) {
+        j["best"] = {{"by", kBestNotKnown}, {"epoch", 0}};
+    } else {
+        j["best"]["accuracy"] = history.best_accuracy;
+        j["best"]["loss"] = history.best_loss;
+        j["best"]["epoch"] = history.best_epoch;
+        j["best"]["by"] = history.best_by;
+    }
+
+    if (!history.measure.empty()) {
+        const std::string validation = "val_" + history.measure;
+        j["measure"] = history.measure;
+        j[history.measure] = MeasuresToJson(history.measure_history);
+        j[validation] = MeasuresToJson(history.val_measure_history);
+        if (history.best_val_measure) j["best"][validation] = *history.best_val_measure;
+    }
 
     return j;
 }
@@ -296,6 +312,16 @@ TrainingHistory CyxModelFormat::JsonToHistory(const nlohmann::json& j) {
         history.best_accuracy = j["best"].value("accuracy", 0.0f);
         history.best_loss = j["best"].value("loss", std::numeric_limits<float>::max());
         history.best_epoch = j["best"].value("epoch", 0);
+        history.best_by = j["best"].value("by", std::string());
+    }
+
+    history.measure = j.value("measure", std::string());
+    if (!history.measure.empty()) {
+        const std::string validation = "val_" + history.measure;
+        if (j.contains(history.measure)) history.measure_history = MeasuresFromJson(j[history.measure]);
+        if (j.contains(validation)) history.val_measure_history = MeasuresFromJson(j[validation]);
+        if (j.contains("best") && j["best"].contains(validation))
+            history.best_val_measure = j["best"][validation].get<float>();
     }
 
     return history;

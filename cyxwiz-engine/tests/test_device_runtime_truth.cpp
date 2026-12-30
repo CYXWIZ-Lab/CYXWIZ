@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <thread>
 
@@ -14,6 +15,33 @@ void Check(bool condition, const std::string& message) {
         std::cerr << "FAIL: " << message << "\n";
         std::exit(1);
     }
+}
+
+void CheckExactActivation() {
+    using namespace cyxwiz;
+    test::TestDeviceRequest request;
+    std::string error;
+    Check(test::ReadTestDeviceSwitch(request, error), "read the requested device");
+    if (request.is_default) return;
+    const Device target(request.type, request.id);
+    const auto verified = target.ActivateExact(true);
+    Check(verified.success && verified.execution_validated && verified.effective_type == request.type &&
+              verified.effective_device_id == request.id && target.IsActive(),
+          "the probe must execute on the requested backend and index");
+    const Device invalid(request.type, (std::numeric_limits<int>::max)());
+    const auto refused = invalid.ActivateExact(true);
+    Check(!refused.success && !refused.execution_validated && target.IsActive(),
+          "invalid index must leave the selected device active");
+    bool worker_ok = false;
+    std::thread worker([&] {
+        const auto activation = target.ActivateExact(true);
+        worker_ok = activation.success && activation.execution_validated &&
+                    activation.effective_type == request.type && activation.effective_device_id == request.id &&
+                    target.IsActive();
+    });
+    worker.join();
+    Check(worker_ok && target.IsActive(), "worker probe must select the exact device without changing the caller");
+    std::cout << "Verified device: " << request.name << " " << request.id << " on caller and worker\n";
 }
 
 // Parse only. Even a CPU-only machine must catch accidental selection of
@@ -108,6 +136,7 @@ int main() {
         Check(worker_sees_process_device,
               "a worker thread must see the process device selected on the main thread");
 
+        CheckExactActivation();
         if (initialized_here) {
             cyxwiz::Shutdown();
         }

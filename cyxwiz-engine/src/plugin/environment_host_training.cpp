@@ -85,7 +85,7 @@ void PrepareDevices() {
     LoadAndInstallRouteQualificationSnapshot(GetRouteQualificationCachePath());
     ApplyMachineComputePreference();
     const auto devices = Device::GetAvailableDevices();
-    RefreshExecutionRouteResolution(devices);
+    ResolveSavedDeviceAtStartup(devices);
     if (const auto snapshot = GetRouteQualificationSnapshot()) ApplyComputePathEvidence(*snapshot, devices);
     rl::UseRegistryEnvironments();
     prepared = true;
@@ -232,6 +232,20 @@ py::dict Numbers(const rl::OffPolicyUpdateMetrics& m, RLAlgorithm algorithm) {
     d["learning"] = m.learning;
     d["critic_loss"] = m.critic_loss;
     d["mean_q"] = m.mean_q;
+    if (m.policy_health) {
+        const auto& h = *m.policy_health;
+        py::dict sample;
+        sample["rows"] = h.rows;
+        sample["dimensions"] = h.dimensions;
+        sample["near_limit"] = h.near_limit;
+        sample["max_lower_fraction"] = h.lower;
+        sample["max_upper_fraction"] = h.upper;
+        sample["concentrated"] = h.Concentrated();
+        sample["q1"] = h.q1;
+        sample["q2"] = h.q2;
+        sample["critic_gap"] = h.critic_gap;
+        d["policy_health"] = sample;
+    }
     d["buffer_size"] = m.buffer_size;
     if (algorithm == RLAlgorithm::DQN) {
         d["exploration_rate"] = m.exploration_rate;
@@ -284,7 +298,7 @@ public:
         std::vector<float> actions;
         if (rows > 0) {
             py::gil_scoped_release release;
-            actions = rl::PolicyActions(*policy_, std::move(values), static_cast<size_t>(rows), best, seed);
+            actions = rl::PolicyActions(*policy_, values, static_cast<size_t>(rows), best, seed);
         }
         const auto& environment = policy_->config.environment;
         if (environment.OneChoice()) {

@@ -1386,6 +1386,15 @@ int main() {
     // log(1 + target) says where it applies, another value is unsupported;
     // a loss that does not read lengths has no such row.
     {
+        for (const auto kind : {gui::NodeType::HuberLoss, gui::NodeType::SmoothL1Loss}) {
+            auto zero = MakeNode(2, kind, "Transition width");
+            zero.parameters["beta"] = "0";
+            const auto report = gui::properties_truth::ResolveNodeTruth(zero);
+            const auto* beta = FindProperty(report, "beta");
+            Check(beta && HasStatus(*beta, gui::properties_truth::TruthStatus::Missing) ==
+                              (kind == gui::NodeType::HuberLoss),
+                  "SmoothL1 permits beta zero for L1, Huber requires a positive transition width");
+        }
         auto loss = MakeNode(2, gui::NodeType::HuberLoss, "Durations loss");
         const auto plain = gui::properties_truth::ResolveNodeTruth(loss);
         const auto* as_is = FindProperty(plain, "targets");

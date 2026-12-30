@@ -837,6 +837,18 @@ void CheckRowPredictions() {
     Check(DefaultRowIdColumn(columns, {}) == "customer_id", "a name ending in _id");
     Check(DefaultRowIdColumn(columns, {{"row_key", ColumnRole::Id}}) == "row_key", "the ID role first");
     Check(DefaultRowIdColumn({"x1", "x2"}, {}).empty(), "none: the dataset row");
+    // The one picked for an earlier test stays for that table, while it has the
+    // column; another table with the same columns starts on its own.
+    const std::map<std::string, std::string> picked = {{"customers", "id"}, {"orders", ""}};
+    Check(DefaultRowIdColumn(columns, {{"row_key", ColumnRole::Id}}, "customers", picked) == "id",
+          "the picked column stays for the table's next test");
+    Check(DefaultRowIdColumn(columns, {}, "orders", picked).empty(), "the dataset row, picked, stays too");
+    Check(DefaultRowIdColumn(columns, {}, "visits", picked) == "customer_id", "another table starts on its own ID column");
+    Check(DefaultRowIdColumn({"x1", "customer_id"}, {}, "customers", picked) == "customer_id",
+          "the table without the picked column starts on its own");
+    // Not loaded, it has no column; the pick is back with its columns.
+    Check(DefaultRowIdColumn({}, {}, "customers", picked).empty() && DefaultRowIdColumn(columns, {}, "customers", picked) == "id",
+          "a table that is loaded again keeps its picked column");
 
     // IDs read from the table as text.
     studio::GatheredColumn numbers;

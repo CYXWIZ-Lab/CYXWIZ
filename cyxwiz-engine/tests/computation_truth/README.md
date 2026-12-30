@@ -90,6 +90,26 @@ GPUs configures `-DCYXWIZ_ORACLE_DEVICES="cpu;cuda;opencl"`. GPU entries run
 one at a time per device. `test_transformer_dropout` gets its device and an
 output file (`<build>/oracle/transformer_dropout_<device>.json`) as arguments.
 
+## Training loop benchmark
+
+Use the same device switch as the oracle. For example, with the Release
+runtime and its dependencies on your path, run the following from the repository root.
+
+```text
+python cyxwiz-engine/tests/computation_truth/reference/verify_training_loop.py build/bin/Release/cyxwiz-bench-training-loop.exe
+```
+
+The check rejects malformed and overflowing options, then runs two epochs
+with 33 batches each. Four batches per update give eight full windows and
+one short window per epoch. The benchmark checks the strict device binding
+and actual step count. A failed run or incomplete epoch exits unsuccessfully.
+
+For a throughput comparison use the same seed, backend, index and inputs in
+each process. Use `--warmup 1 --epochs 4 --checkpoint 0` and compare the
+three epochs marked `warmup: false`. The `seconds` field measures training
+and validation together. The `train_samples_per_second` field covers training.
+The first epoch includes first-use costs and is reported separately.
+
 ## First-batch profiling
 
 Run `test_oracle_train --profile-first-batch` to isolate the MLP with batch
@@ -113,6 +133,32 @@ reuse, then tests an explicit override and a blocked profile path.
 ```
 python cyxwiz-engine/tests/computation_truth/reference/verify_windows_kernel_cache.py --runtime build/bin/Release --backend opencl --device 0
 ```
+
+### Reusing kernels in isolated Windows tests
+
+A runner that replaces both `TEMP` and `LOCALAPPDATA` on every launch loses
+the normal per-user ArrayFire cache. Set `AF_JIT_KERNEL_CACHE_DIRECTORY` to
+an absolute, writable directory in a trusted, persistent build workspace
+before starting the processes. Keep separate directories for CUDA and
+OpenCL. The desktop application already chooses a per-user cache on Windows.
+Leave an existing explicit setting in place.
+
+To test a runner, use the Python interpreter that matches the SDK. The
+following check starts the loss tests and the first-batch training oracle
+twice. All four processes have separate profiles and temporary directories.
+The second pair must read cached binaries without another ArrayFire compile
+or rewrite. Durations include Python or Engine startup and checks. Driver and
+system load can affect durations. Compare kernel events first.
+
+```powershell
+$cache = Join-Path (Resolve-Path build) "Testing/ArrayFire/OpenCL"
+python cyxwiz-engine/tests/computation_truth/reference/verify_windows_kernel_cache.py --runtime build/bin/Release --python-dir build/lib/Release --backend opencl --device 0 --shared-cache $cache
+```
+
+Use the device index for the intended GPU. Omit `--python-dir` if the module
+is beside the training executable. To reuse the same directory for separate
+test launches, set `$env:AF_JIT_KERNEL_CACHE_DIRECTORY = $cache` in the test
+shell. Normal user settings and other test output stay outside this cache.
 
 ## Optimizer trajectories and schedule exports
 

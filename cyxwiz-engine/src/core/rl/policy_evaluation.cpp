@@ -2,6 +2,7 @@
 
 #include "../../plugin/registries/plugin_environment_registry.h"
 #include "../execution_device_context.h"
+#include "../sha256_digest.h"
 #include "../execution_device_preferences.h"
 #include "rl_common.h"
 #include "task_check.h"
@@ -121,6 +122,13 @@ bool Play(const EvaluationSpec& spec, const EvaluationPlayer& player, const Eval
     if (!policy) baseline.emplace(player.kind, info, n, condition.seed);
     result.endings = info.endings;
     result.episodes.assign(copies, {});
+    // Compare starts without recording potentially large or private sensor values.
+    for (size_t i = 0; i < copies; ++i) {
+        Sha256Hasher hash;
+        const auto* bytes = reinterpret_cast<const char*>(obs.data() + i * obs_size);
+        if (!hash.Update({bytes, obs_size * sizeof(float)}, error) ||
+            !hash.Finish(result.episodes[i].initial_observation_sha256, error)) return false;
+    }
     size_t left = copies;
     for (int step = 1; left > 0; ++step) {
         if (stop.stop_requested()) return false;

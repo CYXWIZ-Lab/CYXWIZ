@@ -68,12 +68,13 @@ const std::vector<std::string>& GeneralMissingAdvice() {
 }
 
 std::string MissingRule(size_t texts_columns) {
-    if (texts_columns == 0) return "Missing = empty cells. No column has texts marked as missing;";
-    return "Missing = empty cells, plus the texts marked as missing in " + Count(texts_columns, "column", "columns") + ";";
+    if (texts_columns == 0) return "Missing = empty cells and NaN. No column has texts marked as missing;";
+    return "Missing = empty cells and NaN, plus the texts marked as missing in " + Count(texts_columns, "column", "columns") + ";";
 }
 
-std::string MissingRowsSql(const std::string& table, const std::string& column, const std::vector<std::string>& texts) {
+std::string MissingRowsSql(const std::string& table, const std::string& column, const std::vector<std::string>& texts, bool has_nan) {
     std::string where = Ident(column) + " IS NULL";
+    if (has_nan) where += " OR isnan(" + Ident(column) + ")";
     if (!texts.empty()) {
         std::string in;
         for (const auto& t : texts) in += (in.empty() ? "" : ", ") + Literal(t);
@@ -91,13 +92,14 @@ std::string Figure(double v) {
     return buf;
 }
 
-std::string OutlierRowsSql(const std::string& table, const std::string& column, double lo, double hi) {
+std::string OutlierRowsSql(const std::string& table, const std::string& column, double lo, double hi, bool has_nan) {
     const auto exact = [](double v) {
         char buf[40];
         std::snprintf(buf, sizeof(buf), "%.17g", v);
         return std::string(buf);
     };
-    return "SELECT *\nFROM " + Ident(table) + "\nWHERE " + Ident(column) + " < " + exact(lo) + " OR " + Ident(column) + " > " + exact(hi);
+    const std::string outside = Ident(column) + " < " + exact(lo) + " OR " + Ident(column) + " > " + exact(hi);
+    return "SELECT *\nFROM " + Ident(table) + "\nWHERE " + (has_nan ? "(" + outside + ") AND NOT isnan(" + Ident(column) + ")" : outside);
 }
 
 const char* CorrelationStrength(double r) {
@@ -186,14 +188,15 @@ std::string Csv(const std::vector<std::vector<std::string>>& rows) {
     return out;
 }
 
-guided::GuidedStep KeepRowsWithValue(const std::string& column, const std::vector<std::string>& texts) {
+guided::GuidedStep KeepRowsWithValue(const std::string& column, const std::vector<std::string>& texts, bool has_nan) {
     guided::GuidedStep step;
     nlohmann::json params = guided::DefaultParams("keep_rows", column);
-    if (!texts.empty()) {
-        std::string list;
-        for (const auto& t : texts) list += (list.empty() ? "" : ", ") + t;
-        params["conditions"].push_back({{"column", column}, {"op", "is not one of"}, {"value", list}});
-    }
+    std::string list;
+    for (const auto& t : texts) list += (list.empty() ? "" : ", ") + t;
+    // "is not empty" keeps a NaN, so it is named: DuckDB writes one as "nan",
+    // or "-nan" when its sign bit is set (what 0 / 0 gives on x86).
+    if (has_nan) list += list.empty() ? "nan, -nan" : ", nan, -nan";
+    if (!list.empty()) params["conditions"].push_back({{"column", column}, {"op", "is not one of"}, {"value", list}});
     step.ops.push_back({"keep_rows", true, std::move(params)});
     return step;
 }
