@@ -336,6 +336,8 @@ the person who sent the job stopped it or lost the connection, when their
 reservation ran out, or when the job could not train at all: its graph has an error,
 its data did not come or does not fit the graph, or it needs more memory than it said.
 The node tells the server which it was, and the server keeps the reason with the job.
+However many jobs a device or the node fails in one reservation, they count once. Each
+job that you stop counts.
 
 **Stop this job** on the **Jobs** page (or `cyxwiz-node stop-job`) stops a job at
 any point, also while it still fetches its data. A job that trained keeps a
