@@ -771,7 +771,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         break;
     }
     case RunState::Preparing: out.status = "Getting the data and model ready"; break;
-    case RunState::PreparationFailed: out.status = "The data or the model could not be made ready"; break;
+    case RunState::PreparationFailed: out.status = "Training did not start"; break;
     case RunState::Idle: out.status = "No training run yet"; break;
     case RunState::ModelLoaded: break;
     case RunState::EarlyStopped:

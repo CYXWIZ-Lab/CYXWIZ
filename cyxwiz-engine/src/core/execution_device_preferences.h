@@ -799,10 +799,10 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
             throw std::runtime_error(
                 "Requested ArrayFire device preflight failed (" +
                 FormatActivationFailure(requested_activation) +
-                "); ArrayFire CPU recovery is not qualified (" +
+                "). ArrayFire CPU recovery is not qualified (" +
                 effective_qualification.message +
-                "). Verify the device in Preferences > Devices > Verify Selected "
-                "(it also verifies the CPU recovery route), then train again");
+                "). Open Preferences > Devices and choose Verify for the requested device. "
+                "Verify the CPU separately for recovery, then train again.");
         }
 
         effective_activation =

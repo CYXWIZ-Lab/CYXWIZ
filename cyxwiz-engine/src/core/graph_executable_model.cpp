@@ -972,6 +972,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         // The gradients that reached this node's output pins.
         const auto first = pin_grads.lower_bound({node.node_id, (std::numeric_limits<int>::min)()});
         if (first == pin_grads.end() || first->first.first != node.node_id) {
+            if (history_) history_->Skipped(node.node_id);
             continue;
         }
 

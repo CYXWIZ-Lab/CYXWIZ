@@ -1573,6 +1573,16 @@ std::optional<fs::path> FindRunCheckpoint(const fs::path& run_folder, RunCheckpo
     return found.back();
 }
 
+std::string ReadCheckpointGraph(const fs::path& path, const std::string& run_id) {
+    std::string error, graph;
+    const auto manifest = LoadCheckpointManifestV2(path, error);
+    if (run_id.empty() || !manifest || manifest->run_id != run_id) return {};
+    const auto* payload = FindPayload(*manifest, CheckpointPayloadKind::GraphSnapshot);
+    if (!payload || payload->byte_size > 64ull * 1024 * 1024 || !ReadTextPayload(path, *payload, graph, error))
+        return {};
+    return graph;
+}
+
 std::vector<fs::path> RunResumeCheckpoints(const fs::path& run_folder) { return RunCheckpoints(run_folder, kResumePrefix); }
 
 fs::path ResolveCheckpointFolder(const fs::path& path) {

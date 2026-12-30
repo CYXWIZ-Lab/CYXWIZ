@@ -9,6 +9,8 @@ namespace {
 
 using cyxwiz::core::PythonDetector;
 
+int interpreter_probes = 0;
+bool first_has_venv = true;
 int venv_probes = 0;
 int pip_probes = 0;
 
@@ -36,6 +38,8 @@ bool Expect(bool condition, const char* message) {
 // the machine's Python installations or depend on their installed modules.
 int cyxwiz::core::RunHidden(const std::vector<std::string>& args, std::string* output) {
     if (output) {
+        ++interpreter_probes;
+        if (args.front() == "/missing/python") return 1;
         *output = args.front() == "python3"
             ? R"({"version":"3.13.1","executable":"/second/python","prefix":"/second"})"
             : R"({"version":"3.12.8","executable":"/first/python","prefix":"/first"})";
@@ -44,7 +48,7 @@ int cyxwiz::core::RunHidden(const std::vector<std::string>& args, std::string* o
     if (args.size() != 4 || args[1] != "-m") return -1;
     if (args[2] == "venv") {
         ++venv_probes;
-        return 0;
+        return first_has_venv || args[0] != "/first/python" ? 0 : 1;
     }
     if (args[2] == "pip") {
         ++pip_probes;
@@ -64,6 +68,39 @@ int main() {
     const auto direct = PythonDetector::CheckPython("python");
     passed &= Expect(direct && direct->has_venv_module && direct->has_pip && venv_probes == 3 && pip_probes == 3,
                      "direct checks must revalidate tools independently of earlier scans");
+
+    using Mode = PythonDetector::ScanMode;
+    interpreter_probes = venv_probes = pip_probes = 0;
+    const auto configured = PythonDetector::DiscoverForSetup("python3", Mode::FirstUsable);
+    passed &= Expect(configured.configured_ok && configured.found.size() == 1 &&
+                         configured.found.front().executable_path == "/second/python" &&
+                         interpreter_probes == 1 && venv_probes == 1 && pip_probes == 1,
+                     "startup must stop at the usable configured interpreter, even without pip");
+    interpreter_probes = venv_probes = pip_probes = 0;
+    const auto automatic = PythonDetector::DiscoverForSetup({}, Mode::FirstUsable);
+    passed &= Expect(!automatic.configured_ok && automatic.found.size() == 1 &&
+                         automatic.found.front().executable_path == "/first/python" &&
+                         interpreter_probes == 1 && venv_probes == 1 && pip_probes == 1,
+                     "automatic startup must stop after the first usable candidate");
+    const auto missing = PythonDetector::DiscoverForSetup("/missing/python", Mode::FirstUsable);
+    passed &= Expect(!missing.configured_ok && missing.found.size() == 1 &&
+                         missing.found.front().executable_path == "/first/python",
+                     "a missing interpreter must leave discovery available");
+    first_has_venv = false;
+    venv_probes = pip_probes = 0;
+    const auto fallback = PythonDetector::DiscoverForSetup("python", Mode::FirstUsable);
+    passed &= Expect(!fallback.configured_ok && fallback.found.size() == 2 &&
+                         fallback.found.back().executable_path == "/second/python" &&
+                         venv_probes == 2 && pip_probes == 2,
+                     "skip missing venv and avoid probing its aliases again");
+    first_has_venv = true;
+    venv_probes = pip_probes = 0;
+    const auto manual = PythonDetector::DiscoverForSetup("python3", Mode::All);
+    passed &= Expect(manual.configured_ok && manual.found.size() == 2 &&
+                         manual.found.front().executable_path == "/second/python" &&
+                         manual.found.back().executable_path == "/first/python" &&
+                         venv_probes == 2 && pip_probes == 2,
+                     "Scan again must enumerate all interpreters, preferred first and tools once");
 
     passed &= Expect(!PythonDetector::MeetsRequirements(MakePython(3, 11)),
                      "Python 3.11 must be rejected");

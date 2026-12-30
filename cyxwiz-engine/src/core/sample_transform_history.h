@@ -5,6 +5,13 @@
 #include <utility>
 
 namespace cyxwiz::backward_history {
+// Local positions refer to the bound reader, never to an upstream file by inference.
+enum class ReaderKind : uint8_t { Unknown, Table, Parquet, Image, Audio, Sequence, Sparse };
+struct BatchOrigin {
+    ReaderKind reader = ReaderKind::Unknown;
+    uint64_t first_draw = 0;  // zero-based position in this pass
+    uint32_t stages = 0;      // includes stages beyond the retention limit
+};
 struct TransformStep {
     std::string name, before, after;
     std::vector<std::string> decisions;
@@ -13,8 +20,10 @@ struct TransformStep {
 struct BatchReceipt {
     std::vector<int64_t> rows;
     std::vector<TransformStep> steps;
+    BatchOrigin origin;
     template<class Describe>
     void Add(std::string name, std::string before, std::string after, Describe describe) {
+        ++origin.stages;
         if (steps.size()>=32) return;
         TransformStep step{std::move(name),std::move(before),std::move(after),{}};
         for (size_t i=0;i<rows.size() && i<128;++i) step.decisions.push_back(describe(i).substr(0,512));

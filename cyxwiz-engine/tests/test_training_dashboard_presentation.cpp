@@ -517,7 +517,8 @@ int main() {
     prep.preparation_failed = true;
     prep.preparation_error = "The label column 'target' is missing.";
     head = td::BuildHeader(none, prep);
-    Check(head.pill == "Preparation failed" && head.outcome == prep.preparation_error && head.outcome_tone == td::Tone::Error,
+    Check(head.pill == "Preparation failed" && head.status == "Training did not start" &&
+              head.outcome == prep.preparation_error && head.outcome_tone == td::Tone::Error,
           "preparation failed");
 
     // The Runs card: the digits run, then a stopped GPU run with no test rows.

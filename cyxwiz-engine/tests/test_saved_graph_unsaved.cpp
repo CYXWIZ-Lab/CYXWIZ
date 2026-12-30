@@ -14,6 +14,11 @@
 #include "../src/core/data_registry.h"
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/graph_model.h"
+#include "../src/core/graph_document.h"
+#include "../src/core/graph_fingerprint.h"
+#include "../src/core/graph_node_factory.h"
+#include "../src/core/studio_recording.h"
+#include "../src/gui/subgraph_document.h"
 #include "../src/gui/data_studio/prepare_view.h"
 #include "../src/gui/node_config_dialog.h"
 #include "../src/gui/node_editor.h"
@@ -94,6 +99,171 @@ void Check(bool condition, const std::string& message) {
     if (!condition) {
         std::cerr << "FAIL: " << message << "\n";
         std::exit(1);
+    }
+}
+
+// The saved graph feeds both the editor and the headless training runtime.
+// Slot indexes own the wiring. A historical run also needs the same pin IDs.
+void CheckRecordingRoundTrip(const fs::path& root) {
+    using namespace cyxwiz;
+    using gui::NodeType;
+    int next_node = 1, next_pin = 1;
+    std::vector<gui::MLNode> nodes;
+    for (auto type : {NodeType::DataInput, NodeType::DataSplit, NodeType::DataLoader, NodeType::Dense,
+                      NodeType::ReLU, NodeType::Dense})
+        nodes.push_back(gui::CreateGraphNode(type, "Step " + std::to_string(next_node), next_node, next_pin));
+    std::vector<gui::NodeLink> links;
+    for (const auto& [a, b] : {std::pair{0, 1}, {1, 2}, {2, 3}, {3, 4}, {3, 5}}) {
+        links.push_back({int(links.size()) + 1, nodes[a].id, nodes[a].outputs.at(0).id,
+                         nodes[b].id, nodes[b].inputs.at(0).id});
+    }
+    auto write = [&] {
+        auto doc = gui::detail::CreateSerializedGraphDocument("2.1");
+        gui::detail::WriteEditorGraphContent(doc, nodes, links, {}, {});
+        return doc;
+    };
+    auto record = [&root](const auto& n, const auto& l) {
+        return RecordStudioGraph(root, ModelGraphHash(n, l), n, l);
+    };
+    {
+        auto trained = nodes;
+        auto& source = trained.front().parameters;
+        source["memory_bytes"] = "10500";
+        source["file_path"] = "train.csv";
+        source["label_column"] = "class";
+        source["loaded_rows"] = "150";
+        const auto held = StudioRecording::Decode(record(trained, links).Encode());
+        auto disk = trained;
+        disk.front().parameters["memory_bytes"] = "11250";
+        const auto current = record(disk, links);
+        Check(held.revision != current.revision && MatchStudioGraph(held, current, 4).allowed,
+              "input storage estimates do not change replay or replace the original revision");
+        disk.front().parameters.erase("memory_bytes");
+        Check(MatchStudioGraph(held, record(disk, links), 4).allowed, "estimate absent before loading");
+        for (const auto* key : {"file_path", "label_column", "loaded_rows", "delimiter"}) {
+            auto edit = disk;
+            edit.front().parameters[key] = "changed";
+            Check(!MatchStudioGraph(held, record(edit, links), 4).allowed, std::string("input edit: ") + key);
+        }
+        disk[3].parameters["memory_bytes"] = "150";
+        Check(!MatchStudioGraph(held, record(disk, links), 4).allowed, "same key on a model node is a real edit");
+        auto changed = current;
+        changed.project += "other";
+        Check(!MatchStudioGraph(held, changed, 4).allowed, "memory estimate cannot cross projects");
+        changed = current;
+        changed.edges.pop_back();
+        Check(!MatchStudioGraph(held, changed, 4).allowed, "memory estimate cannot hide a wire change");
+        changed = current;
+        changed.nodes.front().pins.front()[2]++;
+        Check(!MatchStudioGraph(held, changed, 4).allowed, "memory estimate cannot hide a pin type change");
+        auto legacy = nlohmann::json::parse(held.Encode());
+        legacy.erase("replay_revision");
+        auto old = StudioRecording::Decode(legacy.dump());
+        Check(!MatchStudioGraph(old, current, 4).allowed && MatchStudioGraph(old, held, 4).allowed,
+              "without a checkpoint older records still require the exact revision");
+        auto checkpoint = gui::detail::CreateSerializedGraphDocument("2.1");
+        gui::detail::WriteEditorGraphContent(checkpoint, trained, links, {}, {});
+        Check(!RestoreStudioReplayRevision(old, "broken") && !RestoreStudioReplayRevision(old, write().dump()) &&
+              !MatchStudioGraph(old, current, 4).allowed, "bad or unrelated checkpoint is insufficient");
+        Check(RestoreStudioReplayRevision(old, checkpoint.dump()) && MatchStudioGraph(old, current, 4).allowed &&
+              old.revision == held.revision, "recover only from the original checkpoint graph");
+    }
+    auto read = [](const nlohmann::json& doc) {
+        GraphDocument loaded;
+        std::string error;
+        const bool ok = ParseGraphDocument(doc.dump(), loaded, error);
+        Check(ok, "load graph for debugger: " + error);
+        return loaded;
+    };
+    auto prior = write();
+    for (auto& n : prior["nodes"]) n.erase("pin_identity_v1");
+    const auto saved = record(nodes, links);
+    const auto loaded = read(prior);
+    const auto reopened = record(loaded.nodes, loaded.links);
+    const auto match = MatchStudioGraph(saved, reopened, nodes[3].id);
+    Check(match.allowed && match.changed.empty(), "unchanged older graph must match, got " + match.reason +
+          " (first output " + std::to_string(links.front().from_pin) + " -> " +
+          std::to_string(loaded.links.front().from_pin) + ")");
+    Check(loaded.nodes[1].inputs.size() == 3 && saved.nodes[1].pins == reopened.nodes[1].pins,
+          "unconnected validation and test inputs retain their identity");
+    gui::NodeEditor editor;
+    Check(editor.LoadGraphFromString(prior.dump()), "editor opens older saved graph");
+    Check(MatchStudioGraph(saved, record(editor.GetNodes(), editor.GetLinks()), nodes[3].id).allowed,
+          "editor and headless graph identify the same saved run");
+
+    // Slots, not stale endpoint numbers, decide where the wire goes.
+    auto moved = prior;
+    moved["links"][0]["to_pin_index"] = 1;
+    const auto routed = read(moved);
+    Check(routed.links.front().to_pin == routed.nodes[1].inputs.at(1).id &&
+          !MatchStudioGraph(saved, record(routed.nodes, routed.links), nodes[1].id).allowed,
+          "older link rerouted to validation is a real edit");
+
+    // Simulate gaps from deletion, an unused input and a fan-out. Node order
+    // on disk is not the allocation order. The next edit needs a fresh ID.
+    const auto sparse = [](int id) { return 1000 - id * 7; };
+    for (auto& node : nodes) {
+        for (auto& pin : node.inputs) pin.id = sparse(pin.id);
+        for (auto& pin : node.outputs) pin.id = sparse(pin.id);
+    }
+    for (auto& link : links) {
+        link.from_pin = sparse(link.from_pin);
+        link.to_pin = sparse(link.to_pin);
+    }
+    std::swap(nodes[3], nodes[5]);
+    auto doc = write();
+    const auto original = record(nodes, links);
+    auto reopened_sparse = read(doc);
+    const auto after = record(reopened_sparse.nodes, reopened_sparse.links);
+    Check(MatchStudioGraph(original, after, 4).allowed && reopened_sparse.next_pin_id > sparse(1),
+          "nonconsecutive IDs survive and future allocations remain unique");
+    gui::NodeEditor second;
+    Check(second.LoadGraphFromString(doc.dump()), "open nonconsecutive IDs in the editor");
+    const auto file = root / "pin-identity.cyxgraph";
+    Check(SavedGraphTestAccess::Save(second, file.string()), "save reopened graph through the editor");
+    gui::NodeEditor third;
+    Check(third.LoadGraph(file.string()) && !third.HasUnsavedGraph() &&
+          MatchStudioGraph(original, record(third.GetNodes(), third.GetLinks()), 4).allowed,
+          "repeated editor save and disk reopen stay linked and clean");
+
+    auto edited = doc;
+    edited["links"][0]["to_pin_index"] = 2;
+    const auto changed = read(edited);
+    const auto rewired = MatchStudioGraph(original, record(changed.nodes, changed.links), 2);
+    Check(!rewired.allowed && rewired.changed.size() == 2 &&
+          changed.links[0].to_pin == changed.nodes[1].inputs[2].id,
+          "changed test wire reports only the removed and added directed endpoints");
+    edited = doc;
+    edited["nodes"][3]["parameters"]["units"] = "999";
+    const auto resized = read(edited);
+    const auto settings = MatchStudioGraph(original, record(resized.nodes, resized.links), 4);
+    Check(!settings.allowed && settings.changed.empty() && settings.reason == "Graph revision changed",
+          "a parameter edit differs from a rewire");
+    const auto foreign = RecordStudioGraph(root / "another-project", after.revision,
+                                           reopened_sparse.nodes, reopened_sparse.links);
+    Check(!MatchStudioGraph(original, foreign, 4).allowed, "saved IDs do not allow cross-project selection");
+
+    // Never apply a partial, malformed or stale map. All links must still
+    // resolve against factory slots and no saved ID can leak into allocation.
+    auto fallback = [&](nlohmann::json bad) {
+        const auto result = read(bad);
+        Check(result.nodes[0].outputs[0].id < 100 && result.next_pin_id < 100 &&
+              result.links[0].to_pin == result.nodes[1].inputs[0].id &&
+              !MatchStudioGraph(original, record(result.nodes, result.links), 1).allowed,
+              "unsafe pin metadata falls back as a whole");
+    };
+    for (const auto& value : std::vector<nlohmann::json>{0, -1, 1.5, "12", 2147483647, 4294967297ULL, sparse(1)}) {
+        auto bad = doc;
+        bad["nodes"][1]["pin_identity_v1"][0][1] = value;
+        fallback(bad);
+    }
+    auto missing = doc;
+    missing["nodes"].back().erase("pin_identity_v1");
+    fallback(missing);
+    for (int field : {0, 2, 3}) {
+        auto bad = doc;
+        bad["nodes"][1]["pin_identity_v1"][0][field] = 99;
+        fallback(bad);
     }
 }
 
@@ -570,6 +740,7 @@ int main() {
         const fs::path table = work / "survival.csv";
         const fs::path graph = work / "survival.cyxgraph";
         WriteTable(table);
+        CheckRecordingRoundTrip(work);
 
         // A graph saved before its data was loaded, reopened, then trained.
         {

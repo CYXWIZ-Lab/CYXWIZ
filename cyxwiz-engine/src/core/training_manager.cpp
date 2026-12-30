@@ -9,8 +9,14 @@
 #include "studio_replay_scope.h"
 #include "studio_restart.h"
 #include "arrow_dataset.h"
+#include "text_token_metadata.h"
+#include "parquet_backed_dataset.h"
+#include "data_budget.h"
+#include <map>
 #include "materialization_cache.h"
-#include "sha256_digest.h"
+#include "replay_digest.h"
+#include "sparse_feature_dataset.h"
+#include <arrow/api.h>
 #include "execution_device_context.h"
 #include "checkpoint_payload_io.h"
 #include <nlohmann/json.hpp>
@@ -262,6 +268,7 @@ struct TrainingManager::ReplayRecipe {
     TrainingConfiguration config;
     RunIdentity identity;
     ProcessDeviceSelection device;
+    std::string original_files;
 };
 
 bool TrainingManager::StartTrainingCommon(
@@ -699,6 +706,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
         result.metadata.val_loss != 0.0f ? fmt::format(", val_loss={:.4f}", result.metadata.val_loss) : std::string());
     return result;
 }
+
 namespace {
 
 // What the Dashboard shows of the run's own measure so far.
@@ -721,32 +729,126 @@ training_dashboard::RunFacts::Measure MeasureFactsOf(const TrainingMetrics& run,
     facts.learned = run.learned;
     return facts;
 }
+
+}  // namespace
+
 // Record positive evidence separately from the stamp fields used by ordinary
 // Resume. Never follow a path read from a checkpoint to find the original data.
-std::string IdentifyTable(RunIdentity& identity, const TrainingRecipe& recipe) {
-    if (!recipe.replay_table || identity.dataset_manifest_json.empty())
-        return "Replay needs one loaded local Arrow table.";
+std::string IdentifyReplayInputs(RunIdentity& identity, const TrainingRecipe& recipe,
+                                 const std::function<bool()>& cancelled) try {
+    if (recipe.replay_inputs.empty() || identity.dataset_manifest_json.empty())
+        return "Replay needs bound local readers.";
     auto files = nlohmann::json::parse(identity.dataset_manifest_json);
-    if (!files.is_object() || files.size() != 1) return "Replay needs one local data source.";
-    auto& entry = files.begin().value();
-    const auto path = entry.at("path").get<std::string>();
-    if (!std::filesystem::path(path).is_absolute() || !std::filesystem::is_regular_file(path))
-        return "The local input file is missing.";
+    if (!files.is_object() || files.size() != recipe.replay_inputs.size())
+        return "Each local source must have one unambiguous reader.";
+    ReplayDigest reader(cancelled);
+    std::map<std::string,std::string> paths;
     std::string sha, error;
-    if (!Sha256File(path,sha,error)) return "Input hash unavailable. " + error;
-    if (DataFilesManifestJson({{files.begin().key(),path}}) != identity.dataset_manifest_json)
+    for (const auto& input : recipe.replay_inputs) {
+        reader.Check();
+        const bool prepared = input.sparse || input.kind == "sequence";
+        std::string name = files.size() == 1 && input.name.empty() ? files.begin().key() : input.name;
+        // A prepared train result can have a generated name. Resolve it only
+        // after accounting for every named validation and test input.
+        if (prepared && input.role == "train" && !files.contains(name)) {
+            name.clear();
+            for (auto it = files.begin(); it != files.end(); ++it) {
+                const auto& key = it.key();
+                const bool held = std::any_of(recipe.replay_inputs.begin(), recipe.replay_inputs.end(),
+                    [&](const auto& other) { return other.role != "train" && other.name == key; });
+                if (held) continue;
+                if (!name.empty()) return "More than one source could be the training input.";
+                name = key;
+            }
+        }
+        if (!files.contains(name) || paths.contains(name) ||
+            bool(input.table) + bool(input.stream) + bool(input.sparse) + bool(input.media) != 1)
+            return "A reader is missing, repeated or bound to a different source.";
+        auto& entry = files.at(name);
+        const auto path = entry.at("path").get<std::string>();
+        if (!std::filesystem::path(path).is_absolute()) return "The local source path is incomplete.";
+        paths.emplace(name, path);
+        if (input.media) {
+            std::string folder;
+            sha.clear();
+            const auto why = input.media(path, cancelled, sha, folder);
+            if (!why.empty()) return why;
+            if (sha.empty() || folder.empty()) return "A media folder has no content identity.";
+            entry["folder_fingerprint"] = folder;
+        } else {
+            if (!std::filesystem::is_regular_file(path)) return "The local input file is missing.";
+            sha = reader.File(path);
+        }
+        if (!input.kind.empty()) entry["replay_reader"] = input.kind + "-v1";
+        entry["replay_sha256"] = sha;
+        if (files.size() > 1 || input.stream || !input.kind.empty()) {
+            entry["replay_role"] = input.role;
+            entry["replay_label"] = input.label;
+        }
+        if (input.media) continue;
+        if (input.sparse) {
+            const auto& csr = *input.sparse;
+            if (!csr.GetLabels()) return "Sparse labels are unavailable.";
+            ReplayDigest hash(cancelled);
+            hash.Add(std::to_string(csr.GetNumRows()));
+            hash.Add(std::to_string(csr.GetNumFeatures()));
+            hash.Array(csr.GetRowOffsets());
+            hash.Array(csr.GetColumnIndices());
+            hash.Array(csr.GetValues());
+            hash.Strings(csr.GetFeatureNames());
+            hash.Array(csr.GetPartition());
+            hash.Strings(csr.GetClassNames());
+            hash.Add(csr.GetLabelName());
+            hash.Add(csr.GetLabels()->type()->ToString());
+            const auto labels = arrow::Table::Make(arrow::schema({arrow::field("labels", csr.GetLabels()->type())}),
+                std::vector{std::const_pointer_cast<arrow::ChunkedArray>(csr.GetLabels())});
+            hash.Add(ComputeTableContentFingerprint(labels));
+            entry["replay_csr"] = hash.Finish();
+            continue;
+        }
+        if (input.kind == "sequence") {
+            if (recipe.replay_sequence.empty()) return "Token reader settings are unavailable.";
+            ReplayDigest hash(cancelled);
+            hash.Add(recipe.replay_sequence);
+            const auto schema = input.table ? input.table->GetSchema() : input.stream->GetSchema();
+            if (!schema) return "Token reader schema is unavailable.";
+            hash.Add(SchemaForTrainingIdentity(*schema));
+            entry["replay_windows"] = hash.Finish();
+        }
+        if (input.table) {
+            entry["replay_table"]=ComputeTableContentFingerprint(input.table->GetArrowTable());
+            entry["replay_schema"]=ComputeSchemaFingerprint(input.table->GetSchema());
+        } else {
+            // The file actually read can be a converted cache, distinct from Data Input.
+            const auto& stream=*input.stream;
+            const std::filesystem::path physical(stream.GetFilePath());
+            if (!physical.is_absolute() || !std::filesystem::is_regular_file(physical))
+                return "The prepared Parquet file is unavailable.";
+            const auto stamp=DataFilesManifestJson({{"stream",physical.string()}});
+            if (physical != std::filesystem::path(path)) sha = reader.File(physical);
+            if (stamp!=DataFilesManifestJson({{"stream",physical.string()}}))
+                return "The prepared Parquet file changed during verification.";
+            entry["replay_parquet_sha256"]=sha;
+            entry["replay_groups"]=stream.GetNumRowGroups();
+            entry["replay_rows"]=stream.GetNumRows();
+            entry["replay_budget"]=DataBudgetBytes();
+            entry["replay_schema"]=ComputeSchemaFingerprint(stream.GetSchema());
+        }
+    }
+    reader.Check();
+    if (DataFilesManifestJson(paths) != identity.dataset_manifest_json)
         return "The local input changed while checking it.";
-    entry["replay_sha256"] = sha;
-    entry["replay_table"] = ComputeTableContentFingerprint(recipe.replay_table->GetArrowTable());
-    entry["replay_schema"] = ComputeSchemaFingerprint(recipe.replay_table->GetSchema());
     const auto manifest = files.dump(2);
     Sha256Hasher hash;
     if (!hash.Update(manifest,error) || !hash.Finish(sha,error)) return error;
     identity.dataset_manifest_json = manifest;
     identity.dataset_fingerprint = sha;
     return {};
+} catch (const std::exception& e) {
+    return std::string("Input verification stopped. ") + e.what();
 }
 
+namespace {
 // Look only at corresponding float tensors at the *same* optimizer step.
 // Shape, metadata, scheduler and integer changes have no comparable float cell.
 void FirstReplayDifference(const std::filesystem::path& target, const CheckpointManifestV2& expected,
@@ -795,12 +897,13 @@ void FirstReplayDifference(const std::filesystem::path& target, const Checkpoint
 }
 
 std::string RestartRefusal(const std::string& run, const CheckpointView& start,
-                           const CheckpointView& end, const StudioRestart& inputs) {
+                           const CheckpointView& end, const StudioRestart& inputs, const std::function<bool()>& cancelled) {
     if (!inputs.error.empty()) return inputs.error;
     const auto& config = inputs.config;
-    if (!inputs.recipe || !inputs.recipe.replay_table || config.embedding_output || config.generation_preview.enabled ||
-        config.learning_rate_range.enabled || config.HasFields() || config.sequence_batch.enabled)
-        return "Only single-table runs without external training outputs can be reconstructed.";
+    if (!inputs.recipe || inputs.recipe.replay_inputs.empty() || config.embedding_output || config.generation_preview.enabled ||
+        config.learning_rate_range.enabled || config.HasFields() ||
+        config.sequence_batch.enabled != !inputs.recipe.replay_sequence.empty())
+        return "Restart requires bound local readers without external training outputs.";
     const auto& a = start.Runtime();
     const auto& b = end.Runtime();
     if (!std::in_range<int>(a.model_seed) || !std::in_range<int>(a.dataloader_seed))
@@ -837,24 +940,40 @@ std::string RestartRefusal(const std::string& run, const CheckpointView& start,
     const auto device = ArrayFireBackendNameForContext(static_cast<int>(af::getActiveBackend())) +
                         ":" + std::to_string(af::getDevice());
     if (a.plan.execution_device != device) return "Select the recorded device " + a.plan.execution_device + ".";
-    if (auto why = IdentifyTable(local,inputs.recipe); !why.empty()) return why;
+    if (auto why = IdentifyReplayInputs(local,inputs.recipe,cancelled); !why.empty()) return why;
     if (local.dataset_fingerprint != old.dataset_fingerprint ||
         local.dataset_manifest_json != old.dataset_manifest_json ||
         old.dataset_manifest_json != end.Identity().dataset_manifest_json ||
-        old.dataset_fingerprint != end.Identity().dataset_fingerprint)
+        old.dataset_fingerprint != end.Identity().dataset_fingerprint) {
+        const auto was = nlohmann::json::parse(old.dataset_manifest_json, nullptr, false);
+        const auto now = nlohmann::json::parse(local.dataset_manifest_json);
+        for (const auto& [key, entry] : now.items()) {
+            if (!was.contains(key)) return "The source or its role changed.";
+            const auto& recorded = was.at(key);
+            if (!recorded.is_object()) return "Missing reader evidence.";
+            for (std::string field : {"replay_reader", "replay_role", "replay_label", "replay_windows",
+                                      "replay_csr", "replay_groups", "replay_budget", "replay_sha256"})
+                if (entry.contains(field) && (!recorded.contains(field) || recorded.at(field) != entry.at(field))) {
+                    if (field == "replay_windows") return "Token reader settings or vocabulary changed.";
+                    if (field == "replay_csr") return "Sparse values, vocabulary, labels or split changed.";
+                    if (field == "replay_sha256") return "The source content or media order changed.";
+                    return "The reader, role or Parquet layout changed.";
+                }
+        }
         return "The local file, prepared rows or schema changed.";
+    }
     return {};
 }
 } // namespace
 
 std::string CheckStudioRestart(const std::string& run, const std::filesystem::path& from,
-                               const std::filesystem::path& target, const StudioRestart& inputs) {
+                               const std::filesystem::path& target, const StudioRestart& inputs, const std::function<bool()>& cancelled) {
     std::string error;
     const auto start = OpenCheckpoint(from,error);
     if (!start) return error;
     const auto end = OpenCheckpoint(target,error);
     if (!end) return error;
-    return RestartRefusal(run,*start,*end,inputs);
+    return RestartRefusal(run,*start,*end,inputs,cancelled);
 }
 
 bool TrainingManager::CanReplay(const std::string& run) const {
@@ -882,7 +1001,7 @@ std::string TrainingManager::VerifyReplay(const std::string& run, const std::fil
         std::atomic<bool>& active;
         ~Done() { active = false; }
     } done{replaying_};
-    const auto stop = [&] { return stop_requested_.load() || cancelled(); };
+    const auto stop = [&] { return stop_requested_.load() || (cancelled && cancelled()); };
     if (plugin::PluginTrainingHookManager::Instance().GetHookCount())
         return "Replay unavailable while training plug-ins are attached.";
     Device::ActivateProcessDeviceOnThisThread();
@@ -895,11 +1014,28 @@ std::string TrainingManager::VerifyReplay(const std::string& run, const std::fil
     const auto end = OpenCheckpoint(target, error);
     if (!end) return error;
     if (restart) {
-        const auto why = RestartRefusal(run,*start,*end,*restart);
+        const auto why = RestartRefusal(run,*start,*end,*restart,stop);
         if (!why.empty()) return "Read only. " + why;
         auto identity = start->Identity();
         identity.partition_fingerprint.clear(); // require the rebuilt batcher to produce its own
-        source = std::make_shared<ReplayRecipe>(ReplayRecipe{run,restart->recipe,restart->config,identity,*device});
+        source = std::make_shared<ReplayRecipe>(ReplayRecipe{run,restart->recipe,restart->config,identity,*device,
+                                                          restart->identity.dataset_manifest_json});
+    }
+    const auto recheck = [&]() -> std::string {
+        if (std::none_of(source->recipe.replay_inputs.begin(), source->recipe.replay_inputs.end(),
+                         [](const auto& input) { return input.stream || !input.kind.empty(); })) return {};
+        // A retained reader can still reference files that changed under it.
+        RunIdentity current;
+        current.dataset_manifest_json=source->original_files;
+        if (auto why=IdentifyReplayInputs(current,source->recipe,stop); !why.empty()) return "Read only. "+why;
+        if (current.dataset_manifest_json!=source->identity.dataset_manifest_json ||
+            current.dataset_manifest_json!=start->Identity().dataset_manifest_json ||
+            current.dataset_manifest_json!=end->Identity().dataset_manifest_json)
+            return "Read only. Streamed input bytes or reader settings changed.";
+        return {};
+    };
+    if (!restart) {
+        if (const auto why = recheck(); !why.empty()) return why;
     }
     const auto& a = start->Runtime();
     const auto& b = end->Runtime();
@@ -970,6 +1106,8 @@ std::string TrainingManager::VerifyReplay(const std::string& run, const std::fil
     if (computed.empty()) return "Replay did not reach the target. " + worker->GetMetrics().terminal_reason;
     const auto replay = OpenCheckpoint(computed, error);
     if (!replay) return error;
+    if (replay->Identity().partition_fingerprint!=end->Identity().partition_fingerprint)
+        return "Replay diverged in the rebuilt dataset partition.";
     if (restart && !replay->MatchesReplayEnvironment(*end,error))
         return "Replay diverged. " + error;
     const auto actual = LoadCheckpointManifestV2(computed, error);
@@ -986,13 +1124,21 @@ std::string TrainingManager::VerifyReplay(const std::string& run, const std::fil
         r.plan.execution_device != b.plan.execution_device) return "Replay diverged in the runtime cursor, device or data order.";
     for (const auto kind : {CheckpointPayloadKind::ModelParameters, CheckpointPayloadKind::OptimizerState,
                             CheckpointPayloadKind::SchedulerState}) {
-        if (digest(*actual, kind) != digest(*expected, kind)) {
+        const auto saved = digest(*expected, kind);
+        if (saved.empty() && (kind != CheckpointPayloadKind::SchedulerState ||
+                              b.scheduler_step_count > 0 || !expected->scheduler_type.empty()))
+            return "Unavailable. Missing recorded " + ToString(kind) + " payload.";
+        if (digest(*actual, kind) != saved) {
             if (difference) FirstReplayDifference(target,*expected,computed,*actual,kind,stop,*difference);
             if (stop()) return "Replay cancelled.";
             return "Replay diverged in " + ToString(kind) + " at step " + std::to_string(b.optimizer_step_count);
         }
     }
-    return "Replay matched model, optimizer, scheduler and cursor at step " + std::to_string(b.optimizer_step_count);
+    if (const auto why = recheck(); !why.empty()) return why;
+    if (stop()) return "Replay cancelled.";
+    const std::string parts = expected->scheduler_type.empty()
+        ? "model, optimizer and cursor (no scheduler)" : "model, optimizer, scheduler and cursor";
+    return "Replay matched " + parts + " at step " + std::to_string(b.optimizer_step_count);
 }
 
 void TrainingManager::StopTraining() {
@@ -1075,6 +1221,8 @@ void TrainingManager::TrainingThreadFunc(
     std::function<void(bool)> node_editor_callback)
 {
     spdlog::info("TrainingManager: Training thread started");
+    std::string original_files;
+    std::shared_ptr<RunIdentity> recorded;
 
     // Make the run here (TOFIX242 2.3d): its batchers are built on this
     // thread, on the device the caller's thread had selected (ArrayFire's
@@ -1096,13 +1244,14 @@ void TrainingManager::TrainingThreadFunc(
         // in its folder at epoch ends; a resume continues its checkpoint.
         if (made && run_checkpoints) {
             if (run_checkpoints->live && run_checkpoints->keep > 0 && run_checkpoints->resume_from.empty() &&
-                recipe.replay_table && !stop_requested_.load()) {
-                try {
-                    const auto why = IdentifyTable(run_checkpoints->identity,recipe);
+                !recipe.replay_inputs.empty() && !stop_requested_.load()) {
+                original_files = run_checkpoints->identity.dataset_manifest_json;
+                recorded = std::make_shared<RunIdentity>();
+                made->SetPreparedReaderCheck([this, recorded, recipe](RunIdentity& identity) {
+                    const auto why = IdentifyReplayInputs(identity, recipe, [this] { return stop_requested_.load(); });
                     if (!why.empty()) spdlog::info("Studio Debugger: restart replay unavailable. {}",why);
-                } catch (const std::exception& e) {
-                    spdlog::warn("Studio Debugger: restart input verification unavailable. {}",e.what());
-                }
+                    else *recorded = identity;
+                });
             }
             made->SetStudioDebug(std::move(run_checkpoints->studio_graph), run_checkpoints->live);
             if (run_checkpoints->keep > 0) {
@@ -1759,10 +1908,13 @@ void TrainingManager::TrainingThreadFunc(
                     : completed_config.dataset_roles.train.label_column;
             if (success && info->model_device && run_checkpoints && run_checkpoints->live &&
                 run_checkpoints->resume_from.empty() && !config.embedding_output && !config.generation_preview.enabled &&
-                !config.learning_rate_range.enabled && !config.HasFields()) {
+                !config.learning_rate_range.enabled && !config.HasFields() &&
+                config.loss_type != gui::NodeType::PreferencePairLoss &&
+                !recipe.replay_inputs.empty()) {
                 const auto id = run_checkpoints->live->Read().run;
                 if (!id.empty()) replay_recipe_ = std::make_shared<ReplayRecipe>(
-                    ReplayRecipe{id, recipe, config, run_checkpoints->identity, *info->model_device});
+                    ReplayRecipe{id, recipe, config, recorded && !recorded->dataset_manifest_json.empty() ? *recorded : run_checkpoints->identity,
+                                 *info->model_device, std::move(original_files)});
             }
             last_trained_model_ = current_executor_->ReleaseModel();
             last_optimizer_ = current_executor_->ReleaseOptimizer();

@@ -145,6 +145,9 @@ CrossAttentionModule::CrossAttentionModule(size_t embed_dim, size_t num_heads, f
     layer_ = std::make_unique<MultiHeadAttentionLayer>(
         attention_configuration_detail::CheckedAttentionDimension(embed_dim_, "embed_dim"),
         attention_configuration_detail::CheckedAttentionDimension(num_heads_, "num_heads"), dropout, use_bias);
+    // Query, Key and Value are the graph's only inputs. The unmasked
+    // provider accepts distinct query and key lengths.
+    layer_->DeclareStandardMask(false);
 }
 
 Tensor CrossAttentionModule::Forward(const Tensor& /*input*/) {

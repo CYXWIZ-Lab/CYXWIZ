@@ -25,6 +25,9 @@ bool IsOutsideTheModel(gui::NodeType type);
 // FNV-1a 64-bit over the parts above (not a cryptographic use).
 uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 
+// Only for Studio replay. Keep model, checkpoint and run revisions unchanged.
+uint64_t StudioReplayRevision(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
 // The same, as kept with a model (lower-case hex, no leading zeros).
 std::string ModelGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 

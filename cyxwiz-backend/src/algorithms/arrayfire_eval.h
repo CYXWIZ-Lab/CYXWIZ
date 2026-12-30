@@ -16,42 +16,60 @@
 
 #include <arrayfire.h>
 
-#include <algorithm>
+#include <cstddef>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
 namespace cyxwiz {
 
-// Evaluates the given arrays in place, together (one kernel where they share
-// work). An evaluated array keeps its values; only its lazy form goes. All must
-// have one shape and one type: ArrayFire throws otherwise (errors 203 and 204).
+// A layer count or a batch size must not turn into a kernel argument count.
+// Keep runtime lists independent by default. Opt in to a single launch
+// only for small outputs sharing a bounded expression (e.g. pitch states).
+enum class ArrayEvalMode { Independent, SharedInputs };
+
+namespace detail {
+
+inline void EvalInPlace(af::array* const* arrays, std::size_t count, ArrayEvalMode mode) {
+    if (!count) return;
+    // Output count alone cannot tell us the bytes in a lazy graph. This
+    // guard keeps groups small. Callers must also bound input depth.
+    constexpr std::size_t max_shared_outputs = 8;
+    if (mode == ArrayEvalMode::SharedInputs && count <= max_shared_outputs) {
+        af::eval(static_cast<int>(count), const_cast<af::array**>(arrays));
+        return;
+    }
+    // Preserve the joint evaluation contract across the entire group.
+    // Reject a mismatched tail before evaluating any earlier expression.
+    const auto dims = arrays[0]->dims();
+    const auto type = arrays[0]->type();
+    for (std::size_t i = 1; i < count; ++i) {
+        if (arrays[i]->dims() != dims)
+            throw af::exception("Evaluation requires matching shapes", __FILE__, __LINE__, AF_ERR_SIZE);
+        if (arrays[i]->type() != type)
+            throw af::exception("Evaluation requires matching types", __FILE__, __LINE__, AF_ERR_TYPE);
+    }
+    for (std::size_t i = 0; i < count; ++i) arrays[i]->eval();
+}
+
+}  // namespace detail
+
+// Evaluate the original arrays, including const handles. All outputs must
+// have the same shape and type. Small fixed groups can share a kernel.
 template <typename... Arrays>
 inline void EvalArrays(const Arrays&... arrays) {
     static_assert(sizeof...(Arrays) > 0, "EvalArrays needs at least one array");
     static_assert((std::is_same_v<Arrays, af::array> && ...), "EvalArrays takes af::array values");
     af::array* list[] = {const_cast<af::array*>(&arrays)...};
-    af::eval(static_cast<int>(sizeof...(Arrays)), list);
+    detail::EvalInPlace(list, sizeof...(Arrays), ArrayEvalMode::SharedInputs);
 }
 
-// The same for arrays known only at run time (one per weight tensor, say). All
-// must have one shape and one type, as for EvalArrays; an empty list does nothing. Up to
-// 16 arrays go into one launch: a kernel's inputs and outputs are its
-// parameters, and a device caps their size (4352 bytes on NVIDIA OpenCL).
-//
-// Sixteen is no bound for every device. The cap counts the inputs of all the
-// arrays of a launch, and Intel's integrated GPU under macOS takes 1024 bytes
-// (CL_DEVICE_MAX_PARAMETER_SIZE; the CPU, as an OpenCL device there, 4096).
-// Sixteen running means of three inputs each were refused there
-// (CL_INVALID_KERNEL at clCreateKernel; fourteen passed), and training stopped
-// at its second progress report (2026-12-30). Keep a list for arrays that share
-// work and have few inputs each. Evaluate independent carried values one at a
-// time (x.eval()), as TrainingHealthRecorder::OnStep does.
-inline void EvalArrayList(const std::vector<af::array*>& arrays) {
-    constexpr size_t kPerLaunch = 16;
-    for (size_t first = 0; first < arrays.size(); first += kPerLaunch) {
-        const size_t count = (std::min)(kPerLaunch, arrays.size() - first);
-        af::eval(static_cast<int>(count), const_cast<af::array**>(arrays.data() + first));
+inline void EvalArrayList(const std::vector<af::array*>& arrays,
+                          ArrayEvalMode mode = ArrayEvalMode::Independent) {
+    for (const auto* array : arrays) {
+        if (!array) throw std::invalid_argument("EvalArrayList received a null array");
     }
+    detail::EvalInPlace(arrays.data(), arrays.size(), mode);
 }
 
 }  // namespace cyxwiz

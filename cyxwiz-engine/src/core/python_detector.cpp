@@ -248,29 +248,42 @@ std::string PythonDetector::GetRequirementError(const PythonInstallation& python
 }
 
 std::vector<PythonDetector::PythonInstallation> PythonDetector::FindAllPythonInstallations() {
-    std::vector<PythonInstallation> installations;
-    auto candidates = GetCandidatePaths();
+    return DiscoverForSetup({}, ScanMode::All).found;
+}
 
-    spdlog::info("Scanning for Python installations ({} candidates)...", candidates.size());
+PythonDetector::SetupResult PythonDetector::DiscoverForSetup(const std::string& configured, ScanMode mode) {
+    SetupResult result;
+    auto& installations = result.found;
+    // Prefer the configured or bundled interpreter even when it is outside
+    // the usual search paths. A usable selection needs no directory walk.
+    if (!configured.empty()) {
+        if (auto python = CheckPython(configured)) {
+            result.configured_ok = MeetsRequirements(*python);
+            installations.push_back(std::move(*python));
+            if (result.configured_ok && mode == ScanMode::FirstUsable) return result;
+        }
+    }
 
-    // Launcher aliases and PATH entries can resolve to the same executable.
-    // Probe venv and pip once per executable, keeping discovery order.
+    const auto candidates = GetCandidatePaths();
+    spdlog::info("Checking up to {} Python candidates", candidates.size());
+
+    // The setup dialog automatically uses the first compatible interpreter
+    // in discovery order. Deduplicate resolved launcher aliases before the
+    // two tool probes, including aliases for the configured interpreter.
     const auto found = [&](const std::string& path) {
         return std::any_of(installations.begin(), installations.end(),
                            [&](const auto& existing) { return existing.executable_path == path; });
     };
     for (const auto& candidate : candidates) {
-        if (found(candidate)) continue;
+        if (candidate == configured || found(candidate)) continue;
         auto python = ReadInterpreter(candidate);
         if (!python || found(python->executable_path)) continue;
         CheckTools(*python);
         spdlog::info("Found Python: {} ({})", python->executable_path, python->version);
         installations.push_back(std::move(*python));
+        if (mode == ScanMode::FirstUsable && MeetsRequirements(installations.back())) break;
     }
-
-    spdlog::info("Found {} Python installation(s)", installations.size());
-
-    return installations;
+    return result;
 }
 
 std::optional<PythonDetector::PythonInstallation> PythonDetector::FindBestPython() {

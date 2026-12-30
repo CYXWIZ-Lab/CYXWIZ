@@ -25,6 +25,8 @@ struct Batch;  // dataset_batcher.h
 // model tensor. Observe the return before it joins any other consumer's value.
 struct BackwardObserver {
     virtual ~BackwardObserver() = default;
+    // Only the executor can prove a node was not reached by any loss gradient.
+    virtual void Skipped(int /*node*/) noexcept {}
     virtual void LossReturn(size_t head, const Tensor& value) noexcept = 0;
     virtual void Sequential(size_t module, bool input, const Tensor& value) noexcept = 0;
     virtual void Graph(int node, int pin, int slot, bool input, int source, int output,

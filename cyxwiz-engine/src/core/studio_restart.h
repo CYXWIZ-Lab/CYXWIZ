@@ -10,6 +10,12 @@ struct StudioRestart {
     TrainingRecipe recipe;
     RunIdentity identity;
     std::string error;
+    // A prepared artifact can be large. Open it on the debugger task, only
+    // after an explicit check or rebuild, without publishing to the registry.
+    std::function<void(StudioRestart&)> prepare{};
+    void Prepare() {
+        if (auto load = std::move(prepare); load && error.empty()) load(*this);
+    }
 };
 
 struct ReplayDifference {
@@ -20,6 +26,10 @@ struct ReplayDifference {
     int step = 0;
 };
 
+// Only call with an identity freshly constructed from the open local graph.
+std::string IdentifyReplayInputs(RunIdentity& identity, const TrainingRecipe& recipe,
+                                 const std::function<bool()>& cancelled = {});
 std::string CheckStudioRestart(const std::string& run, const std::filesystem::path& from,
-                               const std::filesystem::path& target, const StudioRestart& inputs);
+                               const std::filesystem::path& target, const StudioRestart& inputs,
+                               const std::function<bool()>& cancelled = {});
 } // namespace cyxwiz

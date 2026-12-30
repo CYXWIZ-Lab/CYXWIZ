@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 related:
   - studio-debugger-differences.md
   - studio-debugger-backward.md
@@ -257,8 +257,11 @@ Return to the digit graph before continuing.
 1. On the unchanged graph, start **Train** with **F5**. Wait for completion.
 2. In **Overview > Compare**, choose **Open saved runs**. If a run is
    already open, choose **Change run**. Find the training recording by
-   project and time, then choose **Compare** on its row. Check the run ID
-   and snapshot count in **Inspector**. **Snapshots** lists the recorded epochs.
+   project and time. If another window saved the recording, choose
+   **Refresh** in **Overview > Runs**. Use **All projects** to include
+   older recordings without a project identity. Choose **Compare** on
+   the matching row. Check the run ID and snapshot count in **Inspector**.
+   **Snapshots** lists the recorded epochs.
 3. In **Training > Loss & metrics**, select the last epoch on the curve.
    The point summarizes the epoch. It cannot identify which digit
    contributed most to the loss. You need a snapshot to inspect tensors.
@@ -377,10 +380,25 @@ In **Model > Layers**, check the inspector. With the matching graph and
 the original CSV available, the engine can reload the data and evaluate
 the saved model without another Local Debug run. Check whether the
 inspector reports a fresh evaluation or a recorded result.
+If **Only input memory estimates differ** appears, you can still
+follow the [saved result to its inputs](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs).
 
-If the project or graph changed, use the saved **Reference canvas**.
-A similarly named node on the current canvas can represent a different
-computation.
+### Check a saved run against the open graph
+
+Open the recording, then choose **Overview > Runs**. Select a node on
+the **Reference canvas** to see the recorded input and output pins.
+
+- **Link available** means the project, graph revision and pins match.
+  Choose **Focus in Studio** to select that node on the live canvas.
+- **Reference only** keeps navigation inside the recording. If you see
+  **Connections changed**, choose **Inspect changed input**. Compare the
+  source node and pin in the warning with the recorded route below the
+  canvas. Choose **Inspect recording** to open that node in replay.
+
+New graph files save the identities of every pin, including unused inputs.
+Older files may lack enough information to verify a match after reopening.
+If that happens, inspect the recording before editing any wires. Two nodes
+with the same name can represent different computations.
 
 ## Clean up and continue
 
@@ -390,12 +408,22 @@ two training runs](studio-debugger-differences.md). Save **Activations** and
 Use the same project, graph, device and seeds for both runs.
 
 To inspect the rows behind a training point, [trace a sample in Replay](studio-debugger-sample-trace.md).
+Open [Visuals](studio-debugger-sample-trace.md#explore-a-recording-visually) to compare fixed predictions, check which gradients were retained and follow the recorded backward path.
+Use [Trace this result](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs) to follow one saved value through a branch or inspect the class score behind a prediction.
+
+Use [Explain one optimizer update](studio-debugger-sample-detail.md#explain-one-optimizer-update) to see how the recorded gradients, penalties and optimizer state changed a weight.
 [Inspect training and validation samples](studio-debugger-sample-detail.md) to follow pin gradients, transformations and loss contributions across heads.
 Use [Split audit](studio-debugger-sample-trace.md#check-split-evidence) to compare recordings and check which source supplied an item.
+[Investigate a split](studio-debugger-sample-trace.md#investigate-a-split) to look for shared targets, check group separation and follow a feature back to its preprocessing history.
 To see how two loss heads contribute to one gradient, follow the
 [branching classifier tutorial](studio-debugger-backward.md).
 
-Keep the project copy and recording for [Watch tensors and pause training](studio-debugger-watches.md).
+Use the same project in [Watch tensors and pause training](studio-debugger-watches.md)
+to stop on a specific input or output, follow its gradient and find the
+matching event in Console.
+To investigate a change across multiple batches, [check for sustained changes](studio-debugger-watches.md#6-check-for-sustained-changes).
+Compare activation shifts, small incoming gradients and persistently
+inactive ReLU units, then reopen the first warning in the saved run.
 To finish here, restore your [layer capture settings](../user-guide/training/layer-capture.md)
 and close the copy. Keep its run folder if you want to reopen these snapshots.
 

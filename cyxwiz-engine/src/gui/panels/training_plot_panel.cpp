@@ -1466,7 +1466,7 @@ bool TrainingPlotPanel::IsPreparing() const {
 }
 
 void TrainingPlotPanel::SetPreparationFailed(
-    const std::string& error_message) {
+    const std::string& error_message, bool device_only) {
     std::lock_guard<std::mutex> lock(data_mutex_);
 
     if (is_training_) {
@@ -1476,6 +1476,7 @@ void TrainingPlotPanel::SetPreparationFailed(
     is_preparing_ = false;
     is_training_ = false;
     preparation_failed_ = true;
+    preparation_device_only_ = device_only;
     preparation_error_message_ = error_message;
     preparation_status_message_.clear();
     preparation_progress_ = 0.0f;
@@ -1484,6 +1485,17 @@ void TrainingPlotPanel::SetPreparationFailed(
     terminal_reason_ = error_message;
     ClearMissingValues();
     word_vector_runs_.EndAllLive(false, error_message);
+}
+
+bool TrainingPlotPanel::ClearVerifiedDeviceFailure() {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    if (!preparation_failed_ || !preparation_device_only_ || is_training_ || is_preparing_ ||
+        terminal_status_ != "failed" || terminal_reason_ != preparation_error_message_) return false;
+    preparation_failed_ = preparation_device_only_ = false;
+    preparation_error_message_.clear();
+    terminal_status_.clear();
+    terminal_reason_.clear();
+    return true;
 }
 
 void TrainingPlotPanel::RecordMaterializationProgress(

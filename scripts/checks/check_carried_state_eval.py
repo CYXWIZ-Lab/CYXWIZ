@@ -14,7 +14,9 @@ Three rules:
    optimizer state, training accumulators, health sums) sits in a block that
    evaluates (af::eval(x), x.eval(), EvalArrays(...) or EvalArrayList(...)).
    Each entry must still match: a rename or a move fails the check until the
-   list follows it.
+   list follows it. Health norms must be evaluated individually inside the
+   weight loop: combining independent norms can exceed OpenCL's kernel
+   parameter limit even when the expressions cover only one step.
 2. Anywhere in the Engine, backend, server node or plugin source, a data member
    (name_) assigned an ArrayFire expression over its own old value
    (x_ = f(x_), x_ += ...) sits in a block that evaluates. A member re-viewed
@@ -38,7 +40,7 @@ from check_random_sources import FOLDERS, SUFFIXES, strip_comments
 EVAL = re.compile(r'\baf::eval\s*\(|\.eval\s*\(\s*\)|\bEvalArray(?:s|List)\s*\(')
 AF_EVAL_CALL = re.compile(r'\baf::eval\s*\(')
 
-# (file, update pattern, what is carried)
+# (file, update pattern, what is carried, optional array evaluated by itself)
 CARRIED = [
     ('cyxwiz-backend/src/algorithms/sequential/normalization_modules.cpp',
      r'\brunning_(mean|var)_\s*=\s*Tensor::FromSemanticArray\b', 'BatchNorm running statistics'),
@@ -59,10 +61,20 @@ CARRIED = [
      r'\bvelocity->second\.SetFromSemanticArray\b', 'SGD momentum'),
     ('cyxwiz-backend/src/algorithms/optimizers',
      r'\bparam\.SetFromSemanticArray\b', 'parameters stepped by an optimizer'),
+    ('cyxwiz-engine/src/core/training_executor.cpp',
+     r'\breturn\s+tensor_math_utils::FromElementwiseArray\(\s*result\s*,',
+     'accumulated gradients', 'result'),
+    # Loss and accuracy now live in MetricAccumulator. Check each update
+    # separately so a rename cannot hide behind a different matching counter.
     ('cyxwiz-engine/src/core/metric_accumulator.cpp',
-     r'\b(sums|counts)_\s*=\s*next\b', "a pass's loss, weight and metric sums"),
+     r'\bsums_\s*=\s*next\b', 'loss, weight and error sums', 'next'),
+    ('cyxwiz-engine/src/core/metric_accumulator.cpp',
+     r'\bcounts_\s*=\s*next\b', 'classification counts', 'next'),
+    ('cyxwiz-engine/src/core/metric_accumulator.cpp',
+     r'\bregression_count_\s*=\s*next\b', 'masked regression count', 'next'),
+    # All three ways of updating stats.value converge at the sample count.
     ('cyxwiz-engine/src/core/training_health.cpp',
-     r'\bstats\.value\s*=(?!=)', 'gradient-norm sums of the training health report'),
+     r'\+\+\s*stats\.samples\b', 'per-weight gradient norms', 'stats.value'),
     ('cyxwiz-engine/src/core/training_health.cpp',
      r'\bkept\s*=', 'ReLU maxima of the training health report'),
 ]
@@ -139,15 +151,17 @@ def main():
             cache[path] = strip_comments(path.read_text(encoding='utf-8', errors='replace'))
         return cache[path]
 
-    for where, pattern, what in CARRIED:
+    for where, pattern, what, *required in CARRIED:
+        evaluation = re.compile(r'\b' + re.escape(required[0]) + r'\.eval\s*\(\s*\)') if required else EVAL
         found = 0
         for path in sources(root, where):
             code = code_of(path)
             for match in re.finditer(pattern, code):
                 found += 1
-                if not EVAL.search(enclosing_block(code, match.start())):
+                if not evaluation.search(enclosing_block(code, match.start())):
+                    expected = f'{required[0]}.eval()' if required else 'an eval'
                     problems.append(f'{path.relative_to(root).as_posix()}:{line_of(code, match.start())}: '
-                                    f'{what} updated without an eval in the same block')
+                                    f'{what} updated without {expected} in the same block')
         if found == 0:
             problems.append(f'{where}: no update of the {what} matches {pattern!r} '
                             '(moved or renamed? update CARRIED in this check)')

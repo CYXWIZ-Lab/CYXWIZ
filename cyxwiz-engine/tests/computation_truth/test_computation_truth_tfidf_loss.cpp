@@ -16,6 +16,7 @@
 #include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
+#include <cyxwiz/training_trace.h>
 
 #include "algorithms/arrayfire_backend_utils.h"
 
@@ -1272,8 +1273,60 @@ void TestCrossEntropyLabelResidency() {
           "CE must report the first invalid Int64 host label without narrowing, readback or a stale count");
 }
 
+void TestCrossEntropyAllValidRows() {
+    using namespace cyxwiz;
+    struct Rows final : LossTrace {
+        Tensor terms, mass, valid;
+        bool has_denominator = false;
+        int calls = 0;
+        void OnCrossEntropy(const Loss*, const af::array& losses, const af::array& weights,
+                            const af::array& mask, const af::array* denominator,
+                            const af::array&, float) noexcept override try {
+            terms = Tensor::FromSemanticArray(losses, {3});
+            mass = Tensor::FromSemanticArray(weights, {3});
+            valid = Tensor::FromSemanticArray(mask, {3});
+            has_denominator = denominator != nullptr;
+            ++calls;
+        } catch (...) {
+            calls = -1;
+        }
+    };
+    // A non-power-of-two batch distinguishes a scalar mean from the sum.
+    const auto logits = DeviceFloatTensor({3, 2}, std::vector<float>(6, 0.f));
+    const int32_t ids[] = {0, 1, 0};
+    const Tensor labels({3}, ids, DataType::Int32);
+    for (const auto reduction : {Reduction::Mean, Reduction::Sum}) {
+        CrossEntropyLoss loss(reduction);
+        const bool mean = reduction == Reduction::Mean;
+        const size_t before = g_host_sync_events->size();
+        Rows rows;
+        struct RestoreTrace {
+            LossTrace* previous;
+            ~RestoreTrace() { ExchangeLossTrace(previous); }
+        } restore{ExchangeLossTrace(&rows)};
+        const auto value = loss.Forward(logits, labels);
+        const auto gradient = loss.Backward(logits, labels);
+        Check(g_host_sync_events->size() == before, "CE all-valid rows triggered a readback");
+        Check(rows.calls == 1 && rows.has_denominator == mean, "CE all-valid trace reduction");
+        Check(ReadBack(rows.mass, "CE trace mass") == std::vector<float>(3, 1.f) &&
+                  ReadBack(rows.valid, "CE trace validity") == std::vector<float>(3, 1.f),
+              "CE all-valid trace must keep unit mass and validity for each row");
+        for (float term : ReadBack(rows.terms, "CE trace loss"))
+            CheckNear(term, std::log(2.f), 1e-6f, "CE all-valid trace row loss");
+        CheckNear(ReadBack(value, "CE all-valid loss")[0], (mean ? 1.f : 3.f) * std::log(2.f),
+                  1e-6f, "CE all-valid reduced loss");
+        const auto actual = ReadBack(gradient, "CE all-valid gradient");
+        Check(actual.size() == 6, "CE all-valid gradient size");
+        for (size_t i = 0; i < actual.size(); ++i) {
+            const float delta = ids[i / 2] == static_cast<int32_t>(i % 2) ? -.5f : .5f;
+            CheckNear(actual[i], mean ? delta / 3.f : delta, 1e-6f, "CE all-valid gradient");
+        }
+    }
+}
+
 void TestCrossEntropyMatrixParity(const json& cases) {
     TestCrossEntropyLabelResidency();
+    TestCrossEntropyAllValidRows();
     const auto& matrix = cases.at("cross_entropy_matrix_f32");
     Check(matrix.is_array() && !matrix.empty(),
           "CrossEntropy matrix fixture must be non-empty");

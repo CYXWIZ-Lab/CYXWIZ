@@ -273,6 +273,44 @@ bool ProbePreparedData(const MaterializationCacheConfig& config,
     return true;
 }
 
+static std::optional<PreparedReaders> OpenPreparedReaders(const MaterializationCacheManifest& manifest,
+                                                           const PreparedDataKey& key,
+                                                           const std::string& name, std::string* error) {
+    PreparedReaders data;
+    if (key.sparse) {
+        auto loaded = SparseFeatureDatasetCache::Load(manifest.artifact_path);
+        if (!loaded.ok()) {
+            if (error) *error = "the prepared sparse features could not be read: " + loaded.status().ToString();
+            return std::nullopt;
+        }
+        data.sparse = loaded.ValueOrDie();
+    } else if (manifest.artifact_format == kOnDiskCacheArtifactFormat) {
+        data.stream = ParquetBackedDataset::Open(manifest.artifact_path, name);
+        if (!data.stream) {
+            if (error) *error = "the prepared data file could not be opened: " + manifest.artifact_path;
+            return std::nullopt;
+        }
+    } else {
+        data.table = LoadPreparedArtifact(manifest, name);
+        if (!data.table || !data.table->GetArrowTable()) {
+            if (error) *error = "the prepared data file could not be read: " + manifest.artifact_path;
+            return std::nullopt;
+        }
+    }
+    return data;
+}
+
+std::optional<PreparedReaders> ReadPreparedData(const MaterializationCacheConfig& config,
+                                                const PreparedDataKey& key, const std::string& name,
+                                                std::string* error) {
+    MaterializationCacheManifest manifest;
+    if (!ProbePreparedData(config, key, &manifest)) {
+        if (error) *error = "No matching prepared data. Restore the prepared result before checking replay.";
+        return std::nullopt;
+    }
+    return OpenPreparedReaders(manifest, key, name, error);
+}
+
 std::optional<std::string> LoadPreparedData(const MaterializationCacheConfig& config,
                                             const PreparedDataKey& key,
                                             DataRegistry& registry,
@@ -283,37 +321,21 @@ std::optional<std::string> LoadPreparedData(const MaterializationCacheConfig& co
         if (error) *error = "no usable prepared data on disk";
         return std::nullopt;
     }
+    const auto data = OpenPreparedReaders(manifest, key, name, error);
+    if (!data) return std::nullopt;
     std::string registered = name;
-    if (key.sparse) {
-        // Sparse features keep the name they were saved under.
-        auto loaded = SparseFeatureDatasetCache::Load(manifest.artifact_path);
-        if (!loaded.ok()) {
-            if (error) *error = "the prepared sparse features could not be read: " + loaded.status().ToString();
-            return std::nullopt;
-        }
-        registered = loaded.ValueOrDie()->GetName();
-        if (!registry.RegisterSparseFeatureDataset(loaded.ValueOrDie())) {
+    if (data->sparse) {
+        registered = data->sparse->GetName();
+        if (!registry.RegisterSparseFeatureDataset(data->sparse)) {
             if (error) *error = "the prepared sparse features could not be registered";
             return std::nullopt;
         }
-    } else if (manifest.artifact_format == kOnDiskCacheArtifactFormat) {
-        const auto disk = ParquetBackedDataset::Open(manifest.artifact_path, name);
-        if (!disk) {
-            if (error) *error = "the prepared data file could not be opened: " + manifest.artifact_path;
-            return std::nullopt;
-        }
+    } else if (data->stream) {
         registry.UnregisterTabularDataset(name);
-        registry.RegisterParquetBacked(name, disk);
-    } else {
-        const auto dataset = LoadPreparedArtifact(manifest, name);
-        if (!dataset || !dataset->GetArrowTable()) {
-            if (error) *error = "the prepared data file could not be read: " + manifest.artifact_path;
-            return std::nullopt;
-        }
-        if (!registry.RegisterArrowTable(dataset->GetArrowTable(), name)) {
-            if (error) *error = "the prepared data could not be registered";
-            return std::nullopt;
-        }
+        registry.RegisterParquetBacked(name, data->stream);
+    } else if (!registry.RegisterArrowTable(data->table->GetArrowTable(), name)) {
+        if (error) *error = "the prepared data could not be registered";
+        return std::nullopt;
     }
     auto used = manifest;
     used.cache_status = MaterializationCacheStatus::Hit;

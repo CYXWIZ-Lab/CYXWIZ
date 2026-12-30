@@ -2,16 +2,20 @@
 #include "../benchmarks/cyxloop_benchmark.h"
 #include <cyxwiz/layers/attention.h>
 #include <cyxwiz/attention_dimensions.h>
+#include <cyxwiz/debug_hooks.h>
 #include <cyxwiz/layers/transformer.h>
+#include <cyxwiz/neural_provider.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/device.h>
 #include "algorithms/arrayfire_backend_utils.h"
 #include <arrayfire.h>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 // Seed the way training does: SeedCurrentArrayFireRandomEngine also resets the
@@ -88,8 +92,117 @@ void ValidBlocks() {
         Check(module.GetName().find("heads=2")!=std::string::npos,"valid requested head count");
     }
 }
+void CheckAttentionReplacement() {
+    using namespace cyxwiz;
+    constexpr size_t width = 8, heads = 4;
+    float samples[3 * width];
+    for (size_t i = 0; i < 3 * width; ++i) samples[i] = std::sin(0.39f * static_cast<float>(i));
+    const Tensor input({1, 3, width}, samples), prefix({1, 2, width}, samples);
+    const Tensor token({1, 1, width}, samples + 2 * width);
+    for (int kv : {0, 2, 1}) {
+        MultiHeadAttentionOptions options;
+        options.causal = true;
+        options.qk_norm = true;
+        options.num_kv_heads = kv;
+        MultiHeadAttentionModule attention(width, heads, 0.f, true, options);
+        attention.SetTraining(false);
+        const auto original = attention.GetParameters();
+        const size_t kv_width = kv == 0 ? width : static_cast<size_t>(kv) * (width / heads);
+        const std::vector<size_t> projection{kv_width, width};
+        Check(original.at("W_k").Shape() == projection && original.at("W_v").Shape() == projection,
+              "incorrect attention K/V dimensions");
+        const auto reference = attention.Forward(input);
+        attention.ForwardIncremental(prefix, 0);
+        const auto invalid = [&](const char* name, const Tensor& bad) {
+            try {
+                attention.SetParameters({{"W_q", Tensor::Zeros({width, width})}, {name, bad}});
+            } catch (const std::invalid_argument& e) {
+                Check(std::string(e.what()).find(name) != std::string::npos, "missing invalid weight name");
+                return;
+            }
+            Check(false, std::string("attention accepted malformed ") + name);
+        };
+        invalid("W_k", Tensor::Zeros({kv_width + 1, width}));
+        invalid("W_v", Tensor{});
+        invalid("b_k", Tensor({kv_width}, DataType::Int32));
+        invalid("k_norm_gamma", Tensor::Zeros({width}));
+        attention.SetParameters({{"grad_W_q", Tensor{}}});  // ignored, no effective weight change
+        Equal(attention.GetParameters().at("W_q"), original.at("W_q"), "partial update after rejection");
+        const auto last = attention.ForwardIncremental(token, 2);
+        for (size_t i = 0; i < width; ++i)
+            Check(std::abs(last.ReadData<float>()[i] - reference.ReadData<float>()[2 * width + i]) < 3e-5f,
+                  "rejected attention update changed the cached prefix");
+
+        attention.SetParameters({{"W_v", Tensor::Zeros(projection)}});
+        bool stale_state_rejected = false;
+        try { attention.ForwardIncremental(token, 3); } catch (const std::runtime_error&) { stale_state_rejected = true; }
+        Check(stale_state_rejected, "standalone attention reused KV rows projected with old weights");
+        Equal(attention.ForwardIncremental(input, 0), Tensor::Zeros(input.Shape()), "updated V projection");
+        attention.Forward(input);
+        attention.SetParameters({{"W_v", original.at("W_v")}});
+        stale_state_rejected = false;
+        try { attention.Backward(input); } catch (const std::exception&) { stale_state_rejected = true; }
+        Check(stale_state_rejected, "standalone attention reused activations after a weight change");
+        Equal(attention.Forward(input), reference, "restored V projection");
+        Check(attention.Backward(input).Shape() == input.Shape(), "attention backward after fresh forward");
+    }
+    std::cout << "ok standalone MHA/GQA/MQA partial updates, invalid weights, KV and backward invalidation\n";
+}
+
+void CheckLoopWindowPrefill() {
+    using namespace cyxwiz;
+    struct RestoreProviders {
+        bool previous = NeuralProvidersDisabledForTesting();
+        ~RestoreProviders() { SetNeuralProvidersDisabledForTesting(previous); }
+    } restore;
+    SetNeuralProvidersDisabledForTesting(true);
+    TransformerBlockOptions options;
+    options.repeat = 2;
+    options.step_signal = TransformerStepSignal::InputInjection;
+    options.position_encoding = TransformerPositionEncoding::Rope;
+    options.num_kv_heads = 1;
+    options.sliding_window = 17;
+    TransformerDecoderModule block(4, 2, 7, 0, true, 0, options);
+    block.SetTraining(false);
+    constexpr size_t batch = 2, width = 4, steps = 263;
+    std::vector<float> samples(batch * steps * width);
+    for (size_t i = 0; i < samples.size(); ++i) samples[i] = std::sin(0.13f * static_cast<float>(i));
+    const auto reference = block.Forward(Tensor({batch, steps, width}, samples.data()));
+    const auto* expected = reference.ReadData<float>();
+    const auto part = [&](size_t offset, size_t count) {
+        std::vector<float> tokens(batch * count * width);
+        for (size_t b = 0; b < batch; ++b)
+            std::copy_n(samples.data() + (b * steps + offset) * width, count * width,
+                        tokens.data() + b * count * width);
+        const Tensor input({batch, count, width}, tokens.data());
+        const auto result = block.ForwardIncremental(input, offset);
+        Check(result.Shape() == input.Shape(), "CyxLoop prefill changed the shape");
+        const auto* actual = result.ReadData<float>();
+        for (size_t b = 0; b < batch; ++b)
+            for (size_t i = 0; i < count * width; ++i)
+                Check(std::abs(actual[b * count * width + i] - expected[(b * steps + offset) * width + i]) < 5e-5f,
+                      "CyxLoop window prefill disagrees with full causal attention");
+    };
+    part(0, 5);
+    {
+        int calls = 0;
+        Check(!BackendDebugHooks::HasDebugEventCallback(), "unexpected active profiler in CyxLoop test");
+        struct StopProfile {
+            ~StopProfile() { BackendDebugHooks::SetDebugEventCallback({}); }
+        } stop;
+        BackendDebugHooks::SetDebugEventCallback([&](const std::string& source, const std::string& message) {
+            if (source == "ModelSpan" && message.rfind("name=Decoder.attention ", 0) == 0) ++calls;
+        });
+        part(5, 257);  // nonzero absolute offset, full tile and a one-token tail
+        Check(calls == 4, "CyxLoop fallback must bound prefill in both passes");
+    }
+    part(262, 1);  // every pass must retain its own KV history across the tail
+    std::cout << "ok CyxLoop windowed ArrayFire prefill, batch 2, 2 chunks x 2 passes, continuation\n";
+}
+
 void CheckLoopAttention() {
     using namespace cyxwiz;
+    CheckLoopWindowPrefill();
     TransformerBlockOptions options;
     options.repeat = 3;
     options.step_signal = TransformerStepSignal::StepEmbedding;
@@ -150,6 +263,8 @@ void CheckLoopAttention() {
     attention.EndIncremental();
     Check(attention.CachedPositions() == 3, "absolute position after KV eviction");
     attention.BeginIncremental(3, 0);
+    check_rejected([&] { attention.SetParameters({{"W_v", Tensor::Zeros({4, 4})}}); },
+                   "replaced weights within an active continuation");
     check_rejected([&] { attention.Forward(input); }, "widening the window reused incomplete history");
     attention.EndIncremental();
     attention.ResetKvCache();
@@ -270,7 +385,9 @@ int main(int argc,char**argv) {
         std::optional<cyxwiz::test::RequestedTestDevice> requested;
         Check(cyxwiz::test::ReadRequestedTestDevice(requested),"CYXWIZ_TEST_ARRAYFIRE_BACKEND");
         const std::string backend=argc>=2?std::string(argv[1]):requested?requested->name:std::string("cpu");
-        const int device_id=argc==1&&requested?requested->id:0;
+        // Benchmark mode also names the backend on the command line. Honor
+        // the same per-backend device index as the computation oracles.
+        const int device_id = requested && requested->name == backend ? requested->id : 0;
         Check(backend=="cpu"||backend=="cuda"||backend=="opencl","backend name");
         auto activation=cyxwiz::Device(backend=="cpu"?cyxwiz::DeviceType::CPU:
             backend=="cuda"?cyxwiz::DeviceType::CUDA:cyxwiz::DeviceType::OPENCL,device_id).ActivateExact(true);
@@ -285,6 +402,7 @@ int main(int argc,char**argv) {
             return 0;
         }
         CheckForwardLifetime();
+        CheckAttentionReplacement();
         CheckLoopAttention();
         Reject([] {
             cyxwiz::TransformerBlockOptions o;

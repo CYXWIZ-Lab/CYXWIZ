@@ -150,6 +150,11 @@ public:
     ScopedArrayFireDeviceState(const ScopedArrayFireDeviceState&) = delete;
     ScopedArrayFireDeviceState& operator=(const ScopedArrayFireDeviceState&) = delete;
 
+    bool Matches(af::Backend backend, int device) const noexcept {
+        return backend_known_ && device_known_ && device >= 0 &&
+               backend_ == backend && device_ == device;
+    }
+
     void Dismiss() noexcept { restore_ = false; }
 
 private:
@@ -506,6 +511,13 @@ DeviceInfo Device::GetInfo() const {
         IsArrayFireBackendBuilt(type_)) {
         if (!IsArrayFireBackendLoaded(backend)) return info;
         ScopedArrayFireDeviceState restore_state;
+        // Startup has already selected each OpenCL candidate before asking
+        // for metadata. Query it in place, including live native identity and
+        // memory information, without setting and restoring the same device.
+        if (restore_state.Matches(backend, device_id_)) {
+            restore_state.Dismiss();
+            return QuerySelectedArrayFireDeviceInfo(type_, device_id_);
+        }
         try {
             af::setBackend(backend);
             info.backend_available = true;

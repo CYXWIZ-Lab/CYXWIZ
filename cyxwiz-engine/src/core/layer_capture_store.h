@@ -45,7 +45,11 @@ struct LayerCaptureInfo {
     int epoch = 0;
     std::uintmax_t bytes = 0;
 };
-std::vector<LayerCaptureInfo> ListLayerCaptureInfo(const std::string& run_id);
+// History rows need epoch labels and scores only. They do not request disk
+// usage, sample contents or the trace. Open/compare retain the full record.
+enum class CaptureRead { Full, History };
+std::vector<LayerCaptureInfo> ListLayerCaptureInfo(const std::string& run_id,
+                                                   CaptureRead read = CaptureRead::Full);
 
 // The runs that have saved captures, newest first.
 std::vector<std::string> ListRunsWithLayerCaptures(bool include_metrics = false);
@@ -85,7 +89,8 @@ struct TrainingRunRecord {
 };
 bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error = nullptr);
 // nullopt when the run has none (a Local Debug run, or a snapshot saved before 6.3d).
-std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id);
+std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id,
+                                                       CaptureRead read = CaptureRead::Full);
 
 // Protect live Local Debug results as well as captures opened from disk.
 // A weak reference releases protection when the last reader moves on.

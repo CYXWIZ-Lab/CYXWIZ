@@ -178,11 +178,22 @@ ClassificationDecisionScalar BuildClassificationDecisionScalarArrayFire(
         const auto winners = FirstArgmaxRows(pred).as(target_indices.type());
         correct_mask = winners == target_indices;
         if (ignore_index) {
-            const af::array valid = target_indices != *ignore_index;
             // Out-of-range sentinels cannot equal the predicted class.
             if (*ignore_index >= 0 && static_cast<size_t>(*ignore_index) < output_width)
-                correct_mask = correct_mask && valid;
-            valid_count = af::sum(valid.as(f32));
+                correct_mask = correct_mask && (target_indices != *ignore_index);
+            // A small batcher's labels often remain current after upload.
+            // Accuracy counts labels, even when the loss uses class weights.
+            if (batch_size <= 4096 && targets.HasCurrentHostData()) {
+                const auto count_valid = [&](const auto* ids) {
+                    const auto ignored = std::count(ids, ids + batch_size, *ignore_index);
+                    return static_cast<float>(batch_size - static_cast<size_t>(ignored));
+                };
+                const float valid = targets.GetDataType() == DataType::Int32
+                    ? count_valid(targets.ReadData<int32_t>()) : count_valid(targets.ReadData<int64_t>());
+                valid_count = af::constant(valid, 1);
+            } else {
+                valid_count = af::sum((target_indices != *ignore_index).as(f32));
+            }
         }
     } else {
         const af::array target = DecisionRows(targets, batch_size, output_width, "targets");

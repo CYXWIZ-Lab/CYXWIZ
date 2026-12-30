@@ -207,8 +207,12 @@ int main() {
         supplied.push_back(Link(5, 3, 0, 7, 0));
         edited = g;
         edited[5].parameters["file_path"] = "changed.csv";
-        Check(NodeRunSettingsHash(edited, supplied, 2) == NodeRunSettingsHash(g, supplied, 2),
-              "time series use their own split policy");
+        Check(NodeRunSettingsHash(edited, supplied, 2) != NodeRunSettingsHash(g, supplied, 2),
+              "an unrelated time-series window does not disconnect supplied inputs");
+        auto series = supplied;
+        series.push_back(Link(5, 3, 0, 7, 0));
+        Check(NodeRunSettingsHash(edited, series, 2) == NodeRunSettingsHash(g, series, 2),
+              "time series on the split path use their own split policy");
         g.pop_back();
         edited = g;
         std::swap(edited[2].inputs[1], edited[2].inputs[2]);

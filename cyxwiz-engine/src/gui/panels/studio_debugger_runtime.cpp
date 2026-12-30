@@ -371,6 +371,10 @@ void StudioDebuggerPanel::RenderEvidenceInspector() {
     const int view = section_view_[static_cast<int>(active_section_)];
     const auto& trace = session_.training_trace;
     if (view == 9) {
+        if (show_health_) {
+            RenderHealthInspector();
+            return;
+        }
         ImGui::TextColored(DebuggerBright(), "Tensor watch");
         Field("Capture", layer_capture_run_id_);
         Field("Snapshot", layer_capture_label_);
@@ -441,6 +445,13 @@ void StudioDebuggerPanel::RenderEvidenceInspector() {
 void StudioDebuggerPanel::RenderWatches() {
     RefreshLayerCaptureSource();
     ImGui::BeginChild("##watched");
+    if (ui::SecondaryButton(show_health_ ? "Tensor watches" : "Health over time")) show_health_ = !show_health_;
+    ImGui::SetItemTooltip("Switch between individual tensor checks and sustained changes over several observations.");
+    if (show_health_) {
+        RenderHealth();
+        ImGui::EndChild();
+        return;
+    }
     ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Tensor watches");
     SameLineIfFits(182.f);
     if (ui::SecondaryButton("Live breakpoints", true, "Watch the next training run on the worker"))

@@ -156,7 +156,8 @@ public:
     void SetPreparationState(bool is_preparing,
                              const std::string& status_message = "",
                              float progress = 0.0f);
-    void SetPreparationFailed(const std::string& error_message);
+    void SetPreparationFailed(const std::string& error_message, bool device_only = false);
+    bool ClearVerifiedDeviceFailure();
     bool IsPreparing() const;
     void RecordMaterializationProgress(const std::string& stage,
                                        const std::string& message,
@@ -429,6 +430,7 @@ private:
     bool is_training_ = false;
     bool is_preparing_ = false;
     bool preparation_failed_ = false;
+    bool preparation_device_only_ = false;
     std::string preparation_status_message_;
     std::string preparation_error_message_;
     float preparation_progress_ = 0.0f;

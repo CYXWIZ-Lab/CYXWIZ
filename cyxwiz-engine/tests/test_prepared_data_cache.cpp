@@ -432,6 +432,13 @@ void TestPreparedTableRoundTrip(cyxwiz::DataRegistry& registry) {
 
     const std::string loaded_name = "prepared_round_trip";
     registry.UnregisterTabularDataset(loaded_name);
+    {
+        const auto isolated = cyxwiz::ReadPreparedData(config, key, loaded_name, &error);
+        Check(isolated && isolated->table && !registry.GetArrowDataset(loaded_name) &&
+                  cyxwiz::ProbePreparedData(config, key, &manifest) &&
+                  manifest.cache_status == cyxwiz::MaterializationCacheStatus::Saved,
+              "private token reader leaves registry and manifest unchanged");
+    }
     const auto loaded = cyxwiz::LoadPreparedData(config, key, registry, loaded_name, &error);
     Check(loaded && *loaded == loaded_name, "the entry loads under the asked name: " + error);
     const auto loaded_table = registry.GetArrowDataset(loaded_name)->GetArrowTable();
@@ -619,6 +626,11 @@ void TestSparseEntry(cyxwiz::DataRegistry& registry) {
     Check(!cyxwiz::ProbePreparedData(config, dense_key), "a CSR entry is never read as a table");
 
     registry.UnregisterTabularDataset(name);
+    {
+        const auto isolated = cyxwiz::ReadPreparedData(config, key, name, &error);
+        Check(isolated && isolated->sparse && !registry.IsSparseFeatureDataset(name),
+              "private sparse reader does not publish a result");
+    }
     const auto loaded = cyxwiz::LoadPreparedData(config, key, registry, "unused_name", &error);
     Check(loaded && *loaded == name, "sparse features load under the name they were saved with: " + error);
     const auto info = registry.InspectSparseFeatureDataset(name);
@@ -737,6 +749,12 @@ int main() {
             std::error_code ignored;
             std::filesystem::remove(result_file, ignored);
             Check(cyxwiz::ProbePreparedData(config, disk_key), "the kept file is found");
+            {
+                auto original = registry.GetArrowDataset("prepared_loaded");
+                const auto isolated = cyxwiz::ReadPreparedData(config, disk_key, "prepared_loaded", &error);
+                Check(isolated && isolated->stream && original && original == registry.GetArrowDataset("prepared_loaded"),
+                      "private Parquet reader cannot replace an existing table");
+            }
             Check(cyxwiz::LoadPreparedData(config, disk_key, registry, "prepared_disk_loaded", &error) ==
                       "prepared_disk_loaded",
                   "the kept file loads: " + error);

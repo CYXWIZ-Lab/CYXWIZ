@@ -6,7 +6,8 @@
 #include "training_trace_collector.h"
 #include <spdlog/spdlog.h>
 
-#include "arrow_dataset.h"
+#include "parquet_backed_dataset.h"
+#include "text_token_metadata.h"
 #include "audio_dataset_batcher.h"
 #include "data_registry.h"
 #include "debug_executor.h"
@@ -25,6 +26,18 @@
 namespace cyxwiz {
 
 namespace {
+
+// Streaming and partial debug runs may have no shared in-memory row
+// history. Read the prepared artifact's schema only, without loading a batch.
+void CaptureVocabulary(debug_prep::History& history, DataRegistry& registry, const std::string& dataset) {
+    if (const auto table = registry.GetArrowDataset(dataset)) {
+        if (const auto schema = table->GetSchema())
+            history.vocabulary = sample_trace::ReadVocabularyAudit(*schema, table->GetNumRows());
+    } else if (const auto disk = registry.GetParquetBackedDataset(dataset)) {
+        if (const auto schema = disk->GetSchema())
+            history.vocabulary = sample_trace::ReadVocabularyAudit(*schema, disk->GetNumRows());
+    }
+}
 
 const char* PartName(const std::optional<BatcherPhase>& part) {
     if (!part) return "left out of the split";
@@ -288,6 +301,7 @@ std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRe
     config.dataset_name = dataset;
     train.dataset_name = dataset;
     train.label_column = resolved.column;
+    if (request.preparation) CaptureVocabulary(*request.preparation, registry, dataset);
     return {};
 }
 
@@ -389,6 +403,7 @@ void debug_prep::BindTraining(StudioLiveDebug& live, const DebugSampleRequest& g
                          source ? source->GetArrowTable() : nullptr, result ? result->GetArrowTable() : nullptr,
                          *train, *validation, *test);
         } else h->reason = "This training source has no shared row history.";
+        if (!h->vocabulary.Available()) CaptureVocabulary(*h, DataRegistry::Instance(), config.dataset_name);
         if (!Save(*h, run, revision, true)) spdlog::warn("Studio Debugger: could not save preparation for {}", run);
         return h;
     };

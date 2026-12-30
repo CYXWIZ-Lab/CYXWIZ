@@ -1,7 +1,10 @@
 #include "studio_debugger_panel.h"
+#include "studio_debugger_update.h"
+#include "studio_debugger_rolling.h"
 #include "studio_debugger_widgets.h"
 #include "studio_debugger_colors.h"
 #include "studio_tensor_page.h"
+#include "../../core/studio_pin_presentation.h"
 #include <numeric>
 #include <climits>
 #include "../../core/live_graph_compile.h"
@@ -22,10 +25,13 @@ std::shared_ptr<StudioLiveDebug> StudioDebuggerPanel::PrepareLiveDebug(const Stu
     LiveMarker next;
     next.graph = graph;
     if (marker_.Anchor() >= 0 && MatchStudioGraph(marker_.graph, graph, marker_.Anchor()).allowed)
-        next = marker_;
+        next.watches = marker_.watches;
     live_sequence_ = live_index_ = 0;
     live_offsets_.clear();
     live_ = std::make_shared<StudioLiveDebug>(std::move(next), StudioLiveDebug::record_next_runs);
+    live_->record_updates = studio_update::CaptureEnabled();
+    AttachRolling();
+    PrepareHealth(graph);
     return live_;
 }
 
@@ -33,7 +39,7 @@ void StudioDebuggerPanel::RenderLiveStatus() {
     if (!live_) return;
     const auto view = live_->Read();
     if (!view.paused && !view.boundary) return;
-    if (ui::LinkButton(view.paused ? (view.calls.back()->backward ? "Paused before backward    Breakpoints" : "Paused after forward    Breakpoints") : "Paused between batches    Breakpoints")) {
+    if (ui::LinkButton(view.paused ? (view.calls.back()->returning ? "Paused on return    Breakpoints" : view.calls.back()->backward ? "Paused before backward    Breakpoints" : "Paused after forward    Breakpoints") : "Paused between batches    Breakpoints")) {
         SelectSection(StudioDebuggerSection::Runtime);
         section_view_[static_cast<int>(active_section_)] = 7;
     }
@@ -48,79 +54,130 @@ void StudioDebuggerPanel::RenderBreakpoints() {
     auto& tm = TrainingManager::Instance();
     const bool running = tm.IsTrainingActive();
     const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
+    if (rolling_open_) {
+        RenderRolling();
+        return;
+    }
     ImGui::BeginChild("##liveBreakpoints");
-    ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Live breakpoints");
+    if (ui::SecondaryButton(ICON_FA_CHART_LINE "  Rolling capture")) rolling_open_ = true;
+    ImGui::SetItemTooltip("Keep a bounded window around one live watch or inspect a saved interval.");
+    if (rolling_view_ && rolling_view_->armed && MarkerMatchesCanvas()) {
+        SameLineIfFits(124.f);
+        ImGui::TextColored(DebuggerInfo(), "Armed for Train");
+    }
+    ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Live pin watches");
     const auto* config = live_compile_ ? live_compile_->CleanConfig() : nullptr;
     if (!running) {
+        ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
+        ImGui::SetItemTooltip("Next training runs in this session. First batch of epochs 1 to 8. "
+                              "Includes sample IDs, targets and bounded gradient previews. Device reads can slow training.");
+        studio_update::CaptureOption();
+        SameLineIfFits(118.f);
+        if (ui::LinkButton("Saved runs")) {
+            SelectSection(StudioDebuggerSection::Overview);
+            section_view_[0] = 1;
+        }
+        ImGui::SetItemTooltip("Choose a training run, then Compare, Numerical differences and Backward history.");
         if (config && current_graph && config->loss_type != gui::NodeType::PreferencePairLoss) {
             const auto graph = current_graph();
             auto& watches = marker_.watches;
             const bool stale = !watches.empty() && !MatchStudioGraph(marker_.graph, graph, marker_.Anchor()).allowed;
             bool changed = false;
-            if (stale)
-                ImGui::TextWrapped("Disarmed. The project or graph changed. Adding a watch starts a new set.");
-            ImGui::SetNextItemWidth(std::min(315.f, ImGui::GetContentRegionAvail().x));
-            if (ImGui::BeginCombo("##liveMarker", "Add a watch...")) {
-                for (size_t i = 0; i < config->layers.size(); ++i) {
-                    const int id = config->layers[i].node_id;
-                    const auto* node = graph.Find(id);
-                    if (!node) continue;
-                    for (bool backward : {false, true}) {
-                        const auto label = std::to_string(i+1) + "    " + node->name + " #" +
-                                           std::to_string(id) + (backward ? "    Incoming gradient" : "    Output");
-                        auto found = std::find_if(watches.begin(), watches.end(), [&](const LiveWatch& w) {
-                            return w.layer == i && w.node == id && w.backward == backward;
-                        });
-                        if (ImGui::Selectable(label.c_str(), !stale && found != watches.end())) {
-                            if (stale) {
-                                watches.clear();
-                                found = watches.end();
-                            }
-                            if (watches.empty()) marker_.graph = graph;
-                            if (found == watches.end()) watches.push_back({id, i, backward, {}});
-                            else found->rule.enabled = true;
-                            changed = true;
-                        }
-                    }
-                }
-                ImGui::EndCombo();
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Choose a compiled layer and direction for the next local training run.");
-            SameLineIfFits(130.f);
+            using namespace studio_pins;
+            const auto active = std::count_if(watches.begin(), watches.end(),
+                [](const auto& w) { return w.rule.enabled; });
+            DebuggerStatusPill((std::to_string(stale ? 0 : active) + " active").c_str(),
+                               stale ? DebuggerTone::Warning : DebuggerTone::Info);
+            SameLineIfFits(132.f);
             if (ui::SecondaryButton("Reset rules", !watches.empty(), "No live watches")) {
                 watches.clear();
                 changed = true;
             }
-            ImGui::BeginDisabled(stale);
-            for (auto it = watches.begin(); it != watches.end();) {
-                const auto* node = marker_.graph.Find(it->node);
-                const auto title = (node ? node->name : "Unknown") + " #" + std::to_string(it->node) +
-                                   (it->backward ? "    Incoming gradient" : "    Output");
-                ImGui::PushID(static_cast<int>(it->layer));
-                ImGui::PushID(int(it->backward));
-                changed |= ImGui::Checkbox("##enabled", &it->rule.enabled);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Enable or mute this watch only");
-                ImGui::SameLine();
-                if (ui::GhostButton(ICON_FA_XMARK, true, "Remove this watch")) {
-                    it = watches.erase(it);
+            if (stale && !changed) {
+                ImGui::TextWrapped("Disarmed after a graph edit. Review each target before rebinding.");
+                auto next = Rebound(marker_, graph, Targets(*config, graph));
+                if (ui::SecondaryButton("Rebind reviewed pins", next.has_value(),
+                                        "Project, node type or pins changed. Reset and choose the new targets.")) {
+                    marker_ = std::move(*next);
                     changed = true;
-                } else {
-                    SameLineIfFits(180.f);
-                    ImGui::TextWrapped("%s", title.c_str());
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Compiled layer %zu. %s", it->layer+1, it->backward ?
-                            "Incoming loss gradient before backward" : "Output after forward");
-                    SameLineIfFits(190.f);
-                    changed |= studio_page::RuleEditor(it->rule, it->backward);
-                    ++it;
                 }
-                ImGui::PopID();
-                ImGui::PopID();
+                if (!next) ImGui::TextWrapped("Targets no longer match. Reset rules to start a new set.");
+            }
+            ImGui::BeginDisabled(stale || changed);
+            ImGui::SetNextItemWidth(std::min(410.f, ImGui::GetContentRegionAvail().x));
+            if (ImGui::BeginCombo("##liveMarker", "Add a pin watch...", ImGuiComboFlags_HeightLarge)) {
+                const auto targets = Targets(*config, graph);
+                if (targets.empty()) ImGui::TextWrapped("No unambiguous pin bindings in this model.");
+                for (const auto& t : targets) {
+                    const auto found = std::find_if(watches.begin(), watches.end(),
+                        [&](const auto& w) { return SameTarget(t, w); });
+                    const auto label = Title(graph, t);
+                    if (ImGui::Selectable(label.c_str(), found != watches.end())) {
+                        selected_watch_ = int(found - watches.begin());
+                        if (watches.empty()) marker_.graph = graph;
+                        if (found == watches.end()) watches.push_back(t);
+                        else found->rule.enabled = true;
+                        changed = true;
+                    }
+                    ImGui::SetItemTooltip("%s\n%s", label.c_str(), t.returning ?
+                        "Inspect dL/dX before it is added upstream." : t.backward ?
+                        "Inspect dL/dY arriving at the output." : "Inspect this output after forward.");
+                }
+                ImGui::EndCombo();
             }
             ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Choose a directed pin on the compiled model for the next training run.");
+            if (!watches.empty()) {
+                selected_watch_ = std::clamp(selected_watch_, 0, int(watches.size())-1);
+                const bool wide = ImGui::GetContentRegionAvail().x >= 640.f;
+                if (ImGui::BeginTable("##watchSetup", wide ? 2 : 1)) {
+                    const auto targets = [&] {
+                        ImGui::TableNextColumn();
+                        CardHeading("Watch targets");
+                        for (int i = 0; i < int(watches.size()); ++i) {
+                            auto& w = watches[i];
+                            ImGui::PushID(i);
+                            ImGui::BeginDisabled(stale);
+                            if (ImGui::Checkbox("##enabled", &w.rule.enabled)) changed = true;
+                            ImGui::SetItemTooltip("Enable or mute this watch only");
+                            ImGui::EndDisabled();
+                            ImGui::SameLine();
+                            const auto label = Label(marker_.graph, w.node, w.pin, w.returning);
+                            if (ImGui::Selectable(label.c_str(), i == selected_watch_)) selected_watch_ = i;
+                            ImGui::SetItemTooltip("%s", Title(marker_.graph, w).c_str());
+                            ImGui::TextDisabled("%s", Kind(w.backward, w.returning));
+                            ImGui::PopID();
+                        }
+                    };
+                    if (wide) targets();
+                    ImGui::TableNextColumn();
+                    CardHeading("Configured watch");
+                    auto& w = watches[selected_watch_];
+                    ImGui::PushID(selected_watch_);
+                    ImGui::TextWrapped("%s", Title(marker_.graph, w).c_str());
+                    ImGui::BeginDisabled(stale);
+                    ImGui::TextDisabled("Break when");
+                    changed |= studio_page::RuleEditor(w.rule, w.backward, w.returning);
+                    ImGui::TextUnformatted("Call");
+                    ImGui::SameLine();
+                    changed |= ui::NumberField("##call", &w.call, 0, INT_MAX, 0, 76.f,
+                        "One-based call of this pin in each pass. Zero watches all calls.");
+                    SameLineIfFits(94.f);
+                    ImGui::TextDisabled("0 for any");
+                    if (ui::GhostButton("Remove watch", true, "Remove this rule from the next run")) {
+                        watches.erase(watches.begin()+selected_watch_);
+                        changed = true;
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                    if (!wide) targets();
+                    ImGui::EndTable();
+                }
+            }
             if (!watches.empty() && !stale && !marker_.Observes(false) && !marker_.Observes(true))
                 ImGui::TextDisabled("All watches muted");
             if (changed) {
+                if (rolling_view_) rolling_view_->armed.reset();
                 live_.reset();
                 live_offsets_.clear();
                 live_index_ = live_sequence_ = 0;
@@ -129,7 +186,7 @@ void StudioDebuggerPanel::RenderBreakpoints() {
             }
             if (!stale && (marker_.Observes(false) || marker_.Observes(true))) {
                 ImGui::TextWrapped("Start Train in Studio. The first enabled match pauses in execution order. "
-                                   "Sparse or merged operations can lack a call.");
+                                   "Step next follows observed tensors in this pass. Continue releases the run.");
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Observed fused chains run as individual modules. A stop identifies the observation, not its cause.");
             }
@@ -153,11 +210,35 @@ void StudioDebuggerPanel::RenderBreakpoints() {
         SameLineIfFits(98.f);
         if (ui::DangerButton("Stop")) tm.StopTraining();
     } else ImGui::TextWrapped("This training path has no attached debugger.");
+    if (live_ && !view.pins.empty()) {
+        const auto& frozen = live_->Marker();
+        if (ImGui::CollapsingHeader("Pin coverage", ImGuiTreeNodeFlags_DefaultOpen)) {
+            for (size_t i = 0; i < view.pins.size(); ++i) {
+                const auto& p = view.pins[i];
+                const auto& w = frozen.watches[i];
+                const auto tone = p.status == PinStatus::Matched ? DebuggerTone::Success :
+                    p.status == PinStatus::Stepped || p.status == PinStatus::NoMatch ? DebuggerTone::Info :
+                    p.status == PinStatus::Waiting || p.status == PinStatus::Muted ? DebuggerTone::Muted : DebuggerTone::Warning;
+                DebuggerStatusPill(studio_pins::Status(p.status), tone);
+                SameLineIfFits(220.f);
+                ImGui::TextWrapped("%s", studio_pins::Title(frozen.graph, w).c_str());
+                if (p.call) ImGui::SetItemTooltip("Epoch %d   Batch %d   Call %zu", p.epoch, p.batch, p.call);
+            }
+            ImGui::TextWrapped("Skipped requires explicit routing evidence. Zero fill marks an unused output. "
+                               "An observed zero is a real value.");
+        }
+    }
     if (!view.coverage.empty()) ImGui::TextWrapped("%s", view.coverage.c_str());
     if (!view.message.empty() && !view.paused && (!view.boundary || view.message != "Continued")) ImGui::TextWrapped("%s", view.message.c_str());
     if (!view.calls.empty()) {
         if (live_sequence_ != view.sequence) {
-            if (view.message.find("Evaluation") == 0 || view.calls.size() == 32) live_offsets_.clear();
+            if (view.message.find("Evaluation") == 0) live_offsets_.clear();
+            else if (view.calls.size() == 32) {
+                // Preserve the original match while the stepping window rolls.
+                const int first = view.calls.front()->match;
+                live_offsets_.clear();
+                if (first >= 0) live_offsets_[{0, true}] = first;
+            }
             live_sequence_ = view.sequence;
             live_index_ = static_cast<int>(view.calls.size()) - 1;
             if (view.calls.back()->match >= 0)
@@ -179,8 +260,8 @@ void StudioDebuggerPanel::RenderBreakpoints() {
             }
             DebuggerStatusPill(hit.rule.Breach() ? "First observed breach" : "First matching call",
                                hit.rule.Breach() ? DebuggerTone::Danger : DebuggerTone::Info);
-            const auto label = hit.name + " #" + std::to_string(hit.node) +
-                               (hit.backward ? "    Incoming gradient" : "    Output");
+            const auto label = studio_pins::Label(live_->Marker().graph, hit.node, hit.pin, hit.returning) +
+                "   " + studio_pins::Kind(hit.backward, hit.returning);
             SameLineIfFits(ImGui::CalcTextSize(label.c_str()).x);
             ImGui::TextWrapped("%s", label.c_str());
             // Keep the coordinate and value together. ImGui can wrap after a decimal point.
@@ -203,7 +284,8 @@ void StudioDebuggerPanel::RenderBreakpoints() {
         for (int i = 0; i <= stop; ++i) {
             ImGui::PushID(i);
             const auto& c = *view.calls[i];
-            auto title = c.name + " #" + std::to_string(c.node);
+            auto title = std::to_string(i+1) + "   " + c.name +
+                (c.pin < 0 ? "" : (c.returning ? "  IN " : "  OUT ") + std::to_string(c.pin));
             if (i) SameLineIfFits(ui::ButtonWidth(title.c_str(), ui::ButtonSize::Small));
             if (ui::GhostButton(title.c_str(), true, nullptr, i == live_index_)) live_index_ = i;
             ImGui::PopID();
@@ -212,28 +294,38 @@ void StudioDebuggerPanel::RenderBreakpoints() {
         const auto& worker = *view.calls.back();
         const bool at_stop = view.paused && live_index_ == stop;
         if (view.paused && !at_stop)
-            ImGui::TextWrapped("Reviewing %s #%d    Worker paused at %s #%d", call.name.c_str(), call.node,
-                               worker.name.c_str(), worker.node);
-        ImGui::TextWrapped("%s    Module %zu    Epoch %d    %s %d    Call %zu",
-                           call.backward ? "Backward" : "Forward", call.module, call.epoch,
+            ImGui::TextWrapped("Reviewing an earlier observation. Worker paused at %s",
+                studio_pins::Label(live_->Marker().graph, worker.node, worker.pin, worker.returning).c_str());
+        CardHeading("Current observation");
+        ImGui::TextWrapped("%s", studio_pins::Label(live_->Marker().graph, call.node, call.pin, call.returning).c_str());
+        ImGui::TextWrapped("%s    Epoch %d    %s %d    Call %zu",
+                           studio_pins::Kind(call.backward, call.returning), call.epoch,
                            view.message.find("Evaluation") == 0 ? "Update" : "Batch", call.batch,
                            call.invocation ? call.invocation : size_t(live_index_ + 1));
         if (call.order && view.message.find("Evaluation") != 0) {
-            ImGui::TextWrapped("Pass position %zu    Completed updates %d    Captured pin unavailable",
-                               call.order, call.updates);
+            ImGui::TextWrapped("Event %zu    Observation %d of %d    Completed updates %d",
+                               call.order, live_index_ + 1, stop + 1, call.updates);
+            if (call.mapped) ImGui::TextWrapped("Sequential module boundary");
+            if (call.returning && call.slot >= 0) ImGui::TextWrapped("Input slot %d", call.slot + 1);
+            if (call.source >= 0) {
+                ImGui::TextWrapped("Returns to %s", studio_pins::Label(live_->Marker().graph, call.source,
+                                    call.source_pin, false).c_str());
+                if (call.source_call) ImGui::TextWrapped("Producer call %zu", call.source_call);
+            }
             if (call.sample) {
                 SameLineIfFits(135.f);
                 ImGui::Text("Match slot %zu", *call.sample + 1);
             }
         }
-        if (call.backward) ImGui::TextWrapped("Incoming dL/dY. Input gradients and parameter gradients are unavailable before this call.");
+        if (call.returning) ImGui::TextWrapped("Returned dL/dX before branch addition. Frozen weights can still pass a derivative.");
+        else if (call.backward) ImGui::TextWrapped("Incoming dL/dY. Input gradients and parameter gradients are unavailable before this call.");
         ImGui::TextWrapped("%s", at_stop ? "Full tensor    Row-major    64 values per page" :
                            "History    Up to 512 preview values and the matching page");
         const auto map = [&](const LiveValues& values, bool output) {
             ImGui::PushID(output ? "out" : "in");
             std::string shape;
             for (size_t d : values.shape) shape += (shape.empty() ? "" : " x ") + std::to_string(d);
-            ImGui::TextWrapped("%s  %s", call.backward ? "Incoming gradient" : output ? "Output" : "First input", shape.c_str());
+            ImGui::TextWrapped("%s  %s", call.returning ? "Returned gradient" : call.backward ? "Incoming gradient" : output ? "Output" : "First input", shape.c_str());
             int& offset = live_offsets_[{live_index_, output}];
             const int match = output ? call.match : -1;
             const bool retained = !at_stop && match >= 0 && !call.match_page.empty() && offset / 64 == match / 64;
@@ -266,8 +358,8 @@ void StudioDebuggerPanel::RenderBreakpoints() {
             }
             ImGui::PopID();
         };
-        if (ImGui::BeginTable("##liveValues", !call.backward && ImGui::GetContentRegionAvail().x > 470.f ? 2 : 1)) {
-            if (!call.backward) { ImGui::TableNextColumn(); map(call.input, false); }
+        if (ImGui::BeginTable("##liveValues", !call.input.shape.empty() && ImGui::GetContentRegionAvail().x > 470.f ? 2 : 1)) {
+            if (!call.input.shape.empty()) { ImGui::TableNextColumn(); map(call.input, false); }
             ImGui::TableNextColumn(); map(call.output, true);
             ImGui::EndTable();
         }

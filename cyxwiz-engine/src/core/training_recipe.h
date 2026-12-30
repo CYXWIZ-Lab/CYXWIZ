@@ -15,6 +15,7 @@
 #include "test_dataset_selection.h"
 #include "training_executor.h"
 
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -24,6 +25,7 @@ namespace cyxwiz {
 
 class ArrowDataset;
 class ParquetBackedDataset;
+class SparseFeatureDataset;
 struct LabelPolicy;
 struct SequenceArrowBatcherBuildResult;
 
@@ -91,9 +93,23 @@ struct TrainingRecipe {
     TestRoleBuilder make_test;  // the run's test role (Run Test)
     std::string error;  // why there is no recipe (make is empty)
 
-    // Present only for a single in-memory table. Used to identify the exact
-    // prepared input the recipe captured, independently of the file stamp.
-    std::shared_ptr<ArrowDataset> replay_table;
+    // These are the actual handles captured by make(), never another registry
+    // lookup. Empty for a lazy search, an ambiguous binding or an unsupported reader.
+    struct ReplayInput {
+        std::string name, role, label;
+        std::shared_ptr<ArrowDataset> table;
+        std::shared_ptr<ParquetBackedDataset> stream;
+        std::shared_ptr<const SparseFeatureDataset> sparse{};
+        // Only engine-hosted readers need a callback. Compute on the worker,
+        // using the same immutable entry as make(), never a stored path.
+        using MediaProof = std::function<std::string(const std::filesystem::path&, const std::function<bool()>&,
+                                                     std::string& content, std::string& folder)>;
+        MediaProof media{};
+        std::string kind{};
+    };
+    std::vector<ReplayInput> replay_inputs;
+    // Input settings that affect window creation, in addition to the graph.
+    std::string replay_sequence;
     explicit operator bool() const { return static_cast<bool>(make); }
 };
 
