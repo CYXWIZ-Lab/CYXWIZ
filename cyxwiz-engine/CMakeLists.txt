@@ -98,6 +98,8 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/plugin_ui.h
     plugin/environment_api.h
     plugin/environment_state_api.h
+    plugin/environment_world_api.h
+    plugin/interfaces/i_environment_batch_world.h
     plugin/environment_plugin.h
     plugin/environment_text.h
     plugin/interfaces/arrow_c_stream.h

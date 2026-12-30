@@ -1,4 +1,5 @@
 #include "plugin_environment_registry.h"
+#include "../environment_world_api.h"
 
 #include "../../core/extension_node_contract.h"
 #include "../builtin/classic_control_environments.h"
@@ -690,6 +691,11 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
     // read here once. A group without them is the plugin's fault, and its copies are trained on all the same.
     bool broken_state = false;
     const auto state = security::SafeExecute(batch->plugin_id_, "create environments", [&] {
+        const auto* world = static_cast<const CyxwizEnvironmentWorld*>(
+            table.extension(table.self, CYXWIZ_ENVIRONMENT_WORLD_NAME));
+        if (world && world->size >= sizeof(CyxwizEnvironmentWorld) && world->data &&
+            world->length > 0 && world->length <= CYXWIZ_ENVIRONMENT_WORLD_LIMIT)
+            batch->training_world_.assign(world->data, static_cast<size_t>(world->length));
         const auto* group =
             static_cast<const CyxwizEnvironmentState*>(table.extension(table.self, CYXWIZ_ENVIRONMENT_STATE_NAME));
         if (!group) return;
