@@ -518,7 +518,7 @@ void PopulateLatestResult(TrainingTraceSummary& summary) {
     if (train.epoch) {
         summary.latest_epoch = std::max(train.epoch, summary.latest_epoch);
         summary.latest_loss = train.loss;
-        summary.latest_accuracy = ScoreIsPercent(summary.scores.kind) ? train.value.value_or(0.f) : 0.f;
+        summary.latest_accuracy = ScoreIsPercent(summary.scores.kind) ? train.value.value_or(kNoAccuracy) : kNoAccuracy;
     }
 }
 
@@ -1379,7 +1379,7 @@ void TrainingTraceCollector::RecordEpochMetrics(RunScore train, RunScore validat
     scores_.train = train;
     scores_.batch_pending = false;
     scores_.validation_skipped = !measured;
-    if (ScoreIsPercent(scores_.kind)) event.accuracy = train.value.value_or(0.f);
+    if (ScoreIsPercent(scores_.kind)) event.accuracy = train.value.value_or(kNoAccuracy);
     event.reading = std::make_shared<RunScore>(train);
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
@@ -1395,7 +1395,7 @@ void TrainingTraceCollector::RecordEpochMetrics(RunScore train, RunScore validat
         validation.sequence = event.sequence;
         scores_.validation = validation;
         event.validation_loss = validation.loss;
-        if (ScoreIsPercent(scores_.kind)) event.validation_accuracy = validation.value.value_or(0.f);
+        if (ScoreIsPercent(scores_.kind)) event.validation_accuracy = validation.value.value_or(kNoAccuracy);
         event.reading = std::make_shared<RunScore>(validation);
     }
     events_.push_back(std::move(event));
@@ -1517,7 +1517,7 @@ void TrainingTraceCollector::RecordHeldOutTestMetrics(
     event.thread_id = TraceThreadIdText();
     event.epoch = test.epoch;
     event.loss = test.loss;
-    if (ScoreIsPercent(scores_.kind)) event.accuracy = test.value.value_or(0.f);
+    if (ScoreIsPercent(scores_.kind)) event.accuracy = test.value.value_or(kNoAccuracy);
     test.sequence = next_sequence_ + 1;
     scores_.test = test;
     event.reading = std::make_shared<RunScore>(test);
