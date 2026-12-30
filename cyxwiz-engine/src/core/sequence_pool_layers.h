@@ -166,6 +166,22 @@ inline bool ReadsAnyStepCount(const TrainingConfiguration& config, gui::NodeType
         // On a Conv1D's steps it normalises each channel (SequenceStepRuleAt).
         case gui::NodeType::BatchNorm:
             return HasSequenceWindowLayer(config);
+        // Over the steps (0), or over every value (-1).
+        case gui::NodeType::TensorSum:
+        case gui::NodeType::TensorMean:
+        case gui::NodeType::TensorMax:
+        case gui::NodeType::TensorMin:
+        case gui::NodeType::TensorProd:
+        case gui::NodeType::TensorVar:
+        case gui::NodeType::TensorStd: {
+            const auto dim = parameters.find("dim");
+            return dim == parameters.end() || dim->second == "0" || dim->second == "-1";
+        }
+        // The steps it picks, such as the first.
+        case gui::NodeType::TensorIndexSelect: {
+            const auto dim = parameters.find("dim");
+            return dim == parameters.end() || dim->second == "0";
+        }
         default: {
             const SequenceStepRule rule = SequenceStepRuleOf(type, parameters);
             return rule.starts || rule.keeps;

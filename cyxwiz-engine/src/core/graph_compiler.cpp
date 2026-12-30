@@ -4938,6 +4938,7 @@ bool ResolveTensorIndexSelectTargetShape(const std::map<std::string, std::string
 
     const int dim_size = static_cast<int>(input_shape[static_cast<size_t>(normalized_dim)]);
     for (int index : indices) {
+        if (dim_size == 0) continue;  // the number of steps is not known (ReadsAnyStepCount)
         int normalized = index;
         if (normalized < 0) {
             normalized += dim_size;

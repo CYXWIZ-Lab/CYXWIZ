@@ -13,6 +13,7 @@
 #include "audio_features.h"
 #include "error_codes.h"
 #include "graph_node_factory.h"
+#include "graph_topology_utils.h"
 #include "paired_speech_text.h"
 #include "speak_plan.h"
 
@@ -26,11 +27,6 @@ namespace cyxwiz {
 namespace {
 
 using Reads = CompiledMelToAudio::Reads;
-
-const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
-    const auto found = std::find_if(nodes.begin(), nodes.end(), [id](const gui::MLNode& n) { return n.id == id; });
-    return found == nodes.end() ? nullptr : &*found;
-}
 
 const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, int node_id) {
     const auto found =

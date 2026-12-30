@@ -153,7 +153,10 @@ static bool BuildModelFromGraph(
     std::string& data_set_says
 ) {
     TrainingConfiguration config;
-    if (!CompileModelGraph(graph_json, config, error_message)) return false;
+    if (!CompileModelGraph(graph_json, config, error_message)) {
+        error_message += WhatItsDataSetSays(config);
+        return false;
+    }
     data_set_says = WhatItsDataSetSays(config);
     warnings = ExtensionWarnings(config);
     if (config.RunsOnGraphRuntime()) {
@@ -810,7 +813,7 @@ ImportResult ModelImporter::ImportExecutableModel(
         TrainingConfiguration config;
         std::string build_error;
         if (!CompileModelGraph(graph_json, config, build_error))
-            return fail("Could not build model from graph: " + build_error);
+            return fail("Could not build model from graph: " + build_error + WhatItsDataSetSays(config));
         for (auto& warning : ExtensionWarnings(config)) result.warnings.push_back(std::move(warning));
         auto built = BuildExecutableFromConfig(config);
         if (!built.ok() || !built.model)

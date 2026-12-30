@@ -114,6 +114,8 @@ such a run has no accuracy. It has its loss and its **mean recall**:
 - In the Softmax form a model that guesses has a loss of ln(batch size), 2.08 for
   a batch of 8. The loss depends on the batch size, so compare the losses of runs
   with the same one.
+- With **Drop last** on, the Train part needs at least one full batch; Compile
+  refuses the graph otherwise.
 - **Run Test** gives the recalls and the loss over the test rows and keeps no
   per-row results.
 - Rows with the same text count as the same item in training, validation and

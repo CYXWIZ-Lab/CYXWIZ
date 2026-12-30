@@ -1,5 +1,6 @@
 #include "compiled_node_presentation.h"
 #include "frozen_layers.h"
+#include "graph_topology_utils.h"
 #include "loss_node_types.h"
 #include "noise_removal.h"
 #include "paired_speech_text.h"
@@ -17,13 +18,6 @@ namespace cyxwiz {
 namespace {
 
 constexpr unsigned long long kBytesPerElement = 4;  // float32 activations and weights
-
-const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
-    for (const auto& node : nodes) {
-        if (node.id == id) return &node;
-    }
-    return nullptr;
-}
 
 std::string Param(const std::map<std::string, std::string>& params, const char* key) {
     const auto it = params.find(key);

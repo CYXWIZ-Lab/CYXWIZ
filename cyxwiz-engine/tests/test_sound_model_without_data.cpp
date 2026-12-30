@@ -224,6 +224,17 @@ Graph ResidualGraph(const std::string& dataset) {
     return Same(g);
 }
 
+// Matching pairs whose text's steps are ended by `type`, not by a GRU.
+Graph PairsWithTextEndedBy(T type, const Params& params) {
+    paired::MatchingPairs m = runs::PairsGraph("softmax", 1, 8);
+    const int end = m.g.Add(type, "Text end", params);
+    std::erase_if(m.g.links, [&](const gui::NodeLink& link) { return link.to_node == m.text_gru || link.from_node == m.text_gru; });
+    std::erase_if(m.g.nodes, [&](const gui::MLNode& node) { return node.id == m.text_gru; });
+    m.g.Link(m.embedding, end);
+    m.g.Link(end, m.text_row);
+    return m.g;
+}
+
 // Matching pairs whose text goes through a Conv1D that leaves fewer steps.
 Graph PairsWithTextConv() {
     paired::MatchingPairs m = runs::PairsGraph("softmax", 1, 8);
@@ -316,6 +327,10 @@ int main() {
         opens("matching pairs, softmax", runs::PairsGraph("softmax", 1, 8).g, "speech", pairs);
         opens("matching pairs, sigmoid", runs::PairsGraph("sigmoid", 1, 8).g, "speech", pairs);
         opens("matching pairs, a Conv1D on the text", PairsWithTextConv(), "speech", pairs);
+        opens("matching pairs, the mean of the text's steps",
+              PairsWithTextEndedBy(T::TensorMean, {{"dim", "0"}, {"keepdim", "false"}}), "speech", pairs);
+        opens("matching pairs, the text's first step", PairsWithTextEndedBy(T::TensorIndexSelect, {{"dim", "0"}, {"indices", "0"}}),
+              "speech", pairs);
         opens("text and sound joined", paired::AcceptanceGraph("speaker", {}, "64").g, "speech", pairs);
         opens("speech frames by an aligner", paired::AlignerGraph().g, "speech", pairs);
         opens("a voice", paired::VoiceGraph().g, "speech", pairs);

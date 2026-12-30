@@ -446,6 +446,9 @@ void CheckBatches() {
     Says("left out by Drop last", MatchingPairsGraph({}, {{"batch_size", "23"}, {"drop_last", "true"}}).g, {});
     Says("a last batch of two rows", MatchingPairsGraph({}, {{"batch_size", "11"}}).g, {});
     Says("one batch of every row", MatchingPairsGraph({}, {{"batch_size", "64"}}).g, {});
+    Says("no full batch, with Drop last", MatchingPairsGraph({}, {{"batch_size", "64"}, {"drop_last", "true"}}).g,
+         {Error("Loader", "Train has 24 rows and the batch size is 64: with Drop last on, no batch is full and nothing is "
+                          "trained. Set the batch size to 24 or less, or turn off Drop last")});
 
     Says("gradient accumulation", MatchingPairsGraph({}, {{"batch_size", "8"}, {"grad_accum_steps", "4"}}).g,
          {Warning("Loader", "Gradient accumulation adds up the batches' gradients, and each row is still compared with its "

@@ -11,6 +11,13 @@
 
 namespace cyxwiz {
 
+// The node with this id; null when the graph has none.
+inline const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
+    for (const auto& node : nodes)
+        if (node.id == id) return &node;
+    return nullptr;
+}
+
 std::unordered_set<int> CollectReachableNodeIds(
     int source_node_id,
     const std::vector<gui::NodeLink>& links);

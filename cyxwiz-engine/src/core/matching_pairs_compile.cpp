@@ -31,11 +31,6 @@ namespace cyxwiz {
 
 namespace {
 
-const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
-    const auto found = std::find_if(nodes.begin(), nodes.end(), [id](const gui::MLNode& n) { return n.id == id; });
-    return found == nodes.end() ? nullptr : &*found;
-}
-
 const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, const gui::NodePin* pin) {
     if (!pin) return nullptr;
     const auto found =
@@ -222,6 +217,12 @@ void GraphCompiler::CheckMatchingPairs(const std::vector<gui::MLNode>& nodes, co
                Quoted(loss) + " compares each row with the other rows of its batch, and Train has 1 row: there is "
                    "nothing to compare with. Give Train more rows",
                errors::Data::InvalidSplit);
+    } else if (config.drop_last && train > 0 && batch > train) {
+        refuse(loader ? *loader : loss,
+               "Train has " + RowsText(train) + " and the batch size is " + CountText(batch) + ": with Drop last on, no "
+                   "batch is full and nothing is trained. Set the batch size to " + CountText(train) + " or less, or turn "
+                   "off Drop last",
+               errors::Compiler::InvalidParameter);
     } else if (batch > 1 && train % batch == 1 && !config.drop_last) {
         warn(loader, "The last Train batch has one row, which has no wrong answer to learn from: turn on Drop last on "
                      "the Data Loader");

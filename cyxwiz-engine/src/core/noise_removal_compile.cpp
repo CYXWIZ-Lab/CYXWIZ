@@ -16,6 +16,7 @@
 #include "error_codes.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
+#include "graph_topology_utils.h"
 #include "loss_node_types.h"
 #include "noise_removal.h"
 #include "paired_speech_text.h"
@@ -29,11 +30,6 @@
 namespace cyxwiz {
 
 namespace {
-
-const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
-    const auto found = std::find_if(nodes.begin(), nodes.end(), [id](const gui::MLNode& n) { return n.id == id; });
-    return found == nodes.end() ? nullptr : &*found;
-}
 
 const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, const gui::NodePin* pin) {
     if (!pin) return nullptr;
