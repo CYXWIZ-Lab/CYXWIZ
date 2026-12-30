@@ -3872,6 +3872,7 @@ std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, co
     }
     if (data_input_loads_.empty()) return {};
     data_input_loads_project_ = cyxwiz::ProjectManager::Instance().GetProjectRoot();
+    data_input_loads_graph_ = node_editor_->GraphGeneration();
     data_input_loads_names_ = names;
     return names;
 }
@@ -3993,15 +3994,19 @@ void MainWindow::PollDataInputLoads() {
     const auto debugger_not_started = [&](const std::string& why) {
         if (debug_run && studio_debugger_panel_) studio_debugger_panel_->SetRunStatusMessage("Not started: " + why);
     };
-    if (!node_editor_ || cyxwiz::ProjectManager::Instance().GetProjectRoot() != data_input_loads_project_) {
-        spdlog::info("The project changed while its data loaded; not starting");
+    // Another graph can have nodes of the same ids: what was asked for is not on the canvas any more.
+    const bool other_project = cyxwiz::ProjectManager::Instance().GetProjectRoot() != data_input_loads_project_;
+    if (!node_editor_ || other_project || node_editor_->GraphGeneration() != data_input_loads_graph_) {
+        const std::string changed = std::string(other_project ? "the project changed" : "another graph was opened") +
+                                    " while its data loaded.";
+        spdlog::info("Not started: {}", changed);
         if (train) {
-            const std::string reason = "Not started: the project changed while its data loaded.";
+            const std::string reason = "Not started: " + changed;
             if (training_plot_panel_ && training_plot_panel_->IsPreparing())
                 training_plot_panel_->SetPreparationFailed(reason);
             EndTrainLaunch(reason);
         }
-        debugger_not_started("the project changed while its data loaded.");
+        debugger_not_started(changed);
         return;
     }
     const auto nodes = node_editor_->GetNodes();

@@ -952,7 +952,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         std::mutex error_mutex;
         // Last real epoch metrics, reported on completion (never invented).
         double final_loss = 0.0;
-        double final_accuracy = 0.0;
+        double final_accuracy = cyxwiz::kNoAccuracy;
         int epochs_completed = 0;
 
         // Progress update queue for streaming to Engine

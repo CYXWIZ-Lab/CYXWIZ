@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <exception>
+#include <limits>
 #include <map>
 #include <string>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -27,6 +29,20 @@ std::string WithInputShape(const std::string& graph_json, const std::vector<int6
         if (!parameters.contains("shape")) parameters["shape"] = nlohmann::json(shape).dump();
     }
     return document.dump();
+}
+
+// `trained`, the shape that the first layer read, as the Data Input's rows. The two differ
+// for recordings, `known` as [0, values]: a Reshape in front of image layers is folded into
+// what the first of them reads, [H, W, C], with as many values as the frames had.
+std::vector<int64_t> RowsOf(const std::vector<int64_t>& trained, const std::vector<size_t>& known) {
+    if (known.size() != 2 || known[0] != 0 || known[1] == 0 || trained.size() == 2) return trained;
+    int64_t values = 1;
+    for (const int64_t size : trained) {
+        if (size <= 0 || values > std::numeric_limits<int64_t>::max() / size) return trained;
+        values *= size;
+    }
+    const auto step = static_cast<int64_t>(known[1]);
+    return values % step == 0 ? std::vector<int64_t>{values / step, step} : trained;
 }
 
 bool CompileAsSaved(const std::string& graph_json, TrainingConfiguration& config, std::string& error_message) {
@@ -103,11 +119,27 @@ bool CompileAsSaved(const std::string& graph_json, TrainingConfiguration& config
 
 }  // namespace
 
+bool KnowsInputShape(const TrainingConfiguration& config) {
+    const auto& shape = config.input_shape;
+    return !shape.empty() && std::find(shape.begin(), shape.end(), size_t{0}) == shape.end();
+}
+
 bool CompileModelGraph(const std::string& graph_json, TrainingConfiguration& config, std::string& error_message,
                        const std::vector<int64_t>& trained_shape) {
     const bool compiled = CompileAsSaved(graph_json, config, error_message);
-    if (trained_shape.empty() || (compiled && (!config.input_shape.empty() || config.HasFields()))) return compiled;
-    return CompileAsSaved(WithInputShape(graph_json, trained_shape), config, error_message);
+    if (trained_shape.empty() || (compiled && (KnowsInputShape(config) || config.HasFields()))) return compiled;
+    TrainingConfiguration again;
+    std::string error;
+    if (CompileAsSaved(WithInputShape(graph_json, RowsOf(trained_shape, config.input_shape)), again, error)) {
+        config = std::move(again);
+        error_message.clear();
+        return true;
+    }
+    // Recordings whose frames alone are not known: the first compile says what is missing
+    if (!config.input_shape.empty()) return compiled;
+    config = std::move(again);
+    error_message = std::move(error);
+    return false;
 }
 
 std::string WithoutDatasetNames(const std::string& graph_json) {

@@ -86,7 +86,7 @@ bool CyxWizLoader::ReadPackage(const std::string& model_path) {
         input.shape = {static_cast<int64_t>(config.input_size)};
         if (config.preprocessing_domain == cyxwiz::PreprocessingDomain::Text) input.dtype = "int64";
     }
-    if (config.input_shape.empty()) return Refuse("It does not say how many values it takes. Save the model again in the Engine.");
+    if (!cyxwiz::KnowsInputShape(config)) return Refuse("It does not say how many values it takes. Save the model again in the Engine.");
     input.shape.insert(input.shape.begin(), -1);
     // A token that is none is no example
     if (package.token_pad_id) input.example = *package.token_pad_id == 0 ? 1 : 0;

@@ -89,11 +89,12 @@ A model of recordings needs no data set to be rebuilt: how many values a
 frame has follows from the feature node's settings, and recurrent, Conv1D,
 attention and pooling layers take any number of frames. A layer that reads a
 whole recording at once, such as a **Flatten** before a Dense, is sized by
-the number of frames, which only the data set says: such a package opens
-while a data set of that name is loaded, and is refused otherwise, naming the
-layer. The same holds for a speaker model whose **Cosine Dense** counts its
-classes from the data. An **Attentive Pool** or a **Global Avg Pool** in place
-of the Flatten, and a typed number of classes, make the package open anywhere.
+the number of frames. A package exported by the Engine keeps that number and
+opens. One without it opens only while a data set of that name is loaded, and
+is refused otherwise, naming the layer; so is a checkpoint. The same holds
+for a speaker model whose **Cosine Dense** counts its classes from the data.
+An **Attentive Pool** or a **Global Avg Pool** in place of the Flatten, and a
+typed number of classes, make the model open anywhere.
 
 For an older package folder without a graph, the model importer can rebuild
 a Dense stack with ReLU between layers. It pairs each weight and bias by

@@ -2,7 +2,8 @@
 // the checkpoint give the model back, weights and scores, from the graph alone,
 // and the PyTorch export writes what it writes with them loaded. The values a
 // frame has follow from the feature node's settings; how many frames a recording
-// has does not, so a model that needs that number is refused.
+// has does not, so a model that needs that number is refused, unless its package
+// keeps the shape its training fed it.
 //
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
@@ -19,6 +20,7 @@
 #include "../src/core/model_importer.h"
 #include "../src/core/speaker_layers.h"
 #include "../src/core/training_checkpoint.h"
+#include "../src/core/training_export_metadata.h"
 #include "../src/core/training_pass.h"
 
 #include <cyxwiz/optimizer.h>
@@ -127,7 +129,9 @@ void OpensWithoutItsData(const std::string& name, const Graph& graph, const std:
     std::shared_ptr<cyxwiz::IBatcher> batcher;
     std::optional<cyxwiz::TrainingPassBatches> batches;
     const fs::path package = work / "model.cyxmodel", checkpoint = work / "checkpoint";
+    const fs::path recorded = work / "recorded.cyxmodel";  // with the shape its training fed the model, as the Engine exports
     fs::remove_all(package);
+    fs::remove_all(recorded);
     fs::remove_all(checkpoint);
     {
         const runs::Registered registered(dataset, entry);
@@ -145,6 +149,9 @@ void OpensWithoutItsData(const std::string& name, const Graph& graph, const std:
         const auto exported = cyxwiz::ModelExporter{}.ExportCyxModel(*built.model, nullptr, nullptr, saved, package.string(),
                                                                      cyxwiz::ExportOptions{});
         if (!exported.success) throw std::runtime_error("the package is not saved: " + exported.error_message);
+        const auto as_exported = cyxwiz::ModelExporter{}.ExportCyxModel(*built.model, nullptr, nullptr, saved,
+                                                                        recorded.string(), cyxwiz::TrainingExportMetadata(config));
+        if (!as_exported.success) throw std::runtime_error("the package is not saved: " + as_exported.error_message);
         cyxwiz::TrainingCheckpointState state;
         state.identity.run_id = "made";
         state.identity.graph_json = saved;
@@ -165,6 +172,18 @@ void OpensWithoutItsData(const std::string& name, const Graph& graph, const std:
     const auto result = cyxwiz::ModelImporter{}.ImportExecutableModel(package.string(), imported, cyxwiz::ImportOptions{});
     const std::string without = PyTorchOf(graph);
     Check(without == code, "the PyTorch export writes the same" + FirstDifference(code, without));
+    if (!config.HasFields()) {  // the shape says how many frames, for a Flatten too
+        std::shared_ptr<cyxwiz::IExecutableModel> opened;
+        const auto with = cyxwiz::ModelImporter{}.ImportExecutableModel(recorded.string(), opened, cyxwiz::ImportOptions{});
+        Check(with.success && opened && runs::WeightsOf(*opened) == weights && ScoresOf(*opened, config, step) == scores,
+              "with the shape recorded the package opens, with every weight and the same scores " + with.error_message);
+        TrainingConfiguration alone;
+        std::string problem;
+        const std::vector<int64_t> shape(config.input_shape.begin(), config.input_shape.end());
+        Check(cyxwiz::CompileModelGraph(saved, alone, problem, shape) && cyxwiz::KnowsInputShape(alone) &&
+                  alone.input_shape == config.input_shape,
+              "and says what the model takes " + problem);
+    }
     if (!needs.empty()) {
         Check(!result.success && result.error_message.find(needs) != std::string::npos,
               "the package is refused: " + result.error_message);
@@ -300,6 +319,11 @@ int main() {
         classifier("Reshape -> Conv2D, the frames typed",
                    {{T::Reshape, {{"shape", "16,12,1"}}}, {T::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "same"}}},
                     {T::Flatten, {}}, {T::Dense, clips::kScores}});
+        opens("Reshape -> Conv2D, the frames left to the data",
+              Same(clips::AudioGraph("tones", {{T::Reshape, {{"shape", "-1,12,1"}}},
+                                               {T::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "same"}}},
+                                               {T::Flatten, {}}, {T::Dense, clips::kScores}})),
+              "tones", tones, "known only with the data set 'tones' loaded");
         opens("an Add of the Mel and its Conv1D", ResidualGraph("tones"), "tones", tones);
         opens("Flatten -> Dense", Same(clips::AudioGraph("tones", {{T::Flatten, {}}, {T::Dense, clips::kScores}})), "tones", tones,
               "'Layer 1' needs the full length of a sample, which is known only with the data set 'tones' loaded");

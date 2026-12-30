@@ -188,9 +188,14 @@ void NASPanel::ReadGraph() {
     }
     graph_nodes_ = node_editor_->GetNodes();
     graph_links_ = node_editor_->GetLinks();
+    read_generation_ = node_editor_->GraphGeneration();
     nodes_ = graph_nodes_;
     links_ = graph_links_;
     Rescore();
+}
+
+bool NASPanel::OtherGraphOpen() const {
+    return node_editor_ && node_editor_->GraphGeneration() != read_generation_;
 }
 
 void NASPanel::Rescore() {
@@ -213,9 +218,10 @@ void NASPanel::Mutate(MutationType type) {
 
 void NASPanel::ReplaceCanvas(std::vector<gui::MLNode> nodes, const std::vector<gui::NodeLink>& links) {
     if (!node_editor_) return;
-    TakeDataInputs(node_editor_->GetNodes(), nodes);  // loaded since the graph was read
+    if (!OtherGraphOpen()) TakeDataInputs(node_editor_->GetNodes(), nodes);  // loaded since the graph was read
     node_editor_->ReplaceWithEditedGraph(nodes, links);
     rebase_frames_ = 3;  // the canvas as replaced is the graph read, once the compile sees it
+    read_generation_ = node_editor_->GraphGeneration();
     graph_nodes_ = nodes;
     graph_links_ = links;
     nodes_ = nodes;
@@ -290,7 +296,7 @@ void NASPanel::StartSearch() {
 }
 
 void NASPanel::StartTraining() {
-    if (IsTraining() || searching_ || !start_training_) return;
+    if (IsTraining() || searching_ || !start_training_ || !node_editor_ || OtherGraphOpen()) return;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!has_result_ || !result_.success) return;
@@ -302,6 +308,7 @@ void NASPanel::StartTraining() {
     versions_note_.clear();
     train_stage_ = TrainStage::Preparing;
     spdlog::info("Architecture search: preparing the data as Train does to train the best {}", to_train_.size());
+    TakeDataInputs(node_editor_->GetNodes(), graph_nodes_);  // a dataset loaded since is not loaded again
     start_training_(graph_nodes_, graph_links_);
 }
 
@@ -546,7 +553,11 @@ void NASPanel::RenderVersions() {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("for the DataLoader's epochs, the way Train does");
         ImGui::SameLine();
-        if (ui::SecondaryButton("Train them", node_editor_ != nullptr, "No graph is open", ui::ButtonSize::Regular))
+        if (ui::SecondaryButton("Train them", node_editor_ && !OtherGraphOpen(),
+                                node_editor_ ? "Another graph was opened since: these versions train on the data of the "
+                                               "graph they were made from. Read the graph again, then search."
+                                             : "No graph is open",
+                                ui::ButtonSize::Regular))
             StartTraining();
     } else {
         size_t index = 0;

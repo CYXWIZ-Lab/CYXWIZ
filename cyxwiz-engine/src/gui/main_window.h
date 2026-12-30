@@ -544,6 +544,7 @@ private:
     };
     std::vector<DataInputLoad> data_input_loads_;
     std::string data_input_loads_project_;
+    uint64_t data_input_loads_graph_ = 0;  // the graph they load for (NodeEditor::GraphGeneration)
     std::string data_input_loads_names_;
     bool train_after_loads_ = false;
     bool data_items_after_loads_ = false;  // a debugger view waits for the loads
