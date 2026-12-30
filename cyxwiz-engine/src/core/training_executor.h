@@ -473,6 +473,11 @@ public:
     // not the epoch. It bridges the epoch only: it comes on top of the `keep`
     // others, and the next checkpoint replaces it. Set before Train.
     void SetResumeCheckpointInterval(std::chrono::milliseconds interval) { resume_every_time_ = interval; }
+    // One-shot debugger evidence, after the readers have prepared their
+    // device-specific caches and before the first optimizer update.
+    void SetPreparedReaderCheck(std::function<void(RunIdentity&)> check) {
+        prepared_reader_check_ = std::move(check);
+    }
     // Who the run is (its graph and data files) without resume checkpoints
     // (TOFIX242 2.6h: an Engine run whose Data Loader keeps none): its best
     // checkpoints record it, and a resume compares it. Set before Train.
@@ -666,6 +671,7 @@ private:
     std::filesystem::path run_folder_;
     std::optional<TrainingBestRecord> best_record_;  // the run's best checkpoint so far
     RunIdentity resume_identity_;
+    std::function<void(RunIdentity&)> prepared_reader_check_;
     // The running Train()'s compute path record as JSON, for the checkpoints
     // it saves; empty outside Train().
     std::function<std::string()> compute_path_now_;

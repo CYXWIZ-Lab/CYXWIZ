@@ -48,6 +48,7 @@ struct RunDatasets {
 // its label `config.dataset_roles.train.label_column` (both set by launch
 // preparation, in the Engine and in the job). A recipe without `make` carries
 // the reason in `error`.
-TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets& data);
+// Bind supplied sources for a single execution. Searches keep resolving each trial.
+TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets& data, bool bind_sources = false);
 
 }  // namespace cyxwiz

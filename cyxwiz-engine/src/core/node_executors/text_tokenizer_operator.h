@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pipeline_operator.h"
+#include "../split_vocabulary_audit.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -103,8 +104,9 @@ private:
     using WideProgress = std::function<void(const std::string& stage, const std::string& message, double progress,
                                             uint64_t processed, uint64_t total)>;
     arrow::Result<std::shared_ptr<arrow::Table>> BuildWideTable(
-        const std::vector<std::string>& texts, const Tokenizer& tokenizer, const std::vector<int>& labels,
-        const std::vector<std::string>& class_names, const WideProgress& report);
+        const std::vector<std::string>& texts, Tokenizer& tokenizer, const std::vector<int>& labels,
+        const std::vector<std::string>& class_names, const sample_trace::VocabularyAudit& audit,
+        const WideProgress& report);
     // A row group's class ids: string labels by the fit pass's classes.
     arrow::Status StreamLabels(const std::shared_ptr<arrow::Table>& batch, std::vector<int>& labels);
     arrow::Status ValidateWindowInput(const std::shared_ptr<arrow::Table>& input) const;
@@ -141,6 +143,7 @@ private:
     // Streaming state (BeginStream to EndStream).
     std::unique_ptr<Tokenizer> stream_tokenizer_;
     bool stream_vocab_ready_ = false;
+    sample_trace::VocabularyAudit stream_audit_;
     std::unordered_map<std::string, int64_t> stream_counts_;
     bool stream_string_labels_ = false;
     std::map<std::string, int> stream_label_ids_;

@@ -17,11 +17,16 @@ class DataRegistry;
 class TrainingManager;
 struct TrainingConfiguration;
 struct TrainingRecipe;
+struct StudioRestart;
 }  // namespace cyxwiz
 
 namespace gui {
 
-cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry, const cyxwiz::TrainingConfiguration& config);
+cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry, const cyxwiz::TrainingConfiguration& config,
+                                          bool bind_sources = false);
+
+void BindRestartReaders(cyxwiz::StudioRestart& restart, const cyxwiz::PreparedDataKey& key,
+                        const cyxwiz::MaterializationCacheConfig& cache, const std::string& canvas);
 
 GraphTrainingDispatch MakeEngineGraphTrainingDispatch(cyxwiz::DataRegistry& registry, cyxwiz::TrainingManager& tm);
 

@@ -4,6 +4,7 @@
 // one snapshot from the compiled model and Save as my default.
 
 #include "studio_debugger_panel.h"
+#include "studio_debugger_update.h"
 #include "studio_debugger_colors.h"
 #include "studio_debugger_widgets.h"
 #include "layer_capture_controls.h"
@@ -263,7 +264,8 @@ void StudioDebuggerPanel::TrackInputLoad(const std::function<void()>& load) {
     // edit between polls must invalidate both watches and priorities.
     const auto panel = capture_panel_;
     const int anchor = marker_.Anchor();
-    if (!current_graph || (anchor < 0 && (!panel || panel->stars.empty()))) {
+    auto* health_graph = NextHealthGraph();
+    if (!current_graph || (!health_graph && anchor < 0 && (!panel || panel->stars.empty()))) {
         load();
         return;
     }
@@ -271,15 +273,24 @@ void StudioDebuggerPanel::TrackInputLoad(const std::function<void()>& load) {
     const bool armed = anchor >= 0 && MatchStudioGraph(marker_.graph, before, anchor).allowed;
     const bool selected = panel && !panel->stars.empty() && panel->project == before.project &&
                           panel->revision && panel->revision == before.revision;
+    const int health_anchor = health_graph ? health_graph->nodes.front().id : -1;
+    const bool watching = health_graph && MatchStudioGraph(*health_graph, before, health_anchor).allowed;
     load();
-    if (!armed && !selected) return;
+    if (!armed && !selected && !watching) return;
     auto after = current_graph();
     const auto revision = after.revision;
     if (!revision || revision == before.revision) return;
     after.revision = before.revision;
     // Only parameter metadata may have changed. Require all pins, edges,
     // node identities and the project to match across the loader call.
-    if (armed && MatchStudioGraph(before, after, anchor).allowed) marker_.graph.revision = revision;
+    if (armed && MatchStudioGraph(before, after, anchor).allowed) {
+        marker_.graph.revision = revision;
+        marker_.graph.replay_revision = after.replay_revision;
+    }
+    if (watching && MatchStudioGraph(before, after, health_anchor).allowed) {
+        health_graph->revision = revision;
+        health_graph->replay_revision = after.replay_revision;
+    }
     if (selected && MatchStudioGraph(before, after, panel->stars.front().node).allowed)
         panel->revision = revision;
 }
@@ -366,7 +377,15 @@ void StudioDebuggerPanel::RenderCaptureControl() {
         if (RenderLayerCaptureControls(settings)) capture_session_ = settings;
         ImGui::Spacing();
         ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
-        ImGui::SetItemTooltip("Session only. Independent of evaluation. Excludes sparse CSR and preference training.");
+        ImGui::SetItemTooltip("Record training samples in this session. Sparse CSR saves row details only. Preference training is excluded.");
+        studio_update::CaptureOption();
+        if (ui::LinkButton(ICON_FA_CHART_LINE "  Rolling capture")) {
+            SelectSection(StudioDebuggerSection::Runtime);
+            section_view_[static_cast<int>(active_section_)] = 7;
+            rolling_open_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SetItemTooltip("Open Breakpoints to plan an independent interval around an enabled pin watch.");
         if (ImGui::TreeNode("History limits")) {
             WrappedNote(
                 "Epochs 1-8. Training batch 1 stores up to 512 observations and 128 values per pin. Sample Trace saves "

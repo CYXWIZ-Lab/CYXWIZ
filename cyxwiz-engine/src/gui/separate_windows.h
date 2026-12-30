@@ -17,6 +17,10 @@ namespace gui {
 // that did not ask to leave inside the main window.
 void InstallSeparateWindows();
 
+// Pair a press with its native viewport before ImGui queues the button.
+void QueuePressViewport(void* platform_handle);
+bool SeparateWindowFocused();
+
 // Once, after the platform backend is set up: a window of its own is titled
 // "CyxWiz Engine - <window name>" without the icon glyphs of the tab.
 void NameSeparateWindows();

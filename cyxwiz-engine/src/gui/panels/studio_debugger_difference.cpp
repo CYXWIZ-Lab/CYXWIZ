@@ -1,4 +1,5 @@
 #include "studio_debugger_panel.h"
+#include "studio_debugger_update.h"
 #include "studio_debugger_difference_inspector.h"
 #include "../../core/training_difference.h"
 #include "../../core/backward_history.h"
@@ -6,6 +7,7 @@
 #include "../../core/project_manager.h"
 #include "studio_debugger_widgets.h"
 #include "../separate_windows.h"
+#include "../ui_widgets.h"
 
 #include <cmath>
 #include <cstdio>
@@ -480,7 +482,12 @@ void HistoryBody(View& v) {
     const auto& row = report.rows[current];
     CardHeading("Gradient flow");
     ImGui::TextWrapped("%s    Call %d    A #%d", Title(row).c_str(), chosen.call, current+1);
-    ImGui::TextWrapped("OUT receives dL/dY. IN returns dL/dX.");
+    ImGui::TextWrapped("OUT receives dL/dY. IN returns dL/dX before addition.");
+    if (chosen.pin >= 0)
+        ImGui::TextWrapped("%s %d    Slot %d", chosen.input ? "IN" : "OUT", chosen.pin, chosen.slot + 1);
+    else ImGui::TextDisabled("No verified pin");
+    if (chosen.input && chosen.source >= 0)
+        ImGui::TextWrapped("Upstream node #%d    OUT %d", chosen.source, chosen.output);
     const auto link = [&](int i, const std::string& description) {
         const auto& item = report.rows[i];
         const auto j = backward_history::MapIndex(pass, current, i, v.selected.offset);
@@ -491,6 +498,8 @@ void HistoryBody(View& v) {
         ImGui::SetItemTooltip("%s\n%s\n%s", text.c_str(), Shape(item).c_str(),
             valid ? "Follow this element" : "Open separately. No corresponding retained element.");
         if (valid) ImGui::TextColored(DebuggerPalette().builtin, "A [%zu]    %.9g", *j, item.a[*j]);
+        else if (j) ImGui::TextWrapped("Mapped to [%zu] outside retained values", *j);
+        else if (current != i && pass.events[i].note.empty()) ImGui::TextDisabled("Open separately");
         else if (!pass.events[i].note.empty()) ImGui::TextWrapped("%s", pass.events[i].note.c_str());
         ImGui::PopID();
     };
@@ -504,21 +513,50 @@ void HistoryBody(View& v) {
                 if (part.input && e.node >= 0 && e.pin >= 0 && part.source == e.node && part.output == e.pin &&
                     !part.Structural()) parts.push_back(j);
             }
-            if (parts.size() > 1) ImGui::TextWrapped("Contributions before sum");
+            if (parts.size() > 1) {
+                CardHeading("Contributions before sum");
+                const auto offset = backward_history::MapIndex(pass, current, i, v.selected.offset);
+                const std::vector<size_t> terms(parts.begin(), parts.end());
+                const auto check = offset ? backward_history::CheckBranch(pass, i, *offset, terms) : std::nullopt;
+                if (check) {
+                    DebuggerStatusPill(check->matches ? "Sum matches" : "Difference",
+                        check->matches ? DebuggerTone::Success : DebuggerTone::Warning);
+                    ImGui::TextWrapped("Sum %.9g    Received %.9g", check->sum, e.values[*offset]);
+                    ImGui::TextWrapped("Gap %.4g    Tolerance %.4g", std::abs(check->residual), check->tolerance);
+                } else ImGui::TextWrapped("Select a retained arrival with all contributions to check the sum.");
+            }
             for (int j : parts) link(j, report.rows[j].name);
             link(i, parts.size() > 1 ? "Sum" : "Arrives");
         } else {
             link(i, e.op == "Loss" ? "Loss gradient" : "Returns");
             ImGui::PushID(i);
-            if (e.source >= 0 && !e.Structural()) for (int j = i+1; j < count; ++j) {
-                const auto& dest = pass.events[j];
-                if (!dest.input && dest.node == e.source && dest.pin == e.output) {
-                    link(j, "To " + dest.name);
-                    break;
+            if (e.source >= 0 && !e.Structural()) {
+                int found = -1;
+                for (int j = 0; j < count; ++j) {
+                    const auto& dest = pass.events[j];
+                    if (dest.input || dest.node != e.source || dest.pin != e.output) continue;
+                    if (found >= 0) { found = -2; break; }
+                    found = j;
                 }
+                if (found > i) link(found, "To " + pass.events[found].name);
+                else if (found == -2) ImGui::TextWrapped("Multiple producer calls. No unique upstream event.");
             }
             ImGui::PopID();
         }
+    }
+    if (chosen.op == "Split" || chosen.op == "Concatenate") {
+        CardHeading("Follow this element");
+        ImGui::PushID("slice");
+        bool mapped = false;
+        for (int i = 0; i < count; ++i) {
+            const auto& other = pass.events[i];
+            if (other.node == chosen.node || other.input != chosen.input) continue;
+            if (!backward_history::MapIndex(pass, current, i, v.selected.offset)) continue;
+            link(i, other.name);
+            mapped = true;
+        }
+        if (!mapped) ImGui::TextWrapped("No verified slice and wire for this index.");
+        ImGui::PopID();
     }
     if (wide) ImGui::TableNextColumn();
     CardHeading("Tensor values");
@@ -529,8 +567,10 @@ void HistoryBody(View& v) {
         if (!chosen.note.empty()) ImGui::TextWrapped("%s", chosen.note.c_str());
         if (!row.a.empty()) {
             int offset = int(v.selected.offset);
-            ImGui::SetNextItemWidth(125);
-            if (ImGui::InputInt("Flat index", &offset)) v.Select({current, size_t(std::clamp(offset,0,int(row.a.size())-1))});
+            ImGui::TextUnformatted("Flat index");
+            SameLineIfFits(120.f);
+            if (ui::NumberField("##flat", &offset, 0, int(row.a.size())-1, 1, 112.f))
+                v.Select({current, size_t(offset)});
             ImGui::SetItemTooltip("Zero-based position in the retained row-major values. Linked split and concatenate pins follow the same element.");
             if (!row.b.empty() && row.gap.empty()) {
                 if (ui::SecondaryButton("Inspect tensor")) ImGui::OpenPopup("Recorded tensor");
@@ -725,7 +765,8 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     q.kind = history ? td::Kind::History : v.mode == 1 ? td::Kind::Gradients : td::Kind::Outputs;
     if (history) {
         ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
-        ImGui::SetItemTooltip("Applies to future training runs in this session. Includes sample IDs, supported transforms, targets, scores and losses. Device reads can slow a batch. Excludes sparse CSR and preference training.");
+        ImGui::SetItemTooltip("Applies to future runs in this session. Saves supported sample IDs, transforms, targets, scores and losses. Sparse CSR records rows only. Preference training is excluded. Device reads can slow a batch.");
+        studio_update::CaptureOption();
         ImGui::TextWrapped("Epochs 1-8. Training batch 1 stores up to 512 observations and 128 values per pin. Also saves up to 128 validation rows per epoch.");
     } else if (q.kind == td::Kind::Gradients)
         ImGui::TextWrapped("Backward pass on the fixed evaluation batch. Compare how sensitive the loss was to each parameter.");

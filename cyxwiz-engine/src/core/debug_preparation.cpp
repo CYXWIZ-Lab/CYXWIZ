@@ -3,6 +3,7 @@
 #include "debug_run_paths.h"
 #include "dataset_batcher.h"
 #include "sample_trace_sources.h"
+#include "text_token_metadata.h"
 #include "atomic_json_file.h"
 
 #include <arrow/api.h>
@@ -172,7 +173,7 @@ std::vector<size_t> History::Filter(int part) const {
 }
 
 bool History::Valid() const {
-    if (columns.size() > kColumns || rows.size() > kRows || stages.size() > kEvents ||
+    if (!vocabulary.Valid() || columns.size() > kColumns || rows.size() > kRows || stages.size() > kEvents ||
         rows.size() * columns.size() > kCells || first > total || rows.size() > total - first ||
         (!rows.empty() && (!At(selected) || columns.empty() || !mapped)))
         return false;
@@ -218,6 +219,8 @@ void CaptureTable(History& h, const DebugSampleRequest& request, const TrainingC
     const auto& norm = config.preprocessing;
     if (norm.has_normalization) h.normalize = norm.norm_node_id;
     h.fitted = norm.norm_measured_samples;
+    h.column_measured = norm.norm_measured && norm.norm_per_column;
+    if (prepared) h.vocabulary = sample_trace::ReadVocabularyAudit(*prepared->schema(), prepared->num_rows());
     const auto* a = dynamic_cast<const ArrowDatasetBatcher*>(sample_trace::Prepared(&train));
     const auto* b = dynamic_cast<const ArrowDatasetBatcher*>(sample_trace::Prepared(&validation));
     const auto* c = dynamic_cast<const ArrowDatasetBatcher*>(sample_trace::Prepared(&test));
@@ -323,7 +326,11 @@ bool Save(const History& h, const std::string& run, uint64_t graph, bool trainin
     try {
         const auto file = File(run, training);
         if (file.empty() || !h.Valid() || h.origin.empty()) return false;
-        const Json doc{{"version", 1}, {"run", run}, {"graph", graph}, {"history", h}};
+        Json doc{{"version", 1}, {"run", run}, {"graph", graph}, {"history", h}};
+        // Optional v1 evidence. Existing recordings retain the original history.
+        if (h.column_measured) doc["history"]["column_measured"] = true;
+        if (h.vocabulary.Available())
+            doc["history"]["vocabulary_fit_v1"] = sample_trace::EncodeVocabularyAudit(h.vocabulary);
         if (doc.dump(2).size() + 2 > kFileLimit) return false;
         std::filesystem::create_directories(file.parent_path());
         return WriteJsonFileAtomically(file, doc);
@@ -340,7 +347,12 @@ std::shared_ptr<History> Load(const std::string& run, uint64_t graph, bool train
         std::ifstream in(file, std::ios::binary);
         const auto json = Json::parse(in);
         if (json.at("version") != 1 || json.at("run") != run || json.at("graph") != graph) return {};
-        auto h = std::make_shared<History>(json.at("history").get<History>());
+        const auto& recorded = json.at("history");
+        auto h = std::make_shared<History>(recorded.get<History>());
+        if (recorded.contains("column_measured") && recorded.at("column_measured").is_boolean())
+            h->column_measured = recorded.at("column_measured").get<bool>();
+        if (const auto fit = recorded.find("vocabulary_fit_v1"); fit != recorded.end() && fit->is_string())
+            h->vocabulary = sample_trace::DecodeVocabularyAudit(fit->get_ref<const std::string&>());
         return h->Valid() ? h : nullptr;
     } catch (const std::exception&) {
         return {};

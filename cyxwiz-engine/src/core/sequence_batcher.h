@@ -207,6 +207,7 @@ public:
         if (TakeTrace(actual_size)) try {
             auto trace=std::make_shared<backward_history::BatchReceipt>();
             trace->rows=batch.row_ids;
+            trace->origin={backward_history::ReaderKind::Sequence,current_index_-actual_size};
             trace->Add("Sequence assembly","Prepared sequence",std::to_string(steps)+" steps",[&](size_t i) {
                 const auto real=RealTokens(samples_.at(active_indices.at(current_index_-actual_size+i)).word_ids);
                 return std::to_string(real)+" prepared tokens   Runtime length "+std::to_string(lengths.at(i));

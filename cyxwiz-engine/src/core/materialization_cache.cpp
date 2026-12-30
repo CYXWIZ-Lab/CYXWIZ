@@ -1,4 +1,5 @@
 #include "materialization_cache.h"
+#include "text_token_metadata.h"
 
 #include <cyxwiz/utilities.h>
 #include <nlohmann/json.hpp>
@@ -331,7 +332,7 @@ std::string ComputeSchemaFingerprint(
     if (!schema) {
         return StableFingerprint("null_schema");
     }
-    return StableFingerprint(schema->ToString(/*show_metadata=*/true));
+    return StableFingerprint(SchemaForTrainingIdentity(*schema));
 }
 
 std::string ComputeTableContentFingerprint(

@@ -995,6 +995,17 @@ void TestStrictPathPlan() {
         Check(record.Deviations() == 2 && !record.OffExpectedPath() && cyxwiz::ComputePathRecordViolations(record).empty() &&
                   Contains(line, "without its experimental provider") && Contains(line, "(experimental)"),
               "an unused experimental provider is said, without a warning: " + line);
+        auto active = record;
+        auto part = std::find_if(active.rows.begin(), active.rows.end(), [](const auto& row) { return row.deviation; });
+        Check(part != active.rows.end(), "expected an experimental provider part");
+        part->ran = part->expected;
+        part->counted = true;
+        part->ran_count = 48;
+        part->reason.clear();
+        part->detail.clear();
+        const auto actual = cyxwiz::ComputePathRecordLine(active);
+        Check(!Contains(actual, "without its experimental provider") && Contains(actual, "48 provider calls") &&
+                  !active.OffExpectedPath(), "a plan difference must not hide actual provider use: " + actual);
     }
 
     // A CUDA request that recovered on the CPU is still judged as a CUDA run

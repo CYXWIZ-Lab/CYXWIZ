@@ -109,6 +109,13 @@ if(CYXWIZ_BUILD_TESTS)
     set_target_properties(test_sample_trace_presentation PROPERTIES CXX_STANDARD 20
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     add_test(NAME sample_trace_presentation COMMAND test_sample_trace_presentation)
+    add_executable(test_studio_update_presentation
+        "${_cyxwiz_installer_engine_dir}/tests/test_studio_update_presentation.cpp"
+        "${_cyxwiz_installer_engine_dir}/src/core/studio_update_presentation.cpp")
+    target_include_directories(test_studio_update_presentation PRIVATE "${_cyxwiz_installer_engine_dir}/src")
+    set_target_properties(test_studio_update_presentation PROPERTIES CXX_STANDARD 20
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME studio_update_presentation COMMAND test_studio_update_presentation)
 
     add_executable(test_arrayfire_backend_discovery_isolation
         "${_cyxwiz_installer_engine_dir}/tests/test_arrayfire_backend_discovery_isolation.cpp"

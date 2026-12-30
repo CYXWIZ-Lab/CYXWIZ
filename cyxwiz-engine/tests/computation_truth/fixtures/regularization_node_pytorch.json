@@ -209,6 +209,36 @@
         ]
       },
       "batch_norm": true
+    },
+    {
+      "name": "batch_norm_l2_long",
+      "batch_repeats": 64,
+      "node": "L2Regularization",
+      "parameters": {
+        "lambda": "0.05"
+      },
+      "parameters_after": {
+        "layer0.weight": [
+          -0.5597472190856934,
+          0.9967703223228455
+        ],
+        "layer0.bias": [
+          -4.849802053286112e-07
+        ],
+        "layer1.gamma": [
+          0.5010414123535156
+        ],
+        "layer1.beta": [
+          0.5284239053726196
+        ],
+        "layer1.running_mean": [
+          0.02223740704357624
+        ],
+        "layer1.running_var": [
+          0.5429893732070923
+        ]
+      },
+      "batch_norm": true
     }
   ]
 }

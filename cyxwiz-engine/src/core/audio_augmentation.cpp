@@ -1,4 +1,5 @@
 #include "audio_augmentation.h"
+#include "audio_draw_capture.h"
 
 #include "audio_manifest.h"
 #include "batch_uploads.h"
@@ -151,6 +152,7 @@ af::array AugmentAudioWaveforms(const af::array& waveforms, const std::vector<in
         const af::array noise = audio::CounterNormal(waveforms.dims(0), af::array(count, keys.data()));
         out = audio::AddNoise(out, noise, af::array(count, snr.data()), af::array(count, own_samples.data()));
     }
+    if (AudioDrawCapture::active) AudioDrawCapture::active->waveform = std::move(drawn);
     return out;
 }
 
@@ -193,6 +195,7 @@ af::array MaskAudioFeatures(const af::array& features, const std::vector<int32_t
     };
     apply(most_bins, 0, &AudioMaskDraws::bins, blocks, bins);
     apply(most_frames, 1, &AudioMaskDraws::frames, 1, 0);
+    if (AudioDrawCapture::active) AudioDrawCapture::active->masks = std::move(draws);
     return out;
 }
 

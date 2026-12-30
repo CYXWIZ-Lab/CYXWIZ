@@ -426,7 +426,10 @@ Report CompareHistory(const Request& q, const TrainingRunRecord& a, const Traini
         r.call = e.call;
         r.epoch = epoch;
         r.pin = e.pin;
-        r.output = (e.input ? "IN " : "OUT ") + to_string(e.slot);
+        // Slot is local to the operation. Only a captured pin ID can be
+        // compared to the canvas and the live stop.
+        r.output = e.pin >= 0 ? (e.input ? "IN " : "OUT ") + to_string(e.pin)
+                              : (e.input ? "Input slot " : "Output slot ") + to_string(size_t(e.slot) + 1);
         r.shape = e.shape;
         r.a.assign(e.values.begin(), e.values.end());
         auto it = index.find(PinKey(e));

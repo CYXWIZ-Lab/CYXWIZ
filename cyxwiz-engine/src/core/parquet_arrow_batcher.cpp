@@ -977,6 +977,15 @@ Batch ParquetArrowBatcher::ReadBatch(bool skip) {
     if (TakeTrace(rows_filled)) try {
         auto trace=std::make_shared<backward_history::BatchReceipt>();
         trace->rows=batch.row_ids;
+        trace->origin={backward_history::ReaderKind::Parquet,samples_served_-rows_filled};
+        trace->Add("Read row group","File row","Batch slot",[&](size_t i) {
+            const auto row=batch.row_ids[i];
+            const int group=dataset_->RowGroupForRow(row);
+            if (group<0) return std::string("Row group unavailable");
+            return "Group "+std::to_string(group)+"   Offset "+
+                   std::to_string(row-dataset_->GetRowGroupFirstRow(group))+
+                   "   File row "+std::to_string(row);
+        });
         trace->Table(num_features_,"Streamed Parquet",normalize_.active,!target_scales_.empty());
         if (!counts.empty()) trace->Tokens(counts,num_features_);
         batch.trace=std::move(trace);

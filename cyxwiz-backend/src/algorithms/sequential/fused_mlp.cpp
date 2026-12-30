@@ -4,6 +4,8 @@
 #include "cyxwiz/neural_provider_dispatch.h"
 #include "cyxwiz/sequential.h"
 
+#include <arrayfire.h>
+
 #include <algorithm>
 #include <iterator>
 #include <stdexcept>
@@ -369,7 +371,10 @@ Tensor FusedMlp::Forward(const Tensor& x, bool keep) {
     m.kept = keep;
     m.kept_with = nullptr;
     if (keep) {
-        m.x = x;
+        // CUDA already read this matrix on the device. Retain its ArrayFire
+        // storage for backward (and a possible rerun) without cloning the
+        // host batch too. Other routes may still use host staging.
+        m.x = r.target.platform == DeviceType::CUDA ? Tensor::FromArrayRowMajor2D(x.GetArrayRowMajor2D()) : x;
         m.z = std::move(outputs[1]);
     }
     return std::move(outputs[0]);
