@@ -454,6 +454,14 @@ struct LayerWalk {
 // Of dropped layers, before their memory goes back to the device.
 constexpr size_t kWalkKeepsBytes = size_t{64} << 20;
 
+// The values of a row of `steps` steps. 0 steps: their number is not known (a
+// sound model read back without its recordings), and Compile then lets only
+// layers follow that take any number of steps, so none of them reads this.
+size_t ValuesOfSteps(size_t steps, size_t width, const char* layer) {
+    const size_t values = attention_dimensions::Elements({steps ? steps : 1, width}, layer);
+    return steps ? values : 0;
+}
+
 // Populate `model` with modules per config.layers. Returns false if
 // config produced zero layers. Logging is identical to the pre-extraction
 // path so existing training regression tests still match on log output.
@@ -780,7 +788,7 @@ bool BuildSequential(
                                  embedding_dim);
                     current_input_size = embedding_dim;
                 } else {
-                    const size_t new_size = attention_dimensions::Elements({seq_len, embedding_dim}, "Embedding");
+                    const size_t new_size = ValuesOfSteps(seq_len, embedding_dim, "Embedding");
                     CYXWIZ_BUILDER_INFO("  [{}] Embedding({} x {}) — shape "
                                  "[seq_len={}] -> [seq_len={}, embed={}], "
                                  "next Flatten/Dense sees {} features",
@@ -899,7 +907,7 @@ bool BuildSequential(
                 }
 
                 const auto downstream_features =
-                    attention_dimensions::Elements({current_sequence_length, d_model}, "TransformerEncoder");
+                    ValuesOfSteps(current_sequence_length, d_model, "TransformerEncoder");
                 CYXWIZ_BUILDER_INFO("  [{}] TransformerEncoder(d_model={}, heads={}, "
                              "ff={}, dropout={}) - output [batch, {}, {}]",
                              i, d_model, transformer_configuration.num_heads,
@@ -1050,7 +1058,7 @@ bool BuildSequential(
                                     "output [batch, {}, {}]",
                                     i, embed_dim, heads, feature_map, causal, current_sequence_length, embed_dim);
                 current_input_size = next_is_sequence_layer ? embed_dim :
-                    attention_dimensions::Elements({current_sequence_length, embed_dim}, "LinearAttention");
+                    ValuesOfSteps(current_sequence_length, embed_dim, "LinearAttention");
                 break;
             }
 
@@ -1089,7 +1097,7 @@ bool BuildSequential(
                 }
 
                 const auto downstream_features =
-                    attention_dimensions::Elements({current_sequence_length, embed_dim}, "MultiHeadAttention");
+                    ValuesOfSteps(current_sequence_length, embed_dim, "MultiHeadAttention");
                 CYXWIZ_BUILDER_INFO("  [{}] MultiHeadAttention(embed_dim={}, heads={}, "
                              "dropout={}) - self-attention output [batch, {}, {}]",
                              i, embed_dim, transformer_configuration.num_heads,
@@ -1166,7 +1174,7 @@ bool BuildSequential(
                 }
 
                 const auto downstream_features =
-                    attention_dimensions::Elements({current_sequence_length, d_model}, "TransformerDecoder");
+                    ValuesOfSteps(current_sequence_length, d_model, "TransformerDecoder");
                 CYXWIZ_BUILDER_INFO("  [{}] {}(d_model={}, heads={}, "
                              "ff={}, dropout={}, repeat={}, step_signal={}) - output [batch, {}, {}]",
                              i, layer_cfg.type == gui::NodeType::CyxTransformerDecoder
@@ -1846,8 +1854,7 @@ bool BuildSequential(
                 }
                 if (config.preprocessing_domain == PreprocessingDomain::Text &&
                     !next_is_sequence_layer) {
-                    current_input_size = attention_dimensions::Elements({current_sequence_length, current_input_size},
-                                                                        "LayerNorm");
+                    current_input_size = ValuesOfSteps(current_sequence_length, current_input_size, "LayerNorm");
                 }
                 break;
             }

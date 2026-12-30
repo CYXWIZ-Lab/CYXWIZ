@@ -2127,7 +2127,7 @@ void ApplyImageInputShape(TrainingConfiguration& config) {
 // one a sample), so the layers' widths do too. How many frames a clip has does
 // not: [0, values], where 0 is a size that is not known.
 void ApplyAudioStepWidth(GraphCompiler::Purpose purpose, TrainingConfiguration& config) {
-    if (purpose != GraphCompiler::Purpose::ModelImport || !config.input_shape.empty()) return;
+    if (purpose == GraphCompiler::Purpose::Training || !config.input_shape.empty()) return;
     const AudioPreprocessingConfig& sound = config.audio_preprocessing;
     config.input_shape = {0, sound.has_feature_node ? AudioFeatureBins(sound) : 1};
 }
@@ -6881,7 +6881,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     std::map<int, std::vector<size_t>> field_start_shapes =
         CompileFieldBinding(nodes, links, dataset_node, field_node, config);
     // How long the texts are is not known without the set either (ApplyAudioStepWidth).
-    if (purpose == Purpose::ModelImport && !GraphAudioClipsOf(config.dataset_name))
+    if (purpose != Purpose::Training && !GraphAudioClipsOf(config.dataset_name))
         for (auto& [pin, shape] : field_start_shapes)
             if (!shape.empty()) shape.front() = 0;
     // Or the sound itself beside a plain audio set's features (251.21d).
