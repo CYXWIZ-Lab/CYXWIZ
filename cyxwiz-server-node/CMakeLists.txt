@@ -176,6 +176,7 @@ if(CYXWIZ_BUILD_GUI)
         src/gui/overview_page.cpp
         src/gui/sign_in_page.cpp
         src/gui/job_views.cpp
+        src/gui/log_lines.cpp
         src/gui/look.cpp
         src/gui/panels/allocation_panel.cpp
         src/gui/panels/hardware_panel.cpp

@@ -16,7 +16,6 @@ namespace ui = cyxwiz::ui;
 
 namespace {
 
-constexpr int kLines = 500;
 constexpr const char* kLevels[] = {"Everything", "Information", "Warnings", "Errors"};
 constexpr const char* kLevelNames[] = {"", "info", "warning", "error"};
 
@@ -44,18 +43,14 @@ bool Has(const std::string& text, const std::string& part) {
 
 void LogsPanel::AskForLines() {
     asked_ = true;
-    pb::GetLogsRequest request;
-    request.set_limit(kLines);
-    request.set_level_filter(kLevelNames[level_]);
-    node_.Ask(&ipc::NodeWatch::Methods::GetLogs, request, std::chrono::seconds(10),
-              [this, level = level_](const grpc::Status& status, const pb::GetLogsResponse& answer) {
+    node_.Ask(&ipc::NodeWatch::Methods::GetLogs, lines_.Question(kLevelNames[level_]), std::chrono::seconds(10),
+              [this, round = lines_.Round()](const grpc::Status& status, const pb::GetLogsResponse& answer) {
                   asked_ = false;
-                  if (level != level_) return;  // another one was chosen meanwhile, and is asked for at once
+                  // Another level was chosen meanwhile, or the node is another one: that is asked for at once
+                  if (round != lines_.Round()) return;
                   next_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
                   problem_ = ipc::NodeWatch::WhyNot(status);
-                  if (!status.ok()) return;
-                  known_ = true;
-                  lines_.assign(answer.entries().begin(), answer.entries().end());
+                  if (status.ok()) lines_.Take(round, answer);
               });
 }
 
@@ -63,33 +58,38 @@ void LogsPanel::Render() {
     const auto& t = ui::CurrentTokens();
     if (meeting_ != node_.Meetings()) {
         meeting_ = node_.Meetings();
-        lines_.clear();
-        known_ = false;
+        lines_.Restart(true);
         next_ = {};
     }
     if (!asked_ && std::chrono::steady_clock::now() >= next_) AskForLines();
 
     Say(Face::Page, t.text_bright, "Logs");
     ImGui::SetNextItemWidth(Px(150.0f));
-    if (ImGui::Combo("##level", &level_, kLevels, IM_ARRAYSIZE(kLevels))) next_ = {};
+    if (ImGui::Combo("##level", &level_, kLevels, IM_ARRAYSIZE(kLevels))) {
+        lines_.Restart(false);
+        next_ = {};
+    }
     ui::Tooltip("From this level on");
     ImGui::SameLine();
-    ui::SearchField("##search", search_, sizeof(search_), "Search", Px(250.0f));
+    // In a narrow window the field gives way, not the words of the box after it
+    constexpr const char* kStay = "Stay at the newest line";
+    const float left = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x - CheckBoxWidth(kStay);
+    ui::SearchField("##search", search_, sizeof(search_), "Search", std::clamp(left, Px(80.0f), Px(250.0f)));
     ImGui::SameLine();
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::floor((ImGui::GetFrameHeight() - CheckBoxHeight()) * 0.5f));
-    CheckBox("Stay at the newest line", &at_end_);
+    CheckBox(kStay, &at_end_);
     if (!problem_.empty()) ui::NoticeLine(problem_, t.caution);
 
     const std::string part = search_;
     std::vector<const pb::LogEntry*> shown;
-    for (const auto& line : lines_) {
+    for (const auto& line : lines_.Lines()) {
         if (part.empty() || Has(line.message(), part) || Has(line.source(), part)) shown.push_back(&line);
     }
     ImGui::PushStyleColor(ImGuiCol_ChildBg, CurrentSurfaces().card);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {Px(14.0f), Px(10.0f)});
     ImGui::BeginChild("##lines", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar);
     if (shown.empty()) {
-        Say(Face::Body, t.text_dim, !known_ ? "Asking the node..." : part.empty() ? "Nothing at this level." : "No line has this.");
+        Say(Face::Body, t.text_dim, !lines_.Known() ? "Asking the node..." : part.empty() ? "Nothing at this level." : "No line has this.");
     }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {Px(8.0f), 0.0f});
     ImGuiListClipper clipper;

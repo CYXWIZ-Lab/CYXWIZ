@@ -1,11 +1,11 @@
 // logs_panel.h - what the node writes into its log
 #pragma once
 
+#include "gui/log_lines.h"
 #include "ipc/node_watch.h"
 
 #include <chrono>
 #include <string>
-#include <vector>
 
 namespace cyxwiz::servernode::gui {
 
@@ -18,9 +18,9 @@ private:
     void AskForLines();
 
     ipc::NodeWatch& node_;
-    std::vector<cyxwiz::daemon::LogEntry> lines_;
+    LogLines lines_;
     int meeting_ = 0;  // the node whose they are
-    bool asked_ = false, known_ = false;
+    bool asked_ = false;
     std::chrono::steady_clock::time_point next_{};
     std::string problem_;
 
