@@ -504,7 +504,12 @@ struct SmallLanguageModel {
         for (const auto& weights : all) {
             fill();
             const bool norm = weights.shape.size() == 1;
-            for (std::uint64_t i = count(weights); i > 0; --i) put(norm ? 1.0f : static_cast<float>(numbers()) / 4294967296.0f - 0.5f);
+            // Never its end word: which words it writes differs from processor to processor
+            const std::uint64_t end = weights.name == "output.weight" ? 2 : kWords;
+            for (std::uint64_t i = 0; i < count(weights); ++i) {
+                const float value = norm ? 1.0f : static_cast<float>(numbers()) / 4294967296.0f - 0.5f;
+                put(i / width == end ? 0.0f : value);
+            }
         }
         fill();
         return cyxwiz::PathText(path);

@@ -428,6 +428,9 @@ TEST_CASE("The session ends while the menu or the question is open", "[icon][end
 }
 
 TEST_CASE("A node has one window", "[window]") {
+    USEROBJECTFLAGS session{};
+    GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &session, sizeof(session), nullptr);
+    if (!(session.dwFlags & WSF_VISIBLE)) SKIP("Without a screen, as over SSH, Windows calls no window visible");
     Desktop desktop;
     const std::string address = "127.0.0.1:" + std::to_string(20000 + GetCurrentProcessId() % 20000);
     CHECK_FALSE(ShowNodeWindow(address));
