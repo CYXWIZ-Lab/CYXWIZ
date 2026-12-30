@@ -849,10 +849,14 @@ void PlotView::DrawPlot(ImVec2 size) {
     if (legend_corner_dirty_) {
         // A reference line's label sits at the left end of the line: the
         // legend keeps off the top left then (the line runs along the top
-        // when the fit stops at it).
-        bool labelled = false;
-        for (const auto& line : y_lines_) labelled = labelled || (!line.label.empty() && !line.label_right);
-        const unsigned blocked = labelled ? 1u << static_cast<int>(Corner::NorthWest) : 0u;
+        // when the fit stops at it). One at the right end can be anywhere up
+        // that side.
+        const auto corner = [](Corner c) { return 1u << static_cast<int>(c); };
+        unsigned blocked = 0u;
+        for (const auto& line : y_lines_)
+            if (!line.label.empty())
+                blocked |= line.label_right ? corner(Corner::NorthEast) | corner(Corner::SouthEast)
+                                            : corner(Corner::NorthWest);
         legend_corner_ = kind == Kind::Line || kind == Kind::Scatter
                              ? QuietestCorner(data_.series, blocked, legend_corner_)
                              : Corner::NorthEast;
