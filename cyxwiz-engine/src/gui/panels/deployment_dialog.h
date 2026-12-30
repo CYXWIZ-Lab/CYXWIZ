@@ -8,7 +8,6 @@
 #include "../../inference/local_inference_server.h"
 #include <functional>
 #include <string>
-#include <functional>
 #include <memory>
 #include <future>
 #include <mutex>
