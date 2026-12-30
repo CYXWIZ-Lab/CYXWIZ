@@ -250,7 +250,7 @@ private:
     void ResetJobSession(JobSession* session);
     void ReportJobComplete(const JobSession& session, const std::string& job_id, cyxwiz::protocol::JobEnd end, int epochs,
                            const std::map<std::string, double>& metrics);
-    void ReportReservationEnd(const std::string& reservation_id, int jobs_completed);
+    void ReportReservationEnd(const JobSession& session);
 
     // Checkpoint helpers
     std::string SavePartialModel(const std::string& job_id);

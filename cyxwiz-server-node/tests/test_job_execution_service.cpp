@@ -307,25 +307,44 @@ public:
         return false;
     }
 
-    FakeCentral() {
+    // A report goes out beside the node's work: all until this one came
+    std::vector<std::string> ReportsUntil(const std::string& last) {
+        WaitFor(last);
+        return Reports();
+    }
+
+    FakeCentral() { Start(); }
+    ~FakeCentral() { Stop(); }
+    // It goes away, and is there again under the same address
+    void Stop() {
+        server_->Shutdown(std::chrono::system_clock::now());
+        server_.reset();
+    }
+    void Start() {
         grpc::ServerBuilder builder;
-        builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port_);
+        builder.AddListeningPort("127.0.0.1:" + std::to_string(port_), grpc::InsecureServerCredentials(), &port_);
         builder.RegisterService(this);
         builder.RegisterService(&reservations_);
         server_ = builder.BuildAndStart();
+        REQUIRE(server_);
     }
-    ~FakeCentral() { server_->Shutdown(std::chrono::system_clock::now()); }
 
     std::shared_ptr<cyxwiz::servernode::NodeClient> RegisteredNode() {
         auto node = std::make_shared<cyxwiz::servernode::NodeClient>("127.0.0.1:" + std::to_string(port_), "test_node");
         REQUIRE(node->SignIn(GenerateTestJwt("owner")));
         REQUIRE(node->TakePart({}));
+        node->StartHeartbeat(1);
         return node;
     }
 
     grpc::Status RegisterNode(grpc::ServerContext*, const RegisterNodeRequest*, RegisterNodeResponse* response) override {
         response->set_status(STATUS_SUCCESS);
         response->set_node_id("test_node");
+        return grpc::Status::OK;
+    }
+    grpc::Status Heartbeat(grpc::ServerContext*, const HeartbeatRequest*, HeartbeatResponse* response) override {
+        response->set_status(STATUS_SUCCESS);
+        response->set_keep_alive(true);
         return grpc::Status::OK;
     }
 
@@ -921,8 +940,9 @@ TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][c
         }
     }
     // The central server hears of each once; the short one ended first
-    CHECK(central.Reports() == std::vector<std::string>{"job together_short done", "reservation together_short over",
-                                                        "job together_long done", "reservation together_long over"});
+    CHECK(central.ReportsUntil("reservation together_long over") ==
+          std::vector<std::string>{"job together_short done", "reservation together_short over", "job together_long done",
+                                   "reservation together_long over"});
 }
 
 TEST_CASE("A job sent again takes over from its earlier stream", "[p2p][resume]") {
@@ -975,7 +995,8 @@ TEST_CASE("A job sent again takes over from its earlier stream", "[p2p][resume]"
     REQUIRE(end->has_complete());
     CHECK(end->complete().success());
     // Nothing of the first run reached the central server
-    CHECK(central.Reports() == std::vector<std::string>{"job sent_again done", "reservation sent_again over"});
+    CHECK(central.ReportsUntil("reservation sent_again over") ==
+          std::vector<std::string>{"job sent_again done", "reservation sent_again over"});
 }
 
 namespace {
@@ -1052,6 +1073,39 @@ bool KeptAModel(const std::string& job_id) {
 
 }  // namespace
 
+TEST_CASE("The next job does not wait for the central server", "[p2p][reservation]") {
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    RemoteGraphJob files[3];
+    JobConfig jobs[3];
+    for (int i = 0; i < 3; ++i) jobs[i] = FreshRemoteJob("unheard_" + std::to_string(i), 2, files[i]);
+    REQUIRE(SendJobAs(test, jobs[0]) == "");
+    EngineStream engine(test, "unheard_0");
+
+    central.slow_ms = 3000;
+    REQUIRE(engine.Until(files[0], Ended));
+    const auto ended = std::chrono::steady_clock::now();
+    REQUIRE(engine.SendNext(jobs[1]));
+    REQUIRE(engine.Until(files[1], [](const TrainingUpdate& update) { return update.job_id() == "unheard_1"; }));
+    CHECK(std::chrono::steady_clock::now() - ended < std::chrono::milliseconds(1500));
+    CHECK(central.WaitFor("job unheard_0 done"));
+
+    // It goes away, and hears of the job when it is back: once
+    central.slow_ms = 0;
+    central.Stop();
+    REQUIRE(engine.Until(files[1], Ended));
+    REQUIRE(engine.update.complete().success());
+    REQUIRE(engine.SendNext(jobs[2]));
+    REQUIRE(engine.Until(files[2], Ended));
+    REQUIRE(engine.update.complete().success());
+    central.Start();
+    CHECK(central.WaitFor("job unheard_2 done"));
+    CloseStream(engine.stream.get());
+    CHECK(central.ReportsUntil("reservation unheard_0 over") ==
+          std::vector<std::string>{"job unheard_0 done", "job unheard_1 done", "job unheard_2 done", "reservation unheard_0 over"});
+}
+
 TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p][resume]") {
     // The Engine sends such a job again under its own id, not the reservation's
     FakeCentral central;
@@ -1084,7 +1138,8 @@ TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p]
         while (after.stream->Read(&after.update)) {
         }
         CHECK(after.stream->Finish().ok());
-        CHECK(central.Reports() == std::vector<std::string>{"job held done", "job held_2 done", "reservation held over"});
+        CHECK(central.ReportsUntil("reservation held over") ==
+              std::vector<std::string>{"job held done", "job held_2 done", "reservation held over"});
     }
     SECTION("another job, after the Engine left") {
         grpc::ClientContext leave;
@@ -1111,7 +1166,7 @@ TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p]
         INFO(end->error().error_message());
         CHECK(end->complete().success());
         // held_2 may be reported as stopped, when its stream ended before held_3 came; the reservation ends once
-        const auto reports = central.Reports();
+        const auto reports = central.ReportsUntil("reservation held over");
         CHECK(std::count(reports.begin(), reports.end(), "reservation held over") == 1);
         CHECK(reports.back() == "reservation held over");
         std::error_code ec;
@@ -1313,8 +1368,9 @@ TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
         CloseStream(engine.stream.get());
         while (engine.stream->Read(&engine.update)) {
         }
-        CHECK(central.Reports() == std::vector<std::string>{"job owner_stops stopped by the owner", "job after_owner_stop done",
-                                                            "reservation owner_stops over"});
+        CHECK(central.ReportsUntil("reservation owner_stops over") ==
+              std::vector<std::string>{"job owner_stops stopped by the owner", "job after_owner_stop done",
+                                       "reservation owner_stops over"});
     }
     SECTION("while its data arrives") {
         EngineStream engine(test, "owner_stops");
@@ -1543,7 +1599,7 @@ TEST_CASE("The node stops while a job trains", "[p2p][service]") {
     CHECK(engine.update.error().error_message().find("The node was stopped") == 0);
     CHECK(engine.update.error().error_code() == "CANCELLED");  // the reservation has not ended
     CHECK(KeptACheckpoint("node_stops"));
-    CHECK(central.Reports() == std::vector<std::string>{"job node_stops stopped by the owner"});  // its reservation is not over
+    CHECK(central.ReportsUntil("job node_stops stopped by the owner").size() == 1);  // its reservation is not over
     CHECK(ListedState("node_stops") == "stopped: The node was stopped.");
 }
 
@@ -1684,7 +1740,6 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     grpc::Status status;
     const auto updates = RunAsEngine(test, job_id, remote, status);
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    CHECK(test.service->ReservedUntil(false) == 0);
 
     bool reservation_ended = false;
     bool completed = false;
@@ -1702,6 +1757,8 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     CHECK_FALSE(KeptAModel(job_id));
     CHECK(seconds < 30.0);
     CHECK(central.WaitFor("job " + job_id + " out of time"));
+    CHECK(central.WaitFor("reservation " + job_id + " over"));  // by then the node has let go of it
+    CHECK(test.service->ReservedUntil(true) == 0);
 }
 
 TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
@@ -2944,11 +3001,25 @@ TEST_CASE("Central server ranks a registered node by measured throughput", "[.][
     cyxwiz::protocol::EnvironmentFingerprint environment;
     environment.set_cyxwiz_build(cyxwiz::GetVersionString());
     environment.set_fingerprint(std::string(64, 'e'));
-    REQUIRE(client.ReportJobCompleteFromNode(reserved.reservation_id(), reserved.job_id(), cyxwiz::protocol::JOB_END_FINISHED, "", {{"loss", 2.9}},
-                                             10, 1, &timing, &environment));
+    cyxwiz::protocol::ReportJobCompleteFromNodeRequest report;
+    report.set_reservation_id(reserved.reservation_id());
+    report.set_job_id(reserved.job_id());
+    report.set_success(true);
+    report.set_end(cyxwiz::protocol::JOB_END_FINISHED);
+    (*report.mutable_final_metrics())["loss"] = 2.9;
+    report.set_training_time_seconds(10);
+    report.set_epochs_completed(1);
+    *report.mutable_timing() = timing;
+    *report.mutable_environment() = environment;
+    client.StartHeartbeat(1);
+    client.ReportJobEnd(report, static_cast<int64_t>(std::time(nullptr)) + 600);
 
     // Job history replaces the benchmark: 5000 x 0.8.
-    info = read_node();
+    for (int i = 0; i < 100; ++i) {
+        info = read_node();
+        if (info.compute_score() == Catch::Approx(4000.0)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     CHECK(info.compute_score() == Catch::Approx(4000.0));
 
     client.Disconnect();

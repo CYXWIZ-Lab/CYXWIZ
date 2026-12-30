@@ -1567,7 +1567,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
 
     spdlog::info("[CENTRAL SERVER] Reporting reservation end to Central Server...");
     spdlog::info("  This will mark node as FREE and release payment");
-    ReportReservationEnd(reservation_id, jobs_completed);
+    ReportReservationEnd(*session);
 
     spdlog::info("[CLEANUP] Removing job from active tracking...");
     CleanupJob(job_id, session.get());
@@ -1926,79 +1926,35 @@ void JobExecutionServiceImpl::ResetJobSession(JobSession* session) {
 void JobExecutionServiceImpl::ReportJobComplete(const JobSession& session, const std::string& job_id,
                                                 cyxwiz::protocol::JobEnd end, int epochs,
                                                 const std::map<std::string, double>& metrics) {
-    // Report job completion to Central Server for REPUTATION ONLY (no payment)
-    // Payment is released only when reservation expires
-
-    spdlog::info("Reporting job {} completion to Central Server (reputation update only)",
-                 job_id);
-
-    // Call Central Server via NodeClient
-    if (node_client_) {
-        bool reported = node_client_->ReportJobCompleteFromNode(
-            session.reservation_id,
-            job_id,
-            end,
-            "",  // model_hash - TODO: compute hash of trained model
-            metrics,
-            static_cast<int64_t>(session.last_job_timing.train_seconds()),
-            epochs,
-            &session.last_job_timing,
-            &session.last_job_environment
-        );
-
-        if (reported) {
-            spdlog::info("[REPUTATION] Job {} completion reported successfully", job_id);
-        } else {
-            spdlog::warn("[REPUTATION] Failed to report job {} completion to Central Server", job_id);
-        }
-    } else {
-        spdlog::warn("[REPUTATION] NodeClient not set, cannot report the end of job {} to Central Server", job_id);
+    // For this node's score; the payment is released when the reservation ends
+    if (!node_client_) {
+        spdlog::warn("Without a central server nobody hears of the end of job {}", job_id);
+        return;
     }
+    cyxwiz::protocol::ReportJobCompleteFromNodeRequest report;
+    report.set_reservation_id(session.reservation_id);
+    report.set_job_id(job_id);
+    report.set_success(end == cyxwiz::protocol::JOB_END_FINISHED);
+    report.set_end(end);
+    for (const auto& [name, value] : metrics) (*report.mutable_final_metrics())[name] = value;
+    report.set_training_time_seconds(static_cast<int64_t>(session.last_job_timing.train_seconds()));
+    report.set_epochs_completed(epochs);
+    *report.mutable_timing() = session.last_job_timing;
+    *report.mutable_environment() = session.last_job_environment;
+    node_client_->ReportJobEnd(std::move(report), session.reservation_expires);
 }
 
-void JobExecutionServiceImpl::ReportReservationEnd(const std::string& reservation_id,
-                                                    int jobs_completed) {
-    // Report reservation end to Central Server - THIS triggers:
-    // 1. Payment release (90% node, 10% platform)
-    // 2. Node marked as FREE in Central Server's node registry
-
-    spdlog::info("========================================");
-    spdlog::info("[CENTRAL SERVER NOTIFICATION]");
-    spdlog::info("  Action: ReportReservationEndFromNode");
-    spdlog::info("  Reservation ID: {}", reservation_id);
-    spdlog::info("  Node ID: {}", CurrentNodeId());
-    spdlog::info("  Jobs completed: {}", jobs_completed);
-    spdlog::info("  node_available: true (move to FREE list)");
-    spdlog::info("  Expected Central Server actions:");
-    spdlog::info("    1. Release payment (90% node, 10% platform)");
-    spdlog::info("    2. Move node from BUSY list to FREE list");
-    spdlog::info("    3. Allow node to accept new reservations");
-    spdlog::info("========================================");
-
-    // Calculate total compute time (approximate from first job start)
-    int64_t total_compute_time = 0;
-    // TODO: Track actual compute time across all jobs in reservation
-
-    // Call Central Server via NodeClient
-    if (node_client_) {
-        spdlog::info("[CENTRAL SERVER] Sending ReportReservationEndFromNode RPC...");
-        bool reported = node_client_->ReportReservationEndFromNode(
-            reservation_id,
-            jobs_completed,
-            total_compute_time,
-            true  // node_available - we're ready for new reservations
-        );
-
-        if (reported) {
-            spdlog::info("[CENTRAL SERVER] SUCCESS - Node {} is now FREE on Central Server", CurrentNodeId());
-            spdlog::info("  Node can now accept new reservations from Engines");
-        }  // else it said why not
-    } else {
-        spdlog::error("[CENTRAL SERVER] NodeClient not set!");
-        spdlog::error("  Cannot notify Central Server that reservation ended");
-        spdlog::error("  Node will remain BUSY on Central Server indefinitely!");
-        spdlog::error("  Payment will NOT be released!");
+// The central server releases the payment, and offers this node to others again
+void JobExecutionServiceImpl::ReportReservationEnd(const JobSession& session) {
+    if (!node_client_) {
+        spdlog::error("Without a central server nobody hears of the end of reservation {}", session.reservation_id);
+        return;
     }
+    cyxwiz::protocol::ReportReservationEndFromNodeRequest report;
+    report.set_reservation_id(session.reservation_id);
+    report.set_jobs_completed(session.jobs_completed_in_reservation);
+    report.set_node_available(true);
+    node_client_->ReportReservationEnd(std::move(report), session.reservation_expires);
 }
 
 std::string JobExecutionServiceImpl::SavePartialModel(const std::string& job_id) {

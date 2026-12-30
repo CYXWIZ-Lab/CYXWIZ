@@ -650,7 +650,9 @@ void NodeClient::StartHeartbeat(int interval_seconds) {
     if (heartbeat_thread_.joinable()) return;  // running already
     heartbeat_interval_seconds_ = interval_seconds;
     should_stop_heartbeat_ = false;
+    reports_over_ = false;
     heartbeat_thread_ = std::thread([this]() { HeartbeatLoop(); });
+    report_thread_ = std::thread([this]() { ReportLoop(); });
 }
 
 void NodeClient::StopHeartbeat() {
@@ -659,6 +661,17 @@ void NodeClient::StopHeartbeat() {
     if (!heartbeat_thread_.joinable()) return;
     BeatNow();
     heartbeat_thread_.join();
+    {
+        // What it still has to say goes out now, unless the server is away
+        std::unique_lock<std::mutex> reports(reports_mutex_);
+        reports_over_ = true;
+        server_answered_ = Link().state == core::ServerLink::State::Connected;
+        reports_due_.notify_all();
+        reports_due_.wait_for(reports, std::chrono::seconds(5), [this] { return reports_.empty() || !server_answered_; });
+        server_answered_ = false;
+        if (sending_) sending_->TryCancel();
+    }
+    report_thread_.join();
     std::lock_guard<std::mutex> round(round_mutex_);
     SayGoodbye();
 }
@@ -925,7 +938,14 @@ void NodeClient::HeartbeatLoop() {
         if (std::lock_guard<std::mutex> round(round_mutex_); takes_part_ && worth_sending && !NodeInGroup()) {
             answered = Report();
         }
-        if (answered) Keep();  // the id, when it registered
+        if (answered) {
+            Keep();  // the id, when it registered
+            {
+                std::lock_guard<std::mutex> lock(reports_mutex_);
+                server_answered_ = true;
+            }
+            reports_due_.notify_all();
+        }
 
         auto pause = interval;
         if (answered) {
@@ -1091,136 +1111,116 @@ bool NodeClient::ReportJobResult(
 // Reservation-Based Payment System Implementation
 // ============================================================================
 
-bool NodeClient::ReportJobCompleteFromNode(
-    const std::string& reservation_id,
-    const std::string& job_id,
-    protocol::JobEnd end,
-    const std::string& model_hash,
-    const std::map<std::string, double>& final_metrics,
-    int64_t training_time_seconds,
-    int32_t epochs_completed,
-    const protocol::JobTiming* timing,
-    const protocol::EnvironmentFingerprint* environment)
-{
-    if (!is_registered_) {
-        spdlog::error("Cannot report job complete: node not registered");
-        return false;
+namespace {
+
+// The central server forgets a reservation this long after its end
+constexpr std::int64_t kReservationKnownSeconds = 24 * 3600;
+
+}  // namespace
+
+void NodeClient::ReportJobEnd(protocol::ReportJobCompleteFromNodeRequest report, std::int64_t reservation_ends) {
+    KeepReport({std::move(report), reservation_ends + kReservationKnownSeconds});
+}
+
+void NodeClient::ReportReservationEnd(protocol::ReportReservationEndFromNodeRequest report, std::int64_t reservation_ends) {
+    KeepReport({std::move(report), reservation_ends + kReservationKnownSeconds});
+}
+
+void NodeClient::KeepReport(EndReport report) {
+    {
+        std::lock_guard<std::mutex> lock(reports_mutex_);
+        reports_.push_back(std::move(report));
+        server_answered_ = false;  // it can be away since the last heartbeat
     }
+    BeatNow();
+}
 
-    spdlog::info("Reporting job {} completion to Central Server (reputation only)", job_id);
-    spdlog::info("  Reservation: {}", reservation_id);
-    spdlog::info("  End: {}", protocol::JobEnd_Name(end));
-    spdlog::info("  Training time: {}s", training_time_seconds);
-    spdlog::info("  Epochs completed: {}", epochs_completed);
-
-    // Build request
-    protocol::ReportJobCompleteFromNodeRequest request;
-    request.set_reservation_id(reservation_id);
-    request.set_job_id(job_id);
-    request.set_node_id(GetNodeId());
-    request.set_success(end == protocol::JOB_END_FINISHED);
-    request.set_end(end);
-    request.set_model_hash(model_hash);
-    request.set_training_time_seconds(training_time_seconds);
-    request.set_epochs_completed(epochs_completed);
-
-    // Add final metrics
-    auto* metrics_map = request.mutable_final_metrics();
-    for (const auto& [key, value] : final_metrics) {
-        (*metrics_map)[key] = value;
-    }
-
-    // Send request
-    protocol::ReportJobCompleteFromNodeResponse response;
-    grpc::ClientContext context;
-
-    auto deadline = std::chrono::system_clock::now() + std::chrono::seconds(30);
-    context.set_deadline(deadline);
-    AddAuthMetadata(context);
-
-    if (timing) *request.mutable_timing() = *timing;
-    if (environment) *request.mutable_environment() = *environment;
-    grpc::Status grpc_status = reservation_stub_->ReportJobCompleteFromNode(&context, request, &response);
-
-    if (grpc_status.ok()) {
-        if (response.status() == protocol::STATUS_SUCCESS) {
-            spdlog::info("Job completion reported successfully (reputation only)");
-            spdlog::info("  New reputation: {:.1f}", response.new_reputation());
-            spdlog::info("  Reputation change: {:+.1f}", response.reputation_change());
-            spdlog::info("  Jobs in reservation: {}", response.jobs_in_reservation());
-            spdlog::info("  {}", response.message());
-            return true;
-        } else {
-            spdlog::error("Job completion reporting failed: {}",
-                         response.has_error() ? response.error().message() : "Unknown error");
-            return false;
+void NodeClient::ReportLoop() {
+    std::unique_lock<std::mutex> lock(reports_mutex_);
+    while (true) {
+        reports_due_.wait(lock, [this] { return reports_over_ || (server_answered_ && !reports_.empty()); });
+        while (server_answered_ && !reports_.empty()) {
+            grpc::ClientContext context;
+            sending_ = &context;
+            EndReport next = reports_.front();
+            lock.unlock();
+            const bool done = Send(std::move(next), context);
+            lock.lock();
+            sending_ = nullptr;
+            if (done) {
+                reports_.pop_front();
+            } else {
+                server_answered_ = false;  // again after the next heartbeat
+            }
         }
-    } else {
-        spdlog::error("gRPC error during job completion reporting: {} (code: {})",
-                     grpc_status.error_message(), static_cast<int>(grpc_status.error_code()));
-        return false;
+        reports_due_.notify_all();  // StopHeartbeat waits for the last
+        if (reports_over_) {
+            if (!reports_.empty()) {
+                spdlog::warn("The node ends, and the central server has not heard of the end of {} jobs or reservations",
+                             reports_.size());
+            }
+            return;
+        }
     }
 }
 
-bool NodeClient::ReportReservationEndFromNode(
-    const std::string& reservation_id,
-    int32_t jobs_completed,
-    int64_t total_compute_time,
-    bool node_available)
-{
-    if (!is_registered_) {
-        spdlog::error("Cannot report reservation end: node not registered");
-        return false;
+bool NodeClient::Send(EndReport report, grpc::ClientContext& context) {
+    auto* job = std::get_if<protocol::ReportJobCompleteFromNodeRequest>(&report.request);
+    auto* reservation = std::get_if<protocol::ReportReservationEndFromNodeRequest>(&report.request);
+    const std::string what = job ? "job " + job->job_id() : "reservation " + reservation->reservation_id();
+    if (std::time(nullptr) > report.until) {
+        spdlog::warn("The central server was away for so long that it no longer knows {}; its end is not reported", what);
+        return true;
     }
+    if (!is_registered_ || channel_->GetState(true) != GRPC_CHANNEL_READY) return false;
 
-    spdlog::info("========================================");
-    spdlog::info("[PAYMENT] Reporting reservation {} end to Central Server", reservation_id);
-    spdlog::info("  Jobs completed: {}", jobs_completed);
-    spdlog::info("  Total compute time: {}s", total_compute_time);
-    spdlog::info("  Node available: {}", node_available);
-    spdlog::info("========================================");
-
-    // Build request
-    protocol::ReportReservationEndFromNodeRequest request;
-    request.set_reservation_id(reservation_id);
-    request.set_node_id(GetNodeId());
-    request.set_jobs_completed(jobs_completed);
-    request.set_total_compute_time(total_compute_time);
-    request.set_node_available(node_available);
-
-    // Send request
-    protocol::ReportReservationEndFromNodeResponse response;
-    grpc::ClientContext context;
-
-    auto deadline = std::chrono::system_clock::now() + std::chrono::seconds(60);  // Longer timeout for payment
-    context.set_deadline(deadline);
     AddAuthMetadata(context);
-
-    grpc::Status grpc_status = reservation_stub_->ReportReservationEndFromNode(&context, request, &response);
-
-    if (grpc_status.ok()) {
-        if (response.status() == protocol::STATUS_SUCCESS) {
-            if (response.payment_released()) {
-                spdlog::info("========================================");
-                spdlog::info("[PAYMENT] Payment released successfully!");
-                spdlog::info("  Amount received: {}", response.amount_received());
-                spdlog::info("========================================");
-            } else {
-                spdlog::info("Reservation end reported. Waiting for engine confirmation.");
-                spdlog::info("  {}", response.message());
-            }
-            if (!TakesNewJobs()) BeatNow();  // the server offers it again now, and must not
-            return true;
-        } else {
-            // As a rule it was extended, and its Engine was away with the news
-            spdlog::warn("The central server did not end the reservation: {}. It ends there when its time is over.",
-                         response.has_error() ? response.error().message() : "no reason given");
-            return false;
+    // Longer for the reservation: the server pays for it before it answers
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(job ? 30 : 60));
+    grpc::Status status;
+    bool taken = false;
+    std::string refusal;
+    const auto read = [&](const auto& response) {
+        taken = status.ok() && response.status() == protocol::STATUS_SUCCESS;
+        refusal = !status.ok() ? status.error_message() : response.has_error() ? response.error().message() : "no reason given";
+    };
+    if (job) {
+        job->set_node_id(GetNodeId());
+        protocol::ReportJobCompleteFromNodeResponse response;
+        status = reservation_stub_->ReportJobCompleteFromNode(&context, *job, &response);
+        read(response);
+        if (taken) {
+            spdlog::info("The central server knows how {} ended ({}); this node's score is {:.1f} ({:+.1f})", what,
+                         protocol::JobEnd_Name(job->end()), response.new_reputation(), response.reputation_change());
         }
     } else {
-        spdlog::warn("The central server did not hear of the end ({}). It ends the reservation itself when its time is over.",
-                     grpc_status.error_message());
-        return false;
+        reservation->set_node_id(GetNodeId());
+        protocol::ReportReservationEndFromNodeResponse response;
+        status = reservation_stub_->ReportReservationEndFromNode(&context, *reservation, &response);
+        read(response);
+        if (taken) {
+            spdlog::info("The central server knows that {} is over; {}", what,
+                         response.payment_released() ? "its payment is released" : "its payment waits for the Engine");
+            if (!TakesNewJobs()) BeatNow();  // the server offers this node again now, and must not
+        }
+    }
+    if (taken) return true;
+
+    switch (status.error_code()) {
+        case grpc::StatusCode::UNAUTHENTICATED:     // the sign-in is renewed, or the owner signs in again
+        case grpc::StatusCode::RESOURCE_EXHAUSTED:  // too many calls at once
+            return false;
+        case grpc::StatusCode::UNAVAILABLE:
+        case grpc::StatusCode::DEADLINE_EXCEEDED:
+        case grpc::StatusCode::CANCELLED:
+        case grpc::StatusCode::INTERNAL:
+        case grpc::StatusCode::UNKNOWN:
+            spdlog::warn("The central server gave no answer to the end of {} ({}). It can have counted it, so it is not "
+                         "sent again", what, refusal);
+            return true;
+        default:  // of a reservation, as a rule: it was extended, and its Engine was away with the news
+            spdlog::warn("The central server did not take the end of {}: {}", what, refusal);
+            return true;
     }
 }
 

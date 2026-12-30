@@ -1,8 +1,10 @@
 #pragma once
 
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <variant>
 #include <vector>
 #include <thread>
 #include <atomic>
@@ -199,28 +201,15 @@ public:
     // Reservation-Based Payment System (Server Node → Central Server)
     // ========================================================================
 
-    // Report job completion WITHIN reservation (reputation only, no payment)
-    // Called when a training job finishes but reservation timer is still running
-    bool ReportJobCompleteFromNode(
-        const std::string& reservation_id,
-        const std::string& job_id,
-        protocol::JobEnd end,
-        const std::string& model_hash = "",
-        const std::map<std::string, double>& final_metrics = {},
-        int64_t training_time_seconds = 0,
-        int32_t epochs_completed = 0,
-        const protocol::JobTiming* timing = nullptr,                 // TOFIX118 P3
-        const protocol::EnvironmentFingerprint* environment = nullptr
-    );
-
-    // Report reservation timer expired (triggers payment release)
-    // Called when the countdown timer reaches 0
-    bool ReportReservationEndFromNode(
-        const std::string& reservation_id,
-        int32_t jobs_completed,
-        int64_t total_compute_time = 0,
-        bool node_available = true
-    );
+    // A job of a reservation ended (it counts for this node's score), or the
+    // reservation itself did (which releases its payment). The report goes out as
+    // soon as the central server answers this node, in the order they came; nobody
+    // waits for it here. While the server is away it is kept, until a day after the
+    // reservation's end (`reservation_ends`, Unix time): the server has forgotten it
+    // then. It is sent once at most, as the server counts every one that it gets.
+    // Kept in memory only.
+    void ReportJobEnd(protocol::ReportJobCompleteFromNodeRequest report, std::int64_t reservation_ends);
+    void ReportReservationEnd(protocol::ReportReservationEndFromNodeRequest report, std::int64_t reservation_ends);
 
 private:
     void HeartbeatLoop();
@@ -240,6 +229,13 @@ private:
     // A refused sign-in stays the node's state until there is a new one: a
     // server that goes away meanwhile does not hide it.
     void SetLink(core::ServerLink::State state, const std::string& reason = {});
+    struct EndReport {
+        std::variant<protocol::ReportJobCompleteFromNodeRequest, protocol::ReportReservationEndFromNodeRequest> request;
+        std::int64_t until = 0;  // Unix time
+    };
+    void KeepReport(EndReport report);
+    void ReportLoop();
+    bool Send(EndReport report, grpc::ClientContext& context);  // false: it did not reach the server
     void StoreLink(core::ServerLink::State state, const std::string& reason = {});  // with token_mutex_ held
 
     std::string central_server_address_;
@@ -282,6 +278,15 @@ private:
     std::mutex heartbeat_due_mutex_;
     bool heartbeat_due_now_ = false;  // heartbeat_due_mutex_
     std::uint64_t rounds_begun_ = 0, rounds_done_ = 0;  // of the heartbeat; heartbeat_due_mutex_
+
+    // Has its own thread: a slow answer must not hold up the heartbeats
+    std::thread report_thread_;
+    std::mutex reports_mutex_;  // for these
+    std::condition_variable reports_due_;
+    std::deque<EndReport> reports_;
+    bool server_answered_ = false;  // a heartbeat, since the last report came
+    bool reports_over_ = false;
+    grpc::ClientContext* sending_ = nullptr;
 
     core::ServerLink link_;  // link_mutex_, taken last
     mutable std::mutex link_mutex_;
