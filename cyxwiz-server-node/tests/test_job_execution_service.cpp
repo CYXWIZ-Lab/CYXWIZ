@@ -1318,25 +1318,32 @@ TEST_CASE("A job's time does not count the jobs before it", "[p2p][timing]") {
     CHECK(engine.update.complete().timing().wall_seconds() <= took + 0.1);
 }
 
-TEST_CASE("Progress of short epochs comes a few times, and the last one always", "[p2p][streaming]") {
+TEST_CASE("Short epochs report once each, ten a second at most, and the last one always", "[p2p][streaming]") {
+    using Clock = std::chrono::steady_clock;
     JobExecutionServiceTest test;
     RemoteGraphJob files;
     REQUIRE(SendJobAs(test, FreshRemoteJob("short_epochs", 60, files)) == "");
     EngineStream engine(test, "short_epochs");
-    int reports = 0, last_epoch = 0;
-    const auto start = std::chrono::steady_clock::now();
+    int reports = 0;
+    std::vector<int> epochs;  // the points of the Engine's curve
+    Clock::time_point first;
     REQUIRE(engine.Until(files, [&](const TrainingUpdate& update) {
         if (update.has_progress()) {
-            ++reports;
-            last_epoch = update.progress().current_epoch();
+            if (reports++ == 0) first = Clock::now();
+            const int epoch = update.progress().current_epoch();
+            if (epoch > 0 && (epochs.empty() || epochs.back() != epoch)) epochs.push_back(epoch);
         }
         return Ended(update);
     }));
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    INFO(reports << " reports in " << seconds << " s");
+    const double seconds = std::chrono::duration<double>(Clock::now() - first).count();
+    INFO(reports << " reports of " << epochs.size() << " epochs in " << seconds << " s");
     CHECK(engine.update.complete().success());
-    CHECK(reports <= 4 + static_cast<int>(seconds));
-    CHECK(last_epoch == 60);
+    const auto at_least = std::min(40, static_cast<int>(seconds * 3));  // some of the quickest are left out
+    CHECK(static_cast<int>(epochs.size()) >= at_least);
+    CHECK(static_cast<int>(epochs.size()) <= 3 + static_cast<int>(seconds * 10));
+    CHECK(reports <= static_cast<int>(epochs.size()) + 3 + static_cast<int>(seconds / 2));  // and few of batches
+    REQUIRE_FALSE(epochs.empty());
+    CHECK(epochs.back() == 60);
     CHECK(Listed("short_epochs").losses.size() > 20);  // the curve has its points
 }
 

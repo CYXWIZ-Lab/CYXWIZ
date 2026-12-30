@@ -561,20 +561,21 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         spdlog::info("Beginning training: {} epochs, batch size {}", epochs, batch_size);
     };
     // Live progress (TOFIX118 P4c): batch position, rate and ETA from the
-    // shared estimator. Batches and epochs are each reported at most every 2 s,
-    // so that short ones do not flood the stream; what was left out last comes
-    // after the run.
+    // shared estimator. So that short batches and epochs do not flood the stream,
+    // each kind has its own limit: the Engine draws its curves with a point for
+    // each epoch it hears of. What was left out last comes after the run.
     cyxwiz::TrainingEtaEstimator eta;
-    constexpr std::chrono::seconds kBetweenReports{2};
+    constexpr std::chrono::milliseconds kBetweenBatchReports{2000};
+    constexpr std::chrono::milliseconds kBetweenEpochReports{100};
     const auto run_clock = std::chrono::steady_clock::now();
     auto last_report = run_clock - std::chrono::hours(1);
     auto last_epoch_report = last_report;
     bool report_left_out = false;
-    const auto report = [&, state](std::chrono::steady_clock::time_point& last) {
+    const auto report = [&, state](std::chrono::steady_clock::time_point& last, std::chrono::milliseconds between) {
         const auto now = std::chrono::steady_clock::now();
         state->current_metrics.time_elapsed_ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now - state->start_time).count();
-        report_left_out = now - last < kBetweenReports;
+        report_left_out = now - last < between;
         if (report_left_out) return false;
         last = last_report = now;
         ReportProgress(job_id, state);
@@ -593,7 +594,7 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         metrics.samples_per_second = eta.BatchesPerSecond() * run_batch_size;
         const auto remaining = eta.RemainingSeconds();
         metrics.eta_seconds = remaining ? *remaining : -1.0;
-        report(last_report);
+        report(last_report, kBetweenBatchReports);
     };
     callbacks.on_epoch = [&, state](int epoch, float train_loss, float train_acc, float val_loss, float val_acc, float) {
         auto& metrics = state->current_metrics;
@@ -609,7 +610,7 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         if (cyxwiz::EpochValidated(val_loss)) done.validation_loss = val_loss;
         if (val_acc >= 0.0f) done.validation_accuracy = val_acc;
         core::JobsOfThisNode().EpochDone(job_id, done);
-        if (!report(last_epoch_report)) return;
+        if (!report(last_epoch_report, kBetweenEpochReports)) return;
         spdlog::info("Job {} - Epoch {}/{}: Loss={:.4f}, Acc={:.2f}%", job_id, epoch, metrics.total_epochs,
                      metrics.loss, metrics.accuracy * 100.0);
     };
