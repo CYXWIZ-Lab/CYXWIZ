@@ -586,6 +586,7 @@ set(ENGINE_SOURCES
     src/core/studio_toolbar_presentation.cpp
     src/core/training_flow_presentation.cpp  # the node canvas during a run
     src/core/data_input_presentation.cpp
+    src/core/cloud_datasets_presentation.cpp
     src/core/cloud_source_presentation.cpp
     src/core/credential_store.cpp
     src/core/data_sources_presentation.cpp
@@ -919,6 +920,7 @@ set(ENGINE_SOURCES
     src/network/datastream_client.cpp
     src/core/cloud_data_registry.cpp
     src/gui/panels/cloud_browser.cpp
+    src/gui/panels/cloud_browser_view.cpp
     src/gui/panels/node_browser_panel.cpp  # Node Browser: KNIME-style node palette
     src/gui/panels/node_info_panel.cpp     # Node Info: Context-sensitive documentation
     src/gui/panels/simulation_monitor_panel.cpp  # Simulation Monitor: the graph run and its Scopes
@@ -1205,6 +1207,7 @@ set(ENGINE_HEADERS
     src/network/weight_download.h
     src/network/remote_model_weights.h
     src/network/reservation_client.h
+    src/network/cloud_dataset_types.h
     src/network/datastream_client.h
     src/core/cloud_data_registry.h
     src/gui/panels/cloud_browser.h
@@ -5286,6 +5289,36 @@ if(WIN32)
 endif()
 set_target_properties(test_data_sources_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME data_sources_presentation COMMAND test_data_sources_presentation)
+# ===== Test: the Cloud Browser's words and rules =====
+add_executable(test_cloud_datasets_presentation
+    tests/test_cloud_datasets_presentation.cpp
+)
+target_link_libraries(test_cloud_datasets_presentation PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_cloud_datasets_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_cloud_datasets_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_cloud_datasets_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME cloud_datasets_presentation COMMAND test_cloud_datasets_presentation)
+set_tests_properties(cloud_datasets_presentation PROPERTIES TIMEOUT 30)
+
+# The Cloud Browser itself, against a gateway and an account server on the
+# loopback address; it draws into an ImGui context without a window.
+add_executable(test_cloud_browser
+    tests/test_cloud_browser.cpp
+    tests/support/cloud_gateway_fixture.h
+    tests/support/stb_image_impl.cpp
+)
+target_link_libraries(test_cloud_browser PRIVATE cyxwiz-engine-lib httplib::httplib)
+target_include_directories(test_cloud_browser PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_definitions(test_cloud_browser PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+if(WIN32)
+    target_compile_definitions(test_cloud_browser PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_cloud_browser PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME cloud_browser COMMAND test_cloud_browser)
+set_tests_properties(cloud_browser PROPERTIES TIMEOUT 60)
 
 # The existing GUI ownership paths, against an isolated loopback RPC fixture.
 add_executable(test_cloud_lifetimes

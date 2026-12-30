@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: remote
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-26
 related:
   - run-a-remote-job.md
   - data-shipping.md
@@ -79,6 +79,8 @@ sequenceDiagram
   or CyxCloud.
 - [Train from a CyxCloud dataset](cloud-datasets.md): point a Data Input at
   a file in CyxCloud.
+- [See and share your cloud datasets](cloud-browser.md): who can read each
+  one, sharing, publishing and deleting.
 - [Set up a test lab](set-up-a-lab.md): the machines and roles for trying
   remote training on your own network.
 - [Limits](limits.md): what remote training cannot do yet.

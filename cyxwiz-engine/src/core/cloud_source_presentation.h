@@ -21,6 +21,14 @@ struct DatasetIn {
     int64_t size_bytes = 0;
     int file_count = 0;
 };
+// The same in words: made once, when the list arrives. A list can be long.
+struct DatasetRow {
+    std::string id;
+    std::string name;
+    std::string trust;  // "Self", "Unknown source", ...
+    std::string meta;   // "3 files · 158.9 MB"
+};
+DatasetRow MakeDatasetRow(const DatasetIn& dataset);
 
 // A file of the chosen dataset.
 struct FileIn {
@@ -48,22 +56,16 @@ struct Input {
     std::string connect_error;  // the last connect failure's words, "" when none
     bool loading_datasets = false;
     std::string datasets_error;
-    // Borrow the dialog's lists only until Build returns. View owns its rows.
-    std::span<const DatasetIn> datasets;
+    std::string missing;  // why the node's own dataset is not among `datasets`
+    std::string left_out;  // that the list does not hold all datasets, "" when it does
+    // Borrow the dialog's lists only until Build returns.
+    std::span<const DatasetRow> datasets;
     std::string selected_dataset_id;
     bool loading_files = false;
     std::string files_error;
     std::span<const FileIn> files;  // of the selected dataset
     std::string selected_file_id;
     Remembered remembered;
-};
-
-struct DatasetRow {
-    std::string id;
-    std::string name;
-    std::string trust;  // "Self", "Shared, verified", ...
-    std::string meta;   // "3 files · 158.9 MB"
-    bool selected = false;
 };
 
 struct FileRow {
@@ -89,7 +91,7 @@ struct View {
 
     // The dataset picker and the file list.
     std::string datasets_hint;  // under the picker: what the list holds, or why it is empty
-    std::vector<DatasetRow> datasets;
+    std::string dataset_name;   // the chosen one, "" when none is
     std::string files_hint;
     std::vector<FileRow> files;
 
@@ -107,7 +109,7 @@ struct View {
 
 View Build(const Input& in);
 
-// "Self", "Signed", "Verified", "Attested", "Unverified".
+// "Self", "Signed", "Verified", "Attested", "Unknown source".
 std::string TrustWord(int trust);
 // "Parquet · 149.6 MB", with " · not for remote training" for other formats.
 std::string FileMeta(const FileIn& file);
