@@ -1809,13 +1809,22 @@ bool BuildSequential(
                                              ? current_input_size
                                              : 1));
                 }
-                model.Add<LayerNormModule>(
-                    normalized_shape,
-                    normalization_regularization_configuration.epsilon,
-                    normalization_regularization_configuration
-                        .elementwise_affine);
-                CYXWIZ_BUILDER_INFO("  [{}] LayerNorm(normalized_shape={}, eps={}, affine={})",
-                             i, normalized_shape.front(),
+                const bool rms_norm = normalization_regularization_configuration.rms_norm;
+                if (rms_norm) {
+                    model.Add<RMSNormModule>(
+                        normalized_shape,
+                        normalization_regularization_configuration.epsilon,
+                        normalization_regularization_configuration
+                            .elementwise_affine);
+                } else {
+                    model.Add<LayerNormModule>(
+                        normalized_shape,
+                        normalization_regularization_configuration.epsilon,
+                        normalization_regularization_configuration
+                            .elementwise_affine);
+                }
+                CYXWIZ_BUILDER_INFO("  [{}] {}(normalized_shape={}, eps={}, affine={})",
+                             i, rms_norm ? "RMSNorm" : "LayerNorm", normalized_shape.front(),
                              normalization_regularization_configuration.epsilon,
                              normalization_regularization_configuration
                                  .elementwise_affine);

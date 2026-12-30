@@ -2103,6 +2103,41 @@ private:
 };
 
 /**
+ * @brief RMSNorm over the trailing dimensions, as torch.nn.RMSNorm.
+ *
+ * LayerNorm without the mean and the shift: its only weight is `gamma`. Several
+ * trailing dimensions are normalized together, as LayerNormModule does.
+ */
+class CYXWIZ_API RMSNormModule : public Module {
+public:
+    RMSNormModule(const std::vector<int>& normalized_shape,
+                  float eps = 1e-5f,
+                  bool elementwise_affine = true);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override;
+    void SetParameters(const std::map<std::string, Tensor>& params) override;
+    std::map<std::string, Tensor> GetGradients() override;
+    bool HasParameters() const override { return elementwise_affine_; }
+    std::string GetName() const override;
+    size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    // Position-wise only when it normalizes over the feature axis alone.
+    IncrementalDecoding GetIncrementalDecoding() const override {
+        return normalized_shape_.size() == 1 ? IncrementalDecoding::PositionWise : IncrementalDecoding::Unsupported;
+    }
+
+private:
+    // [rows, normalized size], the view RMSNormLayer reads.
+    std::vector<size_t> RowsShape(const Tensor& tensor, const char* pass) const;
+
+    std::vector<int> normalized_shape_;
+    size_t normalized_size_ = 0;
+    bool elementwise_affine_;
+    std::unique_ptr<RMSNormLayer> layer_;
+};
+
+/**
  * @brief SequentialModel ownership adapter for native 4D GroupNormLayer.
  *
  * Preserves the existing `[H,W,C,N]` contract. Studio remains blocked until
