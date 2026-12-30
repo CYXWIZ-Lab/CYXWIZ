@@ -300,6 +300,29 @@ TEST_CASE("A log file beside a settings file named without its folder is written
     CHECK(fs::exists(folder.path / "node.log"));
 }
 
+TEST_CASE("The log names a file as people write it", "[log]") {
+    Folder folder;
+    const auto accents = folder.path / fs::path(u8"caf\u00e9");
+    fs::create_directories(accents);
+    const std::string name = "caf\xC3\xA9";  // in UTF-8, on every system: the window shows nothing else
+    REQUIRE(StartNodeLog(accents / "node.log", "info"));
+    CHECK(Logged(name, LastLine() - 1));
+
+    ConfigManager settings;
+    const auto file = (accents / "server_config.yaml").string();
+    Write(file, "node:\n  name: x\n");
+    const auto before = LastLine();
+    REQUIRE(settings.Load(file));
+    CHECK(Logged(name, before));
+    const auto loaded = LastLine();
+    REQUIRE(settings.Update([](NodeConfig& config) { config.node_name = "y"; }));
+    CHECK(Logged(name, loaded));
+
+    Write((accents / "taken").string(), "a file, not a folder");
+    CHECK_FALSE(StartNodeLog(accents / "taken" / "node.log", "info"));
+    CHECK(Logged(name, LastLine() - 1));
+}
+
 TEST_CASE("A log file that cannot be written leaves the log running", "[log]") {
     Folder folder;
     Write(folder.File("taken"), "a file, not a folder");

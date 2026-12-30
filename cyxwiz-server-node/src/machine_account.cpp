@@ -3,6 +3,7 @@
 #include "core/jwt_expiry.h"
 #include "core/node_devices.h"
 #include "core/processor.h"
+#include "core/utf8_text.h"
 #include "node_client.h"
 
 #include <spdlog/spdlog.h>
@@ -25,14 +26,19 @@ namespace cyxwiz::servernode {
 namespace {
 
 std::string ComputerName() {
-    char name[256] = {};
 #ifdef _WIN32
-    DWORD size = sizeof(name);
-    if (!GetComputerNameExA(ComputerNameDnsHostname, name, &size)) name[0] = '\0';
+    wchar_t wide[256] = {};
+    DWORD size = 256;
+    char name[1024] = {};
+    if (!GetComputerNameExW(ComputerNameDnsHostname, wide, &size) ||
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, sizeof(name), nullptr, nullptr) == 0) {
+        name[0] = '\0';
+    }
 #else
+    char name[256] = {};
     if (gethostname(name, sizeof(name) - 1) != 0) name[0] = '\0';
 #endif
-    return name[0] ? name : "CyxWiz node";
+    return name[0] ? core::Utf8(name) : "CyxWiz node";
 }
 
 constexpr const char* kSystem =

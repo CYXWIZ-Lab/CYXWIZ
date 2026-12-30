@@ -6,6 +6,7 @@
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
+#include <spdlog/fmt/std.h>
 
 #include <algorithm>
 #include <cctype>
@@ -104,10 +105,10 @@ bool StartNodeLog(const std::filesystem::path& file, const std::string& level) {
         spdlog::warn("logging.level: \"{}\" is not trace, debug, info, warn, error or off; using info", level);
     }
     if (!problem.empty()) {
-        spdlog::warn("logging.file: {} cannot be written ({}); the log goes to the console only", file.string(), problem);
+        spdlog::warn("logging.file: {} cannot be written ({}); the log goes to the console only", file, problem);
         return false;
     }
-    spdlog::info("Log file: {}", std::filesystem::absolute(file).string());
+    spdlog::info("Log file: {}", std::filesystem::absolute(file));
     return true;
 }
 

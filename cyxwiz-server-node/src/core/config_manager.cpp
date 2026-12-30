@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <set>
 #include <type_traits>
+#include <spdlog/fmt/std.h>
 #include <spdlog/spdlog.h>
 
 namespace cyxwiz::servernode::core {
@@ -115,7 +116,7 @@ bool ConfigManager::Read(const std::string& path, NodeConfig& config, bool first
     };
     try {
         if (!std::filesystem::exists(path)) {
-            spdlog::warn("Config file not found: {}, using defaults", path);
+            spdlog::warn("Config file not found: {}, using defaults", std::filesystem::path(path));
             config = GetDefaultConfig();
             return true;
         }
@@ -152,7 +153,7 @@ bool ConfigManager::Read(const std::string& path, NodeConfig& config, bool first
                          ca_error);
         }
 
-        spdlog::info("Config loaded from: {}", path);
+        spdlog::info("Config loaded from: {}", std::filesystem::path(path));
         return true;
 
     } catch (const YAML::Exception& e) {
@@ -178,11 +179,11 @@ bool ConfigManager::SaveConfig(const NodeConfig& config, const std::string& path
         out << YAML::EndMap << YAML::EndMap;
 
         if (const auto error = RewriteFile(path, std::string(out.c_str()) + '\n'); !error.empty()) {
-            spdlog::error("Failed to save config: {} could not be written: {}", path, error);
+            spdlog::error("Failed to save config: {} could not be written: {}", std::filesystem::path(path), error);
             return false;
         }
 
-        spdlog::info("Config saved to: {}", path);
+        spdlog::info("Config saved to: {}", std::filesystem::path(path));
         return true;
 
     } catch (const std::exception& e) {
