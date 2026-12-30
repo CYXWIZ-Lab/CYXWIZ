@@ -453,8 +453,10 @@ TEST_CASE("Each start has its own time", "[node_watch]") {
     SECTION("a node that is gone has to come back in the time of a start") {
         REQUIRE(window.Until([&] { return window.watch->Runs(); }));
         window.watch->Restart();
+        window.For(1200ms);  // it says yes before it goes
+        CHECK(answers.restarting);
         node.reset();
-        REQUIRE(window.Until([&] { return !answers.restarting; }, 10s));
+        REQUIRE(window.Until([&] { return !answers.restarting; }));
         CHECK(answers.refusal == "The node was to start again and did not. Its log says why.");
     }
 }
