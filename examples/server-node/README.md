@@ -92,10 +92,11 @@ trains for others. No account is needed for this.
    ```
 
    ```text
-   Small classifier: 472 of 480 rows right, in 9.1 ms
+   Small classifier: 472 of 480 rows right, in 42.4 ms
    ```
 
-   Your numbers differ a little: each training starts from other weights.
+   Your numbers differ: each training starts from other weights, and the time
+   depends on what else the computer does.
 
 [Serve your models from a server node](../../docs/server-and-cloud/server-node/serve-models.md)
 explains the memory, the restart and what can go wrong.
@@ -108,8 +109,9 @@ explains the memory, the restart and what can go wrong.
 - Every node in it passes the rules the Engine and the node use to accept a
   remote job: no data preparation step, no extension node, and a
   `dataset_name` on the Data Input.
-- Serving, with the real Engine and a real node on one Windows computer: the graph was
-  trained, exported and deployed as above, and `ask_model.py` asked it.
+- Serving, with the real Engine and a real node on one Windows computer: the Engine
+  trained this graph, exported it and deployed it from its window. `ask_model.py` then
+  asked the same package, which a script had deployed under the name in the command.
 - The config keys, their defaults and the order the programs look for the
   file come from the server node's source.
 
