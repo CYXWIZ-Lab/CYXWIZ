@@ -199,7 +199,7 @@ public:
     bool ReportJobCompleteFromNode(
         const std::string& reservation_id,
         const std::string& job_id,
-        bool success,
+        protocol::JobEnd end,
         const std::string& model_hash = "",
         const std::map<std::string, double>& final_metrics = {},
         int64_t training_time_seconds = 0,
