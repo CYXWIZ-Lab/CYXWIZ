@@ -59,7 +59,7 @@ Measured Measure(int steps, const std::function<void()>& step) {
     }
     std::nth_element(times.begin(), times.begin() + times.size() / 2, times.end());
     // ArrayFire keeps the memory it took, so this is about the most it held at once.
-    return {times[times.size() / 2], static_cast<double>(std::max(Held(), before) - before) / (1 << 20)};
+    return {times[times.size() / 2], static_cast<double>((std::max)(Held(), before) - before) / (1 << 20)};
 }
 
 Tensor Random(size_t rows, size_t numbers, unsigned seed) {
@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
         } else if (name == "--numbers") {
             numbers = std::stoul(value);
         } else if (name == "--steps") {
-            steps = std::max(1, std::stoi(value));
+            steps = (std::max)(1, std::stoi(value));
         } else {
             std::fprintf(stderr, "unknown option %s\n", name.c_str());
             return 2;
