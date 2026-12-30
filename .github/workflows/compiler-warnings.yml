@@ -270,6 +270,28 @@ jobs:
           fi
           exit "$report_status"
 
+      # The whole tree is built here on all three systems, so the tests that
+      # need neither a compute device nor the network run here too: downloads
+      # against a server on the runner, the providers' answers, unpacking, and
+      # the token store. Elsewhere only Windows developers run them.
+      - name: Run the data-source tests
+        shell: bash
+        run: |
+          # The test programs load ArrayFire's libraries, which this job
+          # installs but does not put on the search path
+          case "$RUNNER_OS" in
+            Linux)
+              af_lib=$(dirname "$(find /opt/arrayfire -name 'libafcpu.so*' | head -1)")
+              export LD_LIBRARY_PATH="${af_lib}:${LD_LIBRARY_PATH}"
+              ;;
+            Windows)
+              export PATH="/c/Program Files/ArrayFire/v3/lib:$PATH"
+              ;;
+          esac
+          ctest --test-dir build --build-config Release --output-on-failure \
+            --timeout 300 \
+            -R '^(https_download|hub_datasets|archive_extract|credential_store|data_sources_presentation)$'
+
       - name: Upload compiler warning evidence
         if: always()
         uses: actions/upload-artifact@v4
